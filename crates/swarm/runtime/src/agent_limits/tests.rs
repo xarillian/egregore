@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_harness_core::HarnessKind;
-use egregore_swarm_core::{AgentBudget, ArchonSpec};
+use egregore_swarm_core::ArchonSpec;
 
 use super::{ArchonLimits, agent_limits_context, memory_stop_message};
 use crate::agent_slice::{ScopeLimits, Shares, online_cores};
@@ -30,10 +30,9 @@ fn unlimited_host() -> SandboxHost {
     SandboxHost { systemd_run: None, ..limited_host() }
 }
 
-/// Returns an archon with no cap on its wakes or writes and no spend limit.
+/// Returns an archon with no limit on wakes by other agents.
 fn uncapped_archon() -> ArchonSpec {
-    let budget = AgentBudget { max_wakes_per_day: 0, max_writes_per_hour: 0, max_turn_secs: 90, max_budget_usd: None };
-    ArchonSpec { budget, ..ArchonSpec::builtin_aeon(0) }
+    ArchonSpec { agent_wakes_per_day: 0, ..ArchonSpec::builtin_aeon(0) }
 }
 
 /// Returns the limits of an archon that runs on `harness` with a context limit of 1234 tokens.
@@ -87,13 +86,10 @@ fn an_archon_with_shares_of_its_own_is_told_them_beside_the_shared_limit() {
 }
 
 #[test]
-fn a_limit_of_zero_reads_as_no_cap_and_an_unset_spend_is_left_out() {
+fn the_session_section_names_the_agent_wake_limit_and_none_of_the_removed_ones() {
     // Setup
     let spec = uncapped_archon();
-    let capped = ArchonSpec {
-        budget: AgentBudget { max_wakes_per_day: 48, max_budget_usd: Some(2.5), ..spec.budget.clone() },
-        ..spec.clone()
-    };
+    let capped = ArchonSpec { agent_wakes_per_day: 20, ..spec.clone() };
     let own = Shares { cpu: Some(CpuShare::default()), memory: None };
     let limits_of = |spec: &ArchonSpec| {
         let archon = archon_on(HarnessKind::Claude, own, spec);
@@ -106,11 +102,15 @@ fn a_limit_of_zero_reads_as_no_cap_and_an_unset_spend_is_left_out() {
     // Assert
     assert_eq!(
         uncapped,
-        "Your limits as an archon:\n\n- Wakes each day: no cap\n- Writes each hour: no cap\n- Time for one turn: 90 \
-         seconds\n- Context: a fresh session starts once this one reaches 1234 tokens, or 80% of the \
-         model's context window if that is lower"
+        "Your limits as an archon:\n\n- Wakes by other agents: no limit (in the system time zone). At the limit, \
+         their messages wait until the next day. The operator, events, and the schedule still wake you.\n\
+         - Context: a fresh session starts once this one reaches 1234 tokens, or 80% of the model's context window \
+         if that is lower"
     );
-    assert!(capped.contains("- Wakes each day: 48\n") && capped.contains("- Spend for one turn: $2.5\n"), "{capped}");
+    assert!(capped.contains("- Wakes by other agents: 20 per day (in the system time zone)."), "{capped}");
+    for removed in ["Writes each hour", "Time for one turn", "Spend for one turn"] {
+        assert!(!capped.contains(removed), "unexpected `{removed}` in:\n{capped}");
+    }
 }
 
 #[test]

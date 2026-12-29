@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use egregore_contracts::ids::{Cursor, ThreadId};
 use egregore_contracts::xdg::{agent_socket_path, agent_swarm_socket_path};
@@ -34,7 +35,7 @@ use egregore_harness_env::identity::AgentIdentityConfig;
 use egregore_swarm_core::launch::to_environment_spec;
 use egregore_swarm_core::{
     ArchonSpec, ArchonState, CooldownState, ItemClosure, MailboxPriority, MailboxStatus, ManualWakeRequest,
-    NetworkPolicy, PeerRole, SandboxProfile, SlotAvailability,
+    NetworkPolicy, PeerRole, SandboxProfile, SlotAvailability, TriggerKind, WakeSource,
 };
 use egregore_swarm_daemon::{
     PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
@@ -56,16 +57,22 @@ use crate::divining_adapter::DiviningSpecStore;
 /// Pending manual wake requests queued via `PersistentAgentControl::triggerWake`.
 #[derive(Clone, Default)]
 pub(crate) struct ManualWakeQueue {
-    pending: Arc<Mutex<BTreeMap<String, String>>>,
+    pending: Arc<Mutex<BTreeMap<String, (String, WakeSource)>>>,
 }
 
 impl ManualWakeQueue {
     /// Returns a [`WakeTriggerHook`] that enqueues manual wakes and wakes the daemon loop immediately.
     pub(crate) fn hook(&self, shutdown: ShutdownSignal) -> WakeTriggerHook {
         let pending = Arc::clone(&self.pending);
-        Arc::new(move |agent: &str, reason: &str| {
+        Arc::new(move |agent: &str, reason: &str, source: WakeSource| {
             let mut map = pending.lock().map_err(|err| Error::Ipc(format!("manual wake queue poisoned: {err}")))?;
-            map.insert(agent.to_owned(), reason.to_owned());
+            // Never let a wake from another agent overwrite a pending exempt (operator) wake.
+            if source == WakeSource::OtherAgent
+                && map.get(agent).is_some_and(|(_, existing)| *existing == WakeSource::Exempt)
+            {
+                return Ok(());
+            }
+            map.insert(agent.to_owned(), (reason.to_owned(), source));
             shutdown.wake();
             Ok(())
         })
@@ -73,7 +80,7 @@ impl ManualWakeQueue {
 
     fn peek(&self, agent: &str) -> Result<Option<ManualWakeRequest>> {
         let map = self.pending.lock().map_err(|err| Error::Ipc(format!("manual wake queue poisoned: {err}")))?;
-        Ok(map.get(agent).map(|reason| ManualWakeRequest { reason: reason.clone() }))
+        Ok(map.get(agent).map(|(reason, source)| ManualWakeRequest { reason: reason.clone(), source: *source }))
     }
 
     fn remove(&self, agent: &str) -> Result<()> {
@@ -229,9 +236,9 @@ impl PersistentRunner {
         shutdown: ShutdownSignal,
     ) -> Result<Self> {
         let machine_env = Machine::from_env()?;
-        let tz = TimeZone::get("America/Regina").unwrap_or(TimeZone::UTC);
+        let tz = TimeZone::system();
         Ok(Self {
-            router: WakeRouter::new("America/Regina"),
+            router: WakeRouter::new(tz.clone()),
             pool_handle,
             sandbox_host,
             machine_env,
@@ -286,9 +293,10 @@ impl PersistentRunner {
                     outcomes.push((
                         spec.name.clone(),
                         RouteOutcome::Dispatched {
-                            batch_id: format!("error: {err}"),
-                            trigger: egregore_swarm_core::TriggerKind::Mailbox,
+                            batch_id: String::new(),
+                            trigger: TriggerKind::Mailbox,
                             outcome: egregore_swarm_core::BatchOutcome::Failed,
+                            error_text: Some(err.to_string()),
                         },
                     ));
                 }
@@ -438,7 +446,7 @@ impl PersistentRunner {
                 PrepareOutcome::Ready(prepared) => prepared,
             };
 
-        if manual.is_some() {
+        if manual.is_some() && prepared.plan.trigger == TriggerKind::Manual {
             self.manual_wakes.remove(&spec.name)?;
         }
         let Some(candidate) = chosen else {
@@ -741,8 +749,6 @@ fn build_worker_spawn_config(
         environment: env_spec,
         resume_session_id: active_session_id.map(str::to_owned),
         session_dir,
-        max_budget_usd: spec.budget.max_budget_usd,
-        max_turn_secs: Some(spec.budget.max_turn_secs),
         confinement,
     };
     let identity = AgentIdentityConfig::operator(Vec::<String>::new());
@@ -772,6 +778,9 @@ fn build_worker_spawn_config(
         env.insert(egregore_contracts::xdg::SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
         env.extend(scope.env);
     }
+    // Use twice the harness stall window: the window before a nudge plus the window after it.
+    let stall_after =
+        Duration::from_secs(config.stall_minutes(&candidate.harness).saturating_mul(2).saturating_mul(60));
     Ok(WorkerSpawnConfig {
         agent_name: spec.name.clone(),
         harness,
@@ -781,7 +790,7 @@ fn build_worker_spawn_config(
         cwd,
         env,
         idle_ttl_secs: spec.idle_ttl_secs,
-        max_turn_secs: spec.budget.max_turn_secs,
+        stall_after,
         context_limit: candidate.context_limit.clone(),
     })
 }
@@ -1077,6 +1086,7 @@ mod tests {
             .start_batch(&NewWakeBatch {
                 agent_name: "herald".to_owned(),
                 trigger_kind: TriggerKind::Mailbox,
+                source: egregore_swarm_core::WakeSource::OtherAgent,
                 fired_at: 250,
                 attempt: 1,
             })
@@ -1433,7 +1443,10 @@ sandbox = "read_only"
         let boxed_context = context(&boxed);
         assert!(boxed_context.contains("# From Egregore's limits\n\nThe agents"), "{boxed_context}");
         assert!(boxed_context.contains("- Your own scope, within the shared limit: at most "), "{boxed_context}");
-        assert!(boxed_context.contains("- Wakes each day: 48\n"), "{boxed_context}");
+        assert!(
+            boxed_context.contains("- Wakes by other agents: 20 per day (in the system time zone)."),
+            "{boxed_context}"
+        );
         let free_context = context(&free);
         assert!(free_context.contains("share one limit") && !free_context.contains("own scope"), "{free_context}");
         let without_context = context(&without[0]);
@@ -1475,16 +1488,17 @@ sandbox = "read_only"
         use egregore_swarm_runtime::strata::StrataServer;
         use jiff::tz::TimeZone;
 
-        let dir = std::env::temp_dir().join(format!("egregore-runner-limit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("egregore-runner-rate-limit-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).expect("dir");
         let cfg = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
         let store = SwarmStore::open_in_memory().expect("store");
         let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
-        let manual = ManualWakeRequest { reason: "manual".to_owned() };
+        let manual = ManualWakeRequest { reason: "manual".to_owned(), source: egregore_swarm_core::WakeSource::Exempt };
         let slot = (SlotAvailability::Open, CooldownState::Ready);
-        let PrepareOutcome::Ready(prepared) =
-            WakeRouter::new("UTC").prepare_agent(&store, &specs[0], slot, None, Some(&manual), 1_100).expect("prepare")
+        let PrepareOutcome::Ready(prepared) = WakeRouter::new(TimeZone::UTC)
+            .prepare_agent(&store, &specs[0], slot, None, Some(&manual), 1_100)
+            .expect("prepare")
         else {
             panic!("expected prepared wake");
         };
@@ -1591,10 +1605,11 @@ sandbox = "read_only"
         let config = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
         let store = SwarmStore::open_in_memory().expect("store");
         let specs = sync_archon_registry(&store, &config, 100, &jiff::tz::TimeZone::UTC).expect("sync");
-        let wake = ManualWakeRequest { reason: "manual".to_owned() };
+        let wake = ManualWakeRequest { reason: "manual".to_owned(), source: egregore_swarm_core::WakeSource::Exempt };
         let open = (SlotAvailability::Open, CooldownState::Ready);
-        let prepared =
-            WakeRouter::new("UTC").prepare_agent(&store, &specs[0], open, None, Some(&wake), 100).expect("prepare");
+        let prepared = WakeRouter::new(jiff::tz::TimeZone::UTC)
+            .prepare_agent(&store, &specs[0], open, None, Some(&wake), 100)
+            .expect("prepare");
         let PrepareOutcome::Ready(prepared) = prepared else {
             panic!("expected a prepared wake");
         };
@@ -1660,7 +1675,8 @@ sandbox = "read_only"
         )
         .expect("cfg");
         let manual = super::ManualWakeQueue::default();
-        manual.hook(ShutdownSignal::detached())("herald", "check").expect("queue a wake");
+        manual.hook(ShutdownSignal::detached())("herald", "check", egregore_swarm_core::WakeSource::Exempt)
+            .expect("queue a wake");
         let strata = StrataServer::new(dir.clone(), "pi", dir.clone(), std::time::Duration::ZERO, || Ok(0));
         let pool = super::PersistentPoolHandle::new().expect("pool handle");
         let mut runner =
@@ -1672,7 +1688,7 @@ sandbox = "read_only"
         let state = InMemorySwarmState::new();
 
         // Execute
-        runner.tick(&cfg, &store, &divining, &ledger, &state, 1_000).expect("tick");
+        runner.tick(&cfg, &store, &divining, &ledger, &state, 1_797_700_000).expect("tick");
         let services = super::SettleServices {
             config: &cfg,
             store: &store,
@@ -1680,7 +1696,7 @@ sandbox = "read_only"
             ledger: &ledger,
             runtime_state: &state,
         };
-        runner.drain_in_flight(services, || 1_100).expect("drain");
+        runner.drain_in_flight(services, || 1_797_700_100).expect("drain");
         runner.shutdown();
 
         // Assert
@@ -1731,7 +1747,7 @@ done
             cwd: dir.clone(),
             env: BTreeMap::new(),
             idle_ttl_secs: 600,
-            max_turn_secs: 30,
+            stall_after: Duration::from_secs(30),
             context_limit: ContextLimit::Default,
         };
         let fallback = WakeTurnDelivery {
@@ -1825,8 +1841,8 @@ done
         let cfg = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
         let swarm_store = SwarmStore::open_in_memory().expect("store");
         let specs = sync_archon_registry(&swarm_store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
-        let mut router = WakeRouter::new("UTC");
-        let manual = ManualWakeRequest { reason: "manual".to_owned() };
+        let mut router = WakeRouter::new(TimeZone::UTC);
+        let manual = ManualWakeRequest { reason: "manual".to_owned(), source: egregore_swarm_core::WakeSource::Exempt };
         let PrepareOutcome::Ready(prepared) = router
             .prepare_agent(
                 &swarm_store,
@@ -1927,6 +1943,130 @@ done
         assert_eq!(active_after_shutdown, 0, "runner.shutdown() must terminate all warm workers");
         assert_eq!(herald_after_hib.state, egregore_swarm_core::ArchonState::Sleeping);
         assert_eq!(attached_after_hib.state, egregore_swarm_core::ArchonState::Attached);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn manual_wake_queue_preserves_operator_wake_and_held_agent_wake_during_event_turn() {
+        use jiff::tz::TimeZone;
+        use std::time::Duration;
+
+        // Setup
+        let queue = super::ManualWakeQueue::default();
+        let hook = queue.hook(egregore_swarm_runtime::shutdown::ShutdownSignal::detached());
+        hook("herald", "operator ask", egregore_swarm_core::WakeSource::Exempt).expect("op hook");
+        hook("herald", "agent nudge", egregore_swarm_core::WakeSource::OtherAgent).expect("agent hook");
+        let preserved = queue.peek("herald").expect("peek").expect("present");
+        queue.remove("herald").expect("remove");
+
+        // Now queue an agent manual wake at the daily limit while an event wakes the archon.
+        let dir = std::env::temp_dir().join(format!("egregore-runner-manual-hold-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let cfg = DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+stall_minutes = 17
+
+[archons.herald]
+sandbox = "unsandboxed"
+agent_wakes_per_day = 1
+
+[[role_slots]]
+role = "herald"
+harness = "claude"
+model = "sonnet"
+daytime_slots = 1
+nighttime_slots = 1
+"#,
+        )
+        .expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let now = 1_797_700_000_u64;
+        let specs = egregore_swarm_daemon::sync_archon_registry(&store, &cfg, now, &TimeZone::UTC).expect("sync");
+        drop(
+            store
+                .start_batch(&NewWakeBatch {
+                    agent_name: "herald".to_owned(),
+                    trigger_kind: TriggerKind::Mailbox,
+                    source: egregore_swarm_core::WakeSource::OtherAgent,
+                    fired_at: now,
+                    attempt: 1,
+                })
+                .expect("used wake"),
+        );
+        drop(
+            store
+                .enqueue_item(&egregore_swarm_store::NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "memory".to_owned(),
+                    dedupe_key: "evt-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("memory".to_owned()),
+                    peer_role: Some(egregore_swarm_core::PeerRole::System),
+                    thread_id: None,
+                    reply_channel: None,
+                    title: "oom".to_owned(),
+                    body: "stopped".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: now,
+                    next_eligible_at: now,
+                })
+                .expect("enqueue event"),
+        );
+        hook("herald", "other archon ask", egregore_swarm_core::WakeSource::OtherAgent).expect("agent manual");
+        let pool_handle = super::PersistentPoolHandle::new().expect("pool");
+        let host = egregore_swarm_runtime::sandbox::SandboxHost {
+            home: dir.join("home"),
+            bwrap: None,
+            systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
+            runtime_dir: Some(dir.join("run")),
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("memory"),
+            broker_socket: dir.join("run/broker/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        };
+        let strata =
+            egregore_swarm_runtime::strata::StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
+        let mut runner = super::PersistentRunner::new(
+            pool_handle,
+            host.clone(),
+            queue.clone(),
+            strata,
+            egregore_swarm_runtime::shutdown::ShutdownSignal::detached(),
+        )
+        .expect("runner");
+        let state = InMemorySwarmState::new();
+        let eval = super::EvalContext {
+            config: &cfg,
+            agent_cfg: &cfg.archons[0],
+            spec: &specs[0],
+            store: &store,
+            runtime_state: &state,
+            current_hour: 12,
+            now_secs: now + 1_000,
+        };
+        let machine_env = egregore_harness_env::environment::Machine::new(&dir.join("home"), &dir.join("state"));
+        let candidate = cfg.archon_candidates("herald", 12).remove(0);
+
+        // Execute
+        let spawn =
+            super::build_worker_spawn_config(&cfg, &cfg.archons[0], &specs[0], &candidate, None, &host, &machine_env);
+        let _outcome = runner.evaluate_and_spawn(eval);
+        let still_queued = queue.peek("herald").expect("peek after event");
+        runner.shutdown();
+
+        // Assert
+        assert_eq!(preserved.reason, "operator ask");
+        assert_eq!(preserved.source, egregore_swarm_core::WakeSource::Exempt);
+        assert_eq!(still_queued.as_ref().map(|m| m.reason.as_str()), Some("other archon ask"));
+        assert_eq!(spawn.expect("spawn").stall_after, Duration::from_secs(17 * 2 * 60));
         drop(std::fs::remove_dir_all(&dir));
     }
 }

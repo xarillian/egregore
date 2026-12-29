@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex};
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{
     AgentAlarm, ArchonState, ArchonSummary, AttachPreparation, ItemClosure, MuteAction, RpcEnqueueOutcome,
-    RpcMailboxItemRequest,
+    RpcMailboxItemRequest, WakeSource,
 };
 use egregore_swarm_store::{EnqueueResult, NewMailboxItem, SwarmStore};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /// Callback invoked when `triggerWake` requests an immediate manual wake.
-pub type WakeTriggerHook = Arc<dyn Fn(&str, &str) -> Result<()> + Send + Sync>;
+pub type WakeTriggerHook = Arc<dyn Fn(&str, &str, WakeSource) -> Result<()> + Send + Sync>;
 
 /// Callback invoked when `prepareAttach` requests hibernating any warm worker and taking the attach lock.
 pub type PrepareAttachHook = Arc<dyn Fn(&str, Option<i32>) -> Result<()> + Send + Sync>;
@@ -85,7 +85,7 @@ pub trait ArchonSwarmBackend: Send + Sync {
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if `agent` is unknown or wake scheduling fails.
-    fn trigger_wake(&self, agent: &str, reason: &str) -> Result<()>;
+    fn trigger_wake(&self, agent: &str, reason: &str, source: WakeSource) -> Result<()>;
 
     /// Transitions an agent into `attached` state and returns its active session metadata.
     ///
@@ -281,13 +281,13 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
         Ok(())
     }
 
-    fn trigger_wake(&self, agent: &str, reason: &str) -> Result<()> {
+    fn trigger_wake(&self, agent: &str, reason: &str, source: WakeSource) -> Result<()> {
         {
             let store = self.lock()?;
             require_known_agent(&store, agent)?;
         }
         if let Some(hook) = &self.on_trigger_wake {
-            hook(agent, reason)?;
+            hook(agent, reason, source)?;
         }
         Ok(())
     }

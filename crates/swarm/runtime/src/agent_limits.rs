@@ -56,16 +56,11 @@ fn shared_limits(slice: Shares) -> Result<String> {
 
 /// Returns the limits of one archon. `slice` holds the shares of all agents, on a host that limits them.
 fn archon_limits(archon: ArchonLimits<'_>, slice: Option<Shares>) -> Result<String> {
-    let budget = &archon.spec.budget;
     let own_scope = slice.map(|slice| own_scope_line(archon.shares, slice)).transpose()?.flatten();
-    let spend = budget.max_budget_usd.map(|usd| format!("- Spend for one turn: ${usd}\n"));
     Ok(ARCHON_LIMITS
         .trim_end()
         .replace("{{own_scope}}", own_scope.as_deref().unwrap_or(""))
-        .replace("{{wakes_per_day}}", &cap(budget.max_wakes_per_day))
-        .replace("{{writes_per_hour}}", &cap(budget.max_writes_per_hour))
-        .replace("{{turn_secs}}", &budget.max_turn_secs.to_string())
-        .replace("{{spend}}", spend.as_deref().unwrap_or(""))
+        .replace("{{agent_wakes_per_day}}", &cap(archon.spec.agent_wakes_per_day))
         .replace("{{context_limit}}", &archon.context_limit.to_string())
         .replace("{{window_share}}", &window_share(archon.harness)))
 }
@@ -93,9 +88,9 @@ fn own_scope_line(own: Shares, slice: Shares) -> Result<Option<String>> {
     Ok(Some(format!("- Your own scope, within the shared limit: at most {}\n", parts.join(" and "))))
 }
 
-/// A budget limit of 0 is no limit.
+/// A wake limit of 0 is no limit.
 fn cap(limit: u32) -> String {
-    if limit == 0 { "no cap".to_owned() } else { limit.to_string() }
+    if limit == 0 { "no limit".to_owned() } else { format!("{limit} per day") }
 }
 
 /// Returns `value` to one decimal place, without a trailing `.0`.
