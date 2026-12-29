@@ -669,6 +669,7 @@ mod tests {
             cargo_target_dir: None,
             environment: environment.clone(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            issue: None,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),
@@ -738,6 +739,7 @@ mod tests {
             environment: environment(role),
             context_limit: ContextLimit::Default,
             fingerprint: Fingerprint::parse("servitor-abc123").expect("fingerprint"),
+            issue: None,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),

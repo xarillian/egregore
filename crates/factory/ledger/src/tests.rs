@@ -51,6 +51,31 @@ fn fresh_schema_contains_only_durable_tables_and_drops_retired_ram_tables_on_upg
 }
 
 #[test]
+fn upgrading_a_version_4_ledger_adds_the_step_and_usage_limit_tables() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger
+        .conn
+        .execute_batch(
+            "DROP TABLE issue_steps; DROP TABLE step_changes; DROP TABLE usage_limits;
+             DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 5;",
+        )
+        .expect("version 4");
+
+    // Execute
+    init_schema(&ledger.conn).expect("upgrade");
+
+    // Assert
+    let tables = table_names(&ledger.conn);
+    assert!(["issue_steps", "step_changes", "usage_limits"].iter().all(|table| tables.contains(*table)), "{tables:?}");
+    let version: i64 = ledger
+        .conn
+        .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
+        .expect("version");
+    assert_eq!(version, 5);
+}
+
+#[test]
 fn the_first_fingerprint_recorded_for_an_issue_wins_and_lists_by_repository() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
