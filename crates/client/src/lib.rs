@@ -19,11 +19,12 @@ pub use factory::{
     rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_usage, rpc_work, rpc_work_item,
 };
 pub use swarm::{
-    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item,
-    rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages, rpc_is_harness_in_cooldown,
-    rpc_is_model_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state, rpc_prepare_attach,
-    rpc_recent_logs, rpc_request_shutdown, rpc_resume_agent, rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute,
-    rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
+    SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_change_polling, rpc_clear_briefing,
+    rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages,
+    rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state,
+    rpc_polling_undo, rpc_prepare_attach, rpc_recent_logs, rpc_request_shutdown, rpc_resume_agent, rpc_schedule_alarm,
+    rpc_set_briefing, rpc_set_mute, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
+    rpc_undo_polling,
 };
 
 pub use egregore_contracts::graph::{
@@ -35,8 +36,8 @@ pub use egregore_contracts::work::{
     WorkQuestion, WorkSpec,
 };
 pub use egregore_contracts::{
-    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone, Result,
-    TerminalActivity, TerminalInfo, UsageLimit, divining_capnp, factory_capnp, swarm_capnp,
+    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone,
+    PollingUndo, Result, TerminalActivity, TerminalInfo, UsageLimit, divining_capnp, factory_capnp, swarm_capnp,
 };
 pub use egregore_divining_domain::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId,

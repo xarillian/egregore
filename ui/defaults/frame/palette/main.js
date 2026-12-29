@@ -252,6 +252,12 @@ function entries(mods = []) {
   // The tab row folds the sidebar, and stays shown while the sidebar is hidden.
   if (shows(layout(), "sheet-tabs"))
     list.push({ name: "sheet-tabs.fold", args: {}, group: "Window", title: "Fold or unfold the sidebar", words: "sidebar" });
+  if (shows(layout(), "daemon-buttons"))
+    list.push(
+      { name: "daemon-buttons.stop", args: {}, group: "Daemon", title: "Stop the daemon and ask all agents to stop", words: "" },
+      { name: "daemon-buttons.play", args: {}, group: "Daemon", title: "Start the daemon", words: "play resume" },
+      { name: "daemon-buttons.pause", args: {}, group: "Daemon", title: "Pause the daemon", words: "" },
+    );
   const shown = layouts();
   for (const l of shown) {
     const t = { main: "egregore", "egregore-classic": "Classic", terminals: "Terminals", win98: "Herdr 98" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);

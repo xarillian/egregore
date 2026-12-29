@@ -3,11 +3,12 @@ use std::path::PathBuf;
 
 use super::{Condition, Repair, Step, WaitsOn, WorkState, issue_of_agent, state_of, work_states};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, ForgeKind};
 use crate::daemon::effect::{Effect, Intent, spec_review_request_key};
-use crate::daemon::reconciler::{Dispatch, Reconciler, SpecHandover, forecast_dispatch};
+use crate::daemon::reconciler::{CiRepair, Dispatch, Reconciler, SpecHandover, forecast_dispatch};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
+use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, Observed, PassOverlay,
     ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
@@ -19,8 +20,8 @@ use crate::labels::Priority;
 use crate::ports::{
     AnswerFrom, Approval, AskedQuestion, BranchPullRequest, BranchPullRequestState, BranchUpdate, Checkout, CiFailure,
     ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment, HeadCi, IssueId, Letter, Mergeability,
-    OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict,
-    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    OpenPullRequest, OpenRequest, PullRequestBranchState, PullRequestOrigin, RepoId, RequestKind, SpecReview,
+    SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 use egregore_contracts::DaemonPollingState;
 
@@ -61,29 +62,10 @@ fn issue(number: u64, stage: Stage) -> QueuedIssue {
 
 fn project(issues: Vec<QueuedIssue>) -> ProjectWorld {
     ProjectWorld {
-        repo: repo(),
-        spec_enabled: false,
-        ci: CiConfig::default(),
         auto_merge: AutoMergeMode::Squash,
-        default_branch: "main".to_owned(),
-        forge: ForgeKind::GitHub,
-        tracker: TrackerKind::GitHub,
-        triage_on_fail: TriageOnFail::default(),
-        maintainer: "acme".to_owned(),
-        default_branch_failure: Observed::Fresh(None),
         issues: Observed::Fresh(issues),
-        closed_issues: Observed::Fresh(Vec::new()),
-        open_prs: Observed::Fresh(Vec::new()),
-        closed_prs: Observed::Fresh(Vec::new()),
-        worktrees: Observed::Fresh(Vec::new()),
-        checkouts: Observed::Fresh(Vec::new()),
-        comments: Observed::Fresh(Vec::new()),
-        stacked_prs: Observed::Skipped,
-        merge_state: Observed::Skipped,
-        failed_runs: Observed::Skipped,
-        triage_statuses: Observed::Skipped,
-        lints: LintRequirement::NotRequired,
         lint_reports: Observed::Skipped,
+        ..empty_project(repo())
     }
 }
 
@@ -150,30 +132,16 @@ fn failure() -> CiFailure {
 }
 
 fn verdict(state: &str) -> StatusVerdict {
-    StatusVerdict {
-        state: state.to_owned(),
-        description: "Classifier held diff".to_owned(),
-        creator: Some("github-actions[bot]".to_owned()),
-    }
+    ci_verdict(state, "Classifier held diff")
 }
 
 /// Issue #5's pull request, which passed CI and review triage and merges cleanly.
 fn pull_request() -> OpenPullRequest {
     OpenPullRequest {
-        number: 50,
         title: "Fix 5".to_owned(),
-        head_sha: "sha-50".to_owned(),
-        head_ref: BRANCH.to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci: HeadCi::Passed,
         review_triage: Some(verdict("success")),
         body: with_marker("", &fingerprint()),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Clean,
-        approval: Approval::None,
-        unresolved_threads: false,
-        lints: None,
+        ..passed_pr(50, BRANCH)
     }
 }
 
@@ -626,15 +594,6 @@ fn a_red_head_that_review_triage_holds_shows_no_wait_on_the_operator() {
 }
 
 #[test]
-fn a_failed_review_triage_run_is_a_hold_with_the_run_as_its_reason() {
-    let run = CiFailure { workflow_name: "Review triage".to_owned(), ..failure() };
-    let scene = Scene::with_pull_request(|pr| pr.ci = HeadCi::Failed(run));
-
-    let held = Condition::HeldByReviewTriage { reason: "https://ci.example/1".to_owned() };
-    assert_eq!(scene.state(), at(Step::PullRequest, [held]));
-}
-
-#[test]
 fn a_passed_head_without_a_final_verdict_waits_on_review_triage() {
     let none = Scene::with_pull_request(|pr| pr.review_triage = None);
     let pending = Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("pending")));
@@ -738,11 +697,11 @@ fn a_conflicting_head_is_resolved_by_an_agent_until_its_attempts_run_out() {
 }
 
 #[test]
-fn a_conflict_on_a_branch_without_a_managed_worktree_waits_on_the_operator() {
+fn a_conflict_on_a_branch_without_a_managed_worktree_waits_on_an_agent_while_attempts_are_left() {
     let mut scene = Scene::with_pull_request(|pr| pr.mergeable = Mergeability::Conflicting);
     scene.project.worktrees = Observed::Fresh(Vec::new());
 
-    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::ConflictWithoutWorktree]));
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::ResolvingConflict]));
 }
 
 #[test]
@@ -822,6 +781,173 @@ fn an_unclaimed_issue_with_only_a_hand_opened_pull_request_stays_queued_for_disp
     let scene = Scene::unclaimed_with_pull_request();
 
     assert_eq!((scene.state(), scene.launches()), (at(Step::Queued, []), true));
+}
+
+/// Issue #5 unclaimed and passing the filter, with a pull request opened by hand that `edit` changes.
+fn hand_opened(edit: impl FnOnce(&mut OpenPullRequest)) -> Scene {
+    let mut scene = Scene::dispatchable();
+    let mut pr = OpenPullRequest {
+        body: "Closes #5".to_owned(),
+        review_triage: Some(verdict("success")),
+        ..passed_pr(50, "fix-five")
+    };
+    edit(&mut pr);
+    scene.project.open_prs = Observed::Fresh(vec![pr]);
+    scene.project.pickup_issues = Observed::Fresh(BTreeSet::from([IssueId::GitHub(5)]));
+    scene
+}
+
+#[test]
+fn dispatch_leaves_an_issue_to_the_agent_repairing_its_hand_opened_pull_request_and_takes_it_beside_a_green_one() {
+    // Setup
+    let red = hand_opened(|pr| pr.ci = HeadCi::Failed(failure()));
+    let green = hand_opened(|_| {});
+
+    // Execute
+    let repairs = red.view_at(NOW, |view| CiRepair.reconcile(view));
+    let dispatched = [red.launches(), green.launches()];
+
+    // Assert
+    assert!(matches!(repairs.as_slice(), [Intent { effect: Effect::LaunchAgent(_), .. }]), "{repairs:?}");
+    assert_eq!(dispatched, [false, true]);
+}
+
+#[test]
+fn a_hand_opened_pull_request_in_the_filter_waits_on_an_agent_until_its_attempts_run_out() {
+    // Setup
+    let mut red = hand_opened(|pr| pr.ci = HeadCi::Failed(failure()));
+    let mut conflicting = hand_opened(|pr| pr.mergeable = Mergeability::Conflicting);
+    let limit = red.project.ci.max_repair_attempts;
+    let head = (repo(), 50, "sha-50".to_owned());
+
+    // Execute
+    let repairing = [red.state(), conflicting.state()];
+    red.ledger.ci_repair_attempts.insert(head.clone(), limit);
+    conflicting.ledger.conflict_repair_attempts.insert(head, u64::from(limit));
+    let used_up = [red.state(), conflicting.state()];
+
+    // Assert
+    let working = [Condition::FixingCi, Condition::ResolvingConflict];
+    assert_eq!(repairing, working.map(|condition| at(Step::PullRequest, [condition])));
+    for state in used_up {
+        assert!(
+            matches!(state.conditions.as_slice(), [Condition::RepairAttemptsUsedUp { .. }])
+                && state.conditions[0].waits_on() == WaitsOn::Operator,
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn an_issue_waits_for_dispatch_only_while_none_of_its_pull_requests_has_a_fingerprint() {
+    // Setup
+    let mut scene = hand_opened(|_| {});
+    let second = OpenPullRequest { body: "Closes #5".to_owned(), ..passed_pr(51, "fix-five-again") };
+    let project = &mut scene.project;
+    project.open_prs =
+        Observed::Fresh(project.open_prs.as_ref().into_iter().flatten().cloned().chain([second]).collect());
+    let underway =
+        |scene: &Scene| scene.view_at(NOW, |view| super::issues_with_factory_pull_request(view, &scene.project));
+
+    // Execute
+    let before = underway(&scene);
+    let own = Fingerprint::parse("pull-bbbbbb").expect("fingerprint");
+    scene.ledger.pull_request_fingerprints.insert((repo(), 51), own);
+    let after = underway(&scene);
+
+    // Assert
+    assert_eq!((before, after), (BTreeSet::new(), BTreeSet::from([IssueId::GitHub(5)])));
+}
+
+#[test]
+fn an_issue_follows_its_own_pull_request_then_one_with_a_worktree_then_one_to_repair_then_the_lowest_number() {
+    // Setup
+    let own = Fingerprint::parse("issue-aaaaaa").expect("fingerprint");
+    let closing = |number, branch: &str| OpenPullRequest { body: "Closes #5".to_owned(), ..passed_pr(number, branch) };
+    let red = OpenPullRequest { ci: HeadCi::Failed(failure()), ..closing(52, "red") };
+    let marked = OpenPullRequest { body: own.marker(), ..closing(55, "marked") };
+    let mut open_prs = vec![
+        closing(50, "first"),
+        closing(51, "second"),
+        red,
+        closing(53, "with-worktree"),
+        closing(54, "egregore/issue-5"),
+        marked,
+    ];
+    let mut scene = hand_opened(|_| {});
+    scene.ledger.fingerprints.insert((repo(), IssueId::GitHub(5)), own);
+    let mut with_worktree = worktree(PullRequestBranchState::Open);
+    with_worktree.worktree.branch = "with-worktree".to_owned();
+    scene.project.worktrees = Observed::Fresh(vec![with_worktree]);
+
+    // Execute
+    let mut followed = Vec::new();
+    while !open_prs.is_empty() {
+        scene.project.open_prs = Observed::Fresh(open_prs.clone());
+        let number = scene.view_at(NOW, |view| {
+            super::pull_requests_by_issue(view, &scene.project).get(&IssueId::GitHub(5)).map(|pr| pr.number)
+        });
+        let number = number.expect("the issue has an open pull request");
+        followed.push(number);
+        open_prs.retain(|pr| pr.number != number);
+    }
+
+    // Assert
+    assert_eq!(followed, [54, 55, 53, 52, 50, 51]);
+}
+
+#[test]
+fn a_question_from_the_agent_repairing_a_hand_opened_pull_request_shows_on_its_issue() {
+    // Setup
+    let mut scene = hand_opened(|pr| pr.ci = HeadCi::Failed(failure()));
+    let own = Fingerprint::parse("pull-bbbbbb").expect("fingerprint");
+    scene.ledger.pull_request_fingerprints.insert((repo(), 50), own.clone());
+    let closed = Fingerprint::parse("pull-aaaaaa").expect("fingerprint");
+    scene.ledger.pull_request_fingerprints.insert((repo(), 40), closed);
+    let mut repairing = agent("repair", "idle");
+    repairing.labels.remove(ISSUE_LABEL);
+    repairing.labels.insert(FINGERPRINT_LABEL.to_owned(), own.to_string());
+    let scene = scene.terminal(repairing.clone()).ask(question(AnswerFrom::Operator));
+
+    // Execute
+    let state = scene.state();
+    let issue = scene.view_at(NOW, |view| issue_of_agent(view, &repairing));
+
+    // Assert
+    let asked = Condition::Question { id: "q-3".to_owned(), with: AnswerFrom::Operator };
+    assert!(state.conditions.contains(&asked), "{state:?}");
+    assert_eq!(issue, Some((repo(), IssueId::GitHub(5))));
+}
+
+#[test]
+fn a_claimed_issue_says_why_no_agent_repairs_its_pull_request() {
+    // Setup
+    let red = |edit: fn(&mut Scene)| {
+        let mut scene = hand_opened(|pr| pr.ci = HeadCi::Failed(failure()));
+        scene.project.issues = Observed::Fresh(vec![issue(5, Stage::InProgress)]);
+        edit(&mut scene);
+        scene.state()
+    };
+
+    // Execute
+    let outside = red(|scene| scene.project.pickup_issues = Observed::Fresh(BTreeSet::new()));
+    let unread = red(|scene| scene.project.pickup_issues = Observed::Skipped);
+    let forked = red(|scene| {
+        let Observed::Fresh(open_prs) = &mut scene.project.open_prs else { return };
+        open_prs.iter_mut().for_each(|pr| pr.origin = PullRequestOrigin::Fork);
+    });
+
+    // Assert
+    let waits = [outside, unread, forked].map(|state| {
+        let first = state.conditions.first().cloned();
+        first.map(|condition| (condition.waits_on(), condition))
+    });
+    let expected = [
+        (WaitsOn::Operator, Condition::OutsideFilter),
+        (WaitsOn::Egregore, Condition::FilterUnread),
+        (WaitsOn::Operator, Condition::FromFork),
+    ];
+    assert_eq!(waits, expected.map(Some));
 }
 
 #[test]
@@ -1464,11 +1590,7 @@ fn a_review_triage_due_on_a_head_that_failed_ci_waits_for_a_resume_beside_what_h
 fn a_pull_request_that_lints_hold_waits_for_the_operator_and_not_for_a_resume() {
     // Setup
     let mut scene = Scene::with_pull_request(|pr| {
-        let held = StatusVerdict {
-            state: "pending".to_owned(),
-            description: "Held for the operator: comments".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
-        };
+        let held = ci_verdict("pending", "Held for the operator: comments");
         pr.lints = Some(CommitStatus { verdict: held, target_url: String::new(), created_at_epoch_secs: 900 });
     });
     scene.project.lints = LintRequirement::Required;

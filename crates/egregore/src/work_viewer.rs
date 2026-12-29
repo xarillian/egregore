@@ -22,7 +22,7 @@ const HISTORY_LIMIT: u32 = 500;
 #[derive(Clone)]
 pub(crate) struct WorkSources {
     pub(crate) registry: WorkRegistry,
-    /// Whether the daemon is paused, which decides the conditions an issue has.
+    /// Whether the daemon polls, is paused, or is stopped, which decides the conditions an issue has.
     pub(crate) state: InMemorySwarmState,
     pub(crate) divining: StoreHandle,
     pub(crate) db_path: PathBuf,
@@ -211,6 +211,7 @@ mod tests {
             maintainer: "acme".to_owned(),
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(vec![issue]),
+            pickup_issues: Observed::Skipped,
             closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(Vec::new()),
             closed_prs: Observed::Fresh(Vec::new()),

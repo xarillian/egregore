@@ -5,13 +5,13 @@ use capnp::capability::Rc;
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::wire::{list_len, text_str};
 use egregore_contracts::{
-    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone,
+    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone, PollingUndo,
     TerminalActivity, TerminalInfo,
 };
 use egregore_swarm_core::wire::{
     from_capnp_closure, from_capnp_polling, read_mailbox_item_request, to_capnp_enqueue_outcome, to_capnp_polling,
     write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary, write_cooldown,
-    write_held_message, write_log_record, write_terminal,
+    write_held_message, write_log_record, write_polling_undo, write_terminal,
 };
 use egregore_swarm_core::{
     AgentAlarm, AlarmStatus, ArchonSummary, AttachPreparation, ItemClosure, MailboxPriority, MuteAction, PeerRole,
@@ -21,7 +21,8 @@ use tokio::task::LocalSet;
 
 use super::*;
 
-/// What a fake reports as limited: every agent and the aeon until a time, or nothing.
+/// What a fake reports as limited: every agent and the aeon until a time, or nothing. A limited one also has a change of
+/// the polling state to undo.
 #[derive(Clone, Copy)]
 enum Limits {
     Reached,
@@ -62,6 +63,16 @@ fn terminal() -> TerminalInfo {
 
 fn agent_counts() -> AgentCounts {
     AgentCounts { working: 2, waiting: 3, aeon: "w1:p1".to_owned(), stopping: 1, stopped: 2 }
+}
+
+fn polling_undo() -> PollingUndo {
+    PollingUndo {
+        id: 4,
+        from: DaemonPollingState::Paused,
+        to: DaemonPollingState::Polling,
+        undo_until_ms: 9_000,
+        undo_ms: 8_000,
+    }
 }
 
 fn cooldown() -> Cooldown {
@@ -299,6 +310,40 @@ impl sc::daemon_control::Server for FakeSwarm {
         _results: sc::daemon_control::RequestShutdownResults,
     ) -> capnp::Result<()> {
         self.record("request_shutdown".to_owned());
+        Ok(())
+    }
+
+    async fn change_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::ChangePollingParams,
+        mut results: sc::daemon_control::ChangePollingResults,
+    ) -> capnp::Result<()> {
+        let state = from_capnp_polling(params.get()?.get_state()?);
+        self.record(format!("change_polling {state:?}"));
+        // Fill the id in either case, so a client that skips the flag is caught.
+        results.get().set_changed(state != DaemonPollingState::Paused);
+        results.get().set_id(4);
+        Ok(())
+    }
+
+    async fn undo_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::UndoPollingParams,
+        _results: sc::daemon_control::UndoPollingResults,
+    ) -> capnp::Result<()> {
+        self.record(format!("undo_polling {}", params.get()?.get_id()));
+        Ok(())
+    }
+
+    async fn polling_undo(
+        self: Rc<Self>,
+        _params: sc::daemon_control::PollingUndoParams,
+        mut results: sc::daemon_control::PollingUndoResults,
+    ) -> capnp::Result<()> {
+        let mut out = results.get();
+        out.set_state(sc::PollingState::Stopped);
+        out.set_found(matches!(self.limits, Limits::Reached));
+        write_polling_undo(out.init_undo(), &polling_undo());
         Ok(())
     }
 }
@@ -577,6 +622,45 @@ async fn the_daemon_control_calls_reach_the_daemon() {
             "request_shutdown"
         ]
     );
+}
+
+#[tokio::test]
+async fn an_undoable_change_of_the_polling_state_answers_its_id_only_when_the_state_changed() {
+    // Setup
+    let swarm = FakeSwarm::new(Limits::Clear);
+    let service = swarm.client();
+
+    // Execute
+    let ids = LocalSet::new()
+        .run_until(async {
+            let stopped = rpc_change_polling(&service, DaemonPollingState::Stopped).await.expect("stop");
+            let paused = rpc_change_polling(&service, DaemonPollingState::Paused).await.expect("pause");
+            rpc_undo_polling(&service, 4).await.expect("undo");
+            [stopped, paused]
+        })
+        .await;
+
+    // Assert
+    assert_eq!(ids, [Some(4), None]);
+    assert_eq!(*swarm.asked.borrow(), ["change_polling Stopped", "change_polling Paused", "undo_polling 4"]);
+}
+
+#[tokio::test]
+async fn the_state_in_force_reads_with_the_change_to_undo_or_none() {
+    // Setup
+    let services = [Limits::Reached, Limits::Clear].map(|limits| FakeSwarm::new(limits).client());
+
+    // Execute
+    let undos = LocalSet::new()
+        .run_until(async {
+            let found = rpc_polling_undo(&services[0]).await.expect("found");
+            (found, rpc_polling_undo(&services[1]).await.expect("none"))
+        })
+        .await;
+
+    // Assert
+    let stopped = DaemonPollingState::Stopped;
+    assert_eq!(undos, ((stopped, Some(polling_undo())), (stopped, None)));
 }
 
 #[tokio::test]

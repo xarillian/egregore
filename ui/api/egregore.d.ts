@@ -50,9 +50,39 @@ export interface DaemonRead {
   error: string | null;
 }
 
-/** Whether egregore's daemon runs, and whether it polls, is paused, or is stopped. Read every 2 seconds, and mods
- *  re-render when it changes. A copy in a pane reads it for its space, and a copy outside every tab for this computer. */
-export function daemon(): DaemonRead & { polling: "polling" | "paused" | "stopped" | null };
+/** "polling" after Play, "paused" after Pause, and "stopped" after Stop. */
+export type DaemonState = "polling" | "paused" | "stopped";
+
+/** A change of the daemon that `undo` can still take back. A change to "polling" waits until `undo_until`. Any other
+ *  change is already in force. */
+export interface DaemonChange {
+  /** What `undo` takes. */
+  id: string;
+  from: DaemonState;
+  to: DaemonState;
+  /** When the undo time ends, in milliseconds since the epoch. */
+  undo_until: number;
+  /** The full undo time, in milliseconds. */
+  undo_ms: number;
+}
+
+/** Whether egregore's daemon runs, and whether it polls, is paused, or is stopped. Read every 2 seconds and after
+ *  `setDaemon`, and mods re-render when it changes. A copy in a pane reads it for its space, and a copy outside every
+ *  tab for this computer. */
+export function daemon(): DaemonRead & {
+  polling: DaemonState | null;
+  /** Agents that were asked to stop and are still on their step. 0 unless `polling` is "stopped". */
+  stopping: number;
+  /** Agents that were asked to stop and now rest. 0 unless `polling` is "stopped". */
+  stopped: number;
+  /** The last change made with `setDaemon`, while `undo` can take it back. */
+  change: DaemonChange | null;
+};
+
+/** Plays, pauses, or stops the daemon. Pause and Stop apply at once, and Play when the undo time ends, `undo_secs` in the
+ *  machine config. `undo` takes the change back with the id. The id is null when the daemon was already in that state,
+ *  and a Play that waits is dropped then. It rejects for the same reasons as `reply`. */
+export function setDaemon(state: DaemonState): Promise<{ id: string | null }>;
 
 export type AuthorRole =
   | "servitor" | "aeon" | "archon" | "operator" | "swarm" | "factory" | "bridge" | "system";
@@ -156,7 +186,7 @@ export function answer(attachment: string, answer: BoardAnswer): Promise<{ id: s
 /** Adds a reaction, which the board gets at once. `undo` takes it back during the undo time. */
 export function react(target: { thread: string } | { message: string }, reaction: ReactionKind): Promise<{ id: string }>;
 
-/** Takes back a held answer or reaction, or drops one that was not applied. */
+/** Takes back a held answer or reaction, or a change of the daemon, or drops an answer that was not applied. */
 export function undo(id: string): Promise<null>;
 
 /** Holds an answer that was not applied for a new undo time. */

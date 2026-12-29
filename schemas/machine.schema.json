@@ -1632,7 +1632,7 @@
     },
     "undo_secs": {
       "default": 8,
-      "description": "Seconds the daemon holds a reply or an answer from the window before it applies it, so that the operator can\nundo it.",
+      "description": "Seconds the daemon holds a reply, an answer, or Play from the window before it applies it, so that the operator\ncan undo it. Pause and Stop from the window apply at once, and can be undone for as long.",
       "format": "uint64",
       "maximum": 10,
       "minimum": 5,

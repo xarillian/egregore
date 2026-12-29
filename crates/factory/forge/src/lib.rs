@@ -10,6 +10,8 @@ pub mod http;
 pub mod linear;
 
 #[cfg(test)]
+mod pickup_tests;
+#[cfg(test)]
 mod round_trip_tests;
 
 #[cfg(test)]

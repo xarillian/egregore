@@ -278,6 +278,8 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
                 "iid": 7,
                 "title": "Fix 7",
                 "sha": "sha-7",
+                "source_project_id": 1,
+                "target_project_id": 1,
                 "source_branch": "egregore/issue-7",
                 "target_branch": "main",
                 "labels": [],
@@ -336,6 +338,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             body: String::new(),
             label_actors: Vec::new(),
             mergeable: Mergeability::Clean,
+            origin: egregore_factory_rules::ports::PullRequestOrigin::SameRepository,
             unresolved_threads: true,
         }]
     );

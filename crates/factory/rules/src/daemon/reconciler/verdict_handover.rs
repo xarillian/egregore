@@ -102,24 +102,21 @@ pub fn format_verdict_message(notice: &VerdictNotice) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::{VerdictHandover, VerdictNotice, format_verdict_message};
-    use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::{HoldReason, SlotUse};
-    use crate::daemon::world::testing::fingerprint_factory_work;
+    use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorldDiff, WorldSnapshot,
         WorldView,
     };
     use crate::ports::{
-        Approval, Checkout, CommitStatus, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusVerdict,
-        TerminalActivity, TerminalInfo,
+        Checkout, CommitStatus, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
     };
 
     const ONE_CLAUDE_SLOT: &str = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
@@ -129,22 +126,7 @@ mod tests {
     }
 
     fn pull_request() -> OpenPullRequest {
-        OpenPullRequest {
-            lints: None,
-            number: 106,
-            approval: Approval::None,
-            title: "Fix 106".to_owned(),
-            head_sha: "abc123".to_owned(),
-            head_ref: "egregore/issue-106".to_owned(),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci: HeadCi::Passed,
-            review_triage: None,
-            body: String::new(),
-            label_actors: Vec::new(),
-            mergeable: Mergeability::Clean,
-            unresolved_threads: false,
-        }
+        OpenPullRequest { head_sha: "abc123".to_owned(), ..passed_pr(106, "egregore/issue-106") }
     }
 
     fn worktree(number: u64) -> PathBuf {
@@ -156,29 +138,10 @@ mod tests {
         let checkout =
             Checkout { path: worktree(106), branch: pr.head_ref.clone(), head: pr.head_sha.clone(), fingerprint: None };
         ProjectWorld {
-            lint_reports: Observed::Fresh(Default::default()),
-            lints: LintRequirement::NotRequired,
-            repo: repo(),
-            spec_enabled: false,
-            ci: CiConfig::default(),
-            triage_on_fail: TriageOnFail::default(),
-            auto_merge: AutoMergeMode::Off,
-            default_branch: "main".to_owned(),
-            forge: ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            maintainer: "acme".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(vec![pr]),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(vec![checkout]),
-            comments: Observed::Fresh(Vec::new()),
-            stacked_prs: Observed::Skipped,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
             triage_statuses: Observed::Fresh(BTreeMap::from([(106, status)])),
+            ..empty_project(repo())
         }
     }
 
@@ -303,11 +266,7 @@ mod tests {
             pr_number: 106,
             head_sha: "abc123".to_owned(),
             status: CommitStatus {
-                verdict: StatusVerdict {
-                    state: state.to_owned(),
-                    description: description.to_owned(),
-                    creator: Some("github-actions[bot]".to_owned()),
-                },
+                verdict: ci_verdict(state, description),
                 target_url: target_url.to_owned(),
                 created_at_epoch_secs: 0,
             },

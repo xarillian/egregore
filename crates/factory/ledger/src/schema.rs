@@ -111,6 +111,14 @@ CREATE TABLE IF NOT EXISTS fingerprints (
     PRIMARY KEY (repo, tracker_kind, issue)
 );
 
+CREATE TABLE IF NOT EXISTS pull_request_fingerprints (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
+    minted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, pr_number)
+);
+
 CREATE TABLE IF NOT EXISTS resolutions (
     repo TEXT NOT NULL,
     issue TEXT NOT NULL,
@@ -317,7 +325,7 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
     }
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
-         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0)",
+         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0)",
         [],
     )
     .db()?;

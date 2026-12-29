@@ -76,7 +76,7 @@ A reply or an answer from the window does not reach the board at once. `FeedView
 
 `egregore-divining-rank::rank(threads, attention, weights, now_epoch_secs)` is a pure function that returns `RankedThread` entries sorted by score descending, then `last_activity_at` descending, then ascending thread ID.
 
-Default weights in `crates/foundation/contracts/src/rank_weights.rs`:
+Default weights in `crates/divining/domain/src/weights.rs`:
 
 | Weight | Default | Role |
 |---|---|---|

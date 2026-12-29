@@ -14,6 +14,7 @@ use egregore_factory_rules::daemon::effect::{
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
+use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
     LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet,
@@ -159,8 +160,17 @@ pub fn observe_world(
     let mut snapshot = WorldSnapshot { projects: world_projects, terminals, current_hour, now_epoch_secs };
     let diff = WorldDiff::compute(&previous, &snapshot);
     let ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
+    let overlay = PassOverlay::default();
+    if resources.includes(Resource::PickupIssues) {
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let passing = read_after_ledger(&view, projects, deps, policy, read_pickup_issues)?;
+        for (world, passing) in snapshot.projects.iter_mut().zip(passing) {
+            world.pickup_issues = passing;
+        }
+    }
     if resources.includes(Resource::TriageStatuses) {
-        let statuses = read_triage_statuses(config, projects, deps, policy, (&snapshot, &diff, &ledger))?;
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let statuses = read_after_ledger(&view, projects, deps, policy, read_triage_statuses)?;
         for (world, statuses) in snapshot.projects.iter_mut().zip(statuses) {
             world.triage_statuses = statuses;
         }
@@ -191,29 +201,70 @@ fn report_read_errors(
     }
 }
 
-/// Reads the `Review triage` status of each project's open pull request heads whose ready agent may not have heard the
-/// verdict: the listing shows none, or one other than the last handed over. It runs after the ledger, which holds both
-/// the fingerprints that find the agent and the verdicts already handed over, and asks the forge nowhere else.
-fn read_triage_statuses(
-    config: &DaemonConfig,
+/// Reads one slice of every project at the same time, with `view` holding the ledger, and returns the slices in the
+/// order of `projects`.
+fn read_after_ledger<T: Send>(
+    view: &WorldView<'_>,
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     policy: ReadPolicy,
-    (snapshot, diff, ledger): (&WorldSnapshot, &WorldDiff, &LedgerSnapshot),
-) -> Result<Vec<Observed<BTreeMap<u64, CommitStatus>>>> {
-    let overlay = PassOverlay::default();
-    let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
-    let mut read = Vec::with_capacity(projects.len());
-    for (project, world) in projects.iter().zip(&snapshot.projects) {
-        let mut errors = Vec::new();
-        let statuses = match world.open_prs.as_ref() {
-            Some(open_prs) => record_slice(READ_TRIAGE_STATUS, triage_statuses(&view, project, open_prs), &mut errors),
-            None => Observed::Skipped,
-        };
+    read: ReadAfterLedger<T>,
+) -> Result<Vec<Observed<T>>> {
+    let results = std::thread::scope(|scope| {
+        let worlds = projects.iter().zip(&view.snapshot.projects);
+        let reads: Vec<_> = worlds
+            .map(|(project, world)| {
+                scope.spawn(move || {
+                    let mut errors = Vec::new();
+                    (read(view, project, world, &mut errors), errors)
+                })
+            })
+            .collect();
+        let joined = reads.into_iter().map(|read| {
+            read.join().unwrap_or_else(|_| {
+                let mut errors = Vec::new();
+                let err = Error::Io(std::io::Error::other("project mirror thread panicked"));
+                (record_failure("refresh project mirror", err, &mut errors), errors)
+            })
+        });
+        joined.collect::<Vec<_>>()
+    });
+    let mut slices = Vec::with_capacity(results.len());
+    for (project, (slice, errors)) in projects.iter().zip(results) {
         report_read_errors(deps, policy, &project.repo, errors)?;
-        read.push(statuses);
+        slices.push(slice);
     }
-    Ok(read)
+    Ok(slices)
+}
+
+type ReadAfterLedger<T> =
+    fn(&WorldView<'_>, &ProjectHandle<'_>, &ProjectWorld, &mut Vec<(&'static str, Error)>) -> Observed<T>;
+
+/// Reads which issues of the open pull requests that need a repair pass the project's `[pickup]`. The fingerprints in
+/// the ledger spare a pull request the check.
+fn read_pickup_issues(
+    view: &WorldView<'_>,
+    project: &ProjectHandle<'_>,
+    world: &ProjectWorld,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<BTreeSet<IssueId>> {
+    let passing = project.tracker.issues_passing_pickup(&issues_to_check(view, world));
+    record_slice("check issues against pickup", passing, errors)
+}
+
+/// Reads the `Review triage` status of the project's open pull request heads whose ready agent may not have heard the
+/// verdict: the listing shows none, or one other than the last handed over. The ledger holds both the fingerprints that
+/// find the agent and the verdicts already handed over.
+fn read_triage_statuses(
+    view: &WorldView<'_>,
+    project: &ProjectHandle<'_>,
+    world: &ProjectWorld,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<BTreeMap<u64, CommitStatus>> {
+    match world.open_prs.as_ref() {
+        Some(open_prs) => record_slice(READ_TRIAGE_STATUS, triage_statuses(view, project, open_prs), errors),
+        None => Observed::Skipped,
+    }
 }
 
 const READ_TRIAGE_STATUS: &str = "read review triage status";
@@ -361,6 +412,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         tracker: config.tracker.kind,
         default_branch_failure: Observed::Skipped,
         issues: Observed::Skipped,
+        pickup_issues: Observed::Skipped,
         closed_issues: Observed::Skipped,
         open_prs: Observed::Skipped,
         closed_prs: Observed::Skipped,
@@ -648,6 +700,7 @@ fn load_ledger_snapshot(
         nudges: load_nudges(deps, &snapshot.terminals)?,
         usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
         fingerprints: load_fingerprints(deps, snapshot)?,
+        pull_request_fingerprints: load_pull_request_fingerprints(deps, snapshot)?,
         handed_over_verdicts: pull_requests.handed_over_verdicts,
         reapproval_heads: pull_requests.reapproval_heads,
     })
@@ -688,6 +741,21 @@ fn load_fingerprints(
         let stored = deps.ledger.fingerprints(&project.repo, project.tracker);
         for (issue, fingerprint) in deps.check(Some(&project.repo), "read fingerprints", stored)? {
             fingerprints.insert((project.repo.clone(), issue), fingerprint);
+        }
+    }
+    Ok(fingerprints)
+}
+
+/// Reads the fingerprint stored for each pull request of every project.
+fn load_pull_request_fingerprints(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+) -> Result<BTreeMap<(RepoId, u64), Fingerprint>> {
+    let mut fingerprints = BTreeMap::new();
+    for ProjectWorld { repo, .. } in &snapshot.projects {
+        let stored = deps.ledger.pull_request_fingerprints(repo);
+        for (number, fingerprint) in deps.check(Some(repo), "read pull request fingerprints", stored)? {
+            fingerprints.insert((repo.clone(), number), fingerprint);
         }
     }
     Ok(fingerprints)

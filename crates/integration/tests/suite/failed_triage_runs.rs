@@ -244,6 +244,7 @@ fn pull_request_151() -> serde_json::Value {
         "number": 151,
         "title": "Fix 150",
         "headRefOid": PR_HEAD,
+        "isCrossRepository": false,
         "headRefName": "egregore/issue-150",
         "baseRefName": "main",
         "labels": { "nodes": [] },

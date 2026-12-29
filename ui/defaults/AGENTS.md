@@ -187,7 +187,8 @@ through them, `layout.switch {name}` picks one; `shared("layout")` is the
 shown one's name. The default is `main` ("egregore"). Its sidebar has
 search, the pages mods add, the spaces and the running agents (`sheet-side`,
 blocks with the prop `look: "pages"`). Its tabs (`sheet-tabs`) open the
-new-tab menu and remember the Files or Changes panel per space. Beside them,
+new-tab menu and remember the Files or Changes panel per space. Right of them,
+`daemon-buttons` has Stop, Play and Pause for egregore's daemon. Beside them,
 the active tab joins the terminal surface, with Files and Changes beside the
 panes when open. `sheet-pane` draws pane headers, with each folder's git
 branch, and the banner over the aeon's pane in a window wider than 860 px.
@@ -226,6 +227,21 @@ only when expanded. For either panel, put `bare` in the layout block's
 `"content": { "mod": "files", "props": { "bare": true } }` drops the
 panel's border, rounded corners and background so the layout's surface
 shows through. It uses a 32 pt header without a line beneath it.
+
+To add the daemon's buttons to another layout, put this block in a row, at least 42 px high. For your own buttons, name
+your mod there instead: it reads `daemon()` and calls `setDaemon`.
+
+```json
+{ "id": "daemon-buttons", "type": "block", "size": { "px": 144 }, "content": { "mod": "daemon-buttons" } }
+```
+
+`sheet-tabs` draws the window's own buttons at its right end. With other blocks right of it, give those buttons a block
+of their own, and `sheet-tabs` shows it where the window needs one:
+
+```json
+{ "id": "window-buttons", "type": "block", "hidden": true, "size": { "px": 120 },
+  "content": { "mod": "sheet-tabs", "props": { "look": "pages", "part": "window-buttons" } } }
+```
 
 Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
 `pane`, `workspace-chrome`, and `workspace-status` mods.
@@ -1493,14 +1509,15 @@ Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch
 ### The `egregore` module
 
 What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. A mod
-draws again when a value changes. Only `setPageCount` and the functions that change the board write anything.
+draws again when a value changes. Only `setPageCount`, `setDaemon`, and the functions that change the board write anything.
 
 - `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of
   the mod's own page.
 - `resolvedConfig(spaceId)`: the egregore config that applies to a space, as every setting in force by its dotted
   key, from the project's manifest and this computer's config, and in `sources` whether each comes from that file,
   from the `[defaults]` of this computer's config, or from egregore.
-- `daemon()` (`polling`: "polling", "paused" or "stopped"), `inbox()` (`threads`: the open threads of egregore's Inbox in
+- `daemon()` (`polling`: "polling", "paused" or "stopped"; `stopping` and `stopped`: how many agents that were asked to
+  stop are still on their step, and how many rest; `change`: the last `setDaemon`, while it can be undone), `inbox()` (`threads`: the open threads of egregore's Inbox in
   ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
   text).
 - `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step` and
@@ -1520,6 +1537,10 @@ draws again when a value changes. Only `setPageCount` and the functions that cha
   machine config) before it applies it, and `waitingAnswers()`, which only reads, lists what it holds. Each function
   that changes the board returns a promise that rejects with the reason, so always handle it. Call them from an event such as a click, never from `render`.
   The shipped `undo` mod draws the bar with the Undo button.
+- `setDaemon("polling" | "paused" | "stopped")` plays, pauses, or stops this computer's daemon, for real: agents start,
+  or are asked to stop. Pause and Stop apply at once, and Play when the undo time ends. `undo(id)` takes the change back.
+  The id is null when nothing changed. It rejects as the board functions do. The shipped `daemon-buttons` mod draws
+  the three buttons.
 
 ## herdr-core (`hc`)
 

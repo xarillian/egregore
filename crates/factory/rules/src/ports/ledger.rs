@@ -188,6 +188,26 @@ pub trait LedgerStore: StateStore {
     /// Returns [`crate::error::Error::Database`] on query failure, or an error for a stored issue or fingerprint that does not parse.
     fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>>;
 
+    /// Stores `fingerprint` for pull request `pr_number` in `repo` unless one is stored already, and returns the stored
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_pull_request_fingerprint(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint>;
+
+    /// Returns every pull request fingerprint stored for `repo`, by pull request number.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure or for a stored fingerprint that does not parse.
+    fn pull_request_fingerprints(&self, repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>>;
+
     /// Returns prior CI repair attempts recorded for `(repo, pr_number, head_sha)`.
     ///
     /// # Errors

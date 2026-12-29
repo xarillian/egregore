@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use egregore_factory_rules::config::TriageOnFail;
 use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
@@ -121,11 +123,31 @@ impl IssueTracker for LinearAdapter {
         self.send_issue_update(&raw, &input, &format!("closing {} as already solved", raw.identifier))
     }
 
+    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let numbers = issues.iter().map(issue_number).collect::<Result<Vec<u64>>>()?;
+        if numbers.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let (team_key, project_id) = (self.listed_team()?, self.pickup_project_id()?);
+        let maintainer = self.maintainer.as_deref();
+        let filter =
+            pickup::passing_issues_filter(&self.pickup, team_key, &numbers, maintainer, project_id.as_deref())?;
+        let Some(filter) = filter else {
+            return Ok(BTreeSet::new());
+        };
+        let query = r"
+            query($filter: IssueFilter!) {
+              issues(first: 100, filter: $filter) { nodes { identifier } }
+            }
+        ";
+        let data: LinearIdentifiersData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
+        let listed = data.issues.nodes.into_iter().map(|node| IssueId::Linear(node.identifier));
+        // Another team's issue may share a number with one of this team's.
+        Ok(listed.filter(|id| issues.contains(id)).collect())
+    }
+
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
-        let team_key = self
-            .team_key
-            .as_deref()
-            .ok_or_else(|| Error::Tracker("tracker.team_key is required to list open Linear issues".to_owned()))?;
+        let team_key = self.listed_team()?;
         let query = r"
             query($filter: IssueFilter!) {
               issues(first: 100, filter: $filter) {
@@ -310,4 +332,19 @@ impl IssueTracker for LinearAdapter {
     fn list_blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
         self.blocking_relations(finished)
     }
+}
+
+impl LinearAdapter {
+    fn listed_team(&self) -> Result<&str> {
+        self.team_key
+            .as_deref()
+            .ok_or_else(|| Error::Tracker("tracker.team_key is required to list open Linear issues".to_owned()))
+    }
+}
+
+/// Returns the number in an identifier such as `OPS-12`.
+fn issue_number(id: &IssueId) -> Result<u64> {
+    let identifier = LinearAdapter::require_identifier(id)?;
+    let number = identifier.rsplit_once('-').and_then(|(_, number)| number.parse().ok());
+    number.ok_or_else(|| Error::Tracker(format!("Linear identifier `{identifier}` ends in no issue number")))
 }

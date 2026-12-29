@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use egregore_config::strata::StrataModel;
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::{HarnessLauncher, LogBlock, LogRecord, LogTone, StructuredLog, TerminalInfo};
+use egregore_contracts::{HarnessLauncher, LogRecord, LogTone, StructuredLog, TerminalInfo};
 
 use super::{StrataServer, Tended, Tending};
 
@@ -122,17 +122,7 @@ impl<'a, E: StrataEntries, L: HarnessLauncher, G: StructuredLog> StrataKeeper<'a
     }
 
     fn emit_strata(&self, tone: LogTone, verb: &str, sentence: String) -> Result<()> {
-        let record = LogRecord {
-            seq: 0,
-            timestamp: String::new(),
-            verb: verb.to_owned(),
-            text: sentence.clone(),
-            sentences: vec![sentence],
-            tone,
-            block: LogBlock::None,
-            next_pass: None,
-        };
-        self.log.emit(&record)
+        self.log.emit(&LogRecord::sentence(tone, verb, sentence))
     }
 
     fn tend_one(&self, entry: &StrataModel, terminals: &[TerminalInfo], occasion: Occasion) -> Result<()> {

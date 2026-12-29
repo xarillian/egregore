@@ -178,21 +178,22 @@ impl Slots {
 
     /// Decides how work carrying `fingerprint` on `branch` reaches its agent: a delivery to a ready agent, or a launch
     /// in the checkout of `branch` carrying the fingerprint on a free `implementation` entry when no agent is alive.
-    /// Returns `None` while the work has to wait, which [`Slots::hand_over_state`] explains, or while `branch` is checked
-    /// out nowhere.
+    /// `missing` says what happens while `branch` is checked out nowhere. Returns `None` while the work has to wait, which
+    /// [`Slots::hand_over_state`] explains, and takes no slot then.
     pub(crate) fn hand_over<'a>(
         &mut self,
         world: &WorldView<'a>,
         repo: &RepoId,
         fingerprint: &Fingerprint,
         branch: &str,
+        missing: MissingCheckout,
     ) -> Option<BranchHandover<'a>> {
         match reach(world, repo, fingerprint, branch).ok()?? {
             Reach::Deliver(terminal) => Some(BranchHandover::Deliver(terminal)),
+            Reach::Launch(None) if missing == MissingCheckout::Waits => None,
             Reach::Launch(checkout) => {
-                let checkout = checkout?.to_path_buf();
                 let entry = self.take(world, Role::Implementation, repo).ok()?;
-                Some(BranchHandover::Launch(checkout, entry))
+                Some(BranchHandover::Launch(checkout.map(Path::to_path_buf), entry))
             }
         }
     }
@@ -363,8 +364,16 @@ pub(crate) enum HandOverState {
 pub(crate) enum BranchHandover<'a> {
     /// Deliver the work to the ready agent in this terminal through [`Slots::deliver`].
     Deliver(&'a TerminalInfo),
-    /// Launch an agent in this checkout on this `implementation` entry.
-    Launch(PathBuf, PoolEntry),
+    /// Launch an agent on this `implementation` entry, in this checkout or, with none, in a worktree the launch opens.
+    Launch(Option<PathBuf>, PoolEntry),
+}
+
+/// What work for an agent does while its branch is checked out nowhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MissingCheckout {
+    Waits,
+    /// The launch opens a worktree for the branch.
+    Opens,
 }
 
 /// Why a message to an idle agent, or a launch on one role pool entry, waits for a later pass.
@@ -518,16 +527,16 @@ fn entry_holders<'w, 'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::{HarnessSlots, HoldReason, RoleSlots, SkippedEntry, SlotUse, Slots, harness_slots, role_slots};
     use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE};
-    use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
+    use crate::config::TrackerKind;
     use crate::daemon::reconciler::forecast_dispatch;
     use crate::daemon::roles::Role;
     use crate::daemon::work_state::Condition;
+    use crate::daemon::world::testing::empty_project;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
         WorldDiff, WorldSnapshot, WorldView,
@@ -587,34 +596,14 @@ mod tests {
     impl World {
         fn new(config: DaemonConfig, open_prs: Vec<OpenPullRequest>, terminals: Vec<TerminalInfo>) -> Self {
             let project = ProjectWorld {
-                lint_reports: Observed::Fresh(Default::default()),
-                lints: LintRequirement::NotRequired,
-                repo: green(),
-                spec_enabled: false,
-                ci: crate::config::CiConfig::default(),
-                triage_on_fail: crate::config::TriageOnFail::default(),
-                auto_merge: AutoMergeMode::Off,
-                default_branch: "main".to_owned(),
-                forge: ForgeKind::GitHub,
-                tracker: TrackerKind::GitHub,
-                maintainer: "acme".to_owned(),
-                default_branch_failure: Observed::Fresh(None),
-                issues: Observed::Fresh(Vec::new()),
-                closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(open_prs),
-                closed_prs: Observed::Fresh(Vec::new()),
-                worktrees: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(vec![Checkout {
                     path: PathBuf::from(WORKTREE),
                     branch: BRANCH.to_owned(),
                     head: "h".to_owned(),
                     fingerprint: None,
                 }]),
-                comments: Observed::Fresh(Vec::new()),
-                stacked_prs: Observed::Skipped,
-                merge_state: Observed::Skipped,
-                failed_runs: Observed::Skipped,
-                triage_statuses: Observed::Skipped,
+                ..empty_project(green())
             };
             Self {
                 config,
