@@ -394,6 +394,9 @@ fn check_template(template: &Template, found: std::result::Result<FoundTemplate,
             format!("{source} holds an `{AGENT_TAG}` tag, so the agent it names skips every signed comment. Remove it"),
         );
     }
+    if *template != COMMENT_SIGNATURE && found.text().trim().is_empty() {
+        return DoctorFinding::warn(check, format!("{source} is empty, and egregore uses it. Fill it in or remove it"));
+    }
     let unfilled = found.unfilled_placeholders();
     if unfilled.is_empty() {
         DoctorFinding::pass(check, source.to_string())

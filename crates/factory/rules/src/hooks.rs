@@ -157,21 +157,22 @@ pub fn validate_pr_body(body: &str, head_ref: &str, tracker: &TrackerConfig, rul
             .push("Run `egregore template show pull-request` to read the template, and keep its headings".to_owned());
     }
 
-    if body.contains('\u{2014}') {
+    let written = without_headings_of(body, rules.template.text());
+    if written.contains('\u{2014}') {
         violations.push("PR body contains an em dash; use a period or comma instead".to_owned());
     }
-    if body.contains(['\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}']) {
+    if written.contains(['\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}']) {
         violations.push("PR body contains curly quotes; use straight quotes only".to_owned());
     }
 
-    let prose = strip_code_spans_and_blocks(body);
+    let prose = strip_code_spans_and_blocks(&written);
     for word in BANNED_AI_WORDS {
         if contains_word_case_insensitive(&prose, word) {
             violations.push(format!("PR body contains banned AI phrase `{word}`"));
         }
     }
     for breadcrumb in DEAD_BREADCRUMBS {
-        if body.contains(breadcrumb) {
+        if written.contains(breadcrumb) {
             violations.push(format!("PR body references ephemeral breadcrumb `{breadcrumb}`"));
         }
     }
@@ -201,6 +202,16 @@ fn missing_headings<'a>(body: &str, template: &'a str) -> Vec<&'a str> {
     missing
 }
 
+/// Returns `body` without the headings that `template` has. The body must keep those as the project wrote them, so the
+/// `humanize` rules do not apply to them.
+fn without_headings_of(body: &str, template: &str) -> String {
+    let kept = markdown_headings(template);
+    let is_kept = |line: &str| {
+        heading_in(line.trim()).is_some_and(|heading| kept.iter().any(|name| name.eq_ignore_ascii_case(heading)))
+    };
+    body.lines().filter(|line| !is_kept(line)).collect::<Vec<_>>().join("\n")
+}
+
 /// Text in which `#` starts no heading.
 enum Unrendered<'a> {
     /// A code block, which a line of at least as many of the same characters closes.
@@ -211,6 +222,7 @@ enum Unrendered<'a> {
 
 impl Unrendered<'_> {
     fn opened_by(line: &str) -> Option<Unrendered<'_>> {
+        let line = without_list_markers(line);
         if line.starts_with("<!--") {
             return (!line.contains("-->")).then_some(Unrendered::Comment);
         }
@@ -225,6 +237,19 @@ impl Unrendered<'_> {
             Self::Comment => line.contains("-->"),
         }
     }
+}
+
+/// Returns `line` without the list markers it starts with, such as `- ` or `2. `, behind which a code block can open.
+fn without_list_markers(line: &str) -> &str {
+    let mut rest = line;
+    while let Some(item) = rest
+        .strip_prefix(['-', '*', '+'])
+        .or_else(|| rest.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')']))
+        .filter(|item| item.starts_with([' ', '\t']))
+    {
+        rest = item.trim_start();
+    }
+    rest
 }
 
 /// Returns the run of at least three backticks or tildes that `line` starts with.
@@ -248,10 +273,14 @@ fn markdown_headings(markdown: &str) -> Vec<&str> {
             continue;
         }
         unrendered = Unrendered::opened_by(line);
-        let rendered = line.split_once("<!--").map_or(line, |(before, _)| before.trim_end());
-        headings.extend(parse_markdown_heading(rendered));
+        headings.extend(heading_in(line));
     }
     headings
+}
+
+/// Returns the text of the `#` heading that `line` is, without a comment that ends it.
+fn heading_in(line: &str) -> Option<&str> {
+    parse_markdown_heading(line.split_once("<!--").map_or(line, |(before, _)| before.trim_end()))
 }
 
 fn strip_code_spans_and_blocks(text: &str) -> String {
@@ -492,6 +521,23 @@ Revert the merge commit.
     }
 
     #[test]
+    fn a_heading_of_the_template_may_hold_what_the_humanize_rules_refuse_elsewhere() {
+        // Setup
+        let template = "# What\u{2019}s changed \u{2014} and why\n";
+        let rules =
+            BodyRules { template: project_template("typography", template), attribution: ModelAttribution::Refused };
+        let bodies = ["It was slow.", "It\u{2019}s fast \u{2014} now.", "# What\u{2019}s next"]
+            .map(|text| format!("Closes #42\n\n{template}\n{text}\n"));
+
+        // Execute
+        let verdicts = bodies.map(|body| validate_pr_body(&body, "", &TrackerConfig::default(), &rules));
+
+        // Assert
+        assert_eq!(verdicts[0], HookVerdict::Allow);
+        assert!(verdicts[1..].iter().all(|verdict| matches!(verdict, HookVerdict::Refuse(_))), "{verdicts:?}");
+    }
+
+    #[test]
     fn headings_in_code_blocks_and_html_comments_are_neither_required_nor_counted() {
         // Setup
         let unrendered = [
@@ -499,6 +545,8 @@ Revert the merge commit.
             "````\n```\n# Install\n````",
             "~~~\n```\n# Install\n~~~",
             "<!-- # Install -->",
+            "- ```sh\n  # Install\n  ```",
+            "2. - ~~~\n     # Install\n     ~~~",
             "<!--\n# Install\n-->",
         ];
         let rendered = ["# Install <!-- how -->", "```inline``` code\n# Install", "`<!--` opens nothing\n# Install"];
@@ -509,8 +557,8 @@ Revert the merge commit.
         let present = rendered.map(|text| missing_headings(text, "# Install").len());
 
         // Assert
-        assert_eq!(required, ["Why"; 5]);
-        assert_eq!((counted, present), ([1; 5], [0; 3]));
+        assert_eq!(required, ["Why"; 7]);
+        assert_eq!((counted, present), ([1; 7], [0; 3]));
     }
 
     proptest! {

@@ -8,7 +8,7 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
-use egregore_factory_rules::daemon_log::{DaemonLog, LedgerLog, StructuredDaemonLog};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId};
 use egregore_factory_rules::templates::COMMENT_SIGNATURE;
@@ -101,10 +101,22 @@ impl IssueCommand {
         commit_of(&self.checkout.root, &format!("origin/{}", self.checkout.config.default_branch))
     }
 
-    /// Returns what a comment on the issue ends with when an agent running `model` writes it.
-    fn signature(&self, model: Option<&str>) -> Result<CommentSignature> {
-        let template =
-            COMMENT_SIGNATURE.find(&template_scope(&self.checkout.root, self.checkout.config.forge.kind)?)?;
+    /// Returns what a comment on the issue ends with when an agent running `model` writes it. Logs a template that cannot
+    /// be read to `log` and uses the shipped one, as a daemon pass does, so the comment is still posted.
+    fn signature(&self, log: &dyn DaemonLog, model: Option<&str>) -> Result<CommentSignature> {
+        let scope = template_scope(&self.checkout.root, self.checkout.config.forge.kind)?;
+        let template = match COMMENT_SIGNATURE.find(&scope) {
+            Ok(found) => found,
+            Err(err) => {
+                let error = err.to_string();
+                log.record(&DaemonEvent::SourceFailed {
+                    repo: self.repo(),
+                    call: "read comment signature",
+                    error: &error,
+                })?;
+                COMMENT_SIGNATURE.as_shipped()
+            }
+        };
         Ok(CommentSignature::new(template.text(), model, AgentMarker::for_issue(&self.issue)))
     }
 
@@ -144,7 +156,7 @@ impl IssueRequest {
                 })
             }
             Self::BlockSpec(reason) => {
-                let signature = command.signature(model)?;
+                let signature = command.signature(log, model)?;
                 command.at_spec_desk(log, |desk| desk.block(command.repo(), command.issue(), reason, &signature))
             }
             Self::Resolve(comment) => command.resolve(log, &command.branch()?, comment),

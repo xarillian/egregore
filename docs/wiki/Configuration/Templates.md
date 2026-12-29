@@ -12,19 +12,21 @@ Three texts that egregore uses are files that a person can edit, for a project o
 | `snag` | `.agents/templates/snag.md` | `~/.config/egregore/templates/snag.md` |
 | `comment-signature` | `.agents/templates/comment-signature.md` | `~/.config/egregore/templates/comment-signature.md` |
 
-egregore uses the first file it finds, whole: the project's, then the machine's, then the one that it ships. A file that exists and cannot be read, such as a dangling symlink, is an error that names its path. egregore never goes on to the next place, because the person would not learn that it ignores their template.
+egregore uses the first file it finds, whole: the project's, then the machine's, then the one that it ships. A file that exists and cannot be read, such as a dangling symlink, is an error that names its path. So is a project's file that links out of its checkout, because a merged branch could point it at a secret of the machine. egregore never goes on to the next place, because the person would not learn that it ignores their template.
 
-To start from the text in use, print it to a file:
+To start from the text in use, print it to another file and move that into place:
 
 ```sh
-egregore template show snag > .agents/templates/snag.md
+egregore template show snag > /tmp/snag.md && mv /tmp/snag.md .agents/templates/snag.md
 ```
 
-`egregore template show <name> [--repo-path <path>]` prints only the template to stdout, and where it came from to stderr. `egregore diagnose` reports the source of each template, and warns about a placeholder that egregore does not fill in.
+Do not redirect into the template's own path. The shell empties that file first, so `egregore` would read an empty template and print nothing.
+
+`egregore template show <name> [--repo-path <path>]` prints only the template to stdout, and where it came from to stderr. `egregore diagnose` reports the source of each template, and warns about a placeholder that egregore does not fill in, and about an empty `pull-request` or `snag` template.
 
 ## Which checkout
 
-The pull request template comes from the checkout that the command works on, so a branch that changes it is checked against its own copy. The snag template and the comment signature come from the main checkout, because `.agents/` can be untracked, and because a branch that is not merged must not put text into another agent's prompt.
+The pull request template comes from the checkout that the command works on, so a branch that changes it is checked against its own copy. The snag template and the comment signature come from the main checkout, because `.agents/` can be untracked, and because a branch that is not merged must not put text into another agent's prompt. A merged change to the signature does reach every agent's prompt. To hold such a change for the maintainer, list `.agents/templates/` in `.agents/protected`.
 
 ## Placeholders
 
@@ -52,7 +54,7 @@ egregore replaces `{{name}}` with a value. It leaves a name that it does not kno
 | GitLab | `.gitlab/merge_request_templates/` | `Default.md` in any letter case |
 | Forgejo | the root, `.forgejo/`, `.gitea/`, `.github/`, `docs/` | `PULL_REQUEST_TEMPLATE.md`, then `pull_request_template.md` |
 
-`egregore pr open` and the `preflight` [[hook]] refuse a description that lacks a heading of the template. They compare names without regard to letter case or level, and ignore headings in code blocks and HTML comments. Every heading is required, so leave an optional one out of the template.
+`egregore pr open` and the `preflight` [[hook]] refuse a description that lacks a heading of the template. They compare names without regard to letter case or level, and ignore headings in code blocks and HTML comments. The `humanize` rules do not apply to a heading that the template has. Every heading is required, so leave an optional one out of the template.
 
 These limits apply:
 
@@ -76,7 +78,7 @@ Do not type an `egregore:agent` tag into the template. The agent that it names w
 
 ## Sandbox
 
-A [[Servitor sandbox|sandbox]] mounts the machine's templates directory read-only, with the targets of the symlinks in it. An edit reaches a running agent. The daemon lists the symlink targets when it starts, so restart it after you replace a template with a symlink. A templates directory created after an agent starts reaches the next agent.
+A [[Servitor sandbox|sandbox]] mounts the machine's templates directory read-only, with the targets of the symlinks in it. An edit reaches a running agent. The daemon lists the symlink targets when it starts, so restart it after you replace a template with a symlink. If the templates directory is itself a symlink, use absolute paths for the links in it. A templates directory created after an agent starts reaches the next agent.
 
 ## See also
 

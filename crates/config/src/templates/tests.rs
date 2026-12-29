@@ -186,6 +186,35 @@ fn a_dangling_symlink_is_an_error_that_names_the_template_and_never_the_next_pla
 }
 
 #[test]
+fn a_projects_template_may_link_inside_its_checkout_only_and_a_machines_anywhere() {
+    // Setup
+    let places = Places::new("links");
+    let outside = places.root.join("secrets.env");
+    fs::write(&outside, "TOKEN=1").expect("file outside");
+    let inside = places.write("docs/signature.md", "ours");
+    let link = |target: &Path, path: PathBuf| {
+        fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        symlink(target, path).expect("link");
+    };
+    link(&outside, places.project().join(".agents/templates/snag.md"));
+    link(&inside, places.project().join(".agents/templates/comment-signature.md"));
+    link(&outside, places.machine().join("pull-request.md"));
+
+    // Execute
+    let found = [SNAG, COMMENT_SIGNATURE, PULL_REQUEST]
+        .map(|template| template.find(&places.scope(ForgeKind::GitHub)).map(|found| found.text().to_owned()));
+
+    // Assert
+    let [snag, signature, pull_request] = found;
+    let refused = snag.expect_err("links out of the checkout").to_string();
+    assert!(refused.contains(".agents/templates/snag.md") && !refused.contains("TOKEN"), "{refused}");
+    assert_eq!(
+        (signature.expect("linked inside"), pull_request.expect("machine's")),
+        ("ours".into(), "TOKEN=1".into())
+    );
+}
+
+#[test]
 fn only_placeholders_that_egregore_does_not_fill_in_are_unfilled() {
     // Setup
     let places = Places::new("unfilled");
