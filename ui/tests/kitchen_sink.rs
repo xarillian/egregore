@@ -376,12 +376,18 @@ fn parse_events(tree: &str) -> BTreeSet<String> {
 /// Deterministic stub for the `egregore` host module, validated against `defaults/egregore.d.ts`.
 fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
     let answers = [
+        ("pages", json!([{ "mod": "inbox", "name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": 1 }])),
         ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
         ("daemon", json!({ "running": true, "error": null, "polling": "polling" })),
         ("inbox", json!({ "running": true, "error": null, "threads": [] })),
         ("thread", json!({ "running": true, "error": null, "thread": null })),
     ];
     let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));
+    let counts = state.clone();
+    module = module.function("setPageCount", move |_| {
+        counts.borrow_mut().called.insert("setPageCount".into());
+        Ok(HostValue::Null)
+    });
     for (name, value) in answers {
         let state = state.clone();
         module = module.function(name, move |_| {

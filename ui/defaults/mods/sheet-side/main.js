@@ -1,10 +1,11 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, settings, spaces, theme, window } from "herdr";
+import { agents, checking, layout, openOverlay, props, run, settings, spaces, theme, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
-import { SidebarMenu, formatShortcut, icon } from "./menus.js";
+import { SidebarMenu, icon, iconButton, openMachines, paletteHint } from "./menus.js";
+import { PagesSidebar } from "./pages.js";
 import { SpaceList } from "./spaces.js";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+import { SIDEBAR, defaultWidth, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -12,7 +13,9 @@ export default class SheetSide extends View {
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
     const persist = !checking();
-    if (this.part === "spaces") {
+    if (options?.look === "pages") {
+      this.pages = new PagesSidebar(this.part, cx, persist);
+    } else if (this.part === "spaces") {
       this.spaces = new SpaceList(cx, persist);
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
@@ -21,13 +24,11 @@ export default class SheetSide extends View {
   }
 
   button(t, id, glyph, label, action) {
-    return h_flex().id(id).size(26).flex_none().items_center().justify_center()
-      .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, 15));
+    return iconButton(t, id, label, action).size(26).text_color(t.dim).child(icon(glyph, 15));
   }
 
   search(t, mac, width) {
-    const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
+    const hint = paletteHint(mac);
     return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8)
       .bg(t.background).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
@@ -71,8 +72,6 @@ export default class SheetSide extends View {
   footer(t, narrow) {
     const machine = spaces().find(s => s.active)?.machine ?? null;
     const label = machine ?? "This computer";
-    const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
-      props: { menu: "machines" } });
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"));
     if (narrow) return h_flex().size_full().items_center().justify_center()
       .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
@@ -91,12 +90,6 @@ export default class SheetSide extends View {
     if (this.spaces.activeAt >= 0) this.scroll.scroll_to_item(this.spaces.activeAt);
   }
 
-  cancelSpaceDrag(cx) {
-    if (this.spaces.pressed === null) return;
-    this.spaces.pressed = this.spaces.over = null;
-    cx.notify();
-  }
-
   spaceList(t, narrow, mac, width) {
     const searchRow = mac && !narrow && !window()?.fullscreen;
     const allSpaces = spaces();
@@ -110,7 +103,7 @@ export default class SheetSide extends View {
     }
     return v_flex().size_full().min_h(0).text_size(15)
       .on_window_mouse_move((e, cx) => {
-        if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
+        if (e.pressed_button !== "left") this.spaces.cancelDrag(cx);
       })
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
       .child(this.heading(t, narrow ? "" : "Spaces").mt(1).mx(narrow ? 0 : 8)
@@ -123,7 +116,7 @@ export default class SheetSide extends View {
           this.revealSpace();
           cx.notify();
         })
-        .on_mouse_up("left", (_e, cx) => this.cancelSpaceDrag(cx))
+        .on_mouse_up("left", (_e, cx) => this.spaces.cancelDrag(cx))
         .children(spaceRows));
   }
 
@@ -149,9 +142,10 @@ export default class SheetSide extends View {
     if (this.menu) return this.menu.render(t);
     const root = layout();
     const node = findNode(root, SIDEBAR.id);
-    const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+    const width = node?.size?.px ?? defaultWidth(root);
     const narrow = !expanded(width);
     if (this.part === "top") rememberWidth(root, node);
+    if (this.pages) return this.pages.render(t, narrow);
     switch (this.part) {
       case "top": return this.top(t, narrow, window()?.platform === "macos", width);
       case "foot": return this.footer(t, narrow);

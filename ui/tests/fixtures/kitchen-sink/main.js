@@ -136,7 +136,7 @@ import {
   nextCommand,
   watchFolder,
 } from "herdr";
-import { resolvedConfig, daemon, inbox, thread } from "egregore";
+import { resolvedConfig, daemon, inbox, thread, pages, setPageCount } from "egregore";
 
 class ChildCard extends View {
   /** @param {import("gpui-shell").Props} props */
@@ -431,6 +431,8 @@ export default class KitchenSink extends View {
     void agents();
     void panes();
     setAgentOrder(["t1"]);
+    void pages();
+    setPageCount(1);
     void terminals();
     void resolvedConfig("s1");
     void daemon();
