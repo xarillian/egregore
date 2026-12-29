@@ -15,7 +15,6 @@ use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{
     CodeForge, IssueId, IssueTracker, LedgerStore, PullRequestOrigin, RepoId, WorktreeManager,
 };
-use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
@@ -466,10 +465,7 @@ fn gitlab(served: &SharedServed) -> std::io::Result<MockServer> {
         ("GET", p) if p.starts_with("/projects/acme%2Fapp/merge_requests/") && p.ends_with("/approvals") => {
             (200, r#"{"approved_by":[]}"#.to_owned())
         }
-        ("GET", p) if p.contains("/statuses?pipeline_id=1&") => (200, failed_statuses(served.failed_jobs.iter())),
-        ("GET", p) if p.contains("/statuses?name=Review%20triage") => {
-            (200, failed_statuses(served.failed_jobs.iter().filter(|name| **name == REVIEW_TRIAGE)))
-        }
+        ("GET", p) if p.contains("/statuses?") => (200, failed_statuses(&served.failed_jobs)),
         ("GET", p) if p.contains("/pipelines?") => (
             200,
             serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
@@ -478,7 +474,6 @@ fn gitlab(served: &SharedServed) -> std::io::Result<MockServer> {
         ("GET", p)
             if p.contains("/issues?")
                 || p.contains("/merge_requests?")
-                || p.contains("/statuses")
                 || p.contains("/notes?")
                 || p.contains("/discussions?") =>
         {
@@ -494,13 +489,13 @@ fn gitlab(served: &SharedServed) -> std::io::Result<MockServer> {
     })
 }
 
-fn failed_statuses<'a>(names: impl Iterator<Item = &'a &'static str>) -> String {
+fn failed_statuses(names: &[&str]) -> String {
     let failed = |name| {
         serde_json::json!({
             "id": 1, "name": name, "status": "failed", "description": HOLD, "created_at": FAILED_AT
         })
     };
-    names.map(failed).collect::<serde_json::Value>().to_string()
+    names.iter().map(failed).collect::<serde_json::Value>().to_string()
 }
 
 fn gitlab_merge_request(pr: &ServedPullRequest) -> serde_json::Value {
