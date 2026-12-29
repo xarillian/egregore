@@ -182,6 +182,10 @@ impl DaemonEvent<'_> {
             Self::StartupWarning { warning } => {
                 notice("warning", LogTone::Warning, format!("Startup warning: {warning}"))
             }
+            Self::AnswerNotApplied { thread, reason } => {
+                let line = format!("Did not apply the operator's answer on {thread}: {reason}");
+                notice("warning", LogTone::Warning, line)
+            }
             Self::RoleWithoutContext { repo, role } => {
                 notice("context", LogTone::Warning, describe_role_without_context(*repo, role))
             }
@@ -220,6 +224,11 @@ impl DaemonEvent<'_> {
             Self::DaemonPaused => {
                 let line = "Daemon paused (not polling). Run `egregore daemon run` to start polling.";
                 notice("paused", LogTone::Plain, line.to_owned())
+            }
+            Self::DaemonSetToStop => {
+                let line = "Daemon stopped (not polling), and asks working agents to end their turns. Run `egregore \
+                            daemon run` to continue them.";
+                notice("stopped", LogTone::Plain, line.to_owned())
             }
             Self::DaemonResumed => notice("resumed", LogTone::Plain, "Daemon polling resumed.".to_owned()),
             Self::PollingStopped { until } => {
@@ -315,16 +324,26 @@ impl DaemonEvent<'_> {
             Self::AgentNudged { notice } => {
                 let observation = &notice.observation;
                 let why = notice.stall.describe(observation);
-                agent_change(&observation.agent, agent_in, "nudged", why)
+                agent_change(&observation.agent, agent_in, "watch", "nudged", why)
             }
             Self::AgentStopped { report } => {
                 let observation = &report.observation;
                 let why = report.stall.describe(observation);
-                agent_change(&observation.agent, agent_in, "stopped", why)
+                agent_change(&observation.agent, agent_in, "watch", "stopped", why)
+            }
+            Self::AgentAskedToStop { agent } => agent_change(
+                agent,
+                agent_in,
+                "stop",
+                "asked to end its turn",
+                "its session and worktree stay".to_owned(),
+            ),
+            Self::AgentToldToContinue { agent } => {
+                agent_change(agent, agent_in, "stop", "told to continue", "it was asked to stop".to_owned())
             }
             Self::AgentPausedAtUsageLimit { pause, cooldown_ends_at } => {
                 let until = format!("{} usage limit, until {}", pause.agent.harness, local_time(*cooldown_ends_at));
-                agent_change(&pause.agent, agent_in, "paused", until)
+                agent_change(&pause.agent, agent_in, "watch", "paused", until)
             }
             Self::AeonPausedAtUsageLimit { pause, cooldown_ends_at } => {
                 let until = local_time(*cooldown_ends_at);
@@ -491,13 +510,19 @@ fn daemon_fault(call: String, error: &dyn std::fmt::Display) -> Recorded {
     Recorded::Fault { repo: None, call, error: error.to_string() }
 }
 
-fn agent_change(agent: &LabelledAgent, agent_in: &dyn Fn(&str) -> String, event: &str, why: String) -> Recorded {
+fn agent_change(
+    agent: &LabelledAgent,
+    agent_in: &dyn Fn(&str) -> String,
+    field: &str,
+    event: &str,
+    why: String,
+) -> Recorded {
     let work = match &agent.work {
         Work::Issue(issue) => issue.clone(),
         Work::PullRequest(number) => format!("PR {number}"),
     };
     let subject = Some(agent_in(&agent.terminal)).filter(|name| name.contains('/')).unwrap_or(work);
-    change(&agent.repo, subject, "watch", event.to_owned(), Some(why))
+    change(&agent.repo, subject, field, event.to_owned(), Some(why))
 }
 
 fn stage(transition: &IssueTransition) -> String {

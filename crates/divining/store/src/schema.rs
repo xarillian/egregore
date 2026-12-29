@@ -174,6 +174,21 @@ CREATE TABLE IF NOT EXISTS questions (
     answered_at INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS held_answers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL REFERENCES threads(id),
+    attachment_id TEXT REFERENCES attachments(id),
+    action_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('waiting', 'applied', 'not_applied')),
+    reaction_id INTEGER REFERENCES reactions(id) ON DELETE SET NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    undo_until_ms INTEGER NOT NULL,
+    undo_ms INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS one_waiting_answer_per_attachment
+    ON held_answers(attachment_id) WHERE state = 'waiting';
+
 CREATE VIEW IF NOT EXISTS open_approvals AS
 SELECT t.id AS thread_id, t.created_at AS at, t.author_id AS agent, t.title AS title, a.payload_json AS files
 FROM attachments a
@@ -324,6 +339,12 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     drop_attention_checkpoints(conn)?;
     move_spec_verdicts(conn)?;
     drop_weight_proposals(conn)?;
+    // Version 8 added `held_answers`, which `SCHEMA_SQL` creates.
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 8, 0)",
+        [],
+    )
+    .db()?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;

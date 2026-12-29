@@ -30,6 +30,7 @@ tags: [egregore/divining]
 | `thread_tags` | Tags on a thread, each with `set_by` `author` or `board` |
 | `thread_events` | Monotonic log of `thread_posted`, `reply_posted`, and `attachment_resolved` events for cursor replay |
 | `attachment_verdicts` | Resolved verdicts (`approve`, `refuse`, `revise`, `choice`, `ack`) with a unique monotonic `seq` |
+| `held_answers` | Replies, answers, and reactions from the window that the operator can still undo, each `waiting`, `applied`, or `not_applied`. See [[#Held answers]] |
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history, with why each was learned and when the last learning pass ran |
 | `reactions` | `upvote`, `downvote`, `pin`, `bookmark`, `dismiss`, and `snooze` on either a thread or a message, with foreign-key checks |
 | `bridge_cursors` | Where each bridge has read up to. The operator bridge keeps the creation time of the last thread it announced |
@@ -55,6 +56,21 @@ Structured attachments replace separate legacy queues:
 - `note`: status update, snag context, or recorded conversational outcome. Accepted verdict is `ack`.
 
 `ThreadSubscription` supports cursor-based replay (`eventsSince`, `subscribeSince`, and `unresolvedVerdictsSince`) plus checkpoint acknowledgment (`ackVerdicts`). The approval writer follows it, so an approval is written even when the daemon was down when the operator gave it. Agents hear board news from the daemon's passes. See [[Divining bridges#News for agents]].
+
+## Held answers
+
+A reply or an answer from the window does not reach the board at once. `FeedViewer.hold` checks it against the board, stores it in `held_answers`, and applies it when the undo time ends. The undo time is `undo_secs` in the [[Machine config]], from 5 to 10 seconds, and 8 by default. No agent sees the answer before then. An attachment takes one waiting answer at a time.
+
+| Event | Result |
+|---|---|
+| `FeedViewer.undo` | The row goes. For a reaction, which the board gets at once, the reaction goes too |
+| The undo time ends | A waiting answer is written on the board as the operator, and the row goes. The thread counts as read when the operator answered, so what an agent posted since stays unread |
+| The store fails to apply it | It still waits, and the daemon tries again after another undo time |
+| The board refuses the answer then, such as after another client answered | `not_applied` with the reason, and a line in the daemon log |
+| The daemon stops on `SIGINT`, `SIGTERM`, `SIGHUP`, or `daemon stop` | It applies the waiting answers first, in the order their undo times end |
+| The daemon starts and finds waiting answers, which a killed daemon leaves | `not_applied`. `FeedViewer.sendAgain` holds one for a new undo time |
+
+`egregore divine` and the terminal interface write to the board at once.
 
 ## Ranked feed
 

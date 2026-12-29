@@ -141,6 +141,9 @@
     6,
     18
   ],
+  "floating": [
+    { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "align": "center", "frame": "none" }
+  ],
   "children": [
     {
       "id": "sidebar",

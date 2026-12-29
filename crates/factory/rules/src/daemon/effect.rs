@@ -9,7 +9,7 @@ use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_messag
 use crate::daemon::reconciler::{BoardMail, VerdictNotice, format_verdict_message};
 use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
-use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause, stall_key};
+use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
@@ -159,6 +159,11 @@ impl SpecDenial {
 
 const SPEC_DENIED_MESSAGE: &str = include_str!("prompts/spec_denied_message.md").trim_ascii_end();
 
+/// The single line that asks an agent to finish its step and end its turn.
+pub const STOP_REQUEST_MESSAGE: &str = include_str!("prompts/stop_request_message.md").trim_ascii_end();
+/// The single line that tells an agent that was asked to stop to continue.
+pub const CONTINUE_MESSAGE: &str = include_str!("prompts/continue_message.md").trim_ascii_end();
+
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectKey {
@@ -212,6 +217,8 @@ pub enum MessagePurpose {
     SpecDenied(Box<SpecDenial>),
     Verdict(Box<VerdictNotice>),
     BoardMail(Box<BoardMail>),
+    /// The agent was asked to stop, and the daemon polls again.
+    Continue(Box<LabelledAgent>),
 }
 
 impl MessagePurpose {
@@ -229,6 +236,7 @@ impl MessagePurpose {
             Self::SpecDenied(denial) => denial.message(),
             Self::Verdict(notice) => format_verdict_message(notice),
             Self::BoardMail(mail) => mail.message(),
+            Self::Continue(_) => CONTINUE_MESSAGE.to_owned(),
         }
     }
 
@@ -246,11 +254,13 @@ impl MessagePurpose {
             Self::SpecDenied(denial) => &denial.repo,
             Self::Verdict(notice) => &notice.repo,
             Self::BoardMail(mail) => &mail.repo,
+            Self::Continue(agent) => &agent.repo,
         }
     }
 
     /// Returns the key that keeps the message from going out twice. Comments and board mail carry none, because the
-    /// executor records one key per comment or letter, and neither do verdicts, because the ledger keeps the last verdict handed over per head.
+    /// executor records one key per comment or letter, and neither do verdicts, because the ledger keeps the last
+    /// verdict handed over per head, nor the request to continue, because the executor removes the stop request.
     fn key(&self) -> Option<EffectKey> {
         match self {
             Self::CiRepair(candidate) => Some(repair_effect_key(candidate)),
@@ -262,7 +272,7 @@ impl MessagePurpose {
             Self::SpecReview(request) => Some(request.key()),
             Self::SpecDenied(denial) => Some(denial.key(SpecReturn::Message)),
 
-            Self::Verdict(_) | Self::BoardMail(_) => None,
+            Self::Verdict(_) | Self::BoardMail(_) | Self::Continue(_) => None,
         }
     }
 
@@ -301,6 +311,7 @@ impl MessagePurpose {
                 format!("review triage verdict {} on pull request #{}", notice.status.verdict.state, notice.pr_number)
             }
             Self::BoardMail(mail) => mail.describe(),
+            Self::Continue(_) => "the request to continue".to_owned(),
         }
     }
 }

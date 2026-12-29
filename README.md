@@ -14,8 +14,8 @@ See [the specification vault](docs/wiki/egregore.md) for the full spec on labels
 
 ## Pipeline
 
-1. **Workspace launch.** Running bare `egregore` opens egregore's window with the paused daemon's interface, with no polling or agent launches. Closing the window stops the daemon. On a machine without the window, the interface runs in a Herdr terminal. One of the interface's startup steps starts `egregore-aeon` in a pane beside it, in the same tab: to its right in a wide pane, below it in a tall one. The operator answers decisions, approvals, and spec reviews in the interface.
-2. **Daemon polling.** `egregore daemon run` switches a standby daemon in Herdr to polling (or starts a foreground polling loop when no daemon terminal is live). `egregore daemon pause` returns the daemon to standby at once. The pass in progress applies nothing more, and an issue triage verdict not yet posted is dropped. Running agents keep working.
+1. **Workspace launch.** Running bare `egregore` opens egregore's window with the paused daemon's interface. The paused daemon observes its projects but runs no pass, so it starts no servitor. Closing the window quits the daemon. On a machine without the window, the interface runs in a Herdr terminal. One of the interface's startup steps starts `egregore-aeon` in a pane beside it, in the same tab: to its right in a wide pane, below it in a tall one. The operator answers decisions, approvals, and spec reviews in the interface.
+2. **Daemon polling.** `egregore daemon run` switches a standby daemon in Herdr to polling (or starts a foreground polling loop when no daemon terminal is live). `egregore daemon pause` returns the daemon to standby at once: it starts, merges, and sends nothing, and running agents finish their work. `egregore daemon stop` also asks each working servitor to end its turn, and `daemon run` tells them to continue.
 3. **Issue triage.** On GitHub, an issue's status is its stage. While polling, the daemon triages open issues in `Todo` (`egregore triage issue`) when a slot is free, and claims each passing issue by moving it to `In progress`. Failing issues receive `egregore:under-specified`, a comment listing what is missing, and move to `Backlog`. GitLab uses stage labels, and Linear uses workflow states.
 4. **Dispatch.** The daemon polls configured repositories (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore issue resolve` closes the issue with `duplicate` and a comment showing where each criterion is met.
 5. **Hooks.** `egregore hook` blocks edits to guarded files, checks commit messages and pull request descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
@@ -69,6 +69,9 @@ Run `egregore <command> --help` for flags.
 | `egregore` | Open egregore's window with the paused daemon's interface, and the aeon beside it. |
 | `egregore daemon run` | Start polling and dispatching work, or resume a standby daemon in Herdr (`--once` for a single pass). |
 | `egregore daemon pause` | Pause a running daemon. The pass in progress stops before its next step. |
+| `egregore daemon stop` | Pause, and ask each working servitor to finish its step and end its turn. |
+| `egregore daemon resume <agent>` | Tell one agent that was asked to stop to continue. |
+| `egregore daemon quit` | End the daemon process. Agents keep running. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |
 | `egregore graph` | Draw each project's dependency graph for Herdr, and open it in a Herdr tab with `--herdr`. |
 | `egregore divine approval`, `ask`, `reply`, `post`, `list`, `show`, `verdict` | Ask for approvals and answers, put decisions on the operator's board, and read or rule on them. |

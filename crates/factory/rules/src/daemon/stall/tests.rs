@@ -14,8 +14,8 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
     ActivityMark, Checkout, CiFailure, CommitStatus, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest,
-    OpenRequest, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity,
-    TerminalInfo, UsageLimit,
+    OpenRequest, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 const NOW: u64 = 1_000_000;
@@ -170,6 +170,11 @@ impl Scene {
             since: minutes_ago(minutes),
         };
         self.ledger.activity.insert(mark.terminal.clone(), mark);
+        self
+    }
+
+    fn asked_to_stop(mut self) -> Self {
+        self.ledger.stop_requests.push(StopRequest::of(&self.terminal, minutes_ago(31)));
         self
     }
 
@@ -498,6 +503,19 @@ fn an_agent_still_stalled_a_window_after_its_nudge_is_stopped_with_a_report() {
     let key = intents[0].key.as_ref().expect("keyed");
     assert_eq!((key.kind, key.event.as_str()), (EffectKind::Stop, "no pull request"));
     assert!(stop(&Scene::implementing_agent("idle").nudged("no pull request", 30).intents()).is_some());
+}
+
+#[test]
+fn an_agent_asked_to_stop_is_neither_nudged_nor_stopped_however_long_it_rests() {
+    // Setup
+    let unnudged = Scene::implementing_agent("idle").asked_to_stop();
+    let nudged = Scene::implementing_agent("idle").nudged("no pull request", 31).asked_to_stop();
+
+    // Execute
+    let seen = [&unnudged, &nudged].map(|scene| (scene.verdict(), scene.intents().len()));
+
+    // Assert
+    assert_eq!(seen, [(Some(Verdict::Waiting), 0), (Some(Verdict::Waiting), 0)]);
 }
 
 #[test]
