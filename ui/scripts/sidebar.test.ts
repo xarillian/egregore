@@ -341,6 +341,23 @@ test("the card lists every limit with its reset time, and each role and archon w
   expect(fills(second)).toEqual(["40%", "0%", "12%"]);
 });
 
+test("a limit or a cooldown that ended since the daemon's last answer is gone, and a reset over a week away has its date", async () => {
+  // Setup
+  const world = workspace();
+  world.usage = [harness("claude", {
+    limits: [limit("five_hour", 100, NOON), limit("spend", 12, NOON + 30 * 24 * HOUR)],
+    cooldowns: [{ model: null, until: NOON }],
+  })];
+  const h = await sidebar(world);
+
+  // Execute
+  const [row, card] = [find(h.render(), "usage-claude"), h.card("claude")];
+
+  // Assert
+  expect(texts(row)).toEqual(["Claude Code", "12%"]);
+  expect(texts(card)).toEqual(["Claude Code", "Spend", "12%", "Resets Jan 28"]);
+});
+
 test("a click opens a harness's card under its row, Enter opens it at the pointer, and Escape closes it", async () => {
   // Setup
   const world = workspace();

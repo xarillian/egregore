@@ -5,7 +5,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { usage } from "egregore";
 import { closeOverlay, openOverlay, props } from "herdr";
 
-const HARNESSES = { claude: "Claude Code", antigravity: "Antigravity", codex: "Codex", pi: "pi" };
+const HARNESSES = { claude: "Claude Code", antigravity: "Antigravity", pi: "pi" };
 const ROLES = {
   spec: "Spec", implementation: "Implementation", aeon: "Aeon", other: "Bespoke or non-egregore",
   "ci-repair": "CI repair", "conflict-repair": "Conflict repair", "comment-handover": "Comment handover",
@@ -16,9 +16,11 @@ const LIMITS = {
   spend: { name: "Spend", inWords: "spending limit" },
 };
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const NEAR = 20 * 60 * 60 * 1000;
+const WEEK = 7 * 24 * 60 * 60 * 1000;
 
-export const harnessName = id => HARNESSES[id] ?? id;
+const harnessName = id => HARNESSES[id] ?? id;
 const roleName = ({ role, archon }) => archon ?? ROLES[role] ?? role;
 
 // The limit closest to running out.
@@ -27,11 +29,23 @@ const nearest = limits => limits.reduce((most, limit) => !most || limit.used > m
 // When the whole harness runs again. The cooldown of one model leaves it others to run.
 const cooldownEnd = harness => harness.cooldowns.find(cooldown => cooldown.model === null)?.until ?? null;
 
-// "14:05", or "Thu 14:05" when it is more than 20 hours away.
-function clock(at, now = Date.now()) {
+// The harnesses in use, without what has ended since the daemon last answered.
+function harnesses() {
+  const now = Date.now();
+  return usage().harnesses.map(harness => ({
+    ...harness,
+    limits: harness.limits.filter(limit => limit.resets_at === null || limit.resets_at > now),
+    cooldowns: harness.cooldowns.filter(cooldown => cooldown.until > now),
+  }));
+}
+
+// "14:05", "Thu 14:05" when it is more than 20 hours away, or "Jan 28" when it is more than a week away.
+function clock(at) {
   const date = new Date(at);
   const time = [date.getHours(), date.getMinutes()].map(part => String(part).padStart(2, "0")).join(":");
-  return at - now > NEAR ? `${WEEKDAYS[date.getDay()]} ${time}` : time;
+  const away = at - Date.now();
+  if (away > WEEK) return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+  return away > NEAR ? `${WEEKDAYS[date.getDay()]} ${time}` : time;
 }
 
 function amount(tokens) {
@@ -57,7 +71,7 @@ function reading(t, harness, folded, hovered) {
   const until = cooldownEnd(harness);
   if (until !== null) {
     // The folded sidebar has room for the time or the weekday, not both.
-    const text = folded ? clock(until).split(" ")[0] : `Until ${clock(until)}`;
+    const text = folded ? clock(until).replace(/ \d\d:\d\d$/, "") : `Until ${clock(until)}`;
     return [div().flex_none().text_size(folded ? 12 : 13).text_color(t.dim).child(text)];
   }
   const limit = nearest(harness.limits);
@@ -85,7 +99,7 @@ export class UsageRows {
   }
 
   list(t, folded, row) {
-    return usage().harnesses.flatMap(harness => {
+    return harnesses().flatMap(harness => {
       const { id } = harness;
       const shown = reading(t, harness, folded, this.hovered === id);
       if (folded && !shown) return [];
@@ -122,9 +136,8 @@ function limitLines(t, limit) {
 // The limits, with the name of each group of models over its own.
 function limitList(t, limits) {
   return limits.flatMap((limit, i) => {
-    const heads = limit.group && limit.group !== limits[i - 1]?.group;
-    const heading = div().pt(i === 0 ? 0 : 8).text_size(13).text_color(t.dim).child(limit.group ?? "");
-    return [...(heads ? [heading] : []), limitLines(t, limit)];
+    if (!limit.group || limit.group === limits[i - 1]?.group) return [limitLines(t, limit)];
+    return [div().pt(i === 0 ? 0 : 8).text_size(13).text_color(t.dim).child(limit.group), limitLines(t, limit)];
   });
 }
 
@@ -150,7 +163,7 @@ export class UsageCard {
   }
 
   render(t) {
-    const harness = usage().harnesses.find(harness => harness.id === this.id)
+    const harness = harnesses().find(harness => harness.id === this.id)
       ?? { limits: [], cooldowns: [], tokens: [] };
     return v_flex().id("usage-card").track_focus(this.focus).w_full().min_h(0).px(14).py(12).bg(t.popover)
       .text_size(15).line_height(1.4).text_color(t.foreground)

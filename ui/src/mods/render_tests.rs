@@ -191,14 +191,17 @@ fn held_row(id: u32, action: &str, choice: Option<&str>, state: &str, title: &st
             "choice": choice, "text": "", "state": state, "reason": reason, "undo_until": 0, "undo_ms": 8000 })
 }
 
+/// 2100-01-01T00:00:00Z in milliseconds, so that no limit or cooldown has ended.
+const ENDS: u64 = 4_102_444_800_000;
+
 /// Claude Code in cooldown with two limits, Antigravity with a limit for one group, and pi with only tokens.
 fn usage_of_harnesses() -> Value {
     let limit = |window: &str, group: Option<&str>, used: u32, resets_at: Option<u64>| json!({ "window": window, "group": group, "used": used, "resets_at": resets_at });
     let tokens =
         |role: &str, archon: Option<&str>, output: u64| json!({ "role": role, "archon": archon, "output": output });
     json!([
-        { "id": "claude", "limits": [limit("five_hour", None, 23, Some(90_000)), limit("week", None, 62, None)],
-          "cooldowns": [{ "model": null, "until": 90_000 }, { "model": "fable", "until": 90_000 }],
+        { "id": "claude", "limits": [limit("five_hour", None, 23, Some(ENDS)), limit("week", None, 62, None)],
+          "cooldowns": [{ "model": null, "until": ENDS }, { "model": "fable", "until": ENDS }],
           "tokens": [tokens("spec", None, 0), tokens("archon", Some("herald"), 41_000)] },
         { "id": "antigravity", "limits": [limit("week", Some("Gemini Models"), 40, None)], "cooldowns": [],
           "tokens": [] },
@@ -206,8 +209,8 @@ fn usage_of_harnesses() -> Value {
     ])
 }
 
-/// The `egregore` module of the shipped mods: the fixture's pages, a daemon that polls, three harnesses in use, and an answer of each kind
-/// that it holds.
+/// The `egregore` module of the shipped mods: the fixture's pages, a daemon that polls, three harnesses in
+/// use, and an answer of each kind that it holds.
 fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
     let pages = values["pages"].clone();
     let daemon = json!({ "running": true, "error": null, "polling": "polling" });
