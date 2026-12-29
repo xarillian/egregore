@@ -54,26 +54,9 @@ pub struct SwarmHandle {
 }
 
 impl SwarmHandle {
-    /// Asks the daemon for a pass and ends its rest, so the pass starts now instead of at the next interval.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`egregore_contracts::Error::Ipc`] if the swarm state cannot be written.
-    pub fn request_pass(&self) -> egregore_contracts::Result<()> {
-        self.state.request_pass()?;
-        self.shutdown.wake();
-        Ok(())
-    }
-
-    /// Hands a polling state that just came into force to `on_polling_change`.
-    pub(crate) fn report_polling(&self, state: DaemonPollingState, updated_at: u64) -> Result<()> {
-        self.on_polling_change.as_ref().map_or(Ok(()), |hook| hook(state, updated_at))
-    }
-}
-
-#[cfg(test)]
-impl SwarmHandle {
-    pub(crate) fn idle() -> Self {
+    /// Creates a handle that runs no agent and has no hook set, for servers in tests.
+    #[must_use]
+    pub fn idle() -> Self {
         Self {
             state: InMemorySwarmState::new(),
             log_hub: Arc::new(LogHub::new(1)),
@@ -90,6 +73,22 @@ impl SwarmHandle {
             now_epoch_secs: Arc::new(|| 100),
             persistent: None,
         }
+    }
+
+    /// Asks the daemon for a pass and ends its rest, so the pass starts now instead of at the next interval.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`egregore_contracts::Error::Ipc`] if the swarm state cannot be written.
+    pub fn request_pass(&self) -> egregore_contracts::Result<()> {
+        self.state.request_pass()?;
+        self.shutdown.wake();
+        Ok(())
+    }
+
+    /// Hands a polling state that just came into force to `on_polling_change`.
+    pub(crate) fn report_polling(&self, state: DaemonPollingState, updated_at: u64) -> Result<()> {
+        self.on_polling_change.as_ref().map_or(Ok(()), |hook| hook(state, updated_at))
     }
 }
 

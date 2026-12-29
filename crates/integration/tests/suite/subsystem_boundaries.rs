@@ -105,7 +105,8 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
         log_hub: Arc::clone(&hub),
         shutdown: shutdown.clone(),
         list_terminals: Arc::new(move || Ok(vec![term.clone()])),
-        ..idle_swarm()
+        now_epoch_secs: Arc::new(|| 200),
+        ..SwarmHandle::idle()
     };
     let graph_snap = DependencyGraph::from_relations(
         "acme/app",
@@ -196,26 +197,6 @@ async fn swarm_and_factory_rpc_servers_run_together_over_uds() {
     drop(fs::remove_dir_all(&dir));
 }
 
-/// Returns a `swarm` service that runs no agent.
-fn idle_swarm() -> SwarmHandle {
-    SwarmHandle {
-        state: InMemorySwarmState::new(),
-        log_hub: Arc::new(LogHub::new(1)),
-        shutdown: ShutdownSignal::detached(),
-        list_terminals: Arc::new(|| Ok(Vec::new())),
-        on_polling_change: None,
-        send_terminal: None,
-        kill_terminal: None,
-        launch_stop: Arc::new(|_| Ok(None)),
-        stop_requests: Arc::new(|| Ok(Vec::new())),
-        resume_agent: None,
-        undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-        log_failure: Arc::new(|_, _| {}),
-        now_epoch_secs: Arc::new(|| 200),
-        persistent: None,
-    }
-}
-
 fn thread_with_a_note(board_id: BoardId) -> NewThread {
     NewThread {
         id: None,
@@ -247,7 +228,7 @@ async fn a_paused_daemon_still_serves_new_threads_replies_and_answers() {
     // Execute
     let (polling, posted, replied, answered, open_feed) = LocalSet::new()
         .run_until(async {
-            let swarm_srv = spawn_swarm_uds_server(&swarm_sock, idle_swarm()).expect("swarm srv");
+            let swarm_srv = spawn_swarm_uds_server(&swarm_sock, SwarmHandle::idle()).expect("swarm srv");
             let held = HeldAnswers::new(store.clone(), || Duration::ZERO, |_| {});
             let divining_srv = spawn_divining_uds_server(&divining_sock, store, held).expect("divining srv");
             let (swarm, swarm_task) = connect_uds::<sc::swarm_service::Client>(&swarm_sock).await.expect("swarm");
