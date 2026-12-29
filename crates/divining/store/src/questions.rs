@@ -72,6 +72,18 @@ impl DiviningStore {
         rows.into_iter().collect()
     }
 
+    /// Returns the questions asked about `issue` of `repo`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] when the questions cannot be read.
+    pub fn questions_about(&self, repo: &str, issue: &str) -> Result<Vec<Question>> {
+        let sql = format!("{QUESTION_SELECT} WHERE repo = ?1 AND issue = ?2 ORDER BY rowid");
+        let mut stmt = self.conn.prepare(&sql).db()?;
+        let rows = stmt.query_map(params![repo, issue], read_question).db()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().db()?.into_iter().collect()
+    }
+
     fn expect_question(&self, id: &str) -> Result<Question> {
         self.conn
             .query_row(&format!("{QUESTION_SELECT} WHERE id = ?1"), params![id], read_question)
