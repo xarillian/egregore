@@ -34,6 +34,7 @@ fn hook_list_names_every_hook_whoever_answers_it() {
         "oneironautics ingest",
         "pi compaction",
         "pi heading",
+        "commit-attribution",
         "pre-commit",
     ];
 

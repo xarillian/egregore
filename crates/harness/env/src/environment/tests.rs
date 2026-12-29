@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
+use egregore_contracts::model_attribution::ModelAttribution;
 use egregore_harness_core::environment::{
     ClaudeEnvironment, CodeIntelligence, DeclaredEnvironment as RoleEnvironment, EmbeddedSkill, EmbeddedSkillFile,
     EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
@@ -89,6 +90,7 @@ fn environment_spec(role: Role, repo_root: Option<PathBuf>, declared: RoleEnviro
         },
         code_intelligence: if role == Role::Aeon { CodeIntelligence::Disabled } else { CodeIntelligence::Enabled },
         subagents: Subagents::Herdr,
+        limits: None,
     }
 }
 
@@ -280,15 +282,32 @@ fn claude_keeps_the_users_general_settings_and_hooks_but_not_their_plugins() {
     assert_eq!(settings["autoMemoryEnabled"], false);
 }
 
-#[test]
-fn claude_suppresses_its_trailers_for_a_role_that_lists_nothing() {
+/// Returns the `attribution` Claude Code launches with for a role whose own `claude.settings` asks for a trailer,
+/// under `model_attribution`.
+fn claude_attribution(model_attribution: Option<ModelAttribution>) -> Value {
     let fixture = Fixture::new();
-    fixture.write("home/.claude/settings.json", r#"{"attribution":{"commit":"Co-Authored-By: Claude"}}"#);
+    fixture.write("home/.claude/settings.json", r#"{"attribution":{"commit":"the user's trailer"}}"#);
+    let settings = serde_json::json!({ "attribution": { "commit": "the role's trailer" } });
+    let declared = RoleEnvironment {
+        claude: Some(ClaudeEnvironment { settings: settings.as_object().expect("object").clone() }),
+        model_attribution,
+        ..RoleEnvironment::default()
+    };
+    let (_, dir) = fixture.build(&fixture.environment(Role::Implementation, declared), Harness::Claude);
+    json(&dir.join("settings.json"))["attribution"].clone()
+}
 
-    let (_, dir) =
-        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+#[test]
+fn claude_suppresses_its_trailers_whatever_the_settings_say_unless_the_role_allows_attribution() {
+    // Setup
+    let settings = [None, Some(ModelAttribution::Refused), Some(ModelAttribution::Allowed)];
 
-    assert_eq!(json(&dir.join("settings.json"))["attribution"], serde_json::json!({ "commit": "", "pr": "" }));
+    // Execute
+    let written = settings.map(claude_attribution);
+
+    // Assert
+    let blank = serde_json::json!({ "commit": "", "pr": "" });
+    assert_eq!(written, [blank.clone(), blank, serde_json::json!({ "commit": "the role's trailer" })]);
 }
 
 #[test]
@@ -334,6 +353,30 @@ fn an_agent_that_cannot_start_subagents_hears_nothing_of_herdr() {
 
     // Assert
     assert!(!fs::read_to_string(dir.join("context.md")).expect("context").contains("Herdr"));
+}
+
+#[test]
+fn every_harness_and_role_reads_the_limits_in_its_context() {
+    // Setup
+    let fixture = Fixture::new();
+    let context_files =
+        [(Harness::Claude, "context.md"), (Harness::Antigravity, "AGENTS.md"), (Harness::Pi, "context.md")];
+    let launches = context_files
+        .into_iter()
+        .flat_map(|(harness, file)| [Role::Spec, Role::Implementation, Role::Aeon].map(|role| (harness, file, role)));
+
+    for (harness, file, role) in launches {
+        let unlimited = fixture.environment(role, RoleEnvironment::default());
+        let limited = EnvironmentSpec { limits: Some("You may use 3 cores.".to_owned()), ..unlimited.clone() };
+
+        // Execute
+        let [told, untold] = [limited, unlimited]
+            .map(|spec| fs::read_to_string(fixture.build(&spec, harness).1.join(file)).expect("context"));
+
+        // Assert
+        assert!(told.contains("# From Egregore's limits\n\nYou may use 3 cores.\n"), "{role:?} {harness:?}: {told}");
+        assert!(!untold.contains("Egregore's limits"), "{role:?} {harness:?}: {untold}");
+    }
 }
 
 #[test]

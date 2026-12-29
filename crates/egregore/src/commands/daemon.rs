@@ -38,7 +38,7 @@ use egregore_swarm_daemon::{
     AeonEvent, AeonLaunchPolicy, AeonServices, AeonSite, RouteOutcome, ensure_aeon_running, prompt_aeon_watch,
     run_supervision_loop,
 };
-use egregore_swarm_runtime::agent_slice::Shares;
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, SliceScopes};
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
@@ -59,6 +59,7 @@ use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
 };
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
+use crate::memory_stops::MemoryStopWatcher;
 use crate::operator_bridge::OperatorBridge;
 use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
@@ -370,6 +371,7 @@ fn run_foreground(
     };
     let machine = Live::new(builder.build(&daemon_cfg)?);
     let strata_server = StrataServer::for_machine()?;
+    let limits_agents = sandbox.systemd_run.is_some();
     let mut persistent_runner =
         PersistentRunner::new(persistent_pool.clone(), sandbox, manual_wakes, strata_server.clone(), shutdown.clone())?;
     let strata = LiveStrata::new(machine.clone(), strata_server.clone());
@@ -479,8 +481,22 @@ fn run_foreground(
             once_result
         }
         RunMode::Loop(interval_override) => thread::scope(|scope| {
+            let memory_stops =
+                limits_agents.then(|| MemoryStopWatcher::open(&db_path, &launcher, &slots, log)).transpose()?;
             let kept = scope.spawn(|| {
                 keeper.keep(STRATA_TENDING_INTERVAL, |duration| shutdown.sleep(duration), || !shutdown.requested());
+            });
+            let watched_stops = memory_stops.map(|watcher| {
+                let shutdown = &shutdown;
+                let agents = SliceScopes::new(AGENTS_SLICE);
+                scope.spawn(move || {
+                    watcher.watch(
+                        || agents.stopped_processes(),
+                        |duration| shutdown.sleep(duration),
+                        || !shutdown.requested(),
+                        now_epoch_secs,
+                    );
+                })
             });
             let watched = startup
                 .into_interface()
@@ -539,6 +555,9 @@ fn run_foreground(
                 await_interface(&watched, || io::stdout().is_terminal())?;
             }
             kept.join().map_err(|_panic| joined("stops idle Strata servers"))?;
+            if let Some(watched_stops) = watched_stops {
+                watched_stops.join().map_err(|_panic| joined("tells agents about stopped processes"))?;
+            }
             supervised
         }),
     };

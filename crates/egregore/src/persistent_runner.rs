@@ -38,7 +38,8 @@ use egregore_swarm_core::{
 use egregore_swarm_daemon::{
     PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
 };
-use egregore_swarm_runtime::agent_slice::{Agent, BASH_ENV, Shares};
+use egregore_swarm_runtime::agent_limits::{ArchonLimits, agent_limits_context};
+use egregore_swarm_runtime::agent_slice::{Agent, Shares};
 use egregore_swarm_runtime::sandbox::{ArchonRoom, Sandbox, SandboxHost};
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::strata::StrataServer;
@@ -692,7 +693,10 @@ fn build_worker_spawn_config(
     let read_only_paths: Vec<PathBuf> =
         agent_cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &sandbox_host.home)).collect();
     let agent_env = AgentEnvironment::for_archon(&spec.name, &config.agents);
-    let env_spec = to_environment_spec(&agent_env.to_environment_bundle());
+    let host = sandbox_host.with_machine_shares(config);
+    let shares = Shares::of_archon(agent_cfg);
+    let mut env_spec = to_environment_spec(&agent_env.to_environment_bundle());
+    env_spec.limits = agent_limits_context(&host, Some(ArchonLimits { shares, spec }))?;
     let confinement = match (spec.sandbox, spec.network) {
         (SandboxProfile::ReadOnly, NetworkPolicy::None) => StdioConfinement::ReadOnlyOffline,
         (SandboxProfile::ReadOnly, NetworkPolicy::Host) => StdioConfinement::ReadOnly,
@@ -724,7 +728,7 @@ fn build_worker_spawn_config(
     // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
     // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
     let swarm_socket = agent_swarm_socket_path(&spec.name)?;
-    let scope = sandbox_host.agent_scope(Agent::Archon(&spec.name), Shares::of_archon(agent_cfg))?;
+    let scope = host.agent_scope(Agent::Archon(&spec.name), shares)?;
     let room = ArchonRoom {
         agent_name: &spec.name,
         profile: spec.sandbox,
@@ -734,16 +738,16 @@ fn build_worker_spawn_config(
         read_only_paths: &read_only_paths,
         board_socket: Some(&board_socket),
         swarm_socket: Some(&swarm_socket),
-        env_allowlist: BTreeMap::from([(BASH_ENV.to_owned(), scope.bash_env.clone())]),
+        env_allowlist: scope.env.clone(),
     };
-    let mut argv = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
+    let mut argv = Sandbox::new(host).wrap_archon(&room)?;
     argv.extend(harness_argv);
 
     let mut env = BTreeMap::new();
     if spec.sandbox == SandboxProfile::Unsandboxed {
         env.insert(egregore_contracts::xdg::BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
         env.insert(egregore_contracts::xdg::SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        env.insert(BASH_ENV.to_owned(), scope.bash_env);
+        env.extend(scope.env);
     }
     Ok(WorkerSpawnConfig {
         agent_name: spec.name.clone(),
@@ -1293,6 +1297,7 @@ sandbox = "read_only"
             home: dir.join("home"),
             bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
             systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
             state_dir: dir.join("state"),
             memory_dir: dir.join("memory"),
@@ -1347,7 +1352,9 @@ sandbox = "read_only"
 
     #[test]
     fn sandboxed_and_unsandboxed_archons_start_in_scopes_with_their_own_shares_only_on_a_host_that_can_limit() {
-        use egregore_swarm_runtime::agent_slice::install_bash_env;
+        use egregore_factory_rules::share::CpuShare;
+        use egregore_swarm_runtime::agent_slice::{build_jobs, install_bash_env};
+        use egregore_swarm_runtime::worker_pool::WorkerSpawnConfig;
 
         // Setup
         use egregore_factory_rules::roles::ArchonModelCandidate;
@@ -1357,14 +1364,15 @@ sandbox = "read_only"
         let dir = std::env::temp_dir().join(format!("egregore-runner-scope-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let cfg = DaemonConfig::parse(
-            "[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n[archons.boxed]\nmemory_share = 0.25\n\
-             [archons.free]\nsandbox = \"unsandboxed\"\n",
+            "cpu_share = 1.0\n[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n[archons.boxed]\n\
+             cpu_share = 0.05\nmemory_share = 0.25\n[archons.free]\nsandbox = \"unsandboxed\"\n",
         )
         .expect("cfg");
         let limited = SandboxHost {
             home: dir.join("home"),
             bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
             systemd_run: Some(std::path::PathBuf::from("/usr/bin/systemd-run")),
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
             state_dir: dir.join("state"),
             memory_dir: dir.join("memory"),
@@ -1404,6 +1412,28 @@ sandbox = "read_only"
         let bash_env = install_bash_env(&dir.join("state")).expect("script").display().to_string();
         assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "BASH_ENV", &bash_env]), "{:?}", boxed.argv);
         assert_eq!(free.env.get("BASH_ENV"), Some(&bash_env));
+        let jobs = |share| build_jobs(CpuShare::new(share).expect("a share")).expect("jobs").to_string();
+        let (own_jobs, shared_jobs) = (jobs(0.05), jobs(1.0));
+        assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "CARGO_BUILD_JOBS", &own_jobs]), "{:?}", boxed.argv);
+        assert_eq!(free.env.get("CARGO_BUILD_JOBS"), Some(&shared_jobs));
+        let unset = |spawn: &WorkerSpawnConfig| {
+            !spawn.env.contains_key("CARGO_BUILD_JOBS") && !spawn.argv.iter().any(|arg| arg == "CARGO_BUILD_JOBS")
+        };
+        assert!(without.iter().all(unset), "{without:?}");
+        let context = |spawn: &WorkerSpawnConfig| {
+            let file = spawn.argv.iter().find(|arg| arg.ends_with("context.md")).expect("a context file");
+            std::fs::read_to_string(file).expect("context")
+        };
+        let boxed_context = context(&boxed);
+        assert!(boxed_context.contains("# From Egregore's limits\n\nThe agents"), "{boxed_context}");
+        assert!(boxed_context.contains("- Your own scope, within the shared limit: at most "), "{boxed_context}");
+        assert!(boxed_context.contains("- Wakes each day: 48\n"), "{boxed_context}");
+        let free_context = context(&free);
+        assert!(free_context.contains("share one limit") && !free_context.contains("own scope"), "{free_context}");
+        let without_context = context(&without[0]);
+        assert!(without_context.contains("# From Egregore's limits\n\nYour limits as an archon"), "{without_context}");
+        assert!(!without_context.contains("share one limit"), "{without_context}");
+        assert!(!without_context.contains("own scope"), "{without_context}");
         drop(std::fs::remove_dir_all(&dir));
     }
 
@@ -1571,6 +1601,7 @@ done
             home: dir.join("home"),
             bwrap: None,
             systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
             state_dir: dir.join("state"),
             memory_dir: dir.join("memory"),
@@ -1616,6 +1647,7 @@ done
             home: dir.join("home"),
             bwrap: None,
             systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
             state_dir: dir.join("state"),
             memory_dir: dir.join("memory"),

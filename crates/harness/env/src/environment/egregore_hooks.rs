@@ -148,7 +148,7 @@ impl EgregoreHooks {
 
 /// Returns the running binary's path. On Linux a binary replaced while it runs, as by `egregore update`, reads as
 /// `<path> (deleted)`, and the replacement the hooks should run sits at `<path>`.
-fn running_binary() -> Result<PathBuf> {
+pub(crate) fn running_binary() -> Result<PathBuf> {
     let exe = env::current_exe()?;
     let replaced = exe.to_str().and_then(|path| path.strip_suffix(" (deleted)")).map(PathBuf::from);
     Ok(replaced.unwrap_or(exe))

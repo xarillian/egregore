@@ -360,6 +360,38 @@ pub fn check_secret_scanner(probe: std::result::Result<(), ScanFailure>) -> Doct
     }
 }
 
+/// The first git release, as major and minor, that runs configured hooks, such as the one that refuses model
+/// attribution in an agent's commits.
+const CONFIGURED_HOOKS_GIT: (u32, u32) = (2, 54);
+
+/// Checks that git runs configured hooks, from what `git --version` printed or why it could not run. An older git
+/// only warns, since `diagnose` also runs on machines that launch no agents.
+#[must_use]
+pub fn check_git_version(version: std::result::Result<&str, &str>) -> DoctorFinding {
+    const CHECK: &str = "git-version";
+    let printed = match version {
+        Ok(printed) => printed.trim(),
+        Err(reason) => return DoctorFinding::skip(CHECK, format!("cannot read git's version: {reason}")),
+    };
+    match major_minor(printed) {
+        Some(found) if found >= CONFIGURED_HOOKS_GIT => DoctorFinding::pass(CHECK, printed),
+        Some(_) => DoctorFinding::warn(
+            CHECK,
+            format!(
+                "{printed} ignores configured hooks, which git 2.54 added, so agents' commits are not checked for \
+                 model attribution and only review triage holds them"
+            ),
+        ),
+        None => DoctorFinding::skip(CHECK, format!("cannot read a version from `{printed}`")),
+    }
+}
+
+/// Reads the major and minor numbers from a line such as `git version 2.54.0.windows.1`.
+fn major_minor(printed: &str) -> Option<(u32, u32)> {
+    let mut parts = printed.strip_prefix("git version ")?.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
 /// Whether this machine limits the CPU and memory of agents, for [`check_agent_limits`].
 #[derive(Debug, Clone, Copy)]
 pub enum AgentLimits<'a> {
@@ -872,10 +904,41 @@ mod tests {
     use egregore_factory_rules::ports::ScanFailure;
 
     use super::{
-        CheckStatus, check_aeon_config, check_app_permissions, check_compose_networks, check_issue_statuses,
-        check_secret_scanner, check_strata, check_worktree_stacks, run_doctor,
+        CheckStatus, check_aeon_config, check_app_permissions, check_compose_networks, check_git_version,
+        check_issue_statuses, check_secret_scanner, check_strata, check_worktree_stacks, run_doctor,
     };
     use egregore_factory_rules::compose::ComposeProject;
+
+    #[test]
+    fn git_older_than_configured_hooks_warns_and_an_unreadable_version_is_skipped() {
+        // Setup
+        let versions = [
+            Ok("git version 2.53.9\n"),
+            Ok("git version 2.54.0\n"),
+            Ok("git version 3.0.1"),
+            Ok("git version 2.54.0.windows.1"),
+            Ok("something else"),
+            Err("No such file or directory"),
+        ];
+
+        // Execute
+        let findings = versions.map(check_git_version);
+
+        // Assert
+        assert_eq!(
+            findings.clone().map(|finding| finding.status),
+            [
+                CheckStatus::Warn,
+                CheckStatus::Pass,
+                CheckStatus::Pass,
+                CheckStatus::Pass,
+                CheckStatus::Skip,
+                CheckStatus::Skip
+            ]
+        );
+        assert!(findings[0].detail.contains("model attribution"), "{}", findings[0]);
+        assert!(findings[5].detail.contains("No such file or directory"), "{}", findings[5]);
+    }
 
     fn stack(name: &str, working_dir: &std::path::Path) -> ComposeProject {
         ComposeProject {

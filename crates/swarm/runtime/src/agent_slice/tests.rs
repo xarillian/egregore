@@ -6,13 +6,15 @@ use std::{env, fs, io, thread};
 use proptest::prelude::*;
 
 use egregore_config::share::{CpuShare, MemoryShare};
-use egregore_test_support::write_executable;
+use egregore_test_support::{temp_socket_dir, write_executable};
 
 use super::{
-    AGENTS_SLICE, Agent, BASH_ENV, Shares, bash_env_script, cores_in, cpu_quota, install_bash_env, limit_archon_scopes,
-    memory_properties, probe, runs_inside, scope_prefix, write_bash_env,
+    AGENTS_SLICE, Agent, BASH_ENV, ScopeLimits, Shares, SliceScopes, StoppedProcesses, bash_env_script, build_jobs,
+    cores_in, cpu_quota, install_bash_env, jobs_within, limit_archon_scopes, memory_properties, online_cores, probe,
+    runs_inside, scope_prefix, stopped_in, write_bash_env,
 };
 use crate::sandbox::SandboxHost;
+use crate::strata::meminfo::mem_total_mib;
 
 /// The first of two archon scopes that the stand-in `systemctl` lists.
 const FIRST_SCOPE: &str = "egregore-archon.smith.1.scope";
@@ -50,7 +52,8 @@ fn asked(label: &str, manager: &Manager) -> io::Result<Asked> {
     let calls = dir.join("calls");
     let systemctl = format!(
         "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$2\" in\n\
-         show) echo /fake ;;\n\
+         show) case \"$5\" in idle.slice) echo ;; unknown.slice) echo 'No such unit' >&2; exit 1 ;; \
+         *) echo /fake ;; esac ;;\n\
          list-units) printf '{FIRST_SCOPE} loaded active\\n{SECOND_SCOPE} loaded active\\n' ;;\n\
          set-property) if [ \"$4\" = '{}' ]; then echo 'Access denied' >&2; exit 1; fi ;;\n\
          is-active) [ \"$4\" = '{}' ] || exit 3 ;;\n\
@@ -79,6 +82,7 @@ fn ask_the_user_manager_on_the_path() {
     let mut host = SandboxHost {
         bwrap: None,
         systemd_run: None,
+        slice_shares: Shares::default(),
         home: PathBuf::new(),
         runtime_dir: None,
         state_dir: PathBuf::new(),
@@ -95,6 +99,13 @@ fn ask_the_user_manager_on_the_path() {
     println!("starts agents through: {:?}", host.systemd_run);
     let archon = Shares { cpu: None, ..shares };
     println!("archons: {:?}", limit_archon_scopes("smith", archon).map_err(|err| err.to_string()));
+    let running = SliceScopes::new("running.slice");
+    let group = || running.cgroup().map_err(|err| err.to_string());
+    println!("running slice: {:?} then {:?}", group(), group());
+    let idle = SliceScopes::new("idle.slice");
+    let stopped = |slice: &SliceScopes| slice.stopped_processes().map_err(|err| err.to_string());
+    println!("idle slice: {:?} then {:?}", stopped(&idle), stopped(&idle));
+    println!("unknown slice: {:?}", stopped(&SliceScopes::new("unknown.slice")));
 }
 
 /// Returns what follows `label` on the line of `printed` that starts with it.
@@ -316,6 +327,117 @@ fn every_numbered_cpu_line_of_proc_stat_is_one_core() {
     assert!(none.is_err());
 }
 
+/// Writes `events` as the `memory.events` of the control group `dir`.
+fn write_events(dir: &Path, events: &str) {
+    fs::create_dir_all(dir).expect("control group");
+    fs::write(dir.join("memory.events"), events).expect("memory.events");
+}
+
+#[test]
+fn each_scope_of_a_slice_with_a_stopped_process_is_counted() {
+    // Setup
+    let slice = temp_socket_dir("slice-events");
+    write_events(&slice.join("stopped.scope"), "max 4\noom 2\noom_kill 2\noom_group_kill 0\n");
+    write_events(&slice.join("untouched.scope"), "oom_kill 0\n");
+    write_events(&slice.join("nested.slice"), "oom_kill 7\n");
+    fs::create_dir_all(slice.join("ended.scope")).expect("a scope that ended");
+
+    // Execute
+    let stopped = stopped_in(&slice).expect("read");
+    let gone = stopped_in(&slice.join("no-such.slice")).expect("read");
+
+    // Assert
+    assert_eq!(stopped, [StoppedProcesses { unit: "stopped.scope".to_owned(), count: 2 }]);
+    assert_eq!(gone, []);
+    fs::remove_dir_all(slice).expect("cleanup");
+}
+
+#[test]
+fn a_memory_events_file_without_an_oom_kill_count_is_an_error() {
+    // Setup
+    let slice = temp_socket_dir("bad-events");
+    write_events(&slice.join("bad.scope"), "oom_group_kill 1\n");
+
+    // Execute
+    let stopped = stopped_in(&slice);
+
+    // Assert
+    assert!(stopped.is_err(), "{stopped:?}");
+    fs::remove_dir_all(slice).expect("cleanup");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slice_is_looked_up_only_until_it_first_runs() {
+    // Execute
+    let asked = asked("scopes", &Manager::default()).expect("asked");
+
+    // Assert
+    let lookups = |slice: &str| {
+        let call = format!("--user show --property=ControlGroup --value {slice}");
+        asked.calls.iter().filter(|made| **made == call).count()
+    };
+    let found = "Ok(Some(\"/sys/fs/cgroup/fake\"))";
+    assert_eq!(line(&asked.printed, "running slice: "), format!("{found} then {found}"));
+    assert_eq!(line(&asked.printed, "idle slice: "), "Ok([]) then Ok([])");
+    assert!(line(&asked.printed, "unknown slice: ").contains("No such unit"), "{}", asked.printed);
+    assert_eq!((lookups("running.slice"), lookups("idle.slice")), (1, 2));
+}
+
+#[test]
+fn a_control_group_that_cannot_be_read_for_another_reason_than_its_end_is_an_error() {
+    // Setup
+    let slice = temp_socket_dir("unreadable-events");
+    fs::create_dir_all(slice.join("odd.scope/memory.events")).expect("a directory in place of the file");
+    fs::write(slice.join("file.slice"), "").expect("a file in place of the control group");
+
+    // Execute
+    let events = stopped_in(&slice);
+    let group = stopped_in(&slice.join("file.slice"));
+
+    // Assert
+    assert!(events.is_err(), "{events:?}");
+    assert!(group.is_err(), "{group:?}");
+    fs::remove_dir_all(slice).expect("cleanup");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shares_come_to_that_part_of_the_cores_and_installed_memory_of_this_machine() {
+    // Setup
+    let half = Shares {
+        cpu: Some(CpuShare::new(0.5).expect("a share")),
+        memory: Some(MemoryShare::new(0.5).expect("a share")),
+    };
+    let cores = f64::from(online_cores().expect("cores"));
+    let installed_mib = f64::from(u32::try_from(mem_total_mib().expect("MemTotal")).expect("in range"));
+
+    // Execute
+    let limits = ScopeLimits::of(half).expect("limits");
+
+    // Assert
+    assert_eq!(limits, ScopeLimits { cores: cores / 2.0, memory_gib: installed_mib / 2048.0 });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_share_of_this_machine_is_a_build_job_for_each_core() {
+    // Execute
+    let jobs = build_jobs(CpuShare::new(1.0).expect("a share"));
+
+    // Assert
+    assert_eq!(jobs.expect("jobs"), online_cores().expect("cores"));
+}
+
+#[test]
+fn a_share_of_0_29_of_100_cores_is_29_jobs() {
+    // Execute
+    let jobs = jobs_within(CpuShare::new(0.29).expect("a share"), 100);
+
+    // Assert
+    assert_eq!(jobs, 29);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_process_runs_inside_the_slices_of_its_cgroup_and_no_other() {
@@ -331,7 +453,67 @@ fn a_process_runs_inside_the_slices_of_its_cgroup_and_no_other() {
     assert!(own.is_none_or(runs_inside), "{cgroups}");
 }
 
+fn cpu_shares() -> impl Strategy<Value = Option<CpuShare>> {
+    proptest::option::of((CpuShare::LEAST..=1.0).prop_map(|share| CpuShare::new(share).expect("in range")))
+}
+
+fn memory_shares() -> impl Strategy<Value = Option<MemoryShare>> {
+    proptest::option::of((MemoryShare::LEAST..=1.0).prop_map(|share| MemoryShare::new(share).expect("in range")))
+}
+
+fn shares() -> impl Strategy<Value = Shares> {
+    (cpu_shares(), memory_shares()).prop_map(|(cpu, memory)| Shares { cpu, memory })
+}
+
+/// A name that goes into a unit name unchanged.
+const UNIT_SAFE_NAME: &str = "[a-z0-9_-]{1,12}";
+
 proptest! {
+    #[test]
+    fn build_jobs_are_at_least_one_and_stay_within_the_quota(share in CpuShare::LEAST..=1.0, cores in 1_u32..1024) {
+        // Setup
+        let share = CpuShare::new(share).expect("in range");
+
+        // Execute
+        let jobs = jobs_within(share, cores);
+
+        // Assert
+        let quota = percent(&cpu_quota(share, cores));
+        prop_assert!((1..=cores).contains(&jobs), "{}", jobs);
+        prop_assert!(jobs == 1 || f64::from(jobs) * 100.0 <= quota, "{} jobs, {}%", jobs, quota);
+        prop_assert!(jobs == cores || f64::from(jobs + 1) * 100.0 > quota, "{} jobs, {}%", jobs, quota);
+    }
+
+    #[test]
+    fn a_share_within_a_slice_is_never_above_either(own in shares(), slice in shares()) {
+        // Execute
+        let within = own.within(slice);
+
+        // Assert
+        let cpu = [own.cpu, slice.cpu].into_iter().flatten().map(CpuShare::get).reduce(f64::min);
+        let memory = [own.memory, slice.memory].into_iter().flatten().map(MemoryShare::get).reduce(f64::min);
+        prop_assert_eq!(within.cpu.map(CpuShare::get), cpu);
+        prop_assert_eq!(within.memory.map(MemoryShare::get), memory);
+    }
+
+    #[test]
+    fn a_unit_starts_with_the_prefix_of_its_own_agent_and_of_no_other(
+        name in UNIT_SAFE_NAME,
+        other in UNIT_SAFE_NAME,
+        started in any::<u128>(),
+    ) {
+        // Setup
+        let unit = Agent::Terminal(&name).unit(started);
+
+        // Execute
+        let holds = |agent: Agent<'_>| unit.starts_with(&agent.unit_prefix());
+
+        // Assert
+        prop_assert!(holds(Agent::Terminal(&name)));
+        prop_assert!(name == other || !holds(Agent::Terminal(&other)), "{}", unit);
+        prop_assert!(!holds(Agent::Archon(&other)), "{}", unit);
+    }
+
     #[test]
     fn memory_high_is_nine_tenths_of_memory_max_with_no_swap(share in MemoryShare::LEAST..=1.0) {
         // Execute
