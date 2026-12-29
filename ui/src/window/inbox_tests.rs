@@ -459,6 +459,7 @@ fn inbox_two_questions(cx: &mut gpui::TestAppContext) {
     click(cx, "here-att-a-0");
     once_drawn(cx, "undo-1");
     let stays = drawn(cx, "pin-both").is_some();
+    wait_out_the_pause(cx);
     click(cx, "bar-att-b-0");
     once_current(cx, "thr-2");
 
@@ -468,6 +469,37 @@ fn inbox_two_questions(cx: &mut gpui::TestAppContext) {
         board_changes(&daemon),
         [verdict_on("att-a", "approve", None, ""), verdict_on("att-b", "ack", None, "")]
     );
+}
+
+#[test]
+fn a_second_key_press_does_not_answer_the_next_question_of_the_thread() {
+    with_a_runtime_dir("inbox_next_question");
+}
+
+#[gpui::test]
+fn inbox_next_question(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_next_question") {
+        return;
+    }
+    // Setup
+    let files = vec![("att-a", file_request()), ("att-b", file_request())];
+    let (_view, daemon, cx) = open_inbox(cx, vec![FakeThread::attaching("both", "Two files", files)]);
+    once_current(cx, "both");
+
+    // Execute
+    cx.simulate_keystrokes("y");
+    once_drawn(cx, "undo-1");
+    cx.simulate_keystrokes("y");
+    tick(cx);
+    let after_two = board_changes(&daemon);
+    wait_out_the_pause(cx);
+    cx.simulate_keystrokes("y");
+    once_gone(cx, "row-both");
+
+    // Assert
+    let approved = |attachment| verdict_on(attachment, "approve", None, "");
+    assert_eq!(after_two, [approved("att-a")]);
+    assert_eq!(board_changes(&daemon), [approved("att-a"), approved("att-b")]);
 }
 
 #[test]

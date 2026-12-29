@@ -250,9 +250,8 @@ fn work_change(change: &WorkChange) -> Value {
 }
 
 /// Returns the merged pull requests in the daemon's order.
-pub(super) fn merged(pull_requests: &[MergedPullRequest]) -> Value {
+pub(super) fn merged<'a>(pull_requests: impl Iterator<Item = &'a MergedPullRequest>) -> Value {
     pull_requests
-        .iter()
         .map(|merged| {
             json!({
                 "project": merged.project,

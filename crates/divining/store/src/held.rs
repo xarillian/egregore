@@ -4,8 +4,8 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{MessageId, Seq, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{
-    AttachmentVerdict, AuthorRole, HeldAction, HeldAnswer, HeldState, Message, NewReply, NewVerdict, ReactionTarget,
-    VerdictKind,
+    AttachmentVerdict, AuthorRole, HeldAction, HeldAnswer, HeldState, Message, NewReply, NewVerdict, ReactionKind,
+    ReactionTarget, VerdictKind,
 };
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
@@ -109,7 +109,10 @@ impl DiviningStore {
         // The operator read the thread when they answered it, so what came since stays unread. The board keeps its
         // times in seconds.
         let answered_at = to_i64(held.undo_until_ms.saturating_sub(held.undo_ms) / 1000, "answered_at")?;
-        let write = || write_action(&tx, &held.action, now_ms);
+        let write = || {
+            keep_dismissed(&tx, &held.thread_id, now_ms)?;
+            write_action(&tx, &held.action, now_ms)
+        };
         match mark_read_as_of(&tx, held.thread_id.as_str(), answered_at, write) {
             Ok(written) => {
                 delete_row(&tx, id)?;
@@ -212,6 +215,19 @@ impl DiviningStore {
         tx.commit().db()?;
         Ok(left)
     }
+}
+
+/// Renews a dismissal that still stands on `thread_id`. The operator's own answer is no news to them, so it does not bring
+/// back a thread they dismissed.
+fn keep_dismissed(conn: &Connection, thread_id: &ThreadId, now_ms: u64) -> Result<()> {
+    conn.execute(
+        "UPDATE reactions SET created_at = MAX(created_at, ?3)
+         WHERE target_kind = 'thread' AND thread_id = ?1 AND kind = ?2
+           AND created_at >= (SELECT last_activity_at FROM threads WHERE id = ?1)",
+        params![thread_id.as_str(), ReactionKind::Dismiss.as_str(), to_i64(now_ms / 1000, "created_at")?],
+    )
+    .db()
+    .map(drop)
 }
 
 /// Writes `action` to the board as the operator, at `now_ms`.
@@ -679,6 +695,41 @@ mod tests {
         let held: Vec<u64> = store.held_answers().expect("held").iter().map(|held| held.id).collect();
         assert_eq!(held, [dismissal]);
         assert!(store.undo_held(pin).is_err());
+    }
+
+    #[test]
+    fn a_dismissal_outlasts_an_answer_held_before_it_and_ends_with_later_activity() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request()).summary.id;
+        let stands = || {
+            let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0).expect("snapshots");
+            snapshots[0].dismissed_at >= Some(snapshots[0].summary.last_activity_at)
+        };
+        let reply = HeldAction::Reply { thread_id: thread.clone(), body: "Later".to_owned(), parent_message_id: None };
+        let first = store.hold(&reply, PERIOD).expect("hold");
+        react(&store, &thread, ReactionKind::Dismiss);
+
+        // Execute
+        store.apply_held(first, PERIOD.now_ms + 60_000).expect("apply");
+        let after_own_reply = stands();
+        store
+            .add_reply(&NewReply {
+                id: None,
+                thread_id: thread.clone(),
+                parent_message_id: None,
+                author_id: "servitor-1".to_owned(),
+                author_role: AuthorRole::Servitor,
+                body: "One more thing".to_owned(),
+                created_at: PERIOD.now_ms / 1000 + 90,
+            })
+            .expect("reply");
+        let after_other_reply = stands();
+        let second = store.hold(&reply, PERIOD).expect("hold");
+        store.apply_held(second, PERIOD.now_ms + 120_000).expect("apply");
+
+        // Assert
+        assert_eq!((after_own_reply, after_other_reply, stands()), (true, false, false));
     }
 
     #[test]

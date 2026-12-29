@@ -63,6 +63,14 @@ pub(crate) enum Key {
 }
 
 impl Key {
+    /// Returns how many merged pull requests the key wants, or `None` for another key.
+    fn merged_count(&self) -> Option<u32> {
+        match self {
+            Self::Merged(count) => Some(*count),
+            _ => None,
+        }
+    }
+
     /// Returns the name of the mod function.
     pub(crate) fn function(&self) -> &'static str {
         match self {
