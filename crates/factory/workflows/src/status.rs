@@ -165,14 +165,14 @@ pub fn collect_status(
     };
     let forecast = forecast_dispatch(&view);
     let daemon_polling = deps.check(None, "read daemon polling state", deps.ledger.daemon_polling_state())?;
-    let states = work_states(&view, &forecast, daemon_polling);
+    let states = work_states(&view, &forecast);
     let projects = observed
         .snapshot
         .projects
         .iter()
         .map(|project| {
             let config = projects.iter().find(|handle| handle.repo == project.repo).map(|handle| &handle.config);
-            project_status(project, config, &view, (&forecast, &states), deps)
+            project_status(project, config, &view, (&forecast, &states, daemon_polling), deps)
         })
         .collect::<Result<_>>()?;
     Ok(FactoryStatus {
@@ -188,13 +188,13 @@ fn project_status(
     project: &ProjectWorld,
     config: Option<&ProjectConfig>,
     view: &WorldView<'_>,
-    (forecast, states): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>),
+    (forecast, states, polling): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>, DaemonPollingState),
     deps: &DaemonDeps<'_>,
 ) -> Result<ProjectStatus> {
     let agents: Vec<&TerminalInfo> = view.snapshot.terminals.iter().filter(|t| is_agent_of(t, &project.repo)).collect();
     Ok(ProjectStatus {
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
-        in_progress: in_progress(project, states, view.snapshot.now_epoch_secs),
+        in_progress: in_progress(project, states, polling, view.snapshot.now_epoch_secs),
         stalled: stalled_issues(project, &agents, deps)?,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
@@ -206,6 +206,7 @@ fn project_status(
 fn in_progress(
     project: &ProjectWorld,
     states: &BTreeMap<(RepoId, IssueId), WorkState>,
+    polling: DaemonPollingState,
     now_epoch_secs: u64,
 ) -> Vec<IssueProgress> {
     let title = |issue: &IssueId| {
@@ -218,7 +219,7 @@ fn in_progress(
             issue: issue.clone(),
             title: title(issue),
             step: state.step,
-            waits: state.conditions.iter().map(|condition| IssueWait::new(condition, now_epoch_secs)).collect(),
+            waits: state.conditions_while(polling).iter().map(|c| IssueWait::new(c, now_epoch_secs)).collect(),
         })
         .collect()
 }

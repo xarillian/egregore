@@ -1,7 +1,7 @@
 //! Multi-project daemon pass: central resource mirrors read once into an immutable snapshot and diff, pure
 //! reconcilers emit idempotent intents, and an executor applies primitive effects with per-project fault isolation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use egregore_contracts::{Slept, is_aeon_terminal, is_known_status};
 use egregore_factory_rules::aeon_pause::aeon_harness;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
-use egregore_factory_rules::daemon::work_state::work_states;
+use egregore_factory_rules::daemon::work_state::{WorkState, work_states};
 use egregore_factory_rules::daemon::world::{
     HARNESS_LABEL, Observed, PassOverlay, ProjectWorld, ResourceSet, WorldView, is_busy_status,
 };
@@ -19,9 +19,9 @@ use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingI
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, ClassifierBackend, CodeForge, DaemonPollingState, HarnessLauncher, HeldMessage, IssueId, IssueTracker,
-    KeepAwake, LedgerStore, MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo,
-    WaitObservation, WorktreeManager,
+    BoardStore, ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, KeepAwake,
+    LedgerStore, MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation,
+    WorktreeManager,
 };
 
 use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
@@ -296,8 +296,7 @@ fn run_recorded_pass(
     mirror::commit_activity(deps, &view)?;
     log_untrusted_ready_markers(deps.log, &view)?;
     let forecast = forecast_dispatch(&view);
-    // The summary and the `waits` table tell what the pass did, so they take no account of a pause set during it.
-    let states = work_states(&view, &forecast, DaemonPollingState::Polling);
+    let states = work_states(&view, &forecast);
     summary.outlook = observed
         .snapshot
         .projects
@@ -309,7 +308,7 @@ fn run_recorded_pass(
     observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
     observations::record_steps(deps, &observed.snapshot, &states)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
-    publish_graphs_and_work(projects, &view, context, deps.log)?;
+    publish_graphs_and_work(projects, (&view, &states), context, deps.log)?;
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
     Ok(summary)
@@ -346,13 +345,14 @@ fn run_observation(
     let overlay = PassOverlay::default();
     let ObservedPass { snapshot, diff, ledger, .. } = &observed;
     let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
-    publish_graphs_and_work(projects, &view, context, deps.log)
+    let states = work_states(&view, &forecast_dispatch(&view));
+    publish_graphs_and_work(projects, (&view, &states), context, deps.log)
 }
 
-/// Rebuilds the dependency graphs and then publishes the work `view` shows, which takes titles and links from them.
+/// Rebuilds the dependency graphs and then publishes `states`, which take titles and links from them.
 fn publish_graphs_and_work(
     projects: &[ProjectHandle<'_>],
-    view: &WorldView<'_>,
+    (view, states): (&WorldView<'_>, &BTreeMap<(RepoId, IssueId), WorkState>),
     context: &PassContext<'_>,
     log: &dyn DaemonLog,
 ) -> Result<()> {
@@ -360,7 +360,7 @@ fn publish_graphs_and_work(
         dependency_graph::refresh_graphs(projects, dir, context.graph_registry, log)?;
     }
     if let Some(work) = context.work_registry {
-        work.publish(view, projects, context.graph_registry);
+        work.publish((view, states), projects, context.graph_registry);
     }
     Ok(())
 }

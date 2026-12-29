@@ -15,6 +15,11 @@ pub(super) enum Wait {
 }
 
 impl Wait {
+    /// Returns `hold` while something holds the work, and otherwise its wait for the daemon to start `working`.
+    pub(super) fn unless_held(hold: Option<Condition>, working: Option<Condition>) -> Self {
+        hold.map_or(Self::Due(working), Self::Now)
+    }
+
     /// Returns what the wait reads as while the daemon polls.
     pub(super) fn condition(&self) -> Option<&Condition> {
         match self {

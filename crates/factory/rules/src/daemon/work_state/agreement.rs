@@ -19,9 +19,9 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, DaemonPollingState,
-    ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId,
-    RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
+    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, ForgeComment, HeadCi,
+    IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview,
+    SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 const NOW: u64 = 10_000;
@@ -624,18 +624,14 @@ impl Built {
         WorldView { config: &self.config, snapshot: &self.snapshot, diff, ledger: &self.ledger, overlay }
     }
 
-    /// Returns the states of each issue the world shows while the daemon polls and while it is paused.
-    fn states(&self) -> Vec<(u64, Option<WorkState>, Option<WorkState>)> {
+    /// Returns the state of each issue the world shows.
+    fn states(&self) -> Vec<(u64, Option<WorkState>)> {
         let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
         let view = self.view(&diff, &overlay);
-        let both = |(number, id): &(u64, IssueId)| {
-            let polling = state_of(&view, &repo(), id, DaemonPollingState::Polling);
-            (*number, polling, state_of(&view, &repo(), id, DaemonPollingState::Paused))
-        };
-        self.numbers.iter().map(both).collect()
+        self.numbers.iter().map(|(number, id)| (*number, state_of(&view, &repo(), id))).collect()
     }
 
-    /// Runs `reconciler` and returns each action it plans, with the states of the issue it plans it for.
+    /// Runs `reconciler` and returns each action it plans, with the state of the issue it plans it for.
     fn planned(&self, reconciler: &dyn Reconciler) -> Vec<Planned> {
         let mut overlay = PassOverlay::default();
         // Dispatch launches a GitHub issue only after issue triage passed it.
@@ -652,36 +648,29 @@ impl Built {
             .filter_map(|intent| self.action(&intent.effect))
             .map(|(number, action)| {
                 let id = &self.numbers[usize::try_from(number - 1).expect("index")].1;
-                let state =
-                    |polling| state_of(&view, &repo(), id, polling).expect("an issue with an action has a state");
-                Planned {
-                    number,
-                    action,
-                    polling: state(DaemonPollingState::Polling),
-                    paused: state(DaemonPollingState::Paused),
-                }
+                let state = state_of(&view, &repo(), id).expect("an issue with an action has a state");
+                Planned { number, action, state }
             })
             .collect()
     }
 }
 
-/// An action a reconciler plans for an issue, and the states of the issue it plans it for.
+/// An action a reconciler plans for an issue, and the state of the issue it plans it for.
 #[derive(Debug)]
 struct Planned {
     number: u64,
     action: Action,
-    polling: WorkState,
-    paused: WorkState,
+    state: WorkState,
 }
 
 impl Planned {
-    /// Returns whether the polling state allows the action and the paused one says it waits for a resume.
+    /// Returns whether the state allows the action while the daemon polls, and says it waits for a resume while paused.
     fn agrees(&self) -> bool {
-        self.action.is_allowed_by(&self.polling) && self.paused.conditions.contains(&Condition::PollingPaused)
+        self.action.is_allowed_by(&self.state) && self.state.paused_conditions.contains(&Condition::PollingPaused)
     }
 }
 
-/// Returns every action the reconcilers plan in the world `setting` describes, with the states of its issue.
+/// Returns every action the reconcilers plan in the world `setting` describes, with the state of its issue.
 fn planned(setting: &Setting) -> Vec<Planned> {
     let built = setting.build();
     let changes_no_step = |planned: &Planned| {
@@ -780,28 +769,21 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(2_000))]
 
     #[test]
-    fn the_state_of_an_issue_allows_every_action_a_reconciler_plans_for_it(setting in setting()) {
+    fn the_state_of_an_issue_allows_every_action_planned_for_it_and_says_it_waits_for_a_resume_while_paused(
+        setting in setting()
+    ) {
         for planned in planned(&setting) {
-            prop_assert!(planned.action.is_allowed_by(&planned.polling), "{planned:?}");
+            prop_assert!(planned.agrees(), "{planned:?}");
         }
     }
 
     #[test]
-    fn an_issue_a_reconciler_plans_an_action_for_waits_for_a_resume_while_paused(setting in setting()) {
-        for planned in planned(&setting) {
-            prop_assert!(planned.paused.conditions.contains(&Condition::PollingPaused), "{planned:?}");
-        }
-    }
-
-    #[test]
-    fn pausing_keeps_the_step_of_an_issue_and_adds_only_the_wait_for_a_resume(setting in setting()) {
-        for (number, polling, paused) in setting.build().states() {
-            let step = |state: &Option<WorkState>| state.as_ref().map(|state| state.step);
-            prop_assert_eq!(step(&polling), step(&paused), "#{}", number);
-            let before = polling.iter().flat_map(|state| &state.conditions).collect::<Vec<_>>();
-            for condition in paused.iter().flat_map(|state| &state.conditions) {
-                let kept = *condition == Condition::PollingPaused || before.contains(&condition);
-                prop_assert!(kept, "#{number}: {condition:?} only while paused, beside {before:?}");
+    fn pausing_adds_only_the_wait_for_a_resume(setting in setting()) {
+        for (number, state) in setting.build().states() {
+            let Some(state) = state else { continue };
+            for condition in &state.paused_conditions {
+                let kept = *condition == Condition::PollingPaused || state.conditions.contains(condition);
+                prop_assert!(kept, "#{number}: {condition:?} only while paused, beside {:?}", state.conditions);
             }
         }
     }
