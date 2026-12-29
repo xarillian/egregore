@@ -25,6 +25,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, GitInspector, HarnessLauncher as _, LedgerStore as _, RepoId};
+use egregore_factory_rules::templates::machine_templates_dir;
 use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
@@ -64,7 +65,8 @@ use crate::interface::{
     subscribe_logs,
 };
 use crate::issue_command::command_log;
-use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
+use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder, relimit_archons};
+use crate::memory_limit::MemoryLimitWatcher;
 use crate::memory_stops::MemoryStopWatcher;
 use crate::needed_secrets::{needed_secrets, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
@@ -523,6 +525,7 @@ fn run_foreground(
     keeper.tend(Occasion::Startup)?;
     startup.finish("strata", "checked for idle Strata servers")?;
     let judge = |project: &ProjectConfig| live.decision_model(project);
+    let machine_templates = machine_templates_dir()?;
     let clones = review_rules_dir()?;
     let git = |forge| -> Box<dyn GitInspector> { Box::new(build_local_git(forge, config_path)) };
     let rules = TimedRuleRunner { time_limit: REVIEW_RULES_TIME_LIMIT, output_dir: clones.clone() };
@@ -537,10 +540,18 @@ fn run_foreground(
         log,
         decision_model: &judge,
         review: Some(ReviewTools { clones: &clones, git: &git, rules: &rules }),
+        machine_templates: Some(&machine_templates),
     };
     let aeon_store = SwarmStore::open(&db_path)?;
     // Recover any turns interrupted by a previous daemon crash before evaluating persistent agents.
     let _recovered: usize = aeon_store.recover_interrupted_turns(now_epoch_secs())?;
+    // Agents that an earlier daemon started can already fill the slice, and a `--once` run has no later round.
+    let memory_limit = limits_agents.then(|| {
+        let agents = SliceScopes::new(AGENTS_SLICE);
+        let mut watcher = MemoryLimitWatcher::new(&runtime_state, log);
+        watcher.round(agents.memory(), now_epoch_secs());
+        (watcher, agents)
+    });
     startup.begin("aeon", "summoning aeon")?;
     // Release this machine before the loop, which may replace it.
     {
@@ -617,6 +628,17 @@ fn run_foreground(
                     );
                 })
             });
+            let watched_limit = memory_limit.map(|(watcher, agents)| {
+                let shutdown = &shutdown;
+                scope.spawn(move || {
+                    watcher.watch(
+                        || agents.memory(),
+                        |duration| shutdown.sleep(duration),
+                        || !shutdown.requested(),
+                        now_epoch_secs,
+                    );
+                })
+            });
             let watched_usage = scope.spawn(|| {
                 let usage = UsageWatcher { config: &slots, state: &runtime_state, output: &recent_output, log };
                 usage.watch(
@@ -687,6 +709,9 @@ fn run_foreground(
             kept.join().map_err(|_panic| joined("stops idle Strata servers"))?;
             if let Some(watched_stops) = watched_stops {
                 watched_stops.join().map_err(|_panic| joined("tells agents about stopped processes"))?;
+            }
+            if let Some(watched_limit) = watched_limit {
+                watched_limit.join().map_err(|_panic| joined("watches the agents' memory limit"))?;
             }
             watched_usage.join().map_err(|_panic| joined("reads usage"))?;
             supervised
@@ -902,9 +927,15 @@ fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path, daemon_cfg: &Daemo
     Ok(host)
 }
 
-/// Has `host` start agents in the limited slice, or warns why they run without limits.
+/// Has `host` start agents in the limited slice, or warns why they run without limits. Archons that an earlier daemon
+/// started get their limits too.
 fn limit_agents(startup: &mut Steps<'_>, host: &mut SandboxHost, daemon_cfg: &DaemonConfig) -> Result<()> {
     let Some(reason) = host.limit_agents(Shares::of_machine(daemon_cfg)) else {
+        if host.systemd_run.is_some() {
+            for warning in relimit_archons(daemon_cfg) {
+                startup.warn(&warning)?;
+            }
+        }
         return Ok(());
     };
     startup.alarm_on_record("limits", &format!("agents run without CPU and memory limits, because {reason}"))

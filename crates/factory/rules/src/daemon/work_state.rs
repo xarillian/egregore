@@ -353,6 +353,16 @@ impl<'p, 'w> Pass<'p, 'w> {
         (step, waits)
     }
 
+    /// Returns what `spec` waits for beside the open pull request of `issue`. An agent at work on the pull request can
+    /// hold the hand-over, and the spec still waits for its ruling.
+    fn standing_spec_waits(&self, repo: &RepoId, issue: &IssueId, spec: &SubmittedSpec) -> Vec<Wait> {
+        let (_, mut waits) = self.spec_state(repo, issue, spec);
+        let ruling = review_hold(self.world, spec);
+        let unlisted = ruling.filter(|ruling| !waits.iter().any(|wait| wait.condition() == Some(ruling)));
+        waits.extend(unlisted.map(Wait::Now));
+        waits
+    }
+
     /// Returns the wait for a verdict on `spec`, which is due while the daemon has yet to put the spec before anyone.
     fn review_wait(&self, repo: &RepoId, issue: &IssueId, spec: &SubmittedSpec) -> Option<Wait> {
         let world = self.world;
@@ -460,14 +470,17 @@ impl<'p, 'w> Pass<'p, 'w> {
                     .then_some(Condition::ReviewTriage)
             });
         }
-        waits.extend(busy_condition(world, repo, issue, &waits).map(Wait::Now));
+        // The hand-over of a submitted spec goes on whatever its issue's pull request waits for.
+        let spec_waits =
+            standing_spec(world, repo, issue).map_or_else(Vec::new, |spec| self.standing_spec_waits(repo, issue, spec));
+        waits.extend(busy_condition(world, repo, issue, waits.iter().chain(&spec_waits)).map(Wait::Now));
         let agent_work = |wait| match wait {
             Wait::Now(working) if working.waits_on() == WaitsOn::Agent => {
                 self.work_wait(issue_agents(world, repo, issue), working)
             }
             other @ (Wait::Now(_) | Wait::Due(_)) => other,
         };
-        waits.into_iter().map(agent_work).collect()
+        waits.into_iter().map(agent_work).chain(spec_waits).collect()
     }
 
     /// Returns the wait of a verdict, a branch update, or an answer that the resting agent on `pr` has yet to hear.
@@ -591,9 +604,16 @@ fn is_about(batch: &CommentBatch, issue: &IssueId) -> bool {
 }
 
 /// Returns what a working agent does on a pull request that `waits` give no agent's work for.
-fn busy_condition(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId, waits: &[Wait]) -> Option<Condition> {
+fn busy_condition<'a>(
+    world: &WorldView<'_>,
+    repo: &RepoId,
+    issue: &IssueId,
+    waits: impl Iterator<Item = &'a Wait> + Clone,
+) -> Option<Condition> {
     let busy = issue_agents(world, repo, issue).any(|terminal| world.is_terminal_busy(terminal));
-    let mut conditions = waits.iter().filter_map(Wait::condition);
+    // An agent that holds the spec hand-over is at work on the pull request, which `FingerprintLive` does not say.
+    let mut conditions =
+        waits.filter_map(Wait::condition).filter(|condition| !matches!(condition, Condition::FingerprintLive { .. }));
     if !busy || conditions.clone().any(|condition| condition.waits_on() == WaitsOn::Agent) {
         return None;
     }

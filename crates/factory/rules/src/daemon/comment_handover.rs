@@ -13,10 +13,11 @@ use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::{BranchHandover, MissingCheckout, Slots};
-use crate::daemon::world::{ProjectWorld, WorldView};
+use crate::daemon::world::{MODEL_LABEL, ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
 use crate::template::fill;
+use crate::text::fence_for;
 use crate::triage::lints::is_lint_report;
 
 /// Returns the ledger key recording that `comment` on `repo` was handed over or skipped.
@@ -30,6 +31,9 @@ pub fn comment_key(repo: &RepoId, comment: &ForgeComment) -> EffectKey {
         event: comment.id.to_string(),
     }
 }
+
+/// The name every [`AgentMarker`] starts with.
+pub const AGENT_TAG: &str = "egregore:agent";
 
 /// Hidden HTML comment an agent ends each of its forge comments with.
 ///
@@ -65,7 +69,42 @@ impl AgentMarker {
 
 impl fmt::Display for AgentMarker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "<!-- egregore:agent {} -->", self.0)
+        write!(f, "<!-- {AGENT_TAG} {} -->", self.0)
+    }
+}
+
+/// Text an agent ends each of its forge comments with: the visible signature, then its [`AgentMarker`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentSignature {
+    /// Empty when the comment carries the marker alone.
+    visible: String,
+    marker: AgentMarker,
+}
+
+impl CommentSignature {
+    /// Fills in the `comment-signature` template `template` for the agent that `marker` names, running `model`. An empty
+    /// template or an unknown model leaves the marker alone.
+    #[must_use]
+    pub fn new(template: &str, model: Option<&str>, marker: AgentMarker) -> Self {
+        let visible = model.map_or_else(String::new, |model| fill(template, &[("model", model), ("work", &marker.0)]));
+        Self { visible: visible.trim().to_owned(), marker }
+    }
+
+    /// Returns the signature in a code block, as a prompt shows it to the agent.
+    #[must_use]
+    pub fn in_code_block(&self) -> String {
+        let text = self.to_string();
+        let fence = fence_for(&text);
+        format!("{fence}\n{text}\n{fence}")
+    }
+}
+
+impl fmt::Display for CommentSignature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.visible.is_empty() {
+            write!(f, "{}\n\n", self.visible)?;
+        }
+        self.marker.fmt(f)
     }
 }
 
@@ -154,15 +193,16 @@ pub fn watched_targets(open_prs: &[OpenPullRequest], checkouts: &[Checkout], tra
     WatchedTargets { pull_requests, issues }
 }
 
-/// Formats the message handing `batch` to its agent: one line on what to do, then one entry per comment.
+/// Formats the message handing `batch` to its agent: what to do, the `signature` to end each comment with, then one
+/// entry per comment.
 #[must_use]
-pub fn format_comment_message(batch: &CommentBatch) -> String {
+pub fn format_comment_message(batch: &CommentBatch, signature: &CommentSignature) -> String {
     fill(
         COMMENT_MESSAGE,
         &[
             ("repo", &batch.repo.to_string()),
             ("work", &batch.work.describe()),
-            ("agent_marker", &batch.work.marker().to_string()),
+            ("agent_marker", &signature.in_code_block()),
             ("comments", &format_comment_entries(&batch.comments)),
         ],
     )
@@ -215,7 +255,7 @@ impl Reconciler for CommentHandover {
         for project in &world.snapshot.projects {
             let (skips, batches) = sort_comments(world, project);
             intents.extend(skips);
-            intents.extend(batches.into_iter().filter_map(|batch| hand_over(world, &mut slots, batch)));
+            intents.extend(batches.into_iter().filter_map(|batch| hand_over(world, &mut slots, project, batch)));
         }
         intents
     }
@@ -297,7 +337,7 @@ fn route_fingerprint(
 
 /// Holds back comments on an issue whose spec awaits handover: the spec handover starts the implementing agent, and
 /// the comments reach it on a later pass instead of waking the finished spec agent.
-fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> Option<Intent> {
+fn hand_over(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWorld, batch: CommentBatch) -> Option<Intent> {
     if let BranchWork::Issue { issue, .. } = &batch.work
         && world.awaiting_handover(&batch.repo, issue).is_some()
     {
@@ -305,7 +345,9 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> O
     }
     match slots.hand_over(world, &batch.repo, &batch.fingerprint, &batch.branch, MissingCheckout::Waits)? {
         BranchHandover::Deliver(terminal) => {
-            Some(slots.deliver(world, terminal, MessagePurpose::Comments(Box::new(batch))))
+            let model = terminal.labels.get(MODEL_LABEL).map(String::as_str);
+            let signature = CommentSignature::new(&project.comment_signature, model, batch.work.marker());
+            Some(slots.deliver(world, terminal, MessagePurpose::Comments { batch: Box::new(batch), signature }))
         }
         BranchHandover::Launch(checkout, entry) => Some(Intent::launch_for_comments(batch, checkout?, entry)),
     }
@@ -362,9 +404,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
+    use proptest::prelude::*;
+
     use super::{
-        AgentMarker, BranchWork, CommentBatch, CommentHandover, SkipReason, comment_key, format_comment_message,
-        watched_targets,
+        AgentMarker, BranchWork, CommentBatch, CommentHandover, CommentSignature, SkipReason, comment_key,
+        format_comment_message, watched_targets,
     };
     use crate::config::TrackerKind;
     use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
@@ -373,8 +417,8 @@ mod tests {
         branch_fingerprint, ci_verdict, empty_project, fingerprint_factory_work, passed_pr,
     };
     use crate::daemon::world::{
-        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldDiff,
-        WorldSnapshot, WorldView,
+        HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec,
+        WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
     use crate::fingerprint::Fingerprint;
@@ -384,6 +428,7 @@ mod tests {
         RepoId, TerminalActivity, TerminalInfo, WatchedTargets,
     };
     use crate::ports::{Mergeability, SpecReview};
+    use crate::templates::COMMENT_SIGNATURE;
 
     const ISSUE_86: &str = "egregore/issue-86";
     const ISSUE_86_PATH: &str = "/repo/.agents/worktrees/issue-86";
@@ -511,7 +556,7 @@ mod tests {
 
     fn messaged(intent: &Intent) -> Option<(&str, String, &CommentBatch)> {
         match &intent.effect {
-            Effect::MessageAgent { terminal, purpose: purpose @ MessagePurpose::Comments(batch) } => {
+            Effect::MessageAgent { terminal, purpose: purpose @ MessagePurpose::Comments { batch, .. } } => {
                 Some((terminal.as_str(), purpose.message(), batch))
             }
             Effect::MessageAgent { .. }
@@ -567,6 +612,84 @@ mod tests {
         assert!(message.contains("inline review comment"), "{message}");
         assert!(message.contains("src/lib.rs line 42"), "{message}");
         assert!(message.contains("   > Rename this."), "{message}");
+    }
+
+    #[test]
+    fn a_live_agent_signs_its_comments_with_the_projects_signature_and_the_model_of_its_terminal() {
+        // Setup
+        let mut labelled = agent("t86", ISSUE_86_PATH, "idle");
+        labelled.labels.insert(MODEL_LABEL.to_owned(), "opus".to_owned());
+        let messages = [labelled, agent("t86", ISSUE_86_PATH, "idle")].map(|terminal| {
+            let project = ProjectWorld {
+                comment_signature: "{{model}} on {{work}}\n".to_owned(),
+                ..project(
+                    Vec::new(),
+                    vec![checkout(ISSUE_86, ISSUE_86_PATH)],
+                    vec![comment(3, CommentTarget::Issue(86), 500)],
+                )
+            };
+
+            // Execute
+            let intents = World::new(project, vec![terminal]).hand_over();
+            messaged(&intents[0]).expect("a comment message").1
+        });
+
+        // Assert
+        let marker = "<!-- egregore:agent issue-86 -->";
+        assert!(messages[0].contains(&format!("```\nopus on issue-86\n\n{marker}\n```")), "{}", messages[0]);
+        assert!(messages[1].contains(&format!("```\n{marker}\n```")), "{}", messages[1]);
+    }
+
+    #[test]
+    fn a_signature_fills_in_every_placeholder_that_its_template_declares() {
+        // Setup
+        let template: String = COMMENT_SIGNATURE
+            .placeholders()
+            .iter()
+            .map(|placeholder| format!("{{{{{}}}}} ", placeholder.name))
+            .collect();
+
+        // Execute
+        let signature = CommentSignature::new(&template, Some("opus"), AgentMarker::for_pull_request(47)).to_string();
+
+        // Assert
+        assert_eq!(signature, "opus pr-47\n\n<!-- egregore:agent pr-47 -->");
+    }
+
+    #[test]
+    fn an_empty_template_or_an_unknown_model_leaves_the_marker_alone() {
+        // Setup
+        let marker = AgentMarker::for_pull_request(47);
+        let sign = |template: &str, model| CommentSignature::new(template, model, marker.clone()).to_string();
+
+        // Execute
+        let signatures = [sign(" \n", Some("opus")), sign("Written by {{model}}.", None), sign("Ours.", None)];
+
+        // Assert
+        assert_eq!(signatures, [marker.to_string(), marker.to_string(), marker.to_string()]);
+    }
+
+    proptest! {
+        #[test]
+        fn a_marker_finds_its_own_comment_and_not_another_issues_under_any_signature(
+            template in "(\\PC|\n|<!--|-->|`|\\{\\{(model|work)\\}\\}){0,12}",
+            model in proptest::option::of("\\PC{0,12}"),
+            own in 1_u64..200,
+            other in 1_u64..200,
+        ) {
+            // Setup
+            prop_assume!(own != other);
+            let marker = AgentMarker::for_issue(&IssueId::GitHub(own));
+            let signature = CommentSignature::new(&template, model.as_deref(), marker.clone());
+
+            // Execute
+            let body = format!("Done.\n\n{signature}");
+
+            // Assert
+            prop_assert!(marker.marks(&body));
+            prop_assert!(!AgentMarker::for_issue(&IssueId::GitHub(other)).marks(&body));
+            prop_assert!(!AgentMarker::for_pull_request(own).marks(&body));
+        }
     }
 
     #[test]
@@ -882,13 +1005,15 @@ mod tests {
             ],
             fingerprint: branch_fingerprint(ISSUE_86),
         };
+        let signature = CommentSignature::new("Written by {{model}}.\n", Some("opus"), batch.work.marker());
 
-        let message = format_comment_message(&batch);
+        let message = format_comment_message(&batch, &signature);
 
         assert_eq!(
             message,
             "New comments on acme/app pull request #12, oldest first. Address each one, reply on the forge where a \
-             reply helps, and end every comment you post on the forge with `<!-- egregore:agent pr-12 -->`.\n\n\
+             reply helps, and end every comment you post on the forge with this text:\n\n\
+             ```\nWritten by opus.\n\n<!-- egregore:agent pr-12 -->\n```\n\n\
              1. xarillian, review, https://forge.example/acme/app/c/1\n   > Two things.\n   >\n   > First, tests.\n\n\
              2. alice, inline review comment, https://forge.example/acme/app/c/2, src/main.rs\n   > Comment 2"
         );

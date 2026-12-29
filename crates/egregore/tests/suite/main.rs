@@ -35,5 +35,6 @@ mod state;
 mod strata_shutdown;
 mod support;
 mod sync_defaults;
+mod templates;
 mod triage_review;
 mod update;

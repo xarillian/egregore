@@ -25,10 +25,13 @@ use egregore_factory_rules::config::{
 use egregore_factory_rules::daemon::{DaemonConfig, Identity, ProjectEntry};
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::hooks::BodyRules;
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
     ClassifierBackend, CodeForge, HarnessCommandBuilder, IssueTracker, RepoId, StageStore, UsageLimit,
 };
 use egregore_factory_rules::secrets::Secret;
+use egregore_factory_rules::templates::{PULL_REQUEST, TemplateScope, machine_templates_dir};
 use egregore_factory_workflows::daemon::OwnedProject;
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_harness_adapters::launch::build_command;
@@ -41,7 +44,7 @@ use egregore_harness_env::identity::{
 };
 use egregore_harness_env::usage_limit::{looks_rate_limited, usage_limit_on_screen};
 use egregore_swarm_runtime::email::ResendEmailAdapter;
-use egregore_swarm_runtime::git::LocalGit;
+use egregore_swarm_runtime::git::{LocalGit, checkout_root, main_checkout_root};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::pi_catalog::require_model_window;
 use jiff::tz::TimeZone;
@@ -615,6 +618,24 @@ pub(crate) fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDeliver
         return None;
     };
     Some(DigestDelivery { sender: Box::new(ResendEmailAdapter::new(api_key)), to, from, extra_sections: Vec::new() })
+}
+
+/// Returns where to look for the templates of the project on `forge` whose checkout contains `path`, and for this
+/// machine's.
+pub(crate) fn template_scope(path: &Path, forge: ForgeKind) -> Result<TemplateScope> {
+    Ok(TemplateScope {
+        checkout: checkout_root(path)?,
+        main_checkout: main_checkout_root(path)?,
+        forge,
+        machine_dir: Some(machine_templates_dir()?),
+    })
+}
+
+/// Returns the rules for a pull request body from the checkout that contains `path`, and from this process's model
+/// attribution setting.
+pub(crate) fn body_rules(path: &Path, forge: ForgeKind) -> Result<BodyRules> {
+    let template = PULL_REQUEST.find(&template_scope(path, forge)?)?;
+    Ok(BodyRules { template, attribution: ModelAttribution::from_env() })
 }
 
 #[cfg(test)]

@@ -259,7 +259,7 @@ pub struct DaemonConfig {
     #[serde(default)]
     pub cpu_share: CpuShare,
     /// Memory rate limit: the part of the physical memory that every agent and everything it starts may use together.
-    /// At 90% of it, builds slow down, and at all of it, the kernel stops a process. It applies on Linux.
+    /// At the limit, the kernel stops a process, and no agent starts until memory is free. It applies on Linux.
     #[serde(default)]
     pub memory_share: MemoryShare,
     /// Seconds between daemon passes.

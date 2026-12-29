@@ -121,7 +121,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
             ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
@@ -167,6 +167,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         let summary =
             run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default()).expect("pass 1 finishes");
@@ -195,6 +196,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         let summary =
             run_pass(&cfg, &projects, &deps, 14, 1_700_000_060, &PassContext::default()).expect("pass 2 recovers");
@@ -231,8 +233,8 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => green_ci(),
-            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=100") => green_ci(),
+            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=100") => green_ci(),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
                 (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
@@ -293,6 +295,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())
@@ -339,7 +342,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
     let hc_bin = fake_hc(&work).expect("fake hc");
 
     let server = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
@@ -401,6 +404,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     run_pass(&cfg, &projects, &deps1, 14, 1_700_000_000, &PassContext::default()).expect("baseline pass");
     let baseline_requests: Vec<_> = server.requests().into_iter().map(|r| (r.method, r.path)).collect();
@@ -423,6 +427,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     run_pass(
         &cfg,
@@ -454,8 +459,8 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => (500, "{}".to_owned()),
-            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=100") => (500, "{}".to_owned()),
+            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=100") => green_ci(),
             ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
                 (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
@@ -507,6 +512,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let summary = run_pass(
@@ -550,7 +556,7 @@ impl Reconciler for DiffRecorder<'_> {
 /// Serves pull request #7, whose CI passes and whose review triage is pending until `pass_two_srv` turns true.
 fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockServer> {
     MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
@@ -659,6 +665,7 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let diffs = Mutex::new(Vec::new());
@@ -763,7 +770,9 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
             }])
             .to_string(),
         ),
-        ("GET", p) if p.ends_with("/statuses?name=Lints") => (200, "[]".to_owned()),
+        ("GET", p) if p.ends_with("/statuses?name=Lints") || p.contains("/statuses?pipeline_id=1&") => {
+            (200, "[]".to_owned())
+        }
         ("GET", "/api/v4/projects/group%2Fapp/repository/commits/sha-8/statuses?name=Review%20triage") => {
             (
                 200,
@@ -883,6 +892,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let first = run_pass(
@@ -932,7 +942,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
     let reprioritised_srv = Arc::clone(&reprioritised);
 
     let server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("GET", p) if p.contains("/issues?state=closed") || p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
@@ -989,6 +999,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default()).expect("first pass");
@@ -1036,6 +1047,7 @@ fn a_restarted_daemon_logs_what_changed_while_it_was_down() {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, now, &PassContext::default()).expect("pass");
     };

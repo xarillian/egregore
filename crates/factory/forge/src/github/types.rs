@@ -12,6 +12,11 @@ use egregore_factory_rules::ports::{
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::{REVIEW_TRIAGE, TRIAGE_WORKFLOW_NAME};
 
+/// GitHub's conclusion for a cancelled run or job, in the case that REST uses.
+pub(super) const CANCELLED: &str = "cancelled";
+/// Part of the annotation GitHub puts on a job that it cancelled for running past its `timeout-minutes`.
+const TIMEOUT_ANNOTATION: &str = "exceeded the maximum execution time";
+
 /// Comment fields every kind of GitHub comment shares.
 pub(super) struct Posted {
     pub(super) id: u64,
@@ -75,7 +80,7 @@ pub(super) fn parse_graphql_head_ci(commit: Option<&GraphQlPrHeadCommit>) -> Res
         return Ok(HeadCi::Unfinished);
     }
     let unsuccessful = latest.iter().filter(|run| !run.concluded("success")).max_by_key(|run| run.finished_at);
-    match unsuccessful.and_then(|run| run.suite.conclusion.as_deref()) {
+    match unsuccessful.and_then(|run| run.conclusion()) {
         Some(conclusion) => Ok(HeadCi::Other(conclusion.to_ascii_lowercase())),
         None => Ok(HeadCi::Passed),
     }
@@ -96,8 +101,15 @@ impl WorkflowSuite<'_> {
         self.suite.conclusion.is_some() && self.suite.status.eq_ignore_ascii_case("COMPLETED")
     }
 
+    /// Returns the run's conclusion, or `cancelled` when the run succeeded although one of its jobs was cancelled.
+    pub(super) fn conclusion(&self) -> Option<&str> {
+        let conclusion = self.suite.conclusion.as_deref()?;
+        let hides_a_cancelled_job = conclusion.eq_ignore_ascii_case("success") && self.suite.has_cancelled_job();
+        Some(if hides_a_cancelled_job { CANCELLED } else { conclusion })
+    }
+
     pub(super) fn concluded(&self, conclusion: &str) -> bool {
-        self.suite.conclusion.as_deref().is_some_and(|seen| seen.eq_ignore_ascii_case(conclusion))
+        self.conclusion().is_some_and(|seen| seen.eq_ignore_ascii_case(conclusion))
     }
 }
 
@@ -501,6 +513,21 @@ pub(super) struct RestWorkflowRun {
     pub(super) html_url: String,
     pub(super) conclusion: Option<String>,
     pub(super) created_at: String,
+    #[serde(default)]
+    pub(super) check_suite_node_id: Option<String>,
+}
+
+impl RestWorkflowRun {
+    /// Returns whether the run passed or failed, and `None` when it ended another way or still runs. A run that timed
+    /// out or whose workflow file could not start counts as failed. GitHub can also conclude a run that timed out as
+    /// `cancelled`, which only its jobs' annotations show.
+    pub(super) fn outcome(&self) -> Option<RunOutcome> {
+        match self.conclusion.as_deref()? {
+            "success" => Some(RunOutcome::Passed),
+            "failure" | "timed_out" | "startup_failure" => Some(RunOutcome::Failed),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -910,6 +937,59 @@ pub(super) struct GraphQlCheckSuite {
     pub(super) created_at: String,
     pub(super) updated_at: Option<String>,
     pub(super) workflow_run: Option<GraphQlWorkflowRun>,
+    /// Jobs of the run's newest attempt. The schema allows `null` here.
+    #[serde(default)]
+    pub(super) check_runs: Option<Nodes<GraphQlCheckRun>>,
+}
+
+impl GraphQlCheckSuite {
+    fn has_cancelled_job(&self) -> bool {
+        self.check_runs.iter().flat_map(|jobs| &jobs.nodes).any(GraphQlCheckRun::is_cancelled)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlCheckRun {
+    pub(super) conclusion: Option<String>,
+    /// Read only for the runs of the default branch.
+    #[serde(default)]
+    pub(super) annotations: Option<Nodes<GraphQlAnnotation>>,
+}
+
+impl GraphQlCheckRun {
+    fn is_cancelled(&self) -> bool {
+        self.conclusion.as_deref().is_some_and(|conclusion| conclusion.eq_ignore_ascii_case(CANCELLED))
+    }
+
+    fn timed_out(&self) -> bool {
+        let mut messages = self.annotations.iter().flat_map(|annotations| &annotations.nodes).map(|note| &note.message);
+        self.is_cancelled() && messages.any(|message| message.contains(TIMEOUT_ANNOTATION))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlAnnotation {
+    #[serde(default)]
+    pub(super) message: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlCheckSuitesData {
+    /// `null` for a suite that GitHub no longer has.
+    pub(super) nodes: Vec<Option<GraphQlSuiteJobs>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlSuiteJobs {
+    pub(super) id: String,
+    pub(super) check_runs: Option<Nodes<GraphQlCheckRun>>,
+}
+
+impl GraphQlSuiteJobs {
+    pub(super) fn has_timed_out_job(&self) -> bool {
+        self.check_runs.iter().flat_map(|jobs| &jobs.nodes).any(GraphQlCheckRun::timed_out)
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -1,6 +1,9 @@
 //! A spec from its submission to the agent that acts on its verdict.
 
-use egregore_factory_rules::ports::{IssueId, SpecReview, SpecStore as _, SpecVerdict};
+use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
+use egregore_factory_rules::ports::{IssueId, SpecReview, SpecStore as _, SpecVerdict, StateStore as _};
+use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
 
 use crate::world::{Factory, TestResult};
 
@@ -34,6 +37,27 @@ fn a_spec_waits_for_the_aeon_with_no_time_limit() -> TestResult {
     assert!(factory.herdr.take_sent("aeon").is_empty(), "asked once");
     assert_eq!(factory.waits(&factory.app)?, ["#42"]);
     assert_eq!(factory.herdr.agent("implement"), None);
+    Ok(())
+}
+
+#[test]
+fn a_blocked_issue_goes_back_with_the_signed_reason_and_a_blank_reason_changes_nothing() -> TestResult {
+    // Setup
+    let factory = Factory::new("", SPECCED)?;
+    let signature = CommentSignature::new("Written by {{model}}.", Some("opus"), AgentMarker::for_issue(&ISSUE));
+    let block = |reason: &str| factory.desk().block(&factory.app.repo, &ISSUE, reason, &signature);
+
+    // Execute
+    let refused = block(" \n");
+    let writes_when_refused = factory.writes();
+    block("The flag has no name.\n")?;
+
+    // Assert
+    assert!(refused.is_err());
+    assert!(writes_when_refused.is_empty(), "{writes_when_refused:?}");
+    let sent = "The flag has no name.\n\nWritten by opus.\n\n<!-- egregore:agent issue-42 -->";
+    assert_eq!(factory.writes(), [format!("mark_not_ready #42: {sent}")]);
+    assert!(!factory.log.with("The flag has no name.").is_empty(), "the log keeps the reason");
     Ok(())
 }
 
@@ -91,6 +115,29 @@ fn with_no_aeon_the_operator_rules_on_the_spec() -> TestResult {
     // Assert
     let spec = factory.specs.latest_spec(&factory.app.repo, &ISSUE, None)?.ok_or("no spec")?;
     assert_eq!(factory.specs.spec_review(&spec)?, SpecReview::WithOperator);
+    Ok(())
+}
+
+#[test]
+fn a_spec_that_waits_for_the_operator_stays_pending_once_a_person_opens_a_pull_request_for_its_issue() -> TestResult {
+    // Setup
+    let (factory, _) = submitted("")?;
+    factory.pass(1_060)?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.rewrite_all("load-the-manifest", "Closes #42");
+
+    // Execute
+    factory.pass(1_120)?;
+
+    // Assert
+    let repo = &factory.app.repo;
+    let waits = factory.ledger.waits(repo)?;
+    let conditions: Vec<&str> = waits.iter().map(|wait| wait.condition.as_str()).collect();
+    assert_eq!(conditions, ["spec_with_operator"]);
+    let projects = [SpecReviewProject { repo: repo.clone(), tracker: TrackerKind::GitLab }];
+    let pending = pending_spec_reviews(&factory.ledger, &factory.specs, &projects)?;
+    let issues: Vec<&IssueId> = pending.iter().map(|pending| &pending.spec.issue).collect();
+    assert_eq!(issues, [&ISSUE]);
     Ok(())
 }
 

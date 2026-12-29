@@ -10,6 +10,7 @@ use egregore_factory_rules::daemon::QueuedIssue;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, RepoId};
+use egregore_factory_rules::templates::SNAG;
 use egregore_factory_workflows::snags::{SnagDestination, SnagReportOutcome, report_snag};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use serde_json::{Value, json};
@@ -363,7 +364,7 @@ fn file_snag(manifest: &str, linear: &MockServer) -> Result<SnagReportOutcome> {
     let priorities = ProjectConfig::parse(manifest)?.snags.priorities;
     report_snag(
         &SqliteLedger::open_in_memory()?,
-        Some(SnagDestination { tracker: &tracker_for(manifest, linear)?, priorities }),
+        Some(SnagDestination { tracker: &tracker_for(manifest, linear)?, priorities, template: &SNAG.as_shipped() }),
         &path_snag(),
     )
 }
@@ -401,7 +402,12 @@ fn a_snag_that_a_github_project_sends_to_linear_carries_linears_number() {
         let priorities = ProjectConfig::parse(&manifest).expect("manifest").snags.priorities;
         let tracker = tracker_for(LINEAR_TEAM, &linear).expect("tracker");
         let ledger = SqliteLedger::open_in_memory().expect("ledger");
-        report_snag(&ledger, Some(SnagDestination { tracker: &tracker, priorities }), &path_snag()).expect("snag");
+        report_snag(
+            &ledger,
+            Some(SnagDestination { tracker: &tracker, priorities, template: &SNAG.as_shipped() }),
+            &path_snag(),
+        )
+        .expect("snag");
         sent(&linear, "issueCreate")[0]["priority"].clone()
     });
 

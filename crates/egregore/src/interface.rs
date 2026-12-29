@@ -1039,6 +1039,7 @@ mod tests {
             cooldowns: vec![cooldown(None, NOW + DAY_SECS - 1), cooldown(Some("fable"), NOW + DAY_SECS)],
             no_agents_until: Some(NOW + 1),
             aeon_limit_until: Some(NOW + 2),
+            memory_limit_since: None,
         };
         let local_time = |at: u64| match at - NOW {
             1 => "2026-12-22T22:20:00-06:00".to_owned(),

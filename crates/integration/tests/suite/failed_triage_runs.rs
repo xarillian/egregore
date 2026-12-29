@@ -82,6 +82,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         run_pass(
             &daemon_config(&self.repo.path)?,
@@ -191,7 +192,7 @@ fn review_triage_status(run_url: &str, at: &str) -> serde_json::Value {
 fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -444,6 +445,7 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         run_pass(
             &config,

@@ -20,6 +20,7 @@ pub(crate) mod status;
 mod status_line;
 pub(crate) mod sync;
 pub(crate) mod tally;
+pub(crate) mod template;
 pub(crate) mod token;
 pub(crate) mod triage;
 pub(crate) mod update;

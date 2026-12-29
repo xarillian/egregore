@@ -671,13 +671,17 @@ fn error_delivery(prepared: &PreparedWake, error_text: String) -> WakeTurnDelive
     }
 }
 
+/// How long an archon that no candidate can wake waits before it asks again.
+const BLOCKED_RETRY_SECS: u64 = 300;
+
 enum CandidateSelection {
     Ready(ArchonModelCandidate),
     Blocked((SlotAvailability, CooldownState)),
 }
 
 /// Selects the first non-cooling launch candidate for `agent_name` at `current_hour`, ensuring
-/// availability checks and actual launches always pick the exact same fallback candidate.
+/// availability checks and actual launches always pick the exact same fallback candidate. No candidate is available
+/// while agents are at their shared memory limit.
 fn select_persistent_candidate(
     config: &DaemonConfig,
     agent_name: &str,
@@ -685,12 +689,17 @@ fn select_persistent_candidate(
     runtime_state: &dyn SwarmRuntimeState,
     now_secs: u64,
 ) -> Result<CandidateSelection> {
+    if let Some(since) = runtime_state.memory_limit_since()? {
+        // Count from the start of the limit, so that every check in one interval names the same time. The router counts
+        // a refused wake again whenever the time changes.
+        let elapsed = now_secs.saturating_sub(since);
+        let retry_at = now_secs.saturating_add(BLOCKED_RETRY_SECS - elapsed % BLOCKED_RETRY_SECS);
+        return Ok(CandidateSelection::Blocked((SlotAvailability::AtMemoryLimit { retry_at }, CooldownState::Ready)));
+    }
+    let retry_at = now_secs.saturating_add(BLOCKED_RETRY_SECS);
     let candidates = config.archon_candidates(agent_name, current_hour);
     if candidates.is_empty() {
-        return Ok(CandidateSelection::Blocked((
-            SlotAvailability::Full { retry_at: now_secs.saturating_add(300) },
-            CooldownState::Ready,
-        )));
+        return Ok(CandidateSelection::Blocked((SlotAvailability::Full { retry_at }, CooldownState::Ready)));
     }
     let mut first_cooling = None;
     for candidate in candidates {
@@ -1039,7 +1048,10 @@ mod tests {
         ClosedObservation, DaemonPollingState, IssueId, LedgerStore as _, PullRequestEnding, PullRequestObservation,
         RepoId, StateStore as _,
     };
-    use egregore_swarm_core::{AgentLifecycle, InMemorySwarmState, MailboxPriority, MailboxStatus, TriggerKind};
+    use egregore_swarm_core::{
+        AgentLifecycle, CooldownState, InMemorySwarmState, MailboxPriority, MailboxStatus, SlotAvailability,
+        TriggerKind,
+    };
     use egregore_swarm_runtime::sandbox::SandboxHost;
     use egregore_swarm_runtime::shutdown::ShutdownSignal;
     use egregore_swarm_runtime::strata::StrataServer;
@@ -1182,6 +1194,30 @@ nighttime_slots = 1
             }
             CandidateSelection::Blocked(_) => panic!("expected fallback candidate to be selected"),
         }
+    }
+
+    #[test]
+    fn no_candidate_is_ready_while_agents_are_at_their_memory_limit() {
+        // Setup
+        let cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n[archons.herald]\n")
+            .expect("cfg");
+        let state = InMemorySwarmState::new();
+        let select = |now| select_persistent_candidate(&cfg, "herald", 12, &state, now).expect("select");
+
+        // Execute
+        state.set_memory_limit_since(Some(90)).expect("limit");
+        let at_limit = [90, 389, 390].map(select);
+        state.set_memory_limit_since(None).expect("below");
+        let below = select(391);
+
+        // Assert
+        let blocked = at_limit.map(|selection| match selection {
+            CandidateSelection::Blocked(blocked) => blocked,
+            CandidateSelection::Ready(_) => panic!("expected no candidate at the limit"),
+        });
+        let until = |retry_at| (SlotAvailability::AtMemoryLimit { retry_at }, CooldownState::Ready);
+        assert_eq!(blocked, [until(390), until(390), until(690)]);
+        assert!(matches!(below, CandidateSelection::Ready(_)));
     }
 
     #[test]
@@ -1405,7 +1441,7 @@ sandbox = "read_only"
         let slice = "--slice egregore-agents.slice --unit egregore-archon.";
         let (boxed_scope, free_scope) = (boxed.scope.join(" "), free.scope.join(" "));
         assert!(boxed_scope.contains(&format!("{slice}boxed.")), "{boxed_scope}");
-        assert!(boxed_scope.contains("--property MemoryMax=25.00% --property MemoryHigh=22.50%"), "{boxed_scope}");
+        assert!(boxed_scope.contains("--property MemoryMax=25.00% --property MemoryHigh=100%"), "{boxed_scope}");
         assert!(free_scope.contains(&format!("{slice}free.")), "{free_scope}");
         assert!(!free_scope.contains("Memory") && !free_scope.contains("CPU"), "{free_scope}");
         assert!(without.iter().all(|spawn| spawn.scope.is_empty()), "{without:?}");
