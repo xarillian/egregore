@@ -632,8 +632,11 @@ fn only(changes: Vec<Change>) -> Result<Change> {
     changes.into_iter().next().ok_or_else(|| Error::Database("the change was not recorded".to_owned()))
 }
 
+/// What the subject of a change to a pull request holds before its number.
+pub(crate) const PULL_REQUEST_SUBJECT_PREFIX: &str = "PR ";
+
 fn pull_request_subject(number: u64) -> String {
-    format!("PR {number}")
+    format!("{PULL_REQUEST_SUBJECT_PREFIX}{number}")
 }
 
 fn sql_to_id(id: i64) -> Result<u64> {

@@ -9,7 +9,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{Change, IssueId, RepoId};
 
 use super::DbResult as _;
-use super::state::read_changes;
+use super::state::{PULL_REQUEST_SUBJECT_PREFIX, read_changes};
 
 /// The rows a statement returned, as text. A `NULL` is empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,15 +51,21 @@ impl StateReader {
                 "WITH works(work) AS (
                      VALUES (?2)
                      UNION ALL
-                     SELECT 'PR ' || number FROM pull_requests WHERE repo = ?1 AND issue = ?3
+                     SELECT ?5 || number FROM pull_requests WHERE repo = ?1 AND issue = ?3
                  )
                  SELECT id, CAST(strftime('%s', at) AS INTEGER), repo, subject, field, old, new, reason
-                 FROM works JOIN changes ON changes.repo = ?1
-                     AND (subject = work OR (subject >= work || '/' AND subject < work || '0'))
+                 FROM works CROSS JOIN changes ON changes.repo = ?1 AND subject = work
+                 UNION ALL
+                 SELECT id, CAST(strftime('%s', at) AS INTEGER), repo, subject, field, old, new, reason
+                 FROM works CROSS JOIN changes
+                     ON changes.repo = ?1 AND subject >= work || '/' AND subject < work || '0'
                  ORDER BY id DESC LIMIT ?4",
             )
             .db()?;
-        let mut changes = read_changes(&mut stmt, params![repo.to_string(), issue.to_string(), number, newest])?;
+        let mut changes = read_changes(
+            &mut stmt,
+            params![repo.to_string(), issue.to_string(), number, newest, PULL_REQUEST_SUBJECT_PREFIX],
+        )?;
         changes.reverse();
         Ok(changes)
     }
