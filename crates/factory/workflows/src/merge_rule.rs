@@ -67,27 +67,35 @@ impl StatusPoster {
     }
 }
 
-/// Makes `branch` require `Review triage` from `source`, with the repository admin role as a bypass actor.
+/// Makes the default branch of `project` require `Review triage` from whoever posts it, with the repository admin role as
+/// a bypass actor.
 ///
-/// Corrects each ruleset on `branch` that requires the check from another source, since such a rule would wait for a
-/// status that never comes. Otherwise adds the rule to the first ruleset that applies to `branch`, or creates a ruleset
-/// when none does. Leaves a ruleset that already blocks merges unchanged.
+/// Corrects each ruleset on the branch that requires the check from a source that does not suit `poster`, since such a
+/// rule would wait for a status that never comes. Otherwise adds the rule to the first ruleset that applies to the
+/// branch, or creates a ruleset when none does. Leaves a ruleset that already blocks merges unchanged.
 ///
 /// # Errors
 ///
 /// Returns [`egregore_factory_rules::error::Error::Forge`] or [`egregore_factory_rules::error::Error::Http`] on API failure.
-pub fn sync_merge_rule(forge: &dyn CodeForge, branch: &str, source: CheckSource) -> Result<MergeRuleSync> {
-    let check = RequiredCheck { context: REVIEW_TRIAGE.to_owned(), source };
+pub fn sync_merge_rule(forge: &dyn CodeForge, project: &ProjectConfig, poster: StatusPoster) -> Result<MergeRuleSync> {
+    let branch = &project.default_branch;
+    let accepts = |source: CheckSource| poster.accepts(source, project);
     let rulesets = forge.branch_rulesets(branch)?;
+    // Keep a source that already suits the poster, so a machine that cannot name the App never unpins it.
+    let kept = rulesets.iter().flat_map(triage_sources).find(|source| accepts(*source));
+    let source = kept.unwrap_or_else(|| poster.triage_source(project));
+    let check = RequiredCheck { context: REVIEW_TRIAGE.to_owned(), source };
     let mut corrected = Vec::new();
-    for ruleset in rulesets.iter().filter(|ruleset| triage_sources(ruleset).any(|other| other != source)) {
+    for ruleset in rulesets.iter().filter(|ruleset| triage_sources(ruleset).any(|source| !accepts(source))) {
         forge.add_merge_rule(ruleset.id, &check)?;
         corrected.push(ruleset.name.clone());
     }
     if !corrected.is_empty() {
         return Ok(MergeRuleSync::Corrected { rulesets: corrected });
     }
-    if let Some(blocking) = rulesets.iter().find(|ruleset| blocks_merges(ruleset, &check)) {
+    if let Some(blocking) =
+        rulesets.iter().find(|ruleset| triage_sources(ruleset).any(accepts) && admin_bypasses(ruleset))
+    {
         return Ok(MergeRuleSync::AlreadyRequired { ruleset: blocking.name.clone() });
     }
     if let Some(first) = rulesets.first() {
@@ -159,8 +167,8 @@ fn triage_sources(ruleset: &BranchRuleset) -> impl Iterator<Item = CheckSource> 
     ruleset.required_checks.iter().filter(|check| check.context == REVIEW_TRIAGE).map(|check| check.source)
 }
 
-fn blocks_merges(ruleset: &BranchRuleset, check: &RequiredCheck) -> bool {
-    ruleset.required_checks.contains(check) && ruleset.bypassers.contains(&Bypasser::RepositoryAdmin)
+fn admin_bypasses(ruleset: &BranchRuleset) -> bool {
+    ruleset.bypassers.contains(&Bypasser::RepositoryAdmin)
 }
 
 /// Names everyone other than the repository admin role whom any of `rulesets` lets bypass it, each once.
