@@ -349,7 +349,6 @@ mod tests {
         let implement = prompt.find("Load and follow `implementation-flow`").expect("implementation steps");
         assert!(check < implement, "the check comes before implementing: {prompt}");
         assert!(prompt.contains("Run `git fetch origin trunk` and inspect `origin/trunk`"), "{prompt}");
-        assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
         assert!(prompt.contains("evidence that satisfies it"), "{prompt}");
         assert!(prompt.contains("`egregore issue resolve 12 --file <path>`"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
@@ -418,8 +417,47 @@ mod tests {
             prompt.contains("Treat its file tree as a starting point, and read beyond it when the work needs it."),
             "{prompt}"
         );
-        assert!(prompt.contains("The issue's acceptance criteria remain the source of truth for done."), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_builds_the_additions_of_the_spec_or_says_why_it_left_one_out() {
+        // Setup
+        let issue = issue();
+        let specced =
+            KickoffContext { spec_ref: Some(("spec-1 rev 1", "1. Step one.")), ..issue.kickoff("Add a flag.") };
+
+        // Execute
+        let prompt = assemble_kickoff_prompt(&specced);
+
+        // Assert
+        for expected in [
+            "decide what done means, together with the additions that the spec names",
+            "Build each addition, or list it under `## Divergences` in the pull request with the reason",
+            "that the spec names as an addition, or that the change cannot do without",
+        ] {
+            assert!(prompt.contains(expected), "missing {expected:?} in:\n{prompt}");
+        }
+        assert!(!prompt.contains("Avoid adding scope"), "{prompt}");
+    }
+
+    #[test]
+    fn an_issue_whose_spec_names_an_addition_that_is_not_built_is_not_already_solved() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = assemble_kickoff_prompt(&issue.kickoff("Add a flag."));
+
+        // Assert
+        let check = prompt.split_once("## Implementation").map(|(before, _)| before).unwrap_or_default();
+        for expected in [
+            "against every addition that a `## Spec` section below names",
+            "A criterion or an addition that holds only in part is not met.",
+            "listing each acceptance criterion and each addition",
+        ] {
+            assert!(check.contains(expected), "missing {expected:?} in:\n{check}");
+        }
     }
 
     #[test]
@@ -473,6 +511,7 @@ mod tests {
             prompt.contains("`egregore pr open` appends an `egregore:fingerprint` marker to the pull request body"),
             "{prompt}"
         );
+        assert!(prompt.contains(PULL_REQUEST_MARKERS), "{prompt}");
     }
 
     #[test]
@@ -511,7 +550,6 @@ mod tests {
         let with_passes = KickoffContext { review_passes: &passes, ..issue.kickoff("Add flag.") };
 
         // Execute
-        assert!(prompt.contains(PULL_REQUEST_MARKERS), "{prompt}");
         let prompts = [&with_passes, &quiet].map(assemble_kickoff_prompt);
         let spec = assemble_spec_prompt(&quiet);
 
