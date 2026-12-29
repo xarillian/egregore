@@ -397,7 +397,7 @@ impl PersistentRunner {
         now_secs: u64,
     ) -> Result<RouteOutcome> {
         if let Some(harness) = &delivery.harness {
-            services.runtime_state.set_allowance(harness, delivery.allowance.clone())?;
+            services.runtime_state.update_allowance(harness, delivery.allowance.clone())?;
         }
         reconcile_board_replies(
             services.store,

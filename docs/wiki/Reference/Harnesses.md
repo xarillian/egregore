@@ -41,10 +41,11 @@ The [[Desktop window#Sidebar|sidebar]] shows how much of each harness's allowanc
 - Claude Code reports a 5-hour, a weekly, and a spending limit. An archon's stream has only the first two. Only a Claude subscription or a gateway has limits, so an account that pays through an API key shows none.
 - `unifiedWindows` is not in Claude Code's documentation. It was found in the output of version 2.1.358. If a release renames the field, archons stop reporting and terminals still report.
 - Antigravity has a 5-hour and a weekly limit for `Gemini Models`, and both again for `Claude and GPT models` (version 1.6.5).
-- The daemon keeps the reading with the later reset time, and of two with the same reset time the one with more use, because an idle session reports its last reading again when its status line is drawn. After you switch to another account whose limit resets earlier, the old reading stays until its own reset or a daemon restart.
+- The daemon keeps the last reading of each Claude Code limit, whichever agent sent it. An idle session sends its last reading again when its status line is drawn, so the daemon ignores a reading that repeats the same agent's last one. After a daemon restart, the first report of an idle session counts as new until another agent gets a response.
+- Each reply of `agy` replaces all limits of Antigravity.
 - A session that you open with `egregore archon attach` does not report its limits.
 - The daemon keeps the limits in memory. After a restart, Claude Code has no reading until an agent gets a response.
-- Any agent can report limits for Claude Code through its own socket. The limits change only what the sidebar shows, and no dispatch decision reads them.
+- Any agent can report limits for Claude Code through its own socket. The daemon refuses a limit with a group of models, which Claude Code does not have. The limits change only what the sidebar shows, and no dispatch decision reads them.
 
 The tokens come from the `requests` table of the [[Memory data model|memory log]], for every harness.
 

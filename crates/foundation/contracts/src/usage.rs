@@ -42,15 +42,6 @@ impl AllowanceLimit {
     pub fn has_reset(&self, now_epoch_secs: u64) -> bool {
         self.resets_at.is_some_and(|resets_at| resets_at <= now_epoch_secs)
     }
-
-    /// Returns whether this reading of a limit was taken before `other`. Use only grows until the limit resets, so the
-    /// earlier reading has an earlier reset, or the same reset and less use. Without both reset times, it returns false.
-    #[must_use]
-    pub fn is_older_than(&self, other: &Self) -> bool {
-        self.resets_at
-            .zip(other.resets_at)
-            .is_some_and(|(own, others)| (own, self.used_percent) < (others, other.used_percent))
-    }
 }
 
 /// The output tokens that one role wrote on a harness.
