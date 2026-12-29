@@ -12,9 +12,8 @@ use egregore_contracts::{CiCheck, HookKind, HookProfile};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::hooks::{BodyRules, validate_commit_attribution, validate_commit_message};
+use egregore_factory_rules::hooks::{validate_commit_attribution, validate_commit_message};
 use egregore_factory_rules::model_attribution::ModelAttribution;
-use egregore_factory_rules::templates::{PULL_REQUEST, machine_templates_dir};
 use egregore_factory_workflows::ci_parity::git_hooks;
 use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
@@ -34,7 +33,7 @@ use super::listing::entry;
 use super::status_line::draw_status_line;
 use crate::issue_desk::ask_stop_asked;
 use crate::rpc::agent_socket;
-use crate::wiring::{lint_fallback, lint_judge, manifest_defaults};
+use crate::wiring::{body_rules, lint_fallback, lint_judge, manifest_defaults};
 
 #[derive(Subcommand)]
 pub(crate) enum HookAction {
@@ -436,11 +435,8 @@ fn hook_verdict(
             let connect = lint_judge(None, None);
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
-            let config = ProjectConfig::load_layered_or_default(&directory, &manifest_defaults(None)?)?;
-            let rules = BodyRules {
-                template: PULL_REQUEST.find(project, config.forge.kind, Some(&machine_templates_dir()?))?,
-                attribution: ModelAttribution::from_env(),
-            };
+            let config = ProjectConfig::load_layered_or_default(project, &manifest_defaults(None)?)?;
+            let rules = body_rules(project, config.forge.kind)?;
             run_preflight(&directory, &config, &body, branch, None, &rules, &lints)
         }
         HookEvent::Stop => match root {

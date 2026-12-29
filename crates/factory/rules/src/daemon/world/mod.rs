@@ -269,6 +269,14 @@ pub struct WorldSnapshot {
     pub now_epoch_secs: u64,
 }
 
+impl WorldSnapshot {
+    /// Returns `repo`'s project as this pass observed it.
+    #[must_use]
+    pub fn project(&self, repo: &RepoId) -> Option<&ProjectWorld> {
+        self.projects.iter().find(|project| &project.repo == repo)
+    }
+}
+
 /// Returns the fingerprint `terminal`'s label carries, `None` for a terminal without a well-formed one.
 #[must_use]
 pub fn fingerprint_of(terminal: &TerminalInfo) -> Option<Fingerprint> {

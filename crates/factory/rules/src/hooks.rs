@@ -297,7 +297,7 @@ mod tests {
     };
     use crate::config::{ForgeKind, TrackerConfig};
     use crate::model_attribution::ModelAttribution;
-    use crate::templates::{FoundTemplate, PULL_REQUEST};
+    use crate::templates::{FoundTemplate, PULL_REQUEST, TemplateScope};
 
     const TEMPLATE: &str = "# Description\n## Divergences\n# Reversion\n";
 
@@ -306,7 +306,13 @@ mod tests {
         let checkout = std::env::temp_dir().join(format!("egregore-body-{label}-{}", std::process::id()));
         fs::create_dir_all(&checkout).expect("checkout");
         fs::write(checkout.join("pull_request_template.md"), text).expect("template");
-        let found = PULL_REQUEST.find(&checkout, ForgeKind::GitHub, None).expect("template");
+        let scope = TemplateScope {
+            checkout: checkout.clone(),
+            main_checkout: checkout.clone(),
+            forge: ForgeKind::GitHub,
+            machine_dir: None,
+        };
+        let found = PULL_REQUEST.find(&scope).expect("template");
         drop(fs::remove_dir_all(&checkout));
         found
     }

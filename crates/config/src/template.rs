@@ -32,6 +32,12 @@ pub fn placeholders(template: &str) -> Vec<&str> {
     names
 }
 
+/// Lists placeholder `names` as a template writes them, such as `` `{{a}}`, `{{b}}` ``.
+#[must_use]
+pub fn name_placeholders(names: &[&str]) -> String {
+    names.iter().map(|name| format!("`{{{{{name}}}}}`")).collect::<Vec<_>>().join(", ")
+}
+
 enum Piece<'a> {
     Text(&'a str),
     Placeholder {

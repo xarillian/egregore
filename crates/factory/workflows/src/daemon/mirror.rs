@@ -34,7 +34,7 @@ use egregore_factory_rules::ports::{
     Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
     ReviewVerdicts, StackedBase, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
-use egregore_factory_rules::templates::COMMENT_SIGNATURE;
+use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
 use egregore_factory_rules::triage::lints::{is_lint_failure, is_lint_hold, report_on_head, trusted_reports};
 use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
@@ -551,7 +551,13 @@ fn read_comment_signature(
     machine_templates: Option<&Path>,
     errors: &mut Vec<(&'static str, Error)>,
 ) -> String {
-    let found = COMMENT_SIGNATURE.find(&project.path, project.config.forge.kind, machine_templates);
+    let scope = TemplateScope {
+        checkout: project.path.clone(),
+        main_checkout: project.path.clone(),
+        forge: project.config.forge.kind,
+        machine_dir: machine_templates.map(Path::to_path_buf),
+    };
+    let found = COMMENT_SIGNATURE.find(&scope);
     let found = found.unwrap_or_else(|err| {
         errors.push(("read comment signature", err));
         COMMENT_SIGNATURE.as_shipped()

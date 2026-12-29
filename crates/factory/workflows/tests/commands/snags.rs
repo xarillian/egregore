@@ -2,11 +2,13 @@
 
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::{ProjectConfig, SnagPriorities};
+use egregore_factory_rules::config::{ForgeKind, ProjectConfig, SnagPriorities};
 use egregore_factory_rules::ports::{RepoId, SnagInput, SnagKind};
-use egregore_factory_rules::templates::SNAG;
+use egregore_factory_rules::templates::{SNAG, Template, TemplateScope};
 use egregore_factory_workflows::snags::{SnagDestination, report_snag, snag_fingerprint};
 use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+use crate::fixtures::Checkout;
 
 #[test]
 fn reports_that_differ_only_in_spacing_and_case_are_one_snag_and_any_other_difference_makes_another() {
@@ -103,4 +105,47 @@ fn a_snag_carries_the_label_that_the_manifest_gives_its_kind() {
         .collect();
     assert!(labels[0].contains("urgent"), "{labels:?}");
     assert!(labels[1].contains("later"), "{labels:?}");
+}
+
+#[test]
+fn an_issue_fills_in_every_placeholder_that_the_snag_template_declares() {
+    // Setup
+    let checkout = Checkout::with(&[(".agents/templates/snag.md", &every_placeholder(&SNAG))]).expect("checkout");
+    let scope = TemplateScope {
+        checkout: checkout.0.clone(),
+        main_checkout: checkout.0.clone(),
+        forge: ForgeKind::GitLab,
+        machine_dir: None,
+    };
+    let gitlab = MockHttpServer::with_responses([MockResponse::json(201, r#"{"iid":7}"#)]).expect("mock GitLab");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let tracker = GitLabAdapter::with_api_base(repo, gitlab.base_url(), "tok");
+    let snag = SnagInput {
+        kind: SnagKind::Repair,
+        repo: "acme/app".to_owned(),
+        model: "claude-sonnet".to_owned(),
+        summary: "cargo is not on PATH".to_owned(),
+        hypothesis: None,
+    };
+
+    // Execute
+    report_snag(
+        &SqliteLedger::open_in_memory().expect("ledger"),
+        Some(SnagDestination {
+            tracker: &tracker,
+            priorities: SnagPriorities::default(),
+            template: &SNAG.find(&scope).expect("template"),
+        }),
+        &snag,
+    )
+    .expect("snag");
+
+    // Assert
+    let filed = &gitlab.requests()[0].body;
+    assert!(filed.contains("cargo is not on PATH") && !filed.contains("{{"), "{filed}");
+}
+
+/// Returns a template text that uses each placeholder `template` declares.
+fn every_placeholder(template: &Template) -> String {
+    template.placeholders().iter().map(|placeholder| format!("{{{{{}}}}}\n", placeholder.name)).collect()
 }

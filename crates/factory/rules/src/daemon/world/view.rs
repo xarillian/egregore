@@ -339,7 +339,7 @@ impl<'a> WorldView<'a> {
     /// Returns `repo`'s project as this pass observed it.
     #[must_use]
     pub fn project(&self, repo: &RepoId) -> Option<&'a ProjectWorld> {
-        self.snapshot.projects.iter().find(|project| &project.repo == repo)
+        self.snapshot.project(repo)
     }
 
     /// Returns all live branch checkouts in `repo`, excluding worktrees removed earlier in this pass.
