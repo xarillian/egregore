@@ -22,6 +22,7 @@ use crate::ports::{
     OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict,
     StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
+use egregore_contracts::DaemonPollingState;
 
 const BRANCH: &str = "egregore/issue-5";
 const WORKTREE: &str = "/repo/.agents/worktrees/issue-5";
@@ -1360,6 +1361,65 @@ fn a_verdict_a_branch_update_and_news_from_the_board_for_a_resting_agent_wait_fo
             vec![Condition::SpecWithOperator, Condition::PollingPaused],
         ]
     );
+}
+
+#[test]
+fn a_state_gives_its_standby_conditions_to_a_paused_and_to_a_stopped_daemon() {
+    // Setup
+    let state = Scene::dispatchable().full_state_at(NOW).expect("issue #5 has a state");
+
+    // Execute
+    let read = [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped]
+        .map(|polling| state.conditions_while(polling).to_vec());
+
+    // Assert
+    assert_eq!(read, [Vec::new(), vec![Condition::PollingPaused], vec![Condition::PollingPaused]]);
+}
+
+#[test]
+fn a_denial_for_an_agent_with_an_open_question_never_says_that_the_agent_writes() {
+    // Setup
+    let mut scene =
+        Scene::specced(ruled(SpecVerdict::Denied)).agent("spec", "idle").ask(question(AnswerFrom::Operator));
+    let told = scene.spec_handover();
+
+    // Execute
+    let unheard = (scene.paused(), scene.state().conditions);
+    for spec in scene.ledger.awaiting_handover.values_mut() {
+        spec.delivered.extend(told.iter().filter_map(|intent| intent.key.clone()));
+    }
+    let heard = (scene.paused(), scene.state().conditions);
+
+    // Assert
+    let asked = Condition::Question { id: "q-3".to_owned(), with: AnswerFrom::Operator };
+    assert_eq!(unheard, (vec![Condition::PollingPaused, asked.clone()], vec![asked.clone()]));
+    assert_eq!(heard, (vec![asked.clone()], vec![asked]));
+}
+
+#[test]
+fn news_for_a_working_agent_of_another_issue_makes_no_resting_issue_wait_for_a_resume() {
+    // Setup
+    let mut scene = Scene::claimed().agent("implement", "idle").terminal(other_agent());
+    scene.ledger.letters.insert("issue-9".to_owned(), vec![letter()]);
+
+    // Execute
+    let paused = scene.paused();
+
+    // Assert
+    assert_eq!(paused, [Condition::Implementing]);
+}
+
+#[test]
+fn what_holds_a_pull_request_stays_beside_the_resume_that_a_rested_asked_agent_waits_for() {
+    // Setup
+    let scene = Scene::held_by_triage().asked_to_stop("implement", "idle");
+
+    // Execute
+    let paused = scene.paused();
+
+    // Assert
+    let held = Condition::HeldByReviewTriage { reason: "Classifier held diff".to_owned() };
+    assert_eq!(paused, [held, Condition::PollingPaused]);
 }
 
 /// Returns issue #5's pull request on a forge whose review triage the daemon starts, with no verdict yet.

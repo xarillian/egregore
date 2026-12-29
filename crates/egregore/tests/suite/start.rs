@@ -4,13 +4,18 @@ use crate::isolated;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use egregore_client::rpc_work;
+use egregore_contracts::factory_capnp as fc;
+use egregore_contracts::work::WorkIssue;
+use egregore_ipc::rpc::connect_uds;
 use egregore_test_support::{temp_socket_dir, write_executable};
+use tokio::task::LocalSet;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -442,6 +447,37 @@ fn bare_egregore_in_its_terminal_runs_the_daemon_in_standby() -> io::Result<()> 
 
     // Assert
     assert!(paused.is_some(), "{:?}", setup.status()?);
+    Ok(())
+}
+
+/// Returns the work the factory serves on `socket`, or `None` while it serves none.
+fn served_work(socket: &Path) -> Option<Vec<WorkIssue>> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    LocalSet::new().block_on(&runtime, async {
+        let (service, task) = connect_uds::<fc::factory_service::Client>(socket).await.ok()?;
+        let work = rpc_work(&service).await.ok();
+        task.abort();
+        work
+    })
+}
+
+#[test]
+fn a_running_daemon_serves_the_work_its_passes_publish() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?;
+    let (config, ledger) = (setup.0.join("config.toml"), setup.0.join("egregore.db"));
+    let (config, ledger) = (config.display().to_string(), ledger.display().to_string());
+    let mut run = setup.cli_command(&["daemon", "run", "--config", &config, "--ledger", &ledger]);
+
+    // Execute
+    let mut daemon = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let socket = setup.0.join(".run/egregore/factory.sock");
+    let work = wait_for(|| served_work(&socket));
+    daemon.kill()?;
+    daemon.wait()?;
+
+    // Assert
+    assert_eq!(work, Some(Vec::new()), "{:?}", setup.daemon_log());
     Ok(())
 }
 

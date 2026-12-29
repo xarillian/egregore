@@ -270,13 +270,13 @@ mod rpc_tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use egregore_client::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects};
+    use egregore_client::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_work};
     use egregore_contracts::factory_capnp as fc;
     use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
     use egregore_ipc::rpc::connect_uds;
     use tokio::task::LocalSet;
 
-    use super::{DependencyGraph, GraphRegistry, spawn_factory_uds_server};
+    use super::{DependencyGraph, GraphRegistry, service_client, spawn_factory_uds_server};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -284,6 +284,31 @@ mod rpc_tests {
     struct NoWork;
 
     impl fc::work_viewer::Server for NoWork {}
+
+    /// A `WorkViewer` of a factory with no issues.
+    struct EmptyWork;
+
+    impl fc::work_viewer::Server for EmptyWork {
+        async fn work(
+            self: capnp::capability::Rc<Self>,
+            _params: fc::work_viewer::WorkParams,
+            _results: fc::work_viewer::WorkResults,
+        ) -> capnp::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_factory_service_hands_out_the_work_viewer_it_was_given() {
+        // Setup
+        let service = service_client(GraphRegistry::new(), capnp_rpc::new_client(EmptyWork));
+
+        // Execute
+        let work = rpc_work(&service).await;
+
+        // Assert
+        assert_eq!(work.expect("work"), []);
+    }
 
     #[tokio::test]
     async fn graph_viewer_uds_round_trips_snapshot() {
