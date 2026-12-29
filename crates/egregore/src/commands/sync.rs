@@ -83,13 +83,13 @@ pub(crate) fn handle_sync(args: &SyncArgs) -> Result<ExitCode> {
             report.unchanged_labels.len()
         )?;
         if scope == SyncScope::All {
-            let source = StatusPoster::of_machine(machine_cfg.as_ref()).triage_source(&config);
+            let poster = StatusPoster::of_machine(machine_cfg.as_ref());
             match config.forge.kind {
                 ForgeKind::GitHub => {
                     if let Some(var_name) = args.admin_token_env.as_deref() {
                         let admin_token = read_explicit_token_env(var_name)?;
                         let admin_forge = GitHubAdapter::new(repo_id.clone(), admin_token);
-                        let outcome = sync_merge_rule(&admin_forge, &config.default_branch, source)?;
+                        let outcome = sync_merge_rule(&admin_forge, &config, poster)?;
                         writeln!(
                             out,
                             "Merge rule on {repo_id}: {}",
@@ -104,7 +104,7 @@ pub(crate) fn handle_sync(args: &SyncArgs) -> Result<ExitCode> {
                     }
                 }
                 ForgeKind::Forgejo => {
-                    let outcome = sync_merge_rule(forge.as_ref(), &config.default_branch, source)?;
+                    let outcome = sync_merge_rule(forge.as_ref(), &config, poster)?;
                     writeln!(
                         out,
                         "Merge rule on {repo_id}: {}",
