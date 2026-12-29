@@ -8,7 +8,7 @@
 //! out on hover. Nothing inside moves; only the cut does.
 
 use super::*;
-use crate::layout::{Align, Edge, Float, snap};
+use crate::layout::{Align, Edge, Float, Frame, snap};
 
 /// Space between a floating block and its node's edge, in px at zoom 1.
 const MARGIN: f32 = 12.0;
@@ -60,6 +60,8 @@ pub struct FloatDrag {
     moving: bool,
     /// Where it lands if dropped now (it already takes that shape).
     target: (Edge, Align),
+    /// Without a frame the block stays where it is, and a press is only a click.
+    frame: Frame,
 }
 
 pub struct FloatAnim {
@@ -198,10 +200,14 @@ impl AppWindow {
         };
         // egregore draws the frame (like a dialog's), so a closed drawer is a whole
         // slim panel; the mod draws only what's inside, edge to edge.
-        let pad = settings::z(FRAME_PAD);
-        let border = px(1.0);
+        let (pad, border) = match f.frame {
+            Frame::Drawn => (settings::z(FRAME_PAD), px(1.0)),
+            Frame::Omitted => (px(0.0), px(0.0)),
+        };
         let empty = natural.is_some_and(|n| n.width < px(1.0) || n.height < px(1.0));
-        let mut inner = div().child(content_measure).child(content);
+        // Without a frame the content is never wider than the node, so a long line in it can be cut short.
+        let fits = f.frame == Frame::Omitted;
+        let mut inner = div().when(fits, |d| d.max_w_full()).child(content_measure).child(content);
         if let (Some(c), Some(n)) = (cut, natural) {
             // Held to the edge: the side away from it is what the cut hides.
             let x = if edge == Edge::Right { c.width - n.width } else { px(0.0) };
@@ -211,7 +217,8 @@ impl AppWindow {
         let mut body = div()
             .id(SharedString::from(slot.clone()))
             .relative()
-            .when(!empty, |b| {
+            .when(fits, |b| b.max_w_full())
+            .when(!empty && f.frame == Frame::Drawn, |b| {
                 b.py(pad).bg(c("popover")).border_1().border_color(c(if drag.is_some() { "accent" } else { "border" }))
             })
             .when_some(cut.zip(natural), |b, (c, n)| {
@@ -233,7 +240,8 @@ impl AppWindow {
             body = body.left(a.from.x * left).top(a.from.y * left);
         }
         // The outer box is what's measured and placed: the spring offset doesn't move it.
-        let mut outer = div().relative().flex_none().child(measure(slot.clone())).child(body);
+        let mut outer =
+            div().relative().flex_none().when(fits, |d| d.max_w_full()).child(measure(slot.clone())).child(body);
         if natural.is_none() {
             // Measured once before it shows, so it never flashes open.
             outer = outer.opacity(0.0);
@@ -267,13 +275,13 @@ impl AppWindow {
         };
         let grab =
             b.map_or((0.5, 0.5), |b| (share(at.x, b.origin.x, b.size.width), share(at.y, b.origin.y, b.size.height)));
-        let target = self
+        let (target, frame) = self
             .chrome
             .walk()
             .iter()
             .flat_map(|n| &n.floating)
             .find(|f| f.id == id)
-            .map(|f| (f.edge, f.align))
+            .map(|f| ((f.edge, f.align), f.frame))
             .unwrap_or_default();
         self.float_drag = Some(FloatDrag {
             id: id.to_owned(),
@@ -283,6 +291,7 @@ impl AppWindow {
             grab,
             moving: false,
             target,
+            frame,
         });
     }
 
@@ -295,7 +304,7 @@ impl AppWindow {
         }
         d.pointer = at;
         let dist = f32::from((at.x - d.down.x).abs()).max(f32::from((at.y - d.down.y).abs()));
-        if !d.moving && dist < DRAG_START {
+        if d.frame == Frame::Omitted || (!d.moving && dist < DRAG_START) {
             return;
         }
         d.moving = true;

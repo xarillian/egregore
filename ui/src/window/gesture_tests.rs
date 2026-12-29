@@ -151,6 +151,41 @@ fn float_drag_gesture(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_floating_block_without_a_frame_is_as_large_as_its_content_and_cannot_be_dragged() {
+    in_own_process("unframed_float");
+}
+
+#[gpui::test]
+fn unframed_float(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    use serde_json::json;
+    if !running_alone("unframed_float") {
+        return;
+    }
+    // Setup
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none", "children": [
+        { "id": "owner", "type": "block", "content": { "mod": "badge" }, "floating": [
+            { "id": "badge", "edge": "bottom", "frame": "none", "content": { "mod": "badge" } }
+        ] }
+    ]});
+    let (view, cx) = open_window(cx, "badge", &fixed_size_mod(60, 30), layout);
+    cx.simulate_resize(gpui::size(px(800.), px(500.)));
+    redraw(cx);
+    let badge = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.float_status()["badge"].clone());
+    let start = badge(cx);
+    let [x, y, width, height]: [f32; 4] = serde_json::from_value(start["bounds"].clone()).unwrap();
+
+    // Execute
+    drag_mouse(cx, point(px(x + 10.), px(y + 10.)), point(px(20.), px(200.)));
+
+    // Assert: the block is where it was, and only the hover differs.
+    let dragged = badge(cx);
+    assert_eq!((width, height), (60., 30.));
+    assert_eq!((&dragged["edge"], &dragged["bounds"]), (&start["edge"], &start["bounds"]));
+    assert_eq!(dragged["dragging"], false);
+}
+
+#[test]
 fn a_floating_block_that_peeks_frames_only_the_part_of_its_content_that_shows() {
     in_own_process("peeking_float");
 }

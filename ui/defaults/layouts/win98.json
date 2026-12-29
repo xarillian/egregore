@@ -69,6 +69,15 @@
           },
           "edge": "left",
           "align": "end"
+        },
+        {
+          "id": "undo",
+          "content": {
+            "mod": "undo"
+          },
+          "edge": "bottom",
+          "align": "center",
+          "frame": "none"
         }
       ]
     },

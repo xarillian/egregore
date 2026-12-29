@@ -66,6 +66,23 @@ pub enum Align {
     End,
 }
 
+/// Whether egregore draws a floating block's frame and lets the operator drag it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Frame {
+    #[default]
+    Drawn,
+    /// The mod draws all there is to see, and the block stays on its edge.
+    #[serde(rename = "none")]
+    Omitted,
+}
+
+impl Frame {
+    fn is_drawn(&self) -> bool {
+        *self == Frame::Drawn
+    }
+}
+
 /// A block floating over a node, snapped to one of its edges. People drag it
 /// to another edge or corner; it sizes to its content.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -80,6 +97,8 @@ pub struct Float {
     /// hovered, then sliding fully open. None: always fully shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peek: Option<f32>,
+    #[serde(default, skip_serializing_if = "Frame::is_drawn")]
+    pub frame: Frame,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
 }
