@@ -25,6 +25,14 @@ use crate::strata::meminfo::mem_total_mib;
 /// The slice that every agent the daemon starts runs in.
 pub const AGENTS_SLICE: &str = "egregore-agents.slice";
 
+/// Lifts `MemoryHigh`. Above it, the kernel throttles the agents and stops no process, so memory that it cannot reclaim
+/// would stall them without end.
+///
+/// `systemctl set-property` writes a percentage and an absolute value, `infinity` included, to two files, and the
+/// percentage wins at the next `daemon-reload`. Earlier daemons set a percentage, so only another one replaces it. The
+/// same holds for `MemoryMax`.
+const NO_THROTTLE: &str = "MemoryHigh=100%";
+
 /// The controllers that the systemd user manager needs for the limits to have an effect.
 const CONTROLLERS: [&str; 2] = ["cpu", "memory"];
 
@@ -87,7 +95,7 @@ impl Shares {
     fn lifted(self) -> impl Iterator<Item = &'static str> {
         let memory: &[&str] = match self.memory {
             Some(_) => &[],
-            None => &["MemoryMax=infinity", "MemoryHigh=infinity", "MemorySwapMax=infinity"],
+            None => &["MemoryMax=100%", NO_THROTTLE, "MemorySwapMax=infinity"],
         };
         memory.iter().copied().chain(self.cpu.is_none().then_some("CPUQuota="))
     }
@@ -127,12 +135,9 @@ impl ScopeLimits {
 }
 
 /// systemd takes the percentage of the installed memory.
-///
-/// Above `MemoryHigh`, the kernel throttles the agents and stops no process, so memory that it cannot reclaim would
-/// stall them without end. Lift it explicitly, because a running slice keeps the value that an earlier daemon set.
 fn memory_properties(share: MemoryShare) -> [String; 3] {
     let percent = share.get() * 100.0;
-    [format!("MemoryMax={percent:.2}%"), "MemoryHigh=infinity".to_owned(), "MemorySwapMax=0".to_owned()]
+    [format!("MemoryMax={percent:.2}%"), NO_THROTTLE.to_owned(), "MemorySwapMax=0".to_owned()]
 }
 
 /// systemd counts 100% of `CPUQuota` as one core.

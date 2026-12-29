@@ -185,7 +185,7 @@ fn a_manager_with_both_controllers_limits_the_slice_and_each_running_archon_scop
     assert_eq!(line(&asked.printed, "starts agents through: "), format!("Some({systemd_run:?})"));
     assert_eq!(line(&asked.printed, "archons: "), "Ok(())");
     let set: Vec<&str> = asked.calls.iter().filter_map(|call| call.strip_prefix("--user set-property ")).collect();
-    let memory = "MemoryMax=50.00% MemoryHigh=infinity MemorySwapMax=0";
+    let memory = "MemoryMax=50.00% MemoryHigh=100% MemorySwapMax=0";
     assert!(set[0].starts_with(&format!("--runtime {AGENTS_SLICE} {memory} CPUQuota=")), "{set:?}");
     assert_eq!(set[1..], [FIRST_SCOPE, SECOND_SCOPE].map(|scope| format!("--runtime {scope} {memory} CPUQuota=")));
     let listed = "--user list-units --plain --no-legend egregore-archon.smith.*.scope";
@@ -305,7 +305,7 @@ fn a_scope_command_names_the_scope_after_its_agent_and_puts_the_set_shares_on_it
     let [policy, max, high, swap, cpu] = properties(&terminal)[..] else { panic!("{terminal:?}") };
     assert_eq!(
         [policy, max, high, swap],
-        ["OOMPolicy=continue", "MemoryMax=50.00%", "MemoryHigh=infinity", "MemorySwapMax=0"]
+        ["OOMPolicy=continue", "MemoryMax=50.00%", "MemoryHigh=100%", "MemorySwapMax=0"]
     );
     let usable = thread::available_parallelism().map(NonZero::get).expect("cores");
     assert!(percent(cpu) >= f64::from(u32::try_from(usable).expect("cores")) * 100.0, "{cpu}");
@@ -605,7 +605,7 @@ proptest! {
 
         // Assert
         prop_assert!((percent(&max) - share * 100.0).abs() <= 0.005, "{}", max);
-        prop_assert_eq!(high, "MemoryHigh=infinity");
+        prop_assert_eq!(high, "MemoryHigh=100%");
         prop_assert_eq!(swap, "MemorySwapMax=0");
     }
 

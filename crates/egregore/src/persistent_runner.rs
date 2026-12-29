@@ -1463,7 +1463,7 @@ sandbox = "read_only"
         let slice = "--slice egregore-agents.slice --unit egregore-archon.";
         let (boxed_scope, free_scope) = (boxed.scope.join(" "), free.scope.join(" "));
         assert!(boxed_scope.contains(&format!("{slice}boxed.")), "{boxed_scope}");
-        assert!(boxed_scope.contains("--property MemoryMax=25.00% --property MemoryHigh=infinity"), "{boxed_scope}");
+        assert!(boxed_scope.contains("--property MemoryMax=25.00% --property MemoryHigh=100%"), "{boxed_scope}");
         assert!(free_scope.contains(&format!("{slice}free.")), "{free_scope}");
         assert!(!free_scope.contains("Memory") && !free_scope.contains("CPU"), "{free_scope}");
         assert!(without.iter().all(|spawn| spawn.scope.is_empty()), "{without:?}");
