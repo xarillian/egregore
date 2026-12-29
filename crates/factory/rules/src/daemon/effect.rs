@@ -60,7 +60,7 @@ pub enum EffectKind {
     Repair,
     /// A pull request closed unmerged and returned its issue to implementation, counted per pull request.
     Return,
-    /// The daemon judged a pull request head.
+    /// The daemon judged a pull request head, or last failed to.
     ReviewJudgement,
     /// The daemon logged why it could not post a review verdict it stored.
     ReviewPost,
@@ -862,6 +862,16 @@ pub fn triage_run_key(repo: &RepoId, run_id: u64) -> EffectKey {
 #[must_use]
 pub fn triage_runs_unsupported_key(repo: &RepoId) -> EffectKey {
     EffectKey { kind: EffectKind::TriageRun, subject: repo.to_string(), event: "unsupported".to_owned() }
+}
+
+/// Returns the key recording when the daemon last failed to judge `head_sha`.
+#[must_use]
+pub fn failed_judgement_key(repo: &RepoId, pr_number: u64, head_sha: &str) -> EffectKey {
+    EffectKey {
+        kind: EffectKind::ReviewJudgement,
+        subject: pr_subject(repo, pr_number),
+        event: format!("{head_sha} failed"),
+    }
 }
 
 /// Returns the key recording that the daemon logged `reason`, why it could not post the review verdict on `head_sha`.

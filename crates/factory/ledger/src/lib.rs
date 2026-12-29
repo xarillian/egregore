@@ -191,6 +191,10 @@ impl LedgerStore for SqliteLedger {
     fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
         self.do_record_effect(key, applied_at)
     }
+
+    fn renew_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
+        self.do_renew_effect(key, applied_at)
+    }
     fn applied_effects(&self, kind: EffectKind, subject: &str) -> Result<Vec<AppliedEffect>> {
         self.do_applied_effects(kind, subject)
     }

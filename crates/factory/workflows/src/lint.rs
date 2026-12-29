@@ -165,14 +165,16 @@ fn verdict_line(verdict: &LintVerdict) -> String {
     badged_line(&verdict.result.as_str().to_uppercase(), &verdict.name, &verdict.detail())
 }
 
-/// Returns whether the project may have a `Lints` job, which is part of the review workflow. A project whose review
-/// triage runs in CI has the job wherever it keeps the workflow.
+/// Returns whether something starts the project's `Lints` job, which is part of the review workflow. A project whose
+/// review triage runs in CI has the job wherever it keeps the workflow. Where the daemon must start the workflow, it
+/// does so only for review triage in CI.
 ///
 /// # Errors
 ///
 /// Returns an error if the checkout's CI file cannot be read.
 pub(crate) fn has_lints_job(config: &ProjectConfig, repo_path: &Path) -> Result<bool> {
-    Ok(config.review.runs == ReviewRuns::Ci || config.forge.kind.has_review_workflow(repo_path)?)
+    let forge = config.forge.kind;
+    Ok(config.review.runs == ReviewRuns::Ci || (!forge.dispatches_triage() && forge.has_review_workflow(repo_path)?))
 }
 
 /// Judges the diff from the merge base of `base` (the manifest's `default_branch` when `None`) and `HEAD` to the

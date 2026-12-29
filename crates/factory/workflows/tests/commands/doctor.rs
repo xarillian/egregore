@@ -69,18 +69,26 @@ fn lints_only_in_ci_fail_where_the_daemon_judges_and_no_workflow_runs_them() -> 
     // Setup
     let judge = "[classifier]\nbackend = \"jev\"\n[review]\nruns = \"daemon\"\n";
     let workflow = (".github/workflows/egregore.yml", "on: pull_request\n");
-    let status = |run: &str, extra: &[(&str, &str)]| {
-        let manifest = format!("{judge}[lint]\nrun = \"{run}\"\n");
+    let dispatched = (".forgejo/workflows/egregore.yml", "on: workflow_dispatch\n");
+    let forgejo = "[forge]\nkind = \"forgejo\"\nhost = \"forge.example\"\n";
+    let status_with = |run: &str, forge: &str, extra: &[(&str, &str)]| {
+        let manifest = format!("{judge}{forge}[lint]\nrun = \"{run}\"\n");
         let files =
             [&[(".agents/egregore.toml", manifest.as_str()), (".agents/lints/comments.yml", LINT)], extra].concat();
         lints_finding(&files, &ManifestDefaults::default())
     };
+    let status = |run, extra: &[_]| status_with(run, "", extra);
 
     // Execute
     let found = [status("ci", &[])?, status("both", &[])?, status("ci", &[workflow])?];
+    let started_by_nothing = status_with("ci", forgejo, &[dispatched])?;
 
     // Assert
     let statuses = found.map(|finding| finding.map(|(status, _)| status));
     assert_eq!(statuses, [Some(CheckStatus::Fail), Some(CheckStatus::Pass), Some(CheckStatus::Pass)]);
+    assert!(
+        started_by_nothing.is_some_and(|(_, detail)| detail.contains("nothing starts a review workflow")),
+        "the daemon starts the workflow on Forgejo only for review triage in CI"
+    );
     Ok(())
 }

@@ -94,7 +94,7 @@ On GitHub the daemon trusts a `Lints` status and report only from `github-action
 
 A project whose workflow stubs name an Egregore ref without the `Lints` job gets no status, and its merges wait. Move the stubs with `egregore sync --egregore-ref`.
 
-A project whose [[triage review#Where it runs|review triage runs in the daemon]] and that has no review workflow gets no `Lints` status, and its merges need none. The agent's own run before it finishes still checks the lints. With `[lint] run = "ci"`, nothing would run them, and the `lints` check of `egregore diagnose` fails.
+A project whose [[triage review#Where it runs|review triage runs in the daemon]] and that has no review workflow gets no `Lints` status, and its merges need none. The same holds on Forgejo even with the workflow, because the daemon starts it there only for review triage in CI. The agent's own run before it finishes still checks the lints. With `[lint] run = "ci"`, nothing would run them, and the `lints` check of `egregore diagnose` fails.
 
 ## The daemon
 

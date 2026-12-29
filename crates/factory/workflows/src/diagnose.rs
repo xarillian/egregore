@@ -320,7 +320,7 @@ fn unposted_lints(repo_path: &Path, config: &ProjectConfig, in_repository: &Proj
     match has_lints_job(config, repo_path) {
         Ok(true) => None,
         Ok(false) => Some(
-            "[lint] run = \"ci\", but review triage runs in the daemon and the project has no review workflow to run \
+            "[lint] run = \"ci\", but review triage runs in the daemon and nothing starts a review workflow to run \
              lints in: set [lint] run = \"before\", or [review] runs = \"ci\""
                 .to_owned(),
         ),

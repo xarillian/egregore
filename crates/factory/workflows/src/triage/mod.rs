@@ -71,16 +71,15 @@ pub(super) fn triggering_pull_request<'a>(
 }
 
 /// Returns whether a fork pull request still waits for the maintainer to add the `egregore:review` label after its
-/// latest push.
+/// latest push, which was made by `pushed_by`.
 pub(super) fn awaits_fork_label(
     maintainer: &str,
     pr: &PullRequest,
-    ci_run: Option<&CiRun>,
+    pushed_by: Option<&str>,
     events: &[IssueEvent],
 ) -> bool {
-    let ci_created_at = ci_run.map(|run| run.created_at.as_str());
     pr.origin == PullRequestOrigin::Fork
-        && !labelled_after_push(EgregoreLabel::Review.name(), maintainer, &pr.labels, events, ci_created_at)
+        && !labelled_after_push(EgregoreLabel::Review.name(), maintainer, &pr.labels, events, pushed_by)
 }
 
 /// Returns the `issue` object both triages hand the classifiers, the fields their questions may name.

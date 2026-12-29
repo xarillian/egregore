@@ -35,16 +35,16 @@ To move a project from CI to the daemon, set `runs = "daemon"` in its manifest, 
 
 ## In the daemon
 
-On each pass, the daemon judges at most one head for each project: the lowest-numbered open pull request whose CI passed and whose head has no stored verdict.
+On each pass, the daemon judges at most one head for each project: the lowest-numbered open pull request whose CI passed and whose head has no stored verdict. A head that it failed to judge goes behind the others.
 
-- **Rules:** the daemon keeps a clone of each project in `$XDG_STATE_HOME/egregore/review-rules/`, checked out at the tip of the default branch on the forge. The manifest, guardrails, and classifiers come from there. Neither the pull request nor the branch in the operator's checkout can change them.
+- **Rules:** the daemon keeps a clone of each project in `$XDG_STATE_HOME/egregore/review-rules/`, checked out at the tip of the default branch on the forge. The manifest, guardrails, and classifiers come from there. The clone takes only the URL of `origin` from the operator's checkout, and none of the checkout's own git settings, since agents can write them. The operator's global git configuration must be enough to fetch from GitLab and Forgejo. Neither the pull request nor the branch in the operator's checkout can change them.
 - **`review_rules_cmd`:** runs in that clone on this machine, outside any sandbox, as the operator's user. It is the default branch's own command. The daemon stops it, and every process it started, after ten minutes. The pass waits for it.
 - **Once for each head:** the daemon stores the verdict before it posts the status, and never asks the model about that head again. A new commit is judged again.
-- **Failed post:** the verdict stands, and each later pass posts it again. The [[Daemon log and console|daemon log]] has one line for each head and reason.
+- **Failed post:** on a hold, the daemon turns off auto-merge before it posts, and posts nothing while auto-merge stays on. The verdict stands, and each later pass posts it again. The [[Daemon log and console|daemon log]] has one line for each head and reason.
 - **Another status:** the daemon posts its verdict again when the forge shows a different one. The merge queue never reads the posted status.
-- **Failed judgement:** when the model or the rules command fails, the daemon stores and posts nothing, logs the failure, and tries again on a later pass. Until it succeeds, the project's higher-numbered pull requests wait. A change too large for the model is a hold, not a failure.
+- **Failed judgement:** when the model or the rules command fails, the daemon stores and posts nothing, logs the failure, and tries again on a later pass. The other due heads go first, so one pull request that cannot be judged does not block the rest. A change too large for the model is a hold, not a failure.
 - **Approval:** the maintainer's approval of a held head passes it without asking the model.
-- **Fork label:** a head held for `egregore:review` is judged after the maintainer adds the label.
+- **Fork label:** a head held for `egregore:review` is judged after the maintainer adds the label. On GitHub, the label must be newer than the oldest workflow run that a pull request event started on the head.
 - **Pause:** a paused or stopped daemon judges nothing. A pause during a judgement drops the verdict, and the daemon judges the head again after a resume.
 
 `egregore triage review` makes the same judgement by hand, and posts the status without the daemon's stored verdict. As the servitor on a machine whose daemon runs, it gets the [[token#The token of an agent|token of an agent]], and GitHub refuses the post.
