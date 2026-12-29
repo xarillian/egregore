@@ -32,9 +32,11 @@ The daemon judges the default branch by its newest run that passed, failed, or t
 
 | Forge | Request | Runs that count as failed |
 |---|---|---|
-| GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={branch}&per_page=100`, of which only the `CI` workflow is judged | `failure`, `timed_out`, and `startup_failure` |
-| GitLab | `GET /projects/{id}/pipelines?ref={branch}&per_page=20` | `failed`, which includes a timeout |
+| GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={branch}&per_page=100`, of which only the `CI` workflow is judged | `failure`, `timed_out`, `startup_failure`, and `cancelled` when a job ran past its `timeout-minutes` |
+| GitLab | `GET /projects/{id}/pipelines?ref={branch}&per_page=100` | `failed`, which includes a timeout |
 | Forgejo | `GET /repos/{owner}/{repo}/actions/runs?ref={branch}&limit=50`, without the `Egregore` workflow | `failure`, which includes a timeout |
+
+GitHub concludes a run as `cancelled` both when a newer push cancels it and when a job runs past its `timeout-minutes`. When a cancelled run is newer than the judged one, the daemon reads the annotations of its jobs with one GraphQL request. A cancelled job that "has exceeded the maximum execution time" means that the run timed out.
 
 On a pull request's head, a cancelled run or job never counts as passed. GitLab and Forgejo report a cancelled run as a failure, and GitHub reports it as `cancelled`. GitHub and GitLab can pass a run although one of its jobs was cancelled, so Egregore reads the jobs of a passed run there and reports `cancelled`. Forgejo never passes such a run.
 

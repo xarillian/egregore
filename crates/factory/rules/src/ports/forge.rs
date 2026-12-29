@@ -238,6 +238,7 @@ pub struct JobLog {
 pub enum HeadCi {
     Unfinished,
     /// Every workflow's latest run on the head passed, no job of those runs was cancelled, and no run is active.
+    /// GitLab passes over an active pipeline older than the one that passed.
     Passed,
     /// A workflow's latest run failed. On GitLab and Forgejo, a cancelled run counts as failed.
     Failed(CiFailure),

@@ -257,8 +257,15 @@ impl GitLabAdapter {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/pipelines?sha={sha}&per_page=20");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        let has_newer_run = pipelines.iter().any(GitLabPipeline::is_active);
-        let Some(latest) = pipelines.into_iter().find(GitLabPipeline::has_ended) else {
+        let mut newest_first = pipelines.into_iter();
+        let mut has_newer_run = false;
+        // Pass over an active pipeline older than the ended one: a pending `Lints` status keeps its pipeline active after
+        // the maintainer's approval starts a new one.
+        let latest = newest_first.find(|pipeline| {
+            has_newer_run |= pipeline.is_active();
+            pipeline.has_ended()
+        });
+        let Some(latest) = latest else {
             return Ok(HeadCi::Unfinished);
         };
         let jobs = if latest.outcome().is_some() { self.pipeline_jobs(sha, latest.id)? } else { Vec::new() };

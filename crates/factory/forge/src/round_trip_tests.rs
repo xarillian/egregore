@@ -556,3 +556,47 @@ fn github_reports_a_default_branch_run_that_timed_out_or_could_not_start_as_fail
     // Assert
     assert_eq!(failures.each_ref().map(Option::as_deref), [Some("https://ci.example/2"); 2]);
 }
+
+#[test]
+fn github_tells_a_default_branch_run_that_timed_out_from_a_cancelled_one_by_its_jobs_annotation() {
+    // Setup
+    const RUNS: &str = r#"{"workflow_runs":[
+        {"name":"CI","html_url":"u3","conclusion":"cancelled","check_suite_node_id":"S3","created_at":"2026-12-07T12:00:00Z"},
+        {"name":"CI","html_url":"u2","conclusion":"cancelled","check_suite_node_id":"S2","created_at":"2026-12-07T11:00:00Z"},
+        {"name":"CI","html_url":"u1","conclusion":"success","check_suite_node_id":"S1","created_at":"2026-12-07T10:00:00Z"}
+    ]}"#;
+    const TIMED_OUT: &str = "The job running on runner 7 has exceeded the maximum execution time of 15 minutes.";
+    let failure_with = |conclusion: &str, message: &str| {
+        let suite = |id: &str, conclusion: &str, message: &str| {
+            let job =
+                serde_json::json!({ "conclusion": conclusion, "annotations": { "nodes": [{ "message": message }] } });
+            serde_json::json!({ "id": id, "checkRuns": { "nodes": [job] } })
+        };
+        let superseded = suite("S3", "CANCELLED", "The operation was canceled.");
+        let nodes = [superseded, suite("S2", conclusion, message), serde_json::Value::Null];
+        let suites = serde_json::json!({ "data": { "nodes": nodes } }).to_string();
+        let server = MockHttpServer::with_handler(move |request| match request.path.as_str() {
+            "/graphql" => MockResponse::json(200, suites.clone()),
+            _ => MockResponse::json(200, RUNS),
+        })
+        .expect("mock forge");
+        let base = server.base_url();
+        let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+        let failure = github.default_branch_failure("main").expect("default branch runs");
+        let asked: Vec<_> = server.requests().into_iter().filter(|request| request.path == "/graphql").collect();
+        let [asked] = asked.as_slice() else { panic!("one GraphQL request, got {asked:?}") };
+        let asked: serde_json::Value = serde_json::from_str(&asked.body).expect("GraphQL request");
+        (failure, asked["variables"]["suites"].clone())
+    };
+
+    // Execute
+    let timed_out = failure_with("CANCELLED", TIMED_OUT);
+    let superseded = failure_with("CANCELLED", "Canceling since a higher priority waiting request exists");
+    let passed_job_with_the_words = failure_with("SUCCESS", TIMED_OUT);
+
+    // Assert
+    let newer_cancelled_runs = serde_json::json!(["S3", "S2"]);
+    assert_eq!(timed_out, (Some("u2".to_owned()), newer_cancelled_runs.clone()));
+    assert_eq!(superseded, (None, newer_cancelled_runs.clone()));
+    assert_eq!(passed_job_with_the_words, (None, newer_cancelled_runs));
+}

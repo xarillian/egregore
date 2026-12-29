@@ -307,7 +307,7 @@ esac
     )
     .expect("fake hc");
     let gitlab = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/projects/acme%2Fapp/pipelines?ref=main&per_page=20") => {
+        ("GET", "/projects/acme%2Fapp/pipelines?ref=main&per_page=100") => {
             (200, serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gl.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]).to_string())
         }
         ("GET", "/projects/acme%2Fapp/issues?state=opened&labels=egregore%3Ain-progress&per_page=100") => {
