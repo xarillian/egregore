@@ -21,6 +21,7 @@ use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 
 use crate::live_machine::Live;
 use crate::repeated_failure::log_new_failure;
+use crate::rounds::run_rounds;
 
 /// How often the running daemon looks for stopped processes. A scope's count ends with the scope, so a longer interval
 /// would miss more of them.
@@ -100,14 +101,10 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
         now: impl Fn() -> u64,
     ) {
         let mut failing = None;
-        loop {
-            sleep(ROUND_INTERVAL);
-            if !keep_running() {
-                return;
-            }
+        run_rounds(ROUND_INTERVAL, sleep, keep_running, || {
             let told = stopped().and_then(|stopped| self.round(&stopped, now()));
             log_new_failure(self.log, "tell agents about stopped processes", &told, &mut failing);
-        }
+        });
     }
 
     /// Tells each agent in `stopped` about the processes it has not heard of. While polling is paused or stopped it

@@ -159,8 +159,7 @@ impl Slots {
         Ok(())
     }
 
-    /// Returns why a message to the resting agent in `terminal` waits, taking nothing: agents are at their shared memory
-    /// limit, the project already runs its `max_concurrent`, the harness is full or cooling down, or the agent's entry is full or its model is cooling down.
+    /// Returns why a message to the resting agent in `terminal` waits, taking nothing.
     fn message_hold(&self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<HoldReason> {
         self.message_slot(world, terminal).err()
     }

@@ -52,6 +52,11 @@ fn first_line(child: &mut Child) -> TestResult<String> {
     Ok(line.trim().to_owned())
 }
 
+/// Returns the control group of `child`, whose first line is the output of [`OWN_CGROUP`].
+fn printed_cgroup(child: &mut Child) -> TestResult<PathBuf> {
+    Ok(Path::new("/sys/fs/cgroup").join(first_line(child)?.trim_start_matches('/')))
+}
+
 /// A slice for one test. Dropping it stops everything in it and removes its limits.
 struct Slice {
     name: String,
@@ -152,7 +157,7 @@ fn a_command_stopped_at_the_limit_of_the_slice_is_counted_in_its_own_scope_and_i
     let started = |name: &str, script: &str| -> TestResult<Child> {
         let mut command = slice.run(Agent::Terminal(name), &[], script)?;
         let mut child = command.env(BASH_ENV, &bash_env).stdout(Stdio::piped()).spawn()?;
-        BufReader::new(child.stdout.take().ok_or("no stdout")?).read_line(&mut String::new())?;
+        first_line(&mut child)?;
         Ok(child)
     };
     let quiet = started("quiet", "echo up; exec sleep 600")?;
@@ -185,7 +190,7 @@ fn agents_that_fill_the_limit_with_anonymous_memory_lose_one_process_and_the_oth
         counter.display()
     );
     let mut bystander = slice.run(Agent::Terminal("bystander"), &[], &script)?.stdout(Stdio::piped()).spawn()?;
-    let scope = Path::new("/sys/fs/cgroup").join(first_line(&mut bystander)?.trim_start_matches('/'));
+    let scope = printed_cgroup(&mut bystander)?;
     let cgroup = scope.parent().ok_or("the scope is in no slice")?;
     let scopes = SliceScopes::new(&slice.name);
 
@@ -238,7 +243,7 @@ fn a_slice_nearly_full_of_anonymous_memory_reads_as_at_its_limit_and_one_full_of
     let mut reader = cached.run(Agent::Terminal("reader"), &[], &read)?.stdout(Stdio::piped()).spawn()?;
     let held = first_line(&mut holder)?;
     let full = SliceScopes::new(&anonymous.name).memory();
-    let scope = Path::new("/sys/fs/cgroup").join(first_line(&mut reader)?.trim_start_matches('/'));
+    let scope = printed_cgroup(&mut reader)?;
     let in_use = fs::read_to_string(scope.with_file_name("memory.current"));
     let reclaimable = SliceScopes::new(&cached.name).memory();
     for child in [&mut holder, &mut reader] {
@@ -286,9 +291,7 @@ fn a_changed_share_applies_to_the_running_scope_of_an_archon() -> TestResult {
     let archon = format!("changed{}", std::process::id());
     let script = format!("{OWN_CGROUP}; exec sleep 60");
     let mut running = slice.run(Agent::Archon(&archon), &[], &script)?.stdout(Stdio::piped()).spawn()?;
-    let mut cgroup = String::new();
-    BufReader::new(running.stdout.take().ok_or("no stdout")?).read_line(&mut cgroup)?;
-    let cgroup = Path::new("/sys/fs/cgroup").join(cgroup.trim().trim_start_matches('/'));
+    let cgroup = printed_cgroup(&mut running)?;
     let limits = || -> io::Result<[String; 3]> {
         let read = |file: &str| fs::read_to_string(cgroup.join(file)).map(|text| text.trim().to_owned());
         // systemd turns the cpu controller off while no unit in the slice sets a CPU property, which removes `cpu.max`.
