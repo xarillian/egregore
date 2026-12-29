@@ -245,3 +245,70 @@ fn undo_bar_takes_back(cx: &mut gpui::TestAppContext) {
     // 12 px in from the bottom, and no wider than the window less 12 px on each side.
     assert_eq!((x, width, y + height), (12., 800. - 24., 500. - 12.));
 }
+
+#[test]
+fn an_answer_goes_out_although_the_copy_that_sent_it_closes_at_once() {
+    with_a_runtime_dir("closing_copy_answers");
+}
+
+#[gpui::test]
+fn closing_copy_answers(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("closing_copy_answers") {
+        return;
+    }
+    // Setup: a link handler's copy lives only as long as its one call.
+    let daemon = daemon_with(&[("thr-1", "Add a dependency?")]);
+    let (view, cx) = open_window(cx, "blank", &fixed_size_mod(10, 10), json!({ "id": "main", "type": "block" }));
+    let link = "import { reply } from 'egregore';\n\
+                export function handleLink() { reply('thr-1', 'Yes'); return true; }";
+
+    // Execute
+    view.update_in(cx, |this, window, cx| {
+        std::fs::write(this.folders["blank"].dir.join("link.js"), link).unwrap();
+        let click = crate::links::Click { handlers: vec![("blank".into(), json!("thr-1"))], native: None };
+        this.handle_link("main", "t1", &click, window, cx);
+    });
+
+    // Assert
+    wait_for(cx, "the reply", || (!changes(&daemon).is_empty()).then_some(()));
+    assert_eq!(
+        changes(&daemon),
+        [json!({ "kind": "reply", "thread_id": "thr-1", "parent_message_id": null, "body": "Yes" })]
+    );
+}
+
+#[test]
+fn each_change_to_the_board_rejects_in_a_check_and_does_not_reach_the_daemon() {
+    with_a_runtime_dir("check_change_rejected");
+}
+
+#[gpui::test]
+fn check_change_rejected(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("check_change_rejected") {
+        return;
+    }
+    // Setup: as `egregore-ui check` starts, before any mod loads.
+    let daemon = daemon_with(&[("thr-1", "Add a dependency?")]);
+    crate::mods::install_check_policy();
+
+    // Execute
+    let (_view, cx) = open_action_probe(
+        cx,
+        json!([
+            ["reply", "thr-1", "Yes"],
+            ["answer", "att-1", { "verdict": "approve" }],
+            ["react", { "thread": "thr-1" }, "dismiss"],
+            ["undo", "1"],
+            ["sendAgain", "1"],
+        ]),
+    );
+    let acted = acted(cx, 5);
+
+    // Assert
+    for acted in &acted {
+        assert!(acted["error"].as_str().unwrap().ends_with("A check does not answer the board."), "{acted}");
+    }
+    assert_eq!(changes(&daemon), Vec::<serde_json::Value>::new());
+}
