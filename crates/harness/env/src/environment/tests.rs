@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
+use egregore_contracts::model_attribution::ModelAttribution;
 use egregore_harness_core::environment::{
     ClaudeEnvironment, CodeIntelligence, Compaction, DeclaredEnvironment as RoleEnvironment, EmbeddedSkill,
     EmbeddedSkillFile, EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
@@ -282,15 +283,32 @@ fn claude_keeps_the_users_general_settings_and_hooks_but_not_their_plugins() {
     assert_eq!(settings["autoMemoryEnabled"], false);
 }
 
-#[test]
-fn claude_suppresses_its_trailers_for_a_role_that_lists_nothing() {
+/// Returns the `attribution` Claude Code launches with for a role whose own `claude.settings` asks for a trailer,
+/// under `model_attribution`.
+fn claude_attribution(model_attribution: Option<ModelAttribution>) -> Value {
     let fixture = Fixture::new();
-    fixture.write("home/.claude/settings.json", r#"{"attribution":{"commit":"Co-Authored-By: Claude"}}"#);
+    fixture.write("home/.claude/settings.json", r#"{"attribution":{"commit":"the user's trailer"}}"#);
+    let settings = serde_json::json!({ "attribution": { "commit": "the role's trailer" } });
+    let declared = RoleEnvironment {
+        claude: Some(ClaudeEnvironment { settings: settings.as_object().expect("object").clone() }),
+        model_attribution,
+        ..RoleEnvironment::default()
+    };
+    let (_, dir) = fixture.build(&fixture.environment(Role::Implementation, declared), Harness::Claude);
+    json(&dir.join("settings.json"))["attribution"].clone()
+}
 
-    let (_, dir) =
-        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+#[test]
+fn claude_suppresses_its_trailers_whatever_the_settings_say_unless_the_role_allows_attribution() {
+    // Setup
+    let settings = [None, Some(ModelAttribution::Refused), Some(ModelAttribution::Allowed)];
 
-    assert_eq!(json(&dir.join("settings.json"))["attribution"], serde_json::json!({ "commit": "", "pr": "" }));
+    // Execute
+    let written = settings.map(claude_attribution);
+
+    // Assert
+    let blank = serde_json::json!({ "commit": "", "pr": "" });
+    assert_eq!(written, [blank.clone(), blank, serde_json::json!({ "commit": "the role's trailer" })]);
 }
 
 #[test]
