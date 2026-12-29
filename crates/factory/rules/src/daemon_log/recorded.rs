@@ -214,6 +214,10 @@ impl DaemonEvent<'_> {
                 let line = format!("Kept the last valid machine config, because {config} cannot be applied: {error}");
                 notice("config", LogTone::Warning, line)
             }
+            Self::ManifestWarning { repo, warning } => {
+                let line = format!("The changed manifest of {repo} needs attention: {warning}");
+                notice("warning", LogTone::Warning, line)
+            }
             Self::MachineConfigWarning { warning } => {
                 let line = format!("The reloaded machine config needs attention: {warning}");
                 notice("warning", LogTone::Warning, line)

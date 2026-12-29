@@ -82,6 +82,33 @@ impl fmt::Display for Secret {
     }
 }
 
+/// A program that keeps secrets and asks the operator before it gives one out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordManager {
+    OnePassword,
+    Bitwarden,
+}
+
+impl PasswordManager {
+    const ONE_PASSWORD: &str = "1Password";
+    const BITWARDEN: &str = "Bitwarden";
+
+    /// Returns the name the operator knows the password manager by.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OnePassword => Self::ONE_PASSWORD,
+            Self::Bitwarden => Self::BITWARDEN,
+        }
+    }
+}
+
+impl fmt::Display for PasswordManager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Where the secrets file says a secret comes from.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SecretSource {
@@ -108,10 +135,19 @@ impl SecretSource {
     /// Returns what kind of source this is, safe to print.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
+        match self.manager() {
+            Some(manager) => manager.as_str(),
+            None => "the secrets file",
+        }
+    }
+
+    /// Returns the password manager that keeps the value, or `None` for a value written in the file.
+    #[must_use]
+    pub const fn manager(&self) -> Option<PasswordManager> {
         match self {
-            Self::Literal(_) => "the secrets file",
-            Self::OnePassword(_) => "1Password",
-            Self::Bitwarden(_) => "Bitwarden",
+            Self::Literal(_) => None,
+            Self::OnePassword(_) => Some(PasswordManager::OnePassword),
+            Self::Bitwarden(_) => Some(PasswordManager::Bitwarden),
         }
     }
 }

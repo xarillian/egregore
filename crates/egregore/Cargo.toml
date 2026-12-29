@@ -42,6 +42,7 @@ egregore-build-commit = { workspace = true }
 
 [dev-dependencies]
 egregore-test-support = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

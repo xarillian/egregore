@@ -505,6 +505,7 @@ dependencies = [
  "egregore-test-support",
  "jiff",
  "oneironautics",
+ "proptest",
  "serde",
  "serde_json",
  "tokio",

@@ -12,6 +12,8 @@ use egregore_factory_rules::secrets::Secret;
 use egregore_harness_env::identity::{default_gh_config_dir, default_tool_dir};
 use egregore_harness_env::tool_wrappers::{WRAPPER_GUARD_ENV, find_program, is_wrapper};
 
+use crate::credentials::why_unread;
+
 /// Names every place egregore looks for a GitHub token, since the fix is the same whichever one came up empty.
 pub(crate) const NO_GITHUB_TOKEN: &str = "no GitHub token: set GH_TOKEN or GITHUB_TOKEN in the environment or \
      ~/.config/egregore/secrets.env, or log in with `gh auth login`";
@@ -47,7 +49,12 @@ struct GitHubToken {
 
 /// Returns the GitHub token, or an error naming every place egregore looks for one.
 pub(crate) fn require_github_token() -> Result<String> {
-    cached()?.map(|token| token.value.clone()).ok_or_else(|| Error::Config(NO_GITHUB_TOKEN.to_owned()))
+    cached()?.map(|token| token.value.clone()).ok_or_else(|| {
+        Error::Config(why_unread(Secret::GitHubToken).map_or_else(
+            || NO_GITHUB_TOKEN.to_owned(),
+            |why| format!("{why} You can also log in with `gh auth login` first."),
+        ))
+    })
 }
 
 /// Returns where the GitHub token came from, or `None` when no source holds one.

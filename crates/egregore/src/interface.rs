@@ -53,9 +53,10 @@ use tokio::task::{JoinHandle, LocalSet};
 
 use crate::agent_sockets::{self, AgentServices, MintRequest, serve_agent_sockets};
 use crate::approvals::ApprovalWriter;
-use crate::credentials::{hold_secrets, unlock_prompts};
+use crate::credentials::{hold_secrets, will_ask_to_unlock};
 use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
+use crate::needed_secrets::SecretNeed;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::rpc::{call, call_if_live};
 use crate::wiring::{daemon_config_path, now_epoch_secs};
@@ -482,16 +483,15 @@ impl<'a> Steps<'a> {
         }
     }
 
-    /// Reads the secrets. The interface hands the terminal back meanwhile when a password manager will ask on it.
-    pub(crate) fn read_secrets(&mut self) -> Result<Vec<String>> {
-        let Self::Interface(ui, _) = self else {
-            return hold_secrets();
-        };
-        let prompts = unlock_prompts()?;
-        if prompts.is_empty() {
-            return hold_secrets();
+    /// Reads the secrets that `needs` name, asking the operator before a password manager starts. The interface hands the
+    /// terminal back meanwhile. A stop that `shutdown` carries ends the question.
+    pub(crate) fn read_secrets(&mut self, needs: &[SecretNeed], shutdown: &ShutdownSignal) -> Result<Vec<String>> {
+        match self {
+            Self::Interface(ui, _) if will_ask_to_unlock(needs)? => {
+                ui.suspended("Reading secrets.", || hold_secrets(needs, shutdown))?
+            }
+            Self::Console(_) | Self::Interface(..) => hold_secrets(needs, shutdown),
         }
-        ui.suspended(&prompts.join("\r\n"), hold_secrets)?
     }
 
     /// Returns the interface once startup is over, for the thread that runs it.

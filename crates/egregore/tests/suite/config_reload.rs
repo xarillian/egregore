@@ -3,21 +3,25 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use crate::processes::{Daemon, PATIENCE, serving_strata, wait_until};
 #[cfg(target_os = "linux")]
 use crate::support::user_session_stand_ins;
+use egregore_contracts::files::write_if_changed;
 use egregore_factory_rules::secrets::Credential;
 use egregore_swarm_runtime::secrets::broker;
 use egregore_test_support::write_executable;
 
-fn write_gitlab_project(path: &Path) -> io::Result<()> {
+fn write_gitlab_project(path: &Path, classifier: &str) -> io::Result<()> {
     fs::create_dir_all(path.join(".agents"))?;
     fs::write(
         path.join(".agents/egregore.toml"),
-        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n\
-         [tracker]\nkind = \"gitlab\"\n\n[pickup]\nunfiltered = true\n",
+        format!(
+            "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n\
+         [tracker]\nkind = \"gitlab\"\n\n[pickup]\nunfiltered = true\n\n[classifier]\nbackend = \"{classifier}\"\n"
+        ),
     )
 }
 
@@ -26,7 +30,7 @@ fn a_running_daemon_applies_an_edited_config_and_refuses_a_broken_one_once() -> 
     // Setup
     let mut daemon = Daemon::new("reload")?;
     let billing = daemon.home.join("billing");
-    write_gitlab_project(&billing)?;
+    write_gitlab_project(&billing, "harness")?;
     daemon.start("")?;
 
     // Execute
@@ -41,6 +45,27 @@ fn a_running_daemon_applies_an_edited_config_and_refuses_a_broken_one_once() -> 
     assert_eq!(daemon.lines("Reloaded the machine config from "), 1);
     assert_eq!(daemon.lines("Kept the last valid machine config, because "), 1);
     assert!(daemon.terminate()?, "SIGTERM ends the daemon cleanly");
+    Ok(())
+}
+
+#[test]
+fn an_edited_manifest_that_turns_on_jev_warns_that_the_daemon_did_not_read_its_key() -> io::Result<()> {
+    // Setup
+    let mut daemon = Daemon::new("reload")?;
+    let secrets = daemon.home.join(".config/egregore/secrets.env");
+    write_if_changed(&secrets, "TYPESAFE_API_KEY=bw://typesafe\n", Some(fs::Permissions::from_mode(0o600)))?;
+    let billing = daemon.home.join("billing");
+    write_gitlab_project(&billing, "harness")?;
+    daemon.start(&format!("[projects.\"acme/billing\"]\npath = \"{}\"\n", billing.display()))?;
+
+    // Execute
+    write_gitlab_project(&billing, "jev")?;
+    daemon.wait_for_lines("Reloaded the manifest of acme/billing", 1)?;
+
+    // Assert
+    let warning = "acme/billing triages with Jev, but its triage will fail: TYPESAFE_API_KEY is kept in Bitwarden, and \
+                   nothing needed it when egregore started. Restart egregore to read it.";
+    assert_eq!(daemon.lines(warning), 1);
     Ok(())
 }
 

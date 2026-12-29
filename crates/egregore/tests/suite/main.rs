@@ -29,6 +29,7 @@ mod spec_destination;
 mod spec_pending_links;
 mod spec_review;
 mod start;
+mod startup_secrets;
 mod state;
 mod strata_shutdown;
 mod support;
