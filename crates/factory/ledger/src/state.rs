@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension as _, Params, Statement, Transactio
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ChangeEntry, ClosedObservation, FinishedTerminal, PullRequestEnding,
+    AgentObservation, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, PullRequestEnding,
     PullRequestObservation, RepoId, RunWork, StateStore, StepObservation, UsageLimitObservation, WaitObservation,
 };
 
@@ -403,7 +403,7 @@ impl Writer<'_> {
 
     fn observe_open(&mut self, repo: &RepoId, pr: &PullRequestObservation) -> Result<()> {
         let number = pr_number_param(pr.number)?;
-        let issue = pr.issue.map(pr_number_param).transpose()?;
+        let issue = pr.issue.as_ref().map(stored_issue);
         let before = self
             .tx
             .query_row(
@@ -435,7 +435,7 @@ impl Writer<'_> {
         let subject = pull_request_subject(pr.number);
         for (field, old, new) in now.differences(before.as_ref()) {
             let reason = match field {
-                "state" => pr.issue.map(|issue| format!("for #{issue}")),
+                "state" => pr.issue.as_ref().map(|issue| format!("for {issue}")),
                 "CI" => pr.ci_run.clone(),
                 _ => None,
             };
@@ -637,6 +637,11 @@ pub(crate) const PULL_REQUEST_SUBJECT_PREFIX: &str = "PR ";
 
 fn pull_request_subject(number: u64) -> String {
     format!("{PULL_REQUEST_SUBJECT_PREFIX}{number}")
+}
+
+/// Returns `issue` as `pull_requests.issue` holds it: its number, or a Linear identifier such as `OPS-7`.
+pub(crate) fn stored_issue(issue: &IssueId) -> String {
+    issue.number().map_or_else(|| issue.to_string(), |number| number.to_string())
 }
 
 fn sql_to_id(id: i64) -> Result<u64> {

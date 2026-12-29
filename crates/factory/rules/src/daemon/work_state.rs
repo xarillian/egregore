@@ -119,8 +119,7 @@ fn pull_requests_by_issue<'a>(
     });
     let mut pull_requests = BTreeMap::new();
     for pr in open {
-        let fingerprint = world.pr_fingerprint(&project.repo, pr);
-        if let Some(issue) = owner(world, project, fingerprint, &pr.body, &pr.head_ref) {
+        if let Some(issue) = issue_of_pull_request(world, project, pr) {
             pull_requests.entry(issue).or_insert(pr);
         }
     }
@@ -476,6 +475,12 @@ fn standing_spec<'a>(world: &WorldView<'a>, repo: &RepoId, issue: &IssueId) -> O
     let mut implementers = world.agents_on(repo, issue, AgentStage::Implement);
     let taken = implementers.any(|agent| world.was_launched_this_pass(&agent.address));
     world.awaiting_handover(repo, issue).filter(|_| !taken)
+}
+
+/// Returns the issue the open pull request `pr` in `project` belongs to.
+#[must_use]
+pub fn issue_of_pull_request(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Option<IssueId> {
+    owner(world, project, world.pr_fingerprint(&project.repo, pr), &pr.body, &pr.head_ref)
 }
 
 /// Returns the issue the pull request with this `body` and `head_ref` belongs to: the one `fingerprint` is stored for,

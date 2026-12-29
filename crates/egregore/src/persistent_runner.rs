@@ -1004,7 +1004,7 @@ mod tests {
     use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::ports::{
-        ClosedObservation, PullRequestEnding, PullRequestObservation, RepoId, StateStore as _,
+        ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId, StateStore as _,
     };
     use egregore_swarm_core::{AgentLifecycle, InMemorySwarmState, MailboxPriority, MailboxStatus, TriggerKind};
     use egregore_swarm_runtime::sandbox::SandboxHost;
@@ -1169,7 +1169,7 @@ priority = "waking"
                     &app,
                     &[PullRequestObservation {
                         number: 1,
-                        issue: Some(10),
+                        issue: Some(IssueId::GitHub(10)),
                         head_sha: "aaa".to_owned(),
                         ci: "passed".to_owned(),
                         ci_run: None,
@@ -1201,7 +1201,7 @@ priority = "waking"
                     &app,
                     &[PullRequestObservation {
                         number: 2,
-                        issue: Some(20),
+                        issue: Some(IssueId::GitHub(20)),
                         head_sha: "bbb".to_owned(),
                         ci: "passed".to_owned(),
                         ci_run: None,
@@ -1218,7 +1218,7 @@ priority = "waking"
                     &other,
                     &[PullRequestObservation {
                         number: 3,
-                        issue: Some(30),
+                        issue: Some(IssueId::GitHub(30)),
                         head_sha: "ccc".to_owned(),
                         ci: "passed".to_owned(),
                         ci_run: None,

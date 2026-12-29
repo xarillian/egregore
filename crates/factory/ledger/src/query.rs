@@ -9,7 +9,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{Change, IssueId, RepoId};
 
 use super::DbResult as _;
-use super::state::{PULL_REQUEST_SUBJECT_PREFIX, read_changes};
+use super::state::{PULL_REQUEST_SUBJECT_PREFIX, read_changes, stored_issue};
 
 /// The rows a statement returned, as text. A `NULL` is empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,8 +42,6 @@ impl StateReader {
     ///
     /// Returns [`Error::Database`] when the changes cannot be read.
     pub fn changes_about(&self, repo: &RepoId, issue: &IssueId, newest: u32) -> Result<Vec<Change>> {
-        let number = issue.number().map(i64::try_from).transpose();
-        let number = number.map_err(|err| Error::Database(format!("issue number out of range: {err}")))?;
         // An agent's subject is the work it is on, a `/`, and its name. `0` is the character after `/`.
         let mut stmt = self
             .conn
@@ -64,7 +62,7 @@ impl StateReader {
             .db()?;
         let mut changes = read_changes(
             &mut stmt,
-            params![repo.to_string(), issue.to_string(), number, newest, PULL_REQUEST_SUBJECT_PREFIX],
+            params![repo.to_string(), issue.to_string(), stored_issue(issue), newest, PULL_REQUEST_SUBJECT_PREFIX],
         )?;
         changes.reverse();
         Ok(changes)
@@ -133,7 +131,7 @@ mod tests {
             ci_run: None,
             review: None,
         };
-        let open = [pull_request(7, 4), pull_request(70, 42)];
+        let open = [pull_request(7, IssueId::GitHub(4)), pull_request(70, IssueId::GitHub(42))];
         ledger.observe_pull_requests(&repo("acme/app"), &open, &[], 10).expect("pull requests");
         let subjects = [
             ("acme/app", "#4"),
@@ -169,6 +167,31 @@ mod tests {
             |changes: &[Change]| changes.iter().map(|change| change.entry.subject.clone()).collect::<Vec<_>>();
         assert_eq!(subjects(&history), expected);
         assert_eq!(subjects(&newest), ["#4/scribe", "PR 7/reader"]);
+    }
+
+    #[test]
+    fn the_history_of_a_linear_issue_takes_its_pull_request() {
+        // Setup
+        let path = database("linear-history");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let issue = IssueId::Linear("OPS-7".to_owned());
+        let pull_request = PullRequestObservation {
+            number: 12,
+            issue: Some(issue.clone()),
+            head_sha: "abc".to_owned(),
+            ci: "passed".to_owned(),
+            ci_run: None,
+            review: None,
+        };
+        ledger.observe_pull_requests(&repo, &[pull_request], &[], 10).expect("pull requests");
+
+        // Execute
+        let history = StateReader::open(&path).expect("reader").changes_about(&repo, &issue, 100).expect("history");
+
+        // Assert
+        let subjects: Vec<_> = history.iter().map(|change| change.entry.subject.as_str()).collect();
+        assert_eq!(subjects, ["PR 12"]);
     }
 
     #[test]

@@ -199,7 +199,7 @@ fn project_status(
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
         pickup: config.and_then(|config| pickup_line(project, config)),
-        outlook: ProjectOutlook::new(project, agents.into_iter(), view, (forecast, states)),
+        outlook: ProjectOutlook::new(project, agents.into_iter(), view, (forecast, states, polling)),
     })
 }
 
@@ -252,14 +252,14 @@ impl ProjectOutlook {
         project: &ProjectWorld,
         terminals: impl Iterator<Item = &'a TerminalInfo>,
         view: &WorldView<'_>,
-        (forecast, states): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>),
+        (forecast, states, polling): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>, DaemonPollingState),
     ) -> Self {
         let in_repo = |issue: &QueuedIssue| issue.repo == project.repo;
         Self {
             repo: project.repo.clone(),
             agents: terminals
                 .filter(|t| is_agent_of(t, &project.repo))
-                .map(|t| running_agent(t, view, states))
+                .map(|t| running_agent(t, view, (states, polling)))
                 .collect(),
             queue: DispatchForecast {
                 dispatched: forecast.dispatched.iter().filter(|plan| in_repo(&plan.issue)).cloned().collect(),
@@ -323,11 +323,12 @@ fn list_sentence(heading: &str, entries: &[String]) -> Option<String> {
 fn running_agent(
     terminal: &TerminalInfo,
     view: &WorldView<'_>,
-    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+    (states, polling): (&BTreeMap<(RepoId, IssueId), WorkState>, DaemonPollingState),
 ) -> RunningAgent {
     let label = |key: &str| terminal.labels.get(key).cloned();
     let since = |at: Option<u64>| at.map(|at| view.snapshot.now_epoch_secs.saturating_sub(at));
-    let slot = if view.holds_slot(terminal) { AgentSlot::Holds } else { resting_slot(terminal, view, states) };
+    let slot =
+        if view.holds_slot(terminal) { AgentSlot::Holds } else { resting_slot(terminal, view, (states, polling)) };
     RunningAgent {
         issue: label(ISSUE_LABEL),
         pull_request: label(PULL_REQUEST_LABEL),
@@ -349,13 +350,13 @@ fn running_agent(
 fn resting_slot(
     terminal: &TerminalInfo,
     view: &WorldView<'_>,
-    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+    (states, polling): (&BTreeMap<(RepoId, IssueId), WorkState>, DaemonPollingState),
 ) -> AgentSlot {
     let Some(state) = issue_of_agent(view, terminal).and_then(|issue| states.get(&issue)) else {
         return AgentSlot::Free;
     };
     let waits: Vec<IssueWait> = state
-        .conditions
+        .conditions_while(polling)
         .iter()
         .filter(|condition| condition.waits_on() != WaitsOn::Agent)
         .map(|condition| IssueWait::new(condition, view.snapshot.now_epoch_secs))

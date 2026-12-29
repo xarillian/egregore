@@ -3,7 +3,7 @@
 use crate::daemon::work_state::{Step, WaitsOn};
 use crate::error::Result;
 
-use super::{AgentStage, RepoId};
+use super::{AgentStage, IssueId, RepoId};
 
 /// One committed change to the factory's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +58,7 @@ pub enum RunWork {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestObservation {
     pub number: u64,
-    pub issue: Option<u64>,
+    pub issue: Option<IssueId>,
     pub head_sha: String,
     pub ci: String,
     /// The failed workflow and its run's URL.

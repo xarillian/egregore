@@ -629,6 +629,25 @@ fn a_project_whose_pull_requests_cannot_be_read_keeps_what_it_last_published() -
 }
 
 #[test]
+fn a_project_whose_closed_pull_requests_cannot_be_read_keeps_what_it_last_published() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    let published = Published::new("work-unread-closed");
+    let context = PassContext { policy: ReadPolicy::BestEffort, ..published.context() };
+    factory.pass_with(1_000, &context)?;
+    factory.app.forge.fail_closed_listing_with("HTTP 502");
+    factory.app.file(43, "Draw the graph");
+
+    // Execute
+    factory.pass_with(1_060, &context)?;
+
+    // Assert
+    assert_eq!(published.ids()?, ["acme/app#42"]);
+    Ok(())
+}
+
+#[test]
 fn an_issue_the_tracker_stops_listing_keeps_the_title_and_link_it_last_published() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
