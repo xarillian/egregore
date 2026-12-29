@@ -668,11 +668,11 @@ mod tests {
     use egregore_contracts::{ContextLimit, DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
     use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
     use egregore_swarm_core::{
-        ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure,
-        MailboxPriority, ManualWakeRequest, PeerRole, SlotAvailability, TriggerKind,
+        AgentLifecycle, ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState,
+        ItemClosure, LocalDay, MailboxPriority, ManualWakeRequest, PeerRole, SlotAvailability, TriggerKind, WakeSource,
     };
     use egregore_swarm_runtime::worker_pool::HandoffCapture;
-    use egregore_swarm_store::{NewMailboxItem, SessionBinding, SwarmStore};
+    use egregore_swarm_store::{NewMailboxItem, NewWakeBatch, SessionBinding, SwarmStore};
     use jiff::tz::TimeZone;
 
     use super::{
@@ -1102,6 +1102,32 @@ nighttime_slots = 1
             2,
             "only wakes since UTC midnight count toward total wakes"
         );
+    }
+
+    #[test]
+    fn a_reoffer_counts_toward_the_daily_limit_only_on_the_utc_day_it_fired() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let utc_midnight = 1_797_638_400_u64;
+        drop(store.ensure_agent("herald", AgentLifecycle::OnDemand, utc_midnight - 3_600).expect("register"));
+        for fired_at in [utc_midnight - 1, utc_midnight, utc_midnight + 3_600] {
+            let reoffer = NewWakeBatch {
+                agent_name: "herald".to_owned(),
+                trigger_kind: TriggerKind::Reoffer,
+                source: WakeSource::Exempt,
+                fired_at,
+                attempt: 1,
+            };
+            drop(store.start_batch(&reoffer).expect("reoffer batch"));
+        }
+        let now = utc_midnight + 43_200;
+        let local_day = LocalDay::containing(now, &TimeZone::UTC).expect("day");
+
+        // Execute
+        let usage = super::load_wake_usage(&store, "herald", now, &local_day).expect("wake usage");
+
+        // Assert
+        assert_eq!(usage.reoffers_today, 2);
     }
 
     #[test]
