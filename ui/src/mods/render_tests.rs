@@ -184,7 +184,14 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     values
 }
 
-fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+/// The `egregore` module of the mods that list the fixture's pages.
+fn pages_module(values: &BTreeMap<String, Value>) -> HostModule {
+    let pages = values["pages"].clone();
+    HostModule::new("egregore").function("pages", move |_| Ok(to_host(&pages)))
+}
+
+fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+    values.remove("pages");
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
@@ -199,17 +206,9 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         shared.borrow_mut().shared.insert(a.string(0)?.into(), from_host(a.value(1)?));
         Ok(HostValue::Null)
     });
-    for name in [
-        "run",
-        "playSound",
-        "setAgentOrder",
-        "setPageCount",
-        "setWindowTitle",
-        "setBadge",
-        "openOverlay",
-        "closeOverlay",
-        "notify",
-    ] {
+    for name in
+        ["run", "playSound", "setAgentOrder", "setWindowTitle", "setBadge", "openOverlay", "closeOverlay", "notify"]
+    {
         let calls = calls.clone();
         module = module.function(name, move |a| {
             if name == "run" {
@@ -641,6 +640,7 @@ fn describe_with_values(
     let policy = Policy::new()
         .with_storage_path(staged.0.join(format!("store-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(pages_module(&values))?
         .with_host_module(module(values, calls.clone()))?;
     let runtime = ShellRuntime::new_isolated()?;
     let root = setup.map(|s| staged.wrapper(entry, s)).unwrap_or_else(|| staged.0.join(entry));
@@ -1559,6 +1559,8 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
     let policy = Policy::new()
         .with_storage_path(staged.0.join("store-palette.json"))
         .with_capabilities(capabilities_at(home, staged.0.clone(), true))
+        .with_host_module(pages_module(&values))
+        .unwrap()
         .with_host_module(module(values, calls.clone()))
         .unwrap();
     let root = staged.wrapper("frame/palette", "this.query = 'zebra';");

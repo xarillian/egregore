@@ -2,7 +2,8 @@
 // Each shape is one file, so that the theme can color it. All are drawn at
 // their own size and clipped at the right, never scaled.
 import { div, svg } from "gpui-kit";
-import { pages, terminals } from "herdr";
+import { pages } from "egregore";
+import { terminals } from "herdr";
 
 const layer = (name, color) => svg(`mods/sheet-pane/banner/${name}.svg`).absolute().top(0).left(0).w(3000).h(118).text_color(color);
 

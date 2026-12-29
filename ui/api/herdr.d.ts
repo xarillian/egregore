@@ -262,24 +262,6 @@ export function panes(): PaneInfo[];
  *  Without a supplied order, navigation uses model order. */
 export function setAgentOrder(addresses: string[]): null;
 
-/** A page a mod adds to the sidebar with `page` in its mod.json. `page.open` shows it. */
-export interface PageInfo {
-  /** The mod that adds the page. */
-  mod: string;
-  name: string;
-  /** A path `svg()` draws, such as "mods/inbox/inbox.svg". */
-  icon: string;
-  /** What waits for the person, as the page's mod last gave `setPageCount`; null until then. */
-  count: number | null;
-}
-
-/** The pages mods add, by their `order`, then name, then mod. Live. */
-export function pages(): PageInfo[];
-
-/** Sets the count of this mod's own page: how much in it waits for the person.
- *  A whole number, 0 or more; null clears it. */
-export function setPageCount(count: number | null): null;
-
 /** Every core terminal as `hc ls --json` describes it (address, argv, name, template, parent,
  *  labels, state, ...), with `status` as a plain word, the agent's report in `report`, and
  *  `program` (see Program). Parent addresses use the same machine names as `address`;
