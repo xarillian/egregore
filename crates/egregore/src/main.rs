@@ -23,12 +23,14 @@ mod issue_desk;
 mod live_machine;
 #[cfg(test)]
 mod logged_lines;
+mod memory_limit;
 mod memory_stops;
 mod needed_secrets;
 mod operator_bridge;
 mod persistent_runner;
 mod projects;
 mod repeated_failure;
+mod rounds;
 mod rpc;
 mod usage_desk;
 mod usage_viewer;
@@ -140,6 +142,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::prompt::PromptAction,
     },
+    /// Print the pull request, snag, or comment signature template in use (show).
+    Template {
+        #[command(subcommand)]
+        action: commands::template::TemplateAction,
+    },
     /// Git credential helper for GitHub App installation tokens.
     #[command(hide = true)]
     Token(commands::token::TokenArgs),
@@ -188,6 +195,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Update => commands::update::handle_update(),
         Commands::Hook { action } => commands::hook::handle_hook(action),
         Commands::Prompt { action } => commands::prompt::handle_prompt(&action),
+        Commands::Template { action } => commands::template::handle_template(action),
         Commands::Token(args) => commands::token::handle_token(&args),
     }
 }
@@ -254,6 +262,7 @@ mod tests {
             &["egregore", "hook", "pi", "stop"],
             &["egregore", "hook", "claude", "guard", "{}", "--file", "src/lib.rs"],
             &["egregore", "prompt", "show", "nudge"],
+            &["egregore", "template", "show", "pull-request", "--repo-path", "."],
             &["egregore", "archon", "list"],
             &["egregore", "archon", "status", "herald"],
             &[

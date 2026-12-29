@@ -3,7 +3,7 @@
 use std::fmt;
 
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
-use egregore_factory_rules::daemon::comment_handover::AgentMarker;
+use egregore_factory_rules::daemon::comment_handover::CommentSignature;
 use egregore_factory_rules::daemon::work_state::Condition;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
@@ -107,18 +107,18 @@ impl SpecDesk<'_> {
         Ok(episode)
     }
 
-    /// Sends the issue back to under-specified with `reason` as the comment, writing no spec.
+    /// Sends the issue back to under-specified with `reason` as the comment, ending in `signature`, and writes no spec.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] for an empty reason, and any tracker or log failure.
-    pub fn block(&self, repo: &RepoId, issue: &IssueId, reason: &str) -> Result<()> {
+    pub fn block(&self, repo: &RepoId, issue: &IssueId, reason: &str, signature: &CommentSignature) -> Result<()> {
         let reason = reason.trim();
         if reason.is_empty() {
             return Err(Error::Validation("--blocked needs a reason".to_owned()));
         }
         // Sign the reason so comment hand-over knows this send-back is the spec agent's own comment.
-        let signed = format!("{reason}\n\n{}", AgentMarker::for_issue(issue));
+        let signed = format!("{reason}\n\n{signature}");
         self.tracker.mark_not_ready(issue, SentBackBy::SpecAgent, &[signed], TriageOnFail::MoveAndComment)?;
         self.log.record(&DaemonEvent::SpecBlocked { repo, issue_id: issue, reason })
     }

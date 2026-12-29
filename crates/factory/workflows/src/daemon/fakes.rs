@@ -59,6 +59,7 @@ impl Fakes {
             log: &self.log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         }
     }
 }
@@ -126,6 +127,9 @@ impl SwarmRuntimeState for FakeSwarm {
     fn set_launch_stop(&self, until: Option<u64>) -> Result<()> {
         *locked(&self.stop) = until;
         Ok(())
+    }
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        Ok(None)
     }
 }
 

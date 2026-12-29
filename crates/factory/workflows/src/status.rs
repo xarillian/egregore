@@ -33,6 +33,8 @@ pub struct FactoryStatus {
     pub daemon_polling: DaemonPollingState,
     /// The executable the running daemon is older than, when it runs an older build than the one on disk.
     pub newer_daemon_binary: Option<PathBuf>,
+    /// How long agents have been at their shared memory limit, or `None` while they are below it.
+    pub memory_limit_secs: Option<u64>,
     pub harness_slots: Vec<HarnessSlots>,
     pub role_slots: Vec<RoleSlots>,
     pub projects: Vec<ProjectStatus>,
@@ -187,6 +189,7 @@ pub fn collect_status(
     Ok(FactoryStatus {
         daemon_polling,
         newer_daemon_binary: None,
+        memory_limit_secs: view.ledger.memory_limit_since.map(|since| now_epoch_secs.saturating_sub(since)),
         harness_slots: harness_slots(&view),
         role_slots: role_slots(&view),
         projects,
@@ -438,6 +441,9 @@ impl FactoryStatus {
         if let Some(binary) = &self.newer_daemon_binary {
             lines.push(format!("Daemon build: older than {}. Restart the daemon to run it.", binary.display()));
         }
+        lines.extend(self.memory_limit_secs.map(|secs| {
+            format!("Agent memory: at the shared limit for {}, so no agent starts", format_duration(secs))
+        }));
         let slots = self.harness_slots.iter().map(harness_slots_line);
         if self.harness_slots.is_empty() {
             lines.push("Harness slots: none".to_owned());
@@ -662,6 +668,7 @@ mod tests {
         let status = FactoryStatus {
             daemon_polling: super::DaemonPollingState::Polling,
             newer_daemon_binary: None,
+            memory_limit_secs: None,
             harness_slots: vec![HarnessSlots {
                 harness: "claude".to_owned(),
                 limit: 2,
@@ -696,6 +703,7 @@ mod tests {
         let status = FactoryStatus {
             daemon_polling: super::DaemonPollingState::Polling,
             newer_daemon_binary: Some(PathBuf::from("/home/me/.cargo/bin/egregore")),
+            memory_limit_secs: None,
             harness_slots: Vec::new(),
             role_slots: Vec::new(),
             projects: Vec::new(),
@@ -716,6 +724,7 @@ mod tests {
         let status = FactoryStatus {
             daemon_polling: super::DaemonPollingState::Polling,
             newer_daemon_binary: None,
+            memory_limit_secs: None,
             harness_slots: Vec::new(),
             role_slots: Vec::new(),
             projects: Vec::new(),

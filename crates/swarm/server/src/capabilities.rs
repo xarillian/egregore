@@ -149,6 +149,7 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         let cooldowns = self.handle.state.cooldowns(now)?;
         let no_agents_until = (self.handle.launch_stop)(now)?;
         let aeon_limit_until = self.handle.state.aeon_limit(&counts.aeon, now)?;
+        let memory_limit_since = self.handle.state.memory_limit_since()?;
         let mut snap = results.get().init_snapshot();
         snap.set_polling(to_capnp_polling(polling));
         write_agent_counts(snap.reborrow().init_agents(), &counts);
@@ -167,6 +168,10 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         if let Some(until) = aeon_limit_until {
             snap.set_has_aeon_limit_until(true);
             snap.set_aeon_limit_until(until);
+        }
+        if let Some(since) = memory_limit_since {
+            snap.set_has_memory_limit_since(true);
+            snap.set_memory_limit_since(since);
         }
         snap.set_now_epoch_secs(now);
         Ok(())

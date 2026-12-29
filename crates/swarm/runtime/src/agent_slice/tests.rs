@@ -10,8 +10,8 @@ use egregore_test_support::{temp_socket_dir, write_executable};
 
 use super::{
     AGENTS_SLICE, Agent, BASH_ENV, ScopeLimits, Shares, SliceScopes, StoppedProcesses, bash_env_script, build_jobs,
-    cores_in, cpu_quota, install_bash_env, jobs_within, limit_archon_scopes, memory_properties, online_cores, probe,
-    runs_inside, scope_prefix, stopped_in, write_bash_env,
+    cores_in, cpu_quota, install_bash_env, jobs_within, limit_archon_scopes, memory_of, memory_properties,
+    online_cores, probe, runs_inside, scope_prefix, stopped_in, write_bash_env,
 };
 use crate::sandbox::SandboxHost;
 use crate::strata::meminfo::mem_total_mib;
@@ -105,6 +105,7 @@ fn ask_the_user_manager_on_the_path() {
     let idle = SliceScopes::new("idle.slice");
     let stopped = |slice: &SliceScopes| slice.stopped_processes().map_err(|err| err.to_string());
     println!("idle slice: {:?} then {:?}", stopped(&idle), stopped(&idle));
+    println!("memory of the idle slice: {:?}", idle.memory().map_err(|err| err.to_string()));
     println!("unknown slice: {:?}", stopped(&SliceScopes::new("unknown.slice")));
 }
 
@@ -184,7 +185,7 @@ fn a_manager_with_both_controllers_limits_the_slice_and_each_running_archon_scop
     assert_eq!(line(&asked.printed, "starts agents through: "), format!("Some({systemd_run:?})"));
     assert_eq!(line(&asked.printed, "archons: "), "Ok(())");
     let set: Vec<&str> = asked.calls.iter().filter_map(|call| call.strip_prefix("--user set-property ")).collect();
-    let memory = "MemoryMax=50.00% MemoryHigh=45.00% MemorySwapMax=0";
+    let memory = "MemoryMax=50.00% MemoryHigh=100% MemorySwapMax=0";
     assert!(set[0].starts_with(&format!("--runtime {AGENTS_SLICE} {memory} CPUQuota=")), "{set:?}");
     assert_eq!(set[1..], [FIRST_SCOPE, SECOND_SCOPE].map(|scope| format!("--runtime {scope} {memory} CPUQuota=")));
     let listed = "--user list-units --plain --no-legend egregore-archon.smith.*.scope";
@@ -304,7 +305,7 @@ fn a_scope_command_names_the_scope_after_its_agent_and_puts_the_set_shares_on_it
     let [policy, max, high, swap, cpu] = properties(&terminal)[..] else { panic!("{terminal:?}") };
     assert_eq!(
         [policy, max, high, swap],
-        ["OOMPolicy=continue", "MemoryMax=50.00%", "MemoryHigh=45.00%", "MemorySwapMax=0"]
+        ["OOMPolicy=continue", "MemoryMax=50.00%", "MemoryHigh=100%", "MemorySwapMax=0"]
     );
     let usable = thread::available_parallelism().map(NonZero::get).expect("cores");
     assert!(percent(cpu) >= f64::from(u32::try_from(usable).expect("cores")) * 100.0, "{cpu}");
@@ -366,6 +367,88 @@ fn a_memory_events_file_without_an_oom_kill_count_is_an_error() {
     fs::remove_dir_all(slice).expect("cleanup");
 }
 
+/// Writes the memory files of the control group `dir`, with 30 bytes of `current` reclaimable.
+fn write_memory(dir: &Path, current: u64, max: &str, oom: u64) {
+    fs::create_dir_all(dir).expect("control group");
+    let stat = "anon 7\ninactive_file 10\nactive_file 15\nslab_reclaimable 5\nslab_unreclaimable 9\n";
+    let events = format!("low 0\nhigh 0\nmax 4\noom {oom}\noom_kill 0\n");
+    let files = [
+        ("memory.current", format!("{current}\n")),
+        ("memory.max", format!("{max}\n")),
+        ("memory.stat", stat.to_owned()),
+        ("memory.events.local", events),
+    ];
+    for (file, text) in files {
+        fs::write(dir.join(file), text).expect(file);
+    }
+}
+
+#[test]
+fn a_slice_is_at_its_limit_from_nine_tenths_of_memory_that_the_kernel_cannot_reclaim() {
+    // Setup
+    let slice = temp_socket_dir("slice-memory");
+    let read = |current, max: &str| {
+        write_memory(&slice, current, max, 0);
+        memory_of(&slice).expect("read").expect("runs")
+    };
+
+    // Execute
+    let readings = [read(929, "1000"), read(930, "1000"), read(9_999, "max"), read(20, "1000")];
+    let at_limit = readings.map(|reading| reading.is_at_limit(None));
+
+    // Assert
+    assert_eq!(readings.map(|reading| reading.unreclaimable), [899, 900, 9_969, 0]);
+    assert_eq!(readings.map(|reading| reading.limit), [Some(1_000), Some(1_000), None, Some(1_000)]);
+    assert_eq!(at_limit, [false, true, false, false]);
+    fs::remove_dir_all(slice).expect("cleanup");
+}
+
+#[test]
+fn a_failed_allocation_since_the_last_reading_counts_as_the_limit_and_a_restarted_count_does_not() {
+    // Setup
+    let slice = temp_socket_dir("slice-oom");
+    let read = |oom| {
+        write_memory(&slice, 100, "1000", oom);
+        memory_of(&slice).expect("read").expect("runs")
+    };
+    let (two, three) = (read(2), read(3));
+
+    // Execute
+    let at_limit = [(three, Some(two)), (three, Some(three)), (two, Some(three)), (three, None)]
+        .map(|(reading, previous)| reading.is_at_limit(previous.as_ref()));
+
+    // Assert
+    assert_eq!(at_limit, [true, false, false, false]);
+    fs::remove_dir_all(slice).expect("cleanup");
+}
+
+#[test]
+fn a_slice_that_ended_has_no_memory_and_an_unreadable_value_is_an_error() {
+    // Setup
+    let slice = temp_socket_dir("slice-unreadable");
+    let gone = memory_of(&slice.join("no-such.slice"));
+    let broken = [
+        ("memory.current", "many\n"),
+        ("memory.max", "\n"),
+        ("memory.stat", "inactive_file 10\nslab_reclaimable 5\n"),
+        ("memory.events.local", "oom_kill 1\n"),
+    ];
+
+    // Execute
+    let refused = broken.map(|(file, text)| {
+        write_memory(&slice, 100, "1000", 0);
+        fs::write(slice.join(file), text).expect(file);
+        memory_of(&slice).map_err(|err| err.to_string())
+    });
+
+    // Assert
+    assert_eq!(gone.expect("read"), None);
+    for ((file, _), refusal) in broken.iter().zip(&refused) {
+        assert!(refusal.as_ref().is_err_and(|err| err.contains(file)), "{file}: {refusal:?}");
+    }
+    fs::remove_dir_all(slice).expect("cleanup");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_slice_is_looked_up_only_until_it_first_runs() {
@@ -381,7 +464,8 @@ fn a_slice_is_looked_up_only_until_it_first_runs() {
     assert_eq!(line(&asked.printed, "running slice: "), format!("{found} then {found}"));
     assert_eq!(line(&asked.printed, "idle slice: "), "Ok([]) then Ok([])");
     assert!(line(&asked.printed, "unknown slice: ").contains("No such unit"), "{}", asked.printed);
-    assert_eq!((lookups("running.slice"), lookups("idle.slice")), (1, 2));
+    assert_eq!(line(&asked.printed, "memory of the idle slice: "), "Ok(None)");
+    assert_eq!((lookups("running.slice"), lookups("idle.slice")), (1, 3));
 }
 
 #[test]
@@ -515,13 +599,13 @@ proptest! {
     }
 
     #[test]
-    fn memory_high_is_nine_tenths_of_memory_max_with_no_swap(share in MemoryShare::LEAST..=1.0) {
+    fn every_memory_share_limits_the_memory_with_no_throttle_and_no_swap(share in MemoryShare::LEAST..=1.0) {
         // Execute
         let [max, high, swap] = memory_properties(MemoryShare::new(share).expect("in range"));
 
         // Assert
         prop_assert!((percent(&max) - share * 100.0).abs() <= 0.005, "{}", max);
-        prop_assert!((percent(&high) - percent(&max) * 0.9).abs() <= 0.01, "{} {}", high, max);
+        prop_assert_eq!(high, "MemoryHigh=100%");
         prop_assert_eq!(swap, "MemorySwapMax=0");
     }
 

@@ -75,6 +75,8 @@ pub enum Condition {
         role: Role,
         skipped: Vec<SkippedEntry>,
     },
+    /// Agents are at their shared memory limit, so none starts.
+    AtMemoryLimit,
     Ci,
     ReviewTriage,
     Lints,
@@ -201,6 +203,7 @@ impl Condition {
             | Self::DefaultBranchRed
             | Self::ProjectFull { .. }
             | Self::NoFreeSlot { .. }
+            | Self::AtMemoryLimit
             | Self::Ci
             | Self::ReviewTriage
             | Self::Lints
@@ -239,6 +242,7 @@ impl Condition {
             | Self::OpenBlockers(_)
             | Self::DefaultBranchRed
             | Self::ProjectFull { .. }
+            | Self::AtMemoryLimit
             | Self::Ci
             | Self::ReviewTriage
             | Self::Lints
@@ -284,6 +288,7 @@ impl Condition {
             Self::DefaultBranchRed => "default_branch_red",
             Self::ProjectFull { .. } => "project_full",
             Self::NoFreeSlot { .. } => "no_free_slot",
+            Self::AtMemoryLimit => "at_memory_limit",
             Self::Ci => "ci",
             Self::ReviewTriage => "review_triage",
             Self::Lints => "lints",
@@ -341,6 +346,7 @@ impl Condition {
             | Self::DefaultBranchRed
             | Self::ProjectFull { .. }
             | Self::NoFreeSlot { .. }
+            | Self::AtMemoryLimit
             | Self::CiRepairDelay { .. }
             | Self::AgentErrored { .. }
             | Self::NoFingerprint
@@ -385,6 +391,7 @@ impl fmt::Display for Condition {
             Self::DefaultBranchRed => f.write_str("default branch CI is red"),
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
             Self::NoFreeSlot { role, skipped } => no_free_slot(f, role, skipped),
+            Self::AtMemoryLimit => HoldReason::AtMemoryLimit.fmt(f),
             Self::Ci => f.write_str("CI"),
             Self::ReviewTriage => f.write_str("review triage"),
             Self::Lints => f.write_str("Lints"),

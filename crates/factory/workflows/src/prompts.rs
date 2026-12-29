@@ -4,11 +4,12 @@ use std::path::Path;
 
 use egregore_factory_rules::config::is_slash_command;
 use egregore_factory_rules::daemon::CiRepairCandidate;
-use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentBatch, format_comment_entries};
+use egregore_factory_rules::daemon::comment_handover::{CommentBatch, CommentSignature, format_comment_entries};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::SpecDenial;
 use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 use egregore_factory_rules::template::fill;
+use egregore_factory_rules::text::fence_for;
 
 const DECISIONS_SECTION: &str = include_str!("prompts/decisions_prompt.md").trim_ascii_end();
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_kickoff_prompt.md");
@@ -38,6 +39,8 @@ pub(crate) struct KickoffContext<'a> {
     pub spec_ref: Option<(&'a str, &'a str)>,
     /// Ruling a spec agent answers with a new revision of the spec in `spec_ref`.
     pub denial: Option<&'a SpecDenial>,
+    /// What the agent ends each forge comment with.
+    pub signature: &'a CommentSignature,
 }
 
 /// Renders the `## Spec` section for a spec stored in `egregore.db`.
@@ -95,7 +98,7 @@ pub(crate) fn assemble_spec_prompt(ctx: &KickoffContext<'_>) -> String {
 pub(crate) fn assemble_ci_repair_prompt(
     candidate: &CiRepairCandidate,
     worktree: &Path,
-    marker: &AgentMarker,
+    signature: &CommentSignature,
     logs: &[JobLog],
 ) -> String {
     let (failure, inspect) = match &candidate.lints {
@@ -110,7 +113,7 @@ pub(crate) fn assemble_ci_repair_prompt(
         &[
             ("decisions", DECISIONS_SECTION),
             ("pull_request_markers", PULL_REQUEST_MARKERS),
-            ("agent_marker", &marker.to_string()),
+            ("agent_marker", &signature.in_code_block()),
             ("pr_number", &candidate.pr_number.to_string()),
             ("repo", &candidate.repo.to_string()),
             ("worktree", &worktree.display().to_string()),
@@ -156,32 +159,18 @@ fn render_failed_job_logs(logs: &[JobLog]) -> String {
     out
 }
 
-fn fence_for(text: &str) -> String {
-    let mut longest = 0usize;
-    let mut run = 0usize;
-    for ch in text.chars() {
-        if ch == '`' {
-            run = run.saturating_add(1);
-            longest = longest.max(run);
-        } else {
-            run = 0;
-        }
-    }
-    "`".repeat(longest.saturating_add(1).max(3))
-}
-
 /// Assembles the conflict resolution prompt for `conflict`.
 #[must_use]
 pub(crate) fn assemble_conflict_repair_prompt(
     conflict: &ConflictRepair,
     worktree: &Path,
-    marker: &AgentMarker,
+    signature: &CommentSignature,
 ) -> String {
     fill(
         CONFLICT_REPAIR_PROMPT_TEMPLATE,
         &[
             ("pull_request_markers", PULL_REQUEST_MARKERS),
-            ("agent_marker", &marker.to_string()),
+            ("agent_marker", &signature.in_code_block()),
             ("pr_number", &conflict.pr_number.to_string()),
             ("repo", &conflict.repo.to_string()),
             ("worktree", &worktree.display().to_string()),
@@ -195,7 +184,11 @@ pub(crate) fn assemble_conflict_repair_prompt(
 
 /// Assembles the comment handover prompt for `batch`.
 #[must_use]
-pub(crate) fn assemble_comment_handover_prompt(batch: &CommentBatch, worktree: &Path) -> String {
+pub(crate) fn assemble_comment_handover_prompt(
+    batch: &CommentBatch,
+    worktree: &Path,
+    signature: &CommentSignature,
+) -> String {
     fill(
         COMMENT_HANDOVER_PROMPT_TEMPLATE,
         &[
@@ -204,7 +197,7 @@ pub(crate) fn assemble_comment_handover_prompt(batch: &CommentBatch, worktree: &
             ("worktree", &worktree.display().to_string()),
             ("branch", &batch.branch),
             ("pull_request_markers", PULL_REQUEST_MARKERS),
-            ("agent_marker", &batch.work.marker().to_string()),
+            ("agent_marker", &signature.in_code_block()),
             ("comments", &format_comment_entries(&batch.comments)),
         ],
     )
@@ -219,7 +212,7 @@ fn fill_issue_template(template: &str, ctx: &KickoffContext<'_>) -> String {
             ("spec_landing", SPEC_LANDING),
             ("decisions", DECISIONS_SECTION),
             ("pull_request_markers", PULL_REQUEST_MARKERS),
-            ("agent_marker", &AgentMarker::for_issue(ctx.issue_id).to_string()),
+            ("agent_marker", &ctx.signature.in_code_block()),
             ("issue_id", &issue_id),
             ("issue_arg", issue_arg),
             ("repo", &ctx.repo.to_string()),
@@ -249,7 +242,7 @@ fn insert_before_issue_description(rendered: &mut String, extras: &[String]) {
 mod tests {
     use std::path::Path;
 
-    use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentBatch};
+    use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentBatch, CommentSignature};
     use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
     use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
     use egregore_factory_rules::fingerprint::Fingerprint;
@@ -265,10 +258,25 @@ mod tests {
     struct Issue {
         repo: RepoId,
         id: IssueId,
+        signature: CommentSignature,
+    }
+
+    fn signed_by_opus(marker: AgentMarker) -> CommentSignature {
+        CommentSignature::new("Written by {{model}}.\n", Some("opus"), marker)
+    }
+
+    /// Returns the sentence and code block that ask for the signature of the agent that `marker` names.
+    fn asks_to_sign(marker: &str) -> String {
+        format!(
+            "nd every comment you post on the git forge with this text:\n\n```\nWritten by opus.\n\n<!-- \
+             egregore:agent {marker} -->\n```\n"
+        )
     }
 
     fn issue() -> Issue {
-        Issue { repo: RepoId::parse("acme/factory").expect("slug"), id: IssueId::GitHub(12) }
+        let id = IssueId::GitHub(12);
+        let signature = signed_by_opus(AgentMarker::for_issue(&id));
+        Issue { repo: RepoId::parse("acme/factory").expect("slug"), id, signature }
     }
 
     impl Issue {
@@ -285,6 +293,7 @@ mod tests {
                 review_passes: &[],
                 spec_ref: None,
                 denial: None,
+                signature: &self.signature,
             }
         }
     }
@@ -332,10 +341,7 @@ mod tests {
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
         assert!(prompt.contains("runs them in its `Lints` job"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");
-        assert!(
-            prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-12 -->`."),
-            "{prompt}"
-        );
+        assert!(prompt.contains(&asks_to_sign("issue-12")), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
@@ -433,7 +439,8 @@ mod tests {
         // Assert
         for expected in [
             "The issue is done when it meets its acceptance criteria and has the additions that this spec names.",
-            "Build each addition, or list it under `## Divergences` in the pull request with the reason",
+            "Build each addition, or list it in the pull request description, under the heading that the template has for \
+             departures or beside the summary, with the reason",
             "that the spec names as an addition, or that the change cannot do without",
         ] {
             assert!(prompt.contains(expected), "missing {expected:?} in:\n{prompt}");
@@ -635,10 +642,10 @@ mod tests {
             fingerprint: RepairFingerprint::Stored(Fingerprint::parse("fx-abc123").expect("fingerprint")),
             issue: None,
         };
-        let marker = AgentMarker::for_issue(&IssueId::GitHub(7));
+        let signature = signed_by_opus(AgentMarker::for_issue(&IssueId::GitHub(7)));
 
         // Execute
-        let prompt = assemble_conflict_repair_prompt(&conflict, Path::new("/wt/issue-7"), &marker);
+        let prompt = assemble_conflict_repair_prompt(&conflict, Path::new("/wt/issue-7"), &signature);
 
         // Assert
         assert!(prompt.starts_with("# Resolve Conflicts on PR #7 (acme/app)"), "{prompt}");
@@ -650,7 +657,7 @@ mod tests {
             "{prompt}"
         );
         assert!(prompt.contains("conflicts with `main` at `tip-sha`"), "{prompt}");
-        assert!(prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-7 -->`."));
+        assert!(prompt.contains(&asks_to_sign("issue-7")), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
@@ -675,12 +682,13 @@ mod tests {
             comments: vec![comment],
             fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
         };
+        let signature = signed_by_opus(batch.work.marker());
 
-        let prompt = assemble_comment_handover_prompt(&batch, Path::new("/wt/pr-12"));
+        let prompt = assemble_comment_handover_prompt(&batch, Path::new("/wt/pr-12"), &signature);
 
         assert!(prompt.starts_with("# Answer comments on pull request #12 (acme/app)"), "{prompt}");
         assert!(prompt.contains("You are in `/wt/pr-12` on branch `fix/typo`."), "{prompt}");
-        assert!(prompt.contains("`<!-- egregore:agent pr-12 -->`"), "{prompt}");
+        assert!(prompt.contains(&asks_to_sign("pr-12")), "{prompt}");
         assert!(prompt.contains("> Rename {{branch}}."), "a comment keeps its own braces: {prompt}");
         assert_eq!(prompt.matches("{{").count(), 1, "{prompt}");
     }

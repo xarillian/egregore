@@ -445,6 +445,7 @@ fn a_failed_comparison_with_the_default_branch_keeps_the_resolved_worktree_and_s
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())
@@ -532,6 +533,7 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let status_mentions_21 = || {
         let status = collect_status(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("status");

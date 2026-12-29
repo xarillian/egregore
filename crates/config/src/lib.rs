@@ -32,6 +32,8 @@ pub mod share;
 pub mod stage;
 pub mod strata;
 pub mod subscription;
+pub mod template;
+pub mod templates;
 pub mod undo;
 
 pub use aeon::InterfaceConfig;

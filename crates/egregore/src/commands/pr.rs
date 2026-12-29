@@ -10,14 +10,13 @@ use clap::{Args, Subcommand};
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{PullRequestDraft, RepoId, WorktreeManager as _};
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::guarded_merge::{MergeOutcome, merge_default};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-use crate::wiring::{build_forge, build_local_git, lint_fallback, lint_judge, manifest_defaults};
+use crate::wiring::{body_rules, build_forge, build_local_git, lint_fallback, lint_judge, manifest_defaults};
 
 #[derive(Subcommand)]
 pub(crate) enum PrAction {
@@ -115,6 +114,7 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     let connect = lint_judge(None, None);
     let fallback = lint_fallback(None, None);
     let fingerprint = LocalWorktreeManager.read_fingerprint(&args.repo_path)?;
+    let rules = body_rules(&args.repo_path, config.forge.kind)?;
     let opened = create_pr(
         forge.as_ref(),
         &args.repo_path,
@@ -122,7 +122,7 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
         &PullRequestDraft { title: args.title, body, head_branch: args.head, base_branch },
         &LintDeps { git: &git, connect: &connect, fallback: &fallback },
         fingerprint.as_ref(),
-        ModelAttribution::from_env(),
+        &rules,
     )?;
     let mut out = io::stdout().lock();
     if let Some(notice) = opened.notice {

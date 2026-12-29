@@ -512,7 +512,13 @@ pub struct ActionLedgerEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotAvailability {
     Open,
-    Full { retry_at: u64 },
+    Full {
+        retry_at: u64,
+    },
+    /// Agents are at their shared memory limit, so none starts, whether or not it takes a slot.
+    AtMemoryLimit {
+        retry_at: u64,
+    },
 }
 
 /// Current cooldown state for the agent's candidate harness and model.
@@ -544,6 +550,7 @@ pub enum HoldReason {
     Settling,
     Paced,
     SlotUnavailable,
+    AtMemoryLimit,
     HarnessCooling,
     ModelCooling,
     AgentWakeLimit,
@@ -554,7 +561,11 @@ impl HoldReason {
     #[must_use]
     pub const fn is_refusal(self) -> bool {
         match self {
-            Self::SlotUnavailable | Self::HarnessCooling | Self::ModelCooling | Self::AgentWakeLimit => true,
+            Self::SlotUnavailable
+            | Self::AtMemoryLimit
+            | Self::HarnessCooling
+            | Self::ModelCooling
+            | Self::AgentWakeLimit => true,
             Self::AgentBusy | Self::Settling | Self::Paced => false,
         }
     }
@@ -1019,6 +1030,12 @@ fn build_plan(ctx: &AgentWakeContext<'_>, classified: &ClassifiedItems, seed: Pl
 
 fn check_backpressure(ctx: &AgentWakeContext<'_>) -> Option<WakeDecision> {
     let jitter = PairwisePacer::deterministic_jitter_secs(&ctx.spec.name);
+    if let SlotAvailability::AtMemoryLimit { retry_at } = ctx.slot_availability {
+        return Some(WakeDecision::Hold {
+            reason: HoldReason::AtMemoryLimit,
+            retry_at: retry_at.saturating_add(jitter),
+        });
+    }
     match ctx.cooldown_state {
         CooldownState::Ready => {}
         CooldownState::HarnessCooling { until } => {
@@ -1452,6 +1469,32 @@ mod tests {
         assert!(!HoldReason::AgentBusy.is_refusal());
         assert!(!HoldReason::Settling.is_refusal());
         assert!(!HoldReason::Paced.is_refusal());
+    }
+
+    #[test]
+    fn at_the_memory_limit_a_due_wake_is_held_in_either_slot_mode_and_an_archon_with_nothing_due_sleeps() {
+        // Setup
+        let holds_slot = test_spec();
+        let slotless = ArchonSpec { slot_mode: SlotMode::Slotless, ..holds_slot.clone() };
+        let items = [waking_item("mbx-op", "xarillian", PeerRole::Operator, "thr-1", 10_000)];
+        let quiet = BTreeSet::new();
+        let jitter = PairwisePacer::deterministic_jitter_secs(&holds_slot.name);
+        let evaluate = |spec: &ArchonSpec, items: &[MailboxItem]| {
+            let mut ctx = base_ctx(spec, items, &quiet, 10_000);
+            ctx.slot_availability = SlotAvailability::AtMemoryLimit { retry_at: 10_300 };
+            ctx.cooldown_state = CooldownState::HarnessCooling { until: 10_500 };
+            WakeEvaluator::evaluate(&ctx)
+        };
+
+        // Execute
+        let due = [&holds_slot, &slotless].map(|spec| evaluate(spec, &items));
+        let nothing_due = evaluate(&slotless, &[]);
+
+        // Assert
+        let held = WakeDecision::Hold { reason: HoldReason::AtMemoryLimit, retry_at: 10_300 + jitter };
+        assert_eq!(due, [held.clone(), held]);
+        assert!(matches!(nothing_due, WakeDecision::Sleep { .. }), "{nothing_due:?}");
+        assert!(HoldReason::AtMemoryLimit.is_refusal());
     }
 
     #[test]

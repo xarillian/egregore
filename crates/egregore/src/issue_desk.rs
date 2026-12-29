@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use capnp::capability::Rc;
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
-use egregore_contracts::{TerminalInfo, WORKTREE_LABEL, divining_capnp as dc, factory_capnp::issue_desk};
+use egregore_contracts::{MODEL_LABEL, TerminalInfo, WORKTREE_LABEL, divining_capnp as dc, factory_capnp::issue_desk};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
@@ -67,7 +67,9 @@ impl IssueDesks {
         let issue = assignment.authorize(&checkout, asked)?;
         let command = checkout.connect(issue, Some(&machine), &self.db_path)?;
         match request {
-            IssueRequest::SubmitSpec(_) | IssueRequest::BlockSpec(_) => request.run(&command, &*self.log)?,
+            IssueRequest::SubmitSpec(_) | IssueRequest::BlockSpec(_) => {
+                request.run(&command, &*self.log, assignment.model.as_deref())?;
+            }
             IssueRequest::Resolve(comment) => command.resolve(&*self.log, &own_branch(&command)?, comment)?,
         }
         Ok(command.issue().to_string())
@@ -111,6 +113,8 @@ struct Assignment {
     repo: RepoId,
     work: Work,
     worktree: PathBuf,
+    /// `None` for a terminal without the label.
+    model: Option<String>,
 }
 
 impl Assignment {
@@ -125,7 +129,8 @@ impl Assignment {
                  issue it was launched for"
             )));
         };
-        Ok(Self { repo, work, worktree: PathBuf::from(worktree) })
+        let model = terminal.labels.get(MODEL_LABEL).cloned();
+        Ok(Self { repo, work, worktree: PathBuf::from(worktree), model })
     }
 
     /// Returns the issue `asked` names when it is the one this servitor was launched for.
