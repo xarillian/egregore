@@ -293,6 +293,22 @@ fn a_blocked_spec_sends_the_issue_back_with_the_signed_reason() -> TestResult {
 }
 
 #[test]
+fn a_blocked_spec_carries_the_shipped_signature_when_the_projects_cannot_be_read() -> TestResult {
+    // Setup
+    let factory = Factory::start("block-unreadable")?;
+    fs::create_dir_all(factory.root.join("app/.agents/templates/comment-signature.md"))?;
+
+    // Execute
+    let blocked = factory.servitor("wt", &["spec", "submit", "7", "--blocked", "The flag has no name."])?;
+
+    // Assert
+    assert!(blocked.status.success(), "{}", text(&blocked));
+    let signed = r"Written by opus.\n\n<!-- egregore:agent issue-7 -->";
+    assert!(factory.writes().iter().any(|write| write.body.contains(signed)), "{:?}", factory.writes());
+    Ok(())
+}
+
+#[test]
 fn a_resolved_issue_is_closed_and_recorded_with_the_worktrees_branch() -> TestResult {
     // Setup
     let factory = Factory::start("resolve")?;

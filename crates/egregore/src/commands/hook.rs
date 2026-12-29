@@ -436,7 +436,7 @@ fn hook_verdict(
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
             let config = ProjectConfig::load_layered_or_default(project, &manifest_defaults(None)?)?;
-            let rules = body_rules(project, config.forge.kind)?;
+            let rules = body_rules(&directory, config.forge.kind)?;
             run_preflight(&directory, &config, &body, branch, None, &rules, &lints)
         }
         HookEvent::Stop => match root {

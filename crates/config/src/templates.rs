@@ -88,6 +88,16 @@ enum ProjectFile {
     At(&'static str),
 }
 
+impl ProjectFile {
+    /// Returns the root of the checkout that holds the file.
+    fn root(self, scope: &TemplateScope) -> &Path {
+        match self {
+            Self::ReadByForge => &scope.checkout,
+            Self::At(_) => &scope.main_checkout,
+        }
+    }
+}
+
 impl Template {
     /// Returns the template called `name`.
     #[must_use]
@@ -116,12 +126,13 @@ impl Template {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] naming the path when a file exists and cannot be read, such as a dangling symlink. It
-    /// never goes on to the next place, because the person would not learn that egregore ignores their template.
+    /// Returns [`Error::Config`] naming the path when a file exists and cannot be read, such as a dangling symlink, or
+    /// when a project's file links out of the checkout. It never goes on to the next place, because the person would not learn that egregore ignores their template.
     pub fn find(&self, scope: &TemplateScope) -> Result<FoundTemplate> {
         if let Some(path) = self.project_path(scope)?
             && let Some(text) = read_if_present(&path)?
         {
+            refuse_link_out_of(self.project_file.root(scope), &path)?;
             return Ok(self.found(text, TemplateSource::Project(path)));
         }
         if let Some(path) = scope.machine_dir.as_ref().map(|dir| dir.join(self.name).with_extension("md"))
@@ -143,9 +154,10 @@ impl Template {
     }
 
     fn project_path(&self, scope: &TemplateScope) -> Result<Option<PathBuf>> {
+        let root = self.project_file.root(scope);
         match self.project_file {
-            ProjectFile::At(path) => Ok(Some(scope.main_checkout.join(path))),
-            ProjectFile::ReadByForge => first_in(&scope.checkout, scope.forge.pull_request_template_places()),
+            ProjectFile::At(path) => Ok(Some(root.join(path))),
+            ProjectFile::ReadByForge => first_in(root, scope.forge.pull_request_template_places()),
         }
     }
 }
@@ -254,6 +266,19 @@ fn read_if_present(path: &Path) -> Result<Option<String>> {
         Err(err) if err.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
         Err(err) => Err(unreadable(path, &err)),
     }
+}
+
+/// Refuses a project's template at `path` that links to a file outside `checkout`. A merged branch could otherwise point
+/// the comment signature at a secret of this machine, which agents would then post.
+fn refuse_link_out_of(checkout: &Path, path: &Path) -> Result<()> {
+    if !path.is_symlink() {
+        return Ok(());
+    }
+    let resolve = |path: &Path| fs::canonicalize(path).map_err(|err| unreadable(path, &err));
+    if resolve(path)?.starts_with(resolve(checkout)?) {
+        return Ok(());
+    }
+    Err(Error::Config(format!("the template at {} links to a file outside the project", path.display())))
 }
 
 fn unreadable(path: &Path, err: &io::Error) -> Error {

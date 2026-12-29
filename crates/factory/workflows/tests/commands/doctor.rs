@@ -51,6 +51,7 @@ fn each_template_passes_with_its_source_and_warns_about_what_egregore_will_not_f
     // Execute
     let shipped = template_findings(&[]).expect("checkout");
     let edited = template_findings(&edited).expect("checkout");
+    let empty = template_findings(&[(".agents/templates/snag.md", ""), (signature, "")]).expect("checkout");
     let unreadable = template_findings(&[(".agents/templates/snag.md/inside", "")]).expect("checkout");
 
     // Assert
@@ -60,6 +61,7 @@ fn each_template_passes_with_its_source_and_warns_about_what_egregore_will_not_f
     assert_eq!((edited[0].1, edited[1].1, edited[2].1), (CheckStatus::Pass, CheckStatus::Warn, CheckStatus::Warn));
     assert!(edited[1].2.contains("`{{nobody}}`, `{{owner}}`"), "{}", edited[1].2);
     assert!(edited[2].2.contains(signature) && edited[2].2.contains("egregore:agent"), "{}", edited[2].2);
+    assert_eq!((empty[1].1, empty[2].1), (CheckStatus::Warn, CheckStatus::Pass));
     assert_eq!(unreadable[1].1, CheckStatus::Fail);
     assert!(unreadable[1].2.contains(".agents/templates/snag.md"), "{}", unreadable[1].2);
 }

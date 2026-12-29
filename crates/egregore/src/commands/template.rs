@@ -1,7 +1,7 @@
 //! `egregore template show`: prints a template a person can edit, as the project or the machine has it.
 
 use std::io::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -9,7 +9,7 @@ use clap::Subcommand;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::templates::{TEMPLATES, Template};
-use egregore_swarm_runtime::git::checkout_root;
+use egregore_swarm_runtime::git::{checkout_root, main_checkout_root};
 
 use crate::wiring::{manifest_defaults, template_scope};
 
@@ -28,12 +28,18 @@ pub(crate) enum TemplateAction {
 pub(crate) fn handle_template(action: TemplateAction) -> Result<ExitCode> {
     let TemplateAction::Show { name, repo_path } = action;
     let template = named(&name)?;
-    let root = checkout_root(&repo_path)?;
-    let config = ProjectConfig::load_layered_or_default(&root, &manifest_defaults(None)?)?;
-    let found = template.find(&template_scope(&root, config.forge.kind)?)?;
+    let config = ProjectConfig::load_layered_or_default(&manifest_root(&repo_path)?, &manifest_defaults(None)?)?;
+    let found = template.find(&template_scope(&repo_path, config.forge.kind)?)?;
     writeln!(io::stderr().lock(), "From {}", found.source())?;
     write!(io::stdout().lock(), "{}", found.text())?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns the root of the checkout that contains `path`, or of the main checkout when the manifest is untracked and
+/// only that one holds it.
+fn manifest_root(path: &Path) -> Result<PathBuf> {
+    let root = checkout_root(path)?;
+    if ProjectConfig::manifest_path(&root).is_file() { Ok(root) } else { main_checkout_root(path) }
 }
 
 fn named(name: &str) -> Result<Template> {

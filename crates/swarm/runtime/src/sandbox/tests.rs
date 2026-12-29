@@ -216,6 +216,9 @@ fn the_machines_templates_and_the_files_they_link_to_are_mounted_read_only_witho
     write(&config.join("templates/pull-request.md"), "# Why");
     write(&linked, "{{summary}}");
     symlink(&linked, config.join("templates/snag.md")).expect("link");
+    let first_hop = dir.join("dotfiles/signature.md");
+    symlink(&linked, &first_hop).expect("link to a link");
+    symlink(&first_hop, config.join("templates/comment-signature.md")).expect("link");
     let read_only = with_linked_files(config.join("templates"));
     let sandbox = Sandbox::new(SandboxHost { read_only, ..host(&dir.join("home")) });
     let room = AgentRoom { worktree: &dir, checkout: &dir, cargo_target: None, board_socket: None };
@@ -226,6 +229,7 @@ fn the_machines_templates_and_the_files_they_link_to_are_mounted_read_only_witho
     // Assert
     assert!(mount(&args, "--ro-bind-try", &config.join("templates")).is_some(), "{args:?}");
     assert!(mount(&args, "--ro-bind-try", &linked).is_some(), "{args:?}");
+    assert!(mount(&args, "--ro-bind-try", &first_hop).is_some(), "{args:?}");
     let secrets = [config.clone(), config.join("secrets.env")].map(|path| path.display().to_string());
     assert!(!args.iter().any(|arg| secrets.contains(arg)), "{args:?}");
     drop(fs::remove_dir_all(&dir));

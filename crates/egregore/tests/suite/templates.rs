@@ -55,6 +55,7 @@ fn a_worktree_gives_its_own_pull_request_template_and_the_main_checkouts_snag_te
 
     let unreadable_manifest = "[lint]\nmin_probability = 0.9\n";
     project.write(".agents/egregore.toml", unreadable_manifest).expect("manifest of the main checkout");
+    project.write("wt/.agents/egregore.toml", "").expect("manifest of the worktree");
 
     // Execute
     let shown = ["pull-request", "snag"]
@@ -75,6 +76,22 @@ fn a_subdirectory_gives_the_template_of_its_checkout() {
 
     // Execute
     let shown = show(&home_of(&project), &project.path.join("src"), "pull-request").expect("run egregore");
+
+    // Assert
+    assert_eq!(text(&shown.stdout), "# Ours\n", "{shown:?}");
+}
+
+#[test]
+fn a_worktree_without_the_manifest_reads_the_template_of_the_forge_that_the_main_checkout_names() {
+    // Setup
+    let project = TempRepo::new("template-untracked").expect("project");
+    project.write(".gitlab/merge_request_templates/Default.md", "# Ours\n").expect("template");
+    project.init_git_with_base("main").expect("repository");
+    project.write(".agents/egregore.toml", "[forge]\nkind = \"gitlab\"\n").expect("untracked manifest");
+    project.git(&["worktree", "add", "--quiet", "-b", "feature", "wt"]).expect("worktree");
+
+    // Execute
+    let shown = show(&home_of(&project), &project.path.join("wt"), "pull-request").expect("run egregore");
 
     // Assert
     assert_eq!(text(&shown.stdout), "# Ours\n", "{shown:?}");

@@ -236,11 +236,12 @@ fn linked_targets(home: &Path) -> Vec<PathBuf> {
     targets
 }
 
-/// Returns `dir` and the targets of the symlinks in it. The directory above holds `secrets.env`, so it is never mounted.
+/// Returns `dir` and the paths that the symlinks in it name. The directory above holds `secrets.env`, so it is never mounted.
 fn with_linked_files(dir: PathBuf) -> Vec<PathBuf> {
     // Read through a link to the directory itself, which `entries` skips.
     let files = fs::canonicalize(&dir).map_or_else(|_| Vec::new(), |real| entries(&real));
-    let targets = files.into_iter().filter(|path| path.is_symlink()).filter_map(|link| fs::canonicalize(link).ok());
+    // Mount the path that a link names, not the end of a chain of links, because the link in `dir` names the former.
+    let targets = files.into_iter().filter_map(|link| Some(link.parent()?.join(fs::read_link(&link).ok()?)));
     iter::once(dir).chain(targets).collect()
 }
 
