@@ -73,7 +73,7 @@ pub const PROMPTS: &[Prompt] = &[
         "crates/factory/workflows/src/prompts/kickoff_spec_section.md",
         Reader::Roles(IMPLEMENTATION),
         "In the kickoff prompt, when the issue has a spec",
-        "Hands over the spec as the pathway"
+        "Hands over the spec as the pathway, and asks for the additions it names"
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/kickoff_review_passes_section.md",

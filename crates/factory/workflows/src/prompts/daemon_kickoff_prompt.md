@@ -5,9 +5,9 @@ Title: {{title}}
 
 ## Check whether the issue is already solved
 
-Before changing any code, check whether `origin/{{default_branch}}` already solves this issue. Run `git fetch origin {{default_branch}}` and inspect `origin/{{default_branch}}` against every acceptance criterion. A criterion that holds only in part is not met.
+Before changing any code, check whether `origin/{{default_branch}}` already solves this issue. Run `git fetch origin {{default_branch}}` and inspect `origin/{{default_branch}}` against every acceptance criterion, and against every addition that a `## Spec` section below names. A criterion or an addition that holds only in part is not met.
 
-If every acceptance criterion is already met, write no code and open no pull request. Write a comment listing each acceptance criterion alongside the evidence that satisfies it:
+If all of them are already met, write no code and open no pull request. Write a comment listing each acceptance criterion and each addition alongside the evidence that satisfies it:
 
 - commit
 - pull request
@@ -19,7 +19,7 @@ Save the comment to a temporary file outside the repository and run `egregore is
 ## Implementation
 
 1. Load and follow `implementation-flow` at the start. Load `commit-standards` before your first commit, and load `pr-authoring` before you open the pull request.
-2. If a `## Spec` section appears below, use it as your implementation pathway. Treat its file tree as a starting point, and read beyond it when the work needs it. The issue's acceptance criteria remain the source of truth for done.
+2. If a `## Spec` section appears below, use it as your implementation pathway. Treat its file tree as a starting point, and read beyond it when the work needs it. The issue's acceptance criteria decide what done means, together with the additions that the spec names.
 3. Run the project's verification command until all checks pass.
 4. Open a single pull request (a merge request on GitLab) closing {{issue_id}} with `egregore pr open`. Advisory lints from `egregore lint --base origin/{{default_branch}}` or `egregore pr open` do not block opening it. If `egregore lint` exits `2`, local lints cannot run. Do not retry: a project that runs lints in CI runs them in its `Lints` job.
 
