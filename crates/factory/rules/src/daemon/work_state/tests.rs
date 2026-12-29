@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use super::{Condition, Repair, Step, WorkState, state_of};
+use super::{Condition, Repair, Step, WaitsOn, WorkState, issue_of_agent, state_of, work_states};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
 use crate::daemon::effect::{Effect, Intent};
-use crate::daemon::reconciler::{Dispatch, Reconciler, SpecHandover};
+use crate::daemon::reconciler::{Dispatch, Reconciler, SpecHandover, forecast_dispatch};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::{
@@ -17,8 +17,9 @@ use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
     AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget,
-    ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId,
-    RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
+    CommitStatus, ForgeComment, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest, OpenRequest,
+    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity,
+    TerminalInfo,
 };
 
 const BRANCH: &str = "egregore/issue-5";
@@ -870,4 +871,254 @@ fn a_merged_pull_request_ends_the_issue_unless_an_agent_still_works_under_its_fi
 #[test]
 fn an_issue_the_pass_shows_nothing_of_has_no_state() {
     assert_eq!(Scene::of(project(Vec::new())).state_at(NOW), None);
+}
+
+#[test]
+fn an_entry_under_two_cooldowns_names_the_harness_one_unless_the_model_one_ends_later() {
+    // Setup
+    let conditions = |harness_until, model_until| {
+        let mut scene = Scene::queued();
+        scene.ledger.cooling_harnesses.insert("claude".to_owned(), harness_until);
+        scene.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()), model_until);
+        scene.state().conditions
+    };
+
+    // Execute
+    let (model_first, together) = (conditions(NOW + 3_600, NOW + 300), conditions(NOW + 300, NOW + 300));
+
+    // Assert
+    let cooling = |until| {
+        let reason = HoldReason::HarnessCooling { harness: "claude".to_owned(), until };
+        let skipped = vec![SkippedEntry { entry: "claude/sonnet".to_owned(), reason }];
+        vec![Condition::NoFreeSlot { role: Role::Implementation, skipped }]
+    };
+    assert_eq!((model_first, together), (cooling(NOW + 3_600), cooling(NOW + 300)));
+}
+
+#[test]
+fn a_cooldown_of_another_model_on_the_harness_holds_nothing() {
+    let mut scene = Scene::queued();
+    scene.ledger.cooling_models.insert(("claude".to_owned(), "opus".to_owned()), NOW + 300);
+
+    assert_eq!(scene.state(), at(Step::Queued, []));
+}
+
+#[test]
+fn a_queued_issue_whose_worktree_carries_its_own_fingerprint_is_dispatched_again() {
+    let mut scene = Scene::dispatchable();
+    scene.ledger.fingerprints.insert((repo(), IssueId::GitHub(5)), fingerprint());
+    scene.project.checkouts = Observed::Fresh(vec![checkout(Some(fingerprint()))]);
+
+    assert_eq!((scene.state(), scene.launches()), (at(Step::Queued, []), true));
+}
+
+#[test]
+fn an_implementing_agent_launched_earlier_in_the_pass_takes_over_the_approved_spec() {
+    let mut scene = Scene::specced(ruled(SpecVerdict::Approved));
+    scene.overlay.launched_agents.push(agent("implement", "working"));
+
+    assert_eq!(scene.state(), at(Step::Implementation, [Condition::Implementing]));
+}
+
+#[test]
+fn a_claim_whose_spec_was_handed_over_is_implementing_in_a_project_with_the_spec_stage() {
+    let mut scene = Scene::claimed().agent("implement", "working");
+    scene.project.spec_enabled = true;
+
+    assert_eq!(scene.state(), at(Step::Implementation, [Condition::Implementing]));
+}
+
+#[test]
+fn an_agent_carrying_the_issues_fingerprint_works_for_it_without_an_issue_label() {
+    let mut unlabelled = agent("repair", "working");
+    unlabelled.labels.remove(ISSUE_LABEL);
+    let scene = Scene::claimed().terminal(unlabelled);
+
+    assert_eq!(scene.state(), at(Step::Implementation, [Condition::Implementing]));
+}
+
+#[test]
+fn an_agent_works_for_the_issue_that_holds_its_fingerprint_else_for_the_one_its_label_names() {
+    // Setup
+    let scene = Scene::claimed();
+    let mut relabelled = agent("repair", "working");
+    relabelled.labels.insert(ISSUE_LABEL.to_owned(), "#9".to_owned());
+
+    // Execute
+    let issues = scene.view_at(NOW, |view| [&relabelled, &other_agent()].map(|agent| issue_of_agent(view, agent)));
+
+    // Assert
+    assert_eq!(issues, [5, 9].map(|number| Some((repo(), IssueId::GitHub(number)))));
+}
+
+#[test]
+fn of_two_pull_requests_for_an_issue_the_one_with_a_managed_worktree_gives_the_state() {
+    let mut scene = Scene::with_pull_request(|_| {});
+    scene.ledger.fingerprints.clear();
+    let by_hand = OpenPullRequest {
+        number: 40,
+        head_ref: "fix-five".to_owned(),
+        body: "Closes #5".to_owned(),
+        ci: HeadCi::Unfinished,
+        ..pull_request()
+    };
+    scene.project.open_prs = Observed::Fresh(vec![by_hand, pull_request()]);
+
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::Merge]));
+}
+
+#[test]
+fn an_unlisted_issue_that_still_owes_a_spec_has_a_state() {
+    // Setup
+    let mut scene = Scene::of(project(Vec::new()));
+    scene.ledger.unspecced.insert((repo(), IssueId::GitHub(7)), 1);
+
+    // Execute
+    let states = scene.view_at(NOW, |view| work_states(view, &forecast_dispatch(view)));
+
+    // Assert
+    assert_eq!(states.into_keys().collect::<Vec<_>>(), [(repo(), IssueId::GitHub(7))]);
+}
+
+/// Issue #5 as `scene` has it, with its implementing agent resting while another agent holds the only slot.
+fn resting_without_a_slot(scene: Scene) -> Scene {
+    let mut scene = scene.agent("implement", "idle").terminal(other_agent());
+    scene.config = config(ONE_SLOT);
+    scene
+}
+
+fn letter() -> Letter {
+    Letter {
+        id: "l-1".to_owned(),
+        subject: "q-3".to_owned(),
+        about: "approved by acme".to_owned(),
+        text: "Go ahead.".to_owned(),
+    }
+}
+
+fn without_a_slot() -> Condition {
+    Condition::AgentWithoutSlot { terminal: "t5".to_owned(), reason: claude_full() }
+}
+
+#[test]
+fn a_resting_agent_waits_for_a_slot_only_while_something_is_due_to_it() {
+    // Setup
+    let quiet = resting_without_a_slot(Scene::claimed());
+    let mut other_issue = resting_without_a_slot(Scene::claimed());
+    let other = Fingerprint::parse("i9-bbbbbb").expect("fingerprint");
+    other_issue.ledger.fingerprints.insert((repo(), IssueId::GitHub(9)), other);
+    other_issue.project.comments = Observed::Fresh(vec![comment(CommentTarget::Issue(9))]);
+    let mut commented = resting_without_a_slot(Scene::claimed());
+    commented.project.comments = Observed::Fresh(vec![comment(CommentTarget::Issue(5))]);
+    let mut told = resting_without_a_slot(Scene::claimed());
+    told.ledger.letters.insert("issue-5".to_owned(), vec![letter()]);
+
+    // Execute
+    let states = [quiet, other_issue, commented, told].map(|scene| scene.state());
+
+    // Assert
+    let working = at(Step::Implementation, [Condition::Implementing]);
+    let waiting = at(Step::Implementation, [without_a_slot()]);
+    assert_eq!(states, [working.clone(), working, waiting.clone(), waiting]);
+}
+
+#[test]
+fn a_resting_agent_on_a_pull_request_waits_for_a_slot_only_while_a_message_is_due() {
+    // Setup
+    let quiet = resting_without_a_slot(Scene::with_pull_request(|_| {}));
+    let mut told = resting_without_a_slot(Scene::with_pull_request(|_| {}));
+    told.ledger.letters.insert("issue-5".to_owned(), vec![letter()]);
+
+    // Execute
+    let states = [quiet.state(), told.state()];
+
+    // Assert
+    let waiting = at(Step::PullRequest, [Condition::Merge, without_a_slot()]);
+    assert_eq!(states, [at(Step::PullRequest, [Condition::Merge]), waiting]);
+}
+
+#[test]
+fn a_verdict_for_a_resting_agent_waits_for_its_slot() {
+    // Setup
+    let held = Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("failure")));
+    let mut scene = resting_without_a_slot(held);
+    let status = CommitStatus { verdict: verdict("failure"), target_url: String::new(), created_at_epoch_secs: 900 };
+    scene.project.triage_statuses = Observed::Fresh(BTreeMap::from([(50, status)]));
+
+    // Execute
+    let state = scene.state();
+
+    // Assert
+    let held = Condition::HeldByReviewTriage { reason: "Classifier held diff".to_owned() };
+    assert_eq!(state, at(Step::PullRequest, [held, without_a_slot()]));
+}
+
+#[test]
+fn a_denial_for_a_spec_agent_with_an_open_question_waits_only_on_the_question() {
+    let scene = Scene::specced(ruled(SpecVerdict::Denied)).agent("spec", "idle").ask(question(AnswerFrom::Operator));
+
+    let waits = Condition::Question { id: "q-3".to_owned(), with: AnswerFrom::Operator };
+    assert_eq!(scene.state(), at(Step::Spec, [waits]));
+}
+
+#[test]
+fn a_comment_reaches_the_pull_request_that_only_its_fingerprint_ties_to_the_issue() {
+    let mut scene =
+        Scene::with_pull_request(|pr| pr.head_ref = "load-the-manifest".to_owned()).agent("implement", "idle");
+    scene.project.comments = Observed::Fresh(vec![comment(CommentTarget::PullRequest(50))]);
+
+    assert_eq!(scene.state(), at(Step::PullRequest, [Condition::AnsweringReview, Condition::Merge]));
+}
+
+#[test]
+fn each_step_reads_as_the_words_status_shows() {
+    let steps = [Step::Queued, Step::Spec, Step::SpecReview, Step::Implementation, Step::PullRequest, Step::Merged];
+
+    let shown = steps.map(|step| step.to_string());
+
+    assert_eq!(shown, ["queued", "spec", "spec review", "implementation", "pull request", "merged"]);
+}
+
+#[test]
+fn the_word_stored_for_who_acts_reads_back_and_shows_with_its_article() {
+    // Setup
+    let all = [WaitsOn::Operator, WaitsOn::Aeon, WaitsOn::Agent, WaitsOn::Egregore];
+
+    // Execute
+    let stored = all.map(WaitsOn::as_str);
+
+    // Assert
+    assert_eq!(stored, ["operator", "aeon", "agent", "egregore"]);
+    assert_eq!(stored.map(WaitsOn::parse), all.map(Some));
+    assert_eq!(all.map(|who| who.to_string()), ["the operator", "the aeon", "an agent", "egregore"]);
+}
+
+#[test]
+fn a_used_up_repair_and_a_review_triage_hold_say_what_is_known_about_them() {
+    // Setup
+    let conditions = [
+        Condition::RepairAttemptsUsedUp { repair: Repair::Ci, attempts: 3 },
+        Condition::RepairAttemptsUsedUp { repair: Repair::Conflict, attempts: 3 },
+        Condition::HeldByReviewTriage { reason: String::new() },
+        Condition::HeldByReviewTriage { reason: "Classifier held diff".to_owned() },
+    ];
+
+    // Execute
+    let shown = conditions.map(|condition| condition.to_string());
+
+    // Assert
+    let expected = [
+        "its CI repair attempts are used up (3)",
+        "its conflict repair attempts are used up (3)",
+        "review triage holds it",
+        "review triage holds it: Classifier held diff",
+    ];
+    assert_eq!(shown, expected);
+}
+
+#[test]
+fn the_waits_table_keeps_no_row_for_an_agents_own_work_or_for_ci() {
+    let conditions = [Condition::NoFingerprint, Condition::DefaultBranchRed, Condition::FixingCi, Condition::Ci];
+
+    assert_eq!(conditions.map(|condition| condition.is_recorded()), [true, true, false, false]);
 }

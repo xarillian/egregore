@@ -11,7 +11,9 @@ import {
   loadRepoApi,
 } from "./api-lock";
 
-const { releasedKit, releasedHerdr, currentKit, currentHerdr } = loadRepoApi();
+const { releasedKit, releasedHerdr, releasedEgregore, currentKit, currentHerdr, currentEgregore } = loadRepoApi();
+const releasedHost = { herdr: releasedHerdr, egregore: releasedEgregore };
+const currentHost = { herdr: currentHerdr, egregore: currentEgregore };
 
 /**
  * Explicit allowlist for symbols intentionally not exercised in the headless
@@ -56,7 +58,7 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
 
 describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
   test("current api/ is backwards compatible with api/released/", () => {
-    const report = checkApiCompatibility(releasedKit, releasedHerdr, currentKit, currentHerdr);
+    const report = checkApiCompatibility(releasedKit, releasedHost, currentKit, currentHost);
     if (!report.ok) {
       const details = report.failures
         .map((f) => `  - ${f.target}: ${f.message}`)
@@ -72,6 +74,14 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
   });
 
   // --- Breaking changes (method bivariance, narrowing, removals) ---
+
+  test("fails on a function removed from the egregore module", () => {
+    const released = { herdr: releasedHerdr, egregore: currentEgregore };
+    const removed = currentEgregore.replace("export function daemon()", "export function renamed()");
+    expect(removed).not.toBe(currentEgregore);
+    const report = checkApiCompatibility(releasedKit, released, releasedKit, { ...released, egregore: removed });
+    expect(report.ok).toBe(false);
+  });
 
   test("fails on renamed method", () => {
     const mutatedKit = releasedKit.replace(
@@ -585,7 +595,7 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
   test("kitchen-sink fixture type-checks and covers the entire API baseline", () => {
     const report = checkKitchenSinkCoverage(
       currentKit,
-      currentHerdr,
+      currentHost,
       fixturePath,
       KITCHEN_SINK_ALLOWLIST,
     );
@@ -621,7 +631,7 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
 
     const report = checkKitchenSinkCoverageSource(
       currentKit,
-      currentHerdr,
+      currentHost,
       mutated,
       KITCHEN_SINK_ALLOWLIST,
     );
@@ -646,13 +656,15 @@ describe("kitchen-sink API coverage guard (TypeScript receiver-accurate)", () =>
         "    abstract render(cx: Context): Element | Entity | string;",
         "    abstract render(cx: Context): Element | Entity | string;\n    experimental(): void;",
       )}\ndeclare module "newmodule" {\n  export default function ping(): void;\n}\n`;
+    const extraEgregore = `${currentEgregore}\nexport function experimentalRead(): boolean;\n`;
     const report = checkKitchenSinkCoverageSource(
       extraKit,
-      extraHerdr,
+      { herdr: extraHerdr, egregore: extraEgregore },
       source,
       KITCHEN_SINK_ALLOWLIST,
     );
     expect(report.uncovered).toContain("herdr::experimentalPing");
+    expect(report.uncovered).toContain("egregore::experimentalRead");
     expect(report.uncovered).toContain("gpui-kit::NativeElement.experimental_slot");
     expect(report.uncovered).toContain("gpui-base::ExperimentalState.ping");
     expect(report.uncovered).toContain("gpui-base::AliasState.pong");

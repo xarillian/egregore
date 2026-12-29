@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use egregore_contracts::ContextLimit;
+
 use super::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject, LedgerSnapshot, Observed,
     PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff,
@@ -261,6 +263,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
             harness: "antigravity".to_owned(),
             model: "gemini".to_owned(),
             effort: "high".to_owned(),
+            context_limit: ContextLimit::Default,
             work: AgentWork::Implement(IssueId::GitHub(9)).to_work_ref(),
             prompt: "go".to_owned(),
             worktree: PathBuf::from("/work/wt-9"),
@@ -283,6 +286,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
 
     assert!(view.is_worktree_removed(&green, &wt_path));
     assert!(view.is_harness_cooling("claude"));
+    assert!(!view.is_harness_cooling("codex"));
     assert!(view.is_issue_claimed(&green, &IssueId::GitHub(9)));
     assert_eq!(view.fingerprinted_agent(&fingerprint("tst-abc123")), ImplementingAgent::Busy, "launched this pass");
     assert_eq!(view.active_runs_by_repo().get(&green).copied(), Some(1));
@@ -303,6 +307,7 @@ fn a_repair_agent_launched_this_pass_names_its_pull_request_and_no_issue() {
             harness: "claude".to_owned(),
             model: "opus".to_owned(),
             effort: "high".to_owned(),
+            context_limit: ContextLimit::Default,
             work: AgentWork::Repair { pr_number: 47 }.to_work_ref(),
             prompt: "repair".to_owned(),
             worktree: PathBuf::from("/work/pr-47"),

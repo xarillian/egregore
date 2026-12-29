@@ -160,7 +160,9 @@ impl Factory {
         let config = DaemonConfig::parse(&format!(
             "[projects.\"acme/app\"]\npath = \"{}\"\n\n\
              [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\
-             default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
+             default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n\n\
+             [[role_slots]]\nrole = \"implementation\"\nharness = \"claude\"\ndaytime_slots = 2\n\
+             nighttime_slots = 2\ncontext_limit = 230000\n",
             self.repo.path.display()
         ))?;
         let repo_id = RepoId::parse("acme/app")?;
@@ -488,6 +490,7 @@ fn with_no_live_agent_the_repair_launches_in_the_worktree_carrying_its_fingerpri
     assert_eq!(launches.len(), 1, "{launches:?}");
     assert!(launches[0].contains(&format!("--cwd {}", wt.display())), "{}", launches[0]);
     assert!(launches[0].contains("--name (PR #30) Fix #30 "), "repair heading: {}", launches[0]);
+    assert!(launches[0].contains("--autocompact 230000 "), "the repair role's limit: {}", launches[0]);
     assert!(launches[0].contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{}", launches[0]);
     assert!(launches[0].contains("<!-- egregore:agent issue-30 -->"), "{}", launches[0]);
     assert!(!factory.main_checkout.join(".agents/worktrees/pr-30").exists());

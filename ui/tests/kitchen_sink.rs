@@ -15,8 +15,9 @@
 //! - Runtime execution here verifies zero JS/render/shell-WARN diagnostics,
 //!   exact event payloads in the rendered `events:...` line, bounded completion
 //!   of the async `herdr` chain and timers, and execution of every exported
-//!   function in `defaults/herdr.d.ts` (against deterministic in-memory stubs;
-//!   real `src/mods.rs` handlers are tested separately).
+//!   function in `defaults/herdr.d.ts` and `defaults/egregore.d.ts` (against
+//!   deterministic in-memory stubs; real `src/mods.rs` handlers are tested
+//!   separately).
 
 use gpui::{
     Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, PinchEvent,
@@ -222,7 +223,6 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "selection": null
             }]),
         ),
-        ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
         ("terminalRows", json!({ "total": 1, "from": 0, "rows": ["ready"] })),
         (
             "focused",
@@ -373,8 +373,27 @@ fn parse_events(tree: &str) -> BTreeSet<String> {
     panic!("missing `\"events:...\"` text node in render tree:\n{tree}");
 }
 
-fn declared_herdr_functions() -> BTreeSet<String> {
-    let dts = include_str!("../defaults/herdr.d.ts");
+/// Deterministic stub for the `egregore` host module, validated against `defaults/egregore.d.ts`.
+fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
+    let answers = [
+        ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
+        ("daemon", json!({ "running": true, "error": null, "polling": "polling" })),
+        ("inbox", json!({ "running": true, "error": null, "threads": [] })),
+        ("thread", json!({ "running": true, "error": null, "thread": null })),
+    ];
+    let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));
+    for (name, value) in answers {
+        let state = state.clone();
+        module = module.function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(to_host(&value))
+        });
+    }
+    module
+}
+
+fn declared_functions() -> BTreeSet<String> {
+    let dts = concat!(include_str!("../defaults/herdr.d.ts"), include_str!("../defaults/egregore.d.ts"));
     let mut names = BTreeSet::new();
     for line in dts.lines() {
         let trimmed = line.trim();
@@ -385,7 +404,7 @@ fn declared_herdr_functions() -> BTreeSet<String> {
             names.insert(name.to_owned());
         }
     }
-    assert!(!names.is_empty(), "failed to parse exported functions from defaults/herdr.d.ts");
+    assert!(!names.is_empty(), "failed to parse exported functions from the declarations");
     names
 }
 
@@ -403,7 +422,9 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         .with_capabilities(Capabilities::new().storage(true).clipboard_read(true).clipboard_write(true))
         .with_shared_storage_path(scratch.0.join("store.json"))
         .with_host_module(build_herdr_stub(stub_state.clone()))
-        .expect("herdr stub matches defaults/herdr.d.ts");
+        .expect("herdr stub matches defaults/herdr.d.ts")
+        .with_host_module(build_egregore_stub(stub_state.clone()))
+        .expect("egregore stub matches defaults/egregore.d.ts");
     herdr_shell::policy::set_default(policy);
 
     let fixture_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kitchen-sink");
@@ -547,9 +568,9 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
             break;
         }
     }
-    let expected_herdr_fns = declared_herdr_functions();
+    let expected_fns = declared_functions();
     let called_so_far = stub_state.borrow().called.clone();
-    let missing_so_far: Vec<_> = expected_herdr_fns.difference(&called_so_far).cloned().collect();
+    let missing_so_far: Vec<_> = expected_fns.difference(&called_so_far).cloned().collect();
     assert!(
         async_settled,
         "timed out waiting for async herdr chain (`async-done`) and timer (`timer-after`) to complete; recorded events: {events:?}; missing herdr calls: {missing_so_far:?}"
@@ -602,15 +623,15 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         "expected async close(cx) to run to completion"
     );
 
-    // Confirm every single exported function in defaults/herdr.d.ts was executed.
-    let expected_herdr_fns = declared_herdr_functions();
+    // Confirm every single exported function of both modules was executed.
+    let expected_fns = declared_functions();
     let called = stub_state.borrow().called.clone();
-    let missing: Vec<_> = expected_herdr_fns.difference(&called).cloned().collect();
+    let missing: Vec<_> = expected_fns.difference(&called).cloned().collect();
     assert!(
         missing.is_empty(),
-        "kitchen-sink did not execute all declared `herdr` functions; missing: {missing:?} (called {}/{})",
+        "kitchen-sink did not execute all declared host functions; missing: {missing:?} (called {}/{})",
         called.len(),
-        expected_herdr_fns.len()
+        expected_fns.len()
     );
 
     assert_clean(&mut context);

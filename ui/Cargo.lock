@@ -992,6 +992,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "capnp-futures"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7a1575bf43326af7e481f4219a52db27cc9ee47a4c6738a4a2b4ae3221e3399"
+dependencies = [
+ "capnp",
+ "futures-channel",
+ "futures-util",
+]
+
+[[package]]
+name = "capnp-rpc"
+version = "0.28.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c240e9c0b5979fda5f558feda8298fb7f6708f93b85186bc5fab6c7f56585a8b"
+dependencies = [
+ "capnp",
+ "capnp-futures",
+ "futures",
+]
+
+[[package]]
 name = "capnpc"
 version = "0.28.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2049,6 +2071,19 @@ name = "egregore-build-commit"
 version = "0.1.0"
 
 [[package]]
+name = "egregore-client"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnp-rpc",
+ "egregore-contracts",
+ "egregore-divining-domain",
+ "egregore-divining-rank",
+ "egregore-swarm-core",
+ "tokio",
+]
+
+[[package]]
 name = "egregore-config"
 version = "0.1.0"
 dependencies = [
@@ -2082,14 +2117,72 @@ dependencies = [
 ]
 
 [[package]]
+name = "egregore-divining-domain"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "egregore-contracts",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "egregore-divining-rank"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "egregore-divining-domain",
+]
+
+[[package]]
+name = "egregore-harness-core"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "serde_json",
+]
+
+[[package]]
+name = "egregore-ipc"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnp-rpc",
+ "egregore-contracts",
+ "futures-util",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "egregore-swarm-core"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "egregore-contracts",
+ "egregore-harness-core",
+ "jiff",
+]
+
+[[package]]
+name = "egregore-test-support"
+version = "0.1.0"
+
+[[package]]
 name = "egregore-ui"
 version = "0.1.21"
 dependencies = [
  "anyhow",
  "async-channel",
  "base64",
+ "capnp",
+ "capnp-rpc",
  "egregore-build-commit",
+ "egregore-client",
  "egregore-config",
+ "egregore-contracts",
+ "egregore-ipc",
+ "egregore-test-support",
  "fancy-regex 0.19.2",
  "gpui-base",
  "gpui-pre",
@@ -2114,6 +2207,7 @@ dependencies = [
  "sha2 0.10.9",
  "smallvec",
  "terminal",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "ttf-parser",
@@ -8209,6 +8303,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -8255,6 +8350,7 @@ checksum = "494815d09bf52b5548659851081238f0ca39ff638363907596da739561c62c52"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",
