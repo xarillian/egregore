@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use egregore_contracts::ContextLimit;
+
 use super::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject, LedgerSnapshot, Observed,
     PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff,
@@ -8,7 +10,8 @@ use super::{
 };
 use crate::config::{AutoMergeMode, TrackerKind};
 use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
+use crate::daemon::work_state::Condition;
+use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
@@ -249,7 +252,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
 
     let mut overlay = PassOverlay::default();
     overlay.remove_worktree(&green, &wt_path, &[ClosedTerminal { address: "t1".to_owned(), sigil: None, stage: None }]);
-    overlay.cool_down("claude");
+    overlay.cool_down("claude", 5_000);
     overlay.claim_issue(&green, &IssueId::GitHub(9));
     overlay.add_agent(
         &AgentLaunchSpec {
@@ -260,6 +263,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
             harness: "antigravity".to_owned(),
             model: "gemini".to_owned(),
             effort: "high".to_owned(),
+            context_limit: ContextLimit::Default,
             work: AgentWork::Implement(IssueId::GitHub(9)).to_work_ref(),
             prompt: "go".to_owned(),
             worktree: PathBuf::from("/work/wt-9"),
@@ -281,6 +285,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
 
     assert!(view.is_worktree_removed(&green, &wt_path));
     assert!(view.is_harness_cooling("claude"));
+    assert!(!view.is_harness_cooling("codex"));
     assert!(view.is_issue_claimed(&green, &IssueId::GitHub(9)));
     assert_eq!(view.fingerprinted_agent(&fingerprint("tst-abc123")), ImplementingAgent::Busy, "launched this pass");
     assert_eq!(view.active_runs_by_repo().get(&green).copied(), Some(1));
@@ -301,6 +306,7 @@ fn a_repair_agent_launched_this_pass_names_its_pull_request_and_no_issue() {
             harness: "claude".to_owned(),
             model: "opus".to_owned(),
             effort: "high".to_owned(),
+            context_limit: ContextLimit::Default,
             work: AgentWork::Repair { pr_number: 47 }.to_work_ref(),
             prompt: "repair".to_owned(),
             worktree: PathBuf::from("/work/pr-47"),
@@ -434,12 +440,12 @@ fn the_agent_carrying_a_fingerprint_answers_for_it_and_a_shell_or_hand_started_a
     assert_eq!(launch(&fingerprint("wrk-aaaaaa"), "egregore/7"), Ok(Some("egregore/7".to_owned())));
     assert_eq!(launch(&fingerprint("wrk-aaaaaa"), "feature/unchecked"), Ok(None));
     assert!(
-        matches!(launch(&fingerprint("thr-bbbbbb"), "egregore/7"), Err(WaitReason::CheckedOutElsewhere { .. })),
+        matches!(launch(&fingerprint("thr-bbbbbb"), "egregore/7"), Err(Condition::CheckedOutElsewhere { .. })),
         "a checkout carrying other work takes no agent for this one"
     );
     assert!(matches!(
         launch(&fingerprint("wrk-aaaaaa"), "hand-branch"),
-        Err(WaitReason::CheckedOutElsewhere { branch, .. }) if branch == "hand-branch"
+        Err(Condition::CheckedOutElsewhere { branch, .. }) if branch == "hand-branch"
     ));
     assert_eq!(view.busy_branches(), BTreeSet::from([(green.clone(), "hand-branch".to_owned())]));
 

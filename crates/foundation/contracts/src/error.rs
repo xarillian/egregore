@@ -23,6 +23,8 @@ pub enum Error {
     Validation(String),
     TerminalGone(String),
     Ipc(String),
+    /// The connection to the other end of an IPC call closed before it answered.
+    Disconnected(String),
 }
 
 impl fmt::Display for Error {
@@ -40,7 +42,7 @@ impl fmt::Display for Error {
             Self::RuleCommand(msg) => write!(f, "Project rule command error: {msg}"),
             Self::Validation(msg) => write!(f, "Validation error: {msg}"),
             Self::TerminalGone(msg) => write!(f, "Terminal gone: {msg}"),
-            Self::Ipc(msg) => write!(f, "IPC error: {msg}"),
+            Self::Ipc(msg) | Self::Disconnected(msg) => write!(f, "IPC error: {msg}"),
         }
     }
 }
@@ -60,7 +62,8 @@ impl std::error::Error for Error {
             | Self::RuleCommand(_)
             | Self::Validation(_)
             | Self::TerminalGone(_)
-            | Self::Ipc(_) => None,
+            | Self::Ipc(_)
+            | Self::Disconnected(_) => None,
         }
     }
 }
@@ -73,7 +76,12 @@ impl From<io::Error> for Error {
 
 impl From<capnp::Error> for Error {
     fn from(err: capnp::Error) -> Self {
-        Self::Ipc(err.to_string())
+        // A connection that closes within a message ends it too early rather than disconnecting.
+        if matches!(err.kind, capnp::ErrorKind::Disconnected | capnp::ErrorKind::PrematureEndOfFile) {
+            Self::Disconnected(err.to_string())
+        } else {
+            Self::Ipc(err.to_string())
+        }
     }
 }
 
@@ -159,5 +167,23 @@ mod tests {
 
         // Assert
         assert!(matches!(err, Error::Ipc(ref msg) if msg.contains("broken pipe")));
+    }
+
+    #[test]
+    fn a_capnp_error_of_a_lost_connection_maps_to_disconnected_with_the_ipc_message() {
+        // Setup
+        let lost = [
+            capnp::Error::disconnected("Peer disconnected.".to_owned()),
+            capnp::Error::from_kind(capnp::ErrorKind::PrematureEndOfFile),
+        ];
+
+        // Execute
+        let errors = lost.map(Error::from);
+
+        // Assert
+        for err in errors {
+            assert!(matches!(err, Error::Disconnected(_)), "{err:?}");
+            assert!(err.to_string().starts_with("IPC error: "), "{err}");
+        }
     }
 }

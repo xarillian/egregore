@@ -245,7 +245,11 @@ esac
             "  Agents".to_owned(),
             "    #5 in t1 [sgnd-5a5a5a]: claude, claude-opus, running 1h2m, working for 5m: Running tests; holds a claude slot"
                 .to_owned(),
-            "  Held messages: none".to_owned(),
+            "  In progress".to_owned(),
+"    #5 Add five: pull request; waits on the operator: review triage holds it: Classifier held scope; waits on an agent: answering review".to_owned(),
+"    #7 Half done: implementation; waits on the operator: no agent runs it".to_owned(),
+"    #8 Never started: implementation; waits on the operator: no agent runs it".to_owned(),
+"  Held messages: none".to_owned(),
             "  Stalled".to_owned(),
             "    #7 Half done: claimed, but no agent runs it, 2 unpushed on egregore/issue-7:".to_owned(),
             format!("      {} feat: second half", shas[0]),
@@ -366,6 +370,9 @@ esac
                 .to_owned(),
             "    #48 being specced in t-spec [spcgtd-484848]: claude, default model, working; holds a claude slot"
                 .to_owned(),
+            "  In progress".to_owned(),
+            "    #47 Fix the parser: implementation; waits on the operator: no agent runs it".to_owned(),
+            "    #48 Add a flag: implementation; waits on an agent: implementing".to_owned(),
             "  Held messages: none".to_owned(),
             "  Stalled".to_owned(),
             "    #47 Fix the parser: claimed, but no agent runs it, no worktree".to_owned(),
@@ -533,8 +540,11 @@ esac
             "  Pickup for acme/app: no [pickup] section, so egregore run will not start.".to_owned(),
             "  Agents".to_owned(),
             "    #5 in t1 [wrkng-050505]: claude, default model, working; holds a claude slot".to_owned(),
-            "    #6 in t6 [wtng-060606]: claude, default model, idle; waiting on review triage, holds no slot"
+            "    #6 in t6 [wtng-060606]: claude, default model, idle; waits on egregore: review triage; holds no slot"
                 .to_owned(),
+            "  In progress".to_owned(),
+            "    #5 Add five: implementation; waits on an agent: implementing".to_owned(),
+            "    #6 Add six: pull request; waits on egregore: review triage".to_owned(),
             "  Held messages".to_owned(),
             "    t6: 1 comment on pull request #30 and issue #6: no free claude slot (1 of 1 held), held for 2m"
                 .to_owned(),

@@ -400,7 +400,7 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
     );
     assert!(
         messages.iter().any(|m| m
-                        == "spec hand-over for #6 wait: no free implementation slot: claude/claude-sonnet (no free claude slot (1 of \
+            == "#6 wait: no free implementation slot: claude/claude-sonnet (no free claude slot (1 of \
                 1 held)) [app]"),
         "{messages:?}"
     );
@@ -452,7 +452,7 @@ fn work_waits_for_a_full_implementation_pool_on_a_harness_with_free_slots_and_st
     let full = "no free implementation slot: claude/claude-sonnet (1 of 1 held)";
     let messages = factory.log_messages()?;
     assert!(messages.contains(&format!("#8 wait: {full} [app]")), "{messages:?}");
-    assert!(messages.contains(&format!("CI repair for pull request #22 wait: {full} [app]")), "{messages:?}");
+    assert!(messages.contains(&format!("#22 wait: {full} [app]")), "{messages:?}");
     let lines = status.lines();
     let role_block: Vec<&str> =
         lines.iter().skip_while(|line| *line != "Role slots").take(3).map(String::as_str).collect();

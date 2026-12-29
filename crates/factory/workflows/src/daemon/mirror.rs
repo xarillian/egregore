@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
-use egregore_contracts::board_name;
+use egregore_contracts::{Cooldown, board_name};
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
@@ -13,7 +13,6 @@ use egregore_factory_rules::daemon::effect::{
 };
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
-use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
     LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
@@ -155,7 +154,7 @@ pub fn observe_world(
 
     let mut snapshot = WorldSnapshot { projects: world_projects, terminals, current_hour, now_epoch_secs };
     let diff = WorldDiff::compute(&previous, &snapshot);
-    let ledger = load_ledger_snapshot(config, &snapshot, deps, now_epoch_secs)?;
+    let ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
     if resources.includes(Resource::TriageStatuses) {
         let statuses = read_triage_statuses(config, projects, deps, policy, (&snapshot, &diff, &ledger))?;
         for (world, statuses) in snapshot.projects.iter_mut().zip(statuses) {
@@ -535,41 +534,40 @@ fn resolve_branch_pr_state(
     None
 }
 
-/// Reads the cooldown of every `(harness, model)` that a `spec` or `implementation` pool entry runs on.
-fn cooling_models(
-    config: &DaemonConfig,
-    deps: &DaemonDeps<'_>,
-    now_epoch_secs: u64,
-) -> Result<BTreeSet<(String, String)>> {
-    let models: BTreeSet<(String, String)> = Role::SLOT_HOLDING
-        .into_iter()
-        .flat_map(|role| config.role_pool(&role))
-        .filter(|entry| !entry.model.trim().is_empty())
-        .map(|entry| (entry.harness, entry.model))
-        .collect();
-    let mut cooling = BTreeSet::new();
-    for (harness, model) in models {
-        let cooldown = deps.runtime_state.is_model_in_cooldown(&harness, &model, now_epoch_secs);
-        if deps.check(None, "read model cooldown", cooldown)? {
-            cooling.insert((harness, model));
+/// When each running cooldown ends (Unix epoch seconds).
+#[derive(Default)]
+struct CooldownEnds {
+    harnesses: BTreeMap<String, u64>,
+    models: BTreeMap<(String, String), u64>,
+}
+
+impl CooldownEnds {
+    fn load(deps: &DaemonDeps<'_>, now_epoch_secs: u64) -> Result<Self> {
+        let cooldowns = deps.check(None, "read cooldowns", deps.runtime_state.cooldowns(now_epoch_secs))?;
+        let mut ends = Self::default();
+        for Cooldown { harness, model, until } in cooldowns {
+            match model {
+                Some(model) => ends.models.insert((harness, model), until),
+                None => ends.harnesses.insert(harness, until),
+            };
         }
+        Ok(ends)
     }
-    Ok(cooling)
 }
 
 fn load_ledger_snapshot(
-    config: &DaemonConfig,
     snapshot: &WorldSnapshot,
     deps: &DaemonDeps<'_>,
     now_epoch_secs: u64,
 ) -> Result<LedgerSnapshot> {
     let pull_requests = PullRequestLedger::load(deps, snapshot)?;
     let issues = IssueLedger::load(deps, snapshot)?;
+    let cooldowns = CooldownEnds::load(deps, now_epoch_secs)?;
     Ok(LedgerSnapshot {
         open_requests: deps.check(None, "read open requests", deps.board.open_requests())?,
         letters: load_letters(deps, &snapshot.terminals)?,
-        cooling_harnesses: cooling_harnesses(config, deps, now_epoch_secs)?,
-        cooling_models: cooling_models(config, deps, now_epoch_secs)?,
+        cooling_harnesses: cooldowns.harnesses,
+        cooling_models: cooldowns.models,
         ci_repair_attempts: pull_requests.ci_repair_attempts,
         claim_episodes: issues.claim_episodes,
         awaiting_handover: issues.spec_stage.awaiting_handover,
@@ -604,18 +602,6 @@ fn load_letters(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<BTr
         }
     }
     Ok(unheard)
-}
-
-/// Reads which configured harnesses cool down at `now_epoch_secs`.
-fn cooling_harnesses(config: &DaemonConfig, deps: &DaemonDeps<'_>, now_epoch_secs: u64) -> Result<BTreeSet<String>> {
-    let mut cooling = BTreeSet::new();
-    for pool in &config.harnesses {
-        let cooldown = deps.runtime_state.is_harness_in_cooldown(&pool.name, now_epoch_secs);
-        if deps.check(None, "read harness cooldown", cooldown)? {
-            cooling.insert(pool.name.clone());
-        }
-    }
-    Ok(cooling)
 }
 
 /// Reads the fingerprint stored for each issue of every project.

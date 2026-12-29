@@ -9,7 +9,7 @@ use egregore_factory_rules::daemon::reconciler::Reconciler;
 use egregore_factory_rules::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, RepoId, WaitObservation};
+use egregore_factory_rules::ports::{DaemonPollingState, RepoId};
 
 use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 
@@ -180,11 +180,6 @@ impl Executor<'_> {
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
             Effect::SendSpecToOperator { issue_id } => self.send_spec_to_operator(&intent.repo, issue_id)?,
             Effect::HoldMessage(held) => self.hold_message(&intent.repo, held, summary)?,
-            Effect::LaunchWaiting { work, reason } => {
-                let wait = WaitObservation { work: work.clone(), reason: reason.to_string() };
-                summary.other_waits.push((intent.repo.clone(), wait));
-                Applied::Done
-            }
             Effect::MergePullRequest { pr_number, head_sha, method, basis } => {
                 self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method, *basis, summary)?
             }

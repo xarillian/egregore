@@ -113,7 +113,6 @@ import {
   pages,
   setPageCount,
   terminals,
-  resolvedConfig,
   terminalRows,
   focused,
   layout,
@@ -139,6 +138,7 @@ import {
   nextCommand,
   watchFolder,
 } from "herdr";
+import { resolvedConfig, daemon, inbox, thread } from "egregore";
 
 class ChildCard extends View {
   /** @param {import("gpui-shell").Props} props */
@@ -437,6 +437,9 @@ export default class KitchenSink extends View {
     setPageCount(1);
     void terminals();
     void resolvedConfig("s1");
+    void daemon();
+    void inbox();
+    void thread("thr-1");
     void terminalRows("t1", 0, 5);
     void focused();
     void layout();

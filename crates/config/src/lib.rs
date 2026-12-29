@@ -5,6 +5,7 @@
 pub mod aeon;
 pub mod compose;
 pub mod config;
+pub mod context_limit;
 pub mod decision;
 pub mod edit;
 pub mod environment;

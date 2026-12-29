@@ -58,6 +58,17 @@ impl Workspace {
         }
     }
 
+    /// Returns the `cargo-mutants` arguments that choose where mutants build, and how many at once.
+    const fn build_options(self) -> &'static [&'static str] {
+        match self {
+            Self::Egregore => &["--jobs", "2"],
+            // In a copy of a workspace, cargo-mutants rewrites outward `path`s only under `[dependencies]`,
+            // `[replace]`, and `[patch]`, so a copy of `ui/` cannot find its `[target]` path dependencies.
+            // `--in-place` excludes `--jobs`.
+            Self::Ui => &["--in-place"],
+        }
+    }
+
     /// Returns the `git diff` arguments that keep to this workspace, with paths relative to it.
     const fn diff_scope(self) -> &'static [&'static str] {
         match self {
@@ -220,7 +231,7 @@ fn count_mutants(runner: &dyn Runner, workspace: Workspace, diff: &DiffFile) -> 
 }
 
 fn run_options(workspace: Workspace) -> Invocation {
-    workspace.cargo_mutants().args(["--jobs", "2", "--cargo-arg=--locked"])
+    workspace.cargo_mutants().args(workspace.build_options()).arg("--cargo-arg=--locked")
 }
 
 /// Spreads the mutants of each file over the shards, so that every shard samples the whole diff or subsystem.
@@ -479,7 +490,7 @@ mod tests {
         let [_, diff, _, plan, run, score] = lines.as_slice() else { panic!("six commands, got {lines:?}") };
         assert!(diff.ends_with(" abc123 --relative=ui"), "{diff}");
         assert!(plan.ends_with(" --workspace ui --mutant-count 2"), "{plan}");
-        assert!(run.starts_with("cargo-mutants mutants --dir ui --output ui --jobs 2 "), "{run}");
+        assert!(run.starts_with("cargo-mutants mutants --dir ui --output ui --in-place "), "{run}");
         assert!(score.contains(" --results-dir ui/mutants.out "), "{score}");
     }
 
