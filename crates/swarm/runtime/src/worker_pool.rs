@@ -109,8 +109,8 @@ pub struct WorkerTurnOutput {
     pub outcome: TurnOutcome,
     pub error_text: Option<String>,
     pub rate_limit_resets_at: Option<u64>,
-    /// The limits that the harness last reported during the turn, or `None` when it reported none.
-    pub allowance: Option<Vec<AllowanceLimit>>,
+    /// The limits that the harness last reported during the turn. Empty when it reported none.
+    pub allowance: Vec<AllowanceLimit>,
     pub handoff_captured: Option<HandoffCapture>,
 }
 
@@ -126,7 +126,7 @@ impl WorkerTurnOutput {
             outcome: TurnOutcome::Refused,
             error_text: Some(reason.to_string()),
             rate_limit_resets_at: None,
-            allowance: None,
+            allowance: Vec::new(),
             handoff_captured: None,
         }
     }
@@ -441,7 +441,7 @@ impl WarmWorker {
                 self.codec.harness().as_str()
             )),
             rate_limit_resets_at: None,
-            allowance: None,
+            allowance: Vec::new(),
             stream_closed: true,
         }
     }
@@ -457,7 +457,7 @@ impl WarmWorker {
         let mut peak_context_tokens = 0_u64;
         let mut saw_rate_limit = None::<String>;
         let mut rate_limit_resets_at = None::<u64>;
-        let mut allowance = None;
+        let mut allowance = Vec::new();
         let mut deadline = time::Instant::now() + stall_after;
 
         loop {
@@ -486,7 +486,7 @@ impl WarmWorker {
                         latest_usage = usage;
                         peak_context_tokens = peak_context_tokens.max(usage.context_tokens());
                     }
-                    WorkerEvent::AllowanceRead { limits } => allowance = Some(limits),
+                    WorkerEvent::AllowanceRead { limits } => allowance = limits,
                     WorkerEvent::RateLimited { resets_at, detail } => {
                         saw_rate_limit = Some(detail);
                         if resets_at.is_some() {
@@ -590,7 +590,7 @@ struct RawTurnResult {
     outcome: TurnOutcome,
     error_text: Option<String>,
     rate_limit_resets_at: Option<u64>,
-    allowance: Option<Vec<AllowanceLimit>>,
+    allowance: Vec<AllowanceLimit>,
     stream_closed: bool,
 }
 

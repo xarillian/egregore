@@ -239,15 +239,14 @@ impl DaemonConfig {
     /// Returns the roles and archons that may run on `harness` by day or by night.
     #[must_use]
     pub fn roles_on(&self, harness: &str) -> Vec<Role> {
-        let open = |daytime_slots, nighttime_slots| daytime_slots > 0 || nighttime_slots > 0;
-        let open_entry = |entry: &PoolEntry| open(entry.daytime_slots, entry.nighttime_slots);
+        let open_entry = |entry: &PoolEntry| has_slots(entry.daytime_slots, entry.nighttime_slots);
         let runs = |role: &Role| match role {
             Role::Spec | Role::Implementation => {
                 self.role_pool(role).iter().any(|entry| open_entry(entry) && entry.harness == harness)
             }
             Role::Aeon => self.aeon_chain_where(open_entry).iter().any(|candidate| candidate.harness == harness),
             Role::Archon(name) => {
-                self.archon_chain_where(name, open).iter().any(|candidate| candidate.harness == harness)
+                self.archon_chain_where(name, has_slots).iter().any(|candidate| candidate.harness == harness)
             }
         };
         all_known_roles(self).into_iter().filter(runs).collect()
@@ -439,8 +438,13 @@ fn require_role_options(entry: &RoleSlotEntry) -> Result<()> {
     Ok(())
 }
 
+/// Returns whether either window has a slot.
+fn has_slots(daytime_slots: usize, nighttime_slots: usize) -> bool {
+    daytime_slots > 0 || nighttime_slots > 0
+}
+
 fn require_some_slots(role: &Role, pool: &[&RoleSlotEntry]) -> Result<()> {
-    if pool.iter().any(|entry| entry.daytime_slots > 0 || entry.nighttime_slots > 0) {
+    if pool.iter().any(|entry| has_slots(entry.daytime_slots, entry.nighttime_slots)) {
         return Ok(());
     }
     Err(Error::Config(format!("role {role} has [[role_slots]] entries but zero slots in both windows")))

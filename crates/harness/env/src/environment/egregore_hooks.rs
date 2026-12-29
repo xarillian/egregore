@@ -105,11 +105,10 @@ impl EgregoreHooks {
             Some(Value::Object(status_line)) => status_line,
             _ => Map::new(),
         };
-        let bin = shell_quote(&self.bin.display().to_string());
-        let command = match status_line.get("command").and_then(Value::as_str) {
-            Some(own) => format!("{bin} hook claude-status-line --then {}", shell_quote(own)),
-            None => format!("{bin} hook claude-status-line"),
-        };
+        let mut command = self.hook_command("claude-status-line");
+        if let Some(own) = status_line.get("command").and_then(Value::as_str) {
+            command = format!("{command} --then {}", shell_quote(own));
+        }
         status_line.insert("type".to_owned(), Value::String("command".to_owned()));
         status_line.insert("command".to_owned(), Value::String(command));
         settings.insert("statusLine".to_owned(), Value::Object(status_line));
@@ -159,8 +158,12 @@ impl EgregoreHooks {
         hooks.into_iter().filter(|hook| self.events.contains(&hook.event))
     }
 
+    fn hook_command(&self, args: &str) -> String {
+        format!("{} hook {args}", shell_quote(&self.bin.display().to_string()))
+    }
+
     fn entry(&self, harness: &str, hook: &Hook) -> Value {
-        let command = format!("{} hook {harness} {}", shell_quote(&self.bin.display().to_string()), hook.event.name());
+        let command = self.hook_command(&format!("{harness} {}", hook.event.name()));
         let mut entry = json!({ "hooks": [{ "type": "command", "command": command, "timeout": hook.timeout }] });
         if let (Some(tools), Value::Object(object)) = (hook.tools, &mut entry) {
             object.insert("matcher".to_owned(), Value::String(tools.to_owned()));
