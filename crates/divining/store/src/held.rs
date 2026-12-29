@@ -677,6 +677,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     enum Asked {
         Reply(usize),
+        MessageReply(usize),
         Verdict(usize, usize),
         Revision,
         ThreadReaction(usize),
@@ -689,6 +690,11 @@ mod tests {
             let reaction = |target| HeldAction::Reaction { target, reaction: ReactionKind::Pin };
             match self {
                 Self::Reply(thread) => reply(&shared.threads[thread], mark),
+                Self::MessageReply(on) => HeldAction::Reply {
+                    thread_id: shared.threads[on].clone(),
+                    parent_message_id: Some(shared.messages[on].clone()),
+                    body: mark.to_owned(),
+                },
                 Self::Verdict(on, pick) => {
                     let offered: &[(VerdictKind, Option<&str>)] = if on == POLL {
                         &[(VerdictKind::Choice, Some("forks")), (VerdictKind::Ack, None)]
@@ -724,6 +730,7 @@ mod tests {
         let on = || prop::sample::select(vec![FILE_REQUEST, POLL, SPEC_DRAFT]);
         prop_oneof![
             1 => on().prop_map(Asked::Reply),
+            1 => on().prop_map(Asked::MessageReply),
             4 => (on(), 0_usize..2).prop_map(|(on, pick)| Asked::Verdict(on, pick)),
             1 => Just(Asked::Revision),
             1 => on().prop_map(Asked::ThreadReaction),
@@ -837,12 +844,13 @@ mod tests {
         let mut answers = BTreeSet::new();
         for thread in &shared.threads {
             let detail = board_of(store, thread).0;
-            replies.extend(detail.messages.into_iter().map(|message| message.body).filter(|body| body != "Well?"));
+            let posted = detail.messages.into_iter().filter(|message| message.body != "Well?");
+            replies.extend(posted.map(|message| (message.body, message.parent_message_id)));
             answers.extend(detail.attachments.into_iter().filter_map(|attachment| attachment.verdict).map(|v| v.note));
         }
-        let expected_replies: BTreeSet<String> = written()
+        let expected_replies: BTreeSet<(String, Option<MessageId>)> = written()
             .filter_map(|entry| match &entry.action {
-                HeldAction::Reply { body, .. } => Some(body.clone()),
+                HeldAction::Reply { body, parent_message_id, .. } => Some((body.clone(), parent_message_id.clone())),
                 HeldAction::Verdict { .. } | HeldAction::Revision { .. } | HeldAction::Reaction { .. } => None,
             })
             .collect();

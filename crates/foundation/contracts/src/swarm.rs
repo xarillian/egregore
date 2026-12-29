@@ -971,11 +971,14 @@ mod tests {
     }
 
     #[test]
-    fn agent_counts_name_the_aeon_by_its_terminal_and_no_other() {
+    fn agent_counts_name_the_aeon_by_its_first_terminal_and_no_other() {
         // Setup
-        let mut aeon = terminal("t2", None, "idle");
-        aeon.labels.insert(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned());
-        let terminals = [terminal("t1", None, "working"), aeon, terminal("t3", None, "working")];
+        let aeon = |address: &str| {
+            let mut aeon = terminal(address, None, "idle");
+            aeon.labels.insert(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned());
+            aeon
+        };
+        let terminals = [terminal("t1", None, "working"), aeon("t2"), terminal("t3", None, "working"), aeon("t4")];
 
         // Execute
         let counts = AgentCounts::from_terminals(&terminals, &[]);
