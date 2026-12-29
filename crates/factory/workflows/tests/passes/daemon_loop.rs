@@ -650,7 +650,7 @@ impl DaemonLog for PausesAfterAnAsk<'_> {
 }
 
 #[test]
-fn a_sweep_whose_stop_is_undone_midway_asks_no_further_agent() -> TestResult {
+fn a_sweep_whose_stop_is_undone_midway_takes_back_its_last_ask_and_asks_no_further_agent() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
     let agents = implementing(&factory, &[42, 43])?;
@@ -661,8 +661,8 @@ fn a_sweep_whose_stop_is_undone_midway_asks_no_further_agent() -> TestResult {
 
     // Assert
     let sent: Vec<String> = agents.iter().flat_map(|agent| factory.herdr.take_sent(agent)).collect();
-    assert_eq!(sent, [STOP_REQUEST_MESSAGE]);
-    assert_eq!(factory.ledger.stop_requests()?.len(), 1);
+    assert_eq!(sent, [STOP_REQUEST_MESSAGE, CONTINUE_MESSAGE]);
+    assert_eq!(factory.ledger.stop_requests()?, []);
     Ok(())
 }
 

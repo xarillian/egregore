@@ -46,7 +46,13 @@ pub fn ask_agents_to_stop(
         // Record first, so a crash before the send cannot leave an agent that stopped and that Play never continues.
         ledger.record_stop_request(&StopRequest::of(terminal, now_epoch_secs))?;
         match launcher.send(&terminal.address, STOP_REQUEST_MESSAGE) {
-            Ok(()) => log.record(&DaemonEvent::AgentAskedToStop { agent: &agent })?,
+            Ok(()) => {
+                log.record(&DaemonEvent::AgentAskedToStop { agent: &agent })?;
+                // An undo that landed since the check above may have told the asked agents to continue already.
+                if ledger.daemon_polling_state()? != DaemonPollingState::Stopped {
+                    return tell_to_continue(launcher, ledger, &log, &agent);
+                }
+            }
             Err(error) => {
                 ledger.clear_stop_request(&terminal.address)?;
                 let call = "ask agent to stop";
@@ -55,6 +61,18 @@ pub fn ask_agents_to_stop(
         }
     }
     Ok(())
+}
+
+/// Tells `agent` to continue and clears its stop request.
+fn tell_to_continue(
+    launcher: &dyn HarnessLauncher,
+    ledger: &dyn LedgerStore,
+    log: &dyn DaemonLog,
+    agent: &LabelledAgent,
+) -> Result<()> {
+    launcher.send(&agent.terminal, CONTINUE_MESSAGE)?;
+    ledger.clear_stop_request(&agent.terminal)?;
+    log.record(&DaemonEvent::AgentToldToContinue { agent })
 }
 
 /// Tells one agent that was asked to stop to continue, whatever the polling state and without taking a slot. `name` is
