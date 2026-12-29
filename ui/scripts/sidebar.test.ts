@@ -89,6 +89,7 @@ const claude = () => harness("claude", { limits: [limit("five_hour", 23, NOON + 
 
 const workspace = () => ({
   usage: [] as Harness[],
+  read: { running: true, error: null as string | null },
   pages: [{ mod: "inbox", name: "Inbox", icon: "mods/inbox/inbox.svg", count: 11 }, { mod: "archons", name: "Archons", icon: "mods/archons/archons.svg", count: 0 }],
   spaces: [{ id: "s1", name: "egregore", active: true, tabs: [{ id: "t1", name: "1" }, { id: "t2", name: "docs", named: true }] }],
   panes: [{ pane: "p1", tab: "t2", terminal: "a2", focused: true }],
@@ -122,7 +123,7 @@ async function sidebar(world = workspace(), focus: Record<string, unknown> = { p
   const closed: unknown[] = [];
   const usage = await load("sheet-side", "usage.js", "({ UsageRows, UsageCard })", {
     div: element, h_flex: element, v_flex: element, ScrollHandle: { new: () => ({}) }, Date: AtNoon,
-    usage: () => ({ harnesses: world.usage }), openOverlay: (spec: unknown) => opened.push(spec),
+    usage: () => ({ ...world.read, harnesses: world.usage }), openOverlay: (spec: unknown) => opened.push(spec),
     closeOverlay: (id: unknown) => closed.push(id), props: () => ({ overlay: "o1" }),
   });
   const bindings = {
@@ -341,11 +342,11 @@ test("the card lists every limit with its reset time, and each role and archon w
   expect(fills(second)).toEqual(["40%", "0%", "12%"]);
 });
 
-test("a limit or a cooldown that ended since the daemon's last answer is gone, and a reset over a week away has its date", async () => {
+test("a limit or a cooldown that ended since the daemon's last answer is gone, and a reset 6 days away has its date", async () => {
   // Setup
   const world = workspace();
   world.usage = [harness("claude", {
-    limits: [limit("five_hour", 100, NOON), limit("spend", 12, NOON + 30 * 24 * HOUR)],
+    limits: [limit("five_hour", 100, NOON), limit("spend", 12, NOON + 30 * 24 * HOUR), limit("week", 9, NOON + 6 * 24 * HOUR), limit("week", 8, NOON + 6 * 24 * HOUR - 1)],
     cooldowns: [{ model: null, until: NOON }],
   })];
   const h = await sidebar(world);
@@ -355,7 +356,28 @@ test("a limit or a cooldown that ended since the daemon's last answer is gone, a
 
   // Assert
   expect(texts(row)).toEqual(["Claude Code", "12%"]);
-  expect(texts(card)).toEqual(["Claude Code", "Spend", "12%", "Resets Jan 28"]);
+  expect(texts(card)).toEqual(["Claude Code", "Spend", "12%", "Resets Jan 28", "Week", "9%", "Resets Jan 4", "Week", "8%", "Resets Mon 11:59"]);
+});
+
+test("a reading that the daemon no longer gives is dimmed, and the row and the card say so", async () => {
+  // Setup
+  const world = workspace();
+  world.usage = [claude()];
+  const h = await sidebar(world);
+  const seen = (running: boolean, error: string | null) => {
+    world.read = { running, error };
+    const row = find(h.render(), "usage-claude");
+    return { color: row.calls.text_color, tooltip: row.calls.tooltip[0], card: texts(h.card("claude"))[1] };
+  };
+
+  // Execute
+  const [current, stopped, failed] = [seen(true, null), seen(false, null), seen(true, "no answer")];
+
+  // Assert
+  const note = "Last reading: the daemon gives no new one";
+  const outdated = { color: ["dim"], tooltip: `Claude Code, 62% of the weekly limit used. ${note}`, card: note };
+  expect(current).toEqual({ color: undefined, tooltip: "Claude Code, 62% of the weekly limit used", card: "5 hours" });
+  expect([stopped, failed]).toEqual([outdated, outdated]);
 });
 
 test("a click opens a harness's card under its row, Enter opens it at the pointer, and Escape closes it", async () => {
