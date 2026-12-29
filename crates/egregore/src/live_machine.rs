@@ -677,22 +677,28 @@ mod tests {
     }
 
     #[test]
-    fn a_message_and_a_kill_go_through_the_herdr_adapter_in_force() {
+    fn a_message_a_kill_and_a_finish_time_go_through_the_herdr_adapter_in_force() {
         // Setup
         let fixture = Fixture::started_on("");
         let launcher = LiveLauncher::new(fixture.live.strata.clone());
         let (hc, calls) = (fixture.dir.join("hc"), fixture.dir.join("hc.calls"));
-        write_executable(&hc, &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display())).expect("fake hc");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = get ]; then echo '{{\"address\":\"t7\",\"finished_ms\":9000}}'; fi\n",
+            calls.display()
+        );
+        write_executable(&hc, &script).expect("fake hc");
         let herdr = HerdrAdapter::with_bin(hc.display().to_string(), Duration::ZERO, Duration::ZERO);
         fixture.live.strata.machine.replace(Machine { config: parsed(""), herdr });
 
         // Execute
         let sent = launcher.send("t7", "hello");
+        let finished_at = launcher.finished_at("t7");
         let killed = launcher.kill_and_remove("t7");
 
         // Assert
         assert!(sent.is_ok() && killed.is_ok(), "{sent:?} {killed:?}");
-        assert_eq!(fs::read_to_string(&calls).expect("calls"), "send t7 hello\nkill t7\nrm t7\n");
+        assert_eq!(finished_at.expect("finished_at"), Some(9));
+        assert_eq!(fs::read_to_string(&calls).expect("calls"), "send t7 hello\nget --json t7\nkill t7\nrm t7\n");
     }
 
     #[test]

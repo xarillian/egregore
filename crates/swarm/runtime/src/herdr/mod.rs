@@ -722,7 +722,7 @@ mod tests {
     use std::path::PathBuf;
 
     use egregore_contracts::error::Error;
-    use egregore_contracts::{TerminalActivity, TerminalInfo};
+    use egregore_contracts::{HarnessLauncher as _, TerminalActivity, TerminalInfo};
 
     use super::app::AppTab;
     use super::{
@@ -863,5 +863,36 @@ mod tests {
             Error::TerminalGone(_)
         ));
         assert!(matches!(classify_send_failure("t11", Some(9), b"blocked"), Error::Config(_)));
+    }
+
+    #[test]
+    fn a_terminal_has_a_finish_time_only_once_hc_reports_one() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("eg-herdr-finished-{}", std::process::id()));
+        let hc = dir.join("hc");
+        let script = r#"#!/bin/sh
+case "$3" in
+    done) echo '{"address":"done","finished_ms":1797969600999}' ;;
+    live) echo '{"address":"live"}' ;;
+    gone) echo 'no such terminal' >&2; exit 3 ;;
+    *) echo 'daemon down' >&2; exit 1 ;;
+esac
+"#;
+        egregore_test_support::write_executable(&hc, script).expect("fake hc");
+        let adapter = super::HerdrAdapter::with_bin(
+            hc.to_string_lossy().into_owned(),
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        );
+
+        // Execute
+        let [finished, live, gone, down] = ["done", "live", "gone", "down"].map(|id| adapter.finished_at(id));
+
+        // Assert
+        assert_eq!(finished.expect("finished"), Some(1_797_969_600));
+        assert_eq!(live.expect("live"), None);
+        assert_eq!(gone.expect("gone"), None);
+        assert!(down.expect_err("down").to_string().contains("daemon down"));
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

@@ -253,4 +253,20 @@ mod tests {
         // Assert
         assert_eq!(usage, None);
     }
+
+    #[test]
+    fn a_tool_result_has_an_outcome_only_when_pi_says_whether_it_was_an_error() {
+        // Setup
+        let records = [
+            serde_json::json!({"type": "message", "message": {"role": "toolResult", "isError": false}}),
+            serde_json::json!({"type": "message", "message": {"role": "toolResult", "isError": true}}),
+            serde_json::json!({"type": "message", "message": {"role": "toolResult"}}),
+        ];
+
+        // Execute
+        let outcomes: Vec<Option<ToolOutcome>> = records.iter().flat_map(events).map(|event| event.outcome).collect();
+
+        // Assert
+        assert_eq!(outcomes, [Some(ToolOutcome::Succeeded), Some(ToolOutcome::Failed), None]);
+    }
 }

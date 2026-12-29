@@ -1021,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn strata_user_launcher_forwards_kill_and_remove_to_inner_launcher() {
+    fn strata_user_launcher_forwards_terminal_calls_to_inner_launcher() {
         // Setup
         use egregore_contracts::{
             AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalInfo,
@@ -1065,7 +1065,7 @@ mod tests {
                 Ok(())
             }
             fn finished_at(&self, _: &str) -> Result<Option<u64>> {
-                Ok(None)
+                Ok(Some(7))
             }
             fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
                 Ok(vec![NamedTab { address: "t-inner".to_owned(), name: "tab-1".to_owned() }])
@@ -1080,6 +1080,7 @@ mod tests {
         let terminals = wrapper.list_terminals().expect("list_terminals");
         let tabs = wrapper.name_pending_tabs(&terminals).expect("name_pending_tabs");
         wrapper.kill_and_remove("t-42").expect("kill_and_remove");
+        let finished_at = wrapper.finished_at("t-42").expect("finished_at");
         let killed = inner.killed.lock().expect("lock").clone();
         pool.shutdown();
 
@@ -1089,5 +1090,6 @@ mod tests {
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].name, "tab-1");
         assert_eq!(killed, vec!["t-42".to_owned()]);
+        assert_eq!(finished_at, Some(7));
     }
 }

@@ -71,3 +71,20 @@ pub struct RequestUsage {
     pub cache_write_tokens: u64,
     pub output_tokens: u64,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ToolOutcome;
+
+    #[test]
+    fn the_session_log_stores_each_tool_outcome_as_its_own_word() {
+        // Setup
+        let outcomes = [ToolOutcome::Succeeded, ToolOutcome::Failed];
+
+        // Execute
+        let words = outcomes.map(ToolOutcome::as_str);
+
+        // Assert
+        assert_eq!(words, ["succeeded", "failed"]);
+    }
+}

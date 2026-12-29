@@ -348,4 +348,25 @@ mod tests {
         // Assert
         assert_eq!(found, (true, true, true, false));
     }
+
+    #[test]
+    fn a_tool_result_failed_only_when_claude_code_marks_it_as_an_error() {
+        // Setup
+        let record = serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-12-17T10:00:00Z",
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "8", "content": "ran" },
+                { "type": "tool_result", "tool_use_id": "9", "content": "ran", "is_error": false },
+                { "type": "tool_result", "tool_use_id": "10", "content": "exit 1", "is_error": true }
+            ] }
+        });
+
+        // Execute
+        let outcomes: Vec<Option<ToolOutcome>> = events(&record).iter().map(|event| event.outcome).collect();
+
+        // Assert
+        let (succeeded, failed) = (Some(ToolOutcome::Succeeded), Some(ToolOutcome::Failed));
+        assert_eq!(outcomes, [succeeded, succeeded, failed]);
+    }
 }
