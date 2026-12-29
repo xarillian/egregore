@@ -10,7 +10,7 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_workflows::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
 
-use crate::wiring::{build_local_git, decision_model, lint_fallback, report_could_not_run};
+use crate::wiring::{build_local_git, decision_model, lint_fallback, manifest_defaults, report_could_not_run};
 
 #[derive(Args)]
 pub(crate) struct LintArgs {
@@ -47,7 +47,7 @@ fn run_lint_command(
     flag: Option<&str>,
     machine_config: Option<&Path>,
 ) -> Result<ExitCode> {
-    let config = ProjectConfig::load_from_repo(repo_path)?;
+    let config = ProjectConfig::load_layered(repo_path, &manifest_defaults(machine_config)?)?;
     let git = build_local_git(config.forge.kind, None);
     let connect = decision_model(flag, machine_config);
     let fallback = lint_fallback(flag, machine_config);

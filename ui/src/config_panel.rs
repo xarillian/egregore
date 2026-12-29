@@ -4,7 +4,11 @@ use crate::{
     panels::Subject,
     settings::{color as c, z},
 };
-use egregore_config::{schema::Field, settings::SettingsFile, subscription};
+use egregore_config::{
+    schema::{Fallback, Field},
+    settings::SettingsFile,
+    subscription,
+};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
@@ -101,7 +105,7 @@ impl ConfigPanel {
         self.open = Some(Open { path: path.to_owned(), key: key.to_owned(), text, input, error: None });
     }
 
-    /// Writes `text` to the open setting, or its default for `None`.
+    /// Writes `text` to the open setting, or removes it from the file for `None`.
     fn save(&mut self, text: Option<&str>, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let Some((settings, field)) = self.field(&open.path, &open.key) else { return };
@@ -149,7 +153,8 @@ impl ConfigPanel {
                     .truncate()
                     .text_color(if field.is_set() { c("foreground") } else { c("dim") })
                     .child(field.text()),
-            );
+            )
+            .children(field.is_inherited().then(|| div().text_color(c("muted")).child("From Global")));
         div().flex().flex_col().child(row).when_some(open, |d, open| d.child(self.render_control(open, field, cx)))
     }
 
@@ -168,7 +173,7 @@ impl ConfigPanel {
                 .child(label)
         };
         let choices: Vec<_> = field.choices().into_iter().map(|value| choice(value.clone(), Some(value), cx)).collect();
-        let default = field.is_set().then(|| choice("Use the default".into(), None, cx));
+        let reset = field.is_set().then(|| choice(reset_label(field).into(), None, cx));
         div()
             .flex()
             .flex_col()
@@ -180,8 +185,16 @@ impl ConfigPanel {
             .children(open.input.as_ref().map(|(input, _)| {
                 div().h(z(28.0)).px(z(6.0)).border_1().border_color(c("border")).child(Input::new(input))
             }))
-            .child(div().flex().flex_wrap().gap(z(6.0)).children(choices).children(default))
+            .child(div().flex().flex_wrap().gap(z(6.0)).children(choices).children(reset))
             .children(open.error.clone().map(|error| div().text_color(c("blocked")).child(error)))
+    }
+}
+
+/// Returns the label of the control that removes `field` from its file.
+fn reset_label(field: &Field) -> &'static str {
+    match field.fallback {
+        Fallback::Defaults => "Use Global's",
+        Fallback::Egregore => "Use the default",
     }
 }
 

@@ -11,10 +11,10 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::LinearStates;
+use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::ports::{IssueId, RepoId};
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 
 fn github_issue_graphql(
     number: u64,
@@ -133,7 +133,7 @@ fn ready_github_issue_passes_jev_and_stays_in_todo_without_under_specified() {
         Some(&jev),
         &RepoId::parse("xarillian/egregore").expect("repo"),
         &IssueId::GitHub(12),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         Some(&ledger),
     )
     .expect("triage succeeds");
@@ -215,7 +215,7 @@ fn linear_issue_triage_moves_ready_to_in_progress_and_open_back_to_todo() {
         Some(&jev),
         &RepoId::parse("xarillian/chorus-rust").expect("repo"),
         &IssueId::Linear("CHR-197".to_owned()),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     )
     .expect("ready linear");
@@ -226,7 +226,7 @@ fn linear_issue_triage_moves_ready_to_in_progress_and_open_back_to_todo() {
         Some(&jev),
         &RepoId::parse("xarillian/chorus-rust").expect("repo"),
         &IssueId::Linear("CHR-198".to_owned()),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     )
     .expect("not ready linear");
@@ -305,7 +305,7 @@ fi\n",
         Some(&harness),
         &RepoId::parse("xarillian/work").expect("repo"),
         &IssueId::GitHub(20),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     )
     .expect("harness triage runs");
@@ -361,7 +361,7 @@ fn fixed_rules_only_backend_passes_clean_issue_without_model_call() {
         None,
         &RepoId::parse("xarillian/work").expect("repo"),
         &IssueId::GitHub(21),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     )
     .expect("fixed rules pass");
@@ -452,7 +452,7 @@ fn jev_hold_updates_existing_feedback_comment_and_excludes_bot_comments() {
         Some(&jev),
         &RepoId::parse("xarillian/egregore").expect("repo"),
         &IssueId::GitHub(14),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     )
     .expect("triage runs");
@@ -500,7 +500,7 @@ fn jev_server_error_leaves_issue_labels_and_comments_untouched() {
         Some(&jev),
         &RepoId::parse("xarillian/egregore").expect("repo"),
         &IssueId::GitHub(15),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     );
     assert!(result.is_err());
@@ -562,7 +562,7 @@ fn classifier_handed_to_triage_runs_with_its_own_model_even_when_the_manifest_sa
         Some(&jev),
         &RepoId::parse("xarillian/work").expect("repo"),
         &IssueId::GitHub(22),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     )
     .expect("triage runs");
@@ -599,7 +599,7 @@ fn linear_issue_outside_the_triage_stage_is_refused_with_a_comment_and_no_state_
         None,
         &RepoId::parse("acme/app").expect("repo"),
         &IssueId::Linear("CHR-197".to_owned()),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     );
 
@@ -641,7 +641,7 @@ fn gitlab_issue_without_the_triage_label_is_refused_with_a_note_and_no_label_cha
         None,
         &RepoId::parse("acme/app").expect("repo"),
         &IssueId::GitLab(5),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     );
 

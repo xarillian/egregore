@@ -165,3 +165,20 @@ fn status_with_all_skips_the_project_it_starts_in() {
     assert!(!stderr.contains("/srv/git/widgets"), "{stderr}");
     assert!(stderr.contains("hc daemon not running"), "{stderr}");
 }
+
+#[test]
+fn status_fails_on_a_listed_project_whose_manifest_does_not_load() {
+    // Setup
+    let scratch = Scratch::new().expect("scratch");
+    let listed = scratch.project("listed", "https://gitlab.example.com/acme/listed.git").expect("listed");
+    fs::write(listed.join(".agents/egregore.toml"), "poll = 1\n").expect("manifest");
+    let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
+
+    // Execute
+    let output = scratch.egregore(&scratch.0, &["status", "--all"], &config).expect("run egregore");
+
+    // Assert
+    assert!(!output.status.success());
+    let stderr = stderr(&output);
+    assert!(stderr.contains("unknown field `poll`"), "{stderr}");
+}

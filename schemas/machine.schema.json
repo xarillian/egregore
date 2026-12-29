@@ -602,6 +602,437 @@
       "minimum": 0,
       "type": "integer"
     },
+    "defaults": {
+      "additionalProperties": false,
+      "description": "Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage\nnever reads them.",
+      "properties": {
+        "ci": {
+          "additionalProperties": false,
+          "description": "When and how often the daemon repairs failed CI.",
+          "properties": {
+            "max_repair_attempts": {
+              "default": 2,
+              "description": "CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "repair_delay_minutes": {
+              "default": 10,
+              "description": "Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "classifier": {
+          "additionalProperties": false,
+          "description": "The classifier that triages issues and pull requests.",
+          "properties": {
+            "backend": {
+              "anyOf": [
+                {
+                  "description": "Model classifier backend configured for issue and review triage.",
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "jev",
+                        "harness",
+                        "none"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "local",
+                      "description": "Runs only decision models declared on the machine, so the project's code never reaches Jev.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which classifier runs. Naming one beats the machine's `[decision] default`."
+            },
+            "command": {
+              "description": "Harness command the `harness` backend runs.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "model": {
+              "description": "Model the backend runs, such as a Jev version.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "samples": {
+              "default": 3,
+              "description": "Votes the `harness` backend takes per question.",
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "forge": {
+          "additionalProperties": false,
+          "description": "Where the repository and its pull requests live.",
+          "properties": {
+            "host": {
+              "description": "GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "default": "github",
+              "description": "The forge.",
+              "enum": [
+                "github",
+                "gitlab",
+                "forgejo",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "graph": {
+          "additionalProperties": false,
+          "description": "What the dependency graph from `egregore graph` shows.",
+          "properties": {
+            "finished": {
+              "default": false,
+              "description": "Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "lint": {
+          "additionalProperties": false,
+          "description": "How the decision model judges `.agents/lints/`.",
+          "properties": {
+            "fallback": {
+              "anyOf": [
+                {
+                  "description": "Model that judges a project's lints when its own decision model cannot be built or fails a call.",
+                  "oneOf": [
+                    {
+                      "const": "none",
+                      "description": "Leaves the lints unable to run.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "local",
+                      "description": "Falls back to the machine's `[decision].default` local model, when the machine names one.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "none",
+              "description": "Model that judges the lints when the project's own cannot be built or fails a call."
+            },
+            "min_probability": {
+              "default": 0.8,
+              "description": "Lowest decision model probability a lint verdict needs.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "review": {
+          "additionalProperties": false,
+          "description": "Review triage, merging, and the review passes agents run.",
+          "properties": {
+            "auto_merge": {
+              "default": "off",
+              "description": "How the daemon merges passing pull requests.",
+              "enum": [
+                "off",
+                "merge",
+                "squash",
+                "rebase",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max_diff_lines": {
+              "default": 500,
+              "description": "Code lines a change may add or remove before review triage holds it. Zero turns the size hold off.",
+              "format": "int128",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_probability": {
+              "default": 0.8,
+              "description": "Lowest classifier probability review triage accepts.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "passes": {
+              "default": [
+                "/simplify",
+                "/code-review medium"
+              ],
+              "description": "Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "size_exclude": {
+              "default": [
+                "**/tests/",
+                "crates/integration/",
+                "**/*_test.rs",
+                "**/tests.rs",
+                "**/*.md"
+              ],
+              "description": "Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "thorough_priorities": {
+              "default": [
+                "p0"
+              ],
+              "description": "Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "snags": {
+          "additionalProperties": false,
+          "description": "Where `egregore snag` files issues met in this repository.",
+          "properties": {
+            "project": {
+              "description": "Linear project, by name, that snags go to when `target` is `linear`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "repo": {
+              "description": "GitHub repository, as `owner/repo`, that snags go to when `target` is `github`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "target": {
+              "default": "tracker",
+              "description": "Where snags go.",
+              "enum": [
+                "tracker",
+                "ledger",
+                "github",
+                "linear",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "team_key": {
+              "description": "Linear team that snags go to when `target` is `linear`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "spec": {
+          "additionalProperties": false,
+          "description": "The spec stage that runs before an implementing agent starts.",
+          "properties": {
+            "dir": {
+              "default": ".agents/specs",
+              "description": "Relative directory in the issue's worktree that holds the spec file. Git ignores it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": false,
+              "description": "Runs a spec agent for each issue before an implementing agent starts.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "triage": {
+          "additionalProperties": false,
+          "description": "The triage workflow and what a failed issue verdict does.",
+          "properties": {
+            "environment": {
+              "default": "Triage",
+              "description": "GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on_fail": {
+              "anyOf": [
+                {
+                  "description": "What issue triage does to an issue it fails, from `[triage] on_fail`.",
+                  "oneOf": [
+                    {
+                      "const": "move_and_comment",
+                      "description": "Moves the issue back to the maintainer and comments the reasons.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "move",
+                      "description": "Moves the issue back to the maintainer and writes the reasons to the daemon log alone.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "comment",
+                      "description": "Comments the reasons and leaves the issue's status where it is.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "none",
+                      "description": "Changes nothing on the issue: no move, no label, no comment. The verdict reaches the maintainer through the\ndaemon log and the command's output alone.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "move_and_comment",
+              "description": "What a failing issue verdict does to the issue."
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "worktree": {
+          "additionalProperties": false,
+          "description": "How agent worktrees share build output, and what the daemon runs before it removes one.",
+          "properties": {
+            "shared_target_dir": {
+              "default": true,
+              "description": "Shares one Cargo target directory between agent worktrees.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "teardown_cmd": {
+              "description": "Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the\nworktree's Docker Compose stack. A failure is logged and the worktree is still removed.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "digest": {
       "additionalProperties": false,
       "description": "The morning digest email.",

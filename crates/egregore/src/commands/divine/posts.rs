@@ -20,7 +20,7 @@ use super::{CliRole, CommonTarget, Transport, run_with_rpc, select_transport};
 use crate::OutputFormat;
 use crate::commands::spec::ProjectLinks;
 use crate::divining_adapter::{SpecSender, spec_thread};
-use crate::wiring::now_epoch_secs;
+use crate::wiring::{manifest_defaults, now_epoch_secs};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum CliUrgency {
@@ -142,7 +142,7 @@ pub(super) fn post(request: &NewThread, target: &CommonTarget, format: OutputFor
 }
 
 fn submitted_spec(repo_path: &Path, issue: &str, target: &CommonTarget) -> Result<SpecRecord> {
-    let ProjectLinks { repo, config } = ProjectLinks::read(repo_path)?;
+    let ProjectLinks { repo, config } = ProjectLinks::read(repo_path, &manifest_defaults(None)?)?;
     let issue = IssueId::parse_for_tracker(issue, config.tracker.kind)?;
     let (repo_name, issue_name) = (repo.to_string(), issue.to_string());
     let latest = match select_transport(target)? {

@@ -152,3 +152,27 @@ fn without_betterleaks_a_forge_command_is_refused_and_diagnose_fails_with_the_sa
     assert!(line.contains("FAIL") && line.contains(BETTERLEAKS_MISSING), "{report}");
     assert!(!diagnose.status.success());
 }
+
+#[test]
+fn a_forge_host_that_only_the_defaults_name_is_guarded() {
+    // Setup
+    let scratch = Scratch::with_betterleaks("default-host").expect("scratch");
+    let project = scratch.path.join("project");
+    fs::create_dir_all(project.join(".agents")).expect("project");
+    fs::write(project.join(".agents/egregore.toml"), "").expect("manifest");
+    let config = scratch.path.join(".config/egregore");
+    fs::create_dir_all(&config).expect("config directory");
+    let defaults = "[defaults.forge]\nkind = \"gitlab\"\nhost = \"https://git.example.test\"\n";
+    fs::write(config.join("config.toml"), defaults).expect("machine config");
+    let command = "curl -X POST https://git.example.test/api/v4/notes -d \"$BODY\"";
+    let payload = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": project});
+
+    // Execute
+    let guarded = scratch.hook("claude", &payload.to_string()).expect("hook");
+    fs::remove_file(config.join("config.toml")).expect("remove the defaults");
+    let unguarded = scratch.hook("claude", &payload.to_string()).expect("hook without defaults");
+
+    // Assert
+    assert_eq!(guarded.status.code(), Some(2), "{}", text(&guarded.stderr));
+    assert_eq!(unguarded.status.code(), Some(0), "{}", text(&unguarded.stderr));
+}

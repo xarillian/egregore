@@ -12,12 +12,13 @@ use crate::support::{
 };
 use egregore_factory_classify::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_factory_forge::github::GitHubAdapter;
+use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::decision::LocalDecisionModel;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierBackend, ClassifierQuestion, IssueId, RepoId,
 };
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 
 const BOUNDED_ANSWER: &str = r#"{"answers":{"scope":{"choice":"bounded","probabilities":{"bounded":0.9,"unbounded":0.1}}},"usage":{"input_tokens":42,"output_tokens":0}}"#;
 
@@ -354,7 +355,7 @@ fn issue_triage_with_a_local_model_holds_the_issue_in_that_models_name() {
         Some(&local),
         &RepoId::parse("xarillian/work").expect("repo"),
         &IssueId::GitHub(23),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     )
     .expect("triage runs");

@@ -8,7 +8,7 @@ use egregore_divining_domain::{
 };
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
-use crate::{DbResult, DiviningStore, to_i64, to_u32, to_u64};
+use crate::{DbResult, DiviningStore, to_i64, to_u32, to_u64, write_transaction};
 
 impl DiviningStore {
     /// Saves a new revision of an issue spec, assigning the next monotonic revision number.
@@ -35,7 +35,7 @@ impl DiviningStore {
         let episode_i = to_i64(input.episode, "episode")?;
         let created_i = to_i64(input.created_at, "created_at")?;
 
-        let tx = self.write_transaction()?;
+        let tx = write_transaction(&self.conn)?;
         let next_rev: i64 = tx
             .query_row(
                 "SELECT COALESCE(MAX(revision), 0) + 1 FROM specs WHERE repo = ?1 AND issue = ?2 AND episode = ?3",
@@ -125,7 +125,7 @@ impl DiviningStore {
         if ruling.verdict == SpecVerdict::Denied {
             check_reason(&ruling.reason)?;
         }
-        let tx = self.write_transaction()?;
+        let tx = write_transaction(&self.conn)?;
         if self.spec_review(id)? == SpecReview::WithOperator {
             return Err(Error::Validation(format!(
                 "spec `{id}` waits for the operator on the board, and only their verdict there settles it"

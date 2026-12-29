@@ -5,7 +5,7 @@ use std::io::Stdout;
 use std::path::{Path, PathBuf};
 
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonLog, LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::error::Result;
@@ -19,10 +19,11 @@ use crate::divining_adapter::DiviningSpecStore;
 use crate::issue_desk::ask_daemon;
 use crate::rpc::agent_socket;
 use crate::wiring::{
-    build_tracker_with_machine, now_epoch_secs, open_ledger, readable_machine_config, resolve_ledger_path,
+    build_tracker_with_machine, manifest_defaults, now_epoch_secs, open_ledger, readable_machine_config,
+    resolve_ledger_path,
 };
 
-/// The checkout an issue command runs against. `root` may be a worktree; `config` comes from the main checkout, which
+/// The checkout an issue command runs against. `root` may be a worktree. `config` comes from the main checkout, which
 /// holds the untracked `.agents/`.
 pub(crate) struct IssueCheckout {
     pub(crate) root: PathBuf,
@@ -32,10 +33,10 @@ pub(crate) struct IssueCheckout {
 
 impl IssueCheckout {
     /// Reads the checkout at `path`, opening no database or connection.
-    pub(crate) fn read(path: &Path) -> Result<Self> {
+    pub(crate) fn read(path: &Path, defaults: &ManifestDefaults) -> Result<Self> {
         let root = checkout_root(path)?;
         let repo = RepoId::from_remote_url(&origin_url(&root)?)?;
-        let config = ProjectConfig::load_from_repo(&main_checkout_root(&root)?)?;
+        let config = ProjectConfig::load_layered(&main_checkout_root(&root)?, defaults)?;
         Ok(Self { root, repo, config })
     }
 
@@ -69,7 +70,7 @@ pub(crate) struct IssueCommand {
 impl IssueCommand {
     /// Opens `issue` in the checkout at `repo_path`, with the database at `db_path` and this machine's own config.
     pub(crate) fn open(repo_path: &Path, issue: &str, db_path: &Path) -> Result<Self> {
-        let checkout = IssueCheckout::read(repo_path)?;
+        let checkout = IssueCheckout::read(repo_path, &manifest_defaults(None)?)?;
         let issue = checkout.parse_issue(issue)?;
         checkout.connect(issue, readable_machine_config().as_ref(), db_path)
     }

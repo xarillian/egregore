@@ -15,3 +15,30 @@ export function contrast(a: string, b: string) {
   const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
   return (high + 0.05) / (low + 0.05);
 }
+
+// An element of a mod's render: it keeps its children and the last call of each method.
+export class Element {
+  nodes: any[] = [];
+  calls: Record<string, any[]> = {};
+  constructor() {
+    const proxy: Element = new Proxy(this, {
+      get: (target, key: string) => key in target ? (target as any)[key] : (...args: any[]) => {
+        if (key === "child") target.nodes.push(args[0]);
+        else if (key === "children") target.nodes.push(...args[0]);
+        else if (key === "when") { if (args[0]) args[1](proxy); }
+        else target.calls[key] = args;
+        return proxy;
+      },
+    });
+    return proxy;
+  }
+}
+export const element = () => new Element();
+export function find(root: any, id: string): any {
+  if (root?.calls?.id?.[0] === id) return root;
+  for (const child of root?.nodes ?? []) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+}
+export const texts = (node: any): string[] => typeof node === "string" ? [node] : (node?.nodes ?? []).flatMap(texts);
