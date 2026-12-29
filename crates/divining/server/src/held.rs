@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::ThreadId;
-use egregore_divining_domain::{HeldAction, HeldAnswer, HeldState};
+use egregore_divining_domain::{HeldAction, HeldAnswer};
 use egregore_divining_store::Application;
 
 use crate::worker::StoreHandle;
@@ -97,8 +97,8 @@ impl HeldAnswers {
     pub(crate) async fn hold(&self, action: HeldAction) -> Result<u64> {
         self.check_open()?;
         let undo_time = (self.undo_time)();
-        let (id, state) = self.store.hold(action, undo_time).await?;
-        self.start_timer(id, state, undo_time);
+        let id = self.store.hold(action, undo_time).await?;
+        self.start_timer(id, undo_time);
         Ok(id)
     }
 
@@ -107,7 +107,7 @@ impl HeldAnswers {
         self.check_open()?;
         let undo_time = (self.undo_time)();
         self.store.send_again(id, undo_time).await?;
-        self.start_timer(id, HeldState::Waiting, undo_time);
+        self.start_timer(id, undo_time);
         Ok(())
     }
 
@@ -127,15 +127,11 @@ impl HeldAnswers {
         }
     }
 
-    fn start_timer(&self, id: u64, state: HeldState, undo_time: Duration) {
+    fn start_timer(&self, id: u64, undo_time: Duration) {
         let held = self.clone();
         drop(tokio::task::spawn_local(async move {
             tokio::time::sleep(undo_time).await;
-            match state {
-                HeldState::Waiting => held.apply(id).await,
-                HeldState::Applied => held.forget_reaction(id).await,
-                HeldState::NotApplied => {}
-            }
+            held.apply(id).await;
         }));
     }
 
@@ -144,12 +140,6 @@ impl HeldAnswers {
             Ok(Application::Refused { thread_id, reason }) => self.report_not_applied(&thread_id, &reason),
             Ok(Application::Written(_) | Application::Gone) => {}
             Err(error) => (self.report)(HeldFailure::Store(&error)),
-        }
-    }
-
-    async fn forget_reaction(&self, id: u64) {
-        if let Err(error) = self.store.forget_reaction(id).await {
-            (self.report)(HeldFailure::Store(&error));
         }
     }
 

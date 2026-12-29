@@ -146,12 +146,7 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn thread_exists(&self, thread_id: &ThreadId) -> Result<bool> {
-        let found: Option<i64> = self
-            .conn
-            .query_row("SELECT 1 FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
-            .optional()
-            .db()?;
-        Ok(found.is_some())
+        thread_exists(&self.conn, thread_id)
     }
 
     /// Returns the board ID of `thread_id`, if the thread exists.
@@ -174,12 +169,7 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn attachment_thread_id(&self, attachment_id: &AttachmentId) -> Result<Option<ThreadId>> {
-        let raw: Option<String> = self
-            .conn
-            .query_row("SELECT thread_id FROM attachments WHERE id = ?1", params![attachment_id.as_str()], |r| r.get(0))
-            .optional()
-            .db()?;
-        raw.map(|s| ThreadId::parse(&s)).transpose()
+        attachment_thread_id(&self.conn, attachment_id)
     }
 
     /// Fetches a single thread's summary metadata.
@@ -586,17 +576,30 @@ impl DiviningStore {
     }
 }
 
+pub(crate) fn thread_exists(conn: &Connection, thread_id: &ThreadId) -> Result<bool> {
+    let found: Option<i64> = conn
+        .query_row("SELECT 1 FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
+        .optional()
+        .db()?;
+    Ok(found.is_some())
+}
+
+/// Returns the thread ID owning `attachment_id`, if the attachment exists.
+pub(crate) fn attachment_thread_id(conn: &Connection, attachment_id: &AttachmentId) -> Result<Option<ThreadId>> {
+    let raw: Option<String> = conn
+        .query_row("SELECT thread_id FROM attachments WHERE id = ?1", params![attachment_id.as_str()], |r| r.get(0))
+        .optional()
+        .db()?;
+    raw.map(|s| ThreadId::parse(&s)).transpose()
+}
+
 /// Writes `request` as [`DiviningStore::add_reply`] does, in the transaction `conn` holds.
 pub(crate) fn insert_reply(conn: &Connection, request: &NewReply) -> Result<(Message, Seq)> {
     let body = request.body.trim();
     if body.is_empty() {
         return Err(Error::Validation("reply body must not be empty".to_owned()));
     }
-    let thread: Option<i64> = conn
-        .query_row("SELECT 1 FROM threads WHERE id = ?1", params![request.thread_id.as_str()], |r| r.get(0))
-        .optional()
-        .db()?;
-    if thread.is_none() {
+    if !thread_exists(conn, &request.thread_id)? {
         return Err(Error::Validation(format!("no thread {}", request.thread_id)));
     }
     let message_id = match &request.id {
