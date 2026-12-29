@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { Button, h_flex } from "gpui-base";
 import { daemon, setDaemon } from "egregore";
-import { checking, layout, nextCommand, notify, theme } from "herdr";
+import { checking, nextCommand, notify, theme, window } from "herdr";
 
 const BUTTONS = [
   { name: "stop", state: "stopped", label: "Stop: egregore changes nothing, and asks all agents to stop" },
@@ -26,11 +26,6 @@ function change(state) {
   setDaemon(state).catch((error) =>
     notify({ title: "Could not change the daemon", body: error.message, level: "error" }),
   );
-}
-
-function windowButtonsShown(node = layout()) {
-  if (node?.id === "window-buttons") return !node.hidden;
-  return (node?.children ?? []).some((child) => windowButtonsShown(child));
 }
 
 export default class DaemonButtons extends View {
@@ -84,7 +79,7 @@ export default class DaemonButtons extends View {
       .size_full()
       .items_center()
       .justify_end()
-      .pr(windowButtonsShown() ? 0 : 14)
+      .pr(window()?.buttons ? 0 : 14)
       .children(
         BUTTONS.map((button) =>
           this.button(t, button, button.state === shown, button.name === "stop" ? stopping : 0),

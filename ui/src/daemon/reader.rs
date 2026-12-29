@@ -11,10 +11,10 @@ use crate::{
 };
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, PollingUndo, Result,
-    ThreadDetail, ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread,
-    rpc_graph_snapshot, rpc_polling_state, rpc_polling_undo, rpc_ranked_feed, rpc_swarm_snapshot, rpc_waiting_answers,
-    rpc_work, rpc_work_item, swarm_capnp as sc,
+    AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, Result, ThreadDetail,
+    ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread,
+    rpc_graph_snapshot, rpc_polling_undo, rpc_ranked_feed, rpc_swarm_snapshot, rpc_waiting_answers, rpc_work,
+    rpc_work_item, swarm_capnp as sc,
 };
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -38,15 +38,14 @@ pub(super) struct Reader {
     daemon_actions: mpsc::UnboundedSender<Queued<DaemonAction>>,
 }
 
-/// The thread is gone, so it takes no action.
-pub(super) struct Ended;
-
 impl Reader {
-    pub(super) fn queue(&self, action: Action, answer: Answered) -> std::result::Result<(), Ended> {
-        match action {
-            Action::Board(action) => self.board_actions.send((action, answer)).map_err(|_| Ended),
-            Action::Daemon(action) => self.daemon_actions.send((action, answer)).map_err(|_| Ended),
-        }
+    pub(super) fn queue(&self, action: Action, answer: Answered) -> std::result::Result<(), String> {
+        let sent = match action {
+            Action::Board(action) => self.board_actions.send((action, answer)).is_ok(),
+            Action::Daemon(action) => self.daemon_actions.send((action, answer)).is_ok(),
+        };
+        // Only a thread that ended takes no action.
+        if sent { Ok(()) } else { Err("The daemon cannot be read.".to_owned()) }
     }
 }
 
@@ -90,24 +89,25 @@ async fn read_state(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
         if wanted.wait_for(|keys| keys.contains(&Key::State)).await.is_err() {
             return;
         }
-        let read = swarm.call(async |client| polling(&client).await).await;
+        let read = swarm.call(async |client| rpc_polling_undo(&client).await).await;
         let undo = read.as_ref().ok().and_then(|(_, undo)| undo.as_ref());
         let next_round = until_next_round(undo.map(|undo| undo.undo_until_ms), now_ms());
         match read {
-            // Publish the state before the counts, which take the daemon a listing of every terminal.
-            Ok((DaemonPollingState::Stopped, undo)) => {
-                let state =
-                    |agents: &AgentCounts| json::daemon_state(DaemonPollingState::Stopped, agents, undo.as_ref());
-                sent.publish(Key::State, Ok(state(&agents)));
-                let counted = swarm.call(async |client| rpc_swarm_snapshot(&client).await).await;
-                if let Ok(snapshot) = &counted {
-                    agents = snapshot.agents.clone();
-                }
-                sent.publish(Key::State, counted.map(|_| state(&agents)));
-            }
             Ok((polling, undo)) => {
-                agents = AgentCounts::default();
-                sent.publish(Key::State, Ok(json::daemon_state(polling, &agents, undo.as_ref())));
+                let state = |agents: &AgentCounts| json::daemon_state(polling, agents, undo.as_ref());
+                let stopped = polling == DaemonPollingState::Stopped;
+                if !stopped {
+                    agents = AgentCounts::default();
+                }
+                // Publish the state before the counts, which take the daemon a listing of every terminal.
+                sent.publish(Key::State, Ok(state(&agents)));
+                if stopped {
+                    let counted = swarm.call(async |client| rpc_swarm_snapshot(&client).await).await;
+                    if let Ok(snapshot) = &counted {
+                        agents = snapshot.agents.clone();
+                    }
+                    sent.publish(Key::State, counted.map(|_| state(&agents)));
+                }
             }
             Err(failure) => sent.publish(Key::State, Err(failure)),
         }
@@ -116,10 +116,6 @@ async fn read_state(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
             () = tokio::time::sleep(next_round) => {}
         }
     }
-}
-
-async fn polling(client: &sc::swarm_service::Client) -> Result<(DaemonPollingState, Option<PollingUndo>)> {
-    Ok((rpc_polling_state(client).await?, rpc_polling_undo(client).await?))
 }
 
 /// Reads what is wanted of the daemon's board. It reads again after [`READ_EVERY`], when an undo time ends, when more is

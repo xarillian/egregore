@@ -66,7 +66,7 @@ pub(crate) fn perform(act: Act) -> Outcome {
     let queued = Action::try_from(act).and_then(|action| {
         WATCHED.with_borrow_mut(|watched| {
             let reader = watched.reader().map_err(Clone::clone)?;
-            reader.queue(action, answer).map_err(|_| "The daemon cannot be read.".to_owned())
+            reader.queue(action, answer)
         })
     });
     match queued {
