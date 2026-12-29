@@ -120,6 +120,7 @@ pub(crate) fn text_event(kind: &str, content: &str, at: &str) -> Vec<NormalizedE
         call_id: None,
         content: content.to_owned(),
         at: at.to_owned(),
+        outcome: None,
     }]
 }
 
@@ -136,6 +137,7 @@ pub(crate) fn skill_read(path: &str, at: &str) -> Option<NormalizedEvent> {
         call_id: None,
         content: path.to_owned(),
         at: at.to_owned(),
+        outcome: None,
     })
 }
 

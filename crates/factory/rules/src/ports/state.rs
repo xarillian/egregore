@@ -1,6 +1,6 @@
 //! Factory state the daemon observes and the changes to it, which the daemon log prints and the aeon queries.
 
-use crate::daemon::work_state::WaitsOn;
+use crate::daemon::work_state::{Step, WaitsOn};
 use crate::error::Result;
 
 use super::{AgentStage, RepoId};
@@ -91,15 +91,71 @@ pub struct WaitObservation {
     pub until: Option<u64>,
 }
 
+/// An agent terminal that is gone, and when its process finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedTerminal {
+    pub terminal: String,
+    /// Unix epoch seconds.
+    pub finished_at: u64,
+}
+
+/// The step one pass saw an issue at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepObservation {
+    /// The issue in its display form, such as `#42` or `OPS-7`.
+    pub issue: String,
+    pub step: Step,
+    /// Who the issue waits on first, or `None` when it has no condition.
+    pub waits_on: Option<WaitsOn>,
+}
+
+/// A harness that reached its usage limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageLimitObservation {
+    pub harness: String,
+    /// When the harness said the limit resets (Unix epoch seconds), `None` when it did not say.
+    pub resets_at: Option<u64>,
+}
+
 /// Stores the factory's state. Each method compares what the daemon saw with the stored rows, writes the difference
 /// and its changes in one transaction, and returns the changes it committed.
 pub trait StateStore {
-    /// Records the live agents. A terminal with no open run gets one, and an open run whose terminal is missing ends.
+    /// Records the live agents. A terminal with no open run gets one, and an open run whose terminal is missing ends
+    /// at its time in `finished`. It ends at `at` when `finished` has no time for it, or one before the run started
+    /// or after `at`.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on storage failure, after which nothing was written.
-    fn observe_agents(&self, agents: &[AgentObservation], at: u64) -> Result<Vec<Change>>;
+    fn observe_agents(
+        &self,
+        agents: &[AgentObservation],
+        finished: &[FinishedTerminal],
+        at: u64,
+    ) -> Result<Vec<Change>>;
+
+    /// Lists the terminals of the runs that have not ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn open_run_terminals(&self) -> Result<Vec<String>>;
+
+    /// Records the step of each issue in `steps`, and one step change for each issue that is new or at another step
+    /// than the last one stored. A change names who the issue waited on in the step it left. An issue that `steps`
+    /// leaves out keeps its stored step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure, after which nothing was written.
+    fn observe_steps(&self, repo: &RepoId, steps: &[StepObservation], at: u64) -> Result<()>;
+
+    /// Records `limit`. A harness keeps one row for each reset time, and one for each limit that names none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_usage_limit(&self, limit: &UsageLimitObservation, at: u64) -> Result<()>;
 
     /// Records the run of an agent the daemon launched.
     ///
