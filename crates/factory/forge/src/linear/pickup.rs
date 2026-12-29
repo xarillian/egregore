@@ -130,10 +130,12 @@ pub(super) fn priority_from_linear(number: u8) -> Priority {
 #[cfg(test)]
 mod tests {
     use egregore_factory_rules::config::ProjectConfig;
+    use egregore_factory_rules::labels::Priority;
     use egregore_factory_rules::pickup::PickupFilter;
+    use proptest::prelude::*;
     use serde_json::json;
 
-    use super::{ListedStates, open_issues_filter};
+    use super::{LOWEST_PRIORITY, ListedStates, linear_priority, open_issues_filter, priority_from_linear};
 
     const STATES: ListedStates<'static> =
         ListedStates { unclaimed: ["Queued", "Todo", "Agent Queue"], claimed: "In Progress" };
@@ -211,5 +213,38 @@ mod tests {
 
         // Assert
         assert_eq!(filter["or"], json!([{ "state": { "name": { "in": ["In Progress"] } } }]));
+    }
+
+    #[test]
+    fn linears_numbers_1_to_4_are_the_positions_of_its_list_and_any_other_is_no_priority() {
+        // Setup
+        let numbers = [0, 1, 2, 3, 4, 5];
+
+        // Execute
+        let priorities = numbers.map(priority_from_linear);
+
+        // Assert
+        let [urgent, high, medium, low] = [0, 1, 2, 3].map(Priority::Position);
+        assert_eq!(priorities, [Priority::Unset, urgent, high, medium, low, Priority::Unset]);
+    }
+
+    proptest! {
+        #[test]
+        fn a_priority_of_linears_list_keeps_its_number_there_and_back(number in 1..=LOWEST_PRIORITY) {
+            // Execute
+            let priority = priority_from_linear(number);
+
+            // Assert
+            prop_assert_eq!(linear_priority(priority), Some(number));
+        }
+
+        #[test]
+        fn a_position_past_linears_list_gets_its_lowest_number(position in usize::from(LOWEST_PRIORITY)..) {
+            // Execute
+            let number = linear_priority(Priority::Position(position));
+
+            // Assert
+            prop_assert_eq!(number, Some(LOWEST_PRIORITY));
+        }
     }
 }
