@@ -73,7 +73,7 @@ Type y and press Enter to unlock Bitwarden, or press Enter to skip it:
 
 Egregore asks nothing for Bitwarden when `BW_SESSION` is set, or for 1Password when `OP_SERVICE_ACCOUNT_TOKEN` or `OP_CONNECT_TOKEN` is set. When stdin or stderr is not a terminal, Egregore starts no password manager that it has to ask about, and it warns about each secret left unset. For such a daemon, set the values in the environment or as literals in `secrets.env`.
 
-The daemon never asks again while it runs. When a config or manifest edit needs a secret that the daemon did not read, the error or warning says to restart Egregore. The daemon finds what needs a secret in the manifest of each checkout, while review triage uses the manifest on the default branch. A checkout that is behind its default branch can therefore leave `TYPESAFE_API_KEY` unread. Update the checkout, then restart Egregore.
+The daemon never asks again while it runs. When a config or manifest edit needs a secret that the daemon did not read, the error or warning says to restart Egregore. The daemon finds what needs a secret in the manifest of each checkout, while review triage uses the manifest on the default branch. A checkout that is behind its default branch can therefore leave `TYPESAFE_API_KEY` unread. The error then names the checkout. Update it, then restart Egregore.
 
 Egregore cannot see every use of a credential. For example, a role's MCP server can call `egregore token linear` in a project that needs no Linear secret. If only a password manager keeps that secret, the daemon does not read it, and the agent gets no credential. Set the value in the environment or as a literal in `secrets.env`.
 
