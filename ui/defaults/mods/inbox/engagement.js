@@ -26,8 +26,7 @@ export class Engagement {
     }
     if (this.item?.id !== current?.id) this.item = current && { id: current.id, since: now, openedAt: null };
     if (!this.item) return;
-    if (this.item.openedAt === null && now - this.item.since >= OPENED_AFTER) this.open(current);
-    else if (this.item.openedAt !== null && current.last_activity_at > this.item.openedAt) this.open(current);
+    if (this.item.openedAt !== null || now - this.item.since >= OPENED_AFTER) this.open(current);
   }
 
   // The page went off screen, so the time the current item was looked at starts over.

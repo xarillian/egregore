@@ -9,14 +9,13 @@ use super::{
 use crate::model::now_ms;
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AttachmentId, BoardId, DaemonPollingState, EngagementKind, HeldAction, MessageId, NewEngagementEvent, ReactionKind,
-    Result, ThreadFilter, ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_get_thread, rpc_hold,
-    rpc_ranked_feed, rpc_record_engagement, rpc_remove_reaction, rpc_send_again, rpc_undo, rpc_undo_polling,
-    swarm_capnp as sc,
+    AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, NewEngagementEvent, ReactionKind, Result,
+    ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_hold, rpc_record_engagement,
+    rpc_remove_reaction, rpc_send_again, rpc_undo, rpc_undo_polling, swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 use tokio::sync::{Notify, mpsc};
 
 /// One action, checked and ready to send.
@@ -174,27 +173,20 @@ pub(super) async fn change_board(client: &dc::divining_service::Client, action: 
     }
 }
 
-/// Records each engagement with the board of its thread, all at the current time.
+/// Records each engagement at the current time. The daemon knows the board of its thread.
 async fn record_engagement(client: &dc::divining_service::Client, engagements: &[Engagement]) -> Result<()> {
-    let now = now_ms() / 1000;
-    let feed = rpc_ranked_feed(client, None, ThreadFilter::OpenOnly, now).await?;
-    let mut boards: HashMap<ThreadId, BoardId> =
-        feed.into_iter().map(|ranked| (ranked.summary.id, ranked.summary.board_id)).collect();
-    let mut events = Vec::with_capacity(engagements.len());
-    for Engagement { thread, kind } in engagements {
-        // The feed lacks a thread that an answer has just closed.
-        if !boards.contains_key(thread) {
-            boards.insert(thread.clone(), rpc_get_thread(client, thread).await?.summary.board_id);
-        }
-        events.push(NewEngagementEvent {
+    let created_at = now_ms() / 1000;
+    let events: Vec<_> = engagements
+        .iter()
+        .map(|Engagement { thread, kind }| NewEngagementEvent {
             kind: *kind,
             thread_id: Some(thread.clone()),
-            board_id: boards.get(thread).cloned(),
+            board_id: None,
             dwell_ms: 0,
             metadata_json: "{}".to_owned(),
-            created_at: now,
-        });
-    }
+            created_at,
+        })
+        .collect();
     rpc_record_engagement(client, &events).await.map(drop)
 }
 

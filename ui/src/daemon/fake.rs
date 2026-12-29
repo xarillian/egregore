@@ -147,7 +147,7 @@ pub(crate) struct Answers {
     pub(crate) specs: HashMap<String, String>,
     /// Each change of the daemon and each call on the board and the factory so far, such as `ranked_feed`,
     /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `swarm_snapshot`, `undo 1`,
-    /// `remove_reaction thr-1 Pin`, `engage egregore thr-1 ThreadOpened`, `work`, `item acme/app#4`, `graph acme/app`,
+    /// `remove_reaction thr-1 Pin`, `engage thr-1 ThreadOpened`, `work`, `item acme/app#4`, `graph acme/app`,
     /// `merged 14`, or `usage`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     pub(crate) held: Vec<FakeHeld>,
@@ -590,8 +590,8 @@ impl dc::feed_viewer::Server for Server {
     ) -> capnp::Result<()> {
         let mut answers = self.0.lock().unwrap();
         for event in params.get()?.get_events()? {
-            let (board, thread) = (text_str(event.get_board_id()?)?, text_str(event.get_thread_id()?)?);
-            answers.asked.push(format!("engage {board} {thread} {:?}", event.get_kind()?));
+            let thread = text_str(event.get_thread_id()?)?;
+            answers.asked.push(format!("engage {thread} {:?}", event.get_kind()?));
         }
         Ok(())
     }
@@ -746,18 +746,12 @@ impl fc::work_viewer::Server for Server {
         params: fc::work_viewer::MergedParams,
         mut results: fc::work_viewer::MergedResults,
     ) -> capnp::Result<()> {
-        let merged = self.newest_merged(params.get()?.get_limit());
-        write_list(results.get().init_pull_requests(list_len(merged.len())), &merged, write_merged);
-        Ok(())
-    }
-}
-
-impl Server {
-    /// Notes the read, and returns the newest `count` of the merged pull requests.
-    fn newest_merged(&self, count: u32) -> Vec<MergedPullRequest> {
+        let count = params.get()?.get_limit();
         let mut answers = self.0.lock().unwrap();
         answers.asked.push(format!("merged {count}"));
-        answers.merged.iter().take(usize::try_from(count).unwrap()).cloned().collect()
+        let merged = &answers.merged[..answers.merged.len().min(usize::try_from(count).unwrap())];
+        write_list(results.get().init_pull_requests(list_len(merged.len())), merged, write_merged);
+        Ok(())
     }
 }
 

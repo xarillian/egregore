@@ -377,7 +377,7 @@ fn decode_row(row: RawRow) -> Result<HeldAnswer> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_domain::{
@@ -635,7 +635,7 @@ mod tests {
     fn flags(store: &DiviningStore, thread: &ThreadId) -> (bool, bool) {
         let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0).expect("snapshots");
         let snapshot = snapshots.iter().find(|snapshot| snapshot.summary.id == *thread).expect("snapshot");
-        (snapshot.pinned.is_present(), snapshot.dismissed.is_present())
+        (snapshot.pinned.is_present(), snapshot.dismissed_at.is_some())
     }
 
     #[test]
@@ -686,17 +686,19 @@ mod tests {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request()).summary.id;
-        post(&store, file_request());
+        let other = post(&store, file_request()).summary.id;
         let target = ReactionTarget::Thread(thread.clone());
         for (kind, at) in [(ReactionKind::Dismiss, 30), (ReactionKind::Dismiss, 20), (ReactionKind::Pin, 40)] {
             store.add_reaction(&target, "operator", kind, at).expect("react");
         }
 
         // Execute
-        let dismissals = store.dismissal_times().expect("dismissals");
+        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0).expect("snapshots");
 
         // Assert
-        assert_eq!(dismissals.into_iter().collect::<Vec<_>>(), [(thread, 30)]);
+        let dismissals: BTreeMap<_, _> =
+            snapshots.into_iter().map(|snapshot| (snapshot.summary.id, snapshot.dismissed_at)).collect();
+        assert_eq!(dismissals, BTreeMap::from([(thread, Some(30)), (other, None)]));
     }
 
     #[test]

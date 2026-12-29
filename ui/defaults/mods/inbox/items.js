@@ -37,7 +37,7 @@ export function listedThreads(threads, held) {
 
 // How many threads need the operator.
 export function countOf(threads, held) {
-  return listedThreads(threads, held).filter((thread) => openCount(thread, held) > 0).length;
+  return threads.filter((thread) => !isDismissed(thread) && openCount(thread, held) > 0).length;
 }
 
 // Whether a read of the Inbox after the answer `row` ended shows a change of its thread. `before` is the thread as
@@ -86,9 +86,15 @@ export function subjectOf(thread, info) {
   return issue ? { project, issue } : null;
 }
 
-// The web page of each issue of `project` that the factory lists, by the issue's key.
-export function issuePages(issues, project) {
-  return new Map(issues.filter((issue) => issue.url && issue.project === project).map(({ issue, url }) => [issue, url]));
+// The web page of each issue that the factory lists, by the issue's key, for each project.
+export function issuePages(issues) {
+  const pages = new Map();
+  for (const { project, issue, url } of issues) {
+    if (!url) continue;
+    if (!pages.has(project)) pages.set(project, new Map());
+    pages.get(project).set(issue, url);
+  }
+  return pages;
 }
 
 const CODE = /(^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S]))|(`+)(?!`)[\s\S]*?[^`]\3(?!`))/m;

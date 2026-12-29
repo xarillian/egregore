@@ -513,6 +513,22 @@ mod tests {
     }
 
     #[test]
+    fn an_engagement_recorded_without_a_board_counts_for_the_board_of_its_thread() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let opened = sample_thread(&store, "acme", "Opened").summary.id;
+        let without_board =
+            NewEngagementEvent { board_id: None, ..engagement(EngagementKind::ThreadOpened, &opened, "acme") };
+
+        // Execute
+        store.record_engagement(&[without_board]).expect("record");
+
+        // Assert
+        let events = store.read_attention_since(Cursor::START, 10).expect("events");
+        assert_eq!(events[0].board_id, Some(BoardId::parse("acme").expect("board")));
+    }
+
+    #[test]
     fn attention_log_prunes_only_old_high_frequency_rows() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
@@ -1079,10 +1095,10 @@ mod tests {
         // Assert
         assert_eq!(s_plain.recent_reply_count, 1);
         assert_eq!(s_plain.pinned, egregore_divining_rank::FlagState::Present);
-        assert_eq!(s_plain.dismissed, egregore_divining_rank::FlagState::Absent);
+        assert_eq!(s_plain.dismissed_at, None);
         assert_eq!(s_plain.snoozed, egregore_divining_rank::FlagState::Absent);
         assert_eq!(s_plain.unresolved_mention, egregore_divining_rank::FlagState::Absent);
-        assert_eq!(s_body.dismissed, egregore_divining_rank::FlagState::Present);
+        assert_eq!(s_body.dismissed_at, Some(261));
         assert_eq!(s_body.unresolved_mention, egregore_divining_rank::FlagState::Present);
         assert_eq!(s_title.snoozed, egregore_divining_rank::FlagState::Present);
         assert_eq!(s_title.unresolved_mention, egregore_divining_rank::FlagState::Present);

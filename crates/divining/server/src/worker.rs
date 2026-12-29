@@ -515,7 +515,7 @@ fn publish_verdict(store: &DiviningStore, events: &broadcast::Sender<ThreadEvent
 }
 
 /// Ranks the threads of `board_id` (every board when `None`) that `filter` admits, as of `now_epoch_secs`, and marks
-/// when the operator last read and dismissed each one.
+/// when the operator last read each one.
 ///
 /// # Errors
 ///
@@ -531,11 +531,9 @@ pub fn compute_ranked_feed(
     let signals = store.attention_signals()?;
     let active = store.active_weights()?;
     let reads = store.operator_reads()?;
-    let dismissals = store.dismissal_times()?;
     let mut ranked = rank(&snapshots, &signals, &active.weights, now_epoch_secs);
     for thread in &mut ranked {
         thread.read_at = reads.get(&thread.summary.id).copied();
-        thread.dismissed_at = dismissals.get(&thread.summary.id).copied();
     }
     Ok(ranked)
 }

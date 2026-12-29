@@ -27,7 +27,10 @@ const MERGED_ROWS = 14;
 const NARROW = 900;
 const LIST_HEIGHT = 230;
 const ONE_ROW_BAR = 60;
+// The window and the undo bar leave 21 px below a float, and the page wants 10 above its answer bar.
+const EXTRA_FLOAT_GAP = 11;
 
+const minuteOf = (time) => Math.floor(time / 60_000);
 const zoomed = (size) => size / (settings().zoom || 1);
 
 class PageCount {
@@ -45,9 +48,7 @@ class PageCount {
       const listed = threads.find(({ id }) => id === row.thread);
       if (listed) this.before.set(row.thread, listed);
     }
-    const count = countOf(threads, this.held) || null;
-    if (count !== this.count) setPageCount(count);
-    this.count = count;
+    setPageCount(countOf(threads, this.held) || null);
     return div();
   }
 
@@ -82,7 +83,7 @@ class InboxPage {
     cx.timer.every(TICK, (cx) => {
       this.afterDraw(cx);
       this.readMoreMerged(cx);
-      if (Math.floor(Date.now() / 60_000) !== this.drawnMinute) cx.notify();
+      if (minuteOf(Date.now()) !== minuteOf(this.now)) cx.notify();
     });
     this.listen(cx);
   }
@@ -118,20 +119,19 @@ class InboxPage {
     for (const attachment of this.held.keys()) this.locked.delete(attachment);
     const threads = listedThreads(this.threads, this.held);
     this.follow(threads.map(({ id }) => id), now);
-    const { issues } = work();
-    this.items = threads.map((listed) => this.itemOf(listed, issues));
+    this.pages = issuePages(work().issues);
+    this.items = threads.map((listed) => this.itemOf(listed));
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
   }
 
-  itemOf(listed, issues) {
+  itemOf(listed) {
     const info = thread(listed.id).thread;
     const subject = subjectOf(listed, info);
     return {
       thread: listed,
       info,
       subject,
-      pages: issuePages(issues, subject?.project),
-      held: this.held,
+      pages: this.pages.get(subject?.project) ?? new Map(),
       open: openAttachments(info, this.held),
       asks: listed.unresolved_attachments > 0,
       replies: this.answers.filter((row) => row.thread === listed.id && row.action === "reply" && row.state === "waiting"),
@@ -447,7 +447,7 @@ class InboxPage {
     const now = Date.now();
     const pane = this.shownPane();
     this.takeKeyboard(pane);
-    if (this.item && !this.fields.has(this.item.thread.id)) this.fieldOf(this.item.thread.id, cx);
+    if (this.item) this.fieldOf(this.item.thread.id, cx);
     this.releaseFields();
     this.clearFloats();
     if (pane && this.ready) this.engagement.show(this.items.map(({ thread }) => thread), this.item?.thread ?? null, now);
@@ -469,10 +469,7 @@ class InboxPage {
 
   clearFloats() {
     const list = this.narrow ? { right: 0, bottom: LIST_HEIGHT } : { right: this.listWidth, bottom: 0 };
-    const clearance = { right: list.right, bottom: list.bottom + this.barHeight - 11 };
-    if (clearance.right === this.clearance?.right && clearance.bottom === this.clearance?.bottom) return;
-    this.clearance = clearance;
-    setFloatClearance(clearance);
+    setFloatClearance({ right: list.right, bottom: list.bottom + this.barHeight - EXTRA_FLOAT_GAP });
   }
 
   readMoreMerged(cx) {
@@ -529,7 +526,6 @@ class InboxPage {
 
   render(cx) {
     this.now = Date.now();
-    this.drawnMinute = Math.floor(this.now / 60_000);
     this.read();
     if (this.revealRow) {
       this.revealRow = false;

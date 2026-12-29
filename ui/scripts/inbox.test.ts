@@ -109,13 +109,13 @@ test("only issues of the thread's project with a page become links, and none in 
     { project: "acme/app", issue: "#4", url: "https://x/4" }, { project: "acme/app", issue: "#5", url: null },
     { project: "acme/other", issue: "#6", url: "https://y/6" },
   ];
-  const linked = (text: string) => linkIssues(text, issuePages(issues, "acme/app"));
+  const linked = (text: string) => linkIssues(text, issuePages(issues).get("acme/app"));
 
   expect(linked("#4, (#4) and #5, #6, #44")).toBe("[#4](https://x/4), ([#4](https://x/4)) and #5, #6, #44");
   for (const text of ["`#4`", "``a ` #4``", "```\n#4\n```", "~~~sh\n#4\n~~~", "```\n#4", "[#4](https://z)", "https://z/#4", "a#4"])
     expect(linked(text)).toBe(text);
   expect(linked("```\n#4\n```\n#4")).toBe("```\n#4\n```\n[#4](https://x/4)");
-  expect(linkIssues("#4", issuePages(issues, undefined))).toBe("#4");
+  expect(issuePages(issues).has(undefined)).toBe(false);
 });
 
 test("a title becomes Markdown only for a link, with its own marks kept as text", () => {

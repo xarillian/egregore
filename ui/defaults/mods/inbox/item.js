@@ -8,7 +8,7 @@ const DISABLED = 0.45;
 const COPY_WIDTH = 646;
 const CLEAR = "#00000000";
 
-export const monospace = () => settings().font_family ?? "JetBrains Mono";
+const monospace = () => settings().font_family ?? "JetBrains Mono";
 
 export function authorMark(t, role) {
   const mark = div().size(10).flex_none();
@@ -68,6 +68,9 @@ function markdown(id, text, pages) {
 
 const copy = (...children) => v_flex().w_full().max_w(COPY_WIDTH).mt(14).gap(10).text_size(17).children(children);
 
+// The text as a paragraph, or nothing when there is none.
+const prose = (id, text, pages) => (text ? [copy(markdown(id, text, pages))] : []);
+
 function header(t, item, page) {
   const { thread, subject, pages } = item;
   const reply = `from-${thread.id}`;
@@ -113,22 +116,21 @@ function askedOf(t, attachment, { pages }) {
   switch (attachment.kind) {
     case "file_request":
       return attachment.files.flatMap((file, index) => [
-        ...(file.reason ? [copy(markdown(`reason-${id}-${index}`, file.reason, pages))] : []),
+        ...prose(`reason-${id}-${index}`, file.reason, pages),
         fileDiff(t, `diff-${id}-${index}`, file),
       ]);
     case "spec_draft":
       return [copy(attachment.text === null ? "No spec is stored for this draft." : markdown(`spec-${id}`, attachment.text, pages))];
     case "poll":
-      return [attachment.question, attachment.why_now].flatMap((text, index) => text ? [copy(markdown(`poll-${id}-${index}`, text, pages))] : []);
+      return [...prose(`question-${id}`, attachment.question, pages), ...prose(`why-${id}`, attachment.why_now, pages)];
     default:
-      return [attachment.text, attachment.context].flatMap((text, index) => text ? [copy(markdown(`note-${id}-${index}`, text, pages))] : []);
+      return [...prose(`note-${id}`, attachment.text, pages), ...prose(`context-${id}`, attachment.context, pages)];
   }
 }
 
-// An answer that waits for the end of its undo time.
-function waitingAnswer(t, row, page) {
-  return h_flex().mt(16).gap(8).items_center()
-    .child(div().font_semibold().child(answerName(row)))
+// What marks an answer or a reply until its undo time ends.
+function waits(t, row, page, name = []) {
+  return h_flex().gap(8).items_center().children(name)
     .child(div().text_color(t.muted).child("waits"))
     .child(textButton(t, `undo-${row.id}`, { label: "Undo", state: page.state }, (cx) => page.undo(row, cx)));
 }
@@ -137,6 +139,10 @@ export function answerButtons(t, place, attachment, page, thread, fill) {
   return choicesOf(attachment).map((choice, index) =>
     textButton(t, `${place}-${attachment.id}-${index}`, { ...choice, fill, state: page.state },
       (cx) => page.answer(thread, attachment, choice, cx)));
+}
+
+export function dismissButton(t, place, page, thread, fill) {
+  return textButton(t, `${place}-dismiss-${thread.id}`, { label: "Dismiss", fill, state: page.state }, (cx) => page.dismiss(thread, cx));
 }
 
 function optionCards(t, attachment, page, thread) {
@@ -152,9 +158,10 @@ function optionCards(t, attachment, page, thread) {
 
 // What stands under an attachment: its verdict, the answer that waits, or the ways to answer it here.
 function answerOf(t, attachment, item, page) {
-  const { thread, held, open } = item;
+  const { thread, open } = item;
   if (attachment.verdict) return [div().mt(16).text_color(t.muted).child(answerName({ action: attachment.verdict.verdict, choice: attachment.verdict.choice }))];
-  if (held.has(attachment.id)) return [waitingAnswer(t, held.get(attachment.id), page)];
+  const row = page.held.get(attachment.id);
+  if (row) return [waits(t, row, page, [div().font_semibold().child(answerName(row))]).mt(16)];
   if (attachment.kind === "poll") return [optionCards(t, attachment, page, thread)];
   // With one question the bar holds its buttons.
   return open.length > 1 ? [h_flex().mt(16).gap(8).children(answerButtons(t, "here", attachment, page, thread))] : [];
@@ -171,8 +178,7 @@ function talk(t, item, page) {
   if (!info.messages.length && !replies.length) return [];
   const said = info.messages.map((message) => saying(t, message.author_role, markdown(`said-${message.id}`, message.body, pages)));
   const waiting = replies.map((row) => saying(t, "operator", markdown(`sent-${row.id}`, row.text, pages), [
-    h_flex().mt(4).gap(8).items_center().child(div().text_color(t.muted).child("waits"))
-      .child(textButton(t, `undo-${row.id}`, { label: "Undo", state: page.state }, (cx) => page.undo(row, cx))),
+    waits(t, row, page).mt(4),
   ]));
   return [v_flex().w_full().max_w(COPY_WIDTH).mt(16).gap(10).children([...said, ...waiting])];
 }
@@ -184,7 +190,7 @@ export function itemPage(t, item, page) {
   return [
     header(t, item, page),
     title(item, page.narrow),
-    ...(thread.body ? [copy(markdown(`body-${thread.id}`, thread.body, pages))] : []),
+    ...prose(`body-${thread.id}`, thread.body, pages),
     ...asked((attachment) => attachment.kind !== "poll"),
     ...(info ? talk(t, item, page) : []),
     ...asked((attachment) => attachment.kind === "poll"),
@@ -207,6 +213,6 @@ export function answerBar(t, item, page) {
     .px(page.narrow ? 20 : Math.max(32, (page.feedWidth - 756) / 2))
     .when(page.narrow, (el) => el.flex_wrap())
     .when(inBar, (el) => el.children(answerButtons(t, "bar", open[0], page, thread)))
-    .when(!asks, (el) => el.child(textButton(t, `bar-dismiss-${thread.id}`, { label: "Dismiss", state: page.state }, (cx) => page.dismiss(thread, cx))))
+    .when(!asks, (el) => el.child(dismissButton(t, "bar", page, thread)))
     .child(replyField(t, item, page));
 }

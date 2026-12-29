@@ -35,11 +35,7 @@ fn with_a_runtime_dir(name: &str) {
 }
 
 fn daemon_with(threads: &[(&str, &str)]) -> crate::daemon::fake::FakeDaemon {
-    let mut daemon = crate::daemon::fake::FakeDaemon::default();
-    daemon.answers().threads =
-        threads.iter().map(|&(id, title)| crate::daemon::fake::FakeThread::new(id, title)).collect();
-    daemon.start();
-    daemon
+    inbox_daemon(threads.iter().map(|&(id, title)| FakeThread::new(id, title)).collect())
 }
 
 fn open_probe(
@@ -100,34 +96,25 @@ fn a_mod_reads_as_many_merged_pull_requests_as_it_asks_for_each_time() {
 
 #[gpui::test]
 fn mod_reads_merged(cx: &mut gpui::TestAppContext) {
-    use egregore_client::MergedPullRequest;
     use serde_json::json;
     if !running_alone("mod_reads_merged") {
         return;
     }
     // Setup
     let daemon = daemon_with(&[]);
-    daemon.answers().merged = [7, 6, 5]
-        .map(|number| MergedPullRequest {
-            project: "acme/app".into(),
-            number,
-            title: format!("Change {number}"),
-            url: format!("https://github.com/acme/app/pull/{number}"),
-            merged_at: number,
-        })
-        .into();
+    daemon.answers().merged = merged(3);
 
     // Execute
     let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": [], "merged": [1, 14] })));
-    let one = until(cx, "probe.merged.1", "/pull_requests/0/number", json!(7));
-    let all = until(cx, "probe.merged.14", "/pull_requests/2/number", json!(5));
+    let one = until(cx, "probe.merged.1", "/pull_requests/0/number", json!(3));
+    let all = until(cx, "probe.merged.14", "/pull_requests/2/number", json!(1));
 
     // Assert
     assert_eq!(all["pull_requests"].as_array().map(Vec::len), Some(3));
     assert_eq!(
         one,
-        json!({ "running": true, "error": null, "pull_requests": [{ "project": "acme/app", "number": 7,
-            "title": "Change 7", "url": "https://github.com/acme/app/pull/7", "merged_at": 7000 }] })
+        json!({ "running": true, "error": null, "pull_requests": [{ "project": "acme/app", "number": 3,
+            "title": "Change 3", "url": "https://github.com/acme/app/pull/3", "merged_at": 3000 }] })
     );
 }
 
