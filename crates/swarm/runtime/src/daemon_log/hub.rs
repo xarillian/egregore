@@ -76,20 +76,14 @@ impl LogHub {
 
 #[cfg(test)]
 mod tests {
-    use egregore_contracts::{LogBlock, LogRecord, LogTone};
+    use egregore_contracts::{LogRecord, LogTone};
 
     use super::LogHub;
 
     fn sample(text: &str) -> LogRecord {
         LogRecord {
-            seq: 0,
             timestamp: "2026-12-19T01:00:00-06:00".to_owned(),
-            verb: "pass".to_owned(),
-            text: text.to_owned(),
-            sentences: vec![text.to_owned()],
-            tone: LogTone::Quiet,
-            block: LogBlock::None,
-            next_pass: None,
+            ..LogRecord::sentence(LogTone::Quiet, "pass", text.to_owned())
         }
     }
 

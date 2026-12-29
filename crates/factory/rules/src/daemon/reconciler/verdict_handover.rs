@@ -110,7 +110,7 @@ mod tests {
     use crate::daemon::effect::{Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::{HoldReason, SlotUse};
-    use crate::daemon::world::testing::{empty_project, fingerprint_factory_work, passed_pr};
+    use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorldDiff, WorldSnapshot,
         WorldView,
@@ -266,11 +266,7 @@ mod tests {
             pr_number: 106,
             head_sha: "abc123".to_owned(),
             status: CommitStatus {
-                verdict: StatusVerdict {
-                    state: state.to_owned(),
-                    description: description.to_owned(),
-                    creator: Some("github-actions[bot]".to_owned()),
-                },
+                verdict: ci_verdict(state, description),
                 target_url: target_url.to_owned(),
                 created_at_epoch_secs: 0,
             },

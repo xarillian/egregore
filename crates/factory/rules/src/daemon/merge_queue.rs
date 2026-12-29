@@ -267,7 +267,7 @@ mod tests {
     use crate::daemon::effect::{Effect, EffectKind, Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::{HoldReason, SlotUse};
-    use crate::daemon::world::testing::{empty_project, fingerprint_factory_work, passed_pr};
+    use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
         SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
@@ -291,11 +291,7 @@ mod tests {
     /// Factory pull request that passed review triage, targets `main`, and merges cleanly.
     fn candidate(number: u64) -> OpenPullRequest {
         OpenPullRequest {
-            review_triage: Some(StatusVerdict {
-                state: "success".to_owned(),
-                description: "Pass".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
-            }),
+            review_triage: Some(ci_verdict("success", "Pass")),
             ..passed_pr(number, &format!("egregore/issue-{number}"))
         }
     }
@@ -483,11 +479,7 @@ mod tests {
 
     #[test]
     fn an_approved_pull_request_whose_head_ci_failed_or_is_unfinished_neither_merges_nor_updates() {
-        let approved = StatusVerdict {
-            state: "success".to_owned(),
-            description: "Approved by the maintainer".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
-        };
+        let approved = ci_verdict("success", "Approved by the maintainer");
         let failed = HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/7".to_owned(),
@@ -529,11 +521,7 @@ mod tests {
     #[test]
     fn updating_an_approved_branch_records_its_approval_and_requests_reapproval_when_new_head_lands() {
         let approved = OpenPullRequest {
-            review_triage: Some(StatusVerdict {
-                state: "success".to_owned(),
-                description: "Approved by the maintainer".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
-            }),
+            review_triage: Some(ci_verdict("success", "Approved by the maintainer")),
             ..candidate(7)
         };
         let intents = step(project(vec![approved], &[]));
@@ -565,13 +553,7 @@ mod tests {
 
     #[test]
     fn held_pending_unchecked_blocked_conflicting_and_discussed_pull_requests_are_skipped_for_the_next_oldest() {
-        let verdict = |state: &str| {
-            Some(StatusVerdict {
-                state: state.to_owned(),
-                description: String::new(),
-                creator: Some("github-actions[bot]".to_owned()),
-            })
-        };
+        let verdict = |state: &str| Some(ci_verdict(state, ""));
         let skipped = [
             OpenPullRequest { review_triage: verdict("failure"), ..candidate(5) },
             OpenPullRequest { review_triage: verdict("pending"), ..candidate(5) },

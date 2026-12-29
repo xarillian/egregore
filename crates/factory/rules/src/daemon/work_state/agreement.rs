@@ -12,7 +12,7 @@ use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
-use crate::daemon::world::testing::empty_project;
+use crate::daemon::world::testing::{ci_verdict, empty_project};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
     ProjectWorld, REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
@@ -23,8 +23,8 @@ use crate::labels::Priority;
 use crate::ports::{
     AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus,
     DaemonPollingState, ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest,
-    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
-    TerminalActivity, TerminalInfo,
+    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 
 const NOW: u64 = 10_000;
@@ -167,11 +167,7 @@ impl Lints {
             Self::Failed => ("failure", "Lints failed: comments"),
             Self::Held => ("pending", "Held for the operator: comments"),
         };
-        let verdict = StatusVerdict {
-            state: state.to_owned(),
-            description: description.to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
-        };
+        let verdict = ci_verdict(state, description);
         Some(CommitStatus { verdict, target_url: "https://ci.example/2".to_owned(), created_at_epoch_secs: 100 })
     }
 }
@@ -419,11 +415,7 @@ fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullReque
             Ci::Superseded => failure(true),
             Ci::Cancelled => HeadCi::Other("cancelled".to_owned()),
         },
-        review_triage: pull.verdict.map(|state| StatusVerdict {
-            state: state.to_owned(),
-            description: "Classifier held diff".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
-        }),
+        review_triage: pull.verdict.map(|state| ci_verdict(state, "Classifier held diff")),
         body: with_marker("", &fingerprint(number)),
         label_actors: Vec::new(),
         mergeable: pull.mergeable,
