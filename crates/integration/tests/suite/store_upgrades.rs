@@ -6,6 +6,7 @@ use egregore_contracts::DaemonPollingState;
 use egregore_divining_domain::RankWeights;
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::daemon::effect::{AppliedEffect, failed_judgement_key};
 use egregore_factory_rules::ports::{LedgerStore, RepoId, StateStore, StatusSource};
 use egregore_swarm_store::SwarmStore;
 use egregore_test_support::temp_socket_dir;
@@ -19,6 +20,7 @@ DROP TABLE pull_request_fingerprints;
 DROP INDEX triage_verdicts_head;
 ALTER TABLE triage_verdicts DROP COLUMN description;
 ALTER TABLE verdict_handovers DROP COLUMN source;
+ALTER TABLE daemon_actions DROP COLUMN detail;
 DROP TABLE issue_steps;
 DROP TABLE step_changes;
 DROP TABLE usage_limits;
@@ -47,6 +49,7 @@ DELETE FROM schema_migrations WHERE (component = 'ledger' AND version > 3)
 const OLDER_ROWS: &str = "
 INSERT INTO daemon_state (id, polling, updated_at) VALUES (1, 0, 100);
 INSERT INTO waits VALUES ('acme/app', '#7', 'no free slot', '2026-12-22T09:00:00Z');
+INSERT INTO daemon_actions VALUES ('review-judgement', 'acme/app pull request 7', 'sha-7 failed', 100);
 INSERT INTO triage_verdicts (kind, repo, target_number, head_sha, verdict, reasons_json, classifiers_json)
     VALUES ('review', 'acme/app', 7, 'sha-7', 'action_required', '[\"Touches a guardrail\"]', '[]');
 INSERT INTO verdict_handovers (repo, pr_number, head_sha, state, description)
@@ -88,6 +91,9 @@ fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_verdicts_learned_w
     let handed_over = ledger.handed_over_verdict(&repo, 7, "sha-7").expect("hand-over").expect("kept");
     assert_eq!(handed_over.source, StatusSource::Forge(None));
     assert_eq!(ledger.pull_request_fingerprints(&repo).expect("fingerprints"), []);
+    let failed = failed_judgement_key(&repo, 7, "sha-7");
+    let kept = AppliedEffect { event: failed.event, applied_at: 100, detail: None };
+    assert_eq!(ledger.applied_effects(failed.kind, &failed.subject).expect("effects"), [kept]);
     let weights = divining.active_weights().expect("weights");
     assert_eq!((weights.weights, weights.rationale.as_str()), (learned, "urgent threads opened first"));
     assert_eq!(divining.held_answers().expect("held answers"), []);

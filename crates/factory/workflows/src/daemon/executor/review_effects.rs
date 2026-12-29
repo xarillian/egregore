@@ -25,9 +25,10 @@ impl Executor<'_> {
         cause: JudgementCause,
     ) -> Outcome<Applied> {
         let judged = self.judge_and_post(repo, pr_number, head_sha, cause);
-        if judged.is_err() {
+        if let Err(failure) = &judged {
             let key = failed_judgement_key(repo, pr_number, head_sha);
-            attempt("record failed judgement", self.deps.ledger.renew_effect(&key, self.now_epoch_secs))?;
+            let reason = failure.error.to_string();
+            attempt("record failed judgement", self.deps.ledger.renew_effect(&key, self.now_epoch_secs, &reason))?;
         }
         judged
     }
@@ -55,6 +56,8 @@ impl Executor<'_> {
             return Ok(Applied::Paused);
         }
         let stored = attempt("store review verdict", store_judgement(self.deps.ledger, repo, &judgement))?;
+        let failed = failed_judgement_key(repo, pr_number, head_sha);
+        attempt("forget failed judgement", self.deps.ledger.forget_effect(&failed))?;
         self.log(&DaemonEvent::ReviewJudged { repo, pr_number, verdict: &stored })?;
         self.post(project, &judgement.pr, &stored)?;
         Ok(Applied::Done)
@@ -85,7 +88,7 @@ impl Executor<'_> {
         let tip = forge.branch_head_sha(&config.default_branch)?;
         git.check_out_tip(&clone, path, &config.default_branch, &tip)?;
         let rules = ProjectConfig::load_layered(&clone, &self.config.defaults)?;
-        let model = (self.deps.decision_model)(&rules)?;
+        let model = (self.deps.decision_model)(&rules).map_err(|error| point_to_checkout(error, project, &rules))?;
         let deps = ReviewDeps {
             forge: *forge,
             tracker: *tracker,
@@ -115,4 +118,18 @@ impl Executor<'_> {
         self.log(&DaemonEvent::CallFailed { repo: Some(&project.repo), call: "post review verdict", error: &error })?;
         attempt("record effect", self.deps.ledger.record_effect(&key, self.now_epoch_secs))
     }
+}
+
+/// Adds to `error`, why the decision model of `rules` cannot be made, that the project's checkout names another one.
+/// Startup asks for the key of the model that the checkout names.
+fn point_to_checkout(error: Error, project: &ProjectHandle<'_>, rules: &ProjectConfig) -> Error {
+    let Error::Config(reason) = &error else { return error };
+    if project.config.classifier == rules.classifier {
+        return error;
+    }
+    Error::Config(format!(
+        "{reason} First update the checkout at {}: its [classifier] differs from the one on `{}`.",
+        project.path.display(),
+        project.config.default_branch
+    ))
 }

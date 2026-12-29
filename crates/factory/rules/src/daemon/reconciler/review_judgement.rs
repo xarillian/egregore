@@ -1,6 +1,5 @@
 //! Has the daemon judge each pull request head whose CI passed, and post the verdicts it stored.
 
-use crate::config::ForgeKind;
 use crate::daemon::effect::Intent;
 use crate::daemon::world::{HoldRelease, ProjectWorld, WorldView};
 use crate::ports::{HeadCi, OpenPullRequest, StatusVerdict};
@@ -49,20 +48,28 @@ pub(crate) fn judgement_due(project: &ProjectWorld, pr: &OpenPullRequest) -> Opt
         (Some(verdict), _) if verdict.passed() => None,
         // An approval passes review triage whatever CI says.
         (Some(_), Some(HoldRelease::Approved)) => Some(JudgementCause::Released(HoldRelease::Approved)),
-        // GitLab fails a pipeline on the hold's own status, and only a head whose CI passed was held.
-        (Some(_), Some(HoldRelease::Labelled)) => {
-            (ci_passed || project.forge == ForgeKind::GitLab).then_some(JudgementCause::Released(HoldRelease::Labelled))
-        }
+        (Some(_), Some(HoldRelease::Labelled)) => ci_passed.then_some(JudgementCause::Released(HoldRelease::Labelled)),
         (Some(_), None) => None,
     }
 }
 
+/// Returns each open pull request of `project` that still waits for a judgement the daemon failed to make, and the
+/// reason of the last failure.
+#[must_use]
+pub fn failed_judgements<'a>(world: &WorldView<'a>, project: &'a ProjectWorld) -> Vec<(&'a OpenPullRequest, &'a str)> {
+    due_judgements(project)
+        .filter_map(|(pr, _)| Some((pr, world.failed_judgement(&project.repo, pr)?.reason.as_deref()?)))
+        .collect()
+}
+
+fn due_judgements(project: &ProjectWorld) -> impl Iterator<Item = (&OpenPullRequest, JudgementCause)> {
+    let open_prs = project.open_prs.as_ref().into_iter().flatten();
+    open_prs.filter_map(|pr| Some((pr, judgement_due(project, pr)?)))
+}
+
 fn next_judgement(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
-    let open_prs = project.open_prs.as_ref().map(Vec::as_slice).unwrap_or_default();
-    open_prs
-        .iter()
-        .filter_map(|pr| Some((pr, judgement_due(project, pr)?)))
-        .min_by_key(|(pr, _)| (world.failed_judgement_at(&project.repo, pr), pr.number))
+    due_judgements(project)
+        .min_by_key(|(pr, _)| (world.failed_judgement(&project.repo, pr).map(|failed| failed.failed_at), pr.number))
         .map(|(pr, cause)| Intent::judge_review(project.repo.clone(), pr.number, pr.head_sha.clone(), cause))
         .into_iter()
         .collect()

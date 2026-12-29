@@ -28,7 +28,7 @@ pub use issue_return::IssueReturn;
 pub use lint_holds::LintHolds;
 pub use resume_stopped::ResumeStopped;
 pub(crate) use review_judgement::judgement_due;
-pub use review_judgement::{JudgementCause, ReviewJudgement};
+pub use review_judgement::{JudgementCause, ReviewJudgement, failed_judgements};
 pub use spec_handover::SpecHandover;
 pub(crate) use spec_handover::{DenialRoute, aeon_to_ask, denial, denial_route, handover_fingerprint, review_hold};
 pub use stacked_prs::StackedPullRequests;

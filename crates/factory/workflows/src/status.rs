@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::daemon::reconciler::forecast_dispatch;
+use egregore_factory_rules::daemon::reconciler::{failed_judgements, forecast_dispatch};
 use egregore_factory_rules::daemon::slots::{HarnessSlots, RoleSlots, harness_slots, role_slots};
 use egregore_factory_rules::daemon::stall::{assess, format_duration, pull_request_state};
 use egregore_factory_rules::daemon::triage_runs::failed_review_runs;
@@ -20,6 +20,7 @@ use egregore_factory_rules::ports::{
     AgentStage, CommitMessage, DaemonPollingState, FailedTriageRun, HeldMessage, IssueId, OpenPullRequest, RepoId,
     Stage, StopProgress, StopRequest, TerminalInfo,
 };
+use egregore_factory_rules::text::one_line;
 
 /// Order of agents in the pass summary; agents without a stage come after these.
 const STAGE_ORDER: [AgentStage; 3] = [AgentStage::Spec, AgentStage::Implement, AgentStage::Repair];
@@ -47,6 +48,7 @@ pub struct ProjectStatus {
     pub held: Vec<WaitingMessage>,
     /// The repository's failed Egregore workflow runs, newest first.
     pub failed_runs: Vec<FailedTriageRun>,
+    pub unjudged: Vec<UnjudgedPullRequest>,
     /// `None` when the issues could not be read, so nothing can be counted.
     pub pickup: Option<PickupLine>,
     pub outlook: ProjectOutlook,
@@ -75,6 +77,13 @@ pub struct IssueWait {
 pub enum PickupLine {
     Passing(usize),
     Missing,
+}
+
+/// Pull request whose head the daemon failed to judge, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnjudgedPullRequest {
+    pub number: u64,
+    pub reason: String,
 }
 
 /// Message the daemon holds for an idle agent until its harness has a slot, and how long it has waited.
@@ -198,6 +207,7 @@ fn project_status(
         stalled: stalled_issues(project, &agents, deps)?,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
+        unjudged: unjudged(project, view),
         pickup: config.and_then(|config| pickup_line(project, config)),
         outlook: ProjectOutlook::new(project, agents.into_iter(), view, (forecast, states, polling)),
     })
@@ -221,6 +231,13 @@ fn in_progress(
             step: state.step,
             waits: state.conditions_while(polling).iter().map(|c| IssueWait::new(c, now_epoch_secs)).collect(),
         })
+        .collect()
+}
+
+fn unjudged(project: &ProjectWorld, view: &WorldView<'_>) -> Vec<UnjudgedPullRequest> {
+    failed_judgements(view, project)
+        .into_iter()
+        .map(|(pr, reason)| UnjudgedPullRequest { number: pr.number, reason: one_line(reason) })
         .collect()
 }
 
@@ -471,6 +488,8 @@ impl ProjectStatus {
         let branch = if self.default_branch_green { "green" } else { "red" };
         let mut lines = vec![format!("{repo} (default branch {branch})")];
         lines.extend(self.pickup.map(|pickup| format!("  {}", pickup.line(repo))));
+        let unjudged = self.unjudged.iter();
+        lines.extend(unjudged.map(|pr| format!("  Review triage failed on #{}: {}", pr.number, pr.reason)));
         section(&mut lines, "Agents", agents.iter().map(|agent| vec![agent.line()]));
         section(&mut lines, "In progress", self.in_progress.iter().map(|progress| vec![progress.line()]));
         section(&mut lines, "Held messages", self.held.iter().map(|held| vec![held.line()]));

@@ -195,6 +195,8 @@ pub struct EffectKey {
 pub struct AppliedEffect {
     pub event: String,
     pub applied_at: u64,
+    /// What the daemon recorded with the effect, such as why a judgement failed.
+    pub detail: Option<String>,
 }
 
 /// Agent launch parameters for an issue's spec or implementation, or for CI repair.

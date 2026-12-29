@@ -382,12 +382,18 @@ pub(super) struct GitLabCommitStatus {
     #[serde(default)]
     pub(super) name: String,
     pub(super) status: String,
+    #[serde(default)]
+    pub(super) allow_failure: bool,
     pub(super) description: Option<String>,
     pub(super) target_url: Option<String>,
     pub(super) created_at: String,
 }
 
 impl GitLabCommitStatus {
+    pub(super) fn fails_its_pipeline(&self) -> bool {
+        !self.allow_failure && matches!(self.status.as_str(), "failed" | "canceled")
+    }
+
     pub(super) fn into_commit_status(self) -> Result<CommitStatus> {
         let created_at_epoch_secs =
             crate::http::forge_epoch_secs(&format_args!("status {}", self.id), &self.created_at)?;
@@ -441,6 +447,7 @@ pub(super) struct GitLabLabelEvent {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GitLabPipeline {
+    pub(super) id: u64,
     pub(super) sha: Option<String>,
     pub(super) status: String,
     pub(super) web_url: String,
@@ -454,22 +461,17 @@ impl GitLabPipeline {
         self.epoch_secs(self.updated_at.as_deref().unwrap_or(&self.created_at))
     }
 
-    /// Returns the pipeline when it passed or failed, and `None` when it ended another way or still runs.
-    pub(super) fn finished_run(&self) -> Result<Option<FinishedRun>> {
-        let outcome = match self.status.as_str() {
-            "success" => RunOutcome::Passed,
-            "failed" => RunOutcome::Failed,
-            _ => return Ok(None),
-        };
-        let Some(head_sha) = self.sha.clone() else {
-            return Err(Error::Forge(format!("pipeline {} names no commit", self.web_url)));
-        };
-        Ok(Some(FinishedRun {
+    pub(super) fn commit(&self) -> Result<&str> {
+        self.sha.as_deref().ok_or_else(|| Error::Forge(format!("pipeline {} names no commit", self.web_url)))
+    }
+
+    pub(super) fn finished_run(&self, sha: &str, outcome: RunOutcome) -> Result<FinishedRun> {
+        Ok(FinishedRun {
             outcome,
-            head_sha,
+            head_sha: sha.to_owned(),
             started_at_epoch_secs: self.epoch_secs(&self.created_at)?,
             finished_at_epoch_secs: self.finished_at_epoch_secs()?,
-        }))
+        })
     }
 
     fn epoch_secs(&self, at: &str) -> Result<u64> {

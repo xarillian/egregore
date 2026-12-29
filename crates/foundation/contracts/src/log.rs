@@ -79,3 +79,22 @@ pub trait StructuredLog {
     /// Returns the path of the log file, or `None` when this log writes to the console alone.
     fn path(&self) -> Option<&Path>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{LogBlock, LogRecord, LogTone};
+
+    #[test]
+    fn a_record_of_one_sentence_shows_it_in_the_panel_and_in_the_log_file() {
+        // Setup
+        let sentence = "Kept the last valid machine config.".to_owned();
+
+        // Execute
+        let record = LogRecord::sentence(LogTone::Warning, "kept", sentence.clone());
+
+        // Assert
+        assert_eq!((record.verb.as_str(), record.tone, record.block), ("kept", LogTone::Warning, LogBlock::None));
+        assert_eq!(record.text, sentence);
+        assert_eq!(record.sentences, [sentence]);
+    }
+}

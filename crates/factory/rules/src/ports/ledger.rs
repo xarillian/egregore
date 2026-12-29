@@ -311,13 +311,19 @@ pub trait LedgerStore: StateStore {
     /// Returns [`crate::error::Error::Database`] on write failure.
     fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()>;
 
-    /// Records the effect named by `key` as [`Self::record_effect`] does, and moves the time of one already recorded to
-    /// `applied_at`.
+    /// Records the effect named by `key` with `detail`, and replaces the time and the detail of one already recorded.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on write failure.
-    fn renew_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()>;
+    fn renew_effect(&self, key: &EffectKey, applied_at: u64, detail: &str) -> Result<()>;
+
+    /// Deletes the record of the effect named by `key`, if the ledger has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on write failure.
+    fn forget_effect(&self, key: &EffectKey) -> Result<()>;
 
     /// Returns every applied effect of `kind` on `subject`, oldest first.
     ///

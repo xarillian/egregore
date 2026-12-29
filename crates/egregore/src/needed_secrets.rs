@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use egregore_factory_rules::config::{ClassifierBackendKind, ForgeKind, SnagTarget, TrackerKind};
+use egregore_factory_rules::config::{ClassifierBackendKind, ForgeKind, ReviewRuns, SnagTarget, TrackerKind};
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model};
 use egregore_factory_rules::error::Result;
@@ -92,7 +92,7 @@ impl<'p> ProjectNeeds<'p> {
         needs.add_forge();
         needs.add_tracker();
         needs.add_snags();
-        if triages_with_jev(daemon_cfg, project) {
+        if triages_in_daemon(project) && decides_with_jev(daemon_cfg, project) {
             needs.add(&[Secret::TypesafeApiKey], "triages with Jev", Without::NoTriage);
         }
         needs
@@ -137,7 +137,11 @@ impl<'p> ProjectNeeds<'p> {
     }
 }
 
-fn triages_with_jev(daemon_cfg: &DaemonConfig, project: &LoadedProject) -> bool {
+fn triages_in_daemon(project: &LoadedProject) -> bool {
+    project.config.tracker.kind.triages_at_pickup() || project.config.review.runs == ReviewRuns::Daemon
+}
+
+fn decides_with_jev(daemon_cfg: &DaemonConfig, project: &LoadedProject) -> bool {
     let choice = choose_decision_model(None, &project.config.classifier, daemon_cfg.decision.as_ref());
     matches!(choice, Ok(DecisionChoice::Classifier(classifier)) if classifier.backend == ClassifierBackendKind::Jev)
 }
@@ -334,6 +338,29 @@ mod tests {
                 .starts_with("acme/widgets triages with Jev, but its triage will fail: TYPESAFE_API_KEY is not set"),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn jevs_key_is_needed_only_for_the_triage_that_the_daemon_runs() {
+        // Setup
+        let linear = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
+        let gitlab = "[tracker]\nkind = \"gitlab\"\n";
+        let asks_for_the_key = |forge: &str, tracker: &str, runs: &str| {
+            let manifest = format!("[forge]\nkind = \"{forge}\"\n{tracker}[review]\nruns = \"{runs}\"\n");
+            let needs = needed_secrets(&machine(""), &[project(&manifest)]);
+            needs.iter().any(|need| need.secret == Secret::TypesafeApiKey)
+        };
+
+        // Execute
+        let review_in_ci = [asks_for_the_key("gitlab", gitlab, "ci"), asks_for_the_key("github", linear, "ci")];
+        let review_in_daemon =
+            [asks_for_the_key("gitlab", gitlab, "daemon"), asks_for_the_key("github", linear, "daemon")];
+        let issues_at_pickup = asks_for_the_key("github", "", "ci");
+
+        // Assert
+        assert_eq!(review_in_ci, [false, false]);
+        assert_eq!(review_in_daemon, [true, true]);
+        assert!(issues_at_pickup, "the daemon triages the issues of a GitHub tracker");
     }
 
     #[test]

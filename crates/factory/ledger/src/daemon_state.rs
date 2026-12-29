@@ -19,13 +19,24 @@ impl SqliteLedger {
             .db()
     }
 
-    pub(crate) fn do_renew_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
+    pub(crate) fn do_renew_effect(&self, key: &EffectKey, applied_at: u64, detail: &str) -> Result<()> {
         let applied_at = epoch_to_sql(applied_at)?;
         self.conn
             .execute(
-                "INSERT INTO daemon_actions (kind, subject, event, applied_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (kind, subject, event) DO UPDATE SET applied_at = excluded.applied_at",
-                params![effect_kind_label(key.kind), key.subject, key.event, applied_at],
+                "INSERT INTO daemon_actions (kind, subject, event, applied_at, detail) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (kind, subject, event)
+                 DO UPDATE SET applied_at = excluded.applied_at, detail = excluded.detail",
+                params![effect_kind_label(key.kind), key.subject, key.event, applied_at, detail],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub(crate) fn do_forget_effect(&self, key: &EffectKey) -> Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM daemon_actions WHERE kind = ?1 AND subject = ?2 AND event = ?3",
+                params![effect_kind_label(key.kind), key.subject, key.event],
             )
             .db()?;
         Ok(())
@@ -46,16 +57,19 @@ impl SqliteLedger {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT event, applied_at FROM daemon_actions WHERE kind = ?1 AND subject = ?2 ORDER BY applied_at, event",
+                "SELECT event, applied_at, detail FROM daemon_actions
+                 WHERE kind = ?1 AND subject = ?2 ORDER BY applied_at, event",
             )
             .db()?;
         let rows = stmt
-            .query_map(params![effect_kind_label(kind), subject], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .query_map(params![effect_kind_label(kind), subject], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?))
+            })
             .db()?;
         let mut effects = Vec::new();
         for row in rows {
-            let (event, applied_at) = row.db()?;
-            effects.push(AppliedEffect { event, applied_at: sql_to_epoch(applied_at)? });
+            let (event, applied_at, detail) = row.db()?;
+            effects.push(AppliedEffect { event, applied_at: sql_to_epoch(applied_at)?, detail });
         }
         Ok(effects)
     }

@@ -152,7 +152,14 @@ impl CodeForge for GitLabAdapter {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/merge_requests/{}/pipelines?per_page=100", pr.number);
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        pipelines.iter().filter_map(|pipeline| pipeline.finished_run().transpose()).collect()
+        let mut finished = Vec::new();
+        for pipeline in &pipelines {
+            let sha = pipeline.commit()?;
+            if let Some(outcome) = self.pipeline_outcome(sha, pipeline)? {
+                finished.push(pipeline.finished_run(sha, outcome)?);
+            }
+        }
+        Ok(finished)
     }
 
     /// Returns no runs: GitLab runs triage in `.gitlab-ci.yml` pipelines, whose jobs the adapter does not read yet.

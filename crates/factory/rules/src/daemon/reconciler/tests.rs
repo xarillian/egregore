@@ -13,9 +13,9 @@ use crate::daemon::repair_fingerprint::RepairFingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::work_state::{Condition, Repair as WaitRepair, WorkState, state_of, work_states};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
-    ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
-    WorldSnapshot, WorldView,
+    FINGERPRINT_LABEL, FailedJudgement, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState,
+    Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec,
+    WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::world::{HeadReview, HoldRelease};
 use crate::daemon::{DaemonConfig, FailedLints, QueuedIssue, Stage, select_next_dispatch};
@@ -2533,15 +2533,14 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
 }
 
 #[test]
-fn a_labelled_fork_head_is_judged_despite_failed_ci_only_on_gitlab_where_the_hold_itself_fails_the_pipeline() {
+fn a_labelled_fork_head_is_judged_only_once_its_ci_passed() {
     // Setup
     let held =
         StatusVerdict { state: "failure".to_owned(), description: "Held".to_owned(), source: StatusSource::Ledger };
     let labelled = HeadReview { posted: Some(held.clone()), release: Some(HoldRelease::Labelled) };
-    let judged = |forge, ci| {
+    let judged = |ci| {
         let pr = OpenPullRequest { review_triage: Some(held.clone()), ci, ..open_pr(12, "contributor/fix", "main") };
         let project = ProjectWorld {
-            forge,
             review_runs: ReviewRuns::Daemon,
             head_reviews: Observed::Fresh(BTreeMap::from([(12, labelled.clone())])),
             ..project_with(repo("acme/app"), vec![pr], Observed::Skipped)
@@ -2553,17 +2552,12 @@ fn a_labelled_fork_head_is_judged_despite_failed_ci_only_on_gitlab_where_the_hol
         let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
         ReviewJudgement.reconcile(&view).len()
     };
-    let failed = HeadCi::Other("failed".to_owned());
 
     // Execute
-    let judgements = [
-        judged(ForgeKind::GitLab, failed.clone()),
-        judged(ForgeKind::GitHub, failed),
-        judged(ForgeKind::GitHub, HeadCi::Passed),
-    ];
+    let judgements = [judged(HeadCi::Other("failed".to_owned())), judged(HeadCi::Passed)];
 
     // Assert
-    assert_eq!(judgements, [1, 0, 1]);
+    assert_eq!(judgements, [0, 1]);
 }
 
 #[test]
@@ -2627,7 +2621,10 @@ fn a_head_the_daemon_failed_to_judge_goes_behind_the_others_and_the_oldest_failu
     let snapshot =
         WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
     let judged_after = |failures: &[(usize, u64)]| {
-        let failed = |&(index, at): &(usize, u64)| ((app.clone(), prs[index].number, prs[index].head_sha.clone()), at);
+        let failed = |&(index, failed_at): &(usize, u64)| {
+            let failure = FailedJudgement { failed_at, reason: None };
+            ((app.clone(), prs[index].number, prs[index].head_sha.clone()), failure)
+        };
         let ledger =
             LedgerSnapshot { failed_judgements: failures.iter().map(failed).collect(), ..LedgerSnapshot::default() };
         let (config, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
