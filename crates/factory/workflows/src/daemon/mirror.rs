@@ -14,6 +14,7 @@ use egregore_factory_rules::daemon::effect::{
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
+use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
     LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet,
@@ -159,6 +160,12 @@ pub fn observe_world(
     let mut snapshot = WorldSnapshot { projects: world_projects, terminals, current_hour, now_epoch_secs };
     let diff = WorldDiff::compute(&previous, &snapshot);
     let ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
+    if resources.includes(Resource::PickupIssues) {
+        let passing = read_pickup_issues(config, projects, deps, policy, (&snapshot, &diff, &ledger))?;
+        for (world, passing) in snapshot.projects.iter_mut().zip(passing) {
+            world.pickup_issues = passing;
+        }
+    }
     if resources.includes(Resource::TriageStatuses) {
         let statuses = read_triage_statuses(config, projects, deps, policy, (&snapshot, &diff, &ledger))?;
         for (world, statuses) in snapshot.projects.iter_mut().zip(statuses) {
@@ -189,6 +196,31 @@ fn report_read_errors(
             Ok(())
         }
     }
+}
+
+/// Reads which issues of the open pull requests that need a repair pass each project's `[pickup]`. It runs after the
+/// ledger, which holds the fingerprints that spare a pull request the check, and asks the tracker nowhere else.
+fn read_pickup_issues(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    policy: ReadPolicy,
+    (snapshot, diff, ledger): (&WorldSnapshot, &WorldDiff, &LedgerSnapshot),
+) -> Result<Vec<Observed<BTreeSet<IssueId>>>> {
+    let overlay = PassOverlay::default();
+    let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
+    let mut read = Vec::with_capacity(projects.len());
+    for (project, world) in projects.iter().zip(&snapshot.projects) {
+        let issues = issues_to_check(&view, world);
+        let mut errors = Vec::new();
+        read.push(if issues.is_empty() {
+            Observed::Fresh(issues)
+        } else {
+            record_slice("check issues against pickup", project.tracker.issues_passing_pickup(&issues), &mut errors)
+        });
+        report_read_errors(deps, policy, &project.repo, errors)?;
+    }
+    Ok(read)
 }
 
 /// Reads the `Review triage` status of each project's open pull request heads whose ready agent may not have heard the
@@ -361,6 +393,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         tracker: config.tracker.kind,
         default_branch_failure: Observed::Skipped,
         issues: Observed::Skipped,
+        pickup_issues: Observed::Skipped,
         closed_issues: Observed::Skipped,
         open_prs: Observed::Skipped,
         closed_prs: Observed::Skipped,
@@ -648,6 +681,7 @@ fn load_ledger_snapshot(
         nudges: load_nudges(deps, &snapshot.terminals)?,
         usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
         fingerprints: load_fingerprints(deps, snapshot)?,
+        pull_request_fingerprints: load_pull_request_fingerprints(deps, snapshot)?,
         handed_over_verdicts: pull_requests.handed_over_verdicts,
         reapproval_heads: pull_requests.reapproval_heads,
     })
@@ -688,6 +722,21 @@ fn load_fingerprints(
         let stored = deps.ledger.fingerprints(&project.repo, project.tracker);
         for (issue, fingerprint) in deps.check(Some(&project.repo), "read fingerprints", stored)? {
             fingerprints.insert((project.repo.clone(), issue), fingerprint);
+        }
+    }
+    Ok(fingerprints)
+}
+
+/// Reads the fingerprint stored for each pull request of every project.
+fn load_pull_request_fingerprints(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+) -> Result<BTreeMap<(RepoId, u64), Fingerprint>> {
+    let mut fingerprints = BTreeMap::new();
+    for ProjectWorld { repo, .. } in &snapshot.projects {
+        let stored = deps.ledger.pull_request_fingerprints(repo);
+        for (number, fingerprint) in deps.check(Some(repo), "read pull request fingerprints", stored)? {
+            fingerprints.insert((repo.clone(), number), fingerprint);
         }
     }
     Ok(fingerprints)

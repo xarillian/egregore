@@ -3,9 +3,10 @@ use std::collections::BTreeSet;
 use crate::config::CiConfig;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
+use crate::daemon::repair_fingerprint::repair_fingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
-use crate::daemon::work_state::{Condition, Repair};
+use crate::daemon::work_state::{Condition, Repair, issue_of_pull_request};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::daemon::{CiRepairCandidate, FailedLints};
 use crate::ports::{CommitStatus, HeadCi, OpenPullRequest, RepoId};
@@ -29,7 +30,7 @@ impl Reconciler for CiRepair {
         let mut ready_messages = Vec::new();
         let mut cold_launches = Vec::new();
         for candidate in repairs {
-            match world.fingerprinted_agent(&candidate.fingerprint) {
+            match world.fingerprinted_agent(candidate.fingerprint.as_fingerprint()) {
                 ImplementingAgent::Ready(terminal) => ready_messages.push((candidate, terminal)),
                 ImplementingAgent::Absent => cold_launches.push(candidate),
                 ImplementingAgent::Errored(_) | ImplementingAgent::Busy => {}
@@ -54,12 +55,12 @@ impl Reconciler for CiRepair {
             if !claimed_branches.insert((candidate.repo.clone(), candidate.head_ref.clone())) {
                 continue;
             }
-            let planned = world.launch_checkout(&candidate.repo, &candidate.fingerprint, &candidate.head_ref).and_then(
-                |checkout| {
+            let fingerprint = candidate.fingerprint.as_fingerprint();
+            let planned =
+                world.launch_checkout(&candidate.repo, fingerprint, &candidate.head_ref).and_then(|checkout| {
                     let entry = slots.take(world, Role::Implementation, &candidate.repo)?;
                     Ok((checkout.map(|c| c.path.clone()), entry))
-                },
-            );
+                });
             if let Ok((checkout, entry)) = planned {
                 intents.push(Intent::repair_ci(candidate, checkout, entry));
             }
@@ -95,6 +96,11 @@ pub(crate) fn ci_repair(
 ) -> Option<Result<CiRepairCandidate, Condition>> {
     let failed = failed_check(world, project, pr)?;
     Some(repair_of(world, project, pr, failed, busy))
+}
+
+/// Returns whether `pr`'s head has failed lints or failed CI that a repair takes, now or once a newer run ends.
+pub(crate) fn has_failed_check(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
+    failed_check(world, project, pr).is_some()
 }
 
 /// Returns the check to repair on `pr`'s head, failed lints before failed CI, or what keeps a failed one from repair.
@@ -149,7 +155,7 @@ fn repair_of(
     failed: Result<FailedCheck, Condition>,
     busy: &BTreeSet<(RepoId, String)>,
 ) -> Result<CiRepairCandidate, Condition> {
-    let fingerprint = world.pr_fingerprint(&project.repo, pr).ok_or(Condition::NoFingerprint)?;
+    let fingerprint = repair_fingerprint(world, project, pr)?;
     let failed = failed?;
     let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
     let starts_at = repair_starts_at(&project.ci, &failed);
@@ -173,12 +179,13 @@ fn repair_of(
         run_id: failed.run_id,
         failed_at_epoch_secs: failed.at_epoch_secs,
         attempt: attempts.saturating_add(1),
-        fingerprint: fingerprint.clone(),
+        fingerprint,
+        issue: issue_of_pull_request(world, project, pr),
         lints: failed.lints,
     })
 }
 
-/// Returns the fingerprinted pull requests in `project` whose head is due a repair. A repair of failed lints waits a
+/// Returns the pull requests in `project`'s filter whose head is due a repair. A repair of failed lints waits a
 /// pass when their report could not be read.
 fn due_repairs(
     world: &WorldView<'_>,

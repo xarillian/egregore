@@ -6,8 +6,8 @@ use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment,
-    RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
+    JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId,
+    ReportComment, RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 
@@ -237,6 +237,7 @@ impl CodeForge for GitLabAdapter {
                 body: mr.description.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable,
+                origin: PullRequestOrigin::of_repositories(mr.source_project_id, mr.target_project_id),
                 unresolved_threads: passed && self.has_unresolved_threads(mr.iid)?,
             });
         }

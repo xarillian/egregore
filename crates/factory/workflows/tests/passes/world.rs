@@ -1,7 +1,7 @@
 //! A factory of two projects held in memory, over a real ledger.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -242,6 +242,7 @@ impl Project {
             label_actors: Vec::new(),
             mergeable: Mergeability::Clean,
             approval: Approval::None,
+            origin: PullRequestOrigin::SameRepository,
             unresolved_threads: false,
         });
     }
@@ -346,6 +347,10 @@ impl IssueTracker for Tracker {
             Some(error) => Err(Error::Tracker(error.clone())),
             None => Ok(lock(&self.issues).clone()),
         }
+    }
+    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let open = lock(&self.issues);
+        Ok(open.iter().map(|issue| &issue.issue_id).filter(|id| issues.contains(id)).cloned().collect())
     }
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         Ok(Vec::new())

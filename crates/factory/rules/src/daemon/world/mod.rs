@@ -41,6 +41,7 @@ pub enum Resource {
     FailedRuns,
     TriageStatuses,
     LintReports,
+    PickupIssues,
 }
 
 impl Resource {
@@ -58,6 +59,7 @@ impl Resource {
             Self::FailedRuns => 1 << 9,
             Self::TriageStatuses => 1 << 10,
             Self::LintReports => 1 << 11,
+            Self::PickupIssues => 1 << 12,
         }
     }
 }
@@ -80,7 +82,8 @@ impl ResourceSet {
             | Resource::MergeState.bit()
             | Resource::FailedRuns.bit()
             | Resource::TriageStatuses.bit()
-            | Resource::LintReports.bit(),
+            | Resource::LintReports.bit()
+            | Resource::PickupIssues.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -89,7 +92,8 @@ impl ResourceSet {
             | Resource::OpenIssues.bit()
             | Resource::OpenPrs.bit()
             | Resource::Worktrees.bit()
-            | Resource::FailedRuns.bit(),
+            | Resource::FailedRuns.bit()
+            | Resource::PickupIssues.bit(),
     );
 
     /// Returns whether `resource` is included in this refresh set.
@@ -186,6 +190,9 @@ pub struct ProjectWorld {
     pub maintainer: String,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
+    /// The issues that pass `[pickup]` among those of
+    /// [`issues_to_check`](crate::daemon::repair_fingerprint::issues_to_check), read after the ledger.
+    pub pickup_issues: Observed<BTreeSet<IssueId>>,
     pub closed_issues: Observed<Vec<ClosedIssue>>,
     pub open_prs: Observed<Vec<OpenPullRequest>>,
     pub closed_prs: Observed<Vec<ClosedPullRequest>>,

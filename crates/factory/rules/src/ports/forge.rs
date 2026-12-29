@@ -104,6 +104,18 @@ pub enum PullRequestOrigin {
     Fork,
 }
 
+impl PullRequestOrigin {
+    /// Compares the IDs of the repositories the head and base branches live in. A missing ID reads as a fork, so a pull
+    /// request from a deleted fork is never taken for the repository's own.
+    #[must_use]
+    pub fn of_repositories(head: Option<u64>, base: Option<u64>) -> Self {
+        match (head, base) {
+            (Some(head), Some(base)) if head == base => Self::SameRepository,
+            _ => Self::Fork,
+        }
+    }
+}
+
 /// Pull request review entry used for maintainer sign-off detection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrReview {
@@ -377,6 +389,7 @@ pub struct OpenPullRequest {
     pub mergeable: Mergeability,
     /// Whether the maintainer approved the head commit.
     pub approval: Approval,
+    pub origin: PullRequestOrigin,
     /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
     /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
     pub unresolved_threads: bool,
