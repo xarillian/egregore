@@ -5,10 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use egregore_contracts::ContextLimit;
 use serde::Deserialize;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value, value};
 
-use super::{ConfigFile, Removal, Rewrite, has_nested};
+use super::{ConfigFile, Removal, Rewrite, has_nested, rename_key_in_place};
 use crate::aeon::AeonModelCandidate;
 use crate::error::{Error, Result};
 
@@ -238,31 +239,6 @@ fn rename_agents_demiurge(document: &mut DocumentMut) -> Result<Vec<String>> {
     Ok(vec!["Renamed [agents.demiurge] to [agents.aeon].".to_owned()])
 }
 
-/// Renames `old_key` to `new_key` in `table` while keeping the entry's position and comments intact.
-fn rename_key_in_place(table: &mut Table, old_key: &str, new_key: &str) {
-    let entries: Vec<(String, toml_edit::Key, Item)> = table
-        .iter()
-        .map(|(k, v)| {
-            let key = table.key(k).cloned().unwrap_or_else(|| toml_edit::Key::new(k));
-            (k.to_owned(), key, v.clone())
-        })
-        .collect();
-    let mut rebuilt = Table::new();
-    rebuilt.set_implicit(table.is_implicit());
-    rebuilt.set_dotted(table.is_dotted());
-    *rebuilt.decor_mut() = table.decor().clone();
-    for (name, old_k, item) in entries {
-        if name == old_key {
-            let mut renamed = toml_edit::Key::new(new_key);
-            *renamed.leaf_decor_mut() = old_k.leaf_decor().clone();
-            rebuilt.insert_formatted(&renamed, item);
-        } else {
-            rebuilt.insert_formatted(&old_k, item);
-        }
-    }
-    *table = rebuilt;
-}
-
 /// Replaces `value` with the string `new_value`, keeping the comments and spacing around it.
 fn set_preserving_decor(value: &mut Value, new_value: &str) {
     let decor = value.decor().clone();
@@ -344,6 +320,7 @@ fn harness_chain(demiurge: &OldDemiurge, harness: &str, defaults: &[&str]) -> Ve
         harness: harness.to_owned(),
         model: model.trim().to_owned(),
         mode: mode.map(str::trim).filter(|mode| !mode.is_empty()).map(str::to_owned),
+        context_limit: ContextLimit::Default,
     };
     match demiurge.models.get(harness) {
         Some(models) => models

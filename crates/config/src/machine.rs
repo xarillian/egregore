@@ -14,6 +14,7 @@ use egregore_contracts::xdg::xdg_path;
 
 use crate::aeon::{AeonConfig, InterfaceConfig};
 use crate::config::ManifestDefaults;
+use crate::context_limit::validate_context_limits;
 use crate::decision::DecisionConfig;
 use crate::environment::{AgentsConfig, require_machine_paths};
 use crate::error::{Error, Result};
@@ -98,6 +99,8 @@ pub struct HarnessPoolEntry {
     pub nighttime_slots: usize,
     pub default_model: String,
     pub default_effort: String,
+    /// Context tokens every agent on this harness is limited to, unless its role entry or archon sets its own.
+    pub context_limit: Option<u64>,
     /// Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it.
     pub stall_minutes: u64,
 }
@@ -116,6 +119,10 @@ pub(crate) struct HarnessFields {
     /// Reasoning effort a role pool entry on this harness runs at when it names none.
     #[serde(default)]
     default_effort: String,
+    /// Context tokens at which an agent on this harness compacts, or an archon on it hands off to a new session.
+    /// Without it, 400,000. `claude` takes 100,000 or more and the other harnesses 50,000 or more, up to 1,000,000
+    /// and the model's context window.
+    context_limit: Option<u64>,
     /// Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it.
     #[serde(default = "default_stall_minutes")]
     stall_minutes: u64,
@@ -131,6 +138,7 @@ impl Keyed for HarnessPoolEntry {
             nighttime_slots: fields.nighttime_slots,
             default_model: fields.default_model,
             default_effort: fields.default_effort,
+            context_limit: fields.context_limit,
             stall_minutes: fields.stall_minutes,
         }
     }
@@ -384,6 +392,7 @@ impl DaemonConfig {
         }
         validate_entries(&config.strata)?;
         validate_role_slots(&config)?;
+        validate_context_limits(&config)?;
         config.sandbox.validate()?;
         config.defaults.validate()?;
         Ok(config)

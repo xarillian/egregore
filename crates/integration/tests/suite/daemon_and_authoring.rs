@@ -449,6 +449,7 @@ default_effort = "high"
             "#11/lgbp-2 implement: working (antigravity gemini-4-neon high) [green]",
             "#11 stage: In progress [green]",
             "#10 wait: blocked by #99 [green]",
+            "#12 wait: it is not ready for pickup at stage under-specified [green]",
         ]
     );
 

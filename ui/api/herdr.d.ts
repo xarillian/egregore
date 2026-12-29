@@ -161,27 +161,6 @@ export function machines(): { name: string | null; layout: "loading" | "ready" |
 /** Spaces in order. Mods re-render when they change. */
 export function spaces(): SpaceInfo[];
 
-/** One egregore config file: its path, and every setting in force by its dotted key, defaults included,
- *  e.g. settings["aeon.effort"]. */
-export interface ConfigSettings {
-  path: string;
-  settings: Record<string, unknown>;
-  /** Where each value of `settings` comes from, by the same keys: this file, the `[defaults]` of the machine
-   *  config, or egregore's own default. */
-  sources: Record<string, "file" | "defaults" | "egregore">;
-}
-
-/** The egregore config that applies to a space, from its folder. Read-only, and mods re-render when a file
- *  changes. A part is null when there is no such file. `error` says why nothing could be read: a file that does
- *  not load, or a space on another machine. */
-export function resolvedConfig(spaceId: string): {
-  /** The project's `.agents/egregore.toml`, from its main checkout. */
-  manifest: ConfigSettings | null;
-  /** This computer's `~/.config/egregore/config.toml`. */
-  machine: ConfigSettings | null;
-  error: string | null;
-};
-
 /** How a terminal shows, from the app's program table (programs.json): the agent's own
  *  report, else the program it runs. Draw `icon` with `svg(icon)` in a color when `tint`
  *  (a one-color glyph), else `image(icon)`. `tile` / `color`: a colored tile with the glyph

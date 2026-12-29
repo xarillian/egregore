@@ -57,6 +57,6 @@ pub(super) fn write(
     for extension in contents.manifest.existing_all(declared, PI_EXTENSIONS, PathKind::Any)? {
         flags.extend([Word::plain("-e"), Word::Plain(extension.display().to_string())]);
     }
-    flags.extend(hooks.pi_flags());
+    flags.extend(hooks.pi_flags(contents.spec.compaction));
     Ok(LaunchPlan { prefix: Vec::new(), flags })
 }

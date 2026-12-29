@@ -1,8 +1,6 @@
 //! Factory daemon dispatch scheduling, reconcilers, world snapshots, and stall predicates.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::path::PathBuf;
 
 pub use egregore_config::machine::{
     DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
@@ -11,7 +9,8 @@ pub use egregore_config::machine::{
 pub use egregore_config::roles;
 pub use egregore_config::stage::Stage;
 
-use crate::daemon::slots::{HoldReason, SkippedEntry, SlotCount, Slots};
+use crate::daemon::slots::{HoldReason, SlotCount, Slots};
+use crate::daemon::work_state::Condition;
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
 use crate::ports::{IssueId, LabelActor, RepoId};
@@ -30,6 +29,7 @@ pub mod reconciler;
 pub mod slots;
 pub mod stall;
 pub mod triage_runs;
+pub mod work_state;
 pub mod world;
 
 /// Issue candidate at an egregore stage collected from a project's tracker.
@@ -72,7 +72,8 @@ impl QueuedIssue {
 pub struct ActiveHarnessState {
     pub name: String,
     pub slots: SlotCount,
-    pub cooldown_active: bool,
+    /// When the harness's cooldown ends (Unix epoch seconds), while it cools down.
+    pub cooldown_until: Option<u64>,
 }
 
 /// Chosen dispatch assignment produced by [`select_next_dispatch`].
@@ -83,65 +84,12 @@ pub struct DispatchPlan {
     pub fingerprint: Fingerprint,
 }
 
-/// Reason a ready issue waits instead of being dispatched in a pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WaitReason {
-    DefaultBranchRed,
-    OpenBlockers(Vec<String>),
-    ProjectFull { limit: usize },
-    NoFreeSlot { role: Role, skipped: Vec<SkippedEntry> },
-    FingerprintLive { terminal: String },
-    AgentErrored { terminal: String },
-    NoFingerprint,
-    CheckedOutElsewhere { branch: String, path: PathBuf },
-    WorktreeCarriesOther { path: PathBuf, fingerprint: Fingerprint },
-    SpecWithAeon,
-    SpecWithOperator,
-    NoLiveAeon,
-}
-
-impl fmt::Display for WaitReason {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::DefaultBranchRed => f.write_str("default branch CI is red"),
-            Self::OpenBlockers(blockers) => write!(f, "blocked by {}", blockers.join(", ")),
-            Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
-            Self::NoFreeSlot { role, skipped } => {
-                if skipped.is_empty() {
-                    return write!(f, "no free {role} slot, because its pool has no entries");
-                }
-                let skipped: Vec<String> = skipped.iter().map(ToString::to_string).collect();
-                write!(f, "no free {role} slot: {}", skipped.join("; "))
-            }
-            Self::FingerprintLive { terminal } => write!(f, "agent {terminal} already carries its fingerprint"),
-            Self::AgentErrored { terminal } => {
-                write!(f, "agent {terminal} carries its fingerprint and stopped on an error. Close it to free the work")
-            }
-            Self::NoFingerprint => {
-                f.write_str("it has no fingerprint, since it was claimed before fingerprints existed")
-            }
-            Self::CheckedOutElsewhere { branch, path } => {
-                write!(
-                    f,
-                    "its branch {branch} is checked out in {}, which does not carry its fingerprint",
-                    path.display()
-                )
-            }
-            Self::WorktreeCarriesOther { path, fingerprint } => {
-                write!(f, "its worktree {} carries fingerprint {fingerprint} of other work", path.display())
-            }
-            Self::SpecWithAeon => f.write_str("its spec waits for the aeon's review"),
-            Self::SpecWithOperator => f.write_str("its spec waits for the operator's verdict"),
-            Self::NoLiveAeon => f.write_str("its spec waits for an aeon to start and review it"),
-        }
-    }
-}
-
 /// Ready issue left undispatched and why it waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitingIssue {
     pub issue: QueuedIssue,
-    pub reason: WaitReason,
+    /// Never empty.
+    pub conditions: Vec<Condition>,
 }
 
 /// Ready-queue forecast split into launches planned now and remaining issues with wait reasons.
@@ -186,7 +134,7 @@ pub fn select_next_dispatch(
 ) -> Option<DispatchPlan> {
     let mut eligible: Vec<&QueuedIssue> = queued_issues
         .iter()
-        .filter(|issue| project_hold(config, &slots.repo_counts, green_repos, issue).is_none())
+        .filter(|issue| project_holds(config, &slots.repo_counts, green_repos, issue).is_empty())
         .collect();
     eligible.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.created_at.cmp(&b.created_at)));
     eligible.into_iter().find_map(|issue| {
@@ -208,26 +156,28 @@ pub fn waiting_issues(
     queued_issues
         .iter()
         .filter_map(|issue| {
-            let reason = project_hold(config, &slots.repo_counts, green_repos, issue)
-                .or_else(|| slots.pick(config, launch_role(spec_repos, &issue.repo), current_hour).err())?;
-            Some(WaitingIssue { issue: issue.clone(), reason })
+            let mut conditions = project_holds(config, &slots.repo_counts, green_repos, issue);
+            if conditions.is_empty() {
+                conditions.extend(slots.pick(config, launch_role(spec_repos, &issue.repo), current_hour).err());
+            }
+            (!conditions.is_empty()).then(|| WaitingIssue { issue: issue.clone(), conditions })
         })
         .collect()
 }
 
-fn project_hold(
+/// Returns what about `issue`'s project keeps it from launching: a red default branch, open blockers, and a full
+/// project.
+fn project_holds(
     config: &DaemonConfig,
     active_repo_counts: &BTreeMap<RepoId, usize>,
     green_repos: &BTreeSet<RepoId>,
     issue: &QueuedIssue,
-) -> Option<WaitReason> {
-    if !green_repos.contains(&issue.repo) {
-        return Some(WaitReason::DefaultBranchRed);
-    }
-    if !issue.open_blockers.is_empty() {
-        return Some(WaitReason::OpenBlockers(issue.open_blockers.clone()));
-    }
-    full_project_limit(config, active_repo_counts, &issue.repo).map(|limit| WaitReason::ProjectFull { limit })
+) -> Vec<Condition> {
+    let red = (!green_repos.contains(&issue.repo)).then_some(Condition::DefaultBranchRed);
+    let blocked = (!issue.open_blockers.is_empty()).then(|| Condition::OpenBlockers(issue.open_blockers.clone()));
+    let full =
+        full_project_limit(config, active_repo_counts, &issue.repo).map(|limit| Condition::ProjectFull { limit });
+    [red, blocked, full].into_iter().flatten().collect()
 }
 
 /// Returns `repo`'s `max_concurrent` when its runs in `active_repo_counts` have reached it.
@@ -249,10 +199,9 @@ pub(crate) fn harness_hold(
 ) -> Option<HoldReason> {
     let limit = pool.slot_limit(config.schedule, current_hour);
     let state = active_harnesses.iter().find(|s| s.name == pool.name);
-    let (slots, cooling) = state.map_or((SlotCount::default(), false), |s| (s.slots, s.cooldown_active));
-    if cooling {
-        Some(HoldReason::HarnessCooling { harness: pool.name.clone() })
-    } else {
-        slots.full(limit).map(|slots| HoldReason::HarnessFull { harness: pool.name.clone(), slots })
+    let (slots, cooldown) = state.map_or((SlotCount::default(), None), |s| (s.slots, s.cooldown_until));
+    match cooldown {
+        Some(until) => Some(HoldReason::HarnessCooling { harness: pool.name.clone(), until }),
+        None => slots.full(limit).map(|slots| HoldReason::HarnessFull { harness: pool.name.clone(), slots }),
     }
 }

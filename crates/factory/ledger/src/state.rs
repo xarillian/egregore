@@ -3,6 +3,7 @@
 use egregore_contracts::time::rfc3339_utc;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     AgentObservation, Change, ChangeEntry, ClosedObservation, PullRequestEnding, PullRequestObservation, RepoId,
@@ -56,11 +57,14 @@ impl StateStore for SqliteLedger {
     fn observe_waits(&self, repo: &RepoId, waits: &[WaitObservation], at: u64) -> Result<Vec<Change>> {
         self.in_transaction(at, |writer| {
             let stored = stored_waits(writer.tx, repo)?;
-            for wait in stored.iter().filter(|wait| !waits.iter().any(|now| now.work == wait.work)) {
+            let same = |one: &WaitObservation, other: &WaitObservation| {
+                one.work == other.work && one.condition == other.condition
+            };
+            for wait in stored.iter().filter(|wait| !waits.iter().any(|now| same(wait, now))) {
                 writer.end_wait(repo, wait)?;
             }
             for wait in waits {
-                let before = stored.iter().find(|stored| stored.work == wait.work);
+                let before = stored.iter().find(|stored| same(stored, wait));
                 writer.keep_wait(repo, before, wait)?;
             }
             Ok(())
@@ -392,14 +396,27 @@ impl Writer<'_> {
         if before == Some(wait) {
             return Ok(());
         }
+        let until = wait.until.map(rfc3339_utc).transpose()?;
         self.tx
             .execute(
-                "INSERT INTO waits (repo, work, reason, since)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(repo, work) DO UPDATE SET reason = excluded.reason",
-                params![repo.to_string(), wait.work, wait.reason, self.at_text],
+                "INSERT INTO waits (repo, work, condition, reason, waits_on, until, since)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(repo, work, condition) DO UPDATE
+                 SET reason = excluded.reason, waits_on = excluded.waits_on, until = excluded.until",
+                params![
+                    repo.to_string(),
+                    wait.work,
+                    wait.condition,
+                    wait.reason,
+                    wait.waits_on.as_str(),
+                    until,
+                    self.at_text
+                ],
             )
             .db()?;
+        if before.is_some_and(|before| before.reason == wait.reason) {
+            return Ok(());
+        }
         self.change(ChangeEntry {
             repo: Some(repo.clone()),
             subject: wait.work.clone(),
@@ -412,7 +429,10 @@ impl Writer<'_> {
 
     fn end_wait(&mut self, repo: &RepoId, wait: &WaitObservation) -> Result<()> {
         self.tx
-            .execute("DELETE FROM waits WHERE repo = ?1 AND work = ?2", params![repo.to_string(), wait.work])
+            .execute(
+                "DELETE FROM waits WHERE repo = ?1 AND work = ?2 AND condition = ?3",
+                params![repo.to_string(), wait.work, wait.condition],
+            )
             .db()?;
         self.change(ChangeEntry {
             repo: Some(repo.clone()),
@@ -597,8 +617,20 @@ fn open_runs(conn: &Connection) -> Result<Vec<OpenRun>> {
 }
 
 fn stored_waits(conn: &Connection, repo: &RepoId) -> Result<Vec<WaitObservation>> {
-    let mut stmt = conn.prepare("SELECT work, reason FROM waits WHERE repo = ?1 ORDER BY work").db()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT work, condition, reason, waits_on, CAST(strftime('%s', until) AS INTEGER)
+             FROM waits WHERE repo = ?1 ORDER BY work, condition",
+        )
+        .db()?;
     let rows =
-        stmt.query_map([repo.to_string()], |r| Ok(WaitObservation { work: r.get(0)?, reason: r.get(1)? })).db()?;
-    rows.map(|row| row.db()).collect()
+        stmt.query_map([repo.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).db()?;
+    rows.map(|row| stored_wait(row.db()?)).collect()
+}
+
+fn stored_wait(row: (String, String, String, String, Option<i64>)) -> Result<WaitObservation> {
+    let (work, condition, reason, waits_on, until) = row;
+    let waits_on = WaitsOn::parse(&waits_on)
+        .ok_or_else(|| Error::Database(format!("{work} waits on nobody egregore knows: {waits_on}")))?;
+    Ok(WaitObservation { work, condition, waits_on, reason, until: until.map(sql_to_epoch).transpose()? })
 }

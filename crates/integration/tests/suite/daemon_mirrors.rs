@@ -682,6 +682,7 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
             "PR 7 state: open (for #7) [app]",
             "PR 7 CI passed → failed (CI in https://ci.example/7) [app]",
             "PR 7 review pending: Wait → success: Pass [app]",
+            "#7 wait: it has no fingerprint egregore knows, so no agent takes it over [app]",
         ]
     );
     assert_eq!(p2.closed_prs.len(), 1);
@@ -1025,6 +1026,7 @@ fn a_restarted_daemon_logs_what_changed_while_it_was_down() {
         [
             "PR 7 CI passed → failed (CI in https://ci.example/7) [app]",
             "PR 7 review pending: Wait → success: Pass [app]",
+            "#7 wait: it has no fingerprint egregore knows, so no agent takes it over [app]",
         ]
     );
 }

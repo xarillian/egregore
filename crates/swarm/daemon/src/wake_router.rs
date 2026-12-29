@@ -7,7 +7,8 @@ use egregore_config::DaemonConfig;
 use egregore_config::persistent::{
     ArchonConfig, ArchonLifecycleConfig, NetworkPolicyConfig, SandboxProfileConfig, SwarmCapabilityConfig,
 };
-use egregore_contracts::{Result, SwarmRuntimeState};
+use egregore_config::roles::ArchonModelCandidate;
+use egregore_contracts::{DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_swarm_core::{
     AgentBudget, AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome,
@@ -59,8 +60,6 @@ pub fn spec_from_config(cfg: &ArchonConfig) -> ArchonSpec {
         network,
         slot_mode,
         idle_ttl_secs: cfg.idle_ttl_secs,
-        handoff_warn_tokens: cfg.handoff_warn_tokens,
-        handoff_max_tokens: cfg.handoff_max_tokens,
         grants: grants_from_config(&cfg.swarm_grants),
         schedule,
         wake: WakePolicy {
@@ -266,7 +265,7 @@ impl WakeRouter {
         store: &SwarmStore,
         spec: &ArchonSpec,
         availability: (SlotAvailability, CooldownState),
-        chosen_harness: Option<&str>,
+        chosen: Option<&ArchonModelCandidate>,
         manual_wake: Option<&ManualWakeRequest>,
         now_secs: u64,
     ) -> Result<PrepareOutcome> {
@@ -326,7 +325,7 @@ impl WakeRouter {
                         schedule: schedule.as_ref(),
                         now_secs,
                     },
-                    chosen_harness,
+                    chosen,
                 )?;
                 Ok(PrepareOutcome::Ready(Box::new(prepared)))
             }
@@ -409,7 +408,7 @@ impl WakeRouter {
         }
     }
 
-    fn claim_plan(&self, ctx: DispatchContext<'_>, chosen_harness: Option<&str>) -> Result<PreparedWake> {
+    fn claim_plan(&self, ctx: DispatchContext<'_>, chosen: Option<&ArchonModelCandidate>) -> Result<PreparedWake> {
         let DispatchContext { store, spec, agent, plan, budget_usage, schedule, now_secs } = ctx;
         let batch = store.start_batch(&NewWakeBatch {
             agent_name: spec.name.clone(),
@@ -448,11 +447,8 @@ impl WakeRouter {
         let briefings = store.list_active_briefings(&spec.name, now_secs)?;
         let ephemeral_hibernated = spec.sandbox == SandboxProfile::ReadOnly && agent.state != ArchonState::WarmIdle;
         let harness_changed =
-            chosen_harness.is_some_and(|h| agent.session_harness.as_deref().is_some_and(|prev| prev != h));
-        let starting_fresh = agent.active_session_id.is_none()
-            || agent.last_context_tokens >= spec.handoff_max_tokens
-            || ephemeral_hibernated
-            || harness_changed;
+            chosen.is_some_and(|c| agent.session_harness.as_deref().is_some_and(|prev| prev != c.harness));
+        let starting_fresh = agent.active_session_id.is_none() || ephemeral_hibernated || harness_changed;
         let handoff_note = if starting_fresh { agent.handoff_note.as_deref() } else { None };
         let envelope = WakeEnvelope {
             agent_name: &spec.name,
@@ -464,8 +460,7 @@ impl WakeRouter {
             briefings: &briefings,
             handoff_note,
             last_context_tokens: if starting_fresh { 0 } else { agent.last_context_tokens },
-            handoff_warn_tokens: spec.handoff_warn_tokens,
-            handoff_max_tokens: spec.handoff_max_tokens,
+            context_limit: chosen.map_or(DEFAULT_CONTEXT_LIMIT, |c| c.context_limit.tokens()),
         }
         .render();
 
@@ -523,7 +518,7 @@ fn settle_batch(
             let outcome = if untouched > 0 && acted == 0 { BatchOutcome::Silent } else { BatchOutcome::Completed };
             (outcome, untouched)
         }
-        TurnOutcome::Error => {
+        TurnOutcome::Error | TurnOutcome::Refused => {
             let retry_delay = retry_backoff_secs(plan.retry_attempt);
             let untouched = store.release_untouched_batch_items(
                 batch_id,
@@ -623,7 +618,7 @@ fn settle_batch(
             }
             let _failures: u32 = store.record_agent_failure(&spec.name, now_secs)?;
         }
-        TurnOutcome::RateLimited => {
+        TurnOutcome::Refused | TurnOutcome::RateLimited => {
             let _failures: u32 = store.record_agent_failure(&spec.name, now_secs)?;
         }
     }
@@ -682,17 +677,21 @@ fn utc_day_label(epoch_secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use egregore_config::DaemonConfig;
-    use egregore_contracts::{Result, SwarmRuntimeState};
+    use egregore_config::roles::ArchonModelCandidate;
+    use egregore_contracts::{ContextLimit, DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
     use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
     use egregore_swarm_core::{
         ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure,
-        MailboxPriority, PeerRole, SlotAvailability, TriggerKind,
+        MailboxPriority, ManualWakeRequest, PeerRole, SlotAvailability, TriggerKind,
     };
     use egregore_swarm_runtime::worker_pool::HandoffCapture;
-    use egregore_swarm_store::{NewMailboxItem, SwarmStore};
+    use egregore_swarm_store::{NewMailboxItem, SessionBinding, SwarmStore};
     use jiff::tz::TimeZone;
 
-    use super::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
+    use super::{
+        PrepareOutcome, PreparedWake, RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor,
+        sync_archon_registry,
+    };
 
     struct ScriptedExecutor<'a> {
         store: &'a SwarmStore,
@@ -1058,7 +1057,7 @@ nighttime_slots = 1
         let expired = router.expire_stale(&store, day_two).expect("expire");
         assert_eq!(expired, 1);
 
-        // Verify warm session continuity (active_session_id passed when context < handoff_max_tokens)
+        // Verify warm session continuity (active_session_id passed when context < context limit)
         // and daily wake counting across UTC day boundary.
         let mut warm_spec = spec.clone();
         warm_spec.idle_ttl_secs = 600;
@@ -1141,7 +1140,14 @@ nighttime_slots = 1
 
         // Execute 1: prepare a scheduled wake (at 1000 + 3600 = 4600), simulate crash before settlement, recover.
         let prep = router
-            .prepare_agent(&store, spec, (SlotAvailability::Open, CooldownState::Ready), Some("claude"), None, 4_600)
+            .prepare_agent(
+                &store,
+                spec,
+                (SlotAvailability::Open, CooldownState::Ready),
+                Some(&candidate("claude")),
+                None,
+                4_600,
+            )
             .expect("prep");
         let super::PrepareOutcome::Ready(prepared) = prep else {
             panic!("expected schedule ready");
@@ -1185,6 +1191,88 @@ nighttime_slots = 1
         assert!(!state.is_harness_in_cooldown("claude", 9_001).expect("cleared after reset"));
     }
 
+    fn candidate(harness: &str) -> ArchonModelCandidate {
+        ArchonModelCandidate {
+            harness: harness.to_owned(),
+            model: String::new(),
+            effort: String::new(),
+            mode: None,
+            context_limit: ContextLimit::Default,
+        }
+    }
+
+    /// Prepares a manual wake on `harness` for herald, whose session `sess-old` runs on pi.
+    fn prepare_on_pi_session(store: &SwarmStore, harness: &str) -> (WakeRouter, ArchonSpec, Box<PreparedWake>) {
+        let mut specs = sync_archon_registry(store, &herald_config(), 1_000, &TimeZone::UTC).expect("sync");
+        let binding = SessionBinding {
+            terminal_address: None,
+            session_id: Some("sess-old".to_owned()),
+            harness: Some("pi".to_owned()),
+            model: Some("qwen".to_owned()),
+            updated_at: 1_000,
+        };
+        store.update_session("herald", &binding).expect("bind session");
+        let mut router = WakeRouter::new("UTC");
+        let manual = ManualWakeRequest { reason: "manual".to_owned() };
+        let availability = (SlotAvailability::Open, CooldownState::Ready);
+        let PrepareOutcome::Ready(prepared) = router
+            .prepare_agent(store, &specs[0], availability, Some(&candidate(harness)), Some(&manual), 1_100)
+            .expect("prepare")
+        else {
+            panic!("expected a prepared wake");
+        };
+        (router, specs.remove(0), prepared)
+    }
+
+    #[test]
+    fn a_wake_on_another_harness_than_the_sessions_starts_a_fresh_session() {
+        // Setup: the harness of the wake, and the session it resumes.
+        let cases = [("pi", Some("sess-old")), ("claude", None)];
+
+        for (harness, expected) in cases {
+            let store = SwarmStore::open_in_memory().expect("store");
+
+            // Execute
+            let (_, _, prepared) = prepare_on_pi_session(&store, harness);
+
+            // Assert
+            assert_eq!(prepared.resumed_session_id.as_deref(), expected, "{harness}");
+        }
+    }
+
+    #[test]
+    fn a_refused_wake_keeps_the_archons_session_and_a_failed_one_drops_it() {
+        // Setup: the outcome of a resumed wake, and the session the archon holds afterwards.
+        let cases = [(TurnOutcome::Refused, Some("sess-old")), (TurnOutcome::Error, None)];
+
+        for (outcome, expected) in cases {
+            let store = SwarmStore::open_in_memory().expect("store");
+            let (router, spec, prepared) = prepare_on_pi_session(&store, "pi");
+            let delivery = WakeTurnDelivery {
+                session_id: Some("sess-old".to_owned()),
+                terminal_address: None,
+                harness: Some("pi".to_owned()),
+                model: Some("qwen".to_owned()),
+                usage: TurnUsage::default(),
+                context_tokens: 0,
+                cost_microusd: 0,
+                outcome,
+                error_text: Some("no turn".to_owned()),
+                rate_limit_resets_at: None,
+                handoff_captured: None,
+            };
+            let timing = super::SettleTiming { now_secs: 1_200, default_cooldown_end: 3_000 };
+
+            // Execute
+            let state = InMemorySwarmState::new();
+            router.settle_prepared(&store, &spec, &prepared, &delivery, &state, timing).expect("settle");
+
+            // Assert
+            let agent = store.get_agent("herald").expect("get").expect("present");
+            assert_eq!(agent.active_session_id.as_deref(), expected, "{outcome:?}");
+        }
+    }
+
     #[test]
     fn scheduled_alarm_wakes_with_reason_and_marks_alarm_fired_so_it_does_not_refire() {
         // Setup
@@ -1222,7 +1310,7 @@ nighttime_slots = 1
     }
 
     #[test]
-    fn mailbox_retention_handoff_rotation_and_rate_limit_reset_boundaries_hold() {
+    fn mailbox_retention_session_resume_at_the_limit_and_rate_limit_reset_boundaries_hold() {
         // Setup
         let cfg = herald_config();
         let store = SwarmStore::open_in_memory().expect("store");
@@ -1274,7 +1362,7 @@ nighttime_slots = 1
                 .expect("stale"),
         );
 
-        // Give herald an existing session whose context already reached `handoff_max_tokens`, plus a handoff note.
+        // Give herald an existing session whose context already reached its limit, plus an older handoff note.
         store
             .update_session(
                 "herald",
@@ -1293,7 +1381,7 @@ nighttime_slots = 1
                 "herald",
                 &egregore_swarm_store::TurnCompletionUpdate {
                     state: ArchonState::WarmIdle,
-                    last_context_tokens: spec.handoff_max_tokens,
+                    last_context_tokens: DEFAULT_CONTEXT_LIMIT,
                     idle_until: Some(now + 600),
                     turn_ended_at: two_days_ago,
                 },
@@ -1306,7 +1394,14 @@ nighttime_slots = 1
         // Execute
         let expired = router.expire_stale(&store, now).expect("expire");
         let prep = router
-            .prepare_agent(&store, spec, (SlotAvailability::Open, CooldownState::Ready), Some("claude"), None, now)
+            .prepare_agent(
+                &store,
+                spec,
+                (SlotAvailability::Open, CooldownState::Ready),
+                Some(&candidate("claude")),
+                None,
+                now,
+            )
             .expect("prepare");
         let super::PrepareOutcome::Ready(prepared) = prep else {
             panic!("expected ready batch with recent item");
@@ -1345,8 +1440,13 @@ nighttime_slots = 1
         assert_eq!(prepared.plan.waking_items.len(), 1, "two-day item stays pending while 15-day item expires");
         assert!(prepared.envelope.contains("Recent item"));
         assert!(!prepared.envelope.contains("Stale item"));
-        assert_eq!(prepared.resumed_session_id, None, "reaching handoff_max_tokens forces a fresh session");
-        assert!(prepared.envelope.contains("Carry CODENAME-77 across rotation."));
+        assert_eq!(
+            prepared.resumed_session_id.as_deref(),
+            Some("sess-old"),
+            "a session over the limit without a new note is resumed"
+        );
+        assert!(prepared.envelope.contains("egregore asks for a handoff note after this turn"));
+        assert!(!prepared.envelope.contains("Carry CODENAME-77"), "an older note is not repeated on resume");
         assert!(
             state.is_model_in_cooldown("pi", "qwen", now + 900).expect("cooling until default_end"),
             "reset timestamp equal to now must fall back to default_cooldown_end"

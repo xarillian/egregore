@@ -866,11 +866,11 @@ fn loop_logs_failed_wait_step_and_keeps_waiting() {
     // Setup
     let wt_mgr = LocalWorktreeManager;
     let cfg_harness = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
-    // Call 1 runs during observe_world; call 2 fails inside wait_for_next_pass before any sleep.
+    // The first harness cooldown read is in wait_for_next_pass, and fails before any sleep.
     let ledger_bad_wait = SqliteLedger::open_in_memory().expect("ledger");
     let launcher_idle = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let log_1 = RecordingLog::new();
-    let test_swarm = FaultySwarmState::new(Some(2));
+    let test_swarm = FaultySwarmState::new(Some(1));
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
     let deps_1 = DaemonDeps {
         worktrees: &wt_mgr,
