@@ -18,14 +18,14 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
     DaemonPollingState, DigestSnapshot, FinishedTerminal, IssueId, LedgerStore, OverrideRecord, PullRequestObservation,
-    PullRequestOrigin, RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict,
-    StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord, UsageLimitObservation,
-    WaitObservation,
+    PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase, StateStore,
+    StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord,
+    UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
-    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, decide_review,
-    run_review_triage,
+    CiEvidence, CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict,
+    decide_review, run_review_triage,
 };
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner};
 
@@ -177,6 +177,7 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
+            ci: CiEvidence::LatestRun,
         },
     )
     .expect("review triage succeeds");
@@ -317,6 +318,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
+            ci: CiEvidence::LatestRun,
         },
     )
     .expect("cross-system review succeeds");
@@ -371,6 +373,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
                 number: 50,
                 head_sha: head_sha.to_owned(),
                 conclusion: CheckConclusion::ActionRequired,
+                description: "Requires maintainer review: Classifier held diff".to_owned(),
             },
             reasons: vec!["Classifier held diff".to_owned()],
             classifiers: vec!["diff".to_owned()],
@@ -406,6 +409,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
+            ci: CiEvidence::LatestRun,
         },
     )
     .expect("approval triage");
@@ -504,6 +508,7 @@ fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_j
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
+            ci: CiEvidence::LatestRun,
         },
     )
     .expect("fixed hold completes");
@@ -639,6 +644,7 @@ fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
+            ci: CiEvidence::LatestRun,
         },
     )
     .expect("jev hold");
@@ -810,6 +816,7 @@ fn dispatch_input(repo: &TempRepo) -> ReviewTriageInput {
         repo_path: repo.path.clone(),
         maintainer: "xarillian".to_owned(),
         commit_source: CommitSource::LocalRepo,
+        ci: CiEvidence::LatestRun,
     }
 }
 
@@ -865,7 +872,7 @@ fn missing_classifier_key_publishes_action_required_status_and_fails() {
     assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
     let verdicts = ledger.verdicts.borrow();
     let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
-    assert_eq!(verdict.verdict, held_review(&head_sha));
+    assert_eq!(verdict.verdict, held_review(&head_sha, check["description"].as_str()));
     assert!(
         verdict.reasons.iter().any(|reason| reason.contains("TYPESAFE_API_KEY must be set")),
         "{:?}",
@@ -950,7 +957,7 @@ fn diff_too_large_for_jev_is_held_for_the_maintainer_naming_its_size() {
     assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
     let verdicts = ledger.verdicts.borrow();
     let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
-    assert_eq!(verdict.verdict, held_review(&head_sha));
+    assert_eq!(verdict.verdict, held_review(&head_sha, check["description"].as_str()));
     assert!(verdict.reasons.iter().any(|held| held.contains(reason)), "{:?}", verdict.reasons);
 }
 
@@ -1035,9 +1042,14 @@ fn classifier_failure_names_the_ledger_failure_when_the_hold_cannot_be_recorded(
     assert!(message.contains("recording the hold in the ledger also failed"), "error names the ledger: {message}");
 }
 
-/// Returns the verdict review triage records when it holds pull request #42 at `head_sha`.
-fn held_review(head_sha: &str) -> TriageVerdict {
-    TriageVerdict::Review { number: 42, head_sha: head_sha.to_owned(), conclusion: CheckConclusion::ActionRequired }
+/// Returns the verdict review triage records when it holds pull request #42 at `head_sha` and posts `description`.
+fn held_review(head_sha: &str, description: Option<&str>) -> TriageVerdict {
+    TriageVerdict::Review {
+        number: 42,
+        head_sha: head_sha.to_owned(),
+        conclusion: CheckConclusion::ActionRequired,
+        description: description.unwrap_or_default().to_owned(),
+    }
 }
 
 /// Records triage verdicts in memory, or refuses them when `fail_writes` is set.
@@ -1111,6 +1123,10 @@ impl LedgerStore for VerdictLedger {
         }
         self.verdicts.borrow_mut().push(record.clone());
         Ok(())
+    }
+
+    fn review_verdicts(&self, _repo: &RepoId) -> Result<ReviewVerdicts, Error> {
+        Err(unused_ledger_method())
     }
 
     fn record_override(&self, _record: &OverrideRecord) -> Result<(), Error> {

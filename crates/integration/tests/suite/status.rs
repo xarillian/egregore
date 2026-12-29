@@ -227,6 +227,7 @@ esac
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
@@ -287,7 +288,7 @@ fn status_tells_a_repair_agent_on_a_merge_request_from_the_agent_for_the_issue_w
     write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
     work.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n\n[review]\nruns = \"ci\"\n",
     )
     .expect("manifest");
     work.init_git_with_base("main").expect("init base");
@@ -350,6 +351,7 @@ esac
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
@@ -523,6 +525,7 @@ esac
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
@@ -600,6 +603,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     Ok(collect_status(&config, &projects, &deps, 14, NOW)?.lines())

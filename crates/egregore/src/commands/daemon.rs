@@ -25,12 +25,12 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher as _, LedgerStore as _, RepoId};
+use egregore_factory_rules::ports::{DaemonPollingState, GitInspector, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
-    PassContext, ProjectRoster as _, launch_stop, run_once,
+    PassContext, ProjectRoster as _, ReviewTools, launch_stop, run_once,
 };
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
 use egregore_factory_workflows::time::regina_hour;
@@ -44,7 +44,7 @@ use egregore_swarm_daemon::{
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, SliceScopes};
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
-use egregore_swarm_runtime::dependency_graph_dir;
+use egregore_swarm_runtime::git::TimedRuleRunner;
 use egregore_swarm_runtime::herdr::{AeonPlace, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{SandboxHost, manifest_defaults_file};
 use egregore_swarm_runtime::secrets::broker::Startup;
@@ -52,6 +52,7 @@ use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataServer};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use egregore_swarm_runtime::{dependency_graph_dir, review_rules_dir};
 use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 
@@ -70,9 +71,12 @@ use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::window::WindowLink;
 use crate::wiring::{
-    LoadedProject, connect_projects, daemon_config_path, digest_addresses, load_daemon_config, load_runnable_projects,
-    now_epoch_secs, open_ledger, resolve_ledger_path,
+    LoadedProject, build_local_git, connect_projects, daemon_config_path, digest_addresses, load_daemon_config,
+    load_runnable_projects, now_epoch_secs, open_ledger, resolve_ledger_path,
 };
+
+/// How long a project's `review_rules_cmd` may hold up a pass.
+const REVIEW_RULES_TIME_LIMIT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub(crate) enum DaemonAction {
@@ -499,6 +503,9 @@ fn run_foreground(
     keeper.tend(Occasion::Startup)?;
     startup.finish("strata", "checked for idle Strata servers")?;
     let judge = |project: &ProjectConfig| live.decision_model(project);
+    let clones = review_rules_dir()?;
+    let git = |forge| -> Box<dyn GitInspector> { Box::new(build_local_git(forge, config_path)) };
+    let rules = TimedRuleRunner { time_limit: REVIEW_RULES_TIME_LIMIT, output_dir: clones.clone() };
     let deps = DaemonDeps {
         worktrees: &worktrees,
         launcher: &launcher,
@@ -509,6 +516,7 @@ fn run_foreground(
         board: &specs,
         log,
         decision_model: &judge,
+        review: Some(ReviewTools { clones: &clones, git: &git, rules: &rules }),
     };
     let aeon_store = SwarmStore::open(&db_path)?;
     // Recover any turns interrupted by a previous daemon crash before evaluating persistent agents.

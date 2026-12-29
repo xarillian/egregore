@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS triage_verdicts (
     verdict TEXT NOT NULL,
     reasons_json TEXT NOT NULL,
     classifiers_json TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
@@ -70,6 +71,7 @@ CREATE TABLE IF NOT EXISTS verdict_handovers (
     state TEXT NOT NULL,
     description TEXT NOT NULL,
     creator TEXT,
+    source TEXT NOT NULL DEFAULT 'forge',
     handed_over_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (repo, pr_number, head_sha)
 );
@@ -288,6 +290,8 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     )
     .db()?;
     ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
+    ensure_column(conn, "verdict_handovers", "source", "TEXT NOT NULL DEFAULT 'forge'")?;
+    ensure_column(conn, "triage_verdicts", "description", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "daemon_state", "stopped", "INTEGER NOT NULL DEFAULT 0")?;
     drop_retired_ram_tables(conn)?;

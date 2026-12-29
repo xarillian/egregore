@@ -6,6 +6,7 @@ use egregore_factory_rules::config::ManifestDefaults;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::environment::AgentsConfig;
 use egregore_factory_workflows::diagnose::{CheckStatus, run_doctor};
+use egregore_factory_workflows::merge_rule::StatusPoster;
 
 use crate::fixtures::Checkout;
 
@@ -14,7 +15,7 @@ const LINT: &str = "instructions: Restated?\ncriteria:\n  clean: No.\n  restates
 /// Returns how `diagnose` judges the lints of a project with `files`.
 fn lints_finding(files: &[(&str, &str)], defaults: &ManifestDefaults) -> io::Result<Option<(CheckStatus, String)>> {
     let checkout = Checkout::with(files)?;
-    let findings = run_doctor(&checkout.0, Err("offline"), &AgentsConfig::new(), defaults);
+    let findings = run_doctor(&checkout.0, Err("offline"), &AgentsConfig::new(), defaults, StatusPoster::Unknown);
     Ok(findings.into_iter().find(|finding| finding.check == "lints").map(|finding| (finding.status, finding.detail)))
 }
 
@@ -61,4 +62,25 @@ fn local_model_the_machine_defaults_to_judges_lints_here_while_ci_keeps_the_mani
 
     // Assert
     assert_eq!(finding, Some((CheckStatus::Pass, "validated 1 lint(s)".to_owned())));
+}
+
+#[test]
+fn lints_only_in_ci_fail_where_the_daemon_judges_and_no_workflow_runs_them() -> io::Result<()> {
+    // Setup
+    let judge = "[classifier]\nbackend = \"jev\"\n[review]\nruns = \"daemon\"\n";
+    let workflow = (".github/workflows/egregore.yml", "on: pull_request\n");
+    let status = |run: &str, extra: &[(&str, &str)]| {
+        let manifest = format!("{judge}[lint]\nrun = \"{run}\"\n");
+        let files =
+            [&[(".agents/egregore.toml", manifest.as_str()), (".agents/lints/comments.yml", LINT)], extra].concat();
+        lints_finding(&files, &ManifestDefaults::default())
+    };
+
+    // Execute
+    let found = [status("ci", &[])?, status("both", &[])?, status("ci", &[workflow])?];
+
+    // Assert
+    let statuses = found.map(|finding| finding.map(|(status, _)| status));
+    assert_eq!(statuses, [Some(CheckStatus::Fail), Some(CheckStatus::Pass), Some(CheckStatus::Pass)]);
+    Ok(())
 }

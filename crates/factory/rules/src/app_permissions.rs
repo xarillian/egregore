@@ -40,6 +40,8 @@ pub struct AppPermission {
     pub level: AccessLevel,
 }
 
+const COMMIT_STATUSES: &str = "statuses";
+
 /// Every permission the App needs, in the order of the table in the `token` wiki note.
 pub const REQUIRED_APP_PERMISSIONS: [AppPermission; 8] = [
     AppPermission { name: "Metadata", key: "metadata", level: AccessLevel::Read },
@@ -49,8 +51,26 @@ pub const REQUIRED_APP_PERMISSIONS: [AppPermission; 8] = [
     AppPermission { name: "Workflows", key: "workflows", level: AccessLevel::Write },
     AppPermission { name: "Actions", key: "actions", level: AccessLevel::Read },
     AppPermission { name: "Checks", key: "checks", level: AccessLevel::Read },
-    AppPermission { name: "Commit statuses", key: "statuses", level: AccessLevel::Read },
+    AppPermission { name: "Commit statuses", key: COMMIT_STATUSES, level: AccessLevel::Write },
 ];
+
+/// Returns the permissions to ask for in an agent's token, by API field: those the App needs, with commit statuses only
+/// to read, since a status an agent posts could pass its own pull request.
+///
+/// Each is at the lower of the needed and the `granted` level, and one that the installation lacks is left out, since
+/// GitHub refuses a token that asks for more than the grant.
+#[must_use]
+pub fn agent_permissions(granted: &BTreeMap<String, String>) -> BTreeMap<&'static str, &'static str> {
+    REQUIRED_APP_PERMISSIONS
+        .iter()
+        .filter_map(|permission| {
+            let needed = if permission.key == COMMIT_STATUSES { AccessLevel::Read } else { permission.level };
+            let has = granted.get(permission.key)?;
+            let level = [needed, AccessLevel::Read].into_iter().find(|level| level.is_met_by(has))?;
+            Some((permission.key, level.as_str()))
+        })
+        .collect()
+}
 
 /// What GitHub granted the App's installation.
 #[derive(Debug, Clone, PartialEq, Eq)]

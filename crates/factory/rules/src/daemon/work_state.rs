@@ -25,7 +25,7 @@ use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents};
 use crate::daemon::merge_queue::{MergeHold, merge_holds, queue_hold};
 use crate::daemon::reconciler::{
     DenialRoute, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint, is_triage_due,
-    pickup_hold, review_hold, unheard_verdict,
+    judgement_due, pickup_hold, review_hold, unheard_verdict,
 };
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HandOverState, Reach, Slots, reach};
@@ -423,7 +423,14 @@ impl<'p, 'w> Pass<'p, 'w> {
         }
         waits.extend(self.due_message_wait(project, pr));
         if is_triage_due(project, pr) {
-            start_triage(&mut waits);
+            start_triage(&mut waits, |run| {
+                matches!(run, Condition::ReviewTriage | Condition::Lints).then(|| run.clone())
+            });
+        } else if judgement_due(project, pr).is_some() {
+            start_triage(&mut waits, |held| {
+                matches!(held, Condition::ReviewTriage | Condition::HeldByReviewTriage { .. })
+                    .then_some(Condition::ReviewTriage)
+            });
         }
         waits.extend(busy_condition(world, repo, issue, &waits).map(Wait::Now));
         let agent_work = |wait| match wait {
@@ -449,12 +456,15 @@ impl<'p, 'w> Pass<'p, 'w> {
     }
 }
 
-/// Marks the review triage that the daemon has to start, and the lints that run with it, as due.
-fn start_triage(waits: &mut Vec<Wait>) {
+/// Marks as due the review triage that the daemon has to start. `started` returns what a condition becomes once triage
+/// starts, or `None` for one that triage does not settle.
+fn start_triage(waits: &mut Vec<Wait>, started: impl Fn(&Condition) -> Option<Condition>) {
     let mut shown = false;
     for wait in waits.iter_mut() {
-        if let Wait::Now(run @ (Condition::ReviewTriage | Condition::Lints)) = wait {
-            *wait = Wait::Due(Some(run.clone()));
+        if let Wait::Now(condition) = wait
+            && let Some(run) = started(condition)
+        {
+            *wait = Wait::Due(Some(run));
             shown = true;
         }
     }

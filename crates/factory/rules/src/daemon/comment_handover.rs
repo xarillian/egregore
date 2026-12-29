@@ -358,6 +358,7 @@ pub(crate) fn branch_issue(branch: &str, issues: &[QueuedIssue], tracker: Tracke
 
 #[cfg(test)]
 mod tests {
+    use crate::config::ReviewRuns;
     use crate::daemon::world::LintRequirement;
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
@@ -379,7 +380,7 @@ mod tests {
     use crate::labels::Priority;
     use crate::ports::{
         Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadCi, HeldMessage, IssueId,
-        OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
+        OpenPullRequest, RepoId, StatusSource, StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
     };
     use crate::ports::{Mergeability, SpecReview};
 
@@ -414,7 +415,7 @@ mod tests {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "Pass".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
+                source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
             }),
             body: String::new(),
             label_actors: Vec::new(),
@@ -460,6 +461,8 @@ mod tests {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
@@ -556,6 +559,8 @@ mod tests {
             | Effect::MoveIssueStage(_)
             | Effect::TriageIssue { .. }
             | Effect::DispatchTriage { .. }
+            | Effect::JudgeReview { .. }
+            | Effect::PostReviewVerdict { .. }
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }

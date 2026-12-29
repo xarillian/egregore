@@ -258,7 +258,12 @@ fn landed_notice(project: &ProjectWorld, pr: &OpenPullRequest, update: &BranchUp
 
 #[cfg(test)]
 mod tests {
+    use crate::config::ReviewRuns;
+    use crate::daemon::world::HeadReview;
     use crate::daemon::world::LintRequirement;
+    use crate::ports::StatusSource;
+    use proptest::prelude::*;
+    use proptest::sample::select;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -304,7 +309,7 @@ mod tests {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "Pass".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
+                source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
             }),
             body: String::new(),
             label_actors: Vec::new(),
@@ -363,6 +368,8 @@ mod tests {
                 current: current.iter().copied().collect(),
             }),
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
         }
     }
@@ -516,7 +523,7 @@ mod tests {
         let approved = StatusVerdict {
             state: "success".to_owned(),
             description: "Approved by the maintainer".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
+            source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
         };
         let failed = HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
@@ -540,7 +547,7 @@ mod tests {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "Approved by the maintainer".to_owned(),
-                creator: Some("egregore-servitor[bot]".to_owned()),
+                source: StatusSource::Forge(Some("egregore-servitor[bot]".to_owned())),
             }),
             ..candidate(5)
         };
@@ -548,7 +555,7 @@ mod tests {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "Pass".to_owned(),
-                creator: None,
+                source: StatusSource::Forge(None),
             }),
             ..candidate(6)
         };
@@ -562,7 +569,7 @@ mod tests {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "Approved by the maintainer".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
+                source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
             }),
             ..candidate(7)
         };
@@ -599,7 +606,7 @@ mod tests {
             Some(StatusVerdict {
                 state: state.to_owned(),
                 description: String::new(),
-                creator: Some("github-actions[bot]".to_owned()),
+                source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
             })
         };
         let skipped = [
@@ -792,5 +799,50 @@ mod tests {
         // Assert
         assert!(approved_merges);
         assert!(!unapproved_merges);
+    }
+
+    /// Any status that someone could post as `Review triage` on a head, or none.
+    fn posted() -> impl Strategy<Value = Option<StatusVerdict>> {
+        let login =
+            proptest::option::of(select(vec!["github-actions[bot]", "egregore-servitor[bot]", "acme", "mallory"]));
+        let state = select(vec!["success", "failure", "failed", "error", "pending"]);
+        let description = prop_oneof![Just("Pass".to_owned()), "[ -~]{0,20}"];
+        proptest::option::of((state, description, login).prop_map(|(state, description, login)| StatusVerdict {
+            state: state.to_owned(),
+            description,
+            source: StatusSource::Forge(login.map(str::to_owned)),
+        }))
+    }
+
+    /// The verdict stored for a head, or none for one the daemon has yet to judge.
+    fn stored() -> impl Strategy<Value = Option<StatusVerdict>> {
+        proptest::option::of(select(vec!["success", "failure"]).prop_map(|state| StatusVerdict {
+            state: state.to_owned(),
+            description: "Pass".to_owned(),
+            source: StatusSource::Ledger,
+        }))
+    }
+
+    proptest! {
+        #[test]
+        fn a_posted_status_changes_no_merge_where_the_daemon_judges(posted in posted(), stored in stored()) {
+            // Setup
+            let judged_here = |posted| {
+                let pr = OpenPullRequest { review_triage: stored.clone(), ..candidate(7) };
+                let reviews = BTreeMap::from([(7, HeadReview { posted, release: None })]);
+                ProjectWorld {
+                    review_runs: ReviewRuns::Daemon,
+                    head_reviews: Observed::Fresh(reviews),
+                    ..project(vec![pr], &[7])
+                }
+            };
+
+            // Execute
+            let (planned, without_status) = (step(judged_here(posted)), step(judged_here(None)));
+
+            // Assert
+            prop_assert_eq!(&planned, &without_status);
+            prop_assert_eq!(planned.is_empty(), !stored.is_some_and(|verdict| verdict.passed()));
+        }
     }
 }

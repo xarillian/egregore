@@ -8,20 +8,17 @@ use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
-    Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
-    ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
-    FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest, PrReview,
-    PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, ReportComment, RequiredCheck, StatusVerdict,
-    WatchedTargets,
+    Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CheckSource,
+    CiFailure, CiRun, ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
+    CreatedPullRequest, FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability,
+    OpenPullRequest, PrReview, PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, ReportComment,
+    RequiredCheck, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 use crate::http::TransportResult as _;
 
-/// A branch protection cannot pin a status to a CI app on Forgejo, so the check is reported as CI-only, which the daemon
-/// enforces by trusting only the maintainer's status at merge time.
-const CI_ONLY: bool = true;
 const CI_WORKFLOW: &str = "CI";
 const AUTO_MERGE_UNSUPPORTED: &str = "Forgejo exposes no auto-merge field, so it cannot be disabled";
 
@@ -338,12 +335,14 @@ impl CodeForge for ForgejoAdapter {
 
     fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
         let path = format!("{}/statuses/{}", self.encoded_repo(), request.sha);
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "context": request.context,
             "description": request.description,
             "state": request.state.as_str(),
-            "target_url": request.target_url,
         });
+        if !request.target_url.is_empty() {
+            payload["target_url"] = request.target_url.as_str().into();
+        }
         let _: ForgejoCommitStatus = self.rest_post(&path, &payload)?;
         Ok(())
     }
@@ -601,6 +600,7 @@ pub(super) fn mergeability(mergeable: Option<bool>) -> Mergeability {
     }
 }
 
+/// Reports every check as one that anyone satisfies, since a Forgejo branch protection cannot name whose status it needs.
 fn required_checks(protection: &ForgejoBranchProtection) -> Vec<RequiredCheck> {
     if !protection.enable_status_check {
         return Vec::new();
@@ -608,7 +608,7 @@ fn required_checks(protection: &ForgejoBranchProtection) -> Vec<RequiredCheck> {
     protection
         .status_check_contexts
         .iter()
-        .map(|context| RequiredCheck { context: context.clone(), ci_only: CI_ONLY })
+        .map(|context| RequiredCheck { context: context.clone(), source: CheckSource::Anyone })
         .collect()
 }
 

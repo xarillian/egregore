@@ -24,7 +24,7 @@ use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::PickupFilter;
 
 use egregore_factory_rules::ports::{
-    CiFailure, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, StatusVerdict,
+    CiFailure, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
@@ -285,7 +285,7 @@ impl GitLabAdapter {
         Ok(self.latest_status(sha, REVIEW_TRIAGE)?.map(|status| StatusVerdict {
             state: status.status,
             description: status.description.unwrap_or_default(),
-            creator: None,
+            source: StatusSource::Forge(None),
         }))
     }
 

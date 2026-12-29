@@ -180,9 +180,17 @@ pub struct CommitStatusRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequiredCheck {
     pub context: String,
-    /// Whether only the forge's own CI can satisfy the check, so a status anyone else posts under the same context
-    /// does not.
-    pub ci_only: bool,
+    pub source: CheckSource,
+}
+
+/// Whose status satisfies a required check. A status anyone else posts under the same context does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckSource {
+    Anyone,
+    /// The forge's own CI, which is GitHub Actions on GitHub.
+    ForgeCi,
+    /// The GitHub App with this id.
+    App(u64),
 }
 
 /// Who a branch ruleset lets merge past its rules.
@@ -286,8 +294,17 @@ pub struct StatusVerdict {
     /// The forge's own word for the state, such as `success` or `failure`.
     pub state: String,
     pub description: String,
-    /// Login of whoever created the status, as REST names it (`github-actions[bot]` for GitHub Actions).
-    pub creator: Option<String>,
+    pub source: StatusSource,
+}
+
+/// Where a verdict was read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusSource {
+    /// A commit status, with the login of whoever created it as REST names it (`github-actions[bot]` for GitHub
+    /// Actions), or `None` where the forge does not name one.
+    Forge(Option<String>),
+    /// The verdict the daemon reached and stored in its ledger, which nobody else can write.
+    Ledger,
 }
 
 impl StatusVerdict {
@@ -297,12 +314,15 @@ impl StatusVerdict {
         self.state == "success"
     }
 
-    /// Returns whether a trusted CI actor for `forge` created the status.
+    /// Returns whether the daemon stored the verdict, or a trusted CI actor for `forge` created the status.
     ///
     /// On GitHub, only `github-actions[bot]` is trusted so a status posted by any other token is ignored.
     #[must_use]
     pub fn is_trusted_triage_status(&self, forge: ForgeKind, maintainer: &str) -> bool {
-        is_triage_login(self.creator.as_deref(), forge, maintainer)
+        match &self.source {
+            StatusSource::Ledger => true,
+            StatusSource::Forge(login) => is_triage_login(login.as_deref(), forge, maintainer),
+        }
     }
 
     /// Returns whether this passing status came from a maintainer pull request approval.
@@ -866,6 +886,7 @@ pub trait CodeForge: Sync {
 mod tests {
     use super::{CiFailure, CiSummary, HeadCi, ReportComment, StatusVerdict};
     use crate::config::ForgeKind;
+    use crate::ports::StatusSource;
 
     #[test]
     fn a_ci_state_reads_as_words_and_its_summary_drops_a_failed_runs_url() {
@@ -894,7 +915,7 @@ mod tests {
         let verdict = |description: &str| StatusVerdict {
             state: "success".to_owned(),
             description: description.to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
+            source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
         };
 
         assert_eq!(verdict("Approved by the maintainer").describe(), "success: Approved by the maintainer");

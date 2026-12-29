@@ -9,6 +9,7 @@ mod comment_handover;
 mod daemon_and_authoring;
 mod daemon_mirrors;
 mod daemon_resilience;
+mod daemon_review;
 mod dependency_graph;
 mod divining_board;
 mod failed_triage_runs;

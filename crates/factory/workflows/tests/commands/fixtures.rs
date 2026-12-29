@@ -15,7 +15,7 @@ use egregore_factory_rules::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage, CommitMessage,
     GitInspector, RepoId,
 };
-use egregore_factory_workflows::triage::review::{CommitSource, ReviewTriageInput};
+use egregore_factory_workflows::triage::review::{CiEvidence, CommitSource, ReviewTriageInput};
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 
 const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n+++ b/src/lib.rs\n+pub fn ok() -> u8 { 2 }\n";
@@ -51,6 +51,10 @@ pub(crate) struct Change {
 }
 
 impl GitInspector for Change {
+    fn check_out_tip(&self, _: &Path, _: &Path, _: &str, _: &str) -> Result<()> {
+        Err(Error::Git("these tests judge the checkout itself".to_owned()))
+    }
+
     fn fetch_pr_refs(&self, _: &Path, _: &str, number: u64) -> Result<()> {
         self.fetched.borrow_mut().push(number);
         Ok(())
@@ -253,5 +257,6 @@ pub(crate) fn input(checkout: &Checkout, event: &str) -> ReviewTriageInput {
         repo_path: checkout.0.clone(),
         maintainer: "maintainer".to_owned(),
         commit_source: CommitSource::LocalRepo,
+        ci: CiEvidence::LatestRun,
     }
 }

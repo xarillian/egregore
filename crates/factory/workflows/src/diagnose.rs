@@ -13,8 +13,8 @@ use egregore_factory_rules::BETTERLEAKS_MISSING;
 use egregore_factory_rules::app_permissions::{AppGrant, shortfalls};
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
-    ClassifierBackendKind, ForgeConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
-    ReviewConfig, SpecConfig, TrackerConfig, TrackerKind,
+    ClassifierBackendKind, ForgeConfig, ForgeKind, LintRun, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
+    ReviewConfig, ReviewRuns, SpecConfig, TrackerConfig, TrackerKind,
 };
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
@@ -32,7 +32,7 @@ use egregore_factory_rules::triage::classifiers::{
 };
 
 use crate::lint::lints_need_a_model;
-use crate::merge_rule::check_merge_rule;
+use crate::merge_rule::{StatusPoster, check_merge_rule};
 
 /// Result of one diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,14 +102,16 @@ impl DoctorFinding {
 ///
 /// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
 /// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's,
-/// and `defaults` its `[defaults]`, which the manifest runs over. The review size limit and the triage secrets come from
-/// the manifest alone, since review triage in CI reads nothing else.
+/// and `defaults` its `[defaults]`, which the manifest runs over. `poster` is who posts the daemon's statuses. Where
+/// review triage runs in CI, the review size limit and the triage secrets come from the manifest alone, since the
+/// workflow reads nothing else.
 #[must_use]
 pub fn run_doctor(
     repo_path: &Path,
     forge: std::result::Result<&dyn CodeForge, &str>,
     machine_agents: &AgentsConfig,
     defaults: &ManifestDefaults,
+    poster: StatusPoster,
 ) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
     let config = ProjectConfig::load_layered(repo_path, defaults);
@@ -120,10 +122,15 @@ pub fn run_doctor(
                 "manifest",
                 format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
             ));
-            findings.push(check_size_limit(&in_repository.review));
+            findings.push(check_review_runs(cfg));
+            let judged_by = match cfg.review.runs {
+                ReviewRuns::Daemon => cfg,
+                ReviewRuns::Ci => in_repository,
+            };
+            findings.push(check_size_limit(&judged_by.review));
             findings.extend(check_forge(&cfg.forge, &in_repository.forge));
-            findings.push(check_triage_secrets(&cfg.triage.environment, in_repository, forge));
-            findings.push(check_merge_rule(forge, &cfg.default_branch));
+            findings.push(check_triage_secrets(cfg, in_repository, forge));
+            findings.push(check_merge_rule(forge, cfg, poster));
             findings.push(check_pickup(cfg));
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
             findings.push(check_spec(&cfg.spec));
@@ -203,6 +210,15 @@ fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
         .max_diff_lines
         .map_or_else(|| "off (max_diff_lines = 0)".to_owned(), |lines| format!("{lines} code lines"));
     DoctorFinding::pass("size-limit", detail)
+}
+
+/// Reports where review triage runs.
+fn check_review_runs(config: &ProjectConfig) -> DoctorFinding {
+    let detail = match config.review.runs {
+        ReviewRuns::Daemon => "review triage runs in the daemon on this machine",
+        ReviewRuns::Ci => "review triage runs in the project's CI",
+    };
+    DoctorFinding::pass("review-runs", detail)
 }
 
 /// Reports the `[pickup]` filter in force, failing when the section is missing, since `egregore run` then refuses the
@@ -285,11 +301,30 @@ fn check_lints(repo_path: &Path, config: Option<(&ProjectConfig, &ProjectConfig)
         Ok(lints) if lints.is_empty() => {
             DoctorFinding::pass("lints", format!("no lint in {LINTS_DIR}/, so `egregore lint` has nothing to judge"))
         }
-        Ok(lints) => match config.and_then(|(config, in_repository)| unjudgeable_lints(config, in_repository)) {
+        Ok(lints) => match config.and_then(|(config, in_repository)| {
+            unposted_lints(repo_path, config, in_repository).or_else(|| unjudgeable_lints(config, in_repository))
+        }) {
             Some(problem) => DoctorFinding::fail("lints", problem),
             None => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
         },
         Err(err) => DoctorFinding::fail("lints", err.to_string()),
+    }
+}
+
+/// Returns why nothing judges the project's lints, or `None` when something does. The `Lints` job is part of the review
+/// workflow, which a project that leaves review triage to the daemon may not have.
+fn unposted_lints(repo_path: &Path, config: &ProjectConfig, in_repository: &ProjectConfig) -> Option<String> {
+    if config.review.runs != ReviewRuns::Daemon || in_repository.lint.run != LintRun::Ci {
+        return None;
+    }
+    match config.forge.kind.has_review_workflow(repo_path) {
+        Ok(true) => None,
+        Ok(false) => Some(
+            "[lint] run = \"ci\", but review triage runs in the daemon and the project has no review workflow to run \
+             lints in: set [lint] run = \"before\", or [review] runs = \"ci\""
+                .to_owned(),
+        ),
+        Err(err) => Some(err.to_string()),
     }
 }
 
@@ -879,12 +914,19 @@ pub fn check_aeon_config(machine: std::result::Result<Option<&DaemonConfig>, &st
 }
 
 /// Checks that the triage environment named in the manifest holds every secret the classifier backend needs, and the
-/// lints' backend when lints run in CI.
+/// lints' backend when lints run in CI. The daemon judges with this machine's own secrets, so it needs none there.
 fn check_triage_secrets(
-    environment: &str,
+    config: &ProjectConfig,
     in_repository: &ProjectConfig,
     forge: std::result::Result<&dyn CodeForge, &str>,
 ) -> DoctorFinding {
+    if config.review.runs == ReviewRuns::Daemon {
+        return DoctorFinding::pass(
+            "triage-secrets",
+            "review triage runs in the daemon, which needs no secret in the forge",
+        );
+    }
+    let environment = &config.triage.environment;
     let lint = &in_repository.lint;
     let lint_judge = lint.run.runs_in_ci().then(|| lint.judge(&in_repository.classifier));
     let backends = iter::once(&in_repository.classifier).chain(lint_judge).map(|judge| judge.backend);
@@ -931,6 +973,8 @@ mod tests {
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::environment::AgentsConfig;
     use egregore_factory_rules::strata::{ServerAnswer, StrataModel};
+
+    use crate::merge_rule::StatusPoster;
 
     use egregore_factory_rules::BETTERLEAKS_MISSING;
     use egregore_factory_rules::ports::ScanFailure;
@@ -1238,7 +1282,7 @@ mod tests {
         fs::write(repo.join(".agents/egregore.toml"), "default_branch = \"main\"\n").expect("manifest");
         let machine = DaemonConfig::parse("[defaults.forge]\nkind = \"gitlab\"\n").expect("machine config");
         let forge_finding = |defaults: &ManifestDefaults| {
-            let findings = run_doctor(&repo, Err("offline"), &AgentsConfig::new(), defaults);
+            let findings = run_doctor(&repo, Err("offline"), &AgentsConfig::new(), defaults, StatusPoster::Unknown);
             findings.into_iter().find(|finding| finding.check == "forge").map(|finding| finding.status)
         };
 

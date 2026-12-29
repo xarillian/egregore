@@ -314,12 +314,14 @@ impl CodeForge for GitLabAdapter {
             StatusState::Pending => "pending",
         };
         let description: String = request.description.chars().take(255).collect();
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "state": state,
             "name": request.context,
-            "target_url": request.target_url,
             "description": description,
         });
+        if !request.target_url.is_empty() {
+            payload["target_url"] = request.target_url.as_str().into();
+        }
         let _: serde_json::Value = self.rest_post(&path, &payload)?;
         Ok(())
     }

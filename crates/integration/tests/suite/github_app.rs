@@ -331,3 +331,59 @@ fn the_grant_survives_a_failed_lookup_of_the_app() -> TestResult {
     assert_eq!(grant.settings_page, "Developer settings > GitHub Apps > Permissions & events");
     Ok(())
 }
+
+#[test]
+fn an_agents_token_reads_statuses_and_asks_for_nothing_above_the_grant() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("app-agent-token")?;
+    let (key, _public) = generate_app_key(&dir.path)?;
+    let granted = json!({
+        "metadata": "read",
+        "contents": "write",
+        "issues": "read",
+        "pull_requests": "write",
+        "checks": "write",
+        "statuses": "write",
+        "administration": "write"
+    });
+    let server = fake_app(Some(granted), Some(user_owner()))?;
+
+    // Execute
+    provider(&server, &key, &dir.path.join("cache.json"))?.for_agents().token_at(EXPIRES_AT - 3_600)?;
+
+    // Assert
+    let exchanges = token_exchanges(&server);
+    let asked: Value = serde_json::from_str(&exchanges.last().ok_or("no exchange")?.body)?;
+    let expected = json!({ "permissions": {
+        "metadata": "read",
+        "contents": "write",
+        "issues": "read",
+        "pull_requests": "write",
+        "checks": "read",
+        "statuses": "read"
+    } });
+    assert_eq!(asked, expected);
+    Ok(())
+}
+
+#[test]
+fn a_cached_full_token_never_goes_to_an_agent() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("app-agent-cache")?;
+    let (key, _public) = generate_app_key(&dir.path)?;
+    let server = fake_app(Some(json!({ "statuses": "write" })), Some(user_owner()))?;
+    let cache = dir.path.join("cache.json");
+    let now = EXPIRES_AT - 3_600;
+    let full = provider(&server, &key, &cache)?;
+    let full_token = full.token_at(now)?;
+
+    // Execute
+    let agents = full.for_agents().token_at(now)?;
+    let from_disk =
+        [provider(&server, &key, &cache)?.token_at(now)?, provider(&server, &key, &cache)?.for_agents().token_at(now)?];
+
+    // Assert
+    assert_ne!(agents, full_token);
+    assert_eq!(from_disk, [full_token, agents]);
+    Ok(())
+}

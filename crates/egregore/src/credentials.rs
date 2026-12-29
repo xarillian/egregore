@@ -214,7 +214,15 @@ fn from_daemon(credential: Credential) -> Result<Option<String>> {
 /// Credentials made from this machine's secrets for the identity it acts as.
 pub(crate) struct LocalCredentials {
     identity: Identity,
-    github_app: Option<Arc<GitHubAppTokenProvider>>,
+    github_app: Option<ServitorApp>,
+}
+
+/// The two tokens the servitor's GitHub App gives out.
+struct ServitorApp {
+    /// What egregore itself acts with.
+    own: Arc<GitHubAppTokenProvider>,
+    /// What agents act with, which cannot post a commit status.
+    agents: GitHubAppTokenProvider,
 }
 
 impl LocalCredentials {
@@ -226,7 +234,10 @@ impl LocalCredentials {
     pub(crate) fn for_machine(machine: Option<&DaemonConfig>) -> Result<Self> {
         let identity = machine.map_or(Identity::Operator, DaemonConfig::identity);
         let github_app = match (identity, machine.and_then(|cfg| cfg.github_app.as_ref())) {
-            (Identity::Servitor, Some(app)) => Some(Arc::new(GitHubAppTokenProvider::from_config(app)?)),
+            (Identity::Servitor, Some(app)) => Some(ServitorApp {
+                own: Arc::new(GitHubAppTokenProvider::from_config(app)?),
+                agents: GitHubAppTokenProvider::from_config(app)?.for_agents(),
+            }),
             _ => None,
         };
         Ok(Self { identity, github_app })
@@ -235,7 +246,7 @@ impl LocalCredentials {
     /// Returns how to authenticate to GitHub: the servitor's App, or the operator's own token.
     pub(crate) fn github_auth(&self) -> Result<GitHubAuth> {
         match (self.identity, &self.github_app) {
-            (Identity::Servitor, Some(provider)) => Ok(GitHubAuth::App(Arc::clone(provider))),
+            (Identity::Servitor, Some(app)) => Ok(GitHubAuth::App(Arc::clone(&app.own))),
             (Identity::Servitor, None) => Err(Error::Config(
                 "identity = \"servitor\" acts on GitHub as a GitHub App; add [github_app] to \
                  ~/.config/egregore/config.toml"
@@ -260,9 +271,10 @@ impl LocalCredentials {
     /// the GitLab token.
     pub(crate) fn issue(&self, credential: Credential) -> Result<String> {
         match credential {
-            Credential::GitHub => match self.github_auth()? {
-                GitHubAuth::App(provider) => provider.token(),
-                GitHubAuth::Static(token) => Ok(token),
+            Credential::GitHub => match (&self.github_app, self.github_auth()?) {
+                (Some(app), _) => app.agents.token(),
+                (None, GitHubAuth::App(provider)) => provider.token(),
+                (None, GitHubAuth::Static(token)) => Ok(token),
             },
             Credential::Linear => {
                 LinearAdapter::new(self.linear_auth()?, LinearStates::default()).authorization_header()

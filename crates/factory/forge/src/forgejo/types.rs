@@ -2,7 +2,9 @@
 
 use serde::Deserialize;
 
-use egregore_factory_rules::ports::{CodeLocation, CommentKind, CommentTarget, CommitStatus, PrReview, StatusVerdict};
+use egregore_factory_rules::ports::{
+    CodeLocation, CommentKind, CommentTarget, CommitStatus, PrReview, StatusSource, StatusVerdict,
+};
 use egregore_factory_rules::triage::review_rules::TRIAGE_WORKFLOW_NAME;
 
 use crate::http::forge_epoch_secs;
@@ -243,7 +245,7 @@ impl ForgejoCommitStatus {
         StatusVerdict {
             state: self.status,
             description: self.description.unwrap_or_default(),
-            creator: self.creator.map(|user| user.login),
+            source: StatusSource::Forge(self.creator.map(|user| user.login)),
         }
     }
 
