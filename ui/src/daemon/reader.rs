@@ -31,8 +31,8 @@ use tokio::{
 
 /// What the window tells the thread.
 pub(super) struct Reader {
-    /// The ids of the threads that loaded mods have read.
-    pub(super) wanted: watch::Sender<BTreeSet<String>>,
+    /// What loaded mods have read.
+    pub(super) wanted: watch::Sender<BTreeSet<Key>>,
     pub(super) actions: mpsc::UnboundedSender<Queued>,
 }
 
@@ -53,7 +53,7 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
             LocalSet::new().block_on(&runtime, async {
                 let performed = Rc::new(Notify::new());
                 tokio::select! {
-                    () = read_state() => {}
+                    () = read_state(wants.clone()) => {}
                     () = read_board(wants, Rc::clone(&performed)) => {}
                     () = perform_actions(queued, performed) => {}
                 }
@@ -63,45 +63,46 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     Ok(Reader { wanted, actions })
 }
 
-/// Reads whether the daemon polls, again and again.
-async fn read_state() {
-    let mut swarm = Socket::<sc::swarm_service::Client>::new(Sought::Swarm);
+/// Reads whether the daemon polls, again and again, while a mod wants to know.
+async fn read_state(mut wanted: watch::Receiver<BTreeSet<Key>>) {
+    let mut swarm = Socket::<sc::swarm_service::Client>::new("swarm");
     let mut sent = Sent::default();
     loop {
+        if wanted.wait_for(|keys| keys.contains(&Key::State)).await.is_err() {
+            return;
+        }
         let state = swarm.call(async |client| rpc_polling_state(&client).await).await;
         sent.publish(Key::State, state.map(json::polling));
         tokio::time::sleep(READ_EVERY).await;
     }
 }
 
-/// Reads what the daemon holds, the ranked feed, and each wanted thread. It reads them again after [`READ_EVERY`], when
-/// an undo time ends, when the wanted threads change, or after an action.
-async fn read_board(mut wanted: watch::Receiver<BTreeSet<String>>, performed: Rc<Notify>) {
-    let mut board = Socket::<dc::divining_service::Client>::new(Sought::Divining);
+/// Reads what is wanted of the daemon's board. It reads again after [`READ_EVERY`], when an undo time ends, when more is
+/// wanted, or after an action.
+async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<Notify>) {
+    let mut board = Socket::<dc::divining_service::Client>::new("divining");
     let mut sent = Sent::default();
     // The text of each spec read so far, by spec id. A stored spec never changes.
     let mut specs = HashMap::new();
     loop {
-        let ids = wanted.borrow_and_update().clone();
-        let held = board.call(async |client| rpc_waiting_answers(&client).await).await;
-        let next_round = held.as_ref().map_or(READ_EVERY, |held| until_next_round(held, now_ms()));
-        let held = held.map(|held| json::waiting_answers(&held));
+        let keys = wanted.borrow_and_update().clone();
+        let mut next_round = READ_EVERY;
         // After a read with no answer, the reads left in the round would each wait for one in vain.
-        let mut silent = unanswered(&held);
-        sent.publish(Key::Waiting, held);
-        let feed = match &silent {
-            Some(failure) => Err(failure.clone()),
-            None => board.call(async |client| ranked_feed(&client).await).await,
-        };
-        silent = unanswered(&feed);
-        sent.publish(Key::Inbox, feed);
-        for id in ids {
-            let read = match &silent {
-                Some(failure) => Err(failure.clone()),
-                None => read_thread(&mut board, &id, &mut specs).await,
+        let mut silent = None;
+        for key in &keys {
+            let read = match (&silent, key) {
+                (_, Key::State) => continue,
+                (Some(failure), _) => Err(Failure::clone(failure)),
+                (None, Key::Waiting) => {
+                    let held = board.call(async |client| rpc_waiting_answers(&client).await).await;
+                    next_round = held.as_ref().map_or(READ_EVERY, |held| until_next_round(held, now_ms()));
+                    held.map(|held| json::waiting_answers(&held))
+                }
+                (None, Key::Inbox) => board.call(async |client| ranked_feed(&client).await).await,
+                (None, Key::Thread(id)) => read_thread(&mut board, id, &mut specs).await,
             };
             silent = unanswered(&read);
-            sent.publish(Key::Thread(id), read);
+            sent.publish(key.clone(), read);
         }
         // The daemon that answers next may keep another database, with other specs under these ids.
         if silent.is_some() {
@@ -187,13 +188,6 @@ impl Sent {
     }
 }
 
-/// Which of the daemon's sockets.
-#[derive(Clone, Copy)]
-pub(super) enum Sought {
-    Swarm,
-    Divining,
-}
-
 /// One of the daemon's sockets, connected at the first call and again after the connection closes.
 pub(super) struct Socket<C> {
     service: &'static str,
@@ -201,11 +195,7 @@ pub(super) struct Socket<C> {
 }
 
 impl<C: FromClientHook + Clone> Socket<C> {
-    pub(super) fn new(sought: Sought) -> Self {
-        let service = match sought {
-            Sought::Swarm => "swarm",
-            Sought::Divining => "divining",
-        };
+    pub(super) fn new(service: &'static str) -> Self {
         Self { service, connection: None }
     }
 

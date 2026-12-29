@@ -41,12 +41,13 @@ pub(crate) fn rejected(reason: impl Into<String>) -> Outcome {
 }
 
 /// One function mods read the daemon with, and what it was asked for.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Key {
     State,
+    // The reader reads the board's keys in this order, so that no other read delays the undo bar.
+    Waiting,
     Inbox,
     Thread(String),
-    Waiting,
 }
 
 impl Key {
