@@ -56,7 +56,7 @@ For the operator's GitHub token, `gh auth token` comes last.
 | A project that tracks issues in Linear | The identity's Linear secrets | Egregore does not start |
 | `[snags]` that names a GitHub repository, when agents act as the operator | `GH_TOKEN` | The project's snags are not filed unless `gh` is logged in |
 | `[snags]` that names a Linear team | The identity's Linear secrets | The project's snags are not filed |
-| A project that triages with Jev | `TYPESAFE_API_KEY` | The project's triage fails |
+| A project that triages with Jev in the daemon, which is so when the daemon triages its issues at pickup or [[triage review#Where it runs\|judges its pull requests]] | `TYPESAFE_API_KEY` | The project's triage fails |
 | `[digest]` that is enabled and has an `hour` and a recipient | `RESEND_API_KEY` | No digest is emailed |
 
 Before a password manager starts, Egregore names what needs it and asks whether to unlock it:
@@ -73,7 +73,7 @@ Type y and press Enter to unlock Bitwarden, or press Enter to skip it:
 
 Egregore asks nothing for Bitwarden when `BW_SESSION` is set, or for 1Password when `OP_SERVICE_ACCOUNT_TOKEN` or `OP_CONNECT_TOKEN` is set. When stdin or stderr is not a terminal, Egregore starts no password manager that it has to ask about, and it warns about each secret left unset. For such a daemon, set the values in the environment or as literals in `secrets.env`.
 
-The daemon never asks again while it runs. When a config or manifest edit needs a secret that the daemon did not read, the error or warning says to restart Egregore.
+The daemon never asks again while it runs. When a config or manifest edit needs a secret that the daemon did not read, the error or warning says to restart Egregore. The daemon finds what needs a secret in the manifest of each checkout, while review triage uses the manifest on the default branch. A checkout that is behind its default branch can therefore leave `TYPESAFE_API_KEY` unread. Update the checkout, then restart Egregore.
 
 Egregore cannot see every use of a credential. For example, a role's MCP server can call `egregore token linear` in a project that needs no Linear secret. If only a password manager keeps that secret, the daemon does not read it, and the agent gets no credential. Set the value in the environment or as a literal in `secrets.env`.
 
@@ -111,7 +111,7 @@ An optional secret that is missing never stops the daemon. The daemon prints a w
 - A password manager fails, or there is no terminal to ask on. The warning names the secrets left unset, and the other secrets still load. A password manager that the operator skips gives no warning of its own.
 - `[digest]` is enabled and has an `hour` and a recipient, and `RESEND_API_KEY` is not set.
 - A project's `[snags]` names a Linear team, and the identity's Linear secrets are not set.
-- A project triages with Jev, and `TYPESAFE_API_KEY` is not set.
+- A project triages with Jev in the daemon, and `TYPESAFE_API_KEY` is not set.
 
 A credential that a configured project cannot run without, such as the Linear credentials of a Linear project, still stops the daemon, also when the operator skipped its password manager.
 

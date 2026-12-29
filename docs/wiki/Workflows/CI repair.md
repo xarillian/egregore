@@ -13,11 +13,23 @@ Egregore repairs the failing CI of every pull request in the project's filter, w
 5. The pull request is in the filter (see [[#Which pull requests are repaired]]), and no agent carrying its [[Fingerprints|fingerprint]] is busy or stopped on an error.
 6. Fewer than the manifest's `[ci] max_repair_attempts` (default `2`) repairs have run for that head.
 
-A failed `Lints` status is repaired before a failed workflow, and both count toward the same attempts. Only a `Lints failed:` status from a trusted creator starts a repair (see [[Decision-model lints#In CI]]). The agent gets the lint report on the head, or the status description and a pointer to `egregore lint` when no usable report exists. A report that cannot be read delays the repair a pass. On GitLab, a failed pipeline is left alone while the lints hold the change or could not judge it. A `Review triage` hold that the daemon posts also fails the pipeline of a GitLab head, and that failure does start a repair (see [[triage review#Where it runs]]).
+A failed `Lints` status is repaired before a failed workflow, and both count toward the same attempts. Only a `Lints failed:` status from a trusted creator starts a repair (see [[Decision-model lints#In CI]]). The agent gets the lint report on the head, or the status description and a pointer to `egregore lint` when no usable report exists. A report that cannot be read delays the repair a pass. On GitLab, a failed pipeline is left alone while the lints hold the change or could not judge it. A `Review triage` hold that the daemon posts also fails the pipeline of a GitLab head, and that failure alone starts no repair (see [[#A held head on GitLab]]).
 
 When an idle or done agent carries the fingerprint, the daemon sends it a message with `hc send` naming the pull request, head SHA, failing workflow, and failed run URL, without launching a new agent. The message waits for a later pass while the agent's harness has no [[Harness slots|slot]] to give. When no live agent carries it, the daemon launches a repair agent with that fingerprint in the checkout whose git directory carries it. When no checkout carries it, the daemon creates a `pr-<number>` worktree at the pull request's pushed head, tracking `origin/<head>`. A local branch behind that head fast-forwards. When a local branch diverged from that head, or has commits that were never pushed, the daemon launches no agent and keeps the branch with its commits. The same holds for a `pr-<number>` worktree that is no longer on the branch. The daemon logs an `open worktree` fault each pass and repairs the other pull requests. When a directory without the fingerprint, such as the main checkout, has the branch checked out, the repair waits, and the condition `checked_out_elsewhere` names that directory. An agent carrying the fingerprint that stopped on an error holds the work: the issue has the condition `agent_errored` until someone closes that agent.
 
 On GitHub, the launch prompt includes the end of each failed job's log from the failed run under the job's name. The daemon strips timestamp prefixes and ANSI escape sequences, ends each log at its last `##[error]` line when one exists, and keeps fewer than 4,000 characters per job. When the daemon cannot fetch a log, it sends the prompt with only the run URL and logs a `read CI job logs` fault. Prompts on GitLab and Forgejo carry only the run URL, and `hc send` messages to a live agent carry only the run URL.
+
+## A held head on GitLab
+
+GitLab fails a head's pipeline when a commit status on that head fails, so a hold that the daemon posts turns the pipeline red after its jobs passed. When the newest finished pipeline failed, the daemon lists what failed it with `GET /projects/{id}/repository/commits/{sha}/statuses?pipeline_id={pipeline}`. The list has the pipeline's jobs and the commit statuses posted on it.
+
+| What failed the pipeline | State of the head's CI | Repair |
+|---|---|---|
+| Only `Review triage`, or `Review triage` and jobs with `allow_failure` | Passed. The issue has the condition `held_by_review_triage` | None, and no attempt is used |
+| A job or another status, with or without `Review triage` | Failed | Yes, by the rules above |
+| Nothing in the list, such as when the CI configuration is not valid | Failed | Yes, by the rules above |
+
+The finished runs that decide [[#When the delay starts|when the delay starts]] follow the same table, so a hold does not start the delay of a later failure. Reading them takes one request for each failed pipeline of the merge request.
 
 ## When the delay starts
 
