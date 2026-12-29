@@ -42,6 +42,12 @@ The manifest refuses `status` and `project` on GitLab: the REST issues API canno
 
 Each tracker lists claimed issues (In progress and In review on GitHub, `egregore:in-progress` on GitLab, the claimed state on Linear) without the filter, and unclaimed issues with it. Work in flight stays in view when its assignee or labels change.
 
+## Pull requests that need a repair
+
+[[CI repair]] and conflict hand-over repair only pull requests in the filter. When an open pull request is red or conflicts and does not carry its issue's fingerprint, each pass asks the tracker whether the issue passes the filter. `egregore status` asks too. The question covers issues at any stage, so `status` does not count. Every other key and `raw` do. With no such pull request, the daemon does not call the tracker.
+
+The default filter takes unassigned issues, so it also takes the pull requests people open for them. Set `labels` or `assignee` to keep agents off those branches.
+
 ## What each tracker receives
 
 The filter goes to the tracker; the daemon never fetches every issue to filter it locally.
@@ -60,6 +66,8 @@ The filter goes to the tracker; the daemon never fetches every issue to filter i
 GitHub resolves `@daemon` to a login once per adapter, through the forge's authenticated actor, since search may not resolve its own `@me` under an App installation token. With `[github_app]`, the daemon's account is the App's bot. No issue can be assigned to a bot, so `@daemon` drops out of the search and the rest of the list still applies: the default takes the maintainer's issues and unassigned ones.
 
 On Linear, a triage pass assigns an unassigned issue to the credentials' user only when the manifest sets `assignee` itself and lists both `"@daemon"` and `"@none"`. Under the default nobody is assigned.
+
+To check issues for a repair, the GitLab query names them with `iids[]`, and the Linear filter with `number.in`. GitHub search has no qualifier for an issue number, so the daemon reads the pages of one search per assignee until it has found every issue it asks about. GitHub search returns at most 1,000 results, and an issue that changed moments ago can be missing from them until a later pass.
 
 Each listing call returns at most 100 issues. GitHub makes one search for claimed issues and one for each assignee and status pair. GitLab makes one call for each unclaimed stage label, assignee and priority, plus one for the claimed label.
 
