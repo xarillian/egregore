@@ -70,7 +70,8 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 | `branch_updates` | Branch updates requested from the forge, keyed by repository, pull request, and old head SHA, with the default tip brought in. |
 | `stacked_pull_requests` | Open factory pull requests stacked on another pull request's branch. |
 | `issue_stages` | Stored issue stages for trackers such as Forgejo that keep stage state locally. |
-| `daemon_state` | Single-row polling state (`polling` or `paused`) and update timestamp. |
+| `daemon_state` | Single-row polling state and update timestamp. `polling` is 1 for Play, and `stopped` tells Stop apart from Pause. `Stopped` keeps `polling` at 0, so an older build reads it as paused. |
+| `stop_requests` | One row for each agent that was asked to stop: its terminal, name, and the times it was asked and resumed. Setting the polling state deletes the resumed rows, and each observation deletes the rows of closed terminals. |
 
 ## Retired tables
 

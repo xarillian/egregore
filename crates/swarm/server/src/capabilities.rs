@@ -141,7 +141,9 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         let polling = self.handle.state.polling_state()?;
         let list = Arc::clone(&self.handle.list_terminals);
         let terminals = off_thread(move || list()).await?;
-        let counts = AgentCounts::from_terminals(&terminals);
+        let requests = Arc::clone(&self.handle.stop_requests);
+        let requests = off_thread(move || requests()).await?;
+        let counts = AgentCounts::from_terminals(&terminals, &requests);
         let now = (self.handle.now_epoch_secs)();
         let cooldowns = self.handle.state.cooldowns(now)?;
         let no_agents_until = (self.handle.launch_stop)(now)?;
@@ -314,6 +316,21 @@ impl sc::daemon_control::Server for DaemonControlServer {
             hook(state, updated_at)?;
         }
         Ok(())
+    }
+
+    async fn resume_agent(
+        self: Rc<Self>,
+        params: sc::daemon_control::ResumeAgentParams,
+        _results: sc::daemon_control::ResumeAgentResults,
+    ) -> capnp::Result<()> {
+        let agent = params.get()?.get_agent()?.to_string()?;
+        let hook = self
+            .handle
+            .resume_agent
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("swarm resume control is not enabled".to_owned()))?;
+        let hook = Arc::clone(hook);
+        off_thread(move || hook(&agent)).await
     }
 
     async fn request_shutdown(

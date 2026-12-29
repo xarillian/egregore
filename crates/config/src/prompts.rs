@@ -184,6 +184,18 @@ pub const PROMPTS: &[Prompt] = &[
         "Gives the reason and asks for a new revision"
     ),
     prompt!(
+        "crates/factory/rules/src/daemon/prompts/stop_request_message.md",
+        Reader::Roles(SERVITORS),
+        "The operator presses Stop while the agent works",
+        "Asks the agent to finish its step and end its turn"
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/prompts/continue_message.md",
+        Reader::Roles(SERVITORS),
+        "The daemon polls again, or the operator resumes an agent that was asked to stop",
+        "Tells the agent to pick up where it stopped"
+    ),
+    prompt!(
         "crates/factory/rules/src/daemon/stall/prompts/nudge.md",
         Reader::Roles(SERVITORS),
         "The stall watch finds an agent that stopped making progress",

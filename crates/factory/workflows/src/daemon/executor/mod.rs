@@ -9,7 +9,7 @@ use egregore_factory_rules::daemon::reconciler::Reconciler;
 use egregore_factory_rules::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, RepoId};
+use egregore_factory_rules::ports::RepoId;
 
 use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 
@@ -32,7 +32,7 @@ enum Round {
     Replan,
     /// Issue triage sent an issue back, so the reconciler plans again to offer its slot to the next one.
     SlotFreed,
-    /// The maintainer paused the daemon, so the pass applies nothing more.
+    /// The maintainer paused or stopped the daemon, so the pass applies nothing more.
     Paused,
 }
 
@@ -45,7 +45,7 @@ enum Applied {
     /// The effect could not run yet, as when the forge refused a write because the branch moved, so its key stays
     /// unrecorded for a later pass.
     Deferred,
-    /// The daemon was paused while the effect ran, so its result was dropped before anything was written.
+    /// The daemon was paused or stopped while the effect ran, so its result was dropped before anything was written.
     Paused,
 }
 
@@ -124,9 +124,9 @@ impl Executor<'_> {
         Ok(Round::Settled)
     }
 
-    /// Returns whether the maintainer has paused the daemon since the pass began.
+    /// Returns whether the maintainer has paused or stopped the daemon since the pass began.
     fn paused(&self) -> Result<bool> {
-        Ok(self.deps.ledger.daemon_polling_state()? == DaemonPollingState::Paused)
+        Ok(self.deps.ledger.daemon_polling_state()?.stands_by())
     }
 
     fn skip(&self, reconciler: &str, repo: &RepoId, failure: &Failure) -> Result<()> {
