@@ -2533,7 +2533,7 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
 }
 
 #[test]
-fn a_labelled_fork_head_is_judged_despite_failed_ci_only_on_gitlab_where_the_hold_itself_fails_the_pipeline() {
+fn a_labelled_fork_head_is_judged_only_once_its_ci_passed_whatever_the_forge() {
     // Setup
     let held =
         StatusVerdict { state: "failure".to_owned(), description: "Held".to_owned(), source: StatusSource::Ledger };
@@ -2556,14 +2556,11 @@ fn a_labelled_fork_head_is_judged_despite_failed_ci_only_on_gitlab_where_the_hol
     let failed = HeadCi::Other("failed".to_owned());
 
     // Execute
-    let judgements = [
-        judged(ForgeKind::GitLab, failed.clone()),
-        judged(ForgeKind::GitHub, failed),
-        judged(ForgeKind::GitHub, HeadCi::Passed),
-    ];
+    let judgements = [ForgeKind::GitLab, ForgeKind::GitHub]
+        .map(|forge| [judged(forge, failed.clone()), judged(forge, HeadCi::Passed)]);
 
     // Assert
-    assert_eq!(judgements, [1, 0, 1]);
+    assert_eq!(judgements, [[0, 1], [0, 1]]);
 }
 
 #[test]

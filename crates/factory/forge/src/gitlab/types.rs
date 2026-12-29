@@ -382,12 +382,18 @@ pub(super) struct GitLabCommitStatus {
     #[serde(default)]
     pub(super) name: String,
     pub(super) status: String,
+    #[serde(default)]
+    pub(super) allow_failure: bool,
     pub(super) description: Option<String>,
     pub(super) target_url: Option<String>,
     pub(super) created_at: String,
 }
 
 impl GitLabCommitStatus {
+    pub(super) fn fails_its_pipeline(&self) -> bool {
+        !self.allow_failure && matches!(self.status.as_str(), "failed" | "canceled")
+    }
+
     pub(super) fn into_commit_status(self) -> Result<CommitStatus> {
         let created_at_epoch_secs =
             crate::http::forge_epoch_secs(&format_args!("status {}", self.id), &self.created_at)?;
@@ -441,6 +447,7 @@ pub(super) struct GitLabLabelEvent {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GitLabPipeline {
+    pub(super) id: u64,
     pub(super) sha: Option<String>,
     pub(super) status: String,
     pub(super) web_url: String,

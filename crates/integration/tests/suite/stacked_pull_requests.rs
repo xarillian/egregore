@@ -300,7 +300,7 @@ fn github_open_node(number: u64, head: &str, base: &str, body: &str) -> serde_js
 
 fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
     let served = Arc::clone(stack);
-    let pipeline = serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]);
+    let pipeline = serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]);
     MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", p) if p.contains("/pipelines?") => (200, pipeline.to_string()),
         ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => {

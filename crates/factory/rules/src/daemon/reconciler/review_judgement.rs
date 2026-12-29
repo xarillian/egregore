@@ -1,6 +1,5 @@
 //! Has the daemon judge each pull request head whose CI passed, and post the verdicts it stored.
 
-use crate::config::ForgeKind;
 use crate::daemon::effect::Intent;
 use crate::daemon::world::{HoldRelease, ProjectWorld, WorldView};
 use crate::ports::{HeadCi, OpenPullRequest, StatusVerdict};
@@ -49,10 +48,7 @@ pub(crate) fn judgement_due(project: &ProjectWorld, pr: &OpenPullRequest) -> Opt
         (Some(verdict), _) if verdict.passed() => None,
         // An approval passes review triage whatever CI says.
         (Some(_), Some(HoldRelease::Approved)) => Some(JudgementCause::Released(HoldRelease::Approved)),
-        // GitLab fails a pipeline on the hold's own status, and only a head whose CI passed was held.
-        (Some(_), Some(HoldRelease::Labelled)) => {
-            (ci_passed || project.forge == ForgeKind::GitLab).then_some(JudgementCause::Released(HoldRelease::Labelled))
-        }
+        (Some(_), Some(HoldRelease::Labelled)) => ci_passed.then_some(JudgementCause::Released(HoldRelease::Labelled)),
         (Some(_), None) => None,
     }
 }
