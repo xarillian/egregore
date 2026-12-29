@@ -5,12 +5,14 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::support::TestResult;
-use crate::support::{MockServer, RecordedRequest, TempRepo};
 use egregore_factory_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use egregore_factory_rules::daemon::GitHubAppConfig;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
+use egregore_test_support::git::TempRepo;
+use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use serde_json::{Value, json};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const APP_ID: u64 = 6_126_230;
 const INSTALLATION_ID: u64 = 190_686_069;
@@ -39,6 +41,10 @@ fn path_str(path: &Path) -> TestResult<&str> {
     path.to_str().ok_or_else(|| "non-UTF-8 temp path".into())
 }
 
+fn authorization(request: &RecordedRequest) -> Option<&str> {
+    request.headers.get("authorization").map(String::as_str)
+}
+
 /// Returns the exchange's answer with the next token after the `minted` ones.
 fn mint(minted: &AtomicU32) -> Value {
     let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
@@ -46,40 +52,41 @@ fn mint(minted: &AtomicU32) -> Value {
 }
 
 /// Answers the token exchange with `ghs_1`, `ghs_2`, ... in turn, all expiring at [`EXPIRES_AT`].
-fn fake_github() -> std::io::Result<MockServer> {
+fn fake_github() -> std::io::Result<MockHttpServer> {
     let minted = AtomicU32::new(0);
-    MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", TOKEN_PATH) => (201, mint(&minted).to_string()),
+    MockHttpServer::with_handler(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", TOKEN_PATH) => MockResponse::json(201, mint(&minted).to_string()),
         ("GET", "/repos/xarillian/egregore/issues/7/events?per_page=100") => {
-            if req.authorization.as_deref() == Some("Bearer ghs_1") {
-                (401, r#"{"message":"Bad credentials"}"#.to_owned())
+            if authorization(req) == Some("Bearer ghs_1") {
+                MockResponse::json(401, r#"{"message":"Bad credentials"}"#.to_owned())
             } else {
-                (200, "[]".to_owned())
+                MockResponse::json(200, "[]".to_owned())
             }
         }
-        _ => (404, "{}".to_owned()),
+        _ => MockResponse::json(404, "{}".to_owned()),
     })
 }
 
 /// Answers the token exchange with `ghs_1`, `ghs_2`, ... and `granted` as the permissions, and `GET /app` with `owner`
 /// and a requested permission that the installation was never granted. `GET /app` fails when `owner` is `None`.
-fn fake_app(granted: Option<Value>, owner: Option<Value>) -> std::io::Result<MockServer> {
+fn fake_app(granted: Option<Value>, owner: Option<Value>) -> std::io::Result<MockHttpServer> {
     let minted = AtomicU32::new(0);
-    MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+    MockHttpServer::with_handler(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("POST", TOKEN_PATH) => {
             let mut body = mint(&minted);
             if let Some(granted) = &granted {
                 body["permissions"] = granted.clone();
             }
-            (201, body.to_string())
+            MockResponse::json(201, body.to_string())
         }
         ("GET", "/app") => match &owner {
-            Some(owner) => {
-                (200, json!({ "slug": "servitor", "owner": owner, "permissions": { "checks": "read" } }).to_string())
-            }
-            None => (502, "{}".to_owned()),
+            Some(owner) => MockResponse::json(
+                200,
+                json!({ "slug": "servitor", "owner": owner, "permissions": { "checks": "read" } }).to_string(),
+            ),
+            None => MockResponse::json(502, "{}".to_owned()),
         },
-        _ => (404, "{}".to_owned()),
+        _ => MockResponse::json(404, "{}".to_owned()),
     })
 }
 
@@ -87,12 +94,12 @@ fn user_owner() -> Value {
     json!({ "login": "xarillian", "type": "User" })
 }
 
-fn provider(server: &MockServer, key: &Path, cache: &Path) -> TestResult<GitHubAppTokenProvider> {
+fn provider(server: &MockHttpServer, key: &Path, cache: &Path) -> TestResult<GitHubAppTokenProvider> {
     let config = GitHubAppConfig { app_id: APP_ID, installation_id: INSTALLATION_ID, private_key_path: key.to_owned() };
-    Ok(GitHubAppTokenProvider::with_api_and_cache(&config, &server.base_url, cache.to_owned())?)
+    Ok(GitHubAppTokenProvider::with_api_and_cache(&config, server.base_url(), cache.to_owned())?)
 }
 
-fn token_exchanges(server: &MockServer) -> Vec<RecordedRequest> {
+fn token_exchanges(server: &MockHttpServer) -> Vec<RecordedRequest> {
     server.requests().into_iter().filter(|r| r.method == "POST" && r.path == TOKEN_PATH).collect()
 }
 
@@ -153,7 +160,7 @@ fn the_first_token_is_minted_with_a_signed_jwt_naming_the_app() -> TestResult {
     assert_eq!(token, "ghs_1");
     let exchanges = token_exchanges(&server);
     assert_eq!(exchanges.len(), 1);
-    let jwt = exchanges[0].authorization.as_deref().and_then(|a| a.strip_prefix("Bearer ")).ok_or("no bearer JWT")?;
+    let jwt = authorization(&exchanges[0]).and_then(|a| a.strip_prefix("Bearer ")).ok_or("no bearer JWT")?;
     let claims = verified_claims(jwt, &public, &dir.path)?;
     assert_eq!(claims["iss"], APP_ID.to_string());
     assert_eq!(claims["iat"], now - 60);
@@ -191,8 +198,8 @@ fn a_rejected_token_is_dropped_and_the_call_retried_once_with_a_fresh_one() -> T
     let auth = GitHubAuth::App(Arc::new(provider(&server, &key, &dir.path.join("cache.json"))?));
     let forge = GitHubAdapter::with_urls_and_auth(
         RepoId::parse("xarillian/egregore")?,
-        &server.base_url,
-        format!("{}/graphql", server.base_url),
+        server.base_url(),
+        format!("{}/graphql", server.base_url()),
         auth,
     );
 
@@ -202,7 +209,7 @@ fn a_rejected_token_is_dropped_and_the_call_retried_once_with_a_fresh_one() -> T
     // Assert
     assert!(events.is_empty());
     let used: Vec<Option<String>> =
-        server.requests().into_iter().filter(|r| r.method == "GET").map(|r| r.authorization).collect();
+        server.requests().iter().filter(|r| r.method == "GET").map(|r| authorization(r).map(str::to_owned)).collect();
     assert_eq!(used, [Some("Bearer ghs_1".to_owned()), Some("Bearer ghs_2".to_owned())]);
     assert_eq!(token_exchanges(&server).len(), 2);
     Ok(())
@@ -211,16 +218,16 @@ fn a_rejected_token_is_dropped_and_the_call_retried_once_with_a_fresh_one() -> T
 #[test]
 fn an_installation_token_from_the_daemon_is_a_bot_and_never_asks_for_the_user() -> TestResult {
     // Setup
-    let server = MockServer::start(|req| {
+    let server = MockHttpServer::with_handler(|req| {
         if req.path == "/graphql" {
-            return (200, r#"{"data":{"viewer":{"login":"egregore-servitor[bot]"}}}"#.to_owned());
+            return MockResponse::json(200, r#"{"data":{"viewer":{"login":"egregore-servitor[bot]"}}}"#.to_owned());
         }
-        (403, r#"{"message":"Resource not accessible by integration"}"#.to_owned())
+        MockResponse::json(403, r#"{"message":"Resource not accessible by integration"}"#.to_owned())
     })?;
     let forge = GitHubAdapter::with_urls(
         RepoId::parse("acme/app")?,
-        &server.base_url,
-        format!("{}/graphql", server.base_url),
+        server.base_url(),
+        format!("{}/graphql", server.base_url()),
         "ghs_from_the_daemon",
     );
 
