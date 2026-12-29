@@ -4,6 +4,7 @@
 mod aeon;
 mod agents;
 mod archon_limits;
+mod handoff_tokens;
 mod machine;
 mod manifest;
 mod mcp;
@@ -15,7 +16,7 @@ mod tests;
 
 use std::path::PathBuf;
 
-use toml_edit::DocumentMut;
+use toml_edit::{DocumentMut, Item, Table};
 
 use crate::config::ProjectConfig;
 use crate::error::{Error, Result};
@@ -58,9 +59,10 @@ struct Carried {
 }
 
 /// Every removal, in the order `migrate` applies them. The keyed tables come first, because the aeon rewrite reads
-/// `[harnesses.<name>]`. Legacy `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and
-/// `[agents.demiurge]` renames before machine-path extraction so moved paths carry role `aeon`.
-const REMOVALS: [Removal; 25] = [
+/// `[harnesses.<name>]`, and the handoff keys come last, because their rewrite loads the whole file. Legacy
+/// `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and `[agents.demiurge]` renames before
+/// machine-path extraction so moved paths carry role `aeon`.
+const REMOVALS: [Removal; 26] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
@@ -86,6 +88,7 @@ const REMOVALS: [Removal; 25] = [
     mcp::EXCLUDE_MCP_SERVERS_MANIFEST,
     archon_limits::ARCHON_LIMITS,
     manifest::LINT_MIN_PROBABILITY,
+    handoff_tokens::HANDOFF_TOKENS,
 ];
 
 /// Starts the first line that Taplo and Tombi read the file's schema URL from.
@@ -251,6 +254,31 @@ fn still_loads(file: ConfigFile, text: &str) -> Result<()> {
         ConfigFile::Manifest => ProjectConfig::parse(text).map(drop),
     };
     loaded.map_err(|err| Error::Config(format!("after migrating, the file still does not load: {err}")))
+}
+
+/// Renames `old_key` to `new_key` in `table` while keeping the entry's position and comments intact.
+fn rename_key_in_place(table: &mut Table, old_key: &str, new_key: &str) {
+    let entries: Vec<(String, toml_edit::Key, Item)> = table
+        .iter()
+        .map(|(k, v)| {
+            let key = table.key(k).cloned().unwrap_or_else(|| toml_edit::Key::new(k));
+            (k.to_owned(), key, v.clone())
+        })
+        .collect();
+    let mut rebuilt = Table::new();
+    rebuilt.set_implicit(table.is_implicit());
+    rebuilt.set_dotted(table.is_dotted());
+    *rebuilt.decor_mut() = table.decor().clone();
+    for (name, old_k, item) in entries {
+        if name == old_key {
+            let mut renamed = toml_edit::Key::new(new_key);
+            *renamed.leaf_decor_mut() = old_k.leaf_decor().clone();
+            rebuilt.insert_formatted(&renamed, item);
+        } else {
+            rebuilt.insert_formatted(&old_k, item);
+        }
+    }
+    *table = rebuilt;
 }
 
 /// Returns whether `table` holds `key` as an array, the shape `[[key]]` parses to.

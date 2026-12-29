@@ -5,7 +5,7 @@ use std::path::Path;
 use egregore_contracts::error::Result;
 use egregore_contracts::files::write_if_changed;
 use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
-use egregore_harness_core::{COMPACT_AT_TOKENS, HarnessKind, shell_quote};
+use egregore_harness_core::{HarnessKind, shell_quote};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
 use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, wrap_with_identity};
 
@@ -52,7 +52,7 @@ fn claude_command(spec: &LaunchSpec, launch: &LaunchEnvironment) -> Vec<String> 
         "--permission-mode".to_owned(),
         mode.to_owned(),
         "--autocompact".to_owned(),
-        COMPACT_AT_TOKENS.to_string(),
+        spec.environment.compaction.claude_autocompact(),
     ]);
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
@@ -141,7 +141,7 @@ mod tests {
 
     use egregore_contracts::model_attribution::ModelAttribution;
     use egregore_harness_core::environment::{
-        CodeIntelligence, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
+        CodeIntelligence, Compaction, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
     use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
     use egregore_harness_core::{HarnessKind, HookEvent, shell_quote};
@@ -167,6 +167,7 @@ mod tests {
             removed_tools: ToolRestrictions::default(),
             code_intelligence: CodeIntelligence::Disabled,
             subagents: Subagents::Herdr,
+            compaction: Compaction::At(400_000),
             limits: None,
         }
     }
@@ -224,6 +225,23 @@ mod tests {
                 "Implement #86"
             ]
         );
+    }
+
+    #[test]
+    fn claude_is_told_to_compact_at_the_agents_limit_or_at_the_models_window() {
+        // Setup
+        let cases = [(Compaction::At(250_000), "250000"), (Compaction::AtModelWindow, "1000000")];
+
+        for (compaction, expected) in cases {
+            let mut agent = agent_spec(HarnessKind::Claude, "opus");
+            agent.environment.compaction = compaction;
+
+            // Execute
+            let cmd = claude_command(&agent, &bare());
+
+            // Assert
+            assert!(cmd.windows(2).any(|w| w == ["--autocompact", expected]), "{cmd:?}");
+        }
     }
 
     #[test]
