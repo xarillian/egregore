@@ -193,9 +193,12 @@ CREATE TABLE IF NOT EXISTS pull_requests (
 CREATE TABLE IF NOT EXISTS waits (
     repo TEXT NOT NULL,
     work TEXT NOT NULL,
+    condition TEXT NOT NULL,
     reason TEXT NOT NULL,
+    waits_on TEXT NOT NULL,
+    until TEXT,
     since TEXT NOT NULL,
-    PRIMARY KEY (repo, work)
+    PRIMARY KEY (repo, work, condition)
 );
 
 CREATE TABLE IF NOT EXISTS faults (
@@ -239,7 +242,7 @@ DROP TABLE legacy_runs;
 ";
 
 /// Runs the durable factory schema, adds columns introduced in earlier releases, applies v2 cleanup dropping
-/// pure-RAM tables moved into daemon memory, and adds the v3 state tables.
+/// pure-RAM tables moved into daemon memory, and adds the state tables.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
     conn.execute(
@@ -258,19 +261,28 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     add_state_tables(conn)
 }
 
-/// Creates the v3 state tables in one transaction, rebuilding a `runs` table that requires an issue number.
+/// Creates the state tables in one transaction, rebuilding a `runs` table that requires an issue number and, since v4,
+/// a `waits` table that names no condition.
 fn add_state_tables(conn: &Connection) -> Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()?;
     let has_legacy_runs = has_column(&tx, "runs", "issue_number")?;
     if has_legacy_runs {
         tx.execute_batch("ALTER TABLE runs RENAME TO legacy_runs;").db()?;
     }
+    // Drop the old rows, which the next pass writes again.
+    if !has_column(&tx, "waits", "condition")? {
+        tx.execute_batch("DROP TABLE IF EXISTS waits;").db()?;
+    }
     tx.execute_batch(STATE_SQL).db()?;
     if has_legacy_runs {
         tx.execute_batch(COPY_LEGACY_RUNS_SQL).db()?;
     }
-    tx.execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 3, 0)", [])
-        .db()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
+         VALUES ('ledger', 3, 0), ('ledger', 4, 0)",
+        [],
+    )
+    .db()?;
     tx.commit().db()
 }
 
