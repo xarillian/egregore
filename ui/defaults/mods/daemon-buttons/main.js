@@ -22,7 +22,6 @@ function shownState(read) {
 }
 
 function change(state) {
-  if (shownState(daemon()) === state) return;
   setDaemon(state).catch((error) =>
     notify({ title: "Could not change the daemon", body: error.message, level: "error" }),
   );

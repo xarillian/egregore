@@ -412,7 +412,7 @@ fn open_daemon_buttons(
 }
 
 #[test]
-fn a_click_on_a_daemon_button_reaches_the_daemon_at_once_while_the_board_hangs_and_one_on_the_filled_button_sends_nothing() {
+fn a_click_on_a_daemon_button_reaches_the_daemon_at_once_while_the_board_hangs_whatever_the_window_last_read() {
     with_a_runtime_dir("daemon_buttons_click");
 }
 
@@ -448,7 +448,7 @@ fn daemon_buttons_click(cx: &mut gpui::TestAppContext) {
     assert!(took < std::time::Duration::from_secs(4), "Pause and Stop waited for the board: {took:?}");
     assert_eq!(
         changes(&daemon)[1..],
-        ["change_polling Paused", "change_polling Stopped", "change_polling Polling", "change_polling Stopped"]
+        ["Polling", "Paused", "Paused", "Stopped", "Polling", "Polling", "Stopped"].map(|state| format!("change_polling {state}"))
     );
 }
 
