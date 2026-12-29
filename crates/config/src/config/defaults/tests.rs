@@ -132,6 +132,21 @@ fn a_refused_default_is_not_written() {
 }
 
 #[test]
+fn the_written_file_is_a_machine_config_that_holds_the_defaults_and_nothing_else() {
+    // Setup
+    let path = std::env::temp_dir().join(format!("egregore-defaults-written-{}.toml", std::process::id()));
+    let machine = "poll_interval_secs = 9\n[defaults.spec]\nenabled = true\n";
+
+    // Execute
+    defaults(machine).write(&path).expect("written");
+    let written = DaemonConfig::load(&path);
+    drop(std::fs::remove_file(&path));
+
+    // Assert
+    assert_eq!(written.expect("loads"), DaemonConfig::parse("[defaults.spec]\nenabled = true\n").expect("expected"));
+}
+
+#[test]
 fn the_manifests_value_wins_even_when_it_is_egregores_own_default() {
     // Execute
     let config = layered("[spec]\nenabled = false\n", "[defaults.spec]\nenabled = true\ndir = \".specs\"\n");

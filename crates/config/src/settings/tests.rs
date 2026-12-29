@@ -159,4 +159,8 @@ fn an_inherited_setting_is_set_in_the_manifest_and_reset_to_the_default_again() 
     assert_eq!((inherited.text().as_str(), inherited.setting.source), ("true", Source::Defaults(2)));
     assert_eq!((set.text().as_str(), set.setting.source, set.fallback), ("false", Source::Line(4), Fallback::Defaults));
     assert_eq!(reset, inherited);
+    assert_eq!((inherited.is_set(), inherited.is_inherited()), (false, true));
+    assert_eq!((set.is_set(), set.is_inherited()), (true, false));
+    let own = field(&manifest(), "spec.dir").clone();
+    assert_eq!((own.is_set(), own.is_inherited(), own.fallback), (false, false, Fallback::Egregore));
 }
