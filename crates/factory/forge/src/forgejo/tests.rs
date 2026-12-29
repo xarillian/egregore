@@ -142,6 +142,63 @@ fn a_triage_run_reads_the_pull_request_from_its_payload() {
 }
 
 #[test]
+fn forgejo_branch_protection_and_action_run_helpers_cover_all_variants() {
+    // Setup
+    let by_branch: super::types::ForgejoBranchProtection = serde_json::from_value(serde_json::json!({
+        "branch_name": "main",
+        "enable_status_check": true,
+        "status_check_contexts": ["ci"],
+        "apply_to_admins": true,
+    }))
+    .expect("by_branch");
+    let by_rule: super::types::ForgejoBranchProtection = serde_json::from_value(serde_json::json!({
+        "rule_name": "release",
+        "enable_status_check": false,
+    }))
+    .expect("by_rule");
+    let cancelled_run: super::types::ForgejoActionRun = serde_json::from_value(serde_json::json!({
+        "id": 10,
+        "title": "Egregore",
+        "status": "canceled",
+        "created": "2026-12-13T00:00:00Z",
+        "event_payload": "{\"issue\": {\"number\": 22}}",
+    }))
+    .expect("cancelled");
+    let running_run: super::types::ForgejoActionRun = serde_json::from_value(serde_json::json!({
+        "id": 11,
+        "title": "CI",
+        "status": "running",
+    }))
+    .expect("running");
+    let issue: ForgejoIssue = serde_json::from_value(serde_json::json!({
+        "number": 1,
+        "title": "Closed",
+        "state": "closed",
+        "labels": [{"id": 1, "name": "bug"}],
+        "assignees": [{"login": "alice"}],
+        "created_at": "2026-12-13T00:00:00Z",
+    }))
+    .expect("issue");
+
+    // Execute / Assert
+    assert!(by_branch.matches_branch("main"));
+    assert!(!by_branch.matches_branch("dev"));
+    assert_eq!(by_branch.rule(), Some("main"));
+    assert!(by_rule.matches_branch("release"));
+    assert_eq!(by_rule.rule(), Some("release"));
+    assert_eq!(cancelled_run.conclusion(), Some("cancelled"));
+    assert!(cancelled_run.is_triage_run());
+    assert_eq!(cancelled_run.pull_request_number(), Some(22));
+    assert!(cancelled_run.created_epoch_secs() > 0);
+    assert_eq!(running_run.conclusion(), None);
+    assert!(!running_run.is_triage_run());
+    assert_eq!(running_run.pull_request_number(), None);
+    assert!(issue.is_closed());
+    assert_eq!(issue.label_names(), ["bug"]);
+    assert_eq!(issue.assignee_logins(), ["alice"]);
+}
+
+#[test]
 fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints() {
     // Setup
     use egregore_factory_rules::config::MergeMethod;
