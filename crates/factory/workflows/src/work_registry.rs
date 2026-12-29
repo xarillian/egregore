@@ -206,7 +206,7 @@ fn agents_by_issue(view: &WorldView<'_>) -> BTreeMap<(RepoId, IssueId), Vec<Work
 fn work_agent(terminal: &TerminalInfo) -> Option<WorkAgent> {
     let label = |key: &str| terminal.labels.get(key).cloned();
     Some(WorkAgent {
-        name: terminal.name.clone().unwrap_or_else(|| terminal.address.clone()),
+        name: terminal.name_or_address().to_owned(),
         terminal: terminal.address.clone(),
         stage: label(STAGE_LABEL),
         harness: label(HARNESS_LABEL)?,
