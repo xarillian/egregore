@@ -144,7 +144,8 @@ interface DaemonControl {
   # already in force. A Play that waits is dropped then.
   changePolling @4 (state :PollingState) -> (changed :Bool, id :UInt64);
   undoPolling @5 (id :UInt64) -> ();
-  pollingUndo @6 () -> (found :Bool, undo :PollingUndo);
+  # The state in force, with the change that can be undone, read together.
+  pollingUndo @6 () -> (state :PollingState, found :Bool, undo :PollingUndo);
 }
 
 interface SwarmControl {

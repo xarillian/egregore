@@ -459,6 +459,7 @@ mod properties {
     use proptest::sample::select;
 
     use super::*;
+    use crate::state::tests::POLLING_STATES;
 
     fn usage_limit() -> impl Strategy<Value = UsageLimit> {
         (any::<String>(), any::<Option<u64>>()).prop_map(|(notice, resets_at)| UsageLimit { notice, resets_at })
@@ -526,9 +527,6 @@ mod properties {
     }
 
     /// Writes `$sent` with `$write` into a new message and returns what `$read` reads back.
-    const POLLING_STATES: [DaemonPollingState; 3] =
-        [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
-
     macro_rules! over_the_wire {
         (($($sent:expr),+), $write:ident, $read:ident) => {{
             let mut message = capnp::message::Builder::new_default();

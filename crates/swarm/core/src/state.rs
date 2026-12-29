@@ -135,13 +135,14 @@ impl InMemorySwarmState {
         Ok(Some(undo))
     }
 
-    /// Returns the change that can still be undone.
+    /// Returns the polling state in force, with the change that can still be undone.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
-    pub fn polling_undo(&self) -> Result<Option<PollingUndo>> {
-        Ok(self.lock()?.polling_undo)
+    pub fn polling_undo(&self) -> Result<(DaemonPollingState, Option<PollingUndo>)> {
+        let inner = self.lock()?;
+        Ok((inner.polling.state, inner.polling_undo))
     }
 
     /// Undoes the change `id` and returns it. A Play that waited never applies, and after any other change the state
@@ -155,27 +156,25 @@ impl InMemorySwarmState {
         let mut inner = self.lock()?;
         let undo =
             inner.take_polling_undo(id).ok_or_else(|| Error::Validation("This can no longer be undone.".to_owned()))?;
-        if !undo.waits() {
-            inner.poll(undo.from);
-        }
+        inner.poll(undo.from);
         drop(inner);
         Ok(undo)
     }
 
-    /// Ends the undo time of the change `id`, and returns it. A Play that waited is in force from now on. Returns
-    /// `None` when a later change replaced it, or it was undone.
+    /// Ends the undo time of the change `id`, and returns whether it was a Play that is in force from now on. It ends
+    /// nothing when a later change replaced `id`, or it was undone.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
-    pub fn end_polling_undo(&self, id: u64) -> Result<Option<PollingUndo>> {
+    pub fn end_polling_undo(&self, id: u64) -> Result<bool> {
         let mut inner = self.lock()?;
-        let ended = inner.take_polling_undo(id);
-        if ended.is_some_and(|undo| undo.waits()) {
+        let plays = inner.take_polling_undo(id).is_some_and(|undo| undo.waits());
+        if plays {
             inner.poll(DaemonPollingState::Polling);
         }
         drop(inner);
-        Ok(ended)
+        Ok(plays)
     }
 
     /// Returns when the usage limit of the aeon in `terminal` ends, or `None` when it shows none at `now_epoch_secs`.
@@ -296,7 +295,7 @@ impl SwarmRuntimeState for InMemorySwarmState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use egregore_contracts::{ActivityMark, Cooldown, DaemonPollingState, HeldMessage, RepoId, SwarmRuntimeState};
 
     use proptest::prelude::*;
@@ -304,7 +303,7 @@ mod tests {
 
     use super::{InMemorySwarmState, PollingMark};
 
-    const POLLING_STATES: [DaemonPollingState; 3] =
+    pub(crate) const POLLING_STATES: [DaemonPollingState; 3] =
         [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
 
     #[derive(Debug, Clone, Copy)]
@@ -337,8 +336,7 @@ mod tests {
             state.set_polling_state(start).expect("start");
 
             for step in steps {
-                let before = state.polling_state().expect("before");
-                let undo = state.polling_undo().expect("undo");
+                let (before, undo) = state.polling_undo().expect("before");
 
                 // Execute
                 match step {
@@ -378,8 +376,8 @@ mod tests {
 
         // Assert
         assert_eq!(answers, [None, None]);
-        assert_eq!(waiting.polling_undo().expect("waiting"), None);
-        assert_eq!(applied.polling_undo().expect("applied"), stop);
+        assert_eq!(waiting.polling_undo().expect("waiting"), (DaemonPollingState::Paused, None));
+        assert_eq!(applied.polling_undo().expect("applied"), (DaemonPollingState::Stopped, stop));
     }
 
     #[test]

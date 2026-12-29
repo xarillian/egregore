@@ -337,8 +337,7 @@ impl sc::daemon_control::Server for DaemonControlServer {
     ) -> capnp::Result<()> {
         let id = params.get()?.get_id();
         if let Some(asked_since) = polling::undo(&self.handle, id)? {
-            let handle = self.handle.clone();
-            off_thread(move || polling::resume_agents_asked_since(&handle, asked_since)).await?;
+            polling::start_resuming(self.handle.clone(), asked_since);
         }
         Ok(())
     }
@@ -348,8 +347,10 @@ impl sc::daemon_control::Server for DaemonControlServer {
         _params: sc::daemon_control::PollingUndoParams,
         mut results: sc::daemon_control::PollingUndoResults,
     ) -> capnp::Result<()> {
-        if let Some(undo) = self.handle.state.polling_undo()? {
-            let mut out = results.get();
+        let (state, undo) = self.handle.state.polling_undo()?;
+        let mut out = results.get();
+        out.set_state(to_capnp_polling(state));
+        if let Some(undo) = undo {
             out.set_found(true);
             write_polling_undo(out.init_undo(), &undo);
         }
