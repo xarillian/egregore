@@ -36,6 +36,7 @@ use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAG
 
 use super::{DaemonDeps, ProjectHandle};
 use crate::claim::claim_episode;
+use crate::lint::has_lints_job;
 use crate::triage::review::hold_release;
 
 /// Thread-safe pure-RAM implementation of [`MirrorStore`] keeping mirror cursors and observed pull requests in daemon
@@ -130,9 +131,9 @@ pub fn observe_world(
         let term_handle = scope.spawn(move || launcher.list_terminals());
         let project_handles: Vec<_> = projects
             .iter()
-            .map(|project| {
+            .zip(&recorded)
+            .map(|(project, records)| {
                 let prior = previous.get(&project.repo);
-                let records = recorded.get(&project.repo).unwrap_or(&NO_RECORDS);
                 scope.spawn(move || read_project(project, worktrees, prior, records, resources))
             })
             .collect();
@@ -210,17 +211,18 @@ fn read_triage_statuses(
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     policy: ReadPolicy,
-    recorded: &BTreeMap<RepoId, LedgerRecords>,
+    recorded: &[LedgerRecords],
     view: &WorldView<'_>,
 ) -> Result<Vec<Observed<BTreeMap<u64, CommitStatus>>>> {
     let mut read = Vec::with_capacity(projects.len());
-    for (project, world) in projects.iter().zip(&view.snapshot.projects) {
+    for ((project, world), records) in projects.iter().zip(&view.snapshot.projects).zip(recorded) {
         let mut errors = Vec::new();
         let statuses = match world.open_prs.as_ref() {
-            Some(open_prs) => {
-                let verdicts = &recorded.get(&project.repo).unwrap_or(&NO_RECORDS).review_verdicts;
-                record_slice(READ_TRIAGE_STATUS, triage_statuses(view, project, verdicts, open_prs), &mut errors)
-            }
+            Some(open_prs) => record_slice(
+                READ_TRIAGE_STATUS,
+                triage_statuses(view, project, &records.review_verdicts, open_prs),
+                &mut errors,
+            ),
             None => Observed::Skipped,
         };
         report_read_errors(deps, policy, &project.repo, errors)?;
@@ -263,15 +265,13 @@ struct LedgerRecords {
     review_verdicts: ReviewVerdicts,
 }
 
-static NO_RECORDS: LedgerRecords = LedgerRecords { stacked_bases: Vec::new(), review_verdicts: BTreeMap::new() };
-
-/// Reads each project's records before the mirror threads start, since the ledger is not shared into them.
+/// Reads the records of each of `projects`, in their order, before the mirror threads start, since the ledger is not shared into them.
 fn load_records(
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     resources: ResourceSet,
-) -> Result<BTreeMap<RepoId, LedgerRecords>> {
-    let mut recorded = BTreeMap::new();
+) -> Result<Vec<LedgerRecords>> {
+    let mut recorded = Vec::with_capacity(projects.len());
     for project in projects {
         let repo = &project.repo;
         let mut records = LedgerRecords::default();
@@ -283,7 +283,7 @@ fn load_records(
             let verdicts = deps.ledger.review_verdicts(repo);
             records.review_verdicts = deps.check(Some(repo), "read stored review verdicts", verdicts)?;
         }
-        recorded.insert(repo.clone(), records);
+        recorded.push(records);
     }
     Ok(recorded)
 }
@@ -308,6 +308,13 @@ fn take_stored_verdicts(
             None
         });
         let posted = mem::replace(&mut pr.review_triage, stored.map(|stored| stored.status().verdict));
+        if stored.is_some_and(|stored| stored.conclusion == CheckConclusion::Success) {
+            // Count the threads of a head whose threads cannot be read as unresolved, so that it does not merge.
+            pr.unresolved_threads = project.forge.has_unresolved_threads(pr).unwrap_or_else(|err| {
+                errors.push(("read unresolved review threads", err));
+                true
+            });
+        }
         reviews.insert(pr.number, HeadReview { posted, release });
     }
     reviews
@@ -463,7 +470,7 @@ fn lint_requirement(project: &ProjectHandle<'_>, errors: &mut Vec<(&'static str,
 
 fn lints_are_posted(project: &ProjectHandle<'_>) -> Result<bool> {
     let config = &project.config;
-    if config.review.runs == ReviewRuns::Daemon && !config.forge.kind.has_review_workflow(&project.path)? {
+    if !has_lints_job(config, &project.path)? {
         return Ok(false);
     }
     let manifest = ProjectConfig::load_or_default(&project.path)?;

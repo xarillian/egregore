@@ -1,7 +1,7 @@
 //! A factory of two projects held in memory, over a real ledger.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -195,6 +195,7 @@ impl Project {
                 closed_down: Mutex::default(),
                 reviews: Mutex::default(),
                 label_events: Mutex::default(),
+                unlisted_threads: Mutex::default(),
                 origin: Mutex::new(PullRequestOrigin::SameRepository),
                 status_poster: Mutex::new(Err("no test expects this status".to_owned())),
             },
@@ -419,6 +420,8 @@ pub(crate) struct Forge {
     closed_down: Mutex<Option<String>>,
     reviews: Mutex<Vec<PrReview>>,
     label_events: Mutex<Vec<IssueEvent>>,
+    /// Pull requests with an unresolved thread that the listing does not show.
+    unlisted_threads: Mutex<BTreeSet<u64>>,
     origin: Mutex<PullRequestOrigin>,
     /// The login that posts commit statuses, or the error every post answers with.
     status_poster: Mutex<std::result::Result<String, String>>,
@@ -459,6 +462,15 @@ impl Forge {
             pr.ci = HeadCi::Unfinished;
             pr.review_triage = None;
         }
+    }
+
+    /// Opens a thread on pull request `number` that only reading its threads shows, as on GitLab and Forgejo.
+    pub(crate) fn open_unlisted_thread(&self, number: u64) {
+        lock(&self.unlisted_threads).insert(number);
+    }
+
+    pub(crate) fn resolve_unlisted_threads(&self) {
+        lock(&self.unlisted_threads).clear();
     }
 
     /// Has `author` approve `head_sha` in a review.
@@ -529,6 +541,9 @@ impl Forge {
 }
 
 impl CodeForge for Forge {
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        Ok(pr.unresolved_threads || lock(&self.unlisted_threads).contains(&pr.number))
+    }
     fn repo_id(&self) -> &RepoId {
         &self.repo
     }

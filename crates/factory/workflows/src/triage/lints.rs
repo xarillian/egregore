@@ -123,7 +123,7 @@ struct Head<'a> {
 
 impl Head<'_> {
     fn judge(&self, config: &ProjectConfig, lints: &BTreeMap<String, Lint>) -> Result<LintTriageOutcome> {
-        let (_, diff) = pull_request_change(self.deps.git, self.input, self.pr)?;
+        let (_, diff) = pull_request_change(self.deps.git, self.input.grounds(), self.pr)?;
         let questions = LintQuestions::about(lints, &diff, &config.lint.exclude);
         if questions.is_empty() {
             return self.publish(config, &[], LintStatus::NothingApplies);

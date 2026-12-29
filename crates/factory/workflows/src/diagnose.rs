@@ -31,7 +31,7 @@ use egregore_factory_rules::triage::classifiers::{
     LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers,
 };
 
-use crate::lint::lints_need_a_model;
+use crate::lint::{has_lints_job, lints_need_a_model};
 use crate::merge_rule::{StatusPoster, check_merge_rule};
 
 /// Result of one diagnostic check.
@@ -314,10 +314,10 @@ fn check_lints(repo_path: &Path, config: Option<(&ProjectConfig, &ProjectConfig)
 /// Returns why nothing judges the project's lints, or `None` when something does. The `Lints` job is part of the review
 /// workflow, which a project that leaves review triage to the daemon may not have.
 fn unposted_lints(repo_path: &Path, config: &ProjectConfig, in_repository: &ProjectConfig) -> Option<String> {
-    if config.review.runs != ReviewRuns::Daemon || in_repository.lint.run != LintRun::Ci {
+    if in_repository.lint.run != LintRun::Ci {
         return None;
     }
-    match config.forge.kind.has_review_workflow(repo_path) {
+    match has_lints_job(config, repo_path) {
         Ok(true) => None,
         Ok(false) => Some(
             "[lint] run = \"ci\", but review triage runs in the daemon and the project has no review workflow to run \

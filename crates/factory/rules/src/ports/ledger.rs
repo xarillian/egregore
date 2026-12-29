@@ -9,8 +9,8 @@ use crate::fingerprint::Fingerprint;
 use crate::triage::review_rules::CheckConclusion;
 
 use super::{
-    BranchUpdate, CommitStatus, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore, StatusSource,
-    StatusState, StatusVerdict, StopRequest, TerminalInfo,
+    BranchUpdate, CommitStatus, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore,
+    StatusVerdict, StopRequest, TerminalInfo,
 };
 
 /// Triage verdict persisted for analytics and override tracking.
@@ -52,11 +52,7 @@ impl StoredReviewVerdict {
     #[must_use]
     pub fn status(&self) -> CommitStatus {
         CommitStatus {
-            verdict: StatusVerdict {
-                state: StatusState::from(self.conclusion).as_str().to_owned(),
-                description: self.description.clone(),
-                source: StatusSource::Ledger,
-            },
+            verdict: StatusVerdict::stored(self.conclusion, self.description.clone()),
             target_url: String::new(),
             created_at_epoch_secs: self.recorded_at_epoch_secs,
         }

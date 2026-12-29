@@ -308,6 +308,12 @@ pub enum StatusSource {
 }
 
 impl StatusVerdict {
+    /// Returns the verdict that the ledger stores as `conclusion`, in the words of a commit status.
+    #[must_use]
+    pub fn stored(conclusion: CheckConclusion, description: String) -> Self {
+        Self { state: StatusState::from(conclusion).as_str().to_owned(), description, source: StatusSource::Ledger }
+    }
+
     /// Returns whether the verdict lets the pull request merge.
     #[must_use]
     pub fn passed(&self) -> bool {
@@ -785,6 +791,17 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>>;
+
+    /// Returns whether a review thread of the listed `pr` is unresolved. The listing answers for a forge that reads
+    /// threads with every pull request. GitLab and Forgejo read them there only when the posted `Review triage` status
+    /// passed, and ask again here.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        Ok(pr.unresolved_threads)
+    }
 
     /// Lists every comment created at or after `since` (Unix epoch seconds) on the `watched` pull requests and issues,
     /// with each author's write access already resolved.

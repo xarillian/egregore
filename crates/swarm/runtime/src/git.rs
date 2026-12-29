@@ -183,22 +183,29 @@ fn split_generated(repo_path: &Path, attr_source: &str, revisions: &[&str]) -> R
     Ok(ChangeDiff { authored, generated })
 }
 
+/// Returns the program that `cmd` names and the command that judges the change from `base` to `head`, or `None` when
+/// the project has no rule command.
+fn rule_command<'a>(repo_path: &Path, cmd: &'a [String], base: &str, head: &str) -> Option<(&'a str, Command)> {
+    let (program, args) = cmd.split_first()?;
+    let mut command = Command::new(program);
+    command.args(args).arg(base).arg(head).current_dir(repo_path);
+    Some((program, command))
+}
+
+fn not_executed(program: &str, err: &std::io::Error) -> Error {
+    Error::RuleCommand(format!("failed to execute `{program}`: {err}"))
+}
+
 /// Executes project-defined deterministic review rule commands.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalRuleRunner;
 
 impl RuleRunner for LocalRuleRunner {
     fn run_review_rules(&self, repo_path: &Path, cmd: &[String], base: &str, head: &str) -> Result<Vec<HoldReason>> {
-        let Some((program, args)) = cmd.split_first() else {
+        let Some((program, mut command)) = rule_command(repo_path, cmd, base, head) else {
             return Ok(Vec::new());
         };
-        let output = Command::new(program)
-            .args(args)
-            .arg(base)
-            .arg(head)
-            .current_dir(repo_path)
-            .output()
-            .map_err(|err| Error::RuleCommand(format!("failed to execute `{program}`: {err}")))?;
+        let output = command.output().map_err(|err| not_executed(program, &err))?;
         rule_holds(program, output.status, &output.stdout, &output.stderr)
     }
 }
@@ -217,23 +224,18 @@ const RULE_POLL: Duration = Duration::from_millis(50);
 
 impl RuleRunner for TimedRuleRunner {
     fn run_review_rules(&self, repo_path: &Path, cmd: &[String], base: &str, head: &str) -> Result<Vec<HoldReason>> {
-        let Some((program, args)) = cmd.split_first() else {
+        let Some((program, mut command)) = rule_command(repo_path, cmd, base, head) else {
             return Ok(Vec::new());
         };
         fs::create_dir_all(&self.output_dir)?;
         let [stdout, stderr] = ["stdout", "stderr"].map(|stream| self.output_dir.join(format!("rules-{stream}.log")));
-        let failed = |err| Error::RuleCommand(format!("failed to execute `{program}`: {err}"));
-        let mut child = Command::new(program)
-            .args(args)
-            .arg(base)
-            .arg(head)
-            .current_dir(repo_path)
+        let mut child = command
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(File::create(&stdout)?)
             .stderr(File::create(&stderr)?)
             .spawn()
-            .map_err(failed)?;
+            .map_err(|err| not_executed(program, &err))?;
         let exit = exit_by(&mut child, Instant::now() + self.time_limit, RULE_POLL);
         let stopped = stop_group(&child);
         let status = child.wait()?;

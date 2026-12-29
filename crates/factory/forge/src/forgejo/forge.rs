@@ -255,10 +255,14 @@ impl CodeForge for ForgejoAdapter {
                 body: pull.body.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable: mergeability(pull.mergeable),
-                unresolved_threads: passed && self.has_unresolved_threads(pull.number)?,
+                unresolved_threads: passed && self.reads_unresolved_threads(pull.number)?,
             });
         }
         Ok(open)
+    }
+
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        self.reads_unresolved_threads(pr.number)
     }
 
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
@@ -511,7 +515,7 @@ impl ForgejoAdapter {
         }))
     }
 
-    fn has_unresolved_threads(&self, number: u64) -> Result<bool> {
+    fn reads_unresolved_threads(&self, number: u64) -> Result<bool> {
         let path = format!("{}/pulls/{number}/comments", self.encoded_repo());
         let comments: Vec<ForgejoReviewComment> = self.rest_pages(&path)?;
         Ok(comments.iter().any(|comment| comment.resolver.is_none()))
