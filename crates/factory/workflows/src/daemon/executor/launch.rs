@@ -58,7 +58,9 @@ impl Executor<'_> {
                     head_ref: &candidate.head_ref,
                     issue: candidate.issue.as_ref(),
                 };
-                let site = self.open_repair_site(&target, &candidate.fingerprint, checkout.as_deref())?;
+                let Some(site) = self.open_repair_site(&target, &candidate.fingerprint, checkout.as_deref())? else {
+                    return Ok(Applied::Deferred);
+                };
                 let logs = self.failed_job_logs(candidate)?;
                 self.repair_spec(&target, site, entry, snapshot, overlay, |worktree, marker| {
                     assemble_ci_repair_prompt(candidate, worktree, marker, &logs)
@@ -96,6 +98,9 @@ impl Executor<'_> {
                     issue: conflict.issue.as_ref(),
                 };
                 let site = self.open_repair_site(&target, &conflict.fingerprint, conflict.checkout.as_deref())?;
+                let Some(site) = site else {
+                    return Ok(Applied::Deferred);
+                };
                 // Before the launch, so the new sandbox mounts what this writes.
                 self.bring_before_launch(conflict, &site.worktree)?;
                 self.repair_spec(&target, site, entry, snapshot, overlay, |worktree, marker| {
@@ -423,12 +428,15 @@ impl Executor<'_> {
     /// Returns where the repair of `target` runs once its worktree carries `fingerprint`: the existing `checkout`, or a
     /// `pr-<number>` worktree at the pull request's pushed head. Stores a new fingerprint before it opens the worktree,
     /// and uses the one the ledger returns.
+    ///
+    /// Logs a worktree that does not open and returns `None`, so that one refused branch does not hold up the repairs of
+    /// the other pull requests.
     fn open_repair_site(
         &self,
         target: &RepairTarget<'_>,
         fingerprint: &RepairFingerprint,
         checkout: Option<&Path>,
-    ) -> Outcome<RepairSite> {
+    ) -> Outcome<Option<RepairSite>> {
         let fingerprint = match fingerprint {
             RepairFingerprint::Stored(stored) => stored.clone(),
             RepairFingerprint::New(minted) => {
@@ -442,10 +450,14 @@ impl Executor<'_> {
                 let project = self.project(target.repo)?;
                 let slug = format!("pr-{}", target.pr_number);
                 let opened = self.deps.worktrees.open_for_pull_request(&project.path, &slug, target.head_ref);
-                attempt("open worktree", opened)?
+                let opened = self.deps.tolerate(Some(target.repo), "open worktree", opened);
+                let Some(opened) = attempt("write daemon log", opened)? else {
+                    return Ok(None);
+                };
+                opened
             }
         };
-        Ok(RepairSite { worktree: self.fingerprint_worktree(&worktree, &fingerprint)?, fingerprint })
+        Ok(Some(RepairSite { worktree: self.fingerprint_worktree(&worktree, &fingerprint)?, fingerprint }))
     }
 
     /// Builds the launch spec of a repair agent on `target` in `site`, writing its prompt with the branch's agent marker.

@@ -115,11 +115,14 @@ fn issue_of_fingerprint(world: &WorldView<'_>, repo: &RepoId, fingerprint: &Fing
     issue_of_pull_request(world, project, pr)
 }
 
-/// Returns the issues in `project` whose factory pull request is open. Such an issue is past the queue whether or not
+/// Returns the issues in `project` with an open factory pull request. Such an issue is past the queue whether or not
 /// anyone has claimed it, and dispatch launches no agent for it.
 pub(crate) fn issues_with_factory_pull_request(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
-    let pull_requests = pull_requests_by_issue(world, project).into_iter();
-    pull_requests.filter(|(_, pr)| is_factory_work(world, project, pr)).map(|(issue, _)| issue).collect()
+    let open_prs = project.open_prs.as_ref().into_iter().flatten();
+    open_prs
+        .filter(|pr| is_factory_work(world, project, pr))
+        .filter_map(|pr| issue_of_pull_request(world, project, pr))
+        .collect()
 }
 
 /// Returns each issue's open pull request: one with the issue's own fingerprint before one whose branch has a managed

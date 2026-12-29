@@ -580,7 +580,12 @@ mod tests {
         // Assert
         assert!(prompt.starts_with("# Resolve Conflicts on PR #7 (acme/app)"), "{prompt}");
         assert!(prompt.contains("run `egregore pr merge-default tip-sha`"), "{prompt}");
-        assert!(prompt.contains("You are in `/wt/issue-7` on branch `egregore/issue-7` (`sha-7`)."), "{prompt}");
+        assert!(
+            prompt.contains(
+                "You are in `/wt/issue-7` on branch `egregore/issue-7`. The pull request's pushed head is `sha-7`."
+            ),
+            "{prompt}"
+        );
         assert!(prompt.contains("conflicts with `main` at `tip-sha`"), "{prompt}");
         assert!(prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-7 -->`."));
         assert!(!prompt.contains("{{"), "{prompt}");

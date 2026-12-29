@@ -839,6 +839,27 @@ fn a_hand_opened_pull_request_in_the_filter_waits_on_an_agent_until_its_attempts
 }
 
 #[test]
+fn an_issue_waits_for_dispatch_only_while_none_of_its_pull_requests_has_a_fingerprint() {
+    // Setup
+    let mut scene = hand_opened(|_| {});
+    let second = OpenPullRequest { body: "Closes #5".to_owned(), ..passed_pr(51, "fix-five-again") };
+    let project = &mut scene.project;
+    project.open_prs =
+        Observed::Fresh(project.open_prs.as_ref().into_iter().flatten().cloned().chain([second]).collect());
+    let underway =
+        |scene: &Scene| scene.view_at(NOW, |view| super::issues_with_factory_pull_request(view, &scene.project));
+
+    // Execute
+    let before = underway(&scene);
+    let own = Fingerprint::parse("pull-bbbbbb").expect("fingerprint");
+    scene.ledger.pull_request_fingerprints.insert((repo(), 51), own);
+    let after = underway(&scene);
+
+    // Assert
+    assert_eq!((before, after), (BTreeSet::new(), BTreeSet::from([IssueId::GitHub(5)])));
+}
+
+#[test]
 fn a_question_from_the_agent_repairing_a_hand_opened_pull_request_shows_on_its_issue() {
     // Setup
     let mut scene = hand_opened(|pr| pr.ci = HeadCi::Failed(failure()));

@@ -243,3 +243,42 @@ fn a_factory_pull_request_that_lost_its_marker_keeps_its_issues_fingerprint() ->
     assert_eq!(factory.ledger()?.pull_request_fingerprints(&acme()?)?, []);
     Ok(())
 }
+
+#[test]
+fn a_branch_whose_worktree_does_not_open_holds_up_no_other_repair() -> TestResult {
+    // Setup
+    let pull_requests = vec![closes(50, BY_HAND, 7, Fault::FailedCi), closes(51, "hand/other", 7, Fault::FailedCi)];
+    let factory = factory("repair-refused", pull_requests, vec![in_progress(7)])?;
+    factory.push_branch("hand/other")?;
+
+    // Execute
+    let summary = factory.pass(&factory.ledger()?, 2)?;
+
+    // Assert
+    let messages = factory.log_messages()?;
+    assert_eq!(summary.repaired_prs, [51], "{messages:?}");
+    assert!(messages.iter().any(|message| message.contains("open worktree")), "{messages:?}");
+    Ok(())
+}
+
+#[test]
+fn a_marker_copied_into_a_fork_does_not_stop_the_repair_of_the_factory_pull_request() -> TestResult {
+    // Setup
+    let (branch, own) = ("egregore/issue-7", minted(7)?);
+    let body = with_marker("Closes #7", &own);
+    let marked = ServedPullRequest::new(50, branch, &body, Fault::FailedCi);
+    let copy = ServedPullRequest {
+        origin: PullRequestOrigin::Fork,
+        ..ServedPullRequest::new(51, "copy", &body, Fault::Nothing)
+    };
+    let factory = factory("repair-fork-copy", vec![marked, copy], vec![in_progress(7)])?;
+    factory.push_branch(branch)?;
+    factory.ledger()?.record_fingerprint(&acme()?, &IssueId::GitHub(7), &own)?;
+
+    // Execute
+    let summary = factory.pass(&factory.ledger()?, 2)?;
+
+    // Assert
+    assert_eq!(summary.repaired_prs, [50], "{:?}", factory.log_messages()?);
+    Ok(())
+}
