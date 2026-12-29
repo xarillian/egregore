@@ -33,7 +33,7 @@ These hold the factory as the daemon last saw it. [[state]] reads them. Times ar
 |---|---|
 | `runs` | One row for each agent run: its repository, issue or pull request, stage, agent, terminal, harness, model, worktree, state and since when, status message, start, end, and outcome. |
 | `pull_requests` | Each factory pull request's issue, head SHA, CI, review triage verdict, and state. |
-| `waits` | Work that cannot start or go on yet, why, and since when. A row is deleted when the wait ends. |
+| `waits` | One row for each work and condition: the reason, who it waits on, since when, and until when if known. A row is deleted when the wait ends. See [[Work state]]. |
 | `faults` | Calls that failed, with the error, when it was first and last seen, in how many passes, and when it cleared. |
 | `changes` | Every change to the tables above, and every other daemon action on agent work, with the old and new values and the reason. |
 | `change_reads` | The last change each reader of `egregore state --new` has seen. |

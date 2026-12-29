@@ -11,7 +11,7 @@ An implementing agent starts only after its spec is approved. A spec has no time
 - **Deny:** `egregore spec review <issue> --deny <reason>` sends the reason to the spec agent, which submits a new revision. When that agent is gone, the daemon launches a new spec agent in the same worktree with the denied spec and the reason.
 - **Send to the operator:** the aeon runs `egregore divine post --spec <issue> <why>`. The spec then shows on the board as a `spec_draft`, and only a verdict there settles that revision. In the [[Daemon interface]], `y` approves it, `n` asks for a reason and denies it, and `e` opens it in `$EDITOR` and approves the edited revision.
 - **Without an `[aeon]` table:** the daemon puts each submitted spec on the board for the operator.
-- **What waits:** each waiting spec has a row in the `waits` table that says who it waits on (see [[state]]). `egregore spec pending` lists the waiting specs, their reviewers, and how long each has waited.
+- **What waits:** each waiting spec has a row in the `waits` table with the condition `spec_with_aeon`, `no_live_aeon`, or `spec_with_operator` (see [[Work state]]). `egregore spec pending` lists the waiting specs, their reviewers, and how long each has waited.
 - **Review passes:** when the machine runs an aeon, implementing prompts tell the agent to run the manifest's `[review] passes` in order on its branch's whole change against the default branch, and fix what they find, before it opens the pull request. Any issue whose priority or label matches `[review] thorough_priorities` swaps the `/code-review` level for `xhigh`.
 
 ## See also

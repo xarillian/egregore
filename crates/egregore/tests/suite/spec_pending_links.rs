@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use egregore_divining_domain::NewSpec;
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{RepoId, StateStore as _, WaitObservation};
 use serde_json::Value;
 
@@ -45,8 +46,11 @@ impl Project {
             created_at: now()?,
         })?;
         let waiting = WaitObservation {
-            work: "spec hand-over for #7".to_owned(),
+            work: "#7".to_owned(),
+            condition: "spec_with_aeon".to_owned(),
+            waits_on: WaitsOn::Aeon,
             reason: "its spec waits for the aeon's review".to_owned(),
+            until: None,
         };
         SqliteLedger::open(&db_path)?.observe_waits(&RepoId::parse("acme/app")?, &[waiting], now()?)?;
         Ok(Self(root, saved.id))

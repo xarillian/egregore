@@ -8,6 +8,7 @@ use clap::Args;
 
 use egregore_client::{
     rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown, rpc_list_archons,
+    rpc_swarm_snapshot,
 };
 use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{ActivityMark, Cooldown, HeldMessage, RepoId, SwarmRuntimeState, swarm_capnp as sc};
@@ -112,6 +113,9 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
     }
 
     fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        if let Some(snapshot) = self.query(|svc| async move { rpc_swarm_snapshot(&svc).await }) {
+            return Ok(snapshot.cooldowns);
+        }
         self.fallback.cooldowns(now_epoch_secs)
     }
 
