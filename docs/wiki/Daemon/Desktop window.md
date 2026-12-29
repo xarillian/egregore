@@ -65,17 +65,22 @@ The list is a GPUI view that layouts name `egregore:config`, as they name a mod.
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig` and three read-only functions that read egregore's daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, four functions that read egregore's daemon, and five that change the board:
 
 | Function | Value |
 |---|---|
 | `daemon()` | `polling`: `polling` or `paused` |
 | `inbox()` | `threads`: the open threads in ranked order, without scores or reasons |
 | `thread(id)` | `thread`: one thread, open or not, with its replies, attachments, and spec text |
+| `waitingAnswers()` | `answers`: the replies, answers, and reactions that the daemon holds, each with its state and the time left to undo it |
 
-A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all three while it is paused. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
+A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all four while it is paused. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
 
 A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
+
+`reply`, `answer`, `react`, `undo`, and `sendAgain` change the board as the operator. The daemon holds what they send, so that the operator can undo it. See [[divining#Held answers]]. Each returns a promise that rejects with the reason, such as when no daemon runs, in a space on another machine, or in `egregore-ui check`.
+
+The shipped `undo` mod draws a bar for each reply, answer, or dismissal at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
 
 ## Installing
 

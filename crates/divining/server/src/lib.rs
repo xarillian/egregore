@@ -3,12 +3,14 @@
 //! Cap'n Proto RPC server implementing attenuated capabilities for `divining`.
 
 mod capabilities;
+mod held;
 mod worker;
 
 pub use capabilities::{
     BoardIdentity, ThreadScope, VerdictPermission, board_poster_client, board_reader_client, feed_viewer_client,
     service_client, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
 };
+pub use held::{HeldAnswers, HeldFailure};
 pub use worker::{StoreHandle, compute_ranked_feed};
 
 #[cfg(test)]
@@ -39,9 +41,14 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::{
-        BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, board_poster_client, service_client,
+        BoardIdentity, HeldAnswers, StoreHandle, ThreadScope, VerdictPermission, board_poster_client, service_client,
         spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
     };
+
+    /// Holds nothing: a test of what the board does never opens it.
+    fn unopened(handle: &StoreHandle) -> HeldAnswers {
+        HeldAnswers::new(handle.clone(), || std::time::Duration::ZERO, |_| {})
+    }
 
     /// Answers every block with a fixed issue.
     struct FixedDesk;
@@ -123,7 +130,7 @@ mod tests {
                 let server = spawn_agent_uds_server(&sock, handle.clone(), servitor, None).expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 let refused = rpc_save_spec(&service, &new_spec()).await;
-                let saved = rpc_save_spec(&service_client(handle.clone()), &new_spec()).await;
+                let saved = rpc_save_spec(&service_client(handle.clone(), unopened(&handle)), &new_spec()).await;
                 task.abort();
                 server.shutdown().await;
                 (refused, saved)
@@ -190,7 +197,7 @@ mod tests {
         // Execute
         let (posted, listed, fetched, ranked) = local
             .run_until(async {
-                let server = spawn_divining_uds_server(&sock, handle).expect("spawn server");
+                let server = spawn_divining_uds_server(&sock, handle.clone(), unopened(&handle)).expect("spawn server");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
 
                 let posted =
@@ -605,7 +612,7 @@ mod tests {
         // Execute
         let feed = LocalSet::new()
             .run_until(async {
-                let service = service_client(handle.clone());
+                let service = service_client(handle.clone(), unopened(&handle));
                 let thread = handle.post_thread(sample_new_thread("acme", "Opened often")).await.expect("post");
                 let events = vec![opened(&thread.summary.id); 5];
                 rpc_record_engagement(&service, &events).await.expect("record");
@@ -629,7 +636,7 @@ mod tests {
         // Execute
         let (posted, feed) = LocalSet::new()
             .run_until(async {
-                let service = service_client(handle.clone());
+                let service = service_client(handle.clone(), unopened(&handle));
                 let older = handle.post_thread(normal).await.expect("post older");
                 let answered = handle.post_thread(sample_new_thread("acme", "Answered")).await.expect("post");
                 let events = vec![opened(&answered.summary.id); 5];
@@ -662,7 +669,7 @@ mod tests {
         // Execute
         let (search_len, reply_body, saved_rev, latest_body, revised_rev, verdict_ok) = local
             .run_until(async {
-                let server = spawn_divining_uds_server(&sock, handle).expect("spawn server");
+                let server = spawn_divining_uds_server(&sock, handle.clone(), unopened(&handle)).expect("spawn server");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
 
                 let posted =
@@ -814,7 +821,7 @@ mod tests {
         // Execute
         let (op_thread, op_reply, agent_thread, agent_verdict_err) = local
             .run_until(async {
-                let op_srv = spawn_divining_uds_server(&op_sock, handle.clone()).expect("op server");
+                let op_srv = spawn_divining_uds_server(&op_sock, handle.clone(), unopened(&handle)).expect("op server");
                 let agent_srv = spawn_agent_uds_server(
                     &agent_sock,
                     handle,

@@ -1,5 +1,5 @@
 //! The last value of each read, on the window's thread.
-use super::{Key, answer, reader, unavailable};
+use super::{Act, Key, Outcome, actions::Action, answer, reader, rejected, unavailable};
 use crate::mods::to_host;
 use herdr_shell::HostValue;
 use serde_json::Value;
@@ -32,8 +32,15 @@ struct LastRead {
 
 #[derive(Default)]
 struct Watched {
-    reader: Option<Result<reader::Wanted, String>>,
+    reader: Option<Result<reader::Reader, String>>,
     reads: HashMap<Key, LastRead>,
+}
+
+impl Watched {
+    /// Returns the reader, which the first read or action starts.
+    fn reader(&mut self) -> Result<&reader::Reader, &String> {
+        self.reader.get_or_insert_with(|| reader::start().inspect_err(|error| tracing::warn!("{error}"))).as_ref()
+    }
 }
 
 thread_local! {
@@ -43,10 +50,7 @@ thread_local! {
 /// Returns the last read of `key` as mods get it. Later changes arrive as [`crate::mods::Request::DaemonRead`].
 pub(crate) fn last(key: &Key) -> HostValue {
     WATCHED.with_borrow_mut(|watched| {
-        // The first read starts the reader.
-        let reader =
-            watched.reader.get_or_insert_with(|| reader::start().inspect_err(|error| tracing::warn!("{error}")));
-        if let Err(error) = reader {
+        if let Err(error) = watched.reader() {
             return unavailable(key, Some(error));
         }
         let Some(read) = watched.reads.get(key) else { return unavailable(key, None) };
@@ -56,14 +60,29 @@ pub(crate) fn last(key: &Key) -> HostValue {
     })
 }
 
-/// Reads the threads in `ids`, and no others, from now on. Does nothing before a mod has read the daemon.
-pub(crate) fn want(ids: BTreeSet<String>) {
+/// Queues `act` for the daemon, and returns where its answer arrives.
+pub(crate) fn perform(act: Act) -> Outcome {
+    let (answer, outcome) = async_channel::bounded(1);
+    let queued = Action::try_from(act).and_then(|action| {
+        WATCHED.with_borrow_mut(|watched| {
+            let reader = watched.reader().map_err(Clone::clone)?;
+            reader.actions.send((action, answer)).map_err(|_| "The daemon cannot be read.".to_owned())
+        })
+    });
+    match queued {
+        Ok(()) => outcome,
+        Err(reason) => rejected(reason),
+    }
+}
+
+/// Reads `keys`, and nothing else, from now on. Does nothing before a mod has read the daemon.
+pub(crate) fn want(keys: BTreeSet<Key>) {
     WATCHED.with_borrow(|watched| {
-        if let Some(Ok(wanted)) = &watched.reader {
-            // Wake the reader for a new thread only: it can drop one at its next read.
-            wanted.send_if_modified(|current| {
-                let added = !ids.is_subset(current);
-                *current = ids;
+        if let Some(Ok(reader)) = &watched.reader {
+            // Wake the reader for a new key only: it can drop one at its next read.
+            reader.wanted.send_if_modified(|current| {
+                let added = !keys.is_subset(current);
+                *current = keys;
                 added
             });
         }

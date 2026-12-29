@@ -10,8 +10,9 @@ use egregore_contracts::wire::{
 
 use crate::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board,
-    EngagementKind, Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread, Question, ReactionKind, SpecRecord,
-    ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
+    EngagementKind, HeldAction, HeldAnswer, HeldState, Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread,
+    Question, ReactionKind, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary,
+    Urgency, VerdictKind,
 };
 
 /// Reads an optional board ID, where blank text means every board.
@@ -47,6 +48,7 @@ capnp_enum!(to_capnp_urgency, from_capnp_urgency: Urgency <-> dc::Urgency { Norm
 capnp_enum!(to_capnp_attachment_kind, from_capnp_attachment_kind: AttachmentKind <-> dc::AttachmentKind { FileRequest, SpecDraft, Poll, Note });
 capnp_enum!(to_capnp_verdict_kind, from_capnp_verdict_kind: VerdictKind <-> dc::VerdictKind { Approve, Refuse, Revise, Choice, Ack });
 capnp_enum!(to_capnp_reaction_kind, from_capnp_reaction_kind: ReactionKind <-> dc::ReactionKind { Upvote, Downvote, Pin, Bookmark, Dismiss, Snooze });
+capnp_enum!(to_capnp_held_state, from_capnp_held_state: HeldState <-> dc::HeldState { Waiting, Applied, NotApplied });
 capnp_enum!(to_capnp_engagement_kind, from_capnp_engagement_kind: EngagementKind <-> dc::EngagementKind { FeedImpression, ScrollSkip, DwellSample, ThreadOpened, ReplySent, ReactionSet, ThreadDismissed, ThreadSnoozed });
 
 pub fn write_board(mut b: dc::board::Builder<'_>, board: &Board) {
@@ -353,6 +355,41 @@ pub fn read_spec(r: dc::spec_record::Reader<'_>) -> Result<SpecRecord> {
     })
 }
 
+/// Writes a [`HeldAnswer`] to the wire.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] if its action does not encode.
+pub fn write_held_answer(mut b: dc::held_answer::Builder<'_>, held: &HeldAnswer) -> Result<()> {
+    b.set_id(held.id);
+    write_thread_id(b.reborrow().init_thread_id(), &held.thread_id);
+    b.set_thread_title(&held.thread_title);
+    b.set_action_json(held.action.to_json()?);
+    b.set_state(to_capnp_held_state(held.state));
+    b.set_reason(&held.reason);
+    b.set_undo_until_ms(held.undo_until_ms);
+    b.set_undo_ms(held.undo_ms);
+    Ok(())
+}
+
+/// Reads a [`HeldAnswer`] from the wire.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] if a field is unreadable, or [`Error::Validation`] if an identifier or the action is invalid.
+pub fn read_held_answer(r: dc::held_answer::Reader<'_>) -> Result<HeldAnswer> {
+    Ok(HeldAnswer {
+        id: r.get_id(),
+        thread_id: read_thread_id(r.get_thread_id()?)?,
+        thread_title: text_str(r.get_thread_title()?)?.to_owned(),
+        action: HeldAction::from_json(text_str(r.get_action_json()?)?)?,
+        state: from_capnp_held_state(r.get_state().map_err(|e| Error::Ipc(e.to_string()))?),
+        reason: text_str(r.get_reason()?)?.to_owned(),
+        undo_until_ms: r.get_undo_until_ms(),
+        undo_ms: r.get_undo_ms(),
+    })
+}
+
 pub fn write_question(mut b: dc::question::Builder<'_>, question: &Question) {
     b.set_id(&question.id);
     b.set_at(question.at);
@@ -445,7 +482,7 @@ mod properties {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{FileChange, RequestedFile, Seq};
+    use crate::{FileChange, ReactionTarget, RequestedFile, Seq};
 
     /// Writes `$sent` with `$write` into a new message and returns what `$read` reads back.
     macro_rules! over_the_wire {
@@ -731,6 +768,41 @@ mod properties {
             )
     }
 
+    fn held_action() -> impl Strategy<Value = HeldAction> {
+        let kinds =
+            vec![VerdictKind::Approve, VerdictKind::Refuse, VerdictKind::Revise, VerdictKind::Choice, VerdictKind::Ack];
+        let reactions = vec![ReactionKind::Pin, ReactionKind::Dismiss, ReactionKind::Snooze];
+        let target =
+            prop_oneof![thread_id().prop_map(ReactionTarget::Thread), message_id().prop_map(ReactionTarget::Message),];
+        prop_oneof![
+            (thread_id(), prop::option::of(message_id()), any::<String>()).prop_map(
+                |(thread_id, parent_message_id, body)| HeldAction::Reply { thread_id, parent_message_id, body }
+            ),
+            (attachment_id(), prop::sample::select(kinds), any::<Option<String>>(), any::<String>()).prop_map(
+                |(attachment_id, verdict, choice, note)| HeldAction::Verdict { attachment_id, verdict, choice, note }
+            ),
+            (attachment_id(), any::<String>(), any::<String>())
+                .prop_map(|(attachment_id, body, note)| HeldAction::Revision { attachment_id, body, note }),
+            (target, prop::sample::select(reactions))
+                .prop_map(|(target, reaction)| HeldAction::Reaction { target, reaction }),
+        ]
+    }
+
+    fn held_answer() -> impl Strategy<Value = HeldAnswer> {
+        let states = vec![HeldState::Waiting, HeldState::Applied, HeldState::NotApplied];
+        (
+            any::<u64>(),
+            thread_id(),
+            any::<[String; 2]>(),
+            held_action(),
+            prop::sample::select(states),
+            any::<[u64; 2]>(),
+        )
+            .prop_map(|(id, thread_id, [thread_title, reason], action, state, [undo_until_ms, undo_ms])| {
+                HeldAnswer { id, thread_id, thread_title, action, state, reason, undo_until_ms, undo_ms }
+            })
+    }
+
     fn engagement() -> impl Strategy<Value = NewEngagementEvent> {
         use EngagementKind::{
             DwellSample, FeedImpression, ReactionSet, ReplySent, ScrollSkip, ThreadDismissed, ThreadOpened,
@@ -778,6 +850,19 @@ mod properties {
         fn a_thread_event_of_every_body_survives_the_wire(sent in event()) {
             // Setup / Execute
             let received = over_the_wire!(sent, write_event, read_event);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
+        fn a_held_answer_survives_the_wire(sent in held_answer()) {
+            // Setup
+            let mut message = capnp::message::Builder::new_default();
+
+            // Execute
+            write_held_answer(message.init_root(), &sent).expect("write");
+            let received = read_held_answer(message.get_root_as_reader().expect("root")).expect("read back");
 
             // Assert
             prop_assert_eq!(received, sent);

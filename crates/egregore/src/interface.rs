@@ -28,7 +28,7 @@ use egregore_divining_domain::{
     ReactionKind, ReactionTarget, ThreadDetail, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
-use egregore_divining_server::{StoreHandle, spawn_divining_uds_server};
+use egregore_divining_server::{HeldAnswers, HeldFailure, StoreHandle, spawn_divining_uds_server};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_graph::{GraphRegistry, spawn_factory_uds_server};
 use egregore_factory_rules::aeon::InterfaceMode;
@@ -208,13 +208,18 @@ impl RpcThread {
             }
         };
         LocalSet::new().block_on(&rt, async move {
+            let held = held_answers(self.divining.clone(), self.config.clone(), Arc::clone(&self.log));
             let services = AgentServices { store: self.divining.clone(), desks: self.desks, config: self.config };
             let workers = Workers::spawn(services, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
-            let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs);
+            let bound = servers.bind(&self.sockets, self.divining, held.clone(), self.swarm, self.graphs);
             if bound.is_ok() {
+                // The bound `divining.sock` shows that no other daemon runs, so what waits is left by one that is gone.
+                held.open().await;
                 drop(ready.send(Ok(())));
                 drop(stop.await);
+                // Apply the answers before the workers stop, so that a slow one does not delay them.
+                held.finish().await;
             }
             workers.stop().await;
             servers.shutdown().await;
@@ -224,6 +229,21 @@ impl RpcThread {
             }
         });
     }
+}
+
+/// Returns the board answers this daemon holds, each for the `undo_secs` in force when it arrives.
+fn held_answers(store: StoreHandle, config: Live<DaemonConfig>, log: Arc<FaceLog>) -> HeldAnswers {
+    let undo_time = move || config.current().undo_secs.as_duration();
+    HeldAnswers::new(store, undo_time, move |failure| {
+        let event = match failure {
+            HeldFailure::NotApplied { thread_id, reason } => {
+                DaemonEvent::AnswerNotApplied { thread: thread_id.as_str(), reason }
+            }
+            HeldFailure::Store(error) => DaemonEvent::CallFailed { repo: None, call: "hold a board answer", error },
+        };
+        // A log that cannot record has nowhere left to report to.
+        drop(log.record(&event));
+    })
 }
 
 /// The subsystem sockets the RPC thread serves. They shut down in the reverse of the order they were bound.
@@ -237,10 +257,11 @@ impl Servers {
         &mut self,
         sockets: &RpcSockets,
         divining: StoreHandle,
+        held: HeldAnswers,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
     ) -> Result<()> {
-        self.0.push(spawn_divining_uds_server(&sockets.divining, divining)?);
+        self.0.push(spawn_divining_uds_server(&sockets.divining, divining, held)?);
         self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm.clone())?);
         self.0.push(spawn_agent_swarm_uds_server(&sockets.aeon_swarm, swarm, AgentSwarmIdentity::aeon())?);
         self.0.push(spawn_factory_uds_server(&sockets.factory, graphs)?);

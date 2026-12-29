@@ -79,12 +79,14 @@ fn content() -> impl Strategy<Value = Content> {
 
 /// Puts the fields that a node of any kind can have on `node`.
 fn dressed(node: impl Strategy<Value = Node>) -> impl Strategy<Value = Node> {
-    let float = ("[a-z]{1,8}", place(), any::<bool>()).prop_map(|(name, (edge, align), hidden)| Float {
+    let frame = select(vec![Frame::Drawn, Frame::Omitted]);
+    let float = ("[a-z]{1,8}", place(), frame, any::<bool>()).prop_map(|(name, (edge, align), frame, hidden)| Float {
         id: String::new(),
         content: Content::Mod { name, props: Value::Null },
         edge,
         align,
         peek: None,
+        frame,
         hidden,
     });
     (
