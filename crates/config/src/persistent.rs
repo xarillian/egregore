@@ -236,12 +236,10 @@ pub(crate) struct ArchonFields {
     /// Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).
     #[serde(default = "default_idle_ttl_secs")]
     idle_ttl_secs: u64,
-    /// Context token threshold at which the wake envelope asks the archon to prepare a handoff note.
-    #[serde(default = "default_handoff_warn_tokens")]
-    handoff_warn_tokens: u64,
-    /// Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session.
-    #[serde(default = "default_handoff_max_tokens")]
-    handoff_max_tokens: u64,
+    /// Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness.
+    /// A `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a
+    /// smaller context window hands off at 80% of it.
+    context_limit: Option<u64>,
     /// Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`.
     #[serde(default)]
     swarm_grants: Vec<SwarmCapabilityConfig>,
@@ -273,8 +271,7 @@ pub struct ArchonConfig {
     pub read_only_paths: Vec<PathBuf>,
     pub watch: ArchonWatchConfig,
     pub idle_ttl_secs: u64,
-    pub handoff_warn_tokens: u64,
-    pub handoff_max_tokens: u64,
+    pub context_limit: Option<u64>,
     pub swarm_grants: Vec<SwarmCapabilityConfig>,
     pub cpu_share: Option<CpuShare>,
     pub memory_share: Option<MemoryShare>,
@@ -297,8 +294,7 @@ impl Keyed for ArchonConfig {
             read_only_paths: fields.read_only_paths,
             watch: fields.watch,
             idle_ttl_secs: fields.idle_ttl_secs,
-            handoff_warn_tokens: fields.handoff_warn_tokens,
-            handoff_max_tokens: fields.handoff_max_tokens,
+            context_limit: fields.context_limit,
             swarm_grants: fields.swarm_grants,
             cpu_share: fields.cpu_share,
             memory_share: fields.memory_share,
@@ -310,7 +306,7 @@ impl Keyed for ArchonConfig {
 }
 
 impl ArchonConfig {
-    /// Validates archon naming, token thresholds, schedules, wake windows, and budget bounds.
+    /// Validates archon naming, schedules, wake windows, and budget bounds.
     ///
     /// # Errors
     ///
@@ -321,12 +317,6 @@ impl ArchonConfig {
             return Err(Error::Config(format!(
                 "[archons.{}] lifecycle = \"resident\" is reserved for the built-in [aeon]; configured archons must use lifecycle = \"on_demand\"",
                 self.name
-            )));
-        }
-        if self.handoff_warn_tokens >= self.handoff_max_tokens {
-            return Err(Error::Config(format!(
-                "[archons.{}] handoff_warn_tokens ({}) must be less than handoff_max_tokens ({})",
-                self.name, self.handoff_warn_tokens, self.handoff_max_tokens
             )));
         }
         if self.wake.settle_secs > self.wake.max_wait_secs {
@@ -445,14 +435,6 @@ const fn default_idle_ttl_secs() -> u64 {
     3_000
 }
 
-const fn default_handoff_warn_tokens() -> u64 {
-    250_000
-}
-
-const fn default_handoff_max_tokens() -> u64 {
-    300_000
-}
-
 const fn default_settle_secs() -> u64 {
     600
 }
@@ -568,17 +550,15 @@ no_context = true
     }
 
     #[test]
-    fn archon_validation_rejects_reserved_names_and_inverted_thresholds() {
+    fn archon_validation_rejects_reserved_names_resident_archons_and_aeon_grants() {
         // Setup
         let reserved = "[archons.aeon]\n";
         let resident = "[archons.herald]\nlifecycle = \"resident\"\n";
-        let inverted = "[archons.herald]\nhandoff_warn_tokens = 300000\nhandoff_max_tokens = 250000\n";
         let aeon_grants = "[aeon]\nswarm_grants = [\"observe\"]\n";
 
         // Execute / Assert
         assert!(DaemonConfig::parse(reserved).expect_err("reserved").to_string().contains("reserved"));
         assert!(DaemonConfig::parse(resident).expect_err("resident").to_string().contains("on_demand"));
-        assert!(DaemonConfig::parse(inverted).expect_err("inverted").to_string().contains("handoff_warn_tokens"));
         assert!(DaemonConfig::parse(aeon_grants).expect_err("aeon grants").to_string().contains("fixed in code"));
         let default_net = DaemonConfig::parse("[archons.herald]\n").expect("default net");
         assert_eq!(default_net.archons[0].network, NetworkPolicyConfig::Host);

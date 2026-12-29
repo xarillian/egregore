@@ -82,7 +82,7 @@ fn implicit_table() -> Table {
     table
 }
 
-fn put(table: &mut Item, key: &str, new: Option<Value>) -> Result<()> {
+pub(crate) fn put(table: &mut Item, key: &str, new: Option<Value>) -> Result<()> {
     let table = table.as_table_like_mut().ok_or_else(|| not_a_table(key))?;
     let Some(mut new) = new else {
         table.remove(key);

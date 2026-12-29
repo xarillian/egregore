@@ -470,6 +470,7 @@ impl Executor<'_> {
             harness: entry.harness.clone(),
             model: entry.model.clone(),
             effort: entry.effort.clone(),
+            context_limit: entry.context_limit.clone(),
             work: work.to_work_ref(),
             prompt,
             environment: environment.to_environment_bundle(),

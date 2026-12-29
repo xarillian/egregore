@@ -132,6 +132,7 @@ pub fn ensure_aeon_running(
             model: candidate.model.clone(),
             mode: candidate.mode.clone(),
             effort: aeon.effort.clone(),
+            context_limit: candidate.context_limit.clone(),
             cwd: site.cwd.to_path_buf(),
             prompt: prompt.clone(),
             environment: site.environment.to_environment_bundle(),
