@@ -512,12 +512,16 @@ pub(super) struct RestBranchRuns {
     pub(super) workflow_runs: Vec<RestBranchRun>,
 }
 
+/// Newest attempt of a workflow run, or an earlier one when read on its own.
 #[derive(Debug, Deserialize)]
 pub(super) struct RestBranchRun {
+    pub(super) id: u64,
     pub(super) name: Option<String>,
     pub(super) html_url: String,
     pub(super) conclusion: Option<String>,
-    pub(super) created_at: String,
+    pub(super) head_sha: String,
+    pub(super) run_attempt: u64,
+    pub(super) run_started_at: String,
     pub(super) updated_at: String,
     /// `null` when the fork behind the run was deleted.
     pub(super) head_repository: Option<RestRepoName>,
@@ -544,7 +548,8 @@ impl RestBranchRun {
         let run = format!("workflow run {}", self.html_url);
         Ok(Some(FinishedRun {
             outcome,
-            created_at_epoch_secs: crate::http::forge_epoch_secs(&run, &self.created_at)?,
+            head_sha: self.head_sha.clone(),
+            started_at_epoch_secs: crate::http::forge_epoch_secs(&run, &self.run_started_at)?,
             finished_at_epoch_secs: crate::http::forge_epoch_secs(&run, &self.updated_at)?,
         }))
     }

@@ -23,8 +23,8 @@ On GitHub, the launch prompt includes the end of each failed job's log from the 
 
 The delay counts from the first of the workflow's consecutive failures on the pull request, on whichever head it happened. A new head, such as a merge of `main`, does not start the delay again while the workflow keeps failing. The daemon reads the workflow's finished runs from the forge on each pass while a repair would otherwise wait.
 
-- **A passing run on any head ends the streak.** The next failure starts a new delay. Runs are ordered by creation, so an old head's slow run that passes after a newer run failed does not end the streak.
-- **Cancelled, skipped, and unfinished runs** neither extend nor end the streak. An unfinished run on the current head holds the repair however old the streak is.
+- **A passing run on any head ends the streak.** The next failure starts a new delay. Runs are ordered by start time, so an old head's slow run that passes after a newer run failed does not end the streak. On GitHub, each attempt of a re-run counts as a run with its own times.
+- **Cancelled, skipped, and unfinished runs** neither extend nor end the streak. An unfinished run on the current head holds the repair however old the streak is. GitLab and Forgejo report a cancelled run on the current head as a failure, and its delay counts from that run alone.
 - **Runs the daemon cannot read:** the daemon logs a `read CI run history` fault, and the delay counts from the failure on the current head.
 - **Long histories:** the daemon reads the newest 100 runs of the branch on GitHub, the newest 100 pipelines of the merge request on GitLab, and the newest 50 pull request runs of the repository on Forgejo. When the first failure is older than that page, the delay counts from the oldest failure on the page.
 - **Failed lints:** the delay counts from the `Lints` status on the current head.

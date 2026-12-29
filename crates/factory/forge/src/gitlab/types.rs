@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 use egregore_factory_rules::daemon::Stage;
-use egregore_factory_rules::error::Result;
+use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 
 use crate::http::encode_path_segment;
@@ -441,6 +441,7 @@ pub(super) struct GitLabLabelEvent {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GitLabPipeline {
+    pub(super) sha: Option<String>,
     pub(super) status: String,
     pub(super) web_url: String,
     pub(super) created_at: String,
@@ -460,9 +461,13 @@ impl GitLabPipeline {
             "failed" => RunOutcome::Failed,
             _ => return Ok(None),
         };
+        let Some(head_sha) = self.sha.clone() else {
+            return Err(Error::Forge(format!("pipeline {} names no commit", self.web_url)));
+        };
         Ok(Some(FinishedRun {
             outcome,
-            created_at_epoch_secs: self.epoch_secs(&self.created_at)?,
+            head_sha,
+            started_at_epoch_secs: self.epoch_secs(&self.created_at)?,
             finished_at_epoch_secs: self.finished_at_epoch_secs()?,
         }))
     }

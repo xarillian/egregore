@@ -528,28 +528,29 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
 }
 
 #[test]
-fn finished_workflow_runs_keeps_the_pull_requests_own_runs_that_passed_or_failed() {
+fn finished_workflow_runs_keeps_the_pull_requests_runs_of_the_failed_workflow_that_passed_or_failed() {
     // Setup
     use crate::testing::open_pull_request;
     use egregore_factory_rules::ports::{CodeForge as _, FinishedRun, RepoId, RunOutcome};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
 
-    let run = |status: &str, pull_request: u64, workflow_id: &str| {
+    let run = |status: &str, pull_request: u64, workflow_id: &str, created: &str| {
         serde_json::json!({
             "id": 1,
             "workflow_id": workflow_id,
             "status": status,
-            "created": "2026-12-05T16:00:00Z",
+            "commit_sha": "sha-7",
+            "created": created,
             "event_payload": serde_json::json!({ "pull_request": { "number": pull_request } }).to_string(),
         })
     };
     let runs = serde_json::json!({ "workflow_runs": [
-        run("failure", 7, "ci.yml"),
-        run("success", 7, "ci.yml"),
-        run("cancelled", 7, "ci.yml"),
-        run("running", 7, "ci.yml"),
-        run("success", 8, "ci.yml"),
-        run("success", 7, "egregore.yml"),
+        run("failure", 7, "ci.yml", "2026-12-05T16:02:00Z"),
+        run("success", 7, "ci.yml", "2026-12-05T16:00:00Z"),
+        run("cancelled", 7, "ci.yml", "2026-12-05T16:00:00Z"),
+        run("running", 7, "ci.yml", "2026-12-05T16:03:00Z"),
+        run("success", 8, "ci.yml", "2026-12-05T16:01:00Z"),
+        run("success", 7, "docs.yml", "2026-12-05T16:01:00Z"),
     ] })
     .to_string();
     let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
@@ -566,6 +567,11 @@ fn finished_workflow_runs_keeps_the_pull_requests_own_runs_that_passed_or_failed
 
     // Assert
     let at = 1_796_486_400;
-    let ended = |outcome| FinishedRun { outcome, created_at_epoch_secs: at, finished_at_epoch_secs: at };
-    assert_eq!(finished, [ended(RunOutcome::Failed), ended(RunOutcome::Passed)]);
+    let ended = |outcome, at| FinishedRun {
+        outcome,
+        head_sha: "sha-7".to_owned(),
+        started_at_epoch_secs: at,
+        finished_at_epoch_secs: at,
+    };
+    assert_eq!(finished, [ended(RunOutcome::Failed, at + 120), ended(RunOutcome::Passed, at)]);
 }

@@ -310,7 +310,7 @@ fn read_failing_since(
     for (pr, failure) in delayed_ci_failures(view, world) {
         match project.forge.finished_workflow_runs(pr, &failure.workflow_name) {
             Ok(runs) => {
-                since.insert(pr.number, failing_since(failure, &runs));
+                since.insert(pr.number, failing_since(failure, &pr.head_sha, &runs));
             }
             Err(err) => errors.push(("read CI run history", err)),
         }

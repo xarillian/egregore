@@ -318,17 +318,28 @@ impl ForgejoActionRun {
         self.created.as_deref().and_then(crate::http::parse_rfc3339_epoch_secs).unwrap_or(0)
     }
 
-    /// Returns the run when it passed or failed, and `None` when it was cancelled or still runs. The run carries no end
-    /// time, so its creation time stands for both.
+    /// Returns the run when it passed or failed, and `None` when it was cancelled or still runs. The run carries no start
+    /// or end time, so its creation time stands for both.
     pub(super) fn finished_run(&self) -> Result<Option<FinishedRun>, egregore_factory_rules::error::Error> {
         let outcome = match self.conclusion() {
             Some("success") => RunOutcome::Passed,
             Some("failure") => RunOutcome::Failed,
             Some(_) | None => return Ok(None),
         };
+        let Some(head_sha) = self.commit_sha.clone() else {
+            return Err(egregore_factory_rules::error::Error::Forge(format!(
+                "workflow run {} names no commit",
+                self.id
+            )));
+        };
         let created = self.created.as_deref().unwrap_or_default();
         let created_at_epoch_secs = forge_epoch_secs(&format_args!("workflow run {}", self.id), created)?;
-        Ok(Some(FinishedRun { outcome, created_at_epoch_secs, finished_at_epoch_secs: created_at_epoch_secs }))
+        Ok(Some(FinishedRun {
+            outcome,
+            head_sha,
+            started_at_epoch_secs: created_at_epoch_secs,
+            finished_at_epoch_secs: created_at_epoch_secs,
+        }))
     }
 
     pub(super) fn is_triage_run(&self) -> bool {

@@ -487,13 +487,15 @@ impl Forge {
         }
     }
 
-    /// Ends a CI run, created a minute before `at`, on every open pull request's head with `outcome`.
+    /// Ends a CI run, started a minute before `at`, on every open pull request's head with `outcome`.
     pub(crate) fn finish_run(&self, outcome: RunOutcome, at: u64) {
-        lock(&self.runs).push(FinishedRun {
+        let heads: Vec<String> = lock(&self.open).iter().map(|pr| pr.head_sha.clone()).collect();
+        lock(&self.runs).extend(heads.into_iter().map(|head_sha| FinishedRun {
             outcome,
-            created_at_epoch_secs: at.saturating_sub(60),
+            head_sha,
+            started_at_epoch_secs: at.saturating_sub(60),
             finished_at_epoch_secs: at,
-        });
+        }));
         self.finish_ci(&match outcome {
             RunOutcome::Passed => HeadCi::Passed,
             RunOutcome::Failed => red_at(at),

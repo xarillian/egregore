@@ -300,10 +300,12 @@ pub enum RunOutcome {
 }
 
 /// Workflow run on any head of a pull request that passed or failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedRun {
     pub outcome: RunOutcome,
-    pub created_at_epoch_secs: u64,
+    pub head_sha: String,
+    /// When the run started, or when it was created on forges that serve no start time.
+    pub started_at_epoch_secs: u64,
     /// When the run ended, or when it was created on forges that serve no end time.
     pub finished_at_epoch_secs: u64,
 }
@@ -721,7 +723,7 @@ pub trait CodeForge: Sync {
     /// Lists the runs of `workflow_name` that passed or failed on any head of `pr`, in no set order.
     ///
     /// Leaves out cancelled, skipped, and unfinished runs. Reads one page of the newest runs, so older runs can be
-    /// missing.
+    /// missing. Each attempt of a re-run counts as a run on forges that keep them apart.
     ///
     /// # Errors
     ///
