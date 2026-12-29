@@ -64,8 +64,7 @@ fn an_edited_manifest_that_turns_on_jev_warns_that_the_daemon_did_not_read_its_k
 
     // Assert
     let warning = "acme/billing triages with Jev, but its triage will fail: TYPESAFE_API_KEY is kept in Bitwarden, and \
-                   nothing needed it when egregore started. Update any project checkout that is behind its default \
-                   branch, then restart egregore to read it.";
+                   nothing needed it when egregore started. Restart egregore to read it.";
     assert_eq!(daemon.lines(warning), 1);
     Ok(())
 }
