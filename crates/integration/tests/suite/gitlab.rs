@@ -250,13 +250,13 @@ backend = "none"
     let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
     let mr = create_pr(&adapter, &repo.path, &config, &PullRequestDraft {
             title: "Add GitLab sync".into(),
-            body: "Closes #5\n\n# Description\nAdd GitLab adapter.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            body: "Closes #5\n\n# Description\nAdd GitLab adapter.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n".into(),
             head_branch: "egregore/issue-5".into(),
             base_branch: "main".into(),
         },
         &lint_deps_without_model(&git),
         None,
-        ModelAttribution::Refused,
+        &crate::support::shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("create mr");
     assert_eq!(mr.pull_request.number, 9);

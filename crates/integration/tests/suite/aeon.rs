@@ -188,6 +188,7 @@ fn launch_aeon_with_config(
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let daemon_cfg = DaemonConfig::parse(&format!("{daemon_preamble}\n[projects.\"acme/app\"]\npath = \"{dir}\"\n"))?;
     let ctx = PassContext { daemon_cwd: Some(&work.path), ..PassContext::default() };
@@ -350,6 +351,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     // 1. Without [aeon], nothing launches.
@@ -439,6 +441,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
@@ -488,6 +491,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let pre_store = SwarmStore::open_in_memory().expect("pre store");
     supervise_aeon_for_test(&cfg, &[], &pre_deps, &pre_store, &temp.path, 14, 10_000).expect("pre-cooled pass");
@@ -524,6 +528,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let claude_cfg = DaemonConfig::parse(CLAUDE_AEON).expect("claude cfg");
     let slow_store = SwarmStore::open_in_memory().expect("slow store");
@@ -570,6 +575,7 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
@@ -702,6 +708,7 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
 
@@ -813,6 +820,7 @@ fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse(&CLAUDE_AEON.replace("[aeon]\n", "[aeon]\nwatch_minutes = 15\n")).expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -855,6 +863,7 @@ fn a_aeon_first_seen_live_counts_as_launched_then() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -900,6 +909,7 @@ fn a_question_reaches_each_aeon_once_and_the_board_never() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 600\n").expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
@@ -942,6 +952,7 @@ fn without_an_aeon_table_no_watch_prompt_is_sent() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("").expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -988,6 +999,7 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");

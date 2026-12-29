@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use egregore_contracts::{Cooldown, board_name};
@@ -33,6 +34,7 @@ use egregore_factory_rules::ports::{
     Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
     ReviewVerdicts, StackedBase, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
+use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
 use egregore_factory_rules::triage::lints::{is_lint_failure, is_lint_hold, report_on_head, trusted_reports};
 use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
@@ -130,6 +132,7 @@ pub fn observe_world(
 
     let launcher = deps.launcher;
     let worktrees = deps.worktrees;
+    let machine_templates = deps.machine_templates;
     let (terminals_res, project_results) = std::thread::scope(|scope| {
         let term_handle = scope.spawn(move || launcher.list_terminals());
         let project_handles: Vec<_> = projects
@@ -137,7 +140,7 @@ pub fn observe_world(
             .zip(&recorded)
             .map(|(project, records)| {
                 let prior = previous.get(&project.repo);
-                scope.spawn(move || read_project(project, worktrees, prior, records, resources))
+                scope.spawn(move || read_project(project, machine_templates, worktrees, prior, records, resources))
             })
             .collect();
 
@@ -404,6 +407,7 @@ fn take_stored_verdicts(
 
 fn read_project(
     project: &ProjectHandle<'_>,
+    machine_templates: Option<&Path>,
     worktrees: &dyn WorktreeManager,
     previous: Option<&ProjectMirrorState>,
     records: &LedgerRecords,
@@ -411,6 +415,7 @@ fn read_project(
 ) -> ProjectReadResult {
     let mut errors = Vec::new();
     let lints = lint_requirement(project, &mut errors);
+    let comment_signature = read_comment_signature(project, machine_templates, &mut errors);
     let default_branch_failure =
         read_slice(resources, Resource::BranchCi, "read default branch CI", &mut errors, || {
             project.forge.default_branch_failure(&project.config.default_branch)
@@ -497,6 +502,7 @@ fn read_project(
             head_reviews,
             lints,
             lint_reports,
+            comment_signature,
             ..unread_world(project)
         },
         errors,
@@ -508,6 +514,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
     let config = &project.config;
     ProjectWorld {
         repo: project.repo.clone(),
+        comment_signature: COMMENT_SIGNATURE.shipped().to_owned(),
         maintainer: config.tracker.effective_maintainer(&project.repo).to_owned(),
         spec_enabled: config.spec.enabled,
         ci: config.ci,
@@ -535,6 +542,27 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         lints: LintRequirement::Required,
         lint_reports: Observed::Skipped,
     }
+}
+
+/// Returns the text of the `comment-signature` template in use for `project`, or the shipped one when the file in use
+/// cannot be read.
+fn read_comment_signature(
+    project: &ProjectHandle<'_>,
+    machine_templates: Option<&Path>,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> String {
+    let scope = TemplateScope {
+        checkout: project.path.clone(),
+        main_checkout: project.path.clone(),
+        forge: project.config.forge.kind,
+        machine_dir: machine_templates.map(Path::to_path_buf),
+    };
+    let found = COMMENT_SIGNATURE.find(&scope);
+    let found = found.unwrap_or_else(|err| {
+        errors.push(("read comment signature", err));
+        COMMENT_SIGNATURE.as_shipped()
+    });
+    found.text().to_owned()
 }
 
 /// Returns whether the project's merges wait for `Lints`: it has an enabled lint and runs lints in CI. Reads the manifest

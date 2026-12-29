@@ -184,6 +184,29 @@ impl ForgeKind {
         }
     }
 
+    /// Returns where this forge reads a repository's pull request template.
+    pub(crate) const fn pull_request_template_places(self) -> TemplatePlaces {
+        match self {
+            // GitHub documents these directories and no order among them.
+            Self::GitHub => TemplatePlaces {
+                directories: &[".github", "", "docs"],
+                names: &["pull_request_template.md", "pull_request_template.txt", "pull_request_template"],
+                letter_case: LetterCase::Any,
+            },
+            Self::GitLab => TemplatePlaces {
+                directories: &[".gitlab/merge_request_templates"],
+                names: &["default.md"],
+                letter_case: LetterCase::Any,
+            },
+            // Forgejo also reads YAML forms, which have no Markdown headings.
+            Self::Forgejo => TemplatePlaces {
+                directories: &["", ".forgejo", ".gitea", ".github", "docs"],
+                names: &["PULL_REQUEST_TEMPLATE.md", "pull_request_template.md"],
+                letter_case: LetterCase::Exact,
+            },
+        }
+    }
+
     /// Returns whether the checkout at `repo_path` holds a CI file that runs review triage. On GitLab every project
     /// shares the one pipeline file, so the file must run the triage command. A job that an `include:` brings in is not
     /// seen.
@@ -197,6 +220,31 @@ impl ForgeKind {
             Ok(pipeline) => Ok(self != Self::GitLab || pipeline.contains(REVIEW_TRIAGE_COMMAND)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(err) => Err(Error::Config(format!("cannot read {}: {err}", path.display()))),
+        }
+    }
+}
+
+/// Where a forge looks for a template in a repository. An earlier directory wins, and then an earlier name.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TemplatePlaces {
+    /// Paths relative to the repository root, which is the empty path.
+    pub(crate) directories: &'static [&'static str],
+    pub(crate) names: &'static [&'static str],
+    pub(crate) letter_case: LetterCase,
+}
+
+/// How a forge compares a file's name with the names it looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LetterCase {
+    Exact,
+    Any,
+}
+
+impl LetterCase {
+    pub(crate) fn matches(self, name: &str, file_name: &str) -> bool {
+        match self {
+            Self::Exact => name == file_name,
+            Self::Any => name.eq_ignore_ascii_case(file_name),
         }
     }
 }

@@ -331,9 +331,7 @@ mod tests {
 
     use super::{PROMPTS, Prompt};
     use crate::roles::Role;
-
-    /// Markdown in the walked directories that no model reads.
-    const NOT_PROMPTS: &[&str] = &["crates/factory/workflows/src/snag_issue_template.md"];
+    use crate::templates::{PULL_REQUEST, SNAG};
 
     fn repo_root() -> &'static Path {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -363,8 +361,7 @@ mod tests {
             }
         }
         collect_markdown_files(&repo_root().join("oneironautics/src"), &mut files);
-        let listed: BTreeSet<&str> =
-            PROMPTS.iter().map(|prompt| prompt.source).chain(NOT_PROMPTS.iter().copied()).collect();
+        let listed: BTreeSet<&str> = PROMPTS.iter().map(|prompt| prompt.source).collect();
 
         // Execute
         let found: BTreeSet<String> = files
@@ -374,6 +371,38 @@ mod tests {
 
         // Assert
         assert_eq!(found.iter().map(String::as_str).collect::<BTreeSet<_>>(), listed);
+    }
+
+    #[test]
+    fn no_prompt_skill_or_command_names_a_heading_that_a_template_can_change() {
+        // Setup
+        let mut files = Vec::new();
+        for dir in ["skills", "commands"] {
+            collect_markdown_files(&repo_root().join(dir), &mut files);
+        }
+        let mut texts: Vec<(String, String)> =
+            PROMPTS.iter().map(|prompt| (prompt.source.to_owned(), prompt.text.to_owned())).collect();
+        texts.extend(files.iter().map(|path| (path.display().to_string(), fs::read_to_string(path).expect("text"))));
+        let headings: Vec<&str> = [PULL_REQUEST, SNAG]
+            .iter()
+            .flat_map(|template| template.shipped().lines().map(str::trim))
+            .filter(|line| line.starts_with('#'))
+            .collect();
+
+        // Execute
+        let named: Vec<(&str, &str)> = texts
+            .iter()
+            .flat_map(|(source, text)| headings.iter().map(move |heading| (source.as_str(), text, *heading)))
+            .filter(|(_, text, heading)| {
+                let around: Vec<&str> = text.split(heading).collect();
+                around.windows(2).any(|sides| !sides[0].ends_with('#') && !sides[1].starts_with(char::is_alphanumeric))
+            })
+            .map(|(source, _, heading)| (source, heading))
+            .collect();
+
+        // Assert
+        assert!(!headings.is_empty());
+        assert_eq!(named, []);
     }
 
     #[test]

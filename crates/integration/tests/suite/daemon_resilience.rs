@@ -567,6 +567,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let mut inhibitor = FakeInhibitor::idle();
 
@@ -644,6 +645,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         log: &log_release,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let mut inhibitor_release = FakeInhibitor::held();
     let mut sleeps = Vec::new();
@@ -671,6 +673,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         log: &log_hold,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let mut inhibitor_hold = FakeInhibitor::idle();
     run_passes(&cfg, &projects, &deps_hold, &mut inhibitor_hold, 1, |_| {}, || None);
@@ -692,6 +695,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         log: &log_flaky,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let mut inhibitor_unchanged = FakeInhibitor::held();
     run_passes(&cfg, &[], &deps_flaky, &mut inhibitor_unchanged, 2, |_| {}, || None);
@@ -733,6 +737,7 @@ fn an_unknown_herdr_state_is_warned_once_per_terminal_and_counts_as_not_busy() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let mut inhibitor = FakeInhibitor::held();
 
@@ -774,6 +779,7 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let mut inhibitor = FakeInhibitor::failing();
@@ -896,6 +902,7 @@ fn loop_logs_failed_wait_step_and_keeps_waiting() {
         log: &log_1,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let mut inhibitor_1 = FakeInhibitor::idle();
     let mut sleeps_1 = Vec::new();
@@ -920,6 +927,7 @@ fn loop_logs_failed_wait_step_and_keeps_waiting() {
         log: &log_2,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let mut inhibitor_2 = FakeInhibitor::idle();
     let mut sleeps_2 = Vec::new();
@@ -1040,6 +1048,7 @@ fn loop_reports_daemon_log_failure_to_stderr_and_keeps_running() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let mut inhibitor = FakeInhibitor::idle();
 
@@ -1082,6 +1091,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         log: &once_log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     run_once(&cfg, &[], &once_deps, &mut inhibitor, || EIGHT, digest, &PassContext::default())
@@ -1110,6 +1120,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         log: &loop_log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let stderr = run_passes(&cfg, &[], &loop_deps, &mut inhibitor, 1, |_| {}, || None);
@@ -1140,6 +1151,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let mut inhibitor = FakeInhibitor::idle();
 
@@ -1164,6 +1176,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
         log: &log_digest,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let fail_send = Arc::new(AtomicBool::new(true));
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -1208,6 +1221,7 @@ fn lines_logged_over(passes: usize, terminals: Vec<Result<Vec<TerminalInfo>>>) -
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
     let stderr = run_passes(&config, &[], &deps, &mut FakeInhibitor::idle(), passes, |_| {}, || None);
     assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
@@ -1301,6 +1315,7 @@ impl ClockedLoop {
             log: &*log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         let clock = Cell::new(start);
         let mut roster = FixedRoster { config, projects: &[] };

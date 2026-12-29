@@ -2,10 +2,11 @@
 
 use std::io;
 
-use egregore_factory_rules::config::ManifestDefaults;
+use egregore_factory_rules::config::{ForgeKind, ManifestDefaults};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::environment::AgentsConfig;
-use egregore_factory_workflows::diagnose::{CheckStatus, run_doctor};
+use egregore_factory_rules::templates::TemplateScope;
+use egregore_factory_workflows::diagnose::{CheckStatus, check_templates, run_doctor};
 use egregore_factory_workflows::merge_rule::StatusPoster;
 
 use crate::fixtures::Checkout;
@@ -22,6 +23,47 @@ fn lints_finding(files: &[(&str, &str)], defaults: &ManifestDefaults) -> io::Res
 fn linted(manifest: &str) -> io::Result<Option<(CheckStatus, String)>> {
     let files = [(".agents/egregore.toml", manifest), (".agents/lints/comments.yml", LINT)];
     lints_finding(&files, &ManifestDefaults::default())
+}
+
+/// Returns how `diagnose` judges each template of a project with `files`, on a machine without any.
+fn template_findings(files: &[(&str, &str)]) -> io::Result<Vec<(String, CheckStatus, String)>> {
+    let checkout = Checkout::with(files)?;
+    let scope = TemplateScope {
+        checkout: checkout.0.clone(),
+        main_checkout: checkout.0.clone(),
+        forge: ForgeKind::GitHub,
+        machine_dir: Some(checkout.0.join("machine")),
+    };
+    let findings = check_templates(&scope);
+    Ok(findings.into_iter().map(|finding| (finding.check, finding.status, finding.detail)).collect())
+}
+
+#[test]
+fn each_template_passes_with_its_source_and_warns_about_what_egregore_will_not_fill_in_or_an_agents_tag() {
+    // Setup
+    let signature = ".agents/templates/comment-signature.md";
+    let edited = [
+        (".github/pull_request_template.md", "# {{anything}}"),
+        (".agents/templates/snag.md", "{{summary}} {{nobody}} {{owner}}"),
+        (signature, "<!-- egregore:agent issue-7 -->"),
+    ];
+
+    // Execute
+    let shipped = template_findings(&[]).expect("checkout");
+    let edited = template_findings(&edited).expect("checkout");
+    let empty = template_findings(&[(".agents/templates/snag.md", ""), (signature, "")]).expect("checkout");
+    let unreadable = template_findings(&[(".agents/templates/snag.md/inside", "")]).expect("checkout");
+
+    // Assert
+    let names = ["template:pull-request", "template:snag", "template:comment-signature"];
+    assert_eq!(shipped.iter().map(|finding| finding.0.as_str()).collect::<Vec<_>>(), names);
+    assert!(shipped.iter().all(|finding| finding.1 == CheckStatus::Pass), "{shipped:?}");
+    assert_eq!((edited[0].1, edited[1].1, edited[2].1), (CheckStatus::Pass, CheckStatus::Warn, CheckStatus::Warn));
+    assert!(edited[1].2.contains("`{{nobody}}`, `{{owner}}`"), "{}", edited[1].2);
+    assert!(edited[2].2.contains(signature) && edited[2].2.contains("egregore:agent"), "{}", edited[2].2);
+    assert_eq!((empty[1].1, empty[2].1), (CheckStatus::Warn, CheckStatus::Pass));
+    assert_eq!(unreadable[1].1, CheckStatus::Fail);
+    assert!(unreadable[1].2.contains(".agents/templates/snag.md"), "{}", unreadable[1].2);
 }
 
 #[test]
