@@ -1,7 +1,7 @@
 //! Reads and writes of `held_answers`: what the operator did that the daemon holds so that it can be undone.
 
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::ids::{Seq, ThreadId};
+use egregore_contracts::ids::{MessageId, Seq, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{
     AttachmentVerdict, AuthorRole, HeldAction, HeldAnswer, HeldState, Message, NewReply, NewVerdict, ReactionTarget,
@@ -10,7 +10,7 @@ use egregore_divining_domain::{
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use crate::specs::{Revision, revise_attachment};
-use crate::threads::{insert_reaction, insert_reply, record_verdict};
+use crate::threads::{attachment_thread_id, insert_reaction, insert_reply, record_verdict, thread_exists};
 use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
 
 /// When an undo time starts, in milliseconds since the epoch, and how long it is.
@@ -38,7 +38,7 @@ pub enum Application {
         thread_id: ThreadId,
         reason: String,
     },
-    /// It no longer waits: the operator undid it, or it was applied already.
+    /// Nothing was left to write: the operator undid it, it was written already, or it is a reaction.
     Gone,
 }
 
@@ -50,7 +50,7 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Validation`] if the board would refuse `action` now or an answer to its attachment already
     /// waits, and [`Error::Database`] on SQLite failure.
-    pub fn hold(&self, action: &HeldAction, period: UndoPeriod) -> Result<(u64, HeldState)> {
+    pub fn hold(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
         match action {
             HeldAction::Reaction { .. } => self.hold_reaction(action, period),
             HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => {
@@ -59,14 +59,14 @@ impl DiviningStore {
         }
     }
 
-    fn hold_answer(&self, action: &HeldAction, period: UndoPeriod) -> Result<(u64, HeldState)> {
+    fn hold_answer(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
         refuse_second_answer(&self.conn, action)?;
         let thread_id = self.check_applies(action, period.now_ms)?;
         let row = NewRow { thread_id: &thread_id, action, state: HeldState::Waiting, reaction_id: None };
-        Ok((insert_row(&self.conn, &row, period)?, HeldState::Waiting))
+        insert_row(&self.conn, &row, period)
     }
 
-    fn hold_reaction(&self, action: &HeldAction, period: UndoPeriod) -> Result<(u64, HeldState)> {
+    fn hold_reaction(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
         let tx = write_transaction(&self.conn)?;
         let thread_id = thread_of(&tx, action)?;
         let reaction_id = match write_action(&tx, action, period.now_ms)? {
@@ -76,7 +76,7 @@ impl DiviningStore {
         let row = NewRow { thread_id: &thread_id, action, state: HeldState::Applied, reaction_id };
         let id = insert_row(&tx, &row, period)?;
         tx.commit().db()?;
-        Ok((id, HeldState::Applied))
+        Ok(id)
     }
 
     /// Writes `action` to the board and takes it back, so that an invalid one fails before it is held. Returns the
@@ -88,7 +88,8 @@ impl DiviningStore {
         thread_of(&tx, action)
     }
 
-    /// Writes the waiting answer `id` to the board and forgets it, in one transaction.
+    /// Ends the undo time of `id`: writes a waiting answer to the board, and forgets it or a reaction, which is there
+    /// already, in one transaction.
     ///
     /// # Errors
     ///
@@ -96,9 +97,14 @@ impl DiviningStore {
     /// [`Application::Refused`].
     pub fn apply_held(&self, id: u64, now_ms: u64) -> Result<Application> {
         let tx = write_transaction(&self.conn)?;
-        let Some(held) = read_held(&tx, id)?.filter(|held| held.state == HeldState::Waiting) else {
+        let Some(held) = read_held(&tx, id)?.filter(|held| held.state != HeldState::NotApplied) else {
             return Ok(Application::Gone);
         };
+        if held.state == HeldState::Applied {
+            delete_row(&tx, id)?;
+            tx.commit().db()?;
+            return Ok(Application::Gone);
+        }
         match write_action(&tx, &held.action, now_ms) {
             Ok(written) => {
                 delete_row(&tx, id)?;
@@ -185,18 +191,6 @@ impl DiviningStore {
         ids.into_iter().map(|id| to_u64(id, "id")).collect()
     }
 
-    /// Forgets the reaction `id` once its undo time ends. The reaction stays on the board.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub fn forget_reaction(&self, id: u64) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM held_answers WHERE id = ?1 AND state = 'applied'", params![to_i64(id, "id")?])
-            .db()?;
-        Ok(())
-    }
-
     /// Marks every waiting answer as not applied for `reason` and forgets every reaction, and returns the answers it
     /// marked.
     ///
@@ -258,20 +252,27 @@ fn write_action(conn: &Connection, action: &HeldAction, now_ms: u64) -> Result<B
 
 /// Returns the thread `action` is on.
 fn thread_of(conn: &Connection, action: &HeldAction) -> Result<ThreadId> {
-    let (sql, id) = match action {
+    let (thread, id) = match action {
         HeldAction::Reply { thread_id, .. }
         | HeldAction::Reaction { target: ReactionTarget::Thread(thread_id), .. } => {
-            ("SELECT id FROM threads WHERE id = ?1", thread_id.as_str())
+            (thread_exists(conn, thread_id)?.then(|| thread_id.clone()), thread_id.as_str())
         }
         HeldAction::Reaction { target: ReactionTarget::Message(message_id), .. } => {
-            ("SELECT thread_id FROM messages WHERE id = ?1", message_id.as_str())
+            (message_thread_id(conn, message_id)?, message_id.as_str())
         }
         HeldAction::Verdict { attachment_id, .. } | HeldAction::Revision { attachment_id, .. } => {
-            ("SELECT thread_id FROM attachments WHERE id = ?1", attachment_id.as_str())
+            (attachment_thread_id(conn, attachment_id)?, attachment_id.as_str())
         }
     };
-    let found: Option<String> = conn.query_row(sql, [id], |r| r.get(0)).optional().db()?;
-    ThreadId::parse(&found.ok_or_else(|| Error::Validation(format!("`{id}` was not found")))?)
+    thread.ok_or_else(|| Error::Validation(format!("`{id}` was not found")))
+}
+
+fn message_thread_id(conn: &Connection, message_id: &MessageId) -> Result<Option<ThreadId>> {
+    let raw: Option<String> = conn
+        .query_row("SELECT thread_id FROM messages WHERE id = ?1", [message_id.as_str()], |r| r.get(0))
+        .optional()
+        .db()?;
+    raw.map(|s| ThreadId::parse(&s)).transpose()
 }
 
 /// Refuses an answer to an attachment that another answer waits on.
@@ -507,12 +508,13 @@ mod tests {
             || -> i64 { store.conn.query_row("SELECT COUNT(*) FROM reactions", [], |r| r.get(0)).expect("count") };
 
         // Execute
-        let (undone, state) = store.hold(&dismiss, PERIOD).expect("hold");
+        let undone = store.hold(&dismiss, PERIOD).expect("hold");
         let held = reactions();
+        let state = store.held_answers().expect("held")[0].state;
         store.undo_held(undone).expect("undo");
         let after_undo = reactions();
-        let (kept, _) = store.hold(&dismiss, PERIOD).expect("hold again");
-        store.forget_reaction(kept).expect("forget");
+        let kept = store.hold(&dismiss, PERIOD).expect("hold again");
+        store.apply_held(kept, PERIOD.now_ms).expect("end the undo time");
         let late = store.undo_held(kept);
 
         // Assert
@@ -525,7 +527,7 @@ mod tests {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request());
-        let (id, _) = store.hold(&verdict(&thread.attachments[0].id, VerdictKind::Approve), PERIOD).expect("hold");
+        let id = store.hold(&verdict(&thread.attachments[0].id, VerdictKind::Approve), PERIOD).expect("hold");
 
         // Execute
         let left = store.mark_not_applied("The daemon stopped before it applied this.").expect("mark");
@@ -596,7 +598,7 @@ mod tests {
         let thread = post(&store, spec_draft(&store));
         let attachment = &thread.attachments[0].id;
         let approve = verdict(attachment, VerdictKind::Approve);
-        let (id, _) = store.hold(&approve, PERIOD).expect("hold");
+        let id = store.hold(&approve, PERIOD).expect("hold");
         store.apply_held(id, 20_000_000).expect("apply");
 
         // Execute
@@ -637,7 +639,7 @@ mod tests {
                 match step {
                     Step::Hold => {
                         let body = format!("reply {}", held.len());
-                        let (id, _) = store.hold(&reply(&thread, &body), PERIOD).expect("hold");
+                        let id = store.hold(&reply(&thread, &body), PERIOD).expect("hold");
                         held.push((id, body.clone()));
                         waiting.insert(body);
                     }

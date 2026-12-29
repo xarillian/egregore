@@ -7,7 +7,7 @@ use std::time::Duration;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
-    ActiveRankWeights, AttachmentId, AttachmentVerdict, AuthorRole, Board, HeldAction, HeldAnswer, HeldState, Message,
+    ActiveRankWeights, AttachmentId, AttachmentVerdict, AuthorRole, Board, HeldAction, HeldAnswer, Message,
     NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
     SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary,
 };
@@ -370,7 +370,7 @@ impl StoreHandle {
     /// # Errors
     ///
     /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
-    pub async fn hold(&self, action: HeldAction, undo_time: Duration) -> Result<(u64, HeldState)> {
+    pub async fn hold(&self, action: HeldAction, undo_time: Duration) -> Result<u64> {
         self.run(move |store| store.hold(&action, undo_period(undo_time))).await
     }
 
@@ -432,15 +432,6 @@ impl StoreHandle {
     /// Returns [`Error::Database`] on SQLite failure.
     pub async fn waiting_ids(&self) -> Result<Vec<u64>> {
         self.run(DiviningStore::waiting_ids).await
-    }
-
-    /// Forgets the reaction `id`, which stays on the board.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn forget_reaction(&self, id: u64) -> Result<()> {
-        self.run(move |store| store.forget_reaction(id)).await
     }
 
     /// Marks every waiting answer as not applied for `reason`, and returns them.
