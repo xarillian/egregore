@@ -27,6 +27,7 @@ pub mod time;
 pub mod usage_limit;
 pub mod window;
 pub mod wire;
+pub mod work;
 pub mod xdg;
 
 pub use context_limit::{ContextLimit, DEFAULT_CONTEXT_LIMIT};
