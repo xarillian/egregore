@@ -11,6 +11,7 @@ use egregore_factory_rules::config::{
     LinearStates, ProjectConfig, SnagPriorities, SnagTarget, TrackerConfig, TrackerKind,
 };
 use egregore_factory_rules::error::Result;
+use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_factory_workflows::snags::{SnagDestination, SnagReportOutcome, report_snag};
 use egregore_swarm_runtime::git::{checkout_root, main_checkout_root, origin_url};
@@ -117,10 +118,12 @@ impl SnagProject {
             )),
             SnagTarget::GitHub(repo) => {
                 let machine = readable_machine_config();
+                let labels = self.labels_at(repo, &config);
                 SnagFiling::reach(
                     repo.to_string(),
                     config.snags.priorities,
-                    github_adapter(repo, machine.as_ref()).map(|github| -> Box<dyn IssueTracker> { Box::new(github) }),
+                    github_adapter(repo, machine.as_ref())
+                        .map(|github| -> Box<dyn IssueTracker> { Box::new(github.with_labels(labels)) }),
                 )
             }
             SnagTarget::Linear { team_key, project } => {
@@ -128,6 +131,19 @@ impl SnagProject {
             }
             SnagTarget::Tracker => self.tracker_filing(&config, ledger),
         })
+    }
+
+    /// Returns the label names of the GitHub repository `repo`: the project's own when its issues live there, and else
+    /// the defaults, because this manifest does not hold another repository's names.
+    fn labels_at(&self, repo: &RepoId, config: &ProjectConfig) -> LabelNames {
+        // GitHub ignores case in a repository's name.
+        let is_origin =
+            self.origin.as_ref().is_some_and(|origin| origin.to_string().eq_ignore_ascii_case(&repo.to_string()));
+        if is_origin && config.tracker.kind == TrackerKind::GitHub {
+            config.labels.clone()
+        } else {
+            LabelNames::default()
+        }
     }
 
     fn tracker_filing(&self, config: &ProjectConfig, ledger: Option<&Path>) -> SnagFiling {
@@ -239,9 +255,35 @@ fn write_outcome(outcome: &SnagReportOutcome, filing: &SnagFiling) -> Result<()>
 
 #[cfg(test)]
 mod tests {
-    use egregore_factory_rules::config::TrackerKind;
+    use std::path::PathBuf;
 
-    use super::snag_team_tracker;
+    use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
+    use egregore_factory_rules::ports::RepoId;
+
+    use super::{SnagProject, snag_team_tracker};
+
+    #[test]
+    fn a_snag_takes_the_projects_priority_names_only_in_the_repository_that_tracks_the_project() {
+        // Setup
+        let [own, other] = ["acme/app", "acme/factory"].map(|slug| RepoId::parse(slug).expect("repo"));
+        let project = SnagProject { path: PathBuf::from("."), root: None, origin: Some(own.clone()) };
+        let config = |labels: &str| {
+            let snags = "[snags]\ntarget = \"github\"\nrepo = \"acme/app\"\n";
+            ProjectConfig::parse(&format!("[labels]\npriority = {labels}\n{snags}")).expect("manifest")
+        };
+        let (long, short) = (config("[\"urgent\", \"soon\", \"later\"]"), config("[\"todo\"]"));
+
+        // Execute
+        let labels = [(&own, &long), (&own, &short), (&other, &short)].map(|(repo, config)| {
+            let priorities = config.snags.priorities;
+            let names = project.labels_at(repo, config);
+            [priorities.repair, priorities.improvement].map(|priority| names.priority(priority).map(str::to_owned))
+        });
+
+        // Assert
+        let expected = [["soon", "later"], ["todo", "todo"], ["p1", "p2"]];
+        assert_eq!(labels, expected.map(|names| names.map(|name| Some(name.to_owned()))));
+    }
 
     #[test]
     fn a_snag_for_a_named_linear_team_waits_in_its_backlog() {

@@ -720,7 +720,13 @@ fn parse_snags(raw: Option<RawSnagsConfig>, tracker: TrackerKind, labels: &Label
         SnagTarget::Ledger | SnagTarget::GitHub(_) => false,
     };
     let destination = if on_linear { LabelNames::on_linear(labels.duplicate().to_owned()) } else { labels.clone() };
-    let defaults = SnagPriorities::defaults_in(&destination);
+    let defaults = match &target {
+        // Count in the default list, because the manifest cannot see the other repository's.
+        SnagTarget::GitHub(_) => SnagPriorities::default(),
+        SnagTarget::Tracker | SnagTarget::Ledger | SnagTarget::Linear { .. } => {
+            SnagPriorities::defaults_in(&destination)
+        }
+    };
     let named = |name, field| snag_priority(name, field, &destination, labels);
     let priorities = SnagPriorities {
         repair: named(repair_priority, "snags.repair_priority")?.unwrap_or(defaults.repair),
