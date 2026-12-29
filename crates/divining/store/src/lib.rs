@@ -135,6 +135,17 @@ mod tests {
         path
     }
 
+    pub(crate) fn thread_opened(thread: &ThreadId, created_at: u64) -> NewEngagementEvent {
+        NewEngagementEvent {
+            kind: EngagementKind::ThreadOpened,
+            thread_id: Some(thread.clone()),
+            board_id: None,
+            dwell_ms: 0,
+            metadata_json: "{}".to_owned(),
+            created_at,
+        }
+    }
+
     fn sample_thread(store: &DiviningStore, board: &str, title: &str) -> egregore_divining_domain::ThreadDetail {
         store
             .post_thread(&NewThread {
@@ -445,18 +456,10 @@ mod tests {
             body: "More".to_owned(),
             created_at,
         };
-        let opened = NewEngagementEvent {
-            kind: EngagementKind::ThreadOpened,
-            thread_id: Some(id.clone()),
-            board_id: None,
-            dwell_ms: 0,
-            metadata_json: "{}".to_owned(),
-            created_at: 1_010,
-        };
 
         // Execute
         let before = store.operator_reads().expect("reads").get(&id).copied();
-        store.record_engagement(&[opened]).expect("open");
+        store.record_engagement(&[thread_opened(&id, 1_010)]).expect("open");
         let after_opening = store.operator_reads().expect("reads").get(&id).copied();
         store.add_reply(&reply(AuthorRole::Servitor, 1_020)).expect("agent reply");
         let after_agent = store.operator_reads().expect("reads").get(&id).copied();
@@ -632,28 +635,8 @@ mod tests {
     fn specs_version_revisions_and_revise_spec_draft_attachments() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        let v1 = store
-            .save_spec(&egregore_divining_domain::NewSpec {
-                repo: "acme/app".to_owned(),
-                issue: "#42".to_owned(),
-                episode: 1,
-                commit_sha: "abc123".to_owned(),
-                author_id: "spec-42".to_owned(),
-                body: "# Spec v1".to_owned(),
-                created_at: 100,
-            })
-            .expect("save v1");
-        let v2 = store
-            .save_spec(&egregore_divining_domain::NewSpec {
-                repo: "acme/app".to_owned(),
-                issue: "#42".to_owned(),
-                episode: 1,
-                commit_sha: "abc123".to_owned(),
-                author_id: "spec-42".to_owned(),
-                body: "# Spec v2".to_owned(),
-                created_at: 110,
-            })
-            .expect("save v2");
+        let v1 = store.save_spec(&new_spec("# Spec v1")).expect("save v1");
+        let v2 = store.save_spec(&NewSpec { created_at: 110, ..new_spec("# Spec v2") }).expect("save v2");
         let thread = store
             .post_thread(&NewThread {
                 tags: Vec::new(),
@@ -707,8 +690,8 @@ mod tests {
         assert_eq!(verdict_of(&store, &v3.id), Some((SpecVerdict::Approved, "tightened scope".to_owned())));
     }
 
-    fn save_spec(store: &DiviningStore, body: &str) -> String {
-        let spec = egregore_divining_domain::NewSpec {
+    fn new_spec(body: &str) -> NewSpec {
+        NewSpec {
             repo: "acme/app".to_owned(),
             issue: "#42".to_owned(),
             episode: 1,
@@ -716,8 +699,11 @@ mod tests {
             author_id: "spec-42".to_owned(),
             body: body.to_owned(),
             created_at: 100,
-        };
-        store.save_spec(&spec).expect("save").id
+        }
+    }
+
+    fn save_spec(store: &DiviningStore, body: &str) -> String {
+        store.save_spec(&new_spec(body)).expect("save").id
     }
 
     /// Returns what `write` returns when it starts while another connection holds the write lock of `path`.
@@ -775,7 +761,7 @@ mod tests {
         SpecRuling { verdict, by: "aeon".to_owned(), reason: reason.to_owned(), at: 200 }
     }
 
-    fn spec_thread(spec: &str) -> NewThread {
+    fn aeon_thread(attachments: Vec<NewAttachment>) -> NewThread {
         NewThread {
             tags: Vec::new(),
             id: None,
@@ -786,20 +772,22 @@ mod tests {
             body: String::new(),
             urgency: Urgency::Normal,
             parent_ref: None,
-            attachments: vec![NewAttachment {
-                id: None,
-                payload: AttachmentPayload::SpecDraft {
-                    repo: "acme/app".to_owned(),
-                    issue: "#42".to_owned(),
-                    episode: 1,
-                    spec_id: spec.to_owned(),
-                    revision: 1,
-                    spec_path: String::new(),
-                    commit_sha: String::new(),
-                },
-            }],
+            attachments,
             created_at: 120,
         }
+    }
+
+    fn spec_thread(spec: &str) -> NewThread {
+        let payload = AttachmentPayload::SpecDraft {
+            repo: "acme/app".to_owned(),
+            issue: "#42".to_owned(),
+            episode: 1,
+            spec_id: spec.to_owned(),
+            revision: 1,
+            spec_path: String::new(),
+            commit_sha: String::new(),
+        };
+        aeon_thread(vec![NewAttachment { id: None, payload }])
     }
 
     #[test]
@@ -893,21 +881,12 @@ mod tests {
     fn a_spec_with_a_blank_repo_issue_author_or_body_is_refused() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        let complete = NewSpec {
-            repo: "acme/app".to_owned(),
-            issue: "#42".to_owned(),
-            episode: 1,
-            commit_sha: String::new(),
-            author_id: "spec-42".to_owned(),
-            body: "# Spec".to_owned(),
-            created_at: 100,
-        };
         let blank = || " ".to_owned();
         let incomplete = [
-            NewSpec { repo: blank(), ..complete.clone() },
-            NewSpec { issue: blank(), ..complete.clone() },
-            NewSpec { author_id: blank(), ..complete.clone() },
-            NewSpec { body: blank(), ..complete.clone() },
+            NewSpec { repo: blank(), ..new_spec("# Spec") },
+            NewSpec { issue: blank(), ..new_spec("# Spec") },
+            NewSpec { author_id: blank(), ..new_spec("# Spec") },
+            new_spec(" "),
         ];
 
         // Execute
@@ -915,24 +894,19 @@ mod tests {
 
         // Assert
         assert_eq!(saved, Vec::<&NewSpec>::new());
-        assert_eq!(store.save_spec(&complete).expect("save").revision, 1);
+        assert_eq!(store.latest_spec("acme/app", "#42", None).expect("read"), None);
     }
 
-    /// Posts a thread from the aeon with one note for each of `texts`.
-    fn note_thread(store: &DiviningStore, texts: &[&str]) -> ThreadDetail {
-        let note = |text: &&str| NewAttachment {
-            id: None,
-            payload: AttachmentPayload::Note { text: (*text).to_owned(), context: String::new() },
-        };
-        let thread = NewThread { attachments: texts.iter().map(note).collect(), ..spec_thread("") };
-        store.post_thread(&thread).expect("post")
+    fn post_notes(store: &DiviningStore, count: usize) -> ThreadDetail {
+        let payload = AttachmentPayload::Note { text: "Read this".to_owned(), context: String::new() };
+        store.post_thread(&aeon_thread(vec![NewAttachment { id: None, payload }; count])).expect("post")
     }
 
     #[test]
     fn a_verdict_reads_the_thread_for_the_operator_only_when_the_operator_gives_it() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        let [by_operator, by_aeon] = ["Read this", "Aeon, read this"].map(|text| note_thread(&store, &[text]));
+        let [by_operator, by_aeon] = [post_notes(&store, 1), post_notes(&store, 1)];
         let ack =
             |thread: &ThreadDetail| NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Ack, 300);
 
@@ -950,25 +924,25 @@ mod tests {
     fn a_thread_stays_open_until_each_of_its_attachments_has_a_verdict() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        let thread = note_thread(&store, &["First", "Second"]);
+        let thread = post_notes(&store, 2);
 
         // Execute
-        let after_each = [300, 310].iter().zip(&thread.attachments).map(|(at, attachment)| {
-            let ack = NewVerdict::by_operator(attachment.id.clone(), VerdictKind::Ack, *at);
+        let after_each = [(0, 300), (1, 310)].map(|(index, at)| {
+            let ack = NewVerdict::by_operator(thread.attachments[index].id.clone(), VerdictKind::Ack, at);
             store.submit_verdict(&ack).expect("verdict");
             let summary = store.get_thread_summary(&thread.summary.id).expect("read").expect("thread");
             (summary.status, summary.unresolved_attachments, summary.last_activity_at)
         });
 
         // Assert
-        assert_eq!(after_each.collect::<Vec<_>>(), [(ThreadStatus::Open, 1, 300), (ThreadStatus::Resolved, 0, 310)]);
+        assert_eq!(after_each, [(ThreadStatus::Open, 1, 300), (ThreadStatus::Resolved, 0, 310)]);
     }
 
     #[test]
     fn an_attachment_leads_to_its_thread_and_an_unknown_one_to_none() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        let thread = note_thread(&store, &["Read this"]);
+        let thread = post_notes(&store, 1);
         let unknown = AttachmentId::parse("att-99").expect("id");
 
         // Execute
