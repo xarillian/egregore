@@ -1,13 +1,18 @@
 //! A daemon that answers `swarm.sock` and `divining.sock` with what a test sets. It writes the Cap'n Proto answers
 //! itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
-use egregore_client::{DaemonPollingState, divining_capnp as dc, rpc_set_polling_state, swarm_capnp as sc};
+use egregore_client::{
+    DaemonPollingState, HeldAction, HeldState, divining_capnp as dc, rpc_set_polling_state, swarm_capnp as sc,
+};
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::{
     rpc::{connect_uds, spawn_uds_server},
     uds::PrivateUnixListener,
 };
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio::{sync::oneshot, task::LocalSet};
 
 #[derive(Clone)]
@@ -25,6 +30,15 @@ impl FakeThread {
     }
 }
 
+/// One action the fake holds. It drops none when its undo time ends.
+#[derive(Clone)]
+pub(crate) struct FakeHeld {
+    pub(crate) id: u64,
+    pub(crate) action: HeldAction,
+    pub(crate) state: HeldState,
+    pub(crate) reason: String,
+}
+
 /// Whether the fake answers a read of a thread.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum ThreadReads {
@@ -39,8 +53,12 @@ pub(crate) struct Answers {
     pub(crate) polling: DaemonPollingState,
     pub(crate) threads: Vec<FakeThread>,
     pub(crate) score: f64,
-    /// Each read of the board so far, such as `ranked_feed`, `get_thread thr-1`, or `get_spec spec-1`.
+    /// Each call on the board so far, such as `ranked_feed`, `get_thread thr-1`, `get_spec spec-1`, or `undo 1`. A
+    /// `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
+    pub(crate) held: Vec<FakeHeld>,
+    /// Why the fake refuses to hold anything, when set.
+    pub(crate) refusal: Option<String>,
 }
 
 /// Serves both sockets on a thread of its own while started.
@@ -216,6 +234,72 @@ impl dc::board_reader::Server for Server {
 }
 
 impl dc::feed_viewer::Server for Server {
+    async fn hold(
+        self: Rc<Self>,
+        params: dc::feed_viewer::HoldParams,
+        mut results: dc::feed_viewer::HoldResults,
+    ) -> capnp::Result<()> {
+        let json = params.get()?.get_action_json()?.to_string()?;
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("hold {json}"));
+        if let Some(refusal) = &answers.refusal {
+            return Err(capnp::Error::failed(format!("Validation error: {refusal}")));
+        }
+        let action = HeldAction::from_json(&json).map_err(|error| capnp::Error::failed(error.to_string()))?;
+        let state = match action {
+            HeldAction::Reaction { .. } => HeldState::Applied,
+            HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => HeldState::Waiting,
+        };
+        let id = answers.held.last().map_or(1, |held| held.id + 1);
+        answers.held.push(FakeHeld { id, action, state, reason: String::new() });
+        results.get().set_id(id);
+        Ok(())
+    }
+
+    async fn undo(
+        self: Rc<Self>,
+        params: dc::feed_viewer::UndoParams,
+        _results: dc::feed_viewer::UndoResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("undo {id}"));
+        let before = answers.held.len();
+        answers.held.retain(|held| held.id != id);
+        if answers.held.len() == before {
+            return Err(capnp::Error::failed("Validation error: This can no longer be undone.".into()));
+        }
+        Ok(())
+    }
+
+    async fn send_again(
+        self: Rc<Self>,
+        params: dc::feed_viewer::SendAgainParams,
+        _results: dc::feed_viewer::SendAgainResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("send_again {id}"));
+        for held in answers.held.iter_mut().filter(|held| held.id == id) {
+            held.state = HeldState::Waiting;
+            held.reason = String::new();
+        }
+        Ok(())
+    }
+
+    async fn waiting_answers(
+        self: Rc<Self>,
+        _params: dc::feed_viewer::WaitingAnswersParams,
+        mut results: dc::feed_viewer::WaitingAnswersResults,
+    ) -> capnp::Result<()> {
+        let answers = self.0.lock().unwrap();
+        let mut list = results.get().init_answers(u32::try_from(answers.held.len()).unwrap());
+        for (index, held) in (0..).zip(&answers.held) {
+            write_held(list.reborrow().get(index), held, &answers.threads)?;
+        }
+        Ok(())
+    }
+
     async fn get_spec(
         self: Rc<Self>,
         _params: dc::feed_viewer::GetSpecParams,
@@ -229,6 +313,25 @@ impl dc::feed_viewer::Server for Server {
         spec.set_body("# Spec");
         Ok(())
     }
+}
+
+/// Writes `held` as an answer on the first of `threads`, with an undo time of 8 seconds that ends in an hour.
+fn write_held(mut answer: dc::held_answer::Builder<'_>, held: &FakeHeld, threads: &[FakeThread]) -> capnp::Result<()> {
+    let thread = threads.first().ok_or_else(|| capnp::Error::failed("no thread".into()))?;
+    let in_an_hour = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + Duration::from_secs(3600);
+    answer.set_id(held.id);
+    answer.reborrow().init_thread_id().set_value(thread.id.as_str());
+    answer.set_thread_title(thread.title.as_str());
+    answer.set_action_json(held.action.to_json().map_err(|error| capnp::Error::failed(error.to_string()))?);
+    answer.set_state(match held.state {
+        HeldState::Waiting => dc::HeldState::Waiting,
+        HeldState::Applied => dc::HeldState::Applied,
+        HeldState::NotApplied => dc::HeldState::NotApplied,
+    });
+    answer.set_reason(held.reason.as_str());
+    answer.set_undo_until_ms(u64::try_from(in_an_hour.as_millis()).unwrap());
+    answer.set_undo_ms(8000);
+    Ok(())
 }
 
 fn write_summary(mut summary: dc::thread_summary::Builder<'_>, thread: &FakeThread) {

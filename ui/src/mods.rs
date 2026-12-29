@@ -3,7 +3,9 @@
 
 use crate::{daemon, layout::Node, links};
 use gpui::App;
-use herdr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
+use herdr_shell::{
+    Capabilities, ExecuteGrant, HostArguments, HostError, HostModule, HostObject, HostResult, HostValue, NetworkGrant,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -1206,6 +1208,31 @@ fn daemon_reader(
     move |_| Ok(read_daemon(&reads, machine.as_deref(), key.clone()))
 }
 
+/// What a change to the board resolves with.
+type Changed = std::pin::Pin<Box<dyn std::future::Future<Output = HostResult> + Send>>;
+
+/// The host function of a change to the board, which `act` reads from the arguments. It queues the change during the
+/// call, so the change reaches the daemon even if the copy that asked closes.
+fn board_change(
+    machine: Option<String>,
+    act: impl Fn(&HostArguments) -> Result<daemon::Act, HostError> + 'static,
+) -> impl Fn(&HostArguments) -> Result<Changed, HostError> + 'static {
+    move |a| {
+        let act = act(a)?;
+        let outcome = match &machine {
+            Some(machine) => {
+                daemon::rejected(format!("This space is on {machine}, and the daemon can only be reached there."))
+            }
+            None if checking() => daemon::rejected("A check does not answer the board."),
+            None => daemon::perform(act),
+        };
+        Ok(Box::pin(async move {
+            let done = outcome.recv().await.map_err(|_| HostError::new("The daemon cannot be read."))?;
+            done.map(|value| to_host(&value)).map_err(HostError::new)
+        }))
+    }
+}
+
 fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
     let terminal = args.string(0)?;
     let from = u64::try_from(args.integer(1)?).map_err(|_| HostError::new("from must be nonnegative"))?;
@@ -1746,9 +1773,38 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
         })
         .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
         .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
-        .function("thread", move |a| {
-            Ok(read_daemon(&reads, machine.as_deref(), daemon::Key::Thread(a.string(0)?.to_owned())))
+        .function("waitingAnswers", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Waiting))
+        .function("thread", {
+            let machine = machine.clone();
+            move |a| Ok(read_daemon(&reads, machine.as_deref(), daemon::Key::Thread(a.string(0)?.to_owned())))
         })
+        .async_function(
+            "reply",
+            board_change(machine.clone(), |a| {
+                let (thread, body) = (a.string(0)?.to_owned(), a.string(1)?.to_owned());
+                Ok(daemon::Act::Reply { thread, body, parent: opt_str(a.get(2), "parent") })
+            }),
+        )
+        .async_function(
+            "answer",
+            board_change(machine.clone(), |a| {
+                Ok(daemon::Act::Answer { attachment: a.string(0)?.to_owned(), answer: from_host(a.value(1)?) })
+            }),
+        )
+        .async_function(
+            "react",
+            board_change(machine.clone(), |a| {
+                Ok(daemon::Act::React { target: from_host(a.value(0)?), reaction: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "undo",
+            board_change(machine.clone(), |a| Ok(daemon::Act::Undo { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "sendAgain",
+            board_change(machine, |a| Ok(daemon::Act::SendAgain { id: a.string(0)?.to_owned() })),
+        )
         .declarations(EGREGORE_DECLARATIONS)
 }
 

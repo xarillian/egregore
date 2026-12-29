@@ -40,8 +40,6 @@ fn open_probe(
     cx: &mut gpui::TestAppContext,
     layout: serde_json::Value,
 ) -> (gpui::Entity<super::AppWindow>, &mut gpui::VisualTestContext) {
-    // The daemon's reader calls from its own thread, which it may do while the window opens.
-    cx.executor().allow_parking();
     open_window(cx, "daemon-probe", DAEMON_PROBE, layout)
 }
 
@@ -202,11 +200,15 @@ fn mod_reads_no_daemon(cx: &mut gpui::TestAppContext) {
     assert_eq!(thread, json!({ "running": false, "error": NOT_RUNNING, "thread": null }));
 }
 
-/// Shows a space on the machine `far`, whose one pane holds a probe that shares what it reads as `pane`.
-fn show_a_pane_on_another_machine(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) {
+/// Shows a space on the machine `far`, whose one pane holds the mod `name` with `props`.
+fn show_a_pane_on_another_machine(
+    view: &gpui::Entity<super::AppWindow>,
+    cx: &mut gpui::VisualTestContext,
+    name: &str,
+    props: serde_json::Value,
+) {
     view.update_in(cx, |this, window, cx| {
-        let props = serde_json::json!({ "at": "pane" });
-        let content = super::Content::Mod { name: "daemon-probe".into(), props };
+        let content = super::Content::Mod { name: name.into(), props };
         let tab = super::Tab::with_pane("tab", "", super::Node::block("pane", content));
         this.model.add_space("space", "test", "/", tab);
         this.model.space_mut("space").unwrap().machine = Some("far".into());
@@ -237,7 +239,7 @@ fn remote_copy_is_not_redrawn(cx: &mut gpui::TestAppContext) {
         { "id": "context", "type": "block", "content": { "tab": "active" } },
     ] });
     let (view, cx) = open_probe(cx, layout);
-    show_a_pane_on_another_machine(&view, cx);
+    show_a_pane_on_another_machine(&view, cx, "daemon-probe", json!({ "at": "pane" }));
     until(cx, "pane.inbox", "/running", json!(false));
     after_reads(cx, &daemon, 2);
     let settled = renders(&view, cx);
@@ -269,7 +271,7 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
     ] });
     let (view, cx) = open_probe(cx, layout);
 
-    show_a_pane_on_another_machine(&view, cx);
+    show_a_pane_on_another_machine(&view, cx, "daemon-probe", json!({ "at": "pane" }));
 
     let away = "This space is on far, and the daemon can only be read there.";
     for at in ["pane", "header"] {
