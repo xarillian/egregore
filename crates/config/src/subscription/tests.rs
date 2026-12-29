@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use super::{Current, Subscription, subscribe};
+use super::{Current, CurrentPlaces, Subscription, subscribe, subscribe_to_places};
+use crate::places::MachineFiles;
 
 /// Longer than any file event takes to arrive, so a test that waits this long has failed.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -128,4 +129,28 @@ fn a_dropped_subscription_makes_no_more_calls() {
 
     // Assert
     assert!(calls.recv_timeout(PATIENCE).is_err());
+}
+
+#[test]
+fn a_new_rule_of_a_listed_project_reaches_the_subscriber_of_every_place() {
+    // Setup
+    let dir = scratch("places");
+    let machine = MachineFiles { config: dir.join("config.toml"), home: dir.join("home") };
+    let root = dir.join("app");
+    fs::create_dir_all(root.join(".agents")).expect("checkout");
+    fs::write(&machine.config, format!("[projects.\"acme/app\"]\npath = {root:?}\n")).expect("config");
+    let (sender, calls) = channel();
+    let _subscription =
+        subscribe_to_places(machine, move |current: CurrentPlaces| drop(sender.send(current))).expect("subscribes");
+    let rules = |places: CurrentPlaces| places.expect("places")[1].rules.len();
+    let before = rules(calls.recv_timeout(PATIENCE).expect("first call"));
+
+    // Execute
+    let lints = root.join(".agents/lints");
+    fs::create_dir_all(&lints).expect("lints");
+    fs::write(lints.join("names.yml"), "instructions: Is it?\ncriteria:\n  a: One.\nmerges_on: [a]\n").expect("lint");
+
+    // Assert
+    assert_eq!(before, 0);
+    assert_eq!(rules(calls.recv_timeout(PATIENCE).expect("second call")), 1);
 }

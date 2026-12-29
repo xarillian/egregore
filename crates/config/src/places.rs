@@ -1,0 +1,398 @@
+//! Every place that holds settings: the machine config, and the files of each project that it lists.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::Serialize;
+use serde_json::Value;
+use toml_edit::{DocumentMut, Item};
+
+use crate::config::{ManifestDefaults, ProjectConfig};
+use crate::edit::Step;
+use crate::error::{Error, Result};
+use crate::library::{LibraryEntry, Shelf, user_servers};
+use crate::machine::DaemonConfig;
+use crate::migration::ConfigFile;
+use crate::pickup::MISSING_PICKUP;
+use crate::roles::Role;
+use crate::rules::{RULE_EXTENSION, RuleKind, RuleText};
+use crate::schema::{Field, Source, checkout_fields, fields, keys, layered_fields};
+
+/// The files that hold instructions for agents, in any folder of a repository.
+pub(crate) const DOCUMENTS: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+
+/// The lists of paths that agents may not change, and that a person reviews, from the repository root.
+pub(crate) const LISTS: [&str; 2] = [".agents/guardrails", ".agents/protected"];
+
+/// Where the settings of this machine are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineFiles {
+    pub config: PathBuf,
+    pub home: PathBuf,
+}
+
+/// The text of files as they are on disk, with drafted texts in place of some.
+#[derive(Debug, Clone, Default)]
+pub struct Texts {
+    drafted: BTreeMap<PathBuf, Option<String>>,
+}
+
+impl Texts {
+    /// Puts `text` in place of the file at `path`. `None` stands for a file that is gone.
+    pub(crate) fn draft(&mut self, path: PathBuf, text: Option<String>) {
+        self.drafted.insert(path, text);
+    }
+
+    /// Returns the text of the file at `path`, or `None` when there is no file.
+    pub(crate) fn read(&self, path: &Path) -> Result<Option<String>> {
+        if let Some(text) = self.drafted.get(path) {
+            return Ok(text.clone());
+        }
+        match fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(err) if matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+            Err(err) => Err(Error::Config(format!("cannot read {}: {err}", path.display()))),
+        }
+    }
+
+    /// Returns the files right in `dir`, sorted.
+    pub(crate) fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let on_disk = fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
+        let drafted = self.drafted.keys().filter(|path| path.parent() == Some(dir)).cloned();
+        let mut files: Vec<PathBuf> = on_disk.chain(drafted).collect();
+        files.sort();
+        files.dedup();
+        files.retain(|path| self.drafted.get(path).map_or_else(|| path.is_file(), Option::is_some));
+        files
+    }
+}
+
+/// Where to get what takes long to find: the instruction files of each repository, and the library.
+#[derive(Debug, Clone, Copy)]
+pub enum Listing<'a> {
+    /// Ask git and read the library folders.
+    Fresh,
+    /// Take them from places read before.
+    Known(&'a [Place]),
+}
+
+/// A setting's value and where it comes from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlacedValue {
+    /// `null` for a setting that no file sets and that has no default.
+    pub value: Value,
+    pub source: ValueSource,
+    /// The values to pick from, or nothing for a setting that takes any value of its type.
+    pub allowed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ValueSource {
+    /// The place's own file.
+    File,
+    /// The `[defaults]` of the machine config.
+    Defaults,
+    Egregore,
+}
+
+/// A rule file of a project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RuleFile {
+    pub path: PathBuf,
+    pub kind: RuleKind,
+    pub name: String,
+    /// Why egregore refuses the file.
+    pub error: Option<String>,
+    pub rule: Option<RuleText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TextFile {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// The machine config, or a project with everything of it that the operator can set.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Place {
+    /// `owner/repo`, or `None` for the machine config.
+    pub project: Option<String>,
+    pub root: Option<PathBuf>,
+    /// The machine config or the manifest.
+    pub path: PathBuf,
+    /// Why egregore refuses the file at `path`.
+    pub error: Option<String>,
+    /// Why the daemon does not run the project.
+    pub warning: Option<String>,
+    /// By dotted key.
+    pub settings: BTreeMap<String, PlacedValue>,
+    /// The project's settings as CI reads them, without the machine config, when review triage runs there.
+    pub ci: Option<BTreeMap<String, Value>>,
+    pub rules: Vec<RuleFile>,
+    pub documents: Vec<TextFile>,
+    pub lists: Vec<TextFile>,
+    pub skills: Vec<LibraryEntry>,
+    pub commands: Vec<LibraryEntry>,
+    /// Names of the MCP servers in the operator's own Claude Code setup.
+    pub servers: Vec<String>,
+}
+
+/// Returns the machine config, then each project that it lists, in the order of the file.
+///
+/// A file that does not load stays in the list with the reason, so the operator can repair it.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when a file is there and cannot be read.
+pub fn places(machine: &MachineFiles, texts: &Texts, listing: Listing<'_>) -> Result<Vec<Place>> {
+    let text = texts.read(&machine.config)?.unwrap_or_default();
+    let mut found = vec![machine_place(machine, &text, listing)];
+    for (repo, root) in listed_projects(&text) {
+        found.push(project_place(machine, &text, repo, root, texts, listing)?);
+    }
+    Ok(found)
+}
+
+/// Returns the repository and the checkout of each project in the machine config `text`. A config that does not load
+/// still lists its projects, as long as it is TOML.
+pub(crate) fn listed_projects(text: &str) -> Vec<(String, PathBuf)> {
+    let Ok(document) = text.parse::<DocumentMut>() else {
+        return Vec::new();
+    };
+    let projects = document.get("projects").and_then(Item::as_table_like);
+    projects
+        .into_iter()
+        .flat_map(|projects| projects.iter())
+        .filter_map(|(repo, entry)| Some((repo.to_owned(), entry.as_table_like()?.get("path")?.as_str()?.into())))
+        .map(|(repo, path): (String, PathBuf)| (repo, fs::canonicalize(&path).unwrap_or(path)))
+        .collect()
+}
+
+fn machine_place(machine: &MachineFiles, text: &str, listing: Listing<'_>) -> Place {
+    let written = fields(ConfigFile::Machine, text).unwrap_or_else(|_| Vec::new());
+    let inherited = layered_fields("", Some(text)).unwrap_or_else(|_| Vec::new());
+    let mut settings = placed(&written, ConfigFile::Machine);
+    let defaults = inherited.iter().filter(|field| ManifestDefaults::accepts(&field.steps)).map(|field| {
+        let source = match field.setting.source {
+            Source::Line(_) | Source::Defaults(_) => ValueSource::File,
+            Source::ReviewWorkflow | Source::Default => ValueSource::Egregore,
+        };
+        (format!("defaults.{}", field.setting.key), PlacedValue { source, ..placed_value(field) })
+    });
+    settings.extend(defaults);
+    hide_server_definitions(&mut settings);
+    let shelf = Shelf::Home(&machine.home);
+    let mut place = Place {
+        path: machine.config.clone(),
+        error: DaemonConfig::parse(text).err().map(Error::into_reason),
+        ..Place::default()
+    };
+    place.fill_library(shelf, &settings, listing);
+    if matches!(listing, Listing::Fresh) {
+        place.servers = user_servers(&machine.home);
+    }
+    place.settings = settings;
+    place
+}
+
+fn project_place(
+    machine: &MachineFiles,
+    machine_text: &str,
+    repo: String,
+    root: PathBuf,
+    texts: &Texts,
+    listing: Listing<'_>,
+) -> Result<Place> {
+    let path = ProjectConfig::manifest_path(&root);
+    let text = texts.read(&path)?.unwrap_or_default();
+    // A machine config that does not load has no defaults to give. Its own place says why.
+    let config = DaemonConfig::parse(machine_text).ok();
+    let layer = config.as_ref().map(|_| machine_text);
+    let defaults = config.map(|config| config.defaults).unwrap_or_default();
+    let loaded = ProjectConfig::layered(&text, &defaults);
+    let warning = loaded.as_ref().is_ok_and(|config| config.pickup.is_none()).then(|| MISSING_PICKUP.to_owned());
+    let mut settings =
+        placed(&checkout_fields(&path, &text, layer).unwrap_or_else(|_| Vec::new()), ConfigFile::Manifest);
+    hide_server_definitions(&mut settings);
+    let runs_in_ci = settings.get("review.runs").is_some_and(|runs| runs.value == "ci");
+    let ci = runs_in_ci.then(|| checkout_fields(&path, &text, None)).transpose().unwrap_or(None);
+    let ci = ci.map(|fields| {
+        let mut settings = placed(&fields, ConfigFile::Manifest);
+        hide_server_definitions(&mut settings);
+        settings.into_iter().map(|(key, placed)| (key, placed.value)).collect()
+    });
+    let mut place = Place {
+        error: loaded.err().map(Error::into_reason),
+        warning,
+        ci,
+        rules: rule_files(&root, texts)?,
+        documents: documents(&repo, &root, texts, listing)?,
+        lists: text_files(LISTS.iter().map(|list| root.join(list)), texts)?,
+        path,
+        project: Some(repo),
+        ..Place::default()
+    };
+    place.fill_library(Shelf::Project { root: &root, home: &machine.home }, &settings, listing);
+    place.settings = settings;
+    place.root = Some(root);
+    Ok(place)
+}
+
+impl Place {
+    fn fill_library(&mut self, shelf: Shelf<'_>, settings: &BTreeMap<String, PlacedValue>, listing: Listing<'_>) {
+        match listing {
+            Listing::Fresh => {
+                self.skills = shelf.skills(&declared(settings, "skills"));
+                self.commands = shelf.commands(&declared(settings, "commands"));
+            }
+            Listing::Known(known) => {
+                if let Some(known) = known.iter().find(|place| place.project == self.project) {
+                    self.skills.clone_from(&known.skills);
+                    self.commands.clone_from(&known.commands);
+                    self.servers.clone_from(&known.servers);
+                }
+            }
+        }
+    }
+}
+
+/// Returns the paths that every role's `list` names.
+fn declared(settings: &BTreeMap<String, PlacedValue>, list: &str) -> Vec<String> {
+    Role::ALL
+        .iter()
+        .filter_map(|role| settings.get(&format!("agents.{role}.{list}"))?.value.as_array())
+        .flatten()
+        .filter_map(|path| path.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Returns `fields` by key, with every setting that a file could set and does not.
+fn placed(fields: &[Field], file: ConfigFile) -> BTreeMap<String, PlacedValue> {
+    let docs = keys(file);
+    let unset = docs.iter().filter(|doc| doc.is_leaf(&docs) && !doc.key.contains(['<', '['])).map(|doc| {
+        let allowed = doc.choices();
+        (doc.key.clone(), PlacedValue { value: Value::Null, source: ValueSource::Egregore, allowed })
+    });
+    unset.chain(fields.iter().map(|field| (field.setting.key.clone(), placed_value(field)))).collect()
+}
+
+fn placed_value(field: &Field) -> PlacedValue {
+    let source = match field.setting.source {
+        Source::Line(_) => ValueSource::File,
+        Source::Defaults(_) => ValueSource::Defaults,
+        Source::ReviewWorkflow | Source::Default => ValueSource::Egregore,
+    };
+    PlacedValue { value: field.json(), source, allowed: field.choices() }
+}
+
+/// Puts the names of a role's MCP servers in place of their definitions, whose `env`, `headers`, `command`, and `url`
+/// can hold secrets.
+fn hide_server_definitions(settings: &mut BTreeMap<String, PlacedValue>) {
+    const TABLE: &str = ".mcp_servers.";
+    let mut names: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    settings.retain(|key, _| {
+        let Some((role, definition)) = key.split_once(TABLE) else { return true };
+        let name = server_name(definition);
+        let of_role = names.entry(format!("{role}.mcp_servers")).or_default();
+        if !of_role.contains(&name) {
+            of_role.push(name);
+        }
+        false
+    });
+    settings.extend(names.into_iter().map(|(key, names)| {
+        (key, PlacedValue { value: Value::Array(names), source: ValueSource::File, allowed: Vec::new() })
+    }));
+}
+
+/// Returns the name at the start of `definition`, a dotted key below `mcp_servers`.
+fn server_name(definition: &str) -> Value {
+    let key: Option<toml_edit::Key> = toml_edit::Key::parse(definition).ok().and_then(|keys| keys.into_iter().next());
+    key.map_or_else(|| definition.into(), |key| key.get().into())
+}
+
+fn rule_files(root: &Path, texts: &Texts) -> Result<Vec<RuleFile>> {
+    let mut found = Vec::new();
+    for kind in RuleKind::ALL {
+        for path in rule_paths(root, kind, texts) {
+            let Some(text) = texts.read(&path)? else { continue };
+            let name = path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let (rule, error) = match RuleText::parse(kind, &name, &text) {
+                Ok(rule) => (Some(rule), None),
+                Err(Error::Classifier(reason)) => (None, Some(reason)),
+                Err(err) => (None, Some(err.to_string())),
+            };
+            found.push(RuleFile { path, kind, name, error, rule });
+        }
+    }
+    Ok(found)
+}
+
+/// Returns the rule files of `kind` in the checkout at `root`.
+pub(crate) fn rule_paths(root: &Path, kind: RuleKind, texts: &Texts) -> Vec<PathBuf> {
+    let mut paths = texts.files_in(&root.join(kind.dir()));
+    paths.retain(|path| path.extension().is_some_and(|extension| extension == RULE_EXTENSION));
+    paths
+}
+
+/// Returns the instruction files of the project `repo`, with the drafted ones.
+fn documents(repo: &str, root: &Path, texts: &Texts, listing: Listing<'_>) -> Result<Vec<TextFile>> {
+    let listed = match listing {
+        Listing::Fresh => listed_documents(root),
+        Listing::Known(known) => known
+            .iter()
+            .find(|place| place.project.as_deref() == Some(repo))
+            .map(|place| place.documents.iter().map(|document| document.path.clone()).collect())
+            .unwrap_or_default(),
+    };
+    let is_new = |path: &&PathBuf| {
+        path.starts_with(root)
+            && path.file_name().is_some_and(|name| DOCUMENTS.iter().any(|document| name == *document))
+    };
+    let mut paths: Vec<PathBuf> = listed.into_iter().chain(texts.drafted.keys().filter(is_new).cloned()).collect();
+    paths.sort_by_key(|path| (path.components().count(), path.clone()));
+    paths.dedup();
+    text_files(paths, texts)
+}
+
+/// Returns the instruction files that git tracks or would track in the checkout at `root`, without links to another one
+/// of them. A folder that is no repository has none.
+fn listed_documents(root: &Path) -> Vec<PathBuf> {
+    let patterns = DOCUMENTS.map(|name| format!(":(glob)**/{name}"));
+    let listed = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"])
+        .args(patterns)
+        .output();
+    let Ok(listed) = listed else { return Vec::new() };
+    let paths = String::from_utf8_lossy(&listed.stdout);
+    let paths: Vec<PathBuf> = paths.split('\0').filter(|path| !path.is_empty()).map(|path| root.join(path)).collect();
+    let is_link_to_another = |path: &PathBuf| {
+        path.is_symlink() && fs::canonicalize(path).is_ok_and(|target| target != *path && paths.contains(&target))
+    };
+    paths.iter().filter(|path| !is_link_to_another(path)).cloned().collect()
+}
+
+fn text_files(paths: impl IntoIterator<Item = PathBuf>, texts: &Texts) -> Result<Vec<TextFile>> {
+    paths
+        .into_iter()
+        .filter_map(|path| texts.read(&path).map(|text| text.map(|text| TextFile { path, text })).transpose())
+        .collect()
+}
+
+impl ManifestDefaults {
+    /// Returns whether `[defaults]` takes the manifest key that `steps` leads to.
+    fn accepts(steps: &[Step]) -> bool {
+        match steps {
+            [Step::Key(table), Step::Key(key), ..] => Self::takes(table, key),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

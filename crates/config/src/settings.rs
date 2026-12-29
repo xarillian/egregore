@@ -71,10 +71,7 @@ impl Field {
     /// Returns the values to pick from, or nothing for a setting that takes any value of its type.
     #[must_use]
     pub fn choices(&self) -> Vec<String> {
-        match self.doc.kind.as_str() {
-            "boolean" => vec!["true".to_owned(), "false".to_owned()],
-            _ => self.doc.allowed.iter().map(|(value, _)| value.clone()).collect(),
-        }
+        self.doc.choices()
     }
 
     /// Whether the file sets the value.
