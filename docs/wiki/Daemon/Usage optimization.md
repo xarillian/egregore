@@ -38,14 +38,28 @@ On Linux, the daemon starts every servitor, archon, and aeon in a systemd scope 
 
 Both keys are at the top level of the [[Machine config]]. An `[archons.<name>]` table takes the same two keys, which limit the scope of that archon. An archon's share is also a part of the whole machine, so a value above the slice's has no effect.
 
-- **At 90% of `MemoryMax`** (`MemoryHigh`), the kernel slows down the processes that allocate, so builds slow down before anything is stopped. Agents that allocate in the same slice slow down too.
-  The time until a runaway process is stopped depends on the load of the machine. See [[#Measurements]].
-- **At `MemoryMax`**, the kernel stops the process in the slice with the highest score. The slice and its scopes get no swap (`MemorySwapMax=0`), and `OOMPolicy=continue` keeps the rest of the scope running.
+- **At `MemoryMax`**, the kernel stops the process in the slice with the highest score, and the other agents keep working. The slice and its scopes get no swap (`MemorySwapMax=0`), and `OOMPolicy=continue` keeps the rest of the scope running.
+- **Below `MemoryMax`**, nothing slows the agents down, because the daemon sets `MemoryHigh=infinity`. Above `MemoryHigh`, the kernel throttles processes and stops none. Agents whose memory it could not reclaim would stay throttled and free nothing.
 - **Which process stops:** an agent and `bwrap` run at an `oom_score_adj` of 200. The daemon sets `BASH_ENV` to a file below `$XDG_STATE_HOME/egregore/environments` that raises each command an agent's Bash runs to 500, so the kernel stops a build before its agent. The file also reads the file that `BASH_ENV` named for the daemon. Only Bash reads `BASH_ENV`. A command that a harness runs in another shell, such as zsh, keeps the agent's score, so the kernel may stop the agent instead.
 - **A changed share** applies to running agents on the next config reload, without a restart.
 - **Where `/tmp` is held in memory**, such as a servitor's sandbox, its files count against the limit.
 
 An archon attached with `egregore archon attach` starts in the slice under the same limits.
+
+### At the shared memory limit
+
+While agents are at the shared memory limit, the daemon starts no servitor, archon, or aeon, and holds each message that needs a [[Harness slots|slot]]. A working agent still gets its messages, and so does a running aeon.
+
+Every 5 seconds, the running daemon reads the memory of the slice. A reading is at the limit when either of these is true:
+
+- **Memory that the kernel cannot reclaim** is at least 90% of `MemoryMax`. The daemon takes `memory.current` and subtracts `active_file`, `inactive_file`, and `slab_reclaimable` from `memory.stat`. Builds fill the slice with page cache, which the kernel drops when it needs the memory, so `memory.current` alone says too little.
+- **The `oom` count** in the `memory.events.local` of the slice rose since the last reading. A stopped process frees its memory at once, so a reading after the stop can be low. The file leaves out an archon that reached a lower limit of its own.
+
+The hold ends once 60 seconds pass without a reading at the limit. Held work starts at the next pass. A failed reading changes nothing and is logged as a fault.
+
+The daemon log has one line when the limit is reached and one when it ends (see [[Daemon log and console]]), and [[status|`egregore status`]] shows how long the limit has lasted. Resting agents that keep their memory can hold the slice above 90% with no process left to stop. In that case, close an agent to free memory.
+
+`egregore daemon run --once` reads the slice once, before it starts an agent.
 
 ### What an agent hears about its limits
 
@@ -68,6 +82,8 @@ A changed share applies to running scopes at once. The context and `CARGO_BUILD_
 The limits need a systemd user session and systemd 254 or later. The daemon checks at startup by starting a trial scope. Without one, agents start without limits, the daemon logs one warning that says why, and `egregore diagnose` fails its `agent-limits` check with the same reason. Run from inside the slice, where a sandbox hides the session bus, `diagnose` skips the check instead. macOS has no limit, and `diagnose` warns that agents have none. An agent that started before the daemon had limits stays outside the slice until it restarts.
 
 ### Measurements
+
+These measurements predate `MemoryHigh=infinity`. The daemon then set `MemoryHigh` to 90% of `MemoryMax`, so the durations include the throttling that agents no longer get. Nothing was measured again under the current limits.
 
 The machine had 16 cores, 31.1 GiB of memory, and systemd 262. `cpu_share = 0.75` and `memory_share = 0.5` gave `MemoryHigh` 14.0 GiB and `MemoryMax` 15.5 GiB.
 

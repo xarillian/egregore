@@ -64,3 +64,23 @@ fn status_says_that_a_due_issue_waits_for_the_operator_to_resume_a_paused_daemon
     assert!(in_progress.iter().any(waits), "{in_progress:?}");
     Ok(())
 }
+
+#[test]
+fn status_says_how_long_agents_are_at_their_memory_limit_only_while_they_are() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let memory_lines = |since: Option<u64>| -> TestResult<Vec<String>> {
+        factory.runtime.read_memory_limit([since]);
+        let status = collect_status(&factory.config, &factory.projects(), &factory.deps(), 14, 1_180)?;
+        Ok(status.lines().into_iter().filter(|line| line.starts_with("Agent memory")).collect())
+    };
+
+    // Execute
+    let at_limit = memory_lines(Some(1_000))?;
+    let below = memory_lines(None)?;
+
+    // Assert
+    assert_eq!(at_limit, ["Agent memory: at the shared limit for 3m, so no agent starts"]);
+    assert_eq!(below, Vec::<String>::new());
+    Ok(())
+}

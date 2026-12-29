@@ -105,6 +105,10 @@ pub fn ensure_aeon_running(
         )?;
         return Ok(None);
     }
+    if services.runtime_state.memory_limit_since()?.is_some() {
+        on_event(&AeonEvent::Unavailable { reason: "agents are at their shared memory limit" })?;
+        return Ok(None);
+    }
 
     let candidates = config.aeon_candidates(current_hour);
     if candidates.is_empty() {
@@ -451,6 +455,52 @@ nighttime_slots = 1
         assert!(launched.is_none());
         assert_eq!(unavailable_reason, "all configured aeon models are cooling down");
         assert_eq!(zero_sched.next_due_at, Some(1_900));
+    }
+
+    #[test]
+    fn at_the_memory_limit_no_aeon_launches_and_a_live_one_is_still_recorded() {
+        // Setup
+        let cfg =
+            DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n[aeon]\n").expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let runtime_state = InMemorySwarmState::new();
+        runtime_state.set_memory_limit_since(Some(900)).expect("limit");
+        let launcher = RecordingLauncher { sent: Mutex::new(Vec::new()) };
+        let services = AeonServices { store: &store, runtime_state: &runtime_state, launcher: &launcher };
+        let root = std::path::Path::new("/tmp");
+        let environment = egregore_config::environment::AgentEnvironment::for_aeon(root, &cfg.agents, []);
+        let site = super::AeonSite { cwd: root, environment: &environment, sections: &[], cli_help: "" };
+        let live = TerminalInfo {
+            address: "t-aeon".to_owned(),
+            name: Some("aeon".to_owned()),
+            cwd: PathBuf::from("/"),
+            status_state: "idle".to_owned(),
+            labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
+            activity: TerminalActivity::default(),
+        };
+        let mut reasons = Vec::new();
+        let mut ensure = |terminals: &[TerminalInfo]| {
+            let mut on_event = |event: &super::AeonEvent<'_>| {
+                if let super::AeonEvent::Unavailable { reason } = event {
+                    reasons.push((*reason).to_owned());
+                }
+                Ok(())
+            };
+            let policy = super::AeonLaunchPolicy::Strict;
+            super::ensure_aeon_running(&cfg, &services, terminals, site, (12, 1_000), policy, &mut on_event)
+                .expect("ensure")
+        };
+
+        // Execute
+        let without = ensure(&[]);
+        let recorded_without = store.get_agent("aeon").expect("agent");
+        let with = ensure(&[live]);
+
+        // Assert
+        assert_eq!((without, recorded_without, with), (None, None, None));
+        assert_eq!(reasons, ["agents are at their shared memory limit"]);
+        let recorded = store.get_agent("aeon").expect("agent").expect("present");
+        assert_eq!(recorded.terminal_address.as_deref(), Some("t-aeon"));
     }
 
     #[test]

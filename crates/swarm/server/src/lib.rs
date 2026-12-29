@@ -128,6 +128,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_snapshot_says_since_when_agents_are_at_their_memory_limit_until_they_are_below_it() {
+        // Setup
+        let (dir, sock) = temp_sock("memory-limit");
+        let state = InMemorySwarmState::new();
+        state.set_memory_limit_since(Some(70)).expect("limit");
+        let handle = SwarmHandle { state: state.clone(), ..SwarmHandle::idle() };
+
+        // Execute
+        let (at_limit, below) = LocalSet::new()
+            .run_until(async {
+                let server = spawn_swarm_uds_server(&sock, handle).expect("server");
+                let (service, task) = connect_uds::<sc::swarm_service::Client>(&sock).await.expect("connect");
+                let at_limit = rpc_swarm_snapshot(&service).await.expect("at the limit");
+                state.set_memory_limit_since(None).expect("below");
+                let below = rpc_swarm_snapshot(&service).await.expect("below");
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                (at_limit, below)
+            })
+            .await;
+
+        // Assert
+        assert_eq!((at_limit.memory_limit_since, below.memory_limit_since), (Some(70), None));
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
     async fn swarm_uds_serves_snapshot_log_stream_and_daemon_control() {
         // Setup
         let (dir, sock) = temp_sock("all");

@@ -127,14 +127,14 @@ fn a_running_daemon_puts_edited_limits_on_the_slice_and_on_the_running_scope_of_
     // Assert
     let slice = "--user set-property --runtime egregore-agents.slice";
     let swap = "MemorySwapMax=0";
-    assert_eq!(at_start, [format!("{slice} MemoryMax=50.00% MemoryHigh=45.00% {swap} {}", cpu_quota(0.75)?)]);
+    assert_eq!(at_start, [format!("{slice} MemoryMax=50.00% MemoryHigh=infinity {swap} {}", cpu_quota(0.75)?)]);
     assert_eq!(
         after_edit[1..],
         [
-            format!("{slice} MemoryMax=25.00% MemoryHigh=22.50% {swap} {}", cpu_quota(0.75)?),
+            format!("{slice} MemoryMax=25.00% MemoryHigh=infinity {swap} {}", cpu_quota(0.75)?),
             // The archon no longer sets `cpu_share`, so its scope's quota is lifted.
             format!(
-                "--user set-property --runtime egregore-archon.smith.1.scope MemoryMax=20.00% MemoryHigh=18.00% {swap} CPUQuota="
+                "--user set-property --runtime egregore-archon.smith.1.scope MemoryMax=20.00% MemoryHigh=infinity {swap} CPUQuota="
             ),
         ]
     );
