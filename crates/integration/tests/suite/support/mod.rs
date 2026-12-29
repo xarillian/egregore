@@ -7,17 +7,15 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use egregore_contracts::ContextLimit;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::model_attribution::MODEL_ATTRIBUTION_ENV;
 use egregore_factory_rules::ports::{
     AeonLaunchSpec, ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
 };
@@ -26,6 +24,7 @@ use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::git::LocalGit;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
+pub(crate) use egregore_test_support::git::{TempRepo, git_in};
 
 /// What an integration test returns, so its body can use `?` on any error.
 pub(crate) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -288,83 +287,6 @@ fn handle_connection(
     Ok(())
 }
 
-static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-pub(crate) struct TempRepo {
-    pub(crate) path: PathBuf,
-}
-
-impl TempRepo {
-    pub(crate) fn new(prefix: &str) -> io::Result<Self> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "egregore-it-{prefix}-{nanos}-{}-{}",
-            std::process::id(),
-            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-
-    pub(crate) fn write(&self, rel: &str, content: &str) -> io::Result<()> {
-        let full = self.path.join(rel);
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(full, content)
-    }
-
-    pub(crate) fn init_git_with_base(&self, branch: &str) -> io::Result<String> {
-        self.git(&["init", "--quiet", &format!("--initial-branch={branch}")])?;
-        self.git(&["add", "--all"])?;
-        self.git(&["commit", "--quiet", "-m", "base"])?;
-        self.git(&["rev-parse", "HEAD"])
-    }
-
-    pub(crate) fn commit_branch(&self, branch: &str, msg: &str) -> io::Result<String> {
-        self.git(&["checkout", "--quiet", "-b", branch])?;
-        self.git(&["add", "--all"])?;
-        self.git(&["commit", "--quiet", "-m", msg])?;
-        self.git(&["rev-parse", "HEAD"])
-    }
-
-    pub(crate) fn git(&self, args: &[&str]) -> io::Result<String> {
-        let output = Command::new("git")
-            .args([
-                "-c",
-                "user.name=Egregore Test",
-                "-c",
-                "user.email=test@egregore.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            // An agent running these tests carries a git hook that refuses the attributed commits they make.
-            .env_remove("GIT_CONFIG_COUNT")
-            .env_remove(MODEL_ATTRIBUTION_ENV)
-            .current_dir(&self.path)
-            .output()?;
-        if !output.status.success() {
-            return Err(io::Error::other(format!(
-                "git {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    }
-}
-
-impl Drop for TempRepo {
-    fn drop(&mut self) {
-        if self.path.exists() {
-            drop(fs::remove_dir_all(&self.path));
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClassifierSet {
     IssuesOnly,
@@ -395,15 +317,6 @@ pub(crate) fn write_standard_classifiers(repo: &TempRepo, set: ClassifierSet) ->
 }
 
 /// Writes `body` to `rel` under `repo_path` as an executable script.
-/// Returns what `git args` prints in `dir`, trimmed.
-pub(crate) fn git_in(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let out = Command::new("git").args(args).current_dir(dir).output()?;
-    if !out.status.success() {
-        return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
-    }
-    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
-}
-
 pub(crate) fn create_executable_script(repo_path: &Path, rel: &str, body: &str) -> io::Result<()> {
     egregore_test_support::write_executable(&repo_path.join(rel), body)
 }

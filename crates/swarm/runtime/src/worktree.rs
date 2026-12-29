@@ -293,37 +293,4 @@ fn parse_worktree_list(porcelain: &str) -> Vec<Checkout> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use egregore_contracts::Checkout;
-
-    use super::parse_worktree_list;
-
-    #[test]
-    fn worktree_list_keeps_every_branch_checkout_and_skips_detached_and_bare_ones() {
-        // Setup
-        let porcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n\
-                         worktree /repo/.agents/worktrees/issue-7\nHEAD bbb\nbranch refs/heads/egregore/issue-7\n\n\
-                         worktree /scratch/bisect\nHEAD ccc\ndetached\n\n\
-                         worktree /mirror.git\nbare\n\n\
-                         worktree /side\nHEAD ddd\nbranch refs/heads/fix/red-ci\n";
-
-        // Execute
-        let checkouts = parse_worktree_list(porcelain);
-
-        // Assert
-        let expected = [
-            ("/repo", "main", "aaa"),
-            ("/repo/.agents/worktrees/issue-7", "egregore/issue-7", "bbb"),
-            ("/side", "fix/red-ci", "ddd"),
-        ]
-        .map(|(path, branch, head)| Checkout {
-            path: PathBuf::from(path),
-            branch: branch.to_owned(),
-            head: head.to_owned(),
-            fingerprint: None,
-        });
-        assert_eq!(checkouts, expected);
-    }
-}
+mod tests;
