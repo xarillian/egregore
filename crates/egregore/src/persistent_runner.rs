@@ -13,7 +13,7 @@ use std::time::Duration;
 use egregore_contracts::ids::{Cursor, ThreadId};
 use egregore_contracts::xdg::{agent_socket_path, agent_swarm_socket_path};
 use egregore_contracts::{
-    Error, HARNESS_LABEL, MODEL_LABEL, Result, SwarmRuntimeState, TerminalActivity, TerminalInfo,
+    ARCHON_ENV, Error, HARNESS_LABEL, MODEL_LABEL, Result, SwarmRuntimeState, TerminalActivity, TerminalInfo,
 };
 use egregore_divining_domain::{AuthorRole, ThreadEvent, ThreadEventBody};
 use egregore_factory_ledger::SqliteLedger;
@@ -34,8 +34,8 @@ use egregore_harness_env::environment::Machine;
 use egregore_harness_env::identity::AgentIdentityConfig;
 use egregore_swarm_core::launch::to_environment_spec;
 use egregore_swarm_core::{
-    ArchonSpec, ArchonState, CooldownState, ItemClosure, MailboxPriority, MailboxStatus, ManualWakeRequest,
-    NetworkPolicy, PeerRole, SandboxProfile, SlotAvailability, TriggerKind, WakeSource,
+    ArchonSpec, ArchonState, CooldownState, InMemorySwarmState, ItemClosure, MailboxPriority, MailboxStatus,
+    ManualWakeRequest, NetworkPolicy, PeerRole, SandboxProfile, SlotAvailability, TriggerKind, WakeSource,
 };
 use egregore_swarm_daemon::{
     PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
@@ -263,7 +263,7 @@ impl PersistentRunner {
         store: &SwarmStore,
         divining: &DiviningSpecStore,
         ledger: &SqliteLedger,
-        runtime_state: &dyn SwarmRuntimeState,
+        runtime_state: &InMemorySwarmState,
         now_secs: u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
         let services = SettleServices { config, store, divining, ledger, runtime_state };
@@ -396,6 +396,9 @@ impl PersistentRunner {
         delivery: &WakeTurnDelivery,
         now_secs: u64,
     ) -> Result<RouteOutcome> {
+        if let (Some(harness), Some(limits)) = (&delivery.harness, &delivery.allowance) {
+            services.runtime_state.set_allowance(harness, limits.clone())?;
+        }
         reconcile_board_replies(
             services.store,
             services.divining,
@@ -544,7 +547,7 @@ pub(crate) struct SettleServices<'a> {
     pub(crate) store: &'a SwarmStore,
     pub(crate) divining: &'a DiviningSpecStore,
     pub(crate) ledger: &'a SqliteLedger,
-    pub(crate) runtime_state: &'a dyn SwarmRuntimeState,
+    pub(crate) runtime_state: &'a InMemorySwarmState,
 }
 
 #[derive(Clone, Copy)]
@@ -625,6 +628,7 @@ async fn execute_background_turn(task: BackgroundTurnTask) -> WakeTurnDelivery {
             outcome: turn.outcome,
             error_text: turn.error_text,
             rate_limit_resets_at: turn.rate_limit_resets_at,
+            allowance: turn.allowance,
             handoff_captured: turn.handoff_captured,
         },
         Err(err) => failed_turn_delivery(harness_name, model_name, fallback, err.to_string()),
@@ -662,6 +666,7 @@ fn error_delivery(prepared: &PreparedWake, error_text: String) -> WakeTurnDelive
         outcome: TurnOutcome::Error,
         error_text: Some(error_text),
         rate_limit_resets_at: None,
+        allowance: None,
         handoff_captured: None,
     }
 }
@@ -757,7 +762,8 @@ fn build_worker_spawn_config(
     // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
     // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
     let swarm_socket = agent_swarm_socket_path(&spec.name)?;
-    let scope = host.agent_scope(Agent::Archon(&spec.name), shares)?;
+    let mut scope = host.agent_scope(Agent::Archon(&spec.name), shares)?;
+    scope.env.insert(ARCHON_ENV.to_owned(), spec.name.clone());
     let room = ArchonRoom {
         agent_name: &spec.name,
         profile: spec.sandbox,
@@ -1428,6 +1434,8 @@ sandbox = "read_only"
         let bash_env = install_bash_env(&dir.join("state")).expect("script").display().to_string();
         assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "BASH_ENV", &bash_env]), "{:?}", boxed.argv);
         assert_eq!(free.env.get("BASH_ENV"), Some(&bash_env));
+        assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "EGREGORE_ARCHON", "boxed"]), "{:?}", boxed.argv);
+        assert_eq!(free.env.get("EGREGORE_ARCHON").map(String::as_str), Some("free"));
         let jobs = |share| build_jobs(CpuShare::new(share).expect("a share")).expect("jobs").to_string();
         let (own_jobs, shared_jobs) = (jobs(0.05), jobs(1.0));
         assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "CARGO_BUILD_JOBS", &own_jobs]), "{:?}", boxed.argv);
@@ -1522,6 +1530,7 @@ sandbox = "read_only"
             outcome: TurnOutcome::RateLimited,
             error_text: Some("You've hit your limit".to_owned()),
             rate_limit_resets_at: Some(1_797_969_600),
+            allowance: None,
             handoff_captured: None,
         })
         .expect("send");
@@ -1626,6 +1635,7 @@ sandbox = "read_only"
                 outcome: egregore_harness_core::stdio::TurnOutcome::Success,
                 error_text: None,
                 rate_limit_resets_at: None,
+                allowance: None,
                 handoff_captured: None,
             })
             .expect("send");
@@ -1761,6 +1771,7 @@ done
             outcome: TurnOutcome::Success,
             error_text: None,
             rate_limit_resets_at: None,
+            allowance: None,
             handoff_captured: None,
         };
 

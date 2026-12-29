@@ -26,6 +26,26 @@ Which harness, model, and effort an agent runs on comes from its role's pool, no
 
 A harness can also act as a decision model: `[classifier] backend = "harness"` runs a command several times and votes. See [[Project manifest]].
 
+## Where usage limits come from
+
+The [[Desktop window#Sidebar|sidebar]] shows how much of each harness's allowance is used. Each harness reports its limits in its own way:
+
+| Harness | Source | When Egregore reads it |
+|---|---|---|
+| Claude Code in a terminal | `rate_limits` in the input of the status line command, which is `egregore hook claude-status-line` (see [[hook]]) | After each response. The first response of a session brings the first reading |
+| Claude Code as an archon | `rate_limit_info.unifiedWindows` in the `rate_limit_event` of the event stream, because `claude -p` runs no status line command | At the end of each turn |
+| Antigravity | `agy usage --json` | Every 5 minutes, while a role runs on Antigravity or it was used in the last 7 days |
+| Codex | `account/rateLimits/read` on `codex app-server`, by its documentation | Not read yet, because Egregore starts no agent on Codex. #642 adds the harness |
+| pi | None found | Never. The sidebar shows pi's tokens and no limit |
+
+- Claude Code reports a 5-hour, a weekly, and a spending limit. An archon's stream has only the first two. Only a Claude subscription or a gateway has limits, so an account that pays through an API key shows none.
+- `unifiedWindows` is not in Claude Code's documentation. It was found in the output of version 2.1.358. If a release renames the field, archons stop reporting and terminals still report.
+- Antigravity has a 5-hour and a weekly limit for `Gemini Models`, and both again for `Claude and GPT models` (version 1.6.5).
+- The daemon keeps the limits in memory. After a restart, Claude Code has no reading until an agent gets a response.
+- Any agent can report limits for Claude Code through its own socket. The limits change only what the sidebar shows, and no dispatch decision reads them.
+
+The tokens come from the `requests` table of the [[Memory data model|memory log]], for every harness.
+
 ## Context limit
 
 `context_limit` is the number of context tokens a session may hold. The default is 400,000 on every harness. Three keys set it, and the first one set wins:

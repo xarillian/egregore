@@ -4,6 +4,7 @@ mod aeon_cli;
 mod agent_issue_commands;
 mod agent_limits;
 mod board_agent_socket;
+mod claude_status_line;
 mod config_migrate;
 mod config_reload;
 mod config_schema;

@@ -731,6 +731,8 @@ dependencies = [
  "egregore-harness-core",
  "egregore-harness-env",
  "egregore-test-support",
+ "jiff",
+ "proptest",
  "serde_json",
 ]
 

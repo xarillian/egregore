@@ -1,6 +1,6 @@
 //! Runs `egregore hook`, `egregore prompt`, and `egregore verify` as an operator or a harness does.
 
-use crate::board_agent_socket::serve_agent_with_desk;
+use crate::board_agent_socket::serve_agent_with_desks;
 use crate::isolated;
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -12,6 +12,7 @@ use std::process::{Command, Output, Stdio};
 use capnp::capability::Rc;
 use egregore_contracts::factory_capnp::issue_desk;
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
+use egregore_divining_server::AgentDesks;
 
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -40,6 +41,7 @@ fn hook_list_names_every_hook_whoever_answers_it() {
         "oneironautics ingest",
         "pi compaction",
         "pi heading",
+        "claude-status-line",
         "commit-attribution",
         "pre-commit",
     ];
@@ -149,7 +151,8 @@ impl CountedProject {
     fn finish_servitor_session(&self, asked_from: usize) -> io::Result<Output> {
         let socket = self.home.join("board.sock");
         let desk = move || Some(capnp_rpc::new_client(StopDesk { asked_from, questions: Cell::new(0) }));
-        let (stop, served) = serve_agent_with_desk(&self.home.join("board.db"), &socket, "servitor", desk)?;
+        let desks = move || AgentDesks { issue: desk(), usage: None };
+        let (stop, served) = serve_agent_with_desks(&self.home.join("board.db"), &socket, "servitor", desks)?;
         let mut command = isolated::egregore(&self.home);
         command.env(BOARD_SOCKET_ENV, &socket);
         let finished = self.run_stop_hook(command, Ending::First);

@@ -4,9 +4,9 @@ tags: [egregore/commands]
 ---
 # hook
 
-Usage: `egregore hook list [--repo-path <path>]`, `egregore hook <claude|antigravity|pi> <start|guard|preflight|commit-msg|stop|secrets|filter|herdr|mending>`, or `egregore hook commit-attribution <message-file>`
+Usage: `egregore hook list [--repo-path <path>]`, `egregore hook <claude|antigravity|pi> <start|guard|preflight|commit-msg|stop|secrets|filter|herdr|mending>`, `egregore hook claude-status-line [--then <command>]`, or `egregore hook commit-attribution <message-file>`
 
-`list` prints every hook event, the two hooks `oneironautics` answers (see [[Session ingestion]]), the two that Egregore's pi extensions handle themselves, the `commit-attribution` git hook that a launch configures, and every git hook in `.githooks/`. Each entry gives the hook's kind, when it runs, what it does, which roles run it, and where CI repeats it. The roles come from `hook_events`, the function that the launcher uses. The `oneironautics` and pi extension hooks are described by hand. A test fails when a pi extension handles a new event, or when an `oneironautics` command documented as a hook handler is missing from the list.
+`list` prints every hook event, the two hooks `oneironautics` answers (see [[Session ingestion]]), the two that Egregore's pi extensions handle themselves, the `claude-status-line` command, the `commit-attribution` git hook that a launch configures, and every git hook in `.githooks/`. Each entry gives the hook's kind, when it runs, what it does, which roles run it, and where CI repeats it. The roles come from `hook_events`, the function that the launcher uses. The `oneironautics` and pi extension hooks are described by hand. A test fails when a pi extension handles a new event, or when an `oneironautics` command documented as a hook handler is missing from the list.
 
 ## CI repeats every quality hook
 
@@ -17,7 +17,7 @@ A session that Egregore did not launch runs none of its hooks, so CI has to repe
 | Quality | `guard`, `stop`, and each script in `.githooks/` | Yes, it must |
 | Safety | `secrets` | No. By the time CI runs, the secret has left the machine |
 | Authoring | `preflight`, `commit-msg`, `commit-attribution` | It need not |
-| Support | `start`, `filter`, `herdr`, `mending`, `oneironautics context`, `oneironautics ingest`, `pi compaction`, `pi heading` | It need not |
+| Support | `start`, `filter`, `herdr`, `mending`, `oneironautics context`, `oneironautics ingest`, `pi compaction`, `pi heading`, `claude-status-line` | It need not |
 
 CI runs the hook's own source instead of a copy of its commands. A step in `ci.yml` runs `.githooks/pre-commit`, another runs [[verify]], and review triage holds a pull request that changes a path in `.agents/guardrails`. A check added to `pre-commit` or to `verify_cmd` therefore reaches CI with no other edit.
 
@@ -41,6 +41,8 @@ Spec and implementation agents run `start`, `guard`, `secrets`, `filter`, and `s
   - Diagnostics that repeat an earlier one word for word. The first copy stays, followed by a line such as `(this diagnostic occurred 2 times)`. Each later copy becomes one line, `(repeat of an earlier diagnostic: <its first line>)`, so the output still shows where it occurred.
 
   It never changes a failing test's captured output, apart from removing escape sequences. Under libtest that output runs from its `---- <name> stdout ----` header to the next `failures:`, `test result:`, or `---- ` header. Under nextest it runs from a `--- STDOUT: <name> ---` or `--- STDERR: <name> ---` header to the next status row, summary, or separator. A compiler error or a clippy warning that occurs once reaches the agent unchanged. A filtered result ends with `[egregore filtered this output: removed N lines]`. When the filter changes nothing, the harness keeps the original result. `filter` fails open, the opposite of `secrets`: a payload it cannot read leaves the original result in place. File reads are not filtered, since an agent needs a file's text as it is. That covers a shell command that prints a file: one run by `cat`, `head`, `tail`, `sed`, `bat`, `nl`, `less`, `more`, `tac`, `git show`, or `git cat-file`.
+
+`claude-status-line` is the status line command of every Claude Code session that Egregore launches. It reads the payload that Claude Code writes to stdin and reports the payload's usage limits to the daemon through the agent's board socket. It waits at most 1 second for the daemon. If the operator's or the repository's settings hold a status line command, the launch passes that command in `--then`. `claude-status-line` runs the command with the same stdin and passes on its output and exit code. Without `--then` it prints nothing. When a report fails, the error goes to stderr and the status line stays the same. See [[Harnesses#Where usage limits come from]].
 
 `commit-attribution` is a git hook. No harness runs it. While an agent's `model_attribution` is off, the launch wrapper configures git to run it on `commit-msg` in every repository (see [[Agent terminals and Herdr#Agent identity]]). It refuses model attribution and checks nothing else, so it works in a repository that does not use Conventional Commits. It ignores everything from git's scissors line down, where `git commit -v` puts the diff. It exits `1` to refuse a commit, and names each line and the key that allows it. It allows the commit when `EGREGORE_MODEL_ATTRIBUTION` is `allowed`, so an agent with the setting on commits under a hook that its parent's terminal configured.
 

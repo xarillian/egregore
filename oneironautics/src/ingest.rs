@@ -11,8 +11,8 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use crate::error::{Error, Result};
 use crate::mask::Masker;
 use crate::project::{issue_of_worktree, project_of};
-use crate::role::{AEON, OTHER, role_of};
-use egregore_contracts::{ISSUE_ENV, SessionOrigin};
+use crate::role::{AEON, OTHER, archon_role, role_of};
+use egregore_contracts::{ARCHON_ENV, ISSUE_ENV, SessionOrigin};
 use egregore_harness_adapters::transcript;
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage, ToolOutcome, TranscriptSource};
@@ -22,6 +22,8 @@ use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage, ToolOutco
 pub struct SessionEnvironment {
     /// The issue the agent was launched for.
     pub issue: Option<String>,
+    /// The archon the session belongs to.
+    pub archon: Option<String>,
     pub origin: Option<SessionOrigin>,
 }
 
@@ -29,8 +31,8 @@ impl SessionEnvironment {
     /// Reads the environment `lookup` gives. An empty variable counts as unset.
     #[must_use]
     pub fn read(lookup: impl Fn(&str) -> Option<OsString>) -> Self {
-        let issue = lookup(ISSUE_ENV).and_then(|issue| issue.into_string().ok()).filter(|issue| !issue.is_empty());
-        Self { issue, origin: SessionOrigin::of(lookup) }
+        let text = |name| lookup(name).and_then(|value| value.into_string().ok()).filter(|value| !value.is_empty());
+        Self { issue: text(ISSUE_ENV), archon: text(ARCHON_ENV), origin: SessionOrigin::of(&lookup) }
     }
 }
 
@@ -126,6 +128,7 @@ fn ingest_source(
         None => None,
     };
 
+    let environment = start.environment;
     start_session(conn, harness, &source.session_id, start)?;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -138,7 +141,10 @@ fn ingest_source(
             append_events(&tx, &source.session_id, &events)?;
             append_requests(&tx, &source.session_id, &usages)?;
             if transcript::names_aeon(harness, &records) {
-                mark_aeon(&tx, &source.session_id)?;
+                mark_role(&tx, &source.session_id, AEON)?;
+            }
+            if let Some(archon) = &environment.archon {
+                mark_role(&tx, &source.session_id, &archon_role(archon))?;
             }
             assign_role(&tx, &source.session_id)?;
             set_watermark(&tx, &source.file, end)?;
@@ -278,11 +284,12 @@ fn assign_role(conn: &Connection, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Marks an aeon session, replacing `other`, because an aeon's first user message is the operator's own text.
-fn mark_aeon(conn: &Connection, session_id: &str) -> Result<()> {
+/// Gives a session of the aeon or an archon its `role`, replacing `other`, because its first user message names no
+/// launch.
+fn mark_role(conn: &Connection, session_id: &str, role: &str) -> Result<()> {
     conn.execute(
         "UPDATE sessions SET role = ?1 WHERE id = ?2 AND (role IS NULL OR role = ?3)",
-        params![AEON, session_id, OTHER],
+        params![role, session_id, OTHER],
     )?;
     Ok(())
 }
