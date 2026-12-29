@@ -61,7 +61,7 @@ use crate::interface::{
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
 use crate::memory_stops::MemoryStopWatcher;
 use crate::operator_bridge::OperatorBridge;
-use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
+use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner, SettleServices};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::window::WindowLink;
@@ -470,13 +470,14 @@ fn run_foreground(
                 &context,
             )
             .map(drop);
-            drop(persistent_runner.drain_in_flight(
-                &daemon_cfg,
-                &aeon_store,
-                &specs,
-                &runtime_state,
-                now_epoch_secs,
-            )?);
+            let services = SettleServices {
+                config: &daemon_cfg,
+                store: &aeon_store,
+                divining: &specs,
+                ledger: &ledger,
+                runtime_state: &runtime_state,
+            };
+            drop(persistent_runner.drain_in_flight(services, now_epoch_secs)?);
             persistent_runner.shutdown();
             once_result
         }
@@ -596,6 +597,10 @@ impl<L: egregore_contracts::HarnessLauncher> egregore_contracts::HarnessLauncher
 
     fn kill_and_remove(&self, address: &str) -> Result<()> {
         self.inner.kill_and_remove(address)
+    }
+
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        self.inner.finished_at(address)
     }
 
     fn name_pending_tabs(
@@ -720,7 +725,7 @@ fn supervise_aeon(
     let environment = aeon_environment(daemon_cfg, cwd)?;
     let sections = [factory_aeon_section(daemon_cfg, aeon_cfg)];
     let services = AeonServices { store, runtime_state: deps.runtime_state, launcher: deps.launcher };
-    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.log, event);
+    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.ledger, deps.log, event, now);
     let launched = ensure_aeon_running(
         daemon_cfg,
         &services,
@@ -1037,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn strata_user_launcher_forwards_kill_and_remove_to_inner_launcher() {
+    fn strata_user_launcher_forwards_terminal_calls_to_inner_launcher() {
         // Setup
         use egregore_contracts::{
             AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalInfo,
@@ -1080,6 +1085,9 @@ mod tests {
                     .push(address.to_owned());
                 Ok(())
             }
+            fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+                Ok(Some(7))
+            }
             fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
                 Ok(vec![NamedTab { address: "t-inner".to_owned(), name: "tab-1".to_owned() }])
             }
@@ -1093,6 +1101,7 @@ mod tests {
         let terminals = wrapper.list_terminals().expect("list_terminals");
         let tabs = wrapper.name_pending_tabs(&terminals).expect("name_pending_tabs");
         wrapper.kill_and_remove("t-42").expect("kill_and_remove");
+        let finished_at = wrapper.finished_at("t-42").expect("finished_at");
         let killed = inner.killed.lock().expect("lock").clone();
         pool.shutdown();
 
@@ -1102,5 +1111,6 @@ mod tests {
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].name, "tab-1");
         assert_eq!(killed, vec!["t-42".to_owned()]);
+        assert_eq!(finished_at, Some(7));
     }
 }

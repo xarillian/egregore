@@ -274,6 +274,7 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
             )
             .to_environment_bundle(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            issue: None,
         },
         "t2".to_owned(),
     );
@@ -317,6 +318,7 @@ fn a_repair_agent_launched_this_pass_names_its_pull_request_and_no_issue() {
             )
             .to_environment_bundle(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            issue: None,
         },
         "t3".to_owned(),
     );

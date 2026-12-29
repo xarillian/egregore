@@ -18,8 +18,8 @@ pub use egregore_contracts::git::{CommitMessage, GitInspector, RuleRunner};
 pub use egregore_contracts::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, Checkout, Cooldown, DaemonPollingState, DigestEmail, EmailSender,
     GuardedFiles, HarnessCommandBuilder, HarnessLauncher, HeldMessage, KeepAwake, LaunchOutcome, NamedTab, PaneManager,
-    ScanFailure, SleepInhibitor, SpecReview, SpecRuling, SpecVerdict, SwarmRuntimeState, TabNaming, TerminalActivity,
-    TerminalInfo, UsageLimit, WorkRef, WorktreeManager,
+    RefusalCause, ScanFailure, SleepInhibitor, SpecReview, SpecRuling, SpecVerdict, SwarmRuntimeState, TabNaming,
+    TerminalActivity, TerminalInfo, UsageLimit, WorkRef, WorktreeManager,
 };
 pub use forge::*;
 pub use ids::*;

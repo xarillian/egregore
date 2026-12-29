@@ -22,7 +22,7 @@ use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::persistent::{
     ArchonConfig, FactoryWatchConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig,
 };
-use egregore_factory_rules::ports::Change;
+use egregore_factory_rules::ports::{Change, StateStore as _, UsageLimitObservation};
 use egregore_factory_rules::roles::ArchonModelCandidate;
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::time::regina_hour;
@@ -267,7 +267,8 @@ impl PersistentRunner {
         now_secs: u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
         self.reap_dead_attaches(store, now_secs)?;
-        let mut outcomes = self.reap_completed_turns(config, store, divining, runtime_state, now_secs)?;
+        let services = SettleServices { config, store, divining, ledger, runtime_state };
+        let mut outcomes = self.reap_completed_turns(services, now_secs)?;
         let _expired: usize = self.router.expire_stale(store, now_secs)?;
         self.hibernate_idle_workers(store, now_secs)?;
 
@@ -311,15 +312,11 @@ impl PersistentRunner {
     /// Returns an error if settling any completed turn fails.
     pub(crate) fn drain_in_flight(
         &mut self,
-        config: &DaemonConfig,
-        store: &SwarmStore,
-        divining: &DiviningSpecStore,
-        runtime_state: &dyn SwarmRuntimeState,
+        services: SettleServices<'_>,
         now_fn: impl Fn() -> u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
         let mut outcomes = Vec::new();
         let pending = std::mem::take(&mut self.in_flight);
-        let services = SettleServices { config, store, divining, runtime_state };
         for (name, turn) in pending {
             let now_secs = now_fn();
             let delivery = turn.rx.recv().unwrap_or_else(|_| interrupted_delivery(&turn.prepared));
@@ -350,10 +347,7 @@ impl PersistentRunner {
 
     fn reap_completed_turns(
         &mut self,
-        config: &DaemonConfig,
-        store: &SwarmStore,
-        divining: &DiviningSpecStore,
-        runtime_state: &dyn SwarmRuntimeState,
+        services: SettleServices<'_>,
         now_secs: u64,
     ) -> Result<Vec<(String, RouteOutcome)>> {
         let mut finished = Vec::new();
@@ -366,7 +360,6 @@ impl PersistentRunner {
                 }
             }
         }
-        let services = SettleServices { config, store, divining, runtime_state };
         let mut outcomes = Vec::with_capacity(finished.len());
         for (name, delivery) in finished {
             let Some(turn) = self.in_flight.remove(&name) else {
@@ -394,14 +387,23 @@ impl PersistentRunner {
             turn.prepared.fired_at,
             now_secs,
         )?;
-        self.router.settle_prepared(
+        let outcome = self.router.settle_prepared(
             services.store,
             &turn.spec,
             &turn.prepared,
             delivery,
             services.runtime_state,
             SettleTiming { now_secs, default_cooldown_end: services.config.default_cooldown_end(now_secs) },
-        )
+        )?;
+        if delivery.outcome == TurnOutcome::RateLimited
+            && let Some(harness) = &delivery.harness
+        {
+            // An archon turn reaches the daemon log as plain text, which stores nothing, so record its limit here, once
+            // the batch is settled and a failed write strands no items.
+            let limit = UsageLimitObservation { harness: harness.clone(), resets_at: delivery.rate_limit_resets_at };
+            services.ledger.record_usage_limit(&limit, now_secs)?;
+        }
+        Ok(outcome)
     }
 
     fn evaluate_and_spawn(&mut self, eval: EvalContext<'_>) -> Result<Option<RouteOutcome>> {
@@ -518,12 +520,14 @@ fn reset_matching_agent_state(
     Ok(())
 }
 
+/// What settling a finished turn reads and writes.
 #[derive(Clone, Copy)]
-struct SettleServices<'a> {
-    config: &'a DaemonConfig,
-    store: &'a SwarmStore,
-    divining: &'a DiviningSpecStore,
-    runtime_state: &'a dyn SwarmRuntimeState,
+pub(crate) struct SettleServices<'a> {
+    pub(crate) config: &'a DaemonConfig,
+    pub(crate) store: &'a SwarmStore,
+    pub(crate) divining: &'a DiviningSpecStore,
+    pub(crate) ledger: &'a SqliteLedger,
+    pub(crate) runtime_state: &'a dyn SwarmRuntimeState,
 }
 
 #[derive(Clone, Copy)]
@@ -1012,6 +1016,7 @@ mod tests {
         ClosedObservation, PullRequestEnding, PullRequestObservation, RepoId, StateStore as _,
     };
     use egregore_swarm_core::{AgentLifecycle, InMemorySwarmState, MailboxPriority, MailboxStatus, TriggerKind};
+    use egregore_swarm_runtime::sandbox::SandboxHost;
     use egregore_swarm_store::{NewWakeBatch, SwarmStore};
 
     use super::{
@@ -1277,7 +1282,6 @@ priority = "waking"
         use egregore_factory_rules::ports::{Change, ChangeEntry};
         use egregore_factory_rules::roles::ArchonModelCandidate;
         use egregore_harness_env::environment::Machine;
-        use egregore_swarm_runtime::sandbox::SandboxHost;
 
         let dir = std::env::temp_dir().join(format!("egregore-runner-spawn-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
@@ -1306,20 +1310,7 @@ sandbox = "read_only"
 "#,
         )
         .expect("cfg");
-        let host = SandboxHost {
-            home: dir.join("home"),
-            bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
-            systemd_run: None,
-            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
-        };
+        let host = SandboxHost { bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")), ..sandbox_host(&dir) };
         let candidate = ArchonModelCandidate {
             harness: "pi".to_owned(),
             model: "local-qwen".to_owned(),
@@ -1373,7 +1364,6 @@ sandbox = "read_only"
         // Setup
         use egregore_factory_rules::roles::ArchonModelCandidate;
         use egregore_harness_env::environment::Machine;
-        use egregore_swarm_runtime::sandbox::SandboxHost;
 
         let dir = std::env::temp_dir().join(format!("egregore-runner-scope-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
@@ -1383,18 +1373,9 @@ sandbox = "read_only"
         )
         .expect("cfg");
         let limited = SandboxHost {
-            home: dir.join("home"),
             bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
             systemd_run: Some(std::path::PathBuf::from("/usr/bin/systemd-run")),
-            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
+            ..sandbox_host(&dir)
         };
         let unlimited = SandboxHost { systemd_run: None, ..limited.clone() };
         let candidate = ArchonModelCandidate {
@@ -1455,6 +1436,99 @@ sandbox = "read_only"
         drop(std::fs::remove_dir_all(&dir));
     }
 
+    /// Returns a host under `dir` that sandboxes nothing.
+    fn sandbox_host(dir: &std::path::Path) -> SandboxHost {
+        SandboxHost {
+            home: dir.join("home"),
+            bwrap: None,
+            systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
+            runtime_dir: Some(dir.join("run")),
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("memory"),
+            broker_socket: dir.join("run/broker/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_archon_turn_that_hits_a_limit_stores_the_reset_time() {
+        // Setup
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use egregore_factory_ledger::StateReader;
+        use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
+        use egregore_swarm_core::{CooldownState, ManualWakeRequest, SlotAvailability};
+        use egregore_swarm_daemon::{PrepareOutcome, WakeRouter, WakeTurnDelivery, sync_archon_registry};
+        use egregore_swarm_runtime::shutdown::ShutdownSignal;
+        use egregore_swarm_runtime::strata::StrataServer;
+        use jiff::tz::TimeZone;
+
+        let dir = std::env::temp_dir().join(format!("egregore-runner-rate-limit-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let cfg = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
+        let manual = ManualWakeRequest { reason: "manual".to_owned(), source: egregore_swarm_core::WakeSource::Exempt };
+        let slot = (SlotAvailability::Open, CooldownState::Ready);
+        let PrepareOutcome::Ready(prepared) = WakeRouter::new(TimeZone::UTC)
+            .prepare_agent(&store, &specs[0], slot, None, Some(&manual), 1_100)
+            .expect("prepare")
+        else {
+            panic!("expected prepared wake");
+        };
+        let mut runner = super::PersistentRunner::new(
+            super::PersistentPoolHandle::new().expect("pool handle"),
+            sandbox_host(&dir),
+            super::ManualWakeQueue::default(),
+            StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0)),
+            ShutdownSignal::detached(),
+        )
+        .expect("runner");
+        let (tx, rx) = mpsc::channel();
+        tx.send(WakeTurnDelivery {
+            session_id: None,
+            terminal_address: None,
+            harness: Some("claude".to_owned()),
+            model: Some("sonnet".to_owned()),
+            usage: TurnUsage::default(),
+            context_tokens: 0,
+            cost_microusd: 0,
+            outcome: TurnOutcome::RateLimited,
+            error_text: Some("You've hit your limit".to_owned()),
+            rate_limit_resets_at: Some(1_797_969_600),
+            handoff_captured: None,
+        })
+        .expect("send");
+        runner
+            .in_flight
+            .insert("herald".to_owned(), super::InFlightTurn { spec: specs[0].clone(), prepared: *prepared, rx });
+        let ledger = SqliteLedger::open(&dir.join("ledger.db")).expect("ledger");
+        let services = super::SettleServices {
+            config: &cfg,
+            store: &store,
+            divining: &DiviningSpecStore::in_memory(),
+            ledger: &ledger,
+            runtime_state: &InMemorySwarmState::new(),
+        };
+
+        // Execute
+        runner.drain_in_flight(services, || 1_200).expect("drain");
+
+        // Assert
+        let limits = StateReader::open(&dir.join("ledger.db"))
+            .and_then(|state| state.query("SELECT harness, resets_at FROM usage_limits"))
+            .expect("usage limits");
+        assert_eq!(limits.rows, [["claude", "2026-12-22T20:00:00Z"]]);
+        runner.shutdown();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
     #[test]
     fn a_wake_that_the_runner_sends_shows_the_context_limit_of_its_candidate() {
         // Setup
@@ -1465,7 +1539,7 @@ sandbox = "read_only"
         use egregore_swarm_runtime::strata::StrataServer;
         use egregore_test_support::write_executable;
 
-        let dir = std::env::temp_dir().join(format!("egregore-runner-limit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("egregore-runner-context-limit-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         // Stands in for `systemd-run`, which starts the harness, and keeps the prompt that the harness would get.
         let launcher = dir.join("fake-systemd-run.sh");
@@ -1479,20 +1553,7 @@ sandbox = "read_only"
             ),
         )
         .expect("write fake launcher");
-        let host = SandboxHost {
-            home: dir.join("home"),
-            bwrap: None,
-            systemd_run: Some(launcher),
-            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
-        };
+        let host = SandboxHost { systemd_run: Some(launcher), ..sandbox_host(&dir) };
         let cfg = DaemonConfig::parse(
             "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ncontext_limit = 250000\n\
              [archons.herald]\nsandbox = \"unsandboxed\"\n",
@@ -1513,7 +1574,14 @@ sandbox = "read_only"
 
         // Execute
         runner.tick(&cfg, &store, &divining, &ledger, &state, 1_797_700_000).expect("tick");
-        runner.drain_in_flight(&cfg, &store, &divining, &state, || 1_797_700_100).expect("drain");
+        let services = super::SettleServices {
+            config: &cfg,
+            store: &store,
+            divining: &divining,
+            ledger: &ledger,
+            runtime_state: &state,
+        };
+        runner.drain_in_flight(services, || 1_797_700_100).expect("drain");
         runner.shutdown();
 
         // Assert
@@ -1534,7 +1602,6 @@ sandbox = "read_only"
         use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
         use egregore_swarm_core::{CooldownState, ManualWakeRequest, SlotAvailability};
         use egregore_swarm_daemon::{PrepareOutcome, RouteOutcome, WakeRouter, WakeTurnDelivery, sync_archon_registry};
-        use egregore_swarm_runtime::sandbox::SandboxHost;
         use egregore_swarm_runtime::shutdown::ShutdownSignal;
         use egregore_swarm_runtime::strata::StrataServer;
         use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
@@ -1682,20 +1749,7 @@ done
             let _turn = guard.run_turn(&spawn_ok, "warm", 1_100).await.expect("warm turn");
         });
         let active_before_shutdown = pool_handle.active_worker_terminals().len();
-        let host = SandboxHost {
-            home: dir.join("home"),
-            bwrap: None,
-            systemd_run: None,
-            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
-        };
+        let host = sandbox_host(&dir);
         let mut runner = super::PersistentRunner::new(
             pool_handle.clone(),
             host,
@@ -1711,7 +1765,15 @@ done
             .insert("herald".to_owned(), super::InFlightTurn { spec: specs[0].clone(), prepared: *prepared, rx });
         let divining = DiviningSpecStore::in_memory();
         let runtime_state = InMemorySwarmState::new();
-        let drained = runner.drain_in_flight(&cfg, &swarm_store, &divining, &runtime_state, || 1_200).expect("drain");
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let services = super::SettleServices {
+            config: &cfg,
+            store: &swarm_store,
+            divining: &divining,
+            ledger: &ledger,
+            runtime_state: &runtime_state,
+        };
+        let drained = runner.drain_in_flight(services, || 1_200).expect("drain");
         runner.shutdown();
         let active_after_shutdown = pool_handle.pool.blocking_lock().active_models().len();
 
@@ -1728,20 +1790,7 @@ done
             let mut guard = hib_pool.pool.lock().await;
             let _turn = guard.run_turn(&spawn_ok, "warm", 100).await.expect("hib warm turn");
         });
-        let hib_host = SandboxHost {
-            home: dir.join("home"),
-            bwrap: None,
-            systemd_run: None,
-            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
-            runtime_dir: Some(dir.join("run")),
-            state_dir: dir.join("state"),
-            memory_dir: dir.join("memory"),
-            broker_socket: dir.join("run/broker/broker.sock"),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            locked: Vec::new(),
-            masked: Vec::new(),
-        };
+        let hib_host = sandbox_host(&dir);
         let hib_strata = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
         let mut hib_runner = super::PersistentRunner::new(
             hib_pool,
