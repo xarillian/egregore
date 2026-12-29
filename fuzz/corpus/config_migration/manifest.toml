@@ -2,3 +2,4 @@ default_branch = "main"
 
 [review]
 max_diff_lines = 1500
+passes = ["/simplify", "Review the change for bugs."] # both
