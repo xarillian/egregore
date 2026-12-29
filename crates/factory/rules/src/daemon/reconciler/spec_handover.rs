@@ -194,8 +194,8 @@ pub(crate) fn denial(repo: &RepoId, issue_id: &IssueId, spec: &SubmittedSpec, ru
 ///
 /// # Errors
 ///
-/// Returns why the hand-over waits: the issue was claimed before fingerprints existed, or a live agent other than the
-/// spec agents the hand-over closes carries its fingerprint.
+/// Returns why the hand-over waits: the issue was claimed before fingerprints existed, or a live or errored agent
+/// other than the spec agents the hand-over closes carries its fingerprint.
 pub(crate) fn handover_fingerprint<'a>(
     world: &WorldView<'a>,
     repo: &RepoId,
@@ -204,8 +204,6 @@ pub(crate) fn handover_fingerprint<'a>(
 ) -> Result<&'a Fingerprint, Condition> {
     let fingerprint = world.issue_fingerprint(repo, issue_id).ok_or(Condition::NoFingerprint)?;
     let closing = |terminal: &TerminalInfo| spec_agents.iter().any(|spec| spec.address == terminal.address);
-    match world.live_agents_with(fingerprint).find(|terminal| !closing(terminal)) {
-        Some(other) => Err(Condition::FingerprintLive { terminal: other.address.clone() }),
-        None => Ok(fingerprint),
-    }
+    let others = world.live_agents_with(fingerprint).filter(|terminal| !closing(terminal));
+    Condition::fingerprint_carried(world, others).map_or(Ok(fingerprint), Err)
 }

@@ -411,6 +411,27 @@ fn a_queued_issue_waits_while_an_agent_carrying_its_fingerprint_is_live() {
 }
 
 #[test]
+fn an_errored_agent_that_carries_a_queued_issues_fingerprint_waits_for_whoever_closes_it() {
+    // Setup
+    let queued = || {
+        let mut scene = Scene::queued();
+        scene.ledger.fingerprints.insert((repo(), IssueId::GitHub(5)), fingerprint());
+        scene
+    };
+    let idle = TerminalInfo { address: "t6".to_owned(), ..agent("implement", "idle") };
+    let without_aeon = queued().agent("implement", "error");
+    let with_aeon = queued().agent("implement", "error").terminal(aeon());
+    let beside_an_idle_one = queued().terminal(idle).agent("implement", "error");
+
+    // Execute
+    let states = [without_aeon.state(), with_aeon.state(), beside_an_idle_one.state()];
+
+    // Assert
+    let waits = |with| at(Step::Queued, [Condition::AgentErrored { terminal: "t5".to_owned(), with }]);
+    assert_eq!(states, [waits(AnswerFrom::Operator), waits(AnswerFrom::Aeon), waits(AnswerFrom::Operator)]);
+}
+
+#[test]
 fn a_queued_issue_waits_while_its_worktree_carries_the_fingerprint_of_other_work() {
     let mut scene = Scene::queued();
     let other = Fingerprint::parse("thr-bbbbbb").expect("fingerprint");
@@ -524,6 +545,112 @@ fn an_approved_spec_stays_in_review_with_what_holds_the_implementing_agent() {
     let skipped = vec![SkippedEntry { entry: "claude/sonnet".to_owned(), reason: claude_full() }];
     let waits = Condition::NoFreeSlot { role: Role::Implementation, skipped };
     assert_eq!(scene.state(), at(Step::SpecReview, [waits]));
+}
+
+#[test]
+fn an_errored_implementing_agent_holds_the_spec_hand_over_and_an_errored_spec_agent_does_not() {
+    // Setup
+    let implementer = Scene::specced(ruled(SpecVerdict::Approved)).agent("implement", "error");
+    let writer = Scene::specced(ruled(SpecVerdict::Approved)).agent("spec", "error");
+
+    // Execute
+    let (held, handed_over) = (implementer.spec_handover(), writer.spec_handover());
+
+    // Assert
+    let errored = Condition::AgentErrored { terminal: "t5".to_owned(), with: AnswerFrom::Operator };
+    assert_eq!((implementer.state(), held), (at(Step::SpecReview, [errored]), Vec::new()));
+    assert_eq!((writer.state(), handed_over.len()), (at(Step::SpecReview, []), 1));
+}
+
+#[test]
+fn a_spec_that_waits_for_a_ruling_shows_beside_what_its_open_pull_request_waits_for() {
+    // Setup
+    let beside_ci = |review| {
+        let mut scene = Scene::specced(review);
+        scene.project.open_prs =
+            Observed::Fresh(vec![OpenPullRequest { ci: HeadCi::Unfinished, ..hand_opened_pull_request() }]);
+        scene
+    };
+    let with_operator = beside_ci(SpecReview::WithOperator).agent("spec", "done");
+    let with_aeon = beside_ci(SpecReview::WithAeon).agent("spec", "done").terminal(aeon());
+    let without_aeon = beside_ci(SpecReview::WithAeon).agent("spec", "done");
+    let still_writing = beside_ci(SpecReview::WithAeon).agent("spec", "working");
+
+    // Execute
+    let states = [with_operator.state(), with_aeon.state(), without_aeon.state(), still_writing.state()];
+
+    // Assert
+    let beside_ci = |conditions: &[Condition]| at(Step::PullRequest, [conditions, &[Condition::Ci]].concat());
+    assert_eq!(
+        states,
+        [
+            beside_ci(&[Condition::SpecWithOperator]),
+            beside_ci(&[Condition::SpecWithAeon]),
+            beside_ci(&[Condition::NoLiveAeon]),
+            beside_ci(&[Condition::NoLiveAeon, Condition::WritingSpec]),
+        ]
+    );
+}
+
+/// Issue #5 with a spec before the operator, and a pull request that review triage holds.
+fn specced_beside_a_held_pull_request() -> Scene {
+    let mut scene = Scene::specced(SpecReview::WithOperator);
+    let held = OpenPullRequest { review_triage: Some(verdict("failure")), ..pull_request() };
+    scene.project.open_prs = Observed::Fresh(vec![held]);
+    scene
+}
+
+#[test]
+fn an_agent_on_the_pull_request_hides_neither_the_ruling_a_spec_waits_for_nor_its_own_work() {
+    // Setup
+    let working = specced_beside_a_held_pull_request().agent("implement", "working");
+    let errored = specced_beside_a_held_pull_request().agent("implement", "error");
+
+    // Execute
+    let (working, errored) = (working.state().conditions, errored.state().conditions);
+
+    // Assert
+    let held = Condition::HeldByReviewTriage { reason: "Classifier held diff".to_owned() };
+    for expected in [
+        Condition::SpecWithOperator,
+        held.clone(),
+        Condition::AnsweringReview,
+        Condition::FingerprintLive { terminal: "t5".to_owned() },
+    ] {
+        assert!(working.contains(&expected), "no {expected:?} in {working:?}");
+    }
+    let stopped = Condition::AgentErrored { terminal: "t5".to_owned(), with: AnswerFrom::Operator };
+    for expected in [Condition::SpecWithOperator, held, stopped] {
+        assert!(errored.contains(&expected), "no {expected:?} in {errored:?}");
+    }
+}
+
+#[test]
+fn a_spec_agent_that_repairs_the_pull_request_does_not_hide_the_ruling_its_spec_waits_for() {
+    // Setup
+    let mut scene = Scene::specced(SpecReview::WithOperator).agent("spec", "working");
+    let red = OpenPullRequest { ci: HeadCi::Failed(failure()), ..pull_request() };
+    scene.project.open_prs = Observed::Fresh(vec![red]);
+
+    // Execute
+    let conditions = scene.state().conditions;
+
+    // Assert
+    assert!(conditions.contains(&Condition::SpecWithOperator), "{conditions:?}");
+}
+
+#[test]
+fn an_agent_asked_to_stop_beside_a_waiting_spec_waits_for_a_resume() {
+    // Setup
+    let mut scene = Scene::specced(SpecReview::WithOperator).asked_to_stop("implement", "idle");
+    let unfinished = OpenPullRequest { ci: HeadCi::Unfinished, ..pull_request() };
+    scene.project.open_prs = Observed::Fresh(vec![unfinished]);
+
+    // Execute
+    let conditions = scene.paused();
+
+    // Assert
+    assert!(conditions.contains(&Condition::PollingPaused), "{conditions:?}");
 }
 
 #[test]
@@ -799,14 +926,19 @@ fn an_unclaimed_issue_with_only_a_hand_opened_pull_request_stays_queued_for_disp
     assert_eq!((scene.state(), scene.launches()), (at(Step::Queued, []), true));
 }
 
-/// Issue #5 unclaimed and passing the filter, with a pull request opened by hand that `edit` changes.
-fn hand_opened(edit: impl FnOnce(&mut OpenPullRequest)) -> Scene {
-    let mut scene = Scene::dispatchable();
-    let mut pr = OpenPullRequest {
+/// A pull request that a person opened for issue #5, which passed CI and review triage.
+fn hand_opened_pull_request() -> OpenPullRequest {
+    OpenPullRequest {
         body: "Closes #5".to_owned(),
         review_triage: Some(verdict("success")),
         ..passed_pr(50, "fix-five")
-    };
+    }
+}
+
+/// Issue #5 unclaimed and passing the filter, with a pull request opened by hand that `edit` changes.
+fn hand_opened(edit: impl FnOnce(&mut OpenPullRequest)) -> Scene {
+    let mut scene = Scene::dispatchable();
+    let mut pr = hand_opened_pull_request();
     edit(&mut pr);
     scene.project.open_prs = Observed::Fresh(vec![pr]);
     scene.project.pickup_issues = Observed::Fresh(BTreeSet::from([IssueId::GitHub(5)]));

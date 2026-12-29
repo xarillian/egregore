@@ -6,6 +6,7 @@ use std::path::PathBuf;
 pub use egregore_contracts::work::WaitsOn;
 
 use crate::daemon::Stage;
+use crate::daemon::implementing_agent::is_errored;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry};
 use crate::daemon::world::WorldView;
@@ -144,6 +145,21 @@ impl Condition {
     #[must_use]
     pub(crate) fn agent_errored(world: &WorldView<'_>, terminal: &TerminalInfo) -> Self {
         Self::AgentErrored { terminal: terminal.address.clone(), with: aeon_or_operator(world) }
+    }
+
+    /// Returns how `carriers`, the live agents that carry the fingerprint of work for a new agent, hold that work, or
+    /// `None` when there are none. One that stopped on an error comes first, since someone has to close it.
+    #[must_use]
+    pub(crate) fn fingerprint_carried<'a>(
+        world: &WorldView<'_>,
+        carriers: impl IntoIterator<Item = &'a TerminalInfo>,
+    ) -> Option<Self> {
+        let carrier = carriers.into_iter().min_by_key(|terminal| !is_errored(terminal))?;
+        Some(if is_errored(carrier) {
+            Self::agent_errored(world, carrier)
+        } else {
+            Self::FingerprintLive { terminal: carrier.address.clone() }
+        })
     }
 
     /// Returns the wait of a claimed issue that no agent runs.
