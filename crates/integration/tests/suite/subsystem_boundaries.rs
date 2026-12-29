@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc as StdRc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use capnp::capability::Rc;
 use egregore_client::{
@@ -28,7 +29,7 @@ use egregore_contracts::{
 use egregore_divining_domain::{
     AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, ThreadFilter, Urgency, VerdictKind,
 };
-use egregore_divining_server::{StoreHandle, spawn_divining_uds_server};
+use egregore_divining_server::{HeldAnswers, StoreHandle, spawn_divining_uds_server};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_graph::{DependencyGraph, GraphRegistry, spawn_factory_uds_server};
 use egregore_factory_ledger::SqliteLedger;
@@ -236,7 +237,8 @@ async fn a_paused_daemon_still_serves_new_threads_replies_and_answers() {
     let (polling, posted, replied, answered, open_feed) = LocalSet::new()
         .run_until(async {
             let swarm_srv = spawn_swarm_uds_server(&swarm_sock, idle_swarm()).expect("swarm srv");
-            let divining_srv = spawn_divining_uds_server(&divining_sock, store).expect("divining srv");
+            let held = HeldAnswers::new(store.clone(), || Duration::ZERO, |_| {});
+            let divining_srv = spawn_divining_uds_server(&divining_sock, store, held).expect("divining srv");
             let (swarm, swarm_task) = connect_uds::<sc::swarm_service::Client>(&swarm_sock).await.expect("swarm");
             let (board, board_task) =
                 connect_uds::<dc::divining_service::Client>(&divining_sock).await.expect("divining");

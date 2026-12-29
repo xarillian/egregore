@@ -184,13 +184,37 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     values
 }
 
-/// The `egregore` module of the shipped mods: the fixture's pages, and a daemon that polls.
+/// One held answer of the thread `title`, as `waitingAnswers()` gives it.
+fn held_row(id: u32, action: &str, choice: Option<&str>, state: &str, title: &str) -> Value {
+    let reason = (state == "not_applied").then_some("The daemon stopped before it applied this.");
+    json!({ "id": id.to_string(), "thread": "thr-1", "title": title, "attachment": null, "action": action,
+            "choice": choice, "text": "", "state": state, "reason": reason, "undo_until": 0, "undo_ms": 8000 })
+}
+
+/// The `egregore` module of the shipped mods: the fixture's pages, a daemon that polls, and an answer of each kind
+/// that it holds.
 fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
     let pages = values["pages"].clone();
     let daemon = json!({ "running": true, "error": null, "polling": "polling" });
     HostModule::new("egregore")
         .function("pages", move |_| Ok(to_host(&pages)))
         .function("daemon", move |_| Ok(to_host(&daemon)))
+        .function("waitingAnswers", |_| {
+            let answers = [
+                held_row(1, "reply", None, "waiting", "Forks or clones?"),
+                held_row(2, "approve", None, "waiting", "Add a dependency?"),
+                held_row(3, "refuse", None, "not_applied", "Drop the cache?"),
+                held_row(4, "revise", None, "waiting", "Spec for #7"),
+                held_row(5, "ack", None, "waiting", "Disk is full"),
+                held_row(6, "choice", Some("Clones"), "waiting", "Which one?"),
+                held_row(7, "dismiss", None, "applied", "Old news"),
+                held_row(8, "upvote", None, "applied", "Good news"),
+                held_row(9, "reply", None, "not_applied", "Late reply"),
+            ];
+            Ok(to_host(&json!({ "running": true, "error": null, "answers": answers })))
+        })
+        .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("sendAgain", |_| Ok(std::future::ready(Ok(HostValue::Null))))
 }
 
 fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
@@ -1310,6 +1334,35 @@ fn the_kits_own_widgets_have_square_corners(cx: &mut TestAppContext) {
 /// Whether a described element has a corner other than `rounded_full`, which status dots keep, or a shadow.
 fn is_rounded_or_shadowed(line: &str) -> bool {
     line.replace(".rounded_full", "").contains(".rounded") || line.contains(".shadow")
+}
+
+#[gpui::test]
+fn the_undo_bar_names_each_held_answer_and_offers_to_send_again_the_one_not_applied(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let values = fixture(false, props(), updates());
+
+    // Execute
+    let tree = describe_with_values(cx, &staged, "mods/undo", values, None).unwrap();
+
+    // Assert
+    for label in [
+        "Sending reply",
+        "Approve: Add a dependency?",
+        "Not applied. Refuse: Drop the cache?",
+        "Revise: Spec for #7",
+        "Acknowledge: Disk is full",
+        "Clones: Which one?",
+        "Dismiss: Old news",
+        "Not applied. Reply: Late reply",
+    ] {
+        assert!(tree.contains(label), "no {label}: {tree}");
+    }
+    assert!(!tree.contains("Good news"), "a reaction other than dismiss has no bar: {tree}");
+    for (button, bars) in [("\"Undo\"", 6), ("\"Send again\"", 2), ("\"Discard\"", 2)] {
+        assert_eq!(tree.matches(button).count(), bars, "{button}: {tree}");
+    }
 }
 
 #[gpui::test]

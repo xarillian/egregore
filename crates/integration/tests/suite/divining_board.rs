@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use egregore_client::{
     rpc_get_thread, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply, rpc_search_threads,
@@ -14,7 +15,7 @@ use egregore_divining_domain::{
     AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RequestedFile, ThreadFilter,
     ThreadStatus, Urgency, VerdictKind,
 };
-use egregore_divining_server::{StoreHandle, spawn_divining_uds_server};
+use egregore_divining_server::{HeldAnswers, StoreHandle, spawn_divining_uds_server};
 use egregore_divining_store::{DiviningStore, migrate_from_legacy_ledger};
 use egregore_ipc::rpc::connect_uds;
 use tokio::task::LocalSet;
@@ -124,7 +125,8 @@ async fn live_uds_server_supports_post_reply_verdict_search_and_ranking() {
     // Execute
     let (after_verdict, open_after, all_after, search_hits, ranked_before) = local
         .run_until(async {
-            let server = spawn_divining_uds_server(&sock, handle).expect("spawn server");
+            let held = HeldAnswers::new(handle.clone(), || Duration::ZERO, |_| {});
+            let server = spawn_divining_uds_server(&sock, handle, held).expect("spawn server");
             let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
 
             let posted = rpc_post_thread(

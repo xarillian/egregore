@@ -48,7 +48,7 @@ elements, a native GPU UI (`div()`, flex, children,
 https://gpui-kit.com. The egregore app carries its own copy with additions
 (`frames`, `loop`), so **the type files here are the truth**:
 `gpui-kit.d.ts` for elements, `herdr.d.ts` for the app's data and
-commands, and `egregore.d.ts` for egregore's config and daemon. They're rewritten on every start to match this
+commands, and `egregore.d.ts` for egregore's config, daemon, and board. They're rewritten on every start to match this
 version.
 
 ## Changing things safely
@@ -641,6 +641,10 @@ edge show until it's hovered, then the rest slides out; it slides back a
 moment after the pointer leaves. The mod draws one full layout and never
 changes it on hover (that's what keeps it smooth): put what should peek
 (status, icons) on the edge side of each row.
+
+`"frame": "none"` leaves out that frame and the 5 px, and the block cannot be
+dragged: the mod draws all there is to see, as the shipped `undo` mod does.
+The block is never wider than its node, so the mod can truncate a long line.
 
 egregore draws the frame around a floating mod (theme background, border,
 rounded corners, shadow; accent border while dragged), like a dialog's,
@@ -1488,8 +1492,8 @@ Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch
 
 ### The `egregore` module
 
-What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. All of
-it but `setPageCount` is read-only, and a mod draws again when a value changes.
+What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. A mod
+draws again when a value changes. Only `setPageCount` and the functions that change the board write anything.
 
 - `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of
   the mod's own page.
@@ -1502,6 +1506,11 @@ it but `setPageCount` is read-only, and a mod draws again when a value changes.
   is not current, else null). Without a daemon they keep their last value and say "The daemon is not running." A
   copy in a pane of a space on another machine gets an error instead, and so does `handleLink` for a click there.
   A copy outside every tab (a sidebar, header, popup or floating block) reads this computer's daemon.
+- `reply(thread, body)`, `answer(attachment, answer)`, `react(target, reaction)`, `undo(id)`, and `sendAgain(id)`
+  change the board as the operator. The daemon holds a reply or an answer for the undo time (`undo_secs` in the
+  machine config) before it applies it, and `waitingAnswers()` lists what it holds. Each function returns a promise
+  that rejects with the reason, so always handle it. Call them from an event such as a click, never from `render`.
+  The shipped `undo` mod draws the bar with the Undo button.
 
 ## herdr-core (`hc`)
 

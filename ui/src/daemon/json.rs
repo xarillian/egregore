@@ -1,7 +1,7 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
-    Attachment, AttachmentPayload, AttachmentVerdict, DaemonPollingState, Message, RankedThread, RequestedFile, Result,
-    ThreadDetail, ThreadSummary,
+    Attachment, AttachmentPayload, AttachmentVerdict, DaemonPollingState, HeldAnswer, HeldState, Message, RankedThread,
+    RequestedFile, Result, ThreadDetail, ThreadSummary,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -38,6 +38,27 @@ pub(super) fn thread(detail: &ThreadDetail, specs: &HashMap<String, String>) -> 
     thread["attachments"] =
         detail.attachments.iter().map(|attached| attachment(attached, specs)).collect::<Result<Value>>()?;
     Ok(thread)
+}
+
+/// Returns what the daemon holds, in the order it gave. `undo_until` is already in milliseconds.
+pub(super) fn waiting_answers(held: &[HeldAnswer]) -> Value {
+    held.iter().map(waiting_answer).collect()
+}
+
+fn waiting_answer(held: &HeldAnswer) -> Value {
+    json!({
+        "id": held.id.to_string(),
+        "thread": held.thread_id.as_str(),
+        "title": held.thread_title,
+        "attachment": held.action.attachment_id().map(|id| id.as_str()),
+        "action": held.action.name(),
+        "choice": held.action.choice(),
+        "text": held.action.text(),
+        "state": held.state.as_str(),
+        "reason": (held.state == HeldState::NotApplied).then_some(&held.reason),
+        "undo_until": held.undo_until_ms,
+        "undo_ms": held.undo_ms,
+    })
 }
 
 fn summary(thread: &ThreadSummary) -> Value {

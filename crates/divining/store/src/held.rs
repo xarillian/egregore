@@ -1,0 +1,694 @@
+//! Reads and writes of `held_answers`: what the operator did that the daemon holds so that it can be undone.
+
+use egregore_contracts::error::{Error, Result};
+use egregore_contracts::ids::{MessageId, Seq, ThreadId};
+use egregore_contracts::operator_name;
+use egregore_divining_domain::{
+    AttachmentVerdict, AuthorRole, HeldAction, HeldAnswer, HeldState, Message, NewReply, NewVerdict, ReactionTarget,
+    VerdictKind,
+};
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
+
+use crate::reads::mark_read_as_of;
+use crate::specs::{Revision, revise_attachment};
+use crate::threads::{attachment_thread_id, insert_reaction, insert_reply, record_verdict, thread_exists};
+use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
+
+/// When an undo time starts, in milliseconds since the epoch, and how long it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndoPeriod {
+    pub now_ms: u64,
+    pub undo_ms: u64,
+}
+
+/// What a held action wrote to the board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoardWrite {
+    Reply(Message, Seq),
+    Verdict(AttachmentVerdict),
+    /// The row id of the reaction.
+    Reaction(i64),
+}
+
+/// What [`DiviningStore::apply_held`] did with an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Application {
+    Written(BoardWrite),
+    /// The board refused it, and it now shows as not applied.
+    Refused {
+        thread_id: ThreadId,
+        reason: String,
+    },
+    /// Nothing was left to write: the operator undid it, it was written already, or it is a reaction.
+    Gone,
+}
+
+impl DiviningStore {
+    /// Holds `action` for `period` and returns its id. A reply or an answer stays off the board until
+    /// [`Self::apply_held`]. A reaction goes on the board at once, and [`Self::undo_held`] takes it off again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the board would refuse `action` now or an answer to its attachment already
+    /// waits, and [`Error::Database`] on SQLite failure.
+    pub fn hold(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
+        match action {
+            HeldAction::Reaction { .. } => self.hold_reaction(action, period),
+            HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => {
+                self.hold_answer(action, period)
+            }
+        }
+    }
+
+    fn hold_answer(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
+        refuse_second_answer(&self.conn, action)?;
+        let thread_id = self.check_applies(action, period.now_ms)?;
+        let row = NewRow { thread_id: &thread_id, action, state: HeldState::Waiting, reaction_id: None };
+        insert_row(&self.conn, &row, period)
+    }
+
+    fn hold_reaction(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
+        let tx = write_transaction(&self.conn)?;
+        let thread_id = thread_of(&tx, action)?;
+        let reaction_id = match write_action(&tx, action, period.now_ms)? {
+            BoardWrite::Reaction(id) => Some(id),
+            BoardWrite::Reply(..) | BoardWrite::Verdict(_) => None,
+        };
+        let row = NewRow { thread_id: &thread_id, action, state: HeldState::Applied, reaction_id };
+        let id = insert_row(&tx, &row, period)?;
+        tx.commit().db()?;
+        Ok(id)
+    }
+
+    /// Writes `action` to the board and takes it back, so that an invalid one fails before it is held. Returns the
+    /// thread it is on.
+    fn check_applies(&self, action: &HeldAction, now_ms: u64) -> Result<ThreadId> {
+        // Dropping the transaction rolls the write back.
+        let tx = write_transaction(&self.conn)?;
+        write_action(&tx, action, now_ms)?;
+        thread_of(&tx, action)
+    }
+
+    /// Ends the undo time of `id`: writes a waiting answer to the board, and forgets it or a reaction, which is there
+    /// already, in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure. A board that refuses the answer is not an error: see
+    /// [`Application::Refused`].
+    pub fn apply_held(&self, id: u64, now_ms: u64) -> Result<Application> {
+        let tx = write_transaction(&self.conn)?;
+        let Some(held) = read_held(&tx, id)?.filter(|held| held.state != HeldState::NotApplied) else {
+            return Ok(Application::Gone);
+        };
+        if held.state == HeldState::Applied {
+            delete_row(&tx, id)?;
+            tx.commit().db()?;
+            return Ok(Application::Gone);
+        }
+        // The operator read the thread when they answered it, so what came since stays unread. The board keeps its
+        // times in seconds.
+        let answered_at = to_i64(held.undo_until_ms.saturating_sub(held.undo_ms) / 1000, "answered_at")?;
+        let write = || write_action(&tx, &held.action, now_ms);
+        match mark_read_as_of(&tx, held.thread_id.as_str(), answered_at, write) {
+            Ok(written) => {
+                delete_row(&tx, id)?;
+                tx.commit().db()?;
+                Ok(Application::Written(written))
+            }
+            Err(err) => {
+                drop(tx);
+                let reason = refusal(&err);
+                self.conn
+                    .execute(
+                        "UPDATE held_answers SET state = 'not_applied', reason = ?2 WHERE id = ?1",
+                        params![to_i64(id, "id")?, reason],
+                    )
+                    .db()?;
+                Ok(Application::Refused { thread_id: held.thread_id, reason })
+            }
+        }
+    }
+
+    /// Forgets the held action `id`. A waiting answer then never reaches the board, one that was not applied is
+    /// discarded, and a reaction comes off the board.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if nothing is held under `id`, and [`Error::Database`] on SQLite failure.
+    pub fn undo_held(&self, id: u64) -> Result<()> {
+        let tx = write_transaction(&self.conn)?;
+        let reaction_id: Option<Option<i64>> = tx
+            .query_row("SELECT reaction_id FROM held_answers WHERE id = ?1", params![to_i64(id, "id")?], |r| r.get(0))
+            .optional()
+            .db()?;
+        let Some(reaction_id) = reaction_id else {
+            return Err(Error::Validation("This can no longer be undone.".to_owned()));
+        };
+        if let Some(reaction_id) = reaction_id {
+            tx.execute("DELETE FROM reactions WHERE id = ?1", params![reaction_id]).db()?;
+        }
+        delete_row(&tx, id)?;
+        tx.commit().db()
+    }
+
+    /// Holds the answer `id`, which was not applied, for a new undo time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `id` is not an answer that was not applied, if the board would refuse it now, or
+    /// if another answer to its attachment waits, and [`Error::Database`] on SQLite failure.
+    pub fn send_again(&self, id: u64, period: UndoPeriod) -> Result<()> {
+        let held = read_held(&self.conn, id)?.filter(|held| held.state == HeldState::NotApplied);
+        let Some(held) = held else {
+            return Err(Error::Validation("This can no longer be sent again.".to_owned()));
+        };
+        refuse_second_answer(&self.conn, &held.action)?;
+        self.check_applies(&held.action, period.now_ms)?;
+        self.conn
+            .execute(
+                "UPDATE held_answers SET state = 'waiting', reason = '', undo_until_ms = ?2, undo_ms = ?3
+                 WHERE id = ?1",
+                params![to_i64(id, "id")?, undo_until(period)?, to_i64(period.undo_ms, "undo_ms")?],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    /// Lists every held action, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn held_answers(&self) -> Result<Vec<HeldAnswer>> {
+        read_all_held(&self.conn)
+    }
+
+    /// Lists the ids of the waiting answers, in the order their undo times end.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn waiting_ids(&self) -> Result<Vec<u64>> {
+        let mut stmt =
+            self.conn.prepare("SELECT id FROM held_answers WHERE state = 'waiting' ORDER BY undo_until_ms, id").db()?;
+        let ids = stmt.query_map([], |r| r.get::<_, i64>(0)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
+        ids.into_iter().map(|id| to_u64(id, "id")).collect()
+    }
+
+    /// Marks every waiting answer as not applied for `reason` and forgets every reaction, and returns the answers it
+    /// marked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn mark_not_applied(&self, reason: &str) -> Result<Vec<HeldAnswer>> {
+        let tx = write_transaction(&self.conn)?;
+        let mut left = read_all_held(&tx)?;
+        left.retain(|held| held.state == HeldState::Waiting);
+        tx.execute("UPDATE held_answers SET state = 'not_applied', reason = ?1 WHERE state = 'waiting'", [reason])
+            .db()?;
+        tx.execute("DELETE FROM held_answers WHERE state = 'applied'", []).db()?;
+        tx.commit().db()?;
+        Ok(left)
+    }
+}
+
+/// Writes `action` to the board as the operator, at `now_ms`.
+fn write_action(conn: &Connection, action: &HeldAction, now_ms: u64) -> Result<BoardWrite> {
+    // The board keeps its times in seconds.
+    let at = now_ms / 1000;
+    match action {
+        HeldAction::Reply { thread_id, parent_message_id, body } => {
+            let reply = NewReply {
+                parent_message_id: parent_message_id.clone(),
+                ..NewReply::by_operator(thread_id.clone(), body.clone(), at)
+            };
+            insert_reply(conn, &reply).map(|(message, seq)| BoardWrite::Reply(message, seq))
+        }
+        HeldAction::Verdict { verdict: VerdictKind::Revise, .. } => {
+            Err(Error::Validation("a revise answer carries the revised spec".to_owned()))
+        }
+        HeldAction::Verdict { attachment_id, verdict, choice, note } => {
+            let verdict = NewVerdict {
+                choice: choice.clone(),
+                note: note.clone(),
+                ..NewVerdict::by_operator(attachment_id.clone(), *verdict, at)
+            };
+            record_verdict(conn, &verdict).map(BoardWrite::Verdict)
+        }
+        HeldAction::Revision { attachment_id, body, note } => {
+            let actor_id = operator_name();
+            let revision = Revision {
+                attachment_id,
+                actor_id: &actor_id,
+                actor_role: AuthorRole::Operator,
+                body,
+                note,
+                resolved_at: at,
+            };
+            revise_attachment(conn, &revision).map(|(_spec, verdict)| BoardWrite::Verdict(verdict))
+        }
+        HeldAction::Reaction { target, reaction } => {
+            insert_reaction(conn, target, &operator_name(), *reaction, at).map(BoardWrite::Reaction)
+        }
+    }
+}
+
+/// Returns the thread `action` is on.
+fn thread_of(conn: &Connection, action: &HeldAction) -> Result<ThreadId> {
+    let (thread, id) = match action {
+        HeldAction::Reply { thread_id, .. }
+        | HeldAction::Reaction { target: ReactionTarget::Thread(thread_id), .. } => {
+            (thread_exists(conn, thread_id)?.then(|| thread_id.clone()), thread_id.as_str())
+        }
+        HeldAction::Reaction { target: ReactionTarget::Message(message_id), .. } => {
+            (message_thread_id(conn, message_id)?, message_id.as_str())
+        }
+        HeldAction::Verdict { attachment_id, .. } | HeldAction::Revision { attachment_id, .. } => {
+            (attachment_thread_id(conn, attachment_id)?, attachment_id.as_str())
+        }
+    };
+    thread.ok_or_else(|| Error::Validation(format!("`{id}` was not found")))
+}
+
+fn message_thread_id(conn: &Connection, message_id: &MessageId) -> Result<Option<ThreadId>> {
+    let raw: Option<String> = conn
+        .query_row("SELECT thread_id FROM messages WHERE id = ?1", [message_id.as_str()], |r| r.get(0))
+        .optional()
+        .db()?;
+    raw.map(|s| ThreadId::parse(&s)).transpose()
+}
+
+/// Refuses an answer to an attachment that another answer waits on.
+fn refuse_second_answer(conn: &Connection, action: &HeldAction) -> Result<()> {
+    let Some(attachment) = action.attachment_id() else { return Ok(()) };
+    let waits: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM held_answers WHERE attachment_id = ?1 AND state = 'waiting'",
+            [attachment.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    match waits {
+        Some(_) => Err(Error::Validation(format!("an answer to `{attachment}` already waits"))),
+        None => Ok(()),
+    }
+}
+
+/// Returns why the board refused a write, without the kind of error.
+fn refusal(err: &Error) -> String {
+    if let Error::Validation(reason) = err { reason.clone() } else { err.to_string() }
+}
+
+/// A `held_answers` row to insert.
+struct NewRow<'a> {
+    thread_id: &'a ThreadId,
+    action: &'a HeldAction,
+    state: HeldState,
+    reaction_id: Option<i64>,
+}
+
+fn insert_row(conn: &Connection, row: &NewRow<'_>, period: UndoPeriod) -> Result<u64> {
+    conn.execute(
+        "INSERT INTO held_answers
+         (thread_id, attachment_id, action_json, state, reaction_id, undo_until_ms, undo_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            row.thread_id.as_str(),
+            row.action.attachment_id().map(|id| id.as_str()),
+            row.action.to_json()?,
+            row.state.as_str(),
+            row.reaction_id,
+            undo_until(period)?,
+            to_i64(period.undo_ms, "undo_ms")?,
+        ],
+    )
+    .db()?;
+    to_u64(conn.last_insert_rowid(), "held_answers.id")
+}
+
+fn undo_until(period: UndoPeriod) -> Result<i64> {
+    to_i64(period.now_ms.saturating_add(period.undo_ms), "undo_until_ms")
+}
+
+fn delete_row(conn: &Connection, id: u64) -> Result<()> {
+    conn.execute("DELETE FROM held_answers WHERE id = ?1", params![to_i64(id, "id")?]).db()?;
+    Ok(())
+}
+
+const HELD_SELECT: &str = "SELECT h.id, h.thread_id, t.title, h.action_json, h.state, h.reason, h.undo_until_ms, \
+                           h.undo_ms FROM held_answers h JOIN threads t ON t.id = h.thread_id";
+
+fn read_held(conn: &Connection, id: u64) -> Result<Option<HeldAnswer>> {
+    let row = conn
+        .query_row(&format!("{HELD_SELECT} WHERE h.id = ?1"), params![to_i64(id, "id")?], read_row)
+        .optional()
+        .db()?;
+    row.map(decode_row).transpose()
+}
+
+fn read_all_held(conn: &Connection) -> Result<Vec<HeldAnswer>> {
+    let mut stmt = conn.prepare(&format!("{HELD_SELECT} ORDER BY h.id")).db()?;
+    let rows = stmt.query_map([], read_row).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
+    rows.into_iter().map(decode_row).collect()
+}
+
+type RawRow = (i64, String, String, String, String, String, i64, i64);
+
+fn read_row(r: &Row<'_>) -> rusqlite::Result<RawRow> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+}
+
+fn decode_row(row: RawRow) -> Result<HeldAnswer> {
+    let (id, thread_id, thread_title, action_json, state, reason, undo_until_ms, undo_ms) = row;
+    Ok(HeldAnswer {
+        id: to_u64(id, "id")?,
+        thread_id: ThreadId::parse(&thread_id)?,
+        thread_title,
+        action: HeldAction::from_json(&action_json)?,
+        state: HeldState::parse(&state)?,
+        reason,
+        undo_until_ms: to_u64(undo_until_ms, "undo_until_ms")?,
+        undo_ms: to_u64(undo_ms, "undo_ms")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use egregore_contracts::ids::{BoardId, ThreadId};
+    use egregore_divining_domain::{
+        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, NewAttachment, NewReply, NewSpec,
+        NewThread, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadStatus, Urgency, VerdictKind,
+    };
+    use proptest::prelude::*;
+    use rusqlite::Connection;
+
+    use super::{Application, UndoPeriod};
+    use crate::DiviningStore;
+    use crate::tests::new_database;
+
+    const PERIOD: UndoPeriod = UndoPeriod { now_ms: 10_000_000, undo_ms: 8_000 };
+
+    fn post(store: &DiviningStore, payload: AttachmentPayload) -> ThreadDetail {
+        store
+            .post_thread(&NewThread {
+                id: None,
+                board_id: BoardId::parse("acme").expect("board"),
+                author_id: "servitor-1".to_owned(),
+                author_role: AuthorRole::Servitor,
+                title: "Bump ureq?".to_owned(),
+                body: String::new(),
+                urgency: Urgency::Normal,
+                parent_ref: None,
+                attachments: vec![NewAttachment { id: None, payload }],
+                tags: Vec::new(),
+                created_at: 1_000,
+            })
+            .expect("post thread")
+    }
+
+    fn file_request() -> AttachmentPayload {
+        let file = RequestedFile { path: "Cargo.toml".to_owned(), reason: "add dep".to_owned(), change: None };
+        AttachmentPayload::FileRequest { files: vec![file] }
+    }
+
+    fn spec_draft(store: &DiviningStore) -> AttachmentPayload {
+        let saved = store
+            .save_spec(&NewSpec {
+                repo: "acme/app".to_owned(),
+                issue: "#7".to_owned(),
+                episode: 0,
+                commit_sha: String::new(),
+                author_id: "servitor-1".to_owned(),
+                body: "# Spec".to_owned(),
+                created_at: 1_000,
+            })
+            .expect("save spec");
+        AttachmentPayload::SpecDraft {
+            repo: saved.repo,
+            issue: saved.issue,
+            episode: saved.episode,
+            spec_id: saved.id,
+            revision: saved.revision,
+            spec_path: String::new(),
+            commit_sha: String::new(),
+        }
+    }
+
+    fn reply(thread_id: &ThreadId, body: &str) -> HeldAction {
+        HeldAction::Reply { thread_id: thread_id.clone(), parent_message_id: None, body: body.to_owned() }
+    }
+
+    fn verdict(attachment_id: &AttachmentId, verdict: VerdictKind) -> HeldAction {
+        HeldAction::Verdict { attachment_id: attachment_id.clone(), verdict, choice: None, note: String::new() }
+    }
+
+    fn board_of(store: &DiviningStore, thread_id: &ThreadId) -> (ThreadDetail, usize) {
+        let detail = store.get_thread(thread_id).expect("read").expect("thread");
+        let events = store.events_since(egregore_contracts::ids::Cursor::START, 0).expect("events").len();
+        (detail, events)
+    }
+
+    #[test]
+    fn an_answer_the_board_would_refuse_is_refused_when_it_is_held_and_leaves_nothing_behind() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let files = post(&store, file_request());
+        let spec = post(&store, spec_draft(&store));
+        let thread = &files.summary.id;
+        let attachment = &spec.attachments[0].id;
+        let before = (board_of(&store, thread), board_of(&store, &spec.summary.id));
+        let invalid = [
+            reply(thread, "   "),
+            reply(&ThreadId::parse("thr-99").expect("id"), "Yes"),
+            verdict(&AttachmentId::parse("att-99").expect("id"), VerdictKind::Approve),
+            verdict(&files.attachments[0].id, VerdictKind::Ack),
+            verdict(attachment, VerdictKind::Refuse),
+            verdict(attachment, VerdictKind::Revise),
+            HeldAction::Revision { attachment_id: attachment.clone(), body: " ".to_owned(), note: String::new() },
+            HeldAction::Reaction {
+                target: ReactionTarget::Thread(ThreadId::parse("thr-99").expect("id")),
+                reaction: ReactionKind::Pin,
+            },
+        ];
+
+        // Execute
+        let accepted: Vec<&HeldAction> = invalid.iter().filter(|action| store.hold(action, PERIOD).is_ok()).collect();
+
+        // Assert
+        assert_eq!(accepted, Vec::<&HeldAction>::new());
+        assert_eq!(store.held_answers().expect("held"), []);
+        assert_eq!((board_of(&store, thread), board_of(&store, &spec.summary.id)), before);
+        assert_eq!(store.latest_spec("acme/app", "#7", None).expect("spec").expect("saved").revision, 1);
+    }
+
+    #[test]
+    fn what_an_agent_posts_during_the_undo_time_stays_unread_once_the_answer_is_applied() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request()).summary.id;
+        let held = store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
+        let posted_at = PERIOD.now_ms / 1000 + 3;
+        let meanwhile = NewReply {
+            author_id: "servitor-1".to_owned(),
+            author_role: AuthorRole::Servitor,
+            ..NewReply::by_operator(thread.clone(), "Wait.".to_owned(), posted_at)
+        };
+        store.add_reply(&meanwhile).expect("reply");
+
+        // Execute
+        store.apply_held(held, PERIOD.now_ms + PERIOD.undo_ms).expect("apply");
+
+        // Assert
+        assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&(PERIOD.now_ms / 1000)));
+    }
+
+    #[test]
+    fn a_second_answer_to_an_attachment_is_refused_while_the_first_waits() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request());
+        let attachment = &thread.attachments[0].id;
+        store.hold(&verdict(attachment, VerdictKind::Approve), PERIOD).expect("hold");
+
+        // Execute
+        let second = store.hold(&verdict(attachment, VerdictKind::Refuse), PERIOD);
+
+        // Assert
+        assert!(second.expect_err("second").to_string().contains("already waits"));
+        assert_eq!(store.held_answers().expect("held").len(), 1);
+    }
+
+    #[test]
+    fn a_reaction_is_on_the_board_at_once_and_comes_off_when_undone_until_it_is_forgotten() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request()).summary.id;
+        let dismiss =
+            HeldAction::Reaction { target: ReactionTarget::Thread(thread.clone()), reaction: ReactionKind::Dismiss };
+        let reactions =
+            || -> i64 { store.conn.query_row("SELECT COUNT(*) FROM reactions", [], |r| r.get(0)).expect("count") };
+
+        // Execute
+        let undone = store.hold(&dismiss, PERIOD).expect("hold");
+        let held = reactions();
+        let state = store.held_answers().expect("held")[0].state;
+        store.undo_held(undone).expect("undo");
+        let after_undo = reactions();
+        let kept = store.hold(&dismiss, PERIOD).expect("hold again");
+        store.apply_held(kept, PERIOD.now_ms).expect("end the undo time");
+        let late = store.undo_held(kept);
+
+        // Assert
+        assert_eq!((state, held, after_undo, reactions()), (HeldState::Applied, 1, 0, 1));
+        assert!(late.expect_err("too late").to_string().contains("This can no longer be undone."));
+    }
+
+    #[test]
+    fn an_answer_left_waiting_is_marked_not_applied_and_can_be_sent_again() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request());
+        let id = store.hold(&verdict(&thread.attachments[0].id, VerdictKind::Approve), PERIOD).expect("hold");
+
+        // Execute
+        let left = store.mark_not_applied("The daemon stopped before it applied this.").expect("mark");
+        let applied_while_marked = store.apply_held(id, 20_000_000).expect("apply");
+        let marked = store.held_answers().expect("held");
+        store.send_again(id, UndoPeriod { now_ms: 30_000_000, undo_ms: 5_000 }).expect("send again");
+        let again = store.held_answers().expect("held");
+        let applied = store.apply_held(id, 40_000_000).expect("apply");
+
+        // Assert
+        assert_eq!(left.len(), 1);
+        assert_eq!(applied_while_marked, Application::Gone);
+        assert_eq!(marked[0].state, HeldState::NotApplied);
+        assert_eq!(marked[0].reason, "The daemon stopped before it applied this.");
+        assert_eq!((again[0].state, again[0].reason.as_str()), (HeldState::Waiting, ""));
+        assert_eq!((again[0].undo_until_ms, again[0].undo_ms), (30_005_000, 5_000));
+        assert!(matches!(applied, Application::Written(_)), "{applied:?}");
+        assert_eq!(board_of(&store, &thread.summary.id).0.summary.status, ThreadStatus::Resolved);
+    }
+
+    #[test]
+    fn opening_the_database_again_while_an_answer_waits_leaves_it_waiting() {
+        // Setup
+        let path = new_database("held-second-open");
+        let store = DiviningStore::open(&path).expect("open");
+        let thread = post(&store, file_request()).summary.id;
+        store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
+
+        // Execute
+        let other = DiviningStore::open(&path).expect("open again");
+
+        // Assert
+        assert_eq!(other.held_answers().expect("held")[0].state, HeldState::Waiting);
+        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn a_database_from_before_held_answers_gets_the_table() {
+        // Setup
+        let path = new_database("held-upgrade");
+        {
+            drop(DiviningStore::open(&path).expect("open"));
+            let old = Connection::open(&path).expect("raw connection");
+            old.execute_batch(
+                "DROP TABLE held_answers;
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 8;",
+            )
+            .expect("make the older database");
+        }
+
+        // Execute
+        let upgraded = DiviningStore::open(&path).expect("upgrade");
+        let version: i64 = upgraded
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'divining'", [], |r| r.get(0))
+            .expect("version");
+
+        // Assert
+        assert_eq!(upgraded.held_answers().expect("held"), []);
+        assert_eq!(version, 8);
+        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn a_revision_that_fails_after_saving_the_spec_leaves_no_saved_spec() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, spec_draft(&store));
+        let attachment = &thread.attachments[0].id;
+        let approve = verdict(attachment, VerdictKind::Approve);
+        let id = store.hold(&approve, PERIOD).expect("hold");
+        store.apply_held(id, 20_000_000).expect("apply");
+
+        // Execute
+        let revised = store.revise_spec_attachment(attachment, "operator", AuthorRole::Operator, "# Two", "", 2_000);
+
+        // Assert
+        assert!(revised.is_err());
+        assert_eq!(store.latest_spec("acme/app", "#7", None).expect("spec").expect("saved").revision, 1);
+    }
+
+    #[derive(Debug, Clone)]
+    enum Step {
+        Hold,
+        Undo(usize),
+        Apply(usize),
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![Just(Step::Hold), (0_usize..6).prop_map(Step::Undo), (0_usize..6).prop_map(Step::Apply)]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn a_reply_is_on_the_board_exactly_when_it_was_applied_and_not_undone_first(
+            steps in prop::collection::vec(step(), 1..24),
+        ) {
+            // Setup
+            let store = DiviningStore::open_in_memory().expect("store");
+            let thread = post(&store, file_request()).summary.id;
+            let mut held = Vec::new();
+            let mut waiting = BTreeSet::new();
+            let mut applied = BTreeSet::new();
+
+            // Execute
+            for step in steps {
+                match step {
+                    Step::Hold => {
+                        let body = format!("reply {}", held.len());
+                        let id = store.hold(&reply(&thread, &body), PERIOD).expect("hold");
+                        held.push((id, body.clone()));
+                        waiting.insert(body);
+                    }
+                    Step::Undo(index) => {
+                        let Some((id, body)) = held.get(index) else { continue };
+                        prop_assert_eq!(store.undo_held(*id).is_ok(), waiting.remove(body));
+                    }
+                    Step::Apply(index) => {
+                        let Some((id, body)) = held.get(index) else { continue };
+                        let written = matches!(store.apply_held(*id, 20_000_000).expect("apply"), Application::Written(_));
+                        prop_assert_eq!(written, waiting.remove(body));
+                        if written {
+                            applied.insert(body.clone());
+                        }
+                    }
+                }
+            }
+
+            // Assert
+            let on_board: BTreeSet<String> =
+                board_of(&store, &thread).0.messages.into_iter().map(|message| message.body).collect();
+            prop_assert_eq!(on_board, applied);
+            prop_assert_eq!(store.waiting_ids().expect("waiting").len(), waiting.len());
+        }
+    }
+}
