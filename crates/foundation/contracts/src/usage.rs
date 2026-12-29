@@ -64,3 +64,42 @@ pub struct HarnessUsage {
     pub cooldowns: Vec<Cooldown>,
     pub tokens: Vec<RoleTokens>,
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::{AllowanceLimit, LimitWindow};
+
+    fn week(resets_at: Option<u64>) -> AllowanceLimit {
+        AllowanceLimit { window: LimitWindow::Week, group: None, used_percent: 40, resets_at }
+    }
+
+    proptest! {
+        #[test]
+        fn a_limit_has_reset_from_the_second_of_its_reset_on(resets_at in 1..u64::MAX, later in any::<u64>()) {
+            let limit = week(Some(resets_at));
+
+            prop_assert!(!limit.has_reset(resets_at - 1));
+            prop_assert!(limit.has_reset(resets_at));
+            prop_assert!(limit.has_reset(resets_at.saturating_add(later)));
+        }
+
+        #[test]
+        fn a_limit_without_a_reset_time_never_resets(now in any::<u64>()) {
+            prop_assert!(!week(None).has_reset(now));
+        }
+    }
+
+    #[test]
+    fn each_window_has_the_word_that_the_mod_api_declares() {
+        // Setup
+        let windows = [LimitWindow::FiveHour, LimitWindow::Week, LimitWindow::Spend];
+
+        // Execute
+        let words = windows.map(LimitWindow::as_str);
+
+        // Assert
+        assert_eq!(words, ["five_hour", "week", "spend"]);
+    }
+}

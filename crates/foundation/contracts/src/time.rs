@@ -30,7 +30,39 @@ pub fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::rfc3339_utc;
+    use proptest::prelude::*;
+
+    use super::{parse_rfc3339_epoch_secs, rfc3339_utc};
+
+    proptest! {
+        #[test]
+        fn a_formatted_time_parses_back_to_its_seconds(secs in 0_u64..=253_402_300_799) {
+            let formatted = rfc3339_utc(secs).expect("in range");
+
+            prop_assert_eq!(parse_rfc3339_epoch_secs(&formatted), Some(secs));
+        }
+    }
+
+    #[test]
+    fn a_time_with_an_offset_is_read_in_utc_and_text_or_a_time_before_1970_is_none() {
+        // Setup
+        let times = [
+            "2026-12-07T00:00:00Z",
+            " 2026-12-07T02:30:00+02:30\n",
+            "2026-12-06T19:00:00-05:00",
+            "1969-12-31T23:59:59Z",
+            "2026-12-07",
+            "tomorrow",
+            "",
+        ];
+
+        // Execute
+        let parsed = times.map(parse_rfc3339_epoch_secs);
+
+        // Assert
+        let midnight = Some(1_796_601_600);
+        assert_eq!(parsed, [midnight, midnight, midnight, None, None, None, None]);
+    }
 
     #[test]
     fn formats_the_epoch_a_leap_day_and_a_time_of_day() {

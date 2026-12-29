@@ -553,6 +553,26 @@ nighttime_slots = 2
     }
 
     #[test]
+    fn a_harness_lists_the_roles_and_archons_with_slots_on_it_by_day_or_by_night_and_none_of_another_harness() {
+        // Setup
+        let slots = [("spec", "claude", 1, 0), ("aeon", "claude", 1, 0), ("aeon", "pi", 0, 0), ("herald", "pi", 0, 1)];
+        let entries = slots.map(|(role, harness, daytime, nighttime)| {
+            format!(
+                "[[role_slots]]\nrole = \"{role}\"\nharness = \"{harness}\"\n\
+                 daytime_slots = {daytime}\nnighttime_slots = {nighttime}\n"
+            )
+        });
+        let config = parse(&format!("[aeon]\n[archons.herald]\n{}", entries.concat())).expect("config");
+
+        // Execute
+        let [claude, pi] = ["claude", "pi"].map(|harness| config.roles_on(harness));
+
+        // Assert
+        assert_eq!(claude, [Role::Spec, Role::Implementation, Role::Aeon]);
+        assert_eq!(pi, [Role::Implementation, Role::Archon("herald".to_owned())]);
+    }
+
+    #[test]
     fn an_entry_without_a_model_or_effort_takes_its_harness_defaults() {
         let config = parse(ROLE_SLOTS).expect("config");
 
