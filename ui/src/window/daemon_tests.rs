@@ -83,7 +83,8 @@ fn mod_reads_daemon(cx: &mut gpui::TestAppContext) {
     let thread = until(cx, "probe.thr-1", "/thread/attachments/0/text", json!("# Spec"));
     let unknown = until(cx, "probe.thr-2", "/running", json!(true));
 
-    assert_eq!(state, json!({ "running": true, "error": null, "polling": "polling" }));
+    assert_eq!(state, json!({ "running": true, "error": null, "polling": "polling", "stopping": 0, "stopped": 0,
+                                 "change": null }));
     assert_eq!((&inbox["threads"][0]["id"], &inbox["threads"][0]["replies"]), (&json!("thr-1"), &json!(0)));
     assert_eq!(thread["thread"]["attachments"][0]["kind"], "spec_draft");
     assert!(unknown["error"].as_str().unwrap().contains("no thread thr-2"), "{unknown}");
@@ -152,6 +153,37 @@ fn mod_sees_pause(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn the_daemon_function_counts_the_agents_that_are_stopping_until_all_rest_and_only_while_stopped() {
+    with_a_runtime_dir("mod_counts_stopping");
+}
+
+#[gpui::test]
+fn mod_counts_stopping(cx: &mut gpui::TestAppContext) {
+    use egregore_client::DaemonPollingState;
+    use serde_json::json;
+    if !running_alone("mod_counts_stopping") {
+        return;
+    }
+    let daemon = daemon_with(&[]);
+    (daemon.answers().stopping, daemon.answers().stopped) = (2, 1);
+    let (_view, cx) = open_probe(cx, probe_block(json!(null)));
+    let playing = until(cx, "probe.daemon", "/polling", json!("polling"));
+    let counted_while_playing = daemon.answers().asked.contains(&"swarm_snapshot".to_owned());
+
+    crate::daemon::fake::set_polling_state(DaemonPollingState::Stopped);
+    let stopping = until(cx, "probe.daemon", "/stopping", json!(2));
+    (daemon.answers().stopping, daemon.answers().stopped) = (0, 3);
+    let rested = until(cx, "probe.daemon", "/stopping", json!(0));
+    crate::daemon::fake::set_polling_state(DaemonPollingState::Paused);
+    let paused = until(cx, "probe.daemon", "/polling", json!("paused"));
+
+    assert_eq!((&playing["stopping"], counted_while_playing), (&json!(0), false));
+    assert_eq!((&stopping["polling"], &stopping["stopped"]), (&json!("stopped"), &json!(1)));
+    assert_eq!(rested["stopped"], json!(3));
+    assert_eq!(paused["stopped"], json!(0));
+}
+
+#[test]
 fn each_function_keeps_its_last_value_and_says_so_when_the_daemon_stops() {
     with_a_runtime_dir("mod_keeps_last_values");
 }
@@ -180,7 +212,8 @@ fn mod_keeps_last_values(cx: &mut gpui::TestAppContext) {
     daemon.start();
     let again = until(cx, "probe.thr-1", "/thread/title", json!("Changed"));
 
-    assert_eq!(state, json!({ "running": false, "error": NOT_RUNNING, "polling": "polling" }));
+    assert_eq!(state, json!({ "running": false, "error": NOT_RUNNING, "polling": "polling", "stopping": 0, "stopped": 0,
+                                 "change": null }));
     assert_eq!((&inbox["running"], &inbox["threads"][0]["title"]), (&json!(false), &json!("Kept")));
     assert_eq!((&thread["running"], &thread["thread"]["title"]), (&json!(false), &json!("Kept")));
     assert_eq!((&again["running"], &again["error"]), (&json!(true), &json!(null)));
@@ -208,7 +241,8 @@ fn mod_reads_no_daemon(cx: &mut gpui::TestAppContext) {
     let item = until(cx, "probe.item.acme/app#4", "/error", json!(NOT_RUNNING));
     let graph = until(cx, "probe.graph.acme/app", "/error", json!(NOT_RUNNING));
 
-    assert_eq!(state, json!({ "running": false, "error": NOT_RUNNING, "polling": null }));
+    assert_eq!(state, json!({ "running": false, "error": NOT_RUNNING, "polling": null, "stopping": 0, "stopped": 0,
+                                 "change": null }));
     assert_eq!(inbox, json!({ "running": false, "error": NOT_RUNNING, "threads": [] }));
     assert_eq!(thread, json!({ "running": false, "error": NOT_RUNNING, "thread": null }));
     assert_eq!(work, json!({ "running": false, "error": NOT_RUNNING, "issues": [] }));
@@ -293,7 +327,8 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
     for at in ["pane", "header"] {
         let state = until(cx, &format!("{at}.daemon"), "/error", json!(away));
         let inbox = until(cx, &format!("{at}.inbox"), "/error", json!(away));
-        assert_eq!(state, json!({ "running": false, "error": away, "polling": null }));
+        assert_eq!(state, json!({ "running": false, "error": away, "polling": null, "stopping": 0, "stopped": 0,
+                                 "change": null }));
         assert_eq!(inbox, json!({ "running": false, "error": away, "threads": [] }));
         let work = until(cx, &format!("{at}.work"), "/error", json!(away));
         assert_eq!(work, json!({ "running": false, "error": away, "issues": [] }));
@@ -392,7 +427,8 @@ fn silent_daemon(cx: &mut gpui::TestAppContext) {
     let state = until(cx, "probe.daemon", "/error", json!(late));
     wait_for(cx, "the window to close its connection", || closed.try_recv().ok());
 
-    assert_eq!(state, json!({ "running": false, "error": late, "polling": null }));
+    assert_eq!(state, json!({ "running": false, "error": late, "polling": null, "stopping": 0, "stopped": 0,
+                                 "change": null }));
 }
 
 #[test]
@@ -407,7 +443,7 @@ fn hung_thread_read(cx: &mut gpui::TestAppContext) {
         return;
     }
     let daemon = daemon_with(&[("thr-1", "First"), ("thr-2", "Second")]);
-    daemon.answers().thread_reads = crate::daemon::fake::ThreadReads::Hung;
+    daemon.answers().thread_reads = crate::daemon::fake::Answering::Hung;
     let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": ["thr-1", "thr-2"] })));
 
     until(cx, "probe.thr-2", "/error", json!("The daemon did not answer within 5 seconds."));
