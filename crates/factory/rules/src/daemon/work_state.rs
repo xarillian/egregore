@@ -240,7 +240,9 @@ impl<'p, 'w> Pass<'p, 'w> {
         let world = self.world;
         let agents = issue_agents(world, &issues.project.repo, issue);
         match classify_agents(agents, |terminal| world.is_terminal_busy(terminal)) {
-            ImplementingAgent::Busy => vec![Wait::Now(working)],
+            ImplementingAgent::Busy => {
+                vec![self.work_wait(issue_agents(world, &issues.project.repo, issue), working)]
+            }
             ImplementingAgent::Errored(agent) => vec![Wait::Now(Condition::agent_errored(world, agent))],
             ImplementingAgent::Absent => {
                 let launch = self.comment_launch(issues, issue, working);
@@ -252,6 +254,19 @@ impl<'p, 'w> Pass<'p, 'w> {
                 let due = commented || !world.letters_for(agent).is_empty();
                 vec![if due { self.delivery_wait(agent, working) } else { Wait::Now(working) }]
             }
+        }
+    }
+
+    /// Returns the wait of `working`, which the `agents` on an issue are taken with. Once all those asked to stop rest,
+    /// and none other is mid-turn, the daemon has yet to tell them to continue.
+    fn work_wait<'a>(&self, agents: impl IntoIterator<Item = &'a TerminalInfo>, working: Condition) -> Wait {
+        let (asked, others): (Vec<_>, Vec<_>) =
+            agents.into_iter().partition(|agent| self.world.rests_after_stop_request(agent));
+        match asked.first() {
+            Some(agent) if !others.iter().any(|other| self.world.is_terminal_mid_turn(other)) => {
+                self.delivery_wait(agent, working)
+            }
+            _ => Wait::Now(working),
         }
     }
 
@@ -283,7 +298,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         let step = if denied { Step::Spec } else { Step::SpecReview };
         let spec_agents: Vec<&TerminalInfo> = world.agents_on(repo, issue, AgentStage::Spec).collect();
         if spec_agents.iter().any(|terminal| world.is_terminal_busy(terminal)) {
-            return (step, vec![Wait::Now(Condition::WritingSpec)]);
+            return (step, vec![self.work_wait(spec_agents, Condition::WritingSpec)]);
         }
         let waits = match handover_fingerprint(world, repo, issue, &spec_agents) {
             Err(hold) => vec![Wait::Now(hold)],
@@ -403,7 +418,13 @@ impl<'p, 'w> Pass<'p, 'w> {
             start_triage(&mut waits);
         }
         waits.extend(busy_condition(world, repo, issue, &waits).map(Wait::Now));
-        waits
+        let agent_work = |wait| match wait {
+            Wait::Now(working) if working.waits_on() == WaitsOn::Agent => {
+                self.work_wait(issue_agents(world, repo, issue), working)
+            }
+            other @ (Wait::Now(_) | Wait::Due(_)) => other,
+        };
+        waits.into_iter().map(agent_work).collect()
     }
 
     /// Returns the wait of a verdict, a branch update, or an answer that the resting agent on `pr` has yet to hear.

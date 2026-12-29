@@ -98,6 +98,7 @@ impl ResumeWork {
             | MessagePurpose::Nudge(_)
             | MessagePurpose::BranchUpdated(_)
             | MessagePurpose::Verdict(_)
+            // An agent asked to stop is read from its stop request, see `Pass::work_wait`.
             | MessagePurpose::Continue(_) => {}
         }
     }
