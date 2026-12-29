@@ -78,8 +78,8 @@ pub const PROMPTS: &[Prompt] = &[
     prompt!(
         "crates/factory/workflows/src/prompts/kickoff_review_passes_section.md",
         Reader::Roles(IMPLEMENTATION),
-        "In the kickoff prompt, when the project configures review passes",
-        "Lists the review passes to run before opening the pull request"
+        "In the kickoff prompt, when self-review is on and the harness has steps",
+        "Lists the self-review steps to do before opening the pull request"
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/decisions_prompt.md",

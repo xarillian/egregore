@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 use serde_json::json;
@@ -134,15 +134,46 @@ proptest! {
     }
 }
 
-#[test]
-fn an_inherited_setting_is_set_in_the_manifest_and_reset_to_the_default_again() {
-    // Setup
-    let settings = machine("inherited");
-    fs::write(&settings.path, "[defaults.spec]\nenabled = true\n").expect("machine config");
+/// Returns the settings file of a machine config that holds `defaults`, and the checkout of a project beside it whose
+/// manifest sets only its branch.
+fn machine_and_project(name: &str, defaults: &str) -> (SettingsFile, PathBuf) {
+    let settings = machine(name);
+    fs::write(&settings.path, defaults).expect("machine config");
     let root = settings.path.with_file_name("app");
     fs::create_dir_all(root.join(".git")).expect("checkout");
     fs::create_dir_all(root.join(".agents")).expect("manifest directory");
     fs::write(root.join(".agents/egregore.toml"), "default_branch = \"trunk\"\n").expect("manifest");
+    (settings, root)
+}
+
+#[test]
+fn an_inherited_list_two_tables_deep_is_set_in_the_manifest_and_reset_to_the_default_again() {
+    // Setup
+    let (settings, root) = machine_and_project("inherited-steps", "[defaults.review.passes]\nclaude = [\"/a\"]\n");
+    let manifest = || {
+        let resolved = ResolvedConfig::resolve(&root, &settings.path).expect("resolved");
+        resolved.settings_files().expect("files").remove(0)
+    };
+    let inherited = field(&manifest(), "review.passes.claude").clone();
+
+    // Execute
+    manifest().set(&inherited, Some("[\"/b\"]")).expect("sets");
+    let set = field(&manifest(), "review.passes.claude").clone();
+    manifest().set(&set, None).expect("resets");
+    let reset = field(&manifest(), "review.passes.claude").clone();
+
+    // Assert
+    assert_eq!((inherited.json(), inherited.setting.source), (json!(["/a"]), Source::Defaults(2)));
+    assert_eq!((set.json(), set.is_set(), set.fallback), (json!(["/b"]), true, Fallback::Defaults));
+    assert_eq!(reset, inherited);
+    let own = field(&manifest(), "review.passes.pi").clone();
+    assert_eq!((own.is_inherited(), own.fallback), (false, Fallback::Egregore));
+}
+
+#[test]
+fn an_inherited_setting_is_set_in_the_manifest_and_reset_to_the_default_again() {
+    // Setup
+    let (settings, root) = machine_and_project("inherited", "[defaults.spec]\nenabled = true\n");
     let manifest = || {
         let resolved = ResolvedConfig::resolve(&root, &settings.path).expect("resolved");
         resolved.settings_files().expect("files").remove(0)

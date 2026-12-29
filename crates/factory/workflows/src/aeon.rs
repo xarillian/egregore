@@ -256,6 +256,7 @@ watch_minutes = 15
             "egregore spec review <issue> --deny \"<reason>\"",
             "egregore divine post --spec <issue> \"<why>\"",
             "every 15 minutes",
+            "egregore config show manifest.review",
             "Follow `issue-authoring`",
             "**No approving pull requests.**",
             "**No merging or pushing to factory branches.**",

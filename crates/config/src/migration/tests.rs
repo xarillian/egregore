@@ -1,5 +1,5 @@
 use super::{ConfigFile, ConfigText, Migration, MissingManifest};
-use crate::config::{LintFallback, LintResult, ProjectConfig};
+use crate::config::{LintFallback, LintResult, ProjectConfig, ReviewPasses};
 use crate::error::Result;
 use crate::machine::DaemonConfig;
 use crate::roles::Role;
@@ -158,6 +158,7 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         "[archons.herald.budget]\nmax_turn_secs = 60\n",
         "[archons.herald.budget]\nmax_budget_usd = 2.0\n",
         "[archons.herald.budget]\n",
+        "[defaults.review]\npasses = [\"/simplify\"]\n",
     ];
 
     // Execute
@@ -735,6 +736,8 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
         ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
         ConfigText { file: ConfigFile::Manifest, name: "green.toml", text: "" },
         ConfigText { file: ConfigFile::Manifest, name: "red.toml", text: overrides },
+        ConfigText { file: ConfigFile::Manifest, name: "blue.toml", text: "[review.passes]\npi = [\"Think.\"]\n" },
+        ConfigText { file: ConfigFile::Manifest, name: "grey.toml", text: "[review.passes]\nclaude = []\n" },
     ];
 
     // Execute
@@ -744,11 +747,23 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
     let green = ProjectConfig::parse(&migrations[1].text).expect("green manifest");
     let red = ProjectConfig::parse(&migrations[2].text).expect("red manifest");
+    let blue = ProjectConfig::parse(&migrations[3].text).expect("blue manifest");
+    let grey = ProjectConfig::parse(&migrations[4].text).expect("grey manifest");
+    let simplify_in_claude = ReviewPasses { claude: vec!["/simplify".to_owned()], ..ReviewPasses::default() };
     assert!(machine.aeon.is_some(), "the emptied [aeon] still turns the aeon on");
     assert_eq!(green.ci.repair_delay_minutes, 20);
-    assert_eq!(green.review.passes, ["/simplify"]);
+    assert_eq!(green.review.passes, simplify_in_claude);
+    assert!(
+        !migrations[1].text.contains("[review]\n")
+            && migrations[1].text.contains("[review.passes]\nclaude = [\"/simplify\"]\n"),
+        "{}",
+        migrations[1].text
+    );
+    assert_eq!(blue.review.passes.claude, ["/simplify"], "a harness the table leaves out gets the moved list");
+    assert_eq!(blue.review.passes.pi, ["Think."]);
+    assert_eq!(grey.review.passes, ReviewPasses { claude: Vec::new(), ..ReviewPasses::default() });
     assert_eq!(red.ci.repair_delay_minutes, 5, "a manifest's own value wins");
-    assert_eq!(red.review.passes, ["/simplify"]);
+    assert_eq!(red.review.passes, simplify_in_claude);
     assert!(!migrations[1].text.contains("max_repair_attempts"), "a default needs no manifest entry");
 
     assert!(
@@ -763,6 +778,26 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
         ),
         "{:?}",
         migrations[2].changes
+    );
+    assert!(
+        migrations[1].changes.iter().any(|change| change.starts_with("Rewrote review.passes as [review.passes].")),
+        "{:?}",
+        migrations[1].changes
+    );
+    assert!(
+        migrations[3].changes.contains(
+            &"Added [\"/simplify\"] to [review.passes] for claude, from demiurge.review_passes in config.toml."
+                .to_owned()
+        ),
+        "{:?}",
+        migrations[3].changes
+    );
+    assert!(
+        migrations[4].changes.contains(
+            &"Kept [review] passes, which already overrides demiurge.review_passes from config.toml.".to_owned()
+        ),
+        "{:?}",
+        migrations[4].changes
     );
 }
 
@@ -1216,5 +1251,128 @@ proptest::proptest! {
 
         // Assert
         proptest::prop_assert_eq!(loaded.thresholds.passes_at(), Some(floor));
+    }
+}
+
+/// Returns the self-review steps a migrated file gives every project.
+fn migrated_passes(file: ConfigFile, migrated: &str) -> ReviewPasses {
+    let manifest = match file {
+        ConfigFile::Machine => {
+            let defaults = DaemonConfig::parse(migrated).expect("machine config").defaults;
+            ProjectConfig::layered("", &defaults)
+        }
+        ConfigFile::Manifest => ProjectConfig::parse(migrated),
+    };
+    manifest.expect("manifest").review.passes
+}
+
+#[test]
+fn a_passes_list_with_a_command_becomes_the_claude_list_and_keeps_its_comments() {
+    // Setup
+    let old = "default_branch = \"trunk\"\n\n[review]\nmin_probability = 0.9\n\n# Agreed in review.\n\
+               passes = [\"/simplify\", \"Think.\"] # both\nauto_merge = \"squash\"\n\n[ci]\nmax_repair_attempts = 3\n";
+    let refused = ProjectConfig::parse(old).expect_err("one list").to_string();
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migrates");
+
+    // Assert
+    assert!(refused.contains("review.passes") && refused.contains("egregore config migrate"), "{refused}");
+    assert_eq!(
+        migration.text,
+        format!(
+            "{MANIFEST_SCHEMA_LINE}default_branch = \"trunk\"\n\n[review]\nmin_probability = 0.9\n\
+             auto_merge = \"squash\"\n\n# Agreed in review.\n[review.passes]\n\
+             claude = [\"/simplify\", \"Think.\"] # both\n\n[ci]\nmax_repair_attempts = 3\n"
+        )
+    );
+    assert!(
+        migration.changes[0].contains("claude only") && migration.changes[0].contains("antigravity and pi now use")
+    );
+}
+
+#[test]
+fn a_passes_list_in_words_or_an_empty_one_goes_to_every_harness() {
+    for steps in [vec!["Think.".to_owned()], Vec::new()] {
+        // Setup
+        let old = format!("[review]\npasses = {steps:?}\n");
+
+        // Execute
+        let migration = migrate(ConfigFile::Manifest, &old).expect("migrates");
+
+        // Assert
+        let every = ReviewPasses { claude: steps.clone(), antigravity: steps.clone(), pi: steps };
+        assert_eq!(migrated_passes(ConfigFile::Manifest, &migration.text), every);
+        assert!(migration.changes[0].contains("claude, antigravity, and pi"), "{:?}", migration.changes);
+    }
+}
+
+#[test]
+fn a_schema_line_above_a_passes_list_stays_the_first_line_and_is_not_repeated() {
+    // Setup
+    let old = "#:schema ./manifest.schema.json\n# Ours.\nreview.passes = [\"/a\"]\ndefault_branch = \"trunk\"\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migrates");
+
+    // Assert
+    assert_eq!(
+        migration.text,
+        "#:schema ./manifest.schema.json\ndefault_branch = \"trunk\"\n\n# Ours.\n[review.passes]\nclaude = [\"/a\"]\n"
+    );
+}
+
+#[test]
+fn a_default_passes_list_migrates_in_a_machine_config_that_also_has_handoff_tokens() {
+    // Setup
+    let old = "[archons.smith]\nhandoff_max_tokens = 300000\n\n[defaults.review]\npasses = [\"/a\"]\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migrates");
+
+    // Assert
+    assert_eq!(migrated_passes(ConfigFile::Machine, &migration.text).claude, ["/a"]);
+    assert!(migration.text.contains("context_limit = 300000"), "{}", migration.text);
+}
+
+#[test]
+fn a_passes_list_of_anything_but_strings_is_refused_by_its_type() {
+    // Execute
+    let refused = ProjectConfig::parse("[review]\npasses = [1]\n").expect_err("a number").to_string();
+
+    // Assert
+    assert!(!refused.contains("egregore config migrate"), "{refused}");
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_passes_list_migrates_once_from_any_file_and_table_form(
+        file in proptest::sample::select(vec![ConfigFile::Machine, ConfigFile::Manifest]),
+        form in 0_usize..3,
+        steps in proptest::collection::vec("(/[a-z]{1,8}( (low|high))?|[A-Z][a-z# ]{0,12}\\.)", 0..4),
+    ) {
+        // Setup
+        let review = match file {
+            ConfigFile::Machine => "defaults.review",
+            ConfigFile::Manifest => "review",
+        };
+        let old = match form {
+            0 => format!("[{review}]\nmin_probability = 0.9\npasses = {steps:?}\n"),
+            1 => format!("{review}.min_probability = 0.9\n{review}.passes = {steps:?}\n"),
+            _ => format!("{review} = {{ min_probability = 0.9, passes = {steps:?} }}\n"),
+        };
+
+        // Execute
+        let first = migrate(file, &old).expect("first migration");
+        let second = migrate(file, &first.text).expect("second migration");
+
+        // Assert
+        let passes = migrated_passes(file, &first.text);
+        let others = if steps.iter().any(|step| step.starts_with('/')) { ReviewPasses::default().pi } else { steps.clone() };
+        proptest::prop_assert_eq!(&passes.claude, &steps);
+        proptest::prop_assert_eq!(&passes.pi, &others);
+        proptest::prop_assert_eq!(&passes.antigravity, &others);
+        proptest::prop_assert_eq!(second.text, first.text);
+        proptest::prop_assert!(second.changes.is_empty(), "{:?}", second.changes);
     }
 }

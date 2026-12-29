@@ -94,7 +94,7 @@ fn explained_keys(file: ConfigFile, dotted: &str) -> Vec<String> {
 fn explain_finds_a_key_under_a_name_the_file_chooses() {
     // Execute
     let path = explain(ConfigFile::Machine, "projects.\"acme/app\".path");
-    let passes = explain(ConfigFile::Manifest, "review.passes");
+    let passes = explain(ConfigFile::Manifest, "review.passes.claude");
     let auto_merge = explain(ConfigFile::Manifest, "review.auto_merge");
     let unknown = explain(ConfigFile::Machine, "review.passes");
 
@@ -102,7 +102,7 @@ fn explain_finds_a_key_under_a_name_the_file_chooses() {
     let [path] = path.as_slice() else { panic!("one projects path, got {path:?}") };
     assert_eq!(path.key, "projects.<name>.path");
     assert_eq!(path.kind, "string");
-    let [passes] = passes.as_slice() else { panic!("one review passes, got {passes:?}") };
+    let [passes] = passes.as_slice() else { panic!("one list of steps, got {passes:?}") };
     assert_eq!(passes.default.as_deref(), Some("[\"/simplify\",\"/code-review medium\"]"));
     assert_eq!(passes.kind, "list of strings");
     let [auto_merge] = auto_merge.as_slice() else { panic!("one auto merge, got {auto_merge:?}") };
