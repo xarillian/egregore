@@ -3,18 +3,18 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::aeon::is_aeon_terminal;
 use crate::daemon::effect::{Intent, MessagePurpose};
-use crate::daemon::implementing_agent::{ImplementingAgent, innermost_checkout};
+use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::roles::{PoolEntry, Role};
+use crate::daemon::work_state::Condition;
 use crate::daemon::world::MODEL_LABEL;
-use crate::daemon::world::{HARNESS_LABEL, ProjectWorld, REPO_LABEL, STAGE_LABEL, WorldView};
-use crate::daemon::{ActiveHarnessState, DaemonConfig, WaitReason, full_project_limit, harness_hold};
+use crate::daemon::world::{HARNESS_LABEL, REPO_LABEL, WorldView};
+use crate::daemon::{ActiveHarnessState, DaemonConfig, full_project_limit, harness_hold};
 use crate::fingerprint::Fingerprint;
-use crate::ports::{AgentStage, HeadCi, OpenPullRequest, RepoId, TerminalInfo};
-use crate::triage::lints::is_lint_failure;
+use crate::ports::{RepoId, TerminalInfo};
 
 /// Harness slots, role pool entry slots, and per-project runs held now, updated as a reconciler grants slots and plans
 /// launches.
@@ -84,7 +84,15 @@ impl fmt::Display for SlotUse {
 struct EntryUse {
     entry: PoolEntry,
     slots: SlotCount,
-    model_cooling: bool,
+    /// When the entry's model stops cooling down (Unix epoch seconds), while it cools.
+    model_cooling_until: Option<u64>,
+}
+
+/// The slot a message to a resting daemon agent takes.
+struct MessageSlot {
+    harness: String,
+    entry: Option<usize>,
+    repo: Option<RepoId>,
 }
 
 impl Slots {
@@ -98,7 +106,7 @@ impl Slots {
             .map(|pool| ActiveHarnessState {
                 name: pool.name.clone(),
                 slots: SlotCount::held(holders(world, &pool.name).count()),
-                cooldown_active: world.is_harness_cooling(&pool.name),
+                cooldown_until: world.harness_cooling_until(&pool.name),
             })
             .collect();
         let entries = Role::SLOT_HOLDING
@@ -106,7 +114,7 @@ impl Slots {
             .flat_map(|role| world.config.role_pool(&role))
             .map(|entry| EntryUse {
                 slots: SlotCount::held(entry_holders(world, &entry).count()),
-                model_cooling: world.is_model_cooling(&entry.harness, &entry.model),
+                model_cooling_until: world.model_cooling_until(&entry.harness, &entry.model),
                 entry,
             })
             .collect();
@@ -136,33 +144,42 @@ impl Slots {
     ///
     /// # Errors
     ///
-    /// Returns why the message has to wait: the project already runs its `max_concurrent`, the harness is full or
-    /// cooling down, or the agent's entry is full or its model is cooling down. Nothing is taken then.
+    /// Returns why the message has to wait. Nothing is taken then.
     fn grant(&mut self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Result<(), HoldReason> {
+        if let Some(slot) = self.message_slot(world, terminal)? {
+            self.hold(SlotClaim::Held, &slot.harness, slot.entry, slot.repo.as_ref());
+        }
+        Ok(())
+    }
+
+    /// Returns why a message to the resting agent in `terminal` waits, taking nothing: the project already runs its
+    /// `max_concurrent`, the harness is full or cooling down, or the agent's entry is full or its model is cooling down.
+    fn message_hold(&self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<HoldReason> {
+        self.message_slot(world, terminal).err()
+    }
+
+    fn message_slot(&self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Result<Option<MessageSlot>, HoldReason> {
         let Some(pool) = terminal.labels.get(HARNESS_LABEL).and_then(|h| world.config.harness(h)) else {
-            return Ok(());
+            return Ok(None);
         };
         let repo = terminal.labels.get(REPO_LABEL).and_then(|slug| RepoId::parse(slug).ok());
         if let Some(limit) = repo.as_ref().and_then(|repo| full_project_limit(world.config, &self.repo_counts, repo)) {
             return Err(HoldReason::ProjectFull { limit });
         }
-        if let Some(reason) = harness_hold(world.config, &self.harnesses, pool, world.snapshot.current_hour) {
-            return Err(reason);
-        }
+        let hour = world.snapshot.current_hour;
         let entry = self.entries.iter().position(|used| used.entry.runs(terminal));
-        if let Some(reason) =
-            entry.and_then(|index| self.entries[index].hold(world.config, world.snapshot.current_hour))
-        {
+        let harness = harness_hold(world.config, &self.harnesses, pool, hour);
+        let entry_hold = entry.and_then(|index| self.entries[index].hold(world.config, hour));
+        if let Some(reason) = later_hold(harness, entry_hold) {
             return Err(reason);
         }
-        self.hold(SlotClaim::Held, &pool.name, entry, repo.as_ref());
-        Ok(())
+        Ok(Some(MessageSlot { harness: pool.name.clone(), entry, repo }))
     }
 
-    /// Decides how work carrying `fingerprint` on `branch` reaches its agent: a delivery to a ready agent, a launch in
-    /// the checkout of `branch` carrying the fingerprint on a free `implementation` entry when no agent is alive, a wait
-    /// when no entry is free, the agent stopped on an error, or `branch` is checked out without the fingerprint, or
-    /// nothing while the agent is busy or `branch` is checked out nowhere.
+    /// Decides how work carrying `fingerprint` on `branch` reaches its agent: a delivery to a ready agent, or a launch
+    /// in the checkout of `branch` carrying the fingerprint on a free `implementation` entry when no agent is alive.
+    /// Returns `None` while the work has to wait, which [`Slots::hand_over_hold`] explains, or while `branch` is checked
+    /// out nowhere.
     pub(crate) fn hand_over<'a>(
         &mut self,
         world: &WorldView<'a>,
@@ -170,23 +187,38 @@ impl Slots {
         fingerprint: &Fingerprint,
         branch: &str,
     ) -> Option<BranchHandover<'a>> {
-        match world.fingerprinted_agent(fingerprint) {
-            ImplementingAgent::Ready(terminal) => Some(BranchHandover::Deliver(terminal)),
-            ImplementingAgent::Absent => {
-                let checkout = match world.launch_checkout(repo, fingerprint, branch) {
-                    Ok(checkout) => checkout?.path.clone(),
-                    Err(reason) => return Some(BranchHandover::Wait(reason)),
-                };
-                Some(match self.take(world, Role::Implementation, repo) {
-                    Ok(entry) => BranchHandover::Launch(checkout, entry),
-                    Err(reason) => BranchHandover::Wait(reason),
-                })
+        match reach(world, repo, fingerprint, branch).ok()?? {
+            Reach::Deliver(terminal) => Some(BranchHandover::Deliver(terminal)),
+            Reach::Launch(checkout) => {
+                let checkout = checkout?.to_path_buf();
+                let entry = self.take(world, Role::Implementation, repo).ok()?;
+                Some(BranchHandover::Launch(checkout, entry))
             }
-            ImplementingAgent::Errored(terminal) => {
-                Some(BranchHandover::Wait(WaitReason::AgentErrored { terminal: terminal.address.clone() }))
-            }
-            ImplementingAgent::Busy => None,
         }
+    }
+
+    /// Returns what keeps work carrying `fingerprint` on `branch` from reaching an agent now, taking nothing: what keeps
+    /// [`reach`] from finding one, or no slot for the resting agent or for a new one. Returns `None` while an agent
+    /// works on it, and when it can be delivered or launched.
+    pub(crate) fn hand_over_hold(
+        &self,
+        world: &WorldView<'_>,
+        repo: &RepoId,
+        fingerprint: &Fingerprint,
+        branch: &str,
+    ) -> Option<Condition> {
+        match reach(world, repo, fingerprint, branch) {
+            Err(hold) => Some(hold),
+            Ok(None) => None,
+            Ok(Some(Reach::Deliver(terminal))) => self.delivery_hold(world, terminal),
+            Ok(Some(Reach::Launch(_))) => self.launch_hold(world, Role::Implementation, repo),
+        }
+    }
+
+    /// Returns [`Condition::AgentWithoutSlot`] while a message to the resting agent in `terminal` has to wait.
+    pub(crate) fn delivery_hold(&self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Condition> {
+        let reason = self.message_hold(world, terminal)?;
+        Some(Condition::AgentWithoutSlot { terminal: terminal.address.clone(), reason })
     }
 
     /// Picks the first entry in `role`'s pool that can take work in `repo` now, and holds its slot.
@@ -194,22 +226,31 @@ impl Slots {
     /// # Errors
     ///
     /// Returns why the work waits: the project already runs its `max_concurrent`, or every entry was skipped.
-    pub(crate) fn take(&mut self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Result<PoolEntry, WaitReason> {
-        if let Some(limit) = full_project_limit(world.config, &self.repo_counts, repo) {
-            return Err(WaitReason::ProjectFull { limit });
-        }
-        let index = self.pick_index(world.config, role, world.snapshot.current_hour)?;
+    pub(crate) fn take(&mut self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Result<PoolEntry, Condition> {
+        let index = self.launch_entry(world, role, repo)?;
         let entry = self.entries[index].entry.clone();
         self.hold(SlotClaim::Held, &entry.harness, Some(index), Some(repo));
         Ok(entry)
+    }
+
+    /// Returns why [`Slots::take`] would refuse work in `repo` for `role`, taking nothing.
+    pub(crate) fn launch_hold(&self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Option<Condition> {
+        self.launch_entry(world, role, repo).err()
+    }
+
+    fn launch_entry(&self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Result<usize, Condition> {
+        if let Some(limit) = full_project_limit(world.config, &self.repo_counts, repo) {
+            return Err(Condition::ProjectFull { limit });
+        }
+        self.pick_index(world.config, role, world.snapshot.current_hour)
     }
 
     /// Returns the first entry in `role`'s pool that can take work at `hour`, holding nothing.
     ///
     /// # Errors
     ///
-    /// Returns [`WaitReason::NoFreeSlot`] naming every entry, in pool order, and why it was skipped.
-    pub(crate) fn pick(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<PoolEntry, WaitReason> {
+    /// Returns [`Condition::NoFreeSlot`] naming every entry, in pool order, and why it was skipped.
+    pub(crate) fn pick(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<PoolEntry, Condition> {
         self.pick_index(config, role, hour).map(|index| self.entries[index].entry.clone())
     }
 
@@ -219,7 +260,7 @@ impl Slots {
         self.hold(SlotClaim::Planned, &entry.harness, index, Some(repo));
     }
 
-    fn pick_index(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<usize, WaitReason> {
+    fn pick_index(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<usize, Condition> {
         let mut skipped = Vec::new();
         for (index, used) in self.entries.iter().enumerate().filter(|(_, used)| used.entry.role == role) {
             match self.entry_hold(config, used, hour) {
@@ -227,14 +268,13 @@ impl Slots {
                 Some(reason) => skipped.push(SkippedEntry { entry: used.entry.label(), reason }),
             }
         }
-        Err(WaitReason::NoFreeSlot { role, skipped })
+        Err(Condition::NoFreeSlot { role, skipped })
     }
 
     fn entry_hold(&self, config: &DaemonConfig, used: &EntryUse, hour: u8) -> Option<HoldReason> {
-        config
-            .harness(&used.entry.harness)
-            .and_then(|pool| harness_hold(config, &self.harnesses, pool, hour))
-            .or_else(|| used.hold(config, hour))
+        let pool = config.harness(&used.entry.harness);
+        let harness = pool.and_then(|pool| harness_hold(config, &self.harnesses, pool, hour));
+        later_hold(harness, used.hold(config, hour))
     }
 
     /// Counts one more slot under `claim` on `harness` and on the entry at `entry`, and one more run in `repo`.
@@ -251,13 +291,24 @@ impl Slots {
     }
 }
 
+/// Returns the harness's hold before the entry's, except that of two cooldowns the one that ends later holds the work.
+fn later_hold(harness: Option<HoldReason>, entry: Option<HoldReason>) -> Option<HoldReason> {
+    match (harness, entry) {
+        (
+            Some(HoldReason::HarnessCooling { until: harness_until, .. }),
+            Some(model @ HoldReason::ModelCooling { until, .. }),
+        ) if until > harness_until => Some(model),
+        (harness, entry) => harness.or(entry),
+    }
+}
+
 impl EntryUse {
     /// Returns why this entry takes no more work at `hour`: its model cools down, or its slots are all held or planned.
     fn hold(&self, config: &DaemonConfig, hour: u8) -> Option<HoldReason> {
         let entry = &self.entry;
         let limit = entry.slot_limit(config.schedule, hour);
-        if self.model_cooling {
-            Some(HoldReason::ModelCooling { harness: entry.harness.clone(), model: entry.model.clone() })
+        if let Some(until) = self.model_cooling_until {
+            Some(HoldReason::ModelCooling { harness: entry.harness.clone(), model: entry.model.clone(), until })
         } else {
             self.slots.full(limit).map(|slots| HoldReason::RoleFull {
                 role: entry.role.clone(),
@@ -268,33 +319,93 @@ impl EntryUse {
     }
 }
 
+/// The agent work on a branch can reach now.
+pub(crate) enum Reach<'a> {
+    /// The ready agent in this terminal.
+    Deliver(&'a TerminalInfo),
+    /// A new agent, in the checkout of the branch carrying the fingerprint, or `None` while it is checked out nowhere.
+    Launch(Option<&'a Path>),
+}
+
+/// Returns the agent that work carrying `fingerprint` on `branch` can reach, slots aside. Returns `None` while an agent
+/// works on it.
+///
+/// # Errors
+///
+/// Returns why no agent can take it: one stopped on an error, or the branch is checked out without the fingerprint.
+pub(crate) fn reach<'a>(
+    world: &WorldView<'a>,
+    repo: &RepoId,
+    fingerprint: &Fingerprint,
+    branch: &str,
+) -> Result<Option<Reach<'a>>, Condition> {
+    Ok(match world.fingerprinted_agent(fingerprint) {
+        ImplementingAgent::Ready(terminal) => Some(Reach::Deliver(terminal)),
+        ImplementingAgent::Absent => {
+            let checkout = world.launch_checkout(repo, fingerprint, branch)?;
+            Some(Reach::Launch(checkout.map(|checkout| checkout.path.as_path())))
+        }
+        ImplementingAgent::Errored(terminal) => return Err(Condition::agent_errored(world, terminal)),
+        ImplementingAgent::Busy => None,
+    })
+}
+
 /// How work on a branch reaches its implementing agent.
 pub(crate) enum BranchHandover<'a> {
     /// Deliver the work to the ready agent in this terminal through [`Slots::deliver`].
     Deliver(&'a TerminalInfo),
     /// Launch an agent in this checkout on this `implementation` entry.
     Launch(PathBuf, PoolEntry),
-    /// Wait for a later pass, since no `implementation` entry is free or the agent stopped on an error.
-    Wait(WaitReason),
 }
 
 /// Why a message to an idle agent, or a launch on one role pool entry, waits for a later pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldReason {
-    HarnessFull { harness: String, slots: SlotUse },
-    HarnessCooling { harness: String },
-    RoleFull { role: Role, entry: String, slots: SlotUse },
-    ModelCooling { harness: String, model: String },
-    ProjectFull { limit: usize },
+    HarnessFull {
+        harness: String,
+        slots: SlotUse,
+    },
+    /// `until` is when the cooldown ends (Unix epoch seconds).
+    HarnessCooling {
+        harness: String,
+        until: u64,
+    },
+    RoleFull {
+        role: Role,
+        entry: String,
+        slots: SlotUse,
+    },
+    /// `until` is when the cooldown ends (Unix epoch seconds).
+    ModelCooling {
+        harness: String,
+        model: String,
+        until: u64,
+    },
+    ProjectFull {
+        limit: usize,
+    },
+}
+
+impl HoldReason {
+    /// Returns when the hold ends (Unix epoch seconds): a cooldown's end, or `None` for a full pool or project.
+    #[must_use]
+    pub const fn until(&self) -> Option<u64> {
+        match self {
+            Self::HarnessCooling { until, .. } | Self::ModelCooling { until, .. } => Some(*until),
+            Self::HarnessFull { .. } | Self::RoleFull { .. } | Self::ProjectFull { .. } => None,
+        }
+    }
 }
 
 impl fmt::Display for HoldReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::HarnessFull { harness, slots } => write!(f, "no free {harness} slot ({slots})"),
-            Self::HarnessCooling { harness } => write!(f, "{harness} is cooling down after a rate limit"),
+            Self::HarnessCooling { harness, .. } => write!(f, "{harness} is cooling down after a rate limit"),
             Self::RoleFull { role, entry, slots } => write!(f, "no free {role} slot on {entry} ({slots})"),
-            Self::ModelCooling { harness, model } => write!(f, "{harness}/{model} is cooling down after a rate limit"),
+            Self::ModelCooling { harness, model, .. } => {
+                write!(f, "{harness}/{model} is cooling down after a rate limit")
+            }
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
         }
     }
@@ -317,76 +428,6 @@ impl fmt::Display for SkippedEntry {
             | HoldReason::ModelCooling { .. }
             | HoldReason::ProjectFull { .. }) => write!(f, "{} ({reason})", self.entry),
         }
-    }
-}
-
-/// What an idle implementing or repair agent with an open pull request waits on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitingOn {
-    Ci,
-    ReviewTriage,
-    Lints,
-    Maintainer,
-}
-
-impl fmt::Display for WaitingOn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Ci => "CI",
-            Self::ReviewTriage => "review triage",
-            Self::Lints => "Lints",
-            Self::Maintainer => "the maintainer",
-        })
-    }
-}
-
-/// Returns what `terminal` waits on, or `None` unless it is an idle or done implementing or repair agent whose branch
-/// has an open pull request.
-///
-/// Failed CI with repair attempts left counts as waiting on CI, because the daemon's repair follows once the failure
-/// settles.
-#[must_use]
-pub fn waiting_on(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<WaitingOn> {
-    let label = |key: &str| terminal.labels.get(key).map(String::as_str);
-    label(HARNESS_LABEL)?;
-    let pursues_a_pull_request =
-        [AgentStage::Implement, AgentStage::Repair].iter().any(|stage| label(STAGE_LABEL) == Some(stage.as_str()));
-    if !pursues_a_pull_request || !matches!(terminal.status_state.as_str(), "idle" | "done") {
-        return None;
-    }
-    let repo = RepoId::parse(label(REPO_LABEL)?).ok()?;
-    let checkouts = world.active_checkouts(&repo)?;
-    let branch = &innermost_checkout(&terminal.cwd, &checkouts)?.branch;
-    let project = world.project(&repo)?;
-    let pr = project.open_prs.as_ref()?.iter().find(|pr| &pr.head_ref == branch)?;
-    Some(classify(world, project, pr))
-}
-
-fn classify(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> WaitingOn {
-    // A repair of failed lints or failed CI is the agent's, until the head's attempts run out.
-    let repair = || {
-        let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-        if attempts < project.ci.max_repair_attempts { WaitingOn::Ci } else { WaitingOn::Maintainer }
-    };
-    match (&pr.ci, project.uncleared_lints(pr)) {
-        (HeadCi::Unfinished, _) => WaitingOn::Ci,
-        (_, Some(status)) if is_lint_failure(&status.verdict) && !world.awaits_reapproval(&project.repo, pr) => {
-            repair()
-        }
-        (HeadCi::Failed(_), _) if project.lints_hold_pipeline(pr) => WaitingOn::Maintainer,
-        (HeadCi::Failed(_), _) => repair(),
-        (_, Some(_)) => WaitingOn::Maintainer,
-        (_, None) => after_lints(project, pr),
-    }
-}
-
-/// Returns what a pull request whose CI passed and whose lints hold nothing up waits on.
-fn after_lints(project: &ProjectWorld, pr: &OpenPullRequest) -> WaitingOn {
-    match &pr.review_triage {
-        None => WaitingOn::ReviewTriage,
-        Some(verdict) if verdict.state == "pending" => WaitingOn::ReviewTriage,
-        Some(verdict) if verdict.passed() && !project.lints_clear(pr) => WaitingOn::Lints,
-        Some(_) => WaitingOn::Maintainer,
     }
 }
 
@@ -442,7 +483,8 @@ pub fn role_slots(world: &WorldView<'_>) -> Vec<RoleSlots> {
         let label = entry.label();
         let limit = entry.slot_limit(world.config.schedule, world.snapshot.current_hour);
         let holders = entry_holders(world, &entry).map(|t| t.address.clone()).collect();
-        let cooling = world.is_harness_cooling(&entry.harness) || world.is_model_cooling(&entry.harness, &entry.model);
+        let cooling = world.is_harness_cooling(&entry.harness)
+            || world.model_cooling_until(&entry.harness, &entry.model).is_some();
         RoleSlots::Entry { role: entry.role, entry: label, limit, holders, cooling, implicit: entry.implicit }
     });
     let aeon = world
@@ -471,24 +513,19 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::{
-        HarnessSlots, HoldReason, RoleSlots, SkippedEntry, SlotUse, Slots, WaitingOn, harness_slots, role_slots,
-        waiting_on,
-    };
+    use super::{HarnessSlots, HoldReason, RoleSlots, SkippedEntry, SlotUse, Slots, harness_slots, role_slots};
     use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE};
     use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
     use crate::daemon::reconciler::forecast_dispatch;
     use crate::daemon::roles::Role;
+    use crate::daemon::work_state::Condition;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
         WorldDiff, WorldSnapshot, WorldView,
     };
-    use crate::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, WaitReason, WaitingIssue};
+    use crate::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, WaitingIssue};
     use crate::labels::Priority;
-    use crate::ports::Mergeability;
-    use crate::ports::{
-        Checkout, CiFailure, HeadCi, IssueId, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
-    };
+    use crate::ports::{Checkout, IssueId, OpenPullRequest, RepoId, TerminalActivity, TerminalInfo};
 
     const BRANCH: &str = "egregore/issue-5";
     const WORKTREE: &str = "/repo/.agents/worktrees/issue-5";
@@ -527,39 +564,6 @@ mod tests {
             terminal.labels.insert(HARNESS_LABEL.to_owned(), harness.to_owned());
         }
         terminal
-    }
-
-    fn pull_request(ci: HeadCi, triage: Option<&str>) -> OpenPullRequest {
-        OpenPullRequest {
-            lints: None,
-            number: 50,
-            approval: crate::ports::Approval::None,
-            title: "Fix 5".to_owned(),
-            head_sha: "sha-50".to_owned(),
-            head_ref: BRANCH.to_owned(),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci,
-            review_triage: triage.map(|state| StatusVerdict {
-                state: state.to_owned(),
-                description: String::new(),
-                creator: Some("github-actions[bot]".to_owned()),
-            }),
-            body: String::new(),
-            label_actors: Vec::new(),
-            mergeable: Mergeability::Clean,
-            unresolved_threads: false,
-        }
-    }
-
-    fn failed() -> HeadCi {
-        HeadCi::Failed(CiFailure {
-            workflow_name: "CI".to_owned(),
-            run_url: String::new(),
-            run_id: None,
-            failed_at_epoch_secs: 100,
-            has_newer_run: false,
-        })
     }
 
     /// One project, its live terminals, and the ledger, as a pass sees them.
@@ -625,10 +629,6 @@ mod tests {
         fn terminal(&self, address: &str) -> &TerminalInfo {
             self.snapshot.terminals.iter().find(|t| t.address == address).expect("terminal")
         }
-
-        fn waiting_on(&self, address: &str) -> Option<WaitingOn> {
-            waiting_on(&self.view(), self.terminal(address))
-        }
     }
 
     #[test]
@@ -679,12 +679,12 @@ mod tests {
     #[test]
     fn a_cooling_harness_holds_the_message_whatever_its_free_slots() {
         let mut world = World::new(config(3), Vec::new(), vec![agent("t1", "implement", "idle")]);
-        world.ledger.cooling_harnesses.insert("claude".to_owned());
+        world.ledger.cooling_harnesses.insert("claude".to_owned(), 5_000);
         let mut slots = Slots::from_world(&world.view());
 
         let held = slots.grant(&world.view(), world.terminal("t1"));
 
-        assert_eq!(held, Err(HoldReason::HarnessCooling { harness: "claude".to_owned() }));
+        assert_eq!(held, Err(HoldReason::HarnessCooling { harness: "claude".to_owned(), until: 5_000 }));
     }
 
     #[test]
@@ -707,7 +707,7 @@ mod tests {
         // Setup
         let full =
             HoldReason::HarnessFull { harness: "claude".to_owned(), slots: SlotUse { held: 2, planned: 0, limit: 2 } };
-        let cooling = HoldReason::HarnessCooling { harness: "claude".to_owned() };
+        let cooling = HoldReason::HarnessCooling { harness: "claude".to_owned(), until: 5_000 };
         let project = HoldReason::ProjectFull { limit: 1 };
 
         // Execute
@@ -762,72 +762,10 @@ mod tests {
             let skipped = vec![skipped("pi/qwen", reason)];
             vec![WaitingIssue {
                 issue: ready(9),
-                reason: WaitReason::NoFreeSlot { role: Role::Implementation, skipped },
+                conditions: vec![Condition::NoFreeSlot { role: Role::Implementation, skipped }],
             }]
         });
         assert_eq!(waits, expected);
-    }
-
-    #[test]
-    fn an_idle_agent_whose_pull_request_runs_ci_waits_on_ci() {
-        let world =
-            World::new(config(1), vec![pull_request(HeadCi::Unfinished, None)], vec![agent("t5", "implement", "idle")]);
-
-        assert_eq!(world.waiting_on("t5"), Some(WaitingOn::Ci));
-    }
-
-    #[test]
-    fn failed_ci_waits_on_the_daemons_repair_until_the_attempts_run_out() {
-        let mut world = World::new(config(1), vec![pull_request(failed(), None)], vec![agent("t5", "repair", "done")]);
-        assert_eq!(world.waiting_on("t5"), Some(WaitingOn::Ci));
-
-        world.ledger.ci_repair_attempts.insert((green(), 50, "sha-50".to_owned()), 2);
-
-        assert_eq!(world.waiting_on("t5"), Some(WaitingOn::Maintainer));
-    }
-
-    #[test]
-    fn passing_ci_waits_on_review_triage_until_its_verdict_is_final_and_then_on_the_maintainer() {
-        let verdict = |triage| {
-            World::new(config(1), vec![pull_request(HeadCi::Passed, triage)], vec![agent("t5", "implement", "idle")])
-                .waiting_on("t5")
-        };
-
-        assert_eq!(verdict(None), Some(WaitingOn::ReviewTriage));
-        assert_eq!(verdict(Some("pending")), Some(WaitingOn::ReviewTriage));
-        assert_eq!(verdict(Some("failure")), Some(WaitingOn::Maintainer));
-        assert_eq!(verdict(Some("success")), Some(WaitingOn::Maintainer));
-    }
-
-    #[test]
-    fn a_working_agent_a_spec_agent_and_an_agent_without_an_open_pull_request_wait_on_nothing() {
-        let with_pr = World::new(
-            config(1),
-            vec![pull_request(HeadCi::Unfinished, None)],
-            vec![
-                agent("t-working", "implement", "working"),
-                agent("t-spec", "spec", "done"),
-                on_harness("t-hand", None, "idle"),
-            ],
-        );
-        let without_pr = World::new(config(1), Vec::new(), vec![agent("t5", "implement", "idle")]);
-
-        assert_eq!(with_pr.waiting_on("t-working"), None);
-        assert_eq!(with_pr.waiting_on("t-spec"), None);
-        assert_eq!(
-            with_pr.waiting_on("t-hand"),
-            None,
-            "an agent outside the daemon waits on nothing the daemon tracks"
-        );
-        assert_eq!(without_pr.waiting_on("t5"), None);
-    }
-
-    #[test]
-    fn what_an_agent_waits_on_reads_as_a_noun() {
-        let named: Vec<String> =
-            [WaitingOn::Ci, WaitingOn::ReviewTriage, WaitingOn::Maintainer].iter().map(ToString::to_string).collect();
-
-        assert_eq!(named, ["CI", "review triage", "the maintainer"]);
     }
 
     #[test]
@@ -843,7 +781,7 @@ mod tests {
             ],
         );
         world.overlay.message_terminal("t3");
-        world.ledger.cooling_harnesses.insert("claude".to_owned());
+        world.ledger.cooling_harnesses.insert("claude".to_owned(), 5_000);
 
         let slots = harness_slots(&world.view());
 
@@ -957,12 +895,15 @@ nighttime_slots = 1
         }
     }
 
-    fn only_wait(forecast: &DispatchForecast) -> &WaitReason {
+    fn only_wait(forecast: &DispatchForecast) -> &Condition {
         assert!(forecast.dispatched.is_empty(), "{forecast:?}");
         let [waiting] = forecast.waiting.as_slice() else {
             panic!("expected one waiting issue, got {forecast:?}");
         };
-        &waiting.reason
+        let [condition] = waiting.conditions.as_slice() else {
+            panic!("expected one condition, got {waiting:?}");
+        };
+        condition
     }
 
     fn skipped(entry: &str, reason: HoldReason) -> SkippedEntry {
@@ -985,17 +926,17 @@ nighttime_slots = 1
             vec![on_entry("t1", "implement", "claude", "sonnet", "working")],
         )
         .with_ready_issue(8);
-        world.ledger.cooling_harnesses.insert("pi".to_owned());
+        world.ledger.cooling_harnesses.insert("pi".to_owned(), 5_000);
 
         let forecast = world.forecast();
 
         assert_eq!(
             only_wait(&forecast),
-            &WaitReason::NoFreeSlot {
+            &Condition::NoFreeSlot {
                 role: Role::Implementation,
                 skipped: vec![
                     skipped("claude/sonnet", role_full(Role::Implementation, "claude/sonnet", 1, 1)),
-                    skipped("pi/qwen", HoldReason::HarnessCooling { harness: "pi".to_owned() }),
+                    skipped("pi/qwen", HoldReason::HarnessCooling { harness: "pi".to_owned(), until: 5_000 }),
                 ],
             }
         );
@@ -1031,11 +972,11 @@ nighttime_slots = 1
 
         assert_eq!(
             only_wait(&implementation.forecast()),
-            &WaitReason::NoFreeSlot { role: Role::Implementation, skipped: vec![skipped("pi/qwen", pi_full())] }
+            &Condition::NoFreeSlot { role: Role::Implementation, skipped: vec![skipped("pi/qwen", pi_full())] }
         );
         assert_eq!(
             only_wait(&spec.forecast()),
-            &WaitReason::NoFreeSlot { role: Role::Spec, skipped: vec![skipped("pi/qwen", pi_full())] }
+            &Condition::NoFreeSlot { role: Role::Spec, skipped: vec![skipped("pi/qwen", pi_full())] }
         );
         assert_eq!(implementation.grant("t2"), Err(pi_full()), "a message waits on the harness ceiling too");
     }
@@ -1076,11 +1017,14 @@ nighttime_slots = 1
     fn a_message_to_an_agent_whose_model_cools_down_waits() {
         let mut world =
             World::new(pools(CLAUDE_POOLS), Vec::new(), vec![on_entry("t1", "implement", "claude", "sonnet", "idle")]);
-        world.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()));
+        world.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()), 5_000);
 
         let held = world.grant("t1");
 
-        assert_eq!(held, Err(HoldReason::ModelCooling { harness: "claude".to_owned(), model: "sonnet".to_owned() }));
+        assert_eq!(
+            held,
+            Err(HoldReason::ModelCooling { harness: "claude".to_owned(), model: "sonnet".to_owned(), until: 5_000 })
+        );
     }
 
     #[test]
@@ -1100,7 +1044,7 @@ nighttime_slots = 1
     #[test]
     fn a_cooling_preferred_harness_falls_back_to_the_next_entry_in_the_pool() {
         let mut world = World::new(pools(CLAUDE_POOLS), Vec::new(), Vec::new()).with_ready_issue(8);
-        world.ledger.cooling_harnesses.insert("claude".to_owned());
+        world.ledger.cooling_harnesses.insert("claude".to_owned(), 5_000);
 
         let forecast = world.forecast();
 
@@ -1111,7 +1055,7 @@ nighttime_slots = 1
     #[test]
     fn a_cooling_preferred_model_falls_back_to_the_next_entry_in_the_pool() {
         let mut world = World::new(pools(CLAUDE_POOLS), Vec::new(), Vec::new()).with_ready_issue(8);
-        world.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()));
+        world.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()), 5_000);
 
         let forecast = world.forecast();
 
@@ -1124,7 +1068,7 @@ nighttime_slots = 1
         let mut world =
             World::new(pools(CLAUDE_POOLS), Vec::new(), vec![on_entry("t1", "implement", "pi", "qwen", "working")])
                 .with_ready_issue(8);
-        world.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()));
+        world.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()), 5_000);
 
         let reason = only_wait(&world.forecast()).to_string();
 
@@ -1151,7 +1095,7 @@ nighttime_slots = 1
                 aeon,
             ],
         );
-        world.ledger.cooling_harnesses.insert("claude".to_owned());
+        world.ledger.cooling_harnesses.insert("claude".to_owned(), 5_000);
 
         let slots = role_slots(&world.view());
 
@@ -1176,7 +1120,8 @@ nighttime_slots = 1
     #[test]
     fn a_role_full_entry_reads_as_its_role_entry_and_count() {
         let full = role_full(Role::Implementation, "claude/sonnet", 2, 2);
-        let cooling = HoldReason::ModelCooling { harness: "claude".to_owned(), model: "fable".to_owned() };
+        let cooling =
+            HoldReason::ModelCooling { harness: "claude".to_owned(), model: "fable".to_owned(), until: 5_000 };
 
         assert_eq!(full.to_string(), "no free implementation slot on claude/sonnet (2 of 2 held)");
         assert_eq!(skipped("claude/sonnet", full).to_string(), "claude/sonnet (2 of 2 held)");

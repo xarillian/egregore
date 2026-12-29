@@ -222,7 +222,7 @@ impl Reconciler for CommentHandover {
 }
 
 /// Splits `project`'s unhandled comments into skips and one batch per branch.
-fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (Vec<Intent>, Vec<CommentBatch>) {
+pub(crate) fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (Vec<Intent>, Vec<CommentBatch>) {
     let (Some(comments), Some(open_prs)) = (project.comments.as_ref(), project.open_prs.as_ref()) else {
         return (Vec::new(), Vec::new());
     };
@@ -307,10 +307,6 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> O
     Some(match slots.hand_over(world, &batch.repo, &batch.fingerprint, &batch.branch)? {
         BranchHandover::Deliver(terminal) => slots.deliver(world, terminal, MessagePurpose::Comments(Box::new(batch))),
         BranchHandover::Launch(checkout, entry) => Intent::launch_for_comments(batch, checkout, entry),
-        BranchHandover::Wait(reason) => {
-            let (repo, work) = (batch.repo.clone(), MessagePurpose::Comments(Box::new(batch)).describe());
-            Intent::launch_waiting(repo, work, reason)
-        }
     })
 }
 
@@ -378,7 +374,7 @@ mod tests {
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldDiff,
         WorldSnapshot, WorldView,
     };
-    use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
+    use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
     use crate::fingerprint::Fingerprint;
     use crate::labels::Priority;
     use crate::ports::{
@@ -571,7 +567,6 @@ mod tests {
             | Effect::RevertReadyStage { .. }
             | Effect::RecordUsageLimit(_)
             | Effect::HoldMessage(_)
-            | Effect::LaunchWaiting { .. }
             | Effect::StopAgent(_) => None,
         }
     }
@@ -750,14 +745,7 @@ mod tests {
 
         let intents = world.hand_over();
 
-        assert_eq!(
-            intents,
-            [Intent::launch_waiting(
-                repo(),
-                "1 comment on issue #86".to_owned(),
-                WaitReason::AgentErrored { terminal: "t-err".to_owned() }
-            )]
-        );
+        assert_eq!(intents, []);
     }
 
     #[test]
@@ -810,20 +798,9 @@ mod tests {
             vec![agent("t-other", "/elsewhere", "working")],
         );
 
-        let waits: Vec<String> = world
-            .hand_over()
-            .into_iter()
-            .map(|intent| {
-                let Effect::LaunchWaiting { work, reason } = intent.effect else {
-                    panic!("expected a launch wait, got {intent:?}");
-                };
-                format!("{work}: {reason}")
-            })
-            .collect();
-        assert_eq!(
-            waits,
-            ["1 comment on issue #86: no free implementation slot: claude/sonnet (no free claude slot (1 of 1 held))"]
-        );
+        let intents = world.hand_over();
+
+        assert_eq!(intents, []);
         assert_eq!(world.view().pending_comment_floor(&repo()), Some(500));
     }
 

@@ -4,7 +4,7 @@ use std::fmt;
 
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::comment_handover::AgentMarker;
-use egregore_factory_rules::daemon::reconciler::handover_issue;
+use egregore_factory_rules::daemon::work_state::Condition;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -30,7 +30,7 @@ pub struct SpecReviewProject {
 }
 
 /// Lists the specs of `projects` that wait for the aeon or the operator to rule on them, oldest first, from the
-/// hand-overs the daemon last saw waiting.
+/// issues the daemon last saw waiting for that ruling.
 ///
 /// # Errors
 ///
@@ -40,9 +40,13 @@ pub fn pending_spec_reviews(
     specs: &dyn SpecStore,
     projects: &[SpecReviewProject],
 ) -> Result<Vec<PendingSpecReview>> {
+    let reviews =
+        [Condition::SpecWithAeon, Condition::NoLiveAeon, Condition::SpecWithOperator].map(|condition| condition.name());
     let mut pending = Vec::new();
     for SpecReviewProject { repo, tracker } in projects {
-        for issue in ledger.waits(repo)?.iter().filter_map(|wait| handover_issue(&wait.work, *tracker)) {
+        let waits = ledger.waits(repo)?;
+        let waiting = waits.iter().filter(|wait| reviews.contains(&wait.condition.as_str()));
+        for issue in waiting.filter_map(|wait| IssueId::parse_for_tracker(&wait.work, *tracker).ok()) {
             let Some(spec) = specs.latest_spec(repo, &issue, None)? else { continue };
             let review = specs.spec_review(&spec)?;
             if !matches!(review, SpecReview::Ruled(_)) {

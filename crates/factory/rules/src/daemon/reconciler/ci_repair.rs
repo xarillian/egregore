@@ -1,17 +1,19 @@
 use std::collections::BTreeSet;
 
+use crate::config::CiConfig;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
+use crate::daemon::work_state::{Condition, Repair};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::daemon::{CiRepairCandidate, FailedLints, WaitReason};
-use crate::ports::{HeadCi, OpenPullRequest, RepoId};
+use crate::daemon::{CiRepairCandidate, FailedLints};
+use crate::ports::{CommitStatus, HeadCi, OpenPullRequest, RepoId};
 use crate::triage::lints::{LINTS, is_lint_failure};
 
 use super::Reconciler;
 
-/// Reconciles open pull requests whose head CI failure has outlived the grace period.
+/// Reconciles open pull requests whose head CI or lint failure has outlived the grace period.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CiRepair;
 
@@ -26,20 +28,16 @@ impl Reconciler for CiRepair {
             world.snapshot.projects.iter().flat_map(|project| due_repairs(world, project, &busy)).collect();
         let mut ready_messages = Vec::new();
         let mut cold_launches = Vec::new();
-        let mut intents = Vec::new();
         for candidate in repairs {
             match world.fingerprinted_agent(&candidate.fingerprint) {
                 ImplementingAgent::Ready(terminal) => ready_messages.push((candidate, terminal)),
                 ImplementingAgent::Absent => cold_launches.push(candidate),
-                ImplementingAgent::Errored(terminal) => {
-                    let reason = WaitReason::AgentErrored { terminal: terminal.address.clone() };
-                    intents.push(repair_waiting(candidate, reason));
-                }
-                ImplementingAgent::Busy => {}
+                ImplementingAgent::Errored(_) | ImplementingAgent::Busy => {}
             }
         }
 
         let mut slots = Slots::from_world(world);
+        let mut intents = Vec::new();
         let mut messaged_terminals = BTreeSet::new();
         let mut claimed_branches = BTreeSet::new();
 
@@ -62,52 +60,12 @@ impl Reconciler for CiRepair {
                     Ok((checkout.map(|c| c.path.clone()), entry))
                 },
             );
-            intents.push(match planned {
-                Ok((checkout, entry)) => Intent::repair_ci(candidate, checkout, entry),
-                Err(reason) => repair_waiting(candidate, reason),
-            });
+            if let Ok((checkout, entry)) = planned {
+                intents.push(Intent::repair_ci(candidate, checkout, entry));
+            }
         }
         intents
     }
-}
-
-/// Returns the fingerprinted pull requests in `project` whose head CI or lints failed long enough ago to repair: the
-/// failure outlived the project's repair delay with no newer run, no agent works on the branch, and the head has attempts
-/// left, which failed lints and failed CI share. A failed review triage run is never repaired.
-fn due_repairs(
-    world: &WorldView<'_>,
-    project: &ProjectWorld,
-    busy: &BTreeSet<(RepoId, String)>,
-) -> Vec<CiRepairCandidate> {
-    let (Some(open_prs), Some(_checkouts)) = (project.open_prs.as_ref(), project.checkouts.as_ref()) else {
-        return Vec::new();
-    };
-    let min_age_secs = project.ci.repair_delay_minutes.saturating_mul(60);
-    open_prs
-        .iter()
-        .filter_map(|pr| {
-            let failed = failed_check(world, project, pr)?;
-            let fingerprint = world.pr_fingerprint(&project.repo, pr)?;
-            let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-            let due = attempts < project.ci.max_repair_attempts
-                && !busy.contains(&(project.repo.clone(), pr.head_ref.clone()))
-                && world.snapshot.now_epoch_secs >= failed.at_epoch_secs.saturating_add(min_age_secs);
-            due.then(|| CiRepairCandidate {
-                repo: project.repo.clone(),
-                pr_number: pr.number,
-                title: pr.title.clone(),
-                head_sha: pr.head_sha.clone(),
-                head_ref: pr.head_ref.clone(),
-                workflow_name: failed.workflow_name,
-                run_url: failed.run_url,
-                run_id: failed.run_id,
-                failed_at_epoch_secs: failed.at_epoch_secs,
-                attempt: attempts.saturating_add(1),
-                fingerprint: fingerprint.clone(),
-                lints: failed.lints,
-            })
-        })
-        .collect()
 }
 
 /// The check on a pull request's head that CI repair hands to an agent.
@@ -119,43 +77,124 @@ struct FailedCheck {
     lints: Option<FailedLints>,
 }
 
-/// Returns the check to repair on `pr`'s head: failed lints first, or else a failed CI run with no newer one.
+/// Returns when the repair of `failed` starts (Unix epoch seconds): once it has stood for the project's repair delay.
+fn repair_starts_at(ci: &CiConfig, failed: &FailedCheck) -> u64 {
+    failed.at_epoch_secs.saturating_add(ci.repair_delay_minutes.saturating_mul(60))
+}
+
+/// Returns the repair `pr`'s failed lints or failed CI is due, or what holds it. `None` when neither has a failure on
+/// its head that a repair takes.
 ///
-/// Failed lints wait a pass when their report could not be read, and are left to the maintainer on a head that awaits
-/// reapproval, since an earlier approval cleared them. A GitLab pipeline that the lints keep from passing is left alone.
-fn failed_check(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Option<FailedCheck> {
+/// A repair is due once the failure outlived the project's repair delay with no newer run, no agent works on the
+/// branch, and the head has attempts left, which failed lints and failed CI share. A failed review triage run is never
+/// repaired.
+pub(crate) fn ci_repair(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+    busy: &BTreeSet<(RepoId, String)>,
+) -> Option<Result<CiRepairCandidate, Condition>> {
+    let failed = failed_check(world, project, pr)?;
+    Some(repair_of(world, project, pr, failed, busy))
+}
+
+/// Returns the check to repair on `pr`'s head, failed lints before failed CI, or what keeps a failed one from repair.
+///
+/// Failed lints are left to the maintainer on a head that awaits reapproval, since an earlier approval cleared them. A
+/// GitLab pipeline that the lints keep from passing is left alone.
+fn failed_check(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+) -> Option<Result<FailedCheck, Condition>> {
     match project.uncleared_lints(pr) {
         Some(status) if is_lint_failure(&status.verdict) && !world.awaits_reapproval(&project.repo, pr) => {
-            let report = project.lint_reports.as_ref()?.get(&pr.number)?.clone();
-            Some(FailedCheck {
-                workflow_name: LINTS.to_owned(),
-                run_url: status.target_url.clone(),
-                run_id: None,
-                at_epoch_secs: status.created_at_epoch_secs,
-                lints: Some(FailedLints { description: status.verdict.description.clone(), report }),
-            })
+            Some(Ok(failed_lints(project, pr, status)))
         }
         Some(_) | None if project.lints_hold_pipeline(pr) => None,
         Some(_) | None => failed_run(&pr.ci),
     }
 }
 
-fn failed_run(ci: &HeadCi) -> Option<FailedCheck> {
+fn failed_lints(project: &ProjectWorld, pr: &OpenPullRequest, status: &CommitStatus) -> FailedCheck {
+    let report = project.lint_reports.as_ref().and_then(|reports| reports.get(&pr.number)).cloned().flatten();
+    FailedCheck {
+        workflow_name: LINTS.to_owned(),
+        run_url: status.target_url.clone(),
+        run_id: None,
+        at_epoch_secs: status.created_at_epoch_secs,
+        lints: Some(FailedLints { description: status.verdict.description.clone(), report }),
+    }
+}
+
+fn failed_run(ci: &HeadCi) -> Option<Result<FailedCheck, Condition>> {
     let HeadCi::Failed(failure) = ci else {
         return None;
     };
-    let repairable = !failure.workflow_name.eq_ignore_ascii_case("review triage") && !failure.has_newer_run;
-    repairable.then(|| FailedCheck {
+    if failure.workflow_name.eq_ignore_ascii_case("review triage") {
+        return Some(Err(Condition::HeldByReviewTriage { reason: failure.run_url.clone() }));
+    }
+    if failure.has_newer_run {
+        return Some(Err(Condition::Ci));
+    }
+    Some(Ok(FailedCheck {
         workflow_name: failure.workflow_name.clone(),
         run_url: failure.run_url.clone(),
         run_id: failure.run_id,
         at_epoch_secs: failure.failed_at_epoch_secs,
         lints: None,
+    }))
+}
+
+fn repair_of(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+    failed: Result<FailedCheck, Condition>,
+    busy: &BTreeSet<(RepoId, String)>,
+) -> Result<CiRepairCandidate, Condition> {
+    let fingerprint = world.pr_fingerprint(&project.repo, pr).ok_or(Condition::NoFingerprint)?;
+    let failed = failed?;
+    let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
+    let starts_at = repair_starts_at(&project.ci, &failed);
+    if busy.contains(&(project.repo.clone(), pr.head_ref.clone())) {
+        return Err(Condition::FixingCi);
+    }
+    if attempts >= project.ci.max_repair_attempts {
+        return Err(Condition::RepairAttemptsUsedUp { repair: Repair::Ci, attempts: u64::from(attempts) });
+    }
+    if world.snapshot.now_epoch_secs < starts_at {
+        return Err(Condition::CiRepairDelay { starts_at });
+    }
+    Ok(CiRepairCandidate {
+        repo: project.repo.clone(),
+        pr_number: pr.number,
+        title: pr.title.clone(),
+        head_sha: pr.head_sha.clone(),
+        head_ref: pr.head_ref.clone(),
+        workflow_name: failed.workflow_name,
+        run_url: failed.run_url,
+        run_id: failed.run_id,
+        failed_at_epoch_secs: failed.at_epoch_secs,
+        attempt: attempts.saturating_add(1),
+        fingerprint: fingerprint.clone(),
+        lints: failed.lints,
     })
 }
 
-/// Logs that the repair of `candidate` waits for a later pass because of `reason`.
-fn repair_waiting(candidate: CiRepairCandidate, reason: WaitReason) -> Intent {
-    let repo = candidate.repo.clone();
-    Intent::launch_waiting(repo, MessagePurpose::CiRepair(Box::new(candidate)).describe(), reason)
+/// Returns the fingerprinted pull requests in `project` whose head is due a repair. A repair of failed lints waits a
+/// pass when their report could not be read.
+fn due_repairs(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    busy: &BTreeSet<(RepoId, String)>,
+) -> Vec<CiRepairCandidate> {
+    let (Some(open_prs), Some(_checkouts)) = (project.open_prs.as_ref(), project.checkouts.as_ref()) else {
+        return Vec::new();
+    };
+    let report_read = |candidate: &CiRepairCandidate| {
+        let reports = project.lint_reports.as_ref();
+        candidate.lints.is_none() || reports.is_some_and(|reports| reports.contains_key(&candidate.pr_number))
+    };
+    open_prs.iter().filter_map(|pr| ci_repair(world, project, pr, busy)?.ok()).filter(report_read).collect()
 }

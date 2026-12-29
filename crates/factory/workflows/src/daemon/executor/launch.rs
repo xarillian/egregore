@@ -408,7 +408,7 @@ impl Executor<'_> {
 
     pub(super) fn record_cooldown(&self, harness: &str, until: u64, overlay: &mut PassOverlay) -> Outcome<()> {
         attempt("record harness cooldown", self.deps.runtime_state.set_harness_cooldown(harness, until))?;
-        overlay.cool_down(harness);
+        overlay.cool_down(harness, until);
         Ok(())
     }
 

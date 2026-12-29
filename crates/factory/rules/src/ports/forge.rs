@@ -456,6 +456,14 @@ pub struct BranchUpdate {
     pub prior_approval: Approval,
 }
 
+impl BranchUpdate {
+    /// Returns whether `pr` is the updated pull request and its head has moved since the update was asked for.
+    #[must_use]
+    pub fn has_landed_on(&self, pr: &OpenPullRequest) -> bool {
+        self.pr_number == pr.number && self.old_head_sha != pr.head_sha
+    }
+}
+
 /// Pull or merge request closed or merged since the previous mirror cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedPullRequest {
