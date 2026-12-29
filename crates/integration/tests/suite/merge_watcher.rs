@@ -580,7 +580,7 @@ fn gitlab(pr: &Shared) -> TestResult<(MockServer, GitLabAdapter)> {
             ("PUT", GITLAB_REBASE) => (202, r#"{"rebase_in_progress":true}"#.to_owned()),
             ("GET", p) if p.contains("/pipelines?") => (
                 200,
-                serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
+                serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
                     .to_string(),
             ),
             ("GET", p)

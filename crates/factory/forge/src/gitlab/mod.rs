@@ -24,7 +24,7 @@ use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::PickupFilter;
 
 use egregore_factory_rules::ports::{
-    CiFailure, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, StatusSource, StatusVerdict,
+    CiFailure, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, RunOutcome, StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
@@ -263,20 +263,37 @@ impl GitLabAdapter {
         else {
             return Ok(HeadCi::Unfinished);
         };
-        match latest.status.as_str() {
-            "success" => Ok(HeadCi::Passed),
-            "failed" | "canceled" => {
-                let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
-                Ok(HeadCi::Failed(CiFailure {
-                    workflow_name: "CI".to_owned(),
-                    run_url: latest.web_url,
-                    run_id: None,
-                    failed_at_epoch_secs,
-                    has_newer_run,
-                }))
-            }
-            other => Ok(HeadCi::Other(other.to_owned())),
+        if self.pipeline_outcome(sha, &latest)? == Some(RunOutcome::Passed) {
+            return Ok(HeadCi::Passed);
         }
+        let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
+        Ok(HeadCi::Failed(CiFailure {
+            workflow_name: "CI".to_owned(),
+            run_url: latest.web_url,
+            run_id: None,
+            failed_at_epoch_secs,
+            has_newer_run,
+        }))
+    }
+
+    /// Returns whether `pipeline` on commit `sha` passed or failed, and `None` when it ended another way or still runs.
+    /// A pipeline that only a `Review triage` hold failed counts as passed.
+    fn pipeline_outcome(&self, sha: &str, pipeline: &GitLabPipeline) -> Result<Option<RunOutcome>> {
+        match pipeline.status.as_str() {
+            "success" => Ok(Some(RunOutcome::Passed)),
+            "failed" if self.failed_only_on_review_triage(sha, pipeline.id)? => Ok(Some(RunOutcome::Passed)),
+            "failed" => Ok(Some(RunOutcome::Failed)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Returns whether a `Review triage` status is all that failed pipeline `id` on commit `sha`. GitLab lists the
+    /// statuses posted on a pipeline among its jobs, and fails the pipeline on either.
+    fn failed_only_on_review_triage(&self, sha: &str, id: u64) -> Result<bool> {
+        let path = format!("/projects/{}/repository/commits/{sha}/statuses?pipeline_id={id}", self.encoded_project());
+        let jobs: Vec<GitLabCommitStatus> = self.rest_pages(&path)?;
+        let mut failed = jobs.iter().filter(|job| job.fails_its_pipeline()).peekable();
+        Ok(failed.peek().is_some() && failed.all(|job| job.name == REVIEW_TRIAGE))
     }
 
     fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {

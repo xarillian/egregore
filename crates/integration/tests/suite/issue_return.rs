@@ -313,7 +313,7 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
     match (req.method.as_str(), path) {
         ("GET", p) if p.starts_with("/pipelines?") => (
             200,
-            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }]).to_string(),
+            serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }]).to_string(),
         ),
         ("GET", p) if p.starts_with("/issues?state=opened&labels=") => {
             let carries = scene.labels.iter().any(|name| p.contains(&name.replace(':', "%3A")));

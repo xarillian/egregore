@@ -4,9 +4,12 @@
 
 use crate::support::TestResult;
 use crate::support::pickup_fakes::FakeIssue;
-use crate::support::repair_factory::{Factory, Fault, Forge, HEAD_SHA, RUN_URL, ServedPullRequest, minted};
+use crate::support::repair_factory::{Factory, Fault, Forge, HEAD_SHA, HOLD, RUN_URL, ServedPullRequest, minted};
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
-use egregore_factory_rules::ports::{LedgerStore, RepoId, WorktreeManager};
+use egregore_factory_rules::ports::{
+    LedgerStore, RepoId, StateStore as _, TriageVerdict, TriageVerdictRecord, WorktreeManager,
+};
+use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
 #[test]
@@ -175,6 +178,41 @@ fn a_red_gitlab_merge_request_reaches_the_agent_carrying_its_fingerprint() -> Te
     assert!(sends[0].starts_with("t40 "), "{}", sends[0]);
     assert!(sends[0].contains(RUN_URL), "{}", sends[0]);
     assert_eq!(factory.launches()?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn a_gitlab_head_that_review_triage_holds_gets_a_repair_only_when_a_job_of_its_own_failed() -> TestResult {
+    // Setup
+    let (factory, fingerprint) = Factory::fingerprinted_on(Forge::GitLab, "ci-gitlab-held", 40, "egregore/issue-40")?;
+    let wt = factory.add_worktree("issue-40", "egregore/issue-40", &fingerprint)?;
+    factory.set_terminals(&[("t40", &wt, "idle", Some(&fingerprint))])?;
+    let ledger = factory.ledger()?;
+    let acme = RepoId::parse("acme/app")?;
+    ledger.record_triage_verdict(&TriageVerdictRecord {
+        repo: acme.clone(),
+        verdict: TriageVerdict::Review {
+            number: 40,
+            head_sha: HEAD_SHA.to_owned(),
+            conclusion: CheckConclusion::ActionRequired,
+            description: HOLD.to_owned(),
+        },
+        reasons: Vec::new(),
+        classifiers: Vec::new(),
+    })?;
+
+    // Execute
+    factory.fail_gitlab_jobs(&[REVIEW_TRIAGE]);
+    let held = factory.pass(&ledger, 2)?;
+    let attempts_on_the_hold = ledger.ci_repair_attempts(&acme, 40, HEAD_SHA)?;
+    let states: Vec<_> = ledger.changes_after(0)?.into_iter().filter_map(|change| change.entry.new).collect();
+    factory.fail_gitlab_jobs(&["test", REVIEW_TRIAGE]);
+    let held_and_failed = factory.pass(&ledger, 2)?;
+
+    // Assert
+    assert_eq!((held.repaired_prs, attempts_on_the_hold), (vec![], 0));
+    assert!(states.contains(&format!("review triage holds it: {HOLD}")), "{states:?}");
+    assert_eq!(held_and_failed.repaired_prs, [40], "{:?}", factory.log_messages()?);
     Ok(())
 }
 

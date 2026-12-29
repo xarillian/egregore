@@ -1,4 +1,4 @@
-use egregore_factory_rules::ports::Mergeability;
+use egregore_factory_rules::ports::{HeadCi, Mergeability};
 
 use super::GitLabOpenMr;
 
@@ -194,10 +194,10 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
             r#"[{"action":"add","label":{"name":"bug"},"user":{"username":"alice","bot":false},"created_at":"2026-12-13T01:00:00Z"}]"#,
         ),
         ("GET", p) if p.starts_with("/projects/acme%2Fapp/pipelines?sha=head-5") => {
-            MockResponse::json(200, r#"[{"status":"success","web_url":"http://gl/p/1","created_at":"2026-12-13T01:00:00Z"}]"#)
+            MockResponse::json(200, r#"[{"id":1,"status":"success","web_url":"http://gl/p/1","created_at":"2026-12-13T01:00:00Z"}]"#)
         }
         ("GET", p) if p.starts_with("/projects/acme%2Fapp/pipelines?ref=main") => {
-            MockResponse::json(200, r#"[{"status":"failed","web_url":"http://gl/p/fail","created_at":"2026-12-13T01:00:00Z"}]"#)
+            MockResponse::json(200, r#"[{"id":1,"status":"failed","web_url":"http://gl/p/fail","created_at":"2026-12-13T01:00:00Z"}]"#)
         }
         ("GET", p) if p.starts_with("/projects/acme%2Fapp/merge_requests?source_branch=feat%2Fmerged") => {
             MockResponse::json(
@@ -265,14 +265,16 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
 }
 
 #[test]
-fn finished_workflow_runs_keeps_the_merge_request_pipelines_that_passed_or_failed() {
+fn finished_workflow_runs_keeps_the_pipelines_that_passed_or_failed_and_a_hold_alone_counts_as_a_pass() {
     // Setup
     use crate::testing::open_pull_request;
     use egregore_factory_rules::ports::{CodeForge as _, FinishedRun, RepoId, RunOutcome};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
 
-    let pipeline = |status: &str, updated_at: Option<&str>| {
+    let (failed_by_a_job, failed_by_the_hold) = (1, 2);
+    let pipeline = |id: u64, status: &str, updated_at: Option<&str>| {
         serde_json::json!({
+            "id": id,
             "sha": "sha-7",
             "status": status,
             "web_url": "https://gl.example/p/1",
@@ -282,15 +284,28 @@ fn finished_workflow_runs_keeps_the_merge_request_pipelines_that_passed_or_faile
     };
     let ended_at = Some("2026-12-05T16:01:00Z");
     let pipelines = serde_json::json!([
-        pipeline("failed", ended_at),
-        pipeline("success", None),
-        pipeline("canceled", ended_at),
-        pipeline("skipped", ended_at),
-        pipeline("running", ended_at),
+        pipeline(failed_by_a_job, "failed", ended_at),
+        pipeline(failed_by_the_hold, "failed", ended_at),
+        pipeline(3, "success", None),
+        pipeline(4, "canceled", ended_at),
+        pipeline(5, "skipped", ended_at),
+        pipeline(6, "running", ended_at),
     ])
     .to_string();
+    let failed = |name: &str| {
+        let status = serde_json::json!({
+            "id": 1,
+            "name": name,
+            "status": "failed",
+            "created_at": "2026-12-05T16:01:00Z",
+        });
+        serde_json::json!([status]).to_string()
+    };
+    let (job, hold) = (failed("test"), failed("Review triage"));
     let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
         "/projects/acme%2Fapp/merge_requests/7/pipelines?per_page=100" => MockResponse::json(200, pipelines.clone()),
+        path if path.contains("/commits/sha-7/statuses?pipeline_id=1&") => MockResponse::json(200, job.clone()),
+        path if path.contains("/commits/sha-7/statuses?pipeline_id=2&") => MockResponse::json(200, hold.clone()),
         path => MockResponse::text(404, format!("unhandled {path}")),
     })
     .expect("server");
@@ -309,5 +324,82 @@ fn finished_workflow_runs_keeps_the_merge_request_pipelines_that_passed_or_faile
         started_at_epoch_secs: at,
         finished_at_epoch_secs,
     };
-    assert_eq!(finished, [ended(RunOutcome::Failed, at + 60), ended(RunOutcome::Passed, at)]);
+    assert_eq!(
+        finished,
+        [ended(RunOutcome::Failed, at + 60), ended(RunOutcome::Passed, at + 60), ended(RunOutcome::Passed, at)]
+    );
+}
+
+/// Returns the CI state of a merge request whose head has one failed pipeline, which GitLab lists with `jobs`.
+fn ci_of_failed_pipeline(jobs: &serde_json::Value) -> HeadCi {
+    use egregore_factory_rules::ports::{CodeForge as _, RepoId};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let merge_requests = serde_json::json!([{
+        "iid": 7,
+        "title": "Seven",
+        "sha": "sha-7",
+        "source_branch": "egregore/issue-7",
+        "merge_status": "can_be_merged",
+    }])
+    .to_string();
+    let pipelines = serde_json::json!([{
+        "id": 31,
+        "status": "failed",
+        "web_url": "https://gl.example/p/31",
+        "created_at": "2026-12-05T16:00:00Z",
+    }])
+    .to_string();
+    let jobs = jobs.to_string();
+    let server = MockHttpServer::with_handler(move |req| {
+        let body = match req.path.as_str() {
+            path if path.starts_with("/projects/acme%2Fapp/merge_requests?state=opened") => merge_requests.clone(),
+            path if path.starts_with("/projects/acme%2Fapp/pipelines?sha=sha-7") => pipelines.clone(),
+            path if path.starts_with("/projects/acme%2Fapp/repository/commits/sha-7/statuses?pipeline_id=31") => {
+                jobs.clone()
+            }
+            _ => "[]".to_owned(),
+        };
+        MockResponse::json(200, body)
+    })
+    .expect("server");
+    let adapter =
+        super::GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), server.base_url(), "tok");
+    adapter.list_open_pull_requests().expect("open merge requests").remove(0).ci
+}
+
+#[test]
+fn a_failed_pipeline_passes_ci_only_when_the_review_triage_hold_is_all_that_failed_it() {
+    // Setup
+    let job = |name: &str, status: &str, allow_failure: bool| {
+        serde_json::json!({
+            "id": 1,
+            "name": name,
+            "status": status,
+            "allow_failure": allow_failure,
+            "created_at": "2026-12-05T16:01:00Z",
+        })
+    };
+    let hold = job("Review triage", "failed", false);
+    let held = [
+        serde_json::json!([job("test", "success", false), hold]),
+        serde_json::json!([job("audit", "failed", true), hold]),
+    ];
+    let failed_by_a_job = [
+        serde_json::json!([job("test", "failed", false)]),
+        serde_json::json!([job("test", "failed", false), hold]),
+        serde_json::json!([job("test", "canceled", false), hold]),
+        serde_json::json!([job("Lints", "failed", false), hold]),
+    ];
+    let failed_before_any_job_ran = serde_json::json!([]);
+
+    // Execute
+    let held = held.each_ref().map(ci_of_failed_pipeline);
+    let failed_by_a_job = failed_by_a_job.each_ref().map(ci_of_failed_pipeline);
+    let failed_before_any_job_ran = ci_of_failed_pipeline(&failed_before_any_job_ran);
+
+    // Assert
+    assert_eq!(held, [HeadCi::Passed, HeadCi::Passed]);
+    assert!(failed_by_a_job.iter().all(|ci| matches!(ci, HeadCi::Failed(_))), "{failed_by_a_job:?}");
+    assert!(matches!(failed_before_any_job_ran, HeadCi::Failed(_)), "{failed_before_any_job_ran:?}");
 }

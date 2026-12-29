@@ -20,9 +20,9 @@ use egregore_factory_rules::daemon::reconciler::delayed_ci_failures;
 use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
-    HeadReview, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld, Resource,
-    ResourceSet, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
-    watched_state,
+    FailedJudgement, HeadReview, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld,
+    Resource, ResourceSet, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot,
+    WorldView, watched_state,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, QueuedIssue};
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -899,7 +899,7 @@ fn handled_comments(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<B
 struct PullRequestLedger {
     ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
-    failed_judgements: BTreeMap<(RepoId, u64, String), u64>,
+    failed_judgements: BTreeMap<(RepoId, u64, String), FailedJudgement>,
     returns: BTreeMap<(RepoId, u64), u64>,
     pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
     handed_over_verdicts: BTreeMap<(RepoId, u64, String), StatusVerdict>,
@@ -943,8 +943,9 @@ impl PullRequestLedger {
             let key = failed_judgement_key(repo, pr.number, &pr.head_sha);
             let judged =
                 deps.check(Some(repo), "read judgements", deps.ledger.applied_effects(key.kind, &key.subject))?;
-            let failed = judged.iter().find(|effect| effect.event == key.event);
-            self.failed_judgements.extend(failed.map(|effect| (head.clone(), effect.applied_at)));
+            let failed = judged.into_iter().find(|effect| effect.event == key.event);
+            let failed = failed.map(|effect| FailedJudgement { failed_at: effect.applied_at, reason: effect.detail });
+            self.failed_judgements.extend(failed.map(|failure| (head.clone(), failure)));
         }
         let returns = deps.ledger.count_effects(EffectKind::Return, &pr_subject(repo, pr.number));
         self.returns.insert((repo.clone(), pr.number), deps.check(Some(repo), "count return effects", returns)?);

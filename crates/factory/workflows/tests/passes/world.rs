@@ -1132,3 +1132,10 @@ impl SleepInhibitor for Inhibitor {
         self.0.is_some()
     }
 }
+
+/// Returns the lines of `egregore status` below the heading of `repo`.
+pub(crate) fn project_lines<'l>(lines: &'l [String], repo: &str) -> impl Iterator<Item = &'l String> {
+    let heading = format!("{repo} (");
+    let below = lines.iter().skip_while(move |line| !line.starts_with(&heading)).skip(1);
+    below.take_while(|line| line.starts_with(' '))
+}
