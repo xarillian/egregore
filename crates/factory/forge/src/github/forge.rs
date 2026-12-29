@@ -41,6 +41,10 @@ impl CodeForge for GitHubAdapter {
         self.post_comment(number, body)
     }
 
+    fn pull_request_url(&self, number: u64) -> String {
+        format!("https://github.com/{}/pull/{number}", self.repo)
+    }
+
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
         let path = format!("{}/pulls/{number}", self.repo_path());
         let raw: RestPullRequest = self.rest_get(&path)?;

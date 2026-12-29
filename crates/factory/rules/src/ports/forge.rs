@@ -570,6 +570,9 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn get_pull_request(&self, number: u64) -> Result<PullRequest>;
 
+    /// Returns the address of pull request `number`'s web page. It makes no request.
+    fn pull_request_url(&self, number: u64) -> String;
+
     /// Finds the open pull request whose head commit matches `sha`.
     ///
     /// # Errors

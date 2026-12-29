@@ -413,6 +413,9 @@ impl CodeForge for Forge {
     fn comment_on_pull_request(&self, _: u64, _: &str) -> Result<()> {
         unused_write(&self.writes, "comment_on_pull_request")
     }
+    fn pull_request_url(&self, number: u64) -> String {
+        format!("https://forge.example/{}/pull/{number}", self.repo)
+    }
     fn get_pull_request(&self, _: u64) -> Result<PullRequest> {
         unused()
     }

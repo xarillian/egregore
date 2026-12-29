@@ -37,6 +37,10 @@ impl CodeForge for ForgejoAdapter {
         self.post_comment(number, body)
     }
 
+    fn pull_request_url(&self, number: u64) -> String {
+        self.web_page("pulls", number)
+    }
+
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
         let raw: ForgejoPullRequest = self.rest_get(&format!("{}/pulls/{number}", self.encoded_repo()))?;
         let labels = raw.label_names();

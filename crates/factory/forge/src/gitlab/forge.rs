@@ -32,6 +32,10 @@ impl CodeForge for GitLabAdapter {
         Ok(())
     }
 
+    fn pull_request_url(&self, number: u64) -> String {
+        format!("{}/{}/-/merge_requests/{number}", self.web_base_url(), self.repo)
+    }
+
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
         let project = self.encoded_project();
         let mr_path = format!("/projects/{project}/merge_requests/{number}");
