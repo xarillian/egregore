@@ -192,6 +192,26 @@ fn a_renewed_effect_keeps_one_record_with_its_latest_time_and_detail() {
 }
 
 #[test]
+fn a_forgotten_effect_leaves_the_other_effects_on_its_subject() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let effect = |event: &str| EffectKey {
+        kind: EffectKind::ReviewJudgement,
+        subject: "acme/app 1".to_owned(),
+        event: event.to_owned(),
+    };
+    ledger.record_effect(&effect("judged"), 100).expect("record");
+    ledger.record_effect(&effect("failed"), 200).expect("record");
+
+    // Execute
+    ledger.forget_effect(&effect("failed")).expect("forget");
+
+    // Assert
+    let left = ledger.applied_effects(EffectKind::ReviewJudgement, "acme/app 1").expect("list");
+    assert_eq!(left, [AppliedEffect { event: "judged".to_owned(), applied_at: 100, detail: None }]);
+}
+
+#[test]
 fn handed_over_verdict_replaces_the_last_one_for_its_head() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
