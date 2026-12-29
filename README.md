@@ -85,6 +85,7 @@ Run `egregore <command> --help` for flags.
 | `egregore lint` | Check the working tree diff against `.agents/lints/`. |
 | `egregore sync` | Provision labels, merge rule, and CI workflow file. |
 | `egregore diagnose` | Verify tools, credentials, config, merge rule, and local models. |
+| `egregore template show` | Print the pull request, snag, or comment signature template in use, as a start for your own. |
 | `egregore tally`, `brief` | Print override and hold rates, or print or `--send` the morning digest. |
 | `egregore update` | Install the head of `main` over the running binary, and over `oneironautics` and `egregore-ui` where they are installed beside it. |
 

@@ -192,6 +192,8 @@ pub struct ProjectWorld {
     pub triage_on_fail: TriageOnFail,
     /// Maintainer login/name for this project (`[tracker].maintainer` or `repo.owner`).
     pub maintainer: String,
+    /// The text of the `comment-signature` template in use for the project.
+    pub comment_signature: String,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
     /// The issues that pass `[pickup]` among those of
@@ -265,6 +267,14 @@ pub struct WorldSnapshot {
     pub terminals: Vec<TerminalInfo>,
     pub current_hour: u8,
     pub now_epoch_secs: u64,
+}
+
+impl WorldSnapshot {
+    /// Returns `repo`'s project as this pass observed it.
+    #[must_use]
+    pub fn project(&self, repo: &RepoId) -> Option<&ProjectWorld> {
+        self.projects.iter().find(|project| &project.repo == repo)
+    }
 }
 
 /// Returns the fingerprint `terminal`'s label carries, `None` for a terminal without a well-formed one.

@@ -266,12 +266,28 @@ mod tests {
     use std::path::Path;
 
     use egregore_factory_rules::daemon::CiRepairCandidate;
-    use egregore_factory_rules::daemon::comment_handover::AgentMarker;
+    use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
     use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 
     use crate::prompts::assemble_ci_repair_prompt;
+
+    fn signature() -> CommentSignature {
+        CommentSignature::new("By {{model}}", Some("opus"), AgentMarker::for_issue(&IssueId::GitHub(12)))
+    }
+
+    #[test]
+    fn the_ci_repair_prompt_shows_the_signature_of_the_launched_model_and_the_agents_marker() {
+        // Execute
+        let prompt = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &signature(), &[]);
+
+        // Assert
+        assert!(
+            prompt.contains("with this text:\n\n```\nBy opus\n\n<!-- egregore:agent issue-12 -->\n```\n"),
+            "{prompt}"
+        );
+    }
 
     fn candidate() -> CiRepairCandidate {
         CiRepairCandidate {
@@ -293,8 +309,8 @@ mod tests {
 
     #[test]
     fn repair_prompts_tell_the_agent_to_keep_the_fingerprint_marker_in_the_pull_request_body() {
-        let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
-        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, &[]);
+        let signature = signature();
+        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &signature, &[]);
 
         assert!(
             ci.contains(
@@ -308,12 +324,7 @@ mod tests {
     fn ci_repair_prompt_reserves_egregore_ask_for_functional_questions() {
         let candidate = candidate();
 
-        let prompt = assemble_ci_repair_prompt(
-            &candidate,
-            Path::new("/wt/issue-12"),
-            &AgentMarker::for_issue(&IssueId::GitHub(12)),
-            &[],
-        );
+        let prompt = assemble_ci_repair_prompt(&candidate, Path::new("/wt/issue-12"), &signature(), &[]);
         let decide = prompt
             .find("Make implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
@@ -331,12 +342,7 @@ mod tests {
 
     #[test]
     fn ci_repair_prompt_treats_review_size_limits_as_hold_reasons_never_targets() {
-        let prompt = assemble_ci_repair_prompt(
-            &candidate(),
-            Path::new("/wt/issue-12"),
-            &AgentMarker::for_issue(&IssueId::GitHub(12)),
-            &[],
-        );
+        let prompt = assemble_ci_repair_prompt(&candidate(), Path::new("/wt/issue-12"), &signature(), &[]);
 
         assert!(prompt.contains("hold reasons for the maintainer, not targets"), "{prompt}");
         assert!(prompt.contains("Never split, trim, compress, restack, or revert in-scope work"), "{prompt}");
@@ -345,7 +351,7 @@ mod tests {
     #[test]
     fn ci_repair_prompt_renders_failed_job_logs_with_safe_fences_and_omits_section_when_empty() {
         // Setup
-        let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
+        let signature = signature();
         let candidate = candidate();
         let logs = [
             JobLog { job_name: "test".to_owned(), tail: "```rs\npanic!(\"{{decisions}}\")\n```".to_owned() },
@@ -353,8 +359,8 @@ mod tests {
         ];
 
         // Execute
-        let with_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &logs);
-        let without_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &[]);
+        let with_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &signature, &logs);
+        let without_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &signature, &[]);
 
         // Assert
         assert!(with_logs.contains("Failed run: https://ci.example/1\n\n## Failed job logs"), "{with_logs}");

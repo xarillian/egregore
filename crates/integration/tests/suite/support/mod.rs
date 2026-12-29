@@ -16,10 +16,13 @@ use egregore_contracts::ContextLimit;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::hooks::BodyRules;
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
     AeonLaunchSpec, ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend,
     ClassifierUsage, SnagInput, SnagKind,
 };
+use egregore_factory_rules::templates::PULL_REQUEST;
 use egregore_factory_rules::text::one_line;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
@@ -29,6 +32,11 @@ pub(crate) use egregore_test_support::git::{TempRepo, git_in};
 
 /// What an integration test returns, so its body can use `?` on any error.
 pub(crate) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// Returns the rules for the body of a project without a template of its own.
+pub(crate) fn shipped_body_rules(attribution: ModelAttribution) -> BodyRules {
+    BodyRules { template: PULL_REQUEST.as_shipped(), attribution }
+}
 
 /// Test helper implementing [`egregore_factory_rules::daemon_log::DaemonLog`] over [`StructuredLogWriter`].
 pub(crate) type DaemonLogWriter<W> = TestDaemonLog<W>;

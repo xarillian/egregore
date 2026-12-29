@@ -728,7 +728,7 @@ impl Built {
                 MessagePurpose::Conflict(conflict) => Some((issue_of(conflict.pr_number), Action::ResolveConflict)),
                 MessagePurpose::SpecReview(request) => Some((number(&request.issue_id), Action::AskReview)),
                 MessagePurpose::SpecDenied(denial) => Some((number(&denial.issue_id), Action::ReturnDenied)),
-                MessagePurpose::Comments(batch) => Some((batch.comments[0].id, Action::AnswerComments)),
+                MessagePurpose::Comments { batch, .. } => Some((batch.comments[0].id, Action::AnswerComments)),
                 MessagePurpose::Nudge(_)
                 | MessagePurpose::StackSettled(_)
                 | MessagePurpose::BranchUpdated(_)

@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use crate::config::MergeMethod;
-use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
+use crate::daemon::comment_handover::{
+    CommentBatch, CommentSignature, SkipReason, comment_key, format_comment_message,
+};
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
 use crate::daemon::reconciler::{BoardMail, JudgementCause, VerdictNotice, format_verdict_message};
@@ -228,7 +230,11 @@ pub enum LaunchIntent {
 pub enum MessagePurpose {
     CiRepair(Box<CiRepairCandidate>),
     Nudge(Box<StallNotice>),
-    Comments(Box<CommentBatch>),
+    Comments {
+        batch: Box<CommentBatch>,
+        /// What the agent ends each comment it posts with.
+        signature: CommentSignature,
+    },
     StackSettled(Box<StackSettlement>),
     BranchUpdated(Box<BranchUpdateNotice>),
     Conflict(Box<ConflictRepair>),
@@ -247,7 +253,7 @@ impl MessagePurpose {
         match self {
             Self::CiRepair(candidate) => format_ci_repair_message(candidate),
             Self::Nudge(notice) => notice.nudge_message(),
-            Self::Comments(batch) => format_comment_message(batch),
+            Self::Comments { batch, signature } => format_comment_message(batch, signature),
             Self::StackSettled(settlement) => format_stack_message(settlement),
             Self::BranchUpdated(notice) => format_branch_update_message(notice),
             Self::Conflict(conflict) => format_conflict_message(conflict),
@@ -265,7 +271,7 @@ impl MessagePurpose {
         match self {
             Self::CiRepair(candidate) => &candidate.repo,
             Self::Nudge(notice) => &notice.observation.agent.repo,
-            Self::Comments(batch) => &batch.repo,
+            Self::Comments { batch, .. } => &batch.repo,
             Self::StackSettled(settlement) => &settlement.repo,
             Self::BranchUpdated(notice) => &notice.repo,
             Self::Conflict(conflict) => &conflict.repo,
@@ -284,7 +290,7 @@ impl MessagePurpose {
         match self {
             Self::CiRepair(candidate) => Some(repair_effect_key(candidate)),
             Self::Nudge(notice) => Some(stall_key(EffectKind::Nudge, &notice.observation, &notice.stall)),
-            Self::Comments(_) => None,
+            Self::Comments { .. } => None,
             Self::StackSettled(settlement) => Some(stack_handover_key(settlement)),
             Self::BranchUpdated(notice) => Some(notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha)),
             Self::Conflict(conflict) => Some(conflict_key(conflict)),
@@ -301,7 +307,7 @@ impl MessagePurpose {
         match self {
             Self::CiRepair(candidate) => format!("CI repair for pull request #{}", candidate.pr_number),
             Self::Nudge(notice) => format!("a stall nudge ({})", notice.stall.event(&notice.observation)),
-            Self::Comments(batch) => {
+            Self::Comments { batch, .. } => {
                 let count = batch.comments.len();
                 let noun = if count == 1 { "comment" } else { "comments" };
                 format!("{count} {noun} on {}", batch.work.describe())
@@ -1029,7 +1035,7 @@ mod tests {
         format_stack_message,
     };
     use crate::config::ForgeKind;
-    use crate::daemon::comment_handover::{BranchWork, CommentBatch};
+    use crate::daemon::comment_handover::{BranchWork, CommentBatch, CommentSignature};
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::merge_queue::BranchUpdateNotice;
     use crate::daemon::repair_fingerprint::RepairFingerprint;
@@ -1159,14 +1165,16 @@ mod tests {
             created_at_epoch_secs: 0,
             location: None,
         };
-        MessagePurpose::Comments(Box::new(CommentBatch {
+        let batch = CommentBatch {
             repo: RepoId::parse("acme/app").expect("repo"),
             branch: "egregore/issue-86".to_owned(),
             work: BranchWork::Issue { issue: IssueId::GitHub(86), pull_request: Some(12) },
             title: String::new(),
             comments: (1..=count).map(comment).collect(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
-        }))
+        };
+        let signature = CommentSignature::new("", None, batch.work.marker());
+        MessagePurpose::Comments { batch: Box::new(batch), signature }
     }
 
     #[test]

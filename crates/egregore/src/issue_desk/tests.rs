@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use capnp::capability::Rc;
 use egregore_contracts::divining_capnp as dc;
-use egregore_contracts::{HARNESS_LABEL, REPO_LABEL, STAGE_LABEL, TerminalActivity, TerminalInfo, WORKTREE_LABEL};
+use egregore_contracts::{
+    HARNESS_LABEL, MODEL_LABEL, REPO_LABEL, STAGE_LABEL, TerminalActivity, TerminalInfo, WORKTREE_LABEL,
+};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::stall::Work;
 use egregore_factory_rules::error::Result;
@@ -29,16 +31,22 @@ fn terminal(name: &str, labels: &[(&str, &str)]) -> TerminalInfo {
     }
 }
 
-const SPEC_AGENT: [(&str, &str); 5] = [
+const SPEC_AGENT: [(&str, &str); 6] = [
     (HARNESS_LABEL, "claude"),
     (REPO_LABEL, "acme/app"),
     (STAGE_LABEL, "spec"),
     (ISSUE_LABEL, "#7"),
     (WORKTREE_LABEL, "/wt/issue-7"),
+    (MODEL_LABEL, "opus"),
 ];
 
 fn assigned(work: Work) -> Assignment {
-    Assignment { repo: RepoId::parse("acme/app").expect("repo"), work, worktree: PathBuf::from("/wt/issue-7") }
+    Assignment {
+        repo: RepoId::parse("acme/app").expect("repo"),
+        work,
+        worktree: PathBuf::from("/wt/issue-7"),
+        model: Some("opus".to_owned()),
+    }
 }
 
 fn on_issue(issue: &str) -> Assignment {

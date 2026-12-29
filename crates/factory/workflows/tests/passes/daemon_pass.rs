@@ -8,6 +8,7 @@ use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{Letter, OpenRequest, StateStore as _, WaitObservation};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
+use egregore_test_support::git::TempRepo;
 
 use crate::world::{Factory, TestResult, question, red};
 
@@ -93,6 +94,36 @@ fn a_pass_that_cannot_read_pull_requests_records_no_change_of_step() -> TestResu
     // Assert
     assert_eq!(before.len(), 2, "{before:?}");
     assert_eq!(step_changes(&state)?, before);
+    Ok(())
+}
+
+#[test]
+fn an_agent_is_told_to_sign_with_the_projects_text_or_the_shipped_one_when_that_cannot_be_read() -> TestResult {
+    // Setup
+    let prompt_in = |checkout: &TempRepo| -> TestResult<(String, bool)> {
+        let mut factory = Factory::new("", MANIFEST)?;
+        factory.app.path.clone_from(&checkout.path);
+        factory.app.file(42, "Load the manifest");
+        factory.pass_with(1_000, &PassContext { policy: ReadPolicy::BestEffort, ..PassContext::default() })?;
+        let prompt = factory.herdr.prompts().pop().ok_or("no agent launched")?;
+        Ok((prompt, factory.log.with("comment-signature.md").is_empty()))
+    };
+    let (own, unreadable) = (TempRepo::new("signature-own")?, TempRepo::new("signature-unreadable")?);
+    own.write(".agents/templates/comment-signature.md", "Our agent on {{work}}\n")?;
+    unreadable.write(".agents/templates/comment-signature.md/inside", "")?;
+
+    // Execute
+    let (own_prompt, own_log_is_quiet) = prompt_in(&own)?;
+    let (shipped_prompt, shipped_log_is_quiet) = prompt_in(&unreadable)?;
+
+    // Assert
+    let marker = "<!-- egregore:agent issue-42 -->";
+    assert!(own_prompt.contains(&format!("Our agent on issue-42\n\n{marker}")), "{own_prompt}");
+    assert!(
+        shipped_prompt.contains("Written by ") && shipped_prompt.contains(&format!(".\n\n{marker}")),
+        "{shipped_prompt}"
+    );
+    assert!(own_log_is_quiet && !shipped_log_is_quiet, "only the unreadable file is logged");
     Ok(())
 }
 

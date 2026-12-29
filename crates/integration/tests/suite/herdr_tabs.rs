@@ -99,6 +99,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         Ok(run_pass(&config, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?)
     }

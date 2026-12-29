@@ -165,6 +165,7 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
         log: &log,
         decision_model: &judge,
         review: None,
+        machine_templates: None,
     };
 
     let now = now_epoch_secs();
