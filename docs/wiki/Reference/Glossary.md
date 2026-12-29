@@ -132,6 +132,10 @@ The person running egregore. The operator answers board threads, approves file r
 
 The `## Open` section of an issue, which lists open questions. Issue triage requires it to be empty. See [[triage issue]].
 
+## Play, Pause, and Stop
+
+The daemon's three states. In Play it works. In Pause it changes nothing. Stop does everything Pause does and asks each working servitor to end its turn. See [[run#Play, Pause, and Stop]].
+
 ## Reconciler
 
 A pure function in a daemon pass that returns the effects to apply. See [[Daemon pass]].

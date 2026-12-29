@@ -830,7 +830,7 @@ impl Operator for CliOperator {
                     .ask_divining(|service| async move { rpc_record_engagement(&service, &converted).await })
                     .map(drop)
             }
-            Command::Stop => {
+            Command::Quit => {
                 self.paths.sockets.ask_swarm(|service| async move { rpc_request_shutdown(&service).await })
             }
         }

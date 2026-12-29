@@ -19,7 +19,8 @@ use egregore_factory_rules::ports::{
     AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
     DaemonPollingState, DigestSnapshot, FinishedTerminal, IssueId, LedgerStore, OverrideRecord, PullRequestObservation,
     PullRequestOrigin, RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict,
-    StepObservation, TriageVerdict, TriageVerdictRecord, UsageLimitObservation, WaitObservation,
+    StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord, UsageLimitObservation,
+    WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1240,6 +1241,26 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn set_daemon_polling_state(&self, _state: DaemonPollingState, _updated_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn stop_requests(&self) -> Result<Vec<StopRequest>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_stop_request(&self, _request: &StopRequest) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn clear_stop_request(&self, _terminal: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn mark_stop_request_resumed(&self, _terminal: &str, _resumed_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn drop_closed_stop_requests(&self, _live: &[TerminalInfo]) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }

@@ -1,4 +1,4 @@
-//! `egregore daemon run` and `egregore daemon pause`: control and run the dispatch and cleanup daemon.
+//! `egregore daemon run`, `pause`, `stop`, and `resume`: control and run the dispatch and cleanup daemon.
 
 mod live;
 
@@ -6,22 +6,23 @@ use std::env;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
 
-use egregore_client::{rpc_polling_state, rpc_set_polling_state};
+use egregore_client::{rpc_polling_state, rpc_resume_agent, rpc_set_polling_state};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{Controller, LogBlock, LogRecord, LogTone, Rested, SleepInhibitor, Slept};
 use egregore_factory_graph::GraphRegistry;
+use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::aeon::{is_aeon_terminal, is_daemon_terminal};
 use egregore_factory_rules::config::{ClassifierBackendKind, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog as _};
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
 use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher as _, LedgerStore as _, RepoId};
@@ -31,6 +32,7 @@ use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
     PassContext, ProjectRoster as _, launch_stop, run_once,
 };
+use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
 use egregore_factory_workflows::time::regina_hour;
 use egregore_interface::{Interface, Update};
 use egregore_swarm_core::InMemorySwarmState;
@@ -58,6 +60,7 @@ use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
 };
+use crate::issue_command::command_log;
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
 use crate::memory_stops::MemoryStopWatcher;
 use crate::operator_bridge::OperatorBridge;
@@ -74,10 +77,14 @@ use crate::wiring::{
 pub(crate) enum DaemonAction {
     /// Start polling and dispatching work, or resume a standby daemon running in Herdr.
     Run(DaemonRunArgs),
-    /// Pause a running daemon. The pass in progress stops before its next step.
-    Pause(DaemonPauseArgs),
-    /// Stop a running daemon, as `q` in its interface does.
-    Stop,
+    /// Pause the daemon: it starts no agent, merges nothing, and sends agents no message. Running agents finish.
+    Pause(LedgerArgs),
+    /// Stop the factory: pause the daemon and ask every working agent to finish its step and end its turn.
+    Stop(LedgerArgs),
+    /// Tell one agent that was asked to stop to continue.
+    Resume(DaemonResumeArgs),
+    /// End the daemon process, as `q` in its interface does.
+    Quit,
     /// Print the running daemon's latest log records.
     Log(live::DaemonLogArgs),
 }
@@ -119,25 +126,89 @@ pub(crate) struct DaemonRunArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct DaemonPauseArgs {
+pub(crate) struct LedgerArgs {
     /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub(crate) struct DaemonResumeArgs {
+    /// The agent's terminal address or name, as `egregore status` prints it.
+    agent: String,
+    #[command(flatten)]
+    ledger: LedgerArgs,
 }
 
 pub(crate) fn handle_daemon(action: DaemonAction) -> Result<ExitCode> {
     match action {
         DaemonAction::Run(args) => handle_run(args),
         DaemonAction::Pause(args) => handle_pause(args.ledger.as_deref()),
-        DaemonAction::Stop => live::handle_stop(),
+        DaemonAction::Stop(args) => handle_stop(args.ledger.as_deref()),
+        DaemonAction::Resume(args) => handle_resume(&args.agent, args.ledger.ledger.as_deref()),
+        DaemonAction::Quit => live::handle_quit(),
         DaemonAction::Log(args) => live::handle_log(&args),
     }
+}
+
+/// A change of the polling state.
+struct PollingChange {
+    previous: DaemonPollingState,
+    taken_by: TakenBy,
+}
+
+#[derive(PartialEq, Eq)]
+enum TakenBy {
+    Daemon,
+    Ledger,
 }
 
 fn handle_pause(ledger_path: Option<&Path>) -> Result<ExitCode> {
     set_polling_state(DaemonPollingState::Paused, ledger_path)?;
     writeln!(io::stdout().lock(), "Daemon paused. Run `egregore daemon run` to resume polling.")?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn handle_stop(ledger_path: Option<&Path>) -> Result<ExitCode> {
+    let change = set_polling_state(DaemonPollingState::Stopped, ledger_path)?;
+    // A running daemon asks the agents itself. Without one, ask them from here.
+    if change.taken_by == TakenBy::Ledger {
+        let ledger = open_ledger(ledger_path)?;
+        let file = command_log()?;
+        let lines = StructuredDaemonLog::new(&file);
+        ask_agents_to_stop(&HerdrAdapter::default(), &ledger, &lines, now_epoch_secs())?;
+    }
+    let message = "egregore is stopped: it starts no work, and asks each working agent to end its turn. Run `egregore \
+                   daemon run` to continue them, or `egregore daemon quit` to end the daemon process.";
+    writeln!(io::stdout().lock(), "{message}")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_resume(agent: &str, ledger_path: Option<&Path>) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    let answered = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+        rpc_resume_agent(&service, agent).await
+    })?;
+    if answered.is_none() {
+        let file = command_log()?;
+        resume_in_terminal(ledger_path, &StructuredDaemonLog::new(&file), agent)?;
+    }
+    writeln!(io::stdout().lock(), "Told `{agent}` to continue.")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Tells `agent` to continue through Herdr, with the ledger at `ledger_path`, logging to `log`.
+fn resume_in_terminal(ledger_path: Option<&Path>, log: &dyn DaemonLog, agent: &str) -> Result<()> {
+    let ledger = open_ledger(ledger_path)?;
+    resume_agent(&HerdrAdapter::default(), &ledger, log, agent, now_epoch_secs())
+}
+
+/// Sets the ledger a daemon starts in standby from to Paused, unless it is Stopped, which outlasts a restart.
+fn stand_by_from_start(ledger: &SqliteLedger) -> Result<()> {
+    if ledger.daemon_polling_state()? != DaemonPollingState::Stopped {
+        ledger.set_daemon_polling_state(DaemonPollingState::Paused, now_epoch_secs())?;
+    }
+    Ok(())
 }
 
 fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
@@ -155,17 +226,22 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
         );
     }
     if !paused.paused && !foreground.foreground && live_daemon_terminal() {
-        let previous = set_polling_state(DaemonPollingState::Polling, ledger_path.as_deref())?;
-        let msg = match previous {
+        let change = set_polling_state(DaemonPollingState::Polling, ledger_path.as_deref())?;
+        let msg = match change.previous {
             DaemonPollingState::Paused => "Daemon polling started.",
+            DaemonPollingState::Stopped => "Daemon polling started, and the agents that were asked to stop continue.",
             DaemonPollingState::Polling => "Daemon is already polling, so it runs a pass now.",
         };
         writeln!(io::stdout().lock(), "{msg}")?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    let state = if paused.paused { DaemonPollingState::Paused } else { DaemonPollingState::Polling };
-    open_ledger(ledger_path.as_deref())?.set_daemon_polling_state(state, now_epoch_secs())?;
+    let ledger = open_ledger(ledger_path.as_deref())?;
+    if paused.paused {
+        stand_by_from_start(&ledger)?;
+    } else {
+        ledger.set_daemon_polling_state(DaemonPollingState::Polling, now_epoch_secs())?;
+    }
     run_foreground(
         config_path,
         &scope.scope()?,
@@ -178,8 +254,8 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
 
 /// Sets the polling state through the running daemon's `DaemonControl`, which also records it in the ledger, so the
 /// daemon and the interface see the change at once. Without a daemon, it writes only the ledger, which the next daemon
-/// starts from. Returns the state before the change.
-fn set_polling_state(state: DaemonPollingState, ledger_path: Option<&Path>) -> Result<DaemonPollingState> {
+/// starts from.
+fn set_polling_state(state: DaemonPollingState, ledger_path: Option<&Path>) -> Result<PollingChange> {
     let swarm = resolve_swarm_socket_path()?;
     let answered = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         let previous = rpc_polling_state(&service).await?;
@@ -187,20 +263,20 @@ fn set_polling_state(state: DaemonPollingState, ledger_path: Option<&Path>) -> R
         Ok(previous)
     })?;
     if let Some(previous) = answered {
-        return Ok(previous);
+        return Ok(PollingChange { previous, taken_by: TakenBy::Daemon });
     }
     let ledger = open_ledger(ledger_path)?;
     let previous = ledger.daemon_polling_state()?;
     ledger.set_daemon_polling_state(state, now_epoch_secs())?;
-    Ok(previous)
+    Ok(PollingChange { previous, taken_by: TakenBy::Ledger })
 }
 
 fn live_daemon_terminal() -> bool {
     HerdrAdapter::default().list_terminals().is_ok_and(|terminals| terminals.iter().any(is_daemon_terminal))
 }
 
-/// Runs the paused daemon in this terminal behind its interface, for bare `egregore`. The aeon starts as one of
-/// its startup steps, in a pane beside this terminal. With a `link`, the daemon stops when that window closes.
+/// Runs the paused or stopped daemon in this terminal behind its interface, for bare `egregore`. The aeon starts as one
+/// of its startup steps, in a pane beside this terminal. With a `link`, the daemon stops when that window closes.
 ///
 /// # Errors
 ///
@@ -211,7 +287,7 @@ pub(crate) fn run_interface(
     ledger_path: Option<&Path>,
     link: Option<WindowLink>,
 ) -> Result<ExitCode> {
-    open_ledger(ledger_path)?.set_daemon_polling_state(DaemonPollingState::Paused, now_epoch_secs())?;
+    stand_by_from_start(&open_ledger(ledger_path)?)?;
     run_foreground(config_path, scope, RunMode::Loop(None), ledger_path, Face::Interface, link)
 }
 
@@ -326,6 +402,8 @@ fn run_foreground(
             .with_wake_hook(manual_wakes.hook(shutdown.clone()))
             .with_attach_hooks(on_prepare_attach, on_complete_attach),
     );
+    let shown_requests = Mutex::new(open_ledger(Some(&db_path))?);
+    let (db_for_resume, resume_log) = (db_path.clone(), Arc::clone(&shared_log));
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub: Arc::clone(&log_hub),
@@ -342,6 +420,11 @@ fn run_foreground(
         launch_stop: Arc::new(move |now| launch_stop(&stop_slots.current(), &stop_state, now)),
         now_epoch_secs: Arc::new(now_epoch_secs),
         persistent: Some(persistent_backend),
+        stop_requests: Arc::new(move || {
+            let ledger = shown_requests.lock().map_err(|err| Error::Ipc(format!("ledger lock poisoned: {err}")))?;
+            ledger.stop_requests()
+        }),
+        resume_agent: Some(Arc::new(move |agent| resume_in_terminal(Some(&db_for_resume), &*resume_log, agent))),
     };
     let issue_config = Live::new(daemon_cfg.clone());
     let rpc_host = DaemonRpcHost::start(
@@ -444,9 +527,9 @@ fn run_foreground(
         name_aeon(&mut startup, herdr)?;
     }
     let mut inhibitor = SystemSleepInhibitor::default();
-    // A paused loop logs its own `paused` line, so the step names only a polling start.
+    // A loop on standby logs its own line, so the step names only a polling start.
     let started = match ledger.daemon_polling_state()? {
-        DaemonPollingState::Paused => "started",
+        DaemonPollingState::Paused | DaemonPollingState::Stopped => "started",
         DaemonPollingState::Polling => "started, polling",
     };
     startup.begin("daemon", "starting the daemon")?;
@@ -479,7 +562,10 @@ fn run_foreground(
             };
             drop(persistent_runner.drain_in_flight(services, now_epoch_secs)?);
             persistent_runner.shutdown();
-            once_result
+            // A `--once` run has no loop to ask working agents to stop. Ask after the drain, since a Stop can arrive
+            // during it, and even when the pass failed.
+            let asked = ask_agents_to_stop(deps.launcher, deps.ledger, deps.log, now_epoch_secs());
+            once_result.and(asked)
         }
         RunMode::Loop(interval_override) => thread::scope(|scope| {
             let memory_stops =
@@ -617,7 +703,7 @@ struct SwarmAeonController<'a, C> {
     config: Live<DaemonConfig>,
     store: &'a SwarmStore,
     specs: &'a DiviningSpecStore,
-    ledger: &'a egregore_factory_ledger::SqliteLedger,
+    ledger: &'a SqliteLedger,
     persistent_runner: &'a mut PersistentRunner,
     structured_log: &'a FaceLog,
     deps: &'a DaemonDeps<'a>,
@@ -634,20 +720,9 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         {
             drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
         }
-        match self.persistent_runner.tick(&cfg, self.store, self.specs, self.ledger, self.deps.runtime_state, now) {
-            Ok(outcomes) => {
-                for (agent_name, outcome) in outcomes {
-                    emit_persistent_outcome(self.structured_log, &agent_name, &outcome, now);
-                }
-            }
-            Err(err) => {
-                drop(self.deps.log.record(&DaemonEvent::CallFailed {
-                    repo: None,
-                    call: "route persistent agents",
-                    error: &err,
-                }));
-            }
-        }
+        let routed =
+            self.persistent_runner.tick(&cfg, self.store, self.specs, self.ledger, self.deps.runtime_state, now);
+        report_routed(self.structured_log, self.deps.log, routed, now);
         self.factory.tick(inhibitor);
     }
 
@@ -659,9 +734,34 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         self.factory.polling_changed(state, inhibitor);
     }
 
-    fn observe_when_due(&mut self) {
-        // Leave `aeon` and persistent agents to `tick`, so a paused daemon prompts and wakes none.
-        self.factory.observe_when_due();
+    fn stand_by(&mut self) {
+        // Leave `aeon` and waking persistent agents to `tick`, so a daemon on standby prompts and wakes none.
+        let cfg = self.config.current();
+        let now = now_epoch_secs();
+        let services = SettleServices {
+            config: &cfg,
+            store: self.store,
+            divining: self.specs,
+            ledger: self.ledger,
+            runtime_state: self.deps.runtime_state,
+        };
+        let settled = self.persistent_runner.settle_turns(services, now);
+        report_routed(self.structured_log, self.deps.log, settled, now);
+        self.factory.stand_by();
+    }
+}
+
+/// Publishes what the persistent agents did to the daemon log, or why they could not be supervised.
+fn report_routed(structured_log: &FaceLog, log: &dyn DaemonLog, routed: Result<Vec<(String, RouteOutcome)>>, now: u64) {
+    match routed {
+        Ok(outcomes) => {
+            for (agent_name, outcome) in outcomes {
+                emit_persistent_outcome(structured_log, &agent_name, &outcome, now);
+            }
+        }
+        Err(err) => {
+            drop(log.record(&DaemonEvent::CallFailed { repo: None, call: "route persistent agents", error: &err }));
+        }
     }
 }
 
@@ -704,7 +804,8 @@ fn emit_persistent_outcome(log: &FaceLog, agent_name: &str, outcome: &RouteOutco
     }));
 }
 
-/// Ensures the `aeon` terminal is running and delivers any due scheduled watch prompt via `swarm/daemon`.
+/// Ensures the `aeon` terminal is running and delivers any due scheduled watch prompt via `swarm/daemon`. While
+/// polling is paused or stopped, it does neither.
 fn supervise_aeon(
     daemon_cfg: &DaemonConfig,
     store: &SwarmStore,
@@ -717,6 +818,9 @@ fn supervise_aeon(
     let Some(aeon_cfg) = &daemon_cfg.aeon else {
         return Ok(());
     };
+    if deps.ledger.daemon_polling_state()?.stands_by() {
+        return Ok(());
+    }
     let terminals = deps.launcher.list_terminals()?;
     let environment = aeon_environment(daemon_cfg, cwd)?;
     let sections = [factory_aeon_section(daemon_cfg, aeon_cfg)];
@@ -842,13 +946,14 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::error::{Error, Result};
-    use egregore_factory_rules::ports::RepoId;
+    use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _, RepoId};
     use egregore_factory_rules::secrets::Secret;
 
-    use super::{await_interface, unset_optional_secrets};
+    use super::{await_interface, stand_by_from_start, unset_optional_secrets};
     use crate::wiring::LoadedProject;
 
     fn machine(toml: &str) -> DaemonConfig {
@@ -865,6 +970,24 @@ mod tests {
 
     fn only(held: &'static [Secret]) -> impl Fn(Secret) -> Result<Option<String>> {
         move |secret| Ok(held.contains(&secret).then(|| "value".to_owned()))
+    }
+
+    #[test]
+    fn starting_in_standby_keeps_a_stopped_factory_stopped_and_pauses_any_other() {
+        // Setup
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let states = [DaemonPollingState::Stopped, DaemonPollingState::Paused, DaemonPollingState::Polling];
+
+        // Execute
+        let started = states.map(|state| {
+            ledger.set_daemon_polling_state(state, 100).expect("state");
+            stand_by_from_start(&ledger).expect("stand by");
+            ledger.daemon_polling_state().expect("state")
+        });
+
+        // Assert
+        let expected = [DaemonPollingState::Stopped, DaemonPollingState::Paused, DaemonPollingState::Paused];
+        assert_eq!(started, expected);
     }
 
     #[test]
@@ -971,6 +1094,31 @@ mod tests {
 
         // Assert
         assert!(waited.is_err());
+    }
+
+    #[test]
+    fn what_persistent_agents_did_and_why_they_could_not_be_supervised_both_reach_the_log() {
+        // Setup
+        use crate::interface::FaceLog;
+        use egregore_factory_rules::daemon_log::StructuredDaemonLog;
+        use egregore_swarm_daemon::RouteOutcome;
+        use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
+        use std::io;
+        use std::sync::Arc;
+
+        let hub = Arc::new(LogHub::new(16));
+        let log = FaceLog::Interface(StructuredLogWriter::console_only(io::sink()).with_hub(Arc::clone(&hub)));
+        let lines = StructuredDaemonLog::new(&log);
+        let held = RouteOutcome::Held { reason: egregore_swarm_core::HoldReason::HarnessCooling, retry_at: 300 };
+
+        // Execute
+        super::report_routed(&log, &lines, Ok(vec![("herald".to_owned(), held)]), 100);
+        super::report_routed(&log, &lines, Err(Error::Config("the mailbox is gone".to_owned())), 101);
+
+        // Assert
+        let [outcome, failure] = hub.recent_after(0, 10).try_into().expect("two records");
+        assert_eq!(outcome.verb, "agent-held");
+        assert!(format!("{failure:?}").contains("the mailbox is gone"), "{failure:?}");
     }
 
     #[test]
