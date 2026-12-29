@@ -151,6 +151,8 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         "[archons.smith]\ncpu_quota = \"200%\"\n",
         "[archons.smith]\ntasks_max = 128\n",
         "archons = { smith = { memory_max = \"2G\" } }\n",
+        "[archons.smith]\nhandoff_max_tokens = 300000\n",
+        "[archons.smith]\nhandoff_warn_tokens = 250000\n",
     ];
 
     // Execute
@@ -181,6 +183,8 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
         "[demiurge]\nspec_review_minutes = 15\n".to_owned(),
         "[archons.smith]\nmemory_max = \"2G\"\ncpu_quota = \"200%\"\ntasks_max = 128\n".to_owned(),
         "archons = { smith = { memory_max = \"2G\", sandbox = \"workspace\" } }\n".to_owned(),
+        "[archons.smith]\nhandoff_warn_tokens = 250000\nhandoff_max_tokens = 300000\n".to_owned(),
+        "archons = { smith = { handoff_max_tokens = 300000, sandbox = \"workspace\" } }\n".to_owned(),
     ];
 
     // Execute
@@ -213,6 +217,84 @@ fn each_removed_archon_limit_is_deleted_with_a_sentence_naming_the_archon_and_it
              until then only the shared limit applies to it.",
             "Deleted [archons.smith] tasks_max = 128, which has no replacement.",
         ]
+    );
+}
+
+const CLAUDE_ON_HAIKU: &str =
+    "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-haiku-4-5\"\n";
+
+#[test]
+fn handoff_max_tokens_becomes_context_limit_in_the_same_place_with_its_comments() {
+    // Setup
+    let old = "[archons.smith]\neffort = \"low\"\n# rotate early\nhandoff_max_tokens = 150000 # a small model\n\
+               handoff_warn_tokens = 120000\nsandbox = \"workspace\"\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    let renamed = "effort = \"low\"\n# rotate early\ncontext_limit = 150000 # a small model\nsandbox = \"workspace\"\n";
+    assert!(migration.text.contains(renamed), "{}", migration.text);
+    assert_eq!(
+        migration.changes[..2],
+        [
+            "Renamed [archons.smith] handoff_max_tokens = 150000 to context_limit.",
+            "Deleted [archons.smith] handoff_warn_tokens = 120000, which has no replacement.",
+        ]
+    );
+}
+
+#[test]
+fn an_inline_archon_keeps_the_place_of_its_renamed_key() {
+    // Setup
+    let old = "archons = { smith = { effort = \"low\", handoff_max_tokens = 150000, sandbox = \"workspace\" } }\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    let renamed = "{ effort = \"low\", context_limit = 150000, sandbox = \"workspace\" }";
+    assert!(migration.text.contains(renamed), "{}", migration.text);
+}
+
+#[test]
+fn a_handoff_limit_outside_what_the_archon_runs_on_moves_to_the_nearest_accepted_value() {
+    // Setup
+    let cases = [
+        (CLAUDE_ON_HAIKU, 20, 100_000, "claude-haiku-4-5 on claude accepts 100000 to 200000"),
+        (CLAUDE_ON_HAIKU, 300_000, 200_000, "claude-haiku-4-5 on claude accepts 100000 to 200000"),
+        ("", 5_000_000, 1_000_000, "every harness accepts 50000 to 1000000"),
+    ];
+
+    for (harness, old, fitted, reason) in cases {
+        // Execute
+        let text = format!("{harness}[archons.smith]\nhandoff_max_tokens = {old}\n");
+        let migration = migrate(ConfigFile::Machine, &text).expect(&text);
+
+        // Assert
+        let sentence = format!(
+            "Replaced [archons.smith] handoff_max_tokens = {old} with context_limit = {fitted}, because {reason} \
+             context tokens."
+        );
+        assert!(migration.changes.contains(&sentence), "{:?}", migration.changes);
+        assert!(migration.text.contains(&format!("context_limit = {fitted}")), "{}", migration.text);
+    }
+}
+
+#[test]
+fn a_context_limit_already_set_wins_over_both_handoff_keys() {
+    // Setup
+    let old = "[archons.smith]\ncontext_limit = 200000\nhandoff_max_tokens = 300000\nhandoff_warn_tokens = 250000\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    assert!(migration.text.contains("[archons.smith]\ncontext_limit = 200000\n"), "{}", migration.text);
+    assert!(!migration.text.contains("handoff"), "{}", migration.text);
+    assert_eq!(
+        migration.changes[0],
+        "Deleted [archons.smith] handoff_max_tokens = 300000, because context_limit already sets the limit."
     );
 }
 
@@ -965,7 +1047,13 @@ mod properties {
             0..=8,
         );
         let harness = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
-        (keys, tables).prop_map(move |(keys, tables)| format!("{}{harness}{}", keys.concat(), tables.concat()))
+        let handoff = prop::option::of((1_u64..2_000_000, 1_u64..2_000_000));
+        (keys, tables, handoff).prop_map(move |(keys, tables, handoff)| {
+            let handoff = handoff.map_or_else(String::new, |(warn, max)| {
+                format!("[archons.herald]\nhandoff_warn_tokens = {warn}\nhandoff_max_tokens = {max}\n")
+            });
+            format!("{}{harness}{}{handoff}", keys.concat(), tables.concat())
+        })
     }
 
     proptest! {

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::{BranchHandover, Slots};
+use crate::daemon::work_state::{Condition, Repair};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{Mergeability, OpenPullRequest, RepoId};
@@ -72,6 +73,36 @@ pub fn conflicts_with_default_branch(pr: &OpenPullRequest, default_branch: &str)
     pr.base_ref == default_branch && pr.mergeable == Mergeability::Conflicting
 }
 
+/// The hand-over a conflicting pull request's head is due.
+pub(crate) struct ConflictAttempt<'a> {
+    pub fingerprint: &'a Fingerprint,
+    pub attempt: u64,
+}
+
+/// Returns the hand-over `pr`'s conflict with the default branch is due, or what holds it. `None` when `pr` has no such
+/// conflict, or its branch has no managed worktree. Worktrees that were not read rule nothing out.
+pub(crate) fn conflict_repair<'a>(
+    world: &WorldView<'a>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+) -> Option<Result<ConflictAttempt<'a>, Condition>> {
+    let unmanaged = project
+        .worktrees
+        .as_ref()
+        .is_some_and(|worktrees| !worktrees.iter().any(|state| state.worktree.branch == pr.head_ref));
+    if unmanaged || !conflicts_with_default_branch(pr, &project.default_branch) {
+        return None;
+    }
+    let Some(fingerprint) = world.pr_fingerprint(&project.repo, pr) else {
+        return Some(Err(Condition::NoFingerprint));
+    };
+    let attempts = world.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha);
+    if attempts >= u64::from(project.ci.max_repair_attempts) {
+        return Some(Err(Condition::RepairAttemptsUsedUp { repair: Repair::Conflict, attempts }));
+    }
+    Some(Ok(ConflictAttempt { fingerprint, attempt: attempts.saturating_add(1) }))
+}
+
 /// Returns the fingerprinted factory pull requests on the default branch that the forge reports conflicting and whose
 /// head has attempts left. External, unfingerprinted and stacked pull requests never qualify.
 fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepair> {
@@ -81,11 +112,9 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
     project
         .factory_pull_requests()
         .into_iter()
-        .filter(|pr| conflicts_with_default_branch(pr, &project.default_branch))
         .filter_map(|pr| {
-            let fingerprint = world.pr_fingerprint(&project.repo, pr)?;
-            let attempts = world.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-            (attempts < u64::from(project.ci.max_repair_attempts)).then(|| ConflictRepair {
+            let ConflictAttempt { fingerprint, attempt } = conflict_repair(world, project, pr)?.ok()?;
+            Some(ConflictRepair {
                 repo: project.repo.clone(),
                 pr_number: pr.number,
                 title: pr.title.clone(),
@@ -98,7 +127,7 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
                     .ok()
                     .flatten()
                     .map(|checkout| checkout.path.clone()),
-                attempt: attempts.saturating_add(1),
+                attempt,
                 fingerprint: fingerprint.clone(),
             })
         })
@@ -111,10 +140,6 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair)
             slots.deliver(world, terminal, MessagePurpose::Conflict(Box::new(conflict)))
         }
         BranchHandover::Launch(checkout, entry) => Intent::repair_conflict(conflict, checkout, entry),
-        BranchHandover::Wait(reason) => {
-            let (repo, work) = (conflict.repo.clone(), MessagePurpose::Conflict(Box::new(conflict)).describe());
-            Intent::launch_waiting(repo, work, reason)
-        }
     })
 }
 

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde_json::{Map, Value, json};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_harness_core::environment::Compaction;
 use egregore_harness_core::{HarnessKind, HookEvent};
 
 use super::Word;
@@ -108,19 +109,23 @@ impl EgregoreHooks {
         hooks.insert(ANTIGRAVITY_HOOK_NAME.to_owned(), Value::Object(named));
     }
 
-    /// Returns the pi flags that load the extension written at [`PI_EXTENSION_ENTRY`] and tell it which binary to run
-    /// and which hooks.
-    pub(super) fn pi_flags(&self) -> [Word; 6] {
+    /// Returns the pi flags that load the extension written at [`PI_EXTENSION_ENTRY`] and tell it which binary to run,
+    /// which hooks, and where to compact. Without that last flag the extension leaves compaction to pi.
+    pub(super) fn pi_flags(&self, compaction: Compaction) -> Vec<Word> {
         let events: Vec<_> =
             LAUNCH_EVENTS.into_iter().filter(|event| self.events.contains(event)).map(HookEvent::name).collect();
-        [
+        let mut flags = vec![
             Word::plain("-e"),
             Word::entry(PI_EXTENSION_ENTRY),
             Word::plain("--egregore-bin"),
             Word::Plain(self.bin.display().to_string()),
             Word::plain("--egregore-hooks"),
             Word::Plain(events.join(",")),
-        ]
+        ];
+        if let Compaction::At(tokens) = compaction {
+            flags.extend([Word::plain("--egregore-compact-at"), Word::Plain(tokens.to_string())]);
+        }
+        flags
     }
 
     /// Returns the hooks of `events` for `harness`, whose file-writing tools `edit_tools` names. Claude Code and agy
@@ -159,6 +164,7 @@ mod tests {
     use serde_json::{Map, Value, json};
 
     use egregore_harness_core::HookEvent;
+    use egregore_harness_core::environment::Compaction;
 
     use super::{ANTIGRAVITY_HOOK_NAME, EgregoreHooks};
 
@@ -267,7 +273,7 @@ mod tests {
     fn pi_is_told_to_run_every_requested_hook_event() {
         // Setup
         let hooks_flag = |events: &[HookEvent]| {
-            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags();
+            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags(Compaction::AtModelWindow);
             flags
                 .into_iter()
                 .map(|word| word.resolve(std::path::Path::new("/env")))
@@ -283,20 +289,18 @@ mod tests {
     }
 
     #[test]
-    fn pi_extension_compacts_at_400k_tokens_on_turn_end() {
+    fn pi_is_told_where_to_compact_unless_it_compacts_at_the_model_window() {
         // Setup
-        let extension = super::PI_EXTENSION;
+        let limit_flag = |compaction: Compaction| {
+            let words = EgregoreHooks::at("/bin/egregore", SECRETS_AND_FILTER).pi_flags(compaction);
+            let flags: Vec<String> = words.into_iter().map(|word| word.resolve(std::path::Path::new("/env"))).collect();
+            crate::flag_value(&flags, "--egregore-compact-at").map(str::to_owned)
+        };
 
         // Execute
-        let has_threshold = extension.contains("const COMPACT_AT_TOKENS = 400_000;");
-        let has_turn_end = extension.contains("pi.on(\"turn_end\"");
-        let reads_usage = extension.contains("ctx.getContextUsage()");
-        let compacts = extension.contains("ctx.compact(");
+        let flags = [Compaction::At(250_000), Compaction::AtModelWindow].map(limit_flag);
 
         // Assert
-        assert!(has_threshold, "missing 400_000 compaction threshold in pi extension");
-        assert!(has_turn_end, "missing turn_end handler in pi extension");
-        assert!(reads_usage, "missing ctx.getContextUsage() in pi extension");
-        assert!(compacts, "missing ctx.compact() in pi extension");
+        assert_eq!(flags, [Some("250000".to_owned()), None]);
     }
 }

@@ -3,10 +3,10 @@
 
 use std::ops::Range;
 
+use egregore_contracts::ContextLimit;
 use toml_edit::{Document, Item, TableLike};
 
 use super::{KeyDoc, NAME, keys};
-use crate::aeon::AeonConfig;
 use crate::config::ManifestDefaults;
 use crate::edit::Step;
 use crate::error::{Error, Result};
@@ -162,9 +162,10 @@ pub fn pools(text: &str) -> Result<Vec<Setting>> {
                 role_slot_line(&document, &role, index)
             };
             let value = format!(
-                "{}, effort {}, {} day, {} night",
+                "{}, effort {}, context_limit {}, {} day, {} night",
                 entry.label(),
                 or_none(&entry.effort),
+                entry.context_limit.tokens(),
                 entry.daytime_slots,
                 entry.nighttime_slots
             );
@@ -187,22 +188,26 @@ fn aeon_chain(config: &DaemonConfig, document: &Document<&str>) -> Vec<Setting> 
     let effort = or_none(&aeon.effort);
     let pool = config.role_pool(&Role::Aeon);
     if pool.is_empty() {
-        let defaults = AeonConfig::default_chain();
-        let models =
-            defaults.iter().map(|candidate| (format!("{}/{}", candidate.harness, candidate.model), Source::Default));
+        let defaults = config.aeon_chain();
+        let models = defaults.iter().map(|candidate| {
+            let model = format!("{}/{}", candidate.harness, candidate.model);
+            (model, &candidate.context_limit, Source::Default)
+        });
         return chain_settings(models, effort);
     }
-    let models =
-        pool.iter().enumerate().map(|(index, entry)| (entry.label(), role_slot_line(document, &Role::Aeon, index)));
+    let models = pool
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (entry.label(), &entry.context_limit, role_slot_line(document, &Role::Aeon, index)));
     chain_settings(models, effort)
 }
 
-fn chain_settings(models: impl Iterator<Item = (String, Source)>, effort: &str) -> Vec<Setting> {
+fn chain_settings<'a>(models: impl Iterator<Item = (String, &'a ContextLimit, Source)>, effort: &str) -> Vec<Setting> {
     models
         .enumerate()
-        .map(|(index, (model, source))| Setting {
+        .map(|(index, (model, context_limit, source))| Setting {
             key: format!("roles.aeon[{index}]"),
-            value: format!("{model}, effort {effort}"),
+            value: format!("{model}, effort {effort}, context_limit {}", context_limit.tokens()),
             source,
         })
         .collect()

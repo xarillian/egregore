@@ -5,6 +5,7 @@ use egregore_factory_rules::daemon::CiRepairCandidate;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, SkipReason, comment_key};
 use egregore_factory_rules::daemon::effect::{EffectKey, PullRequestEvent, StageMove};
 use egregore_factory_rules::daemon::reconciler::VerdictNotice;
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::{DaemonEvent, QueueStep};
 use egregore_factory_rules::ports::{
@@ -108,7 +109,7 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let reason = format!("its branch moved past {head_sha} before the {}", step.describe());
-        summary.other_waits.push((repo.clone(), WaitObservation { work: format!("PR {pr_number}"), reason }));
+        summary.other_waits.push((repo.clone(), egregore_wait(format!("PR {pr_number}"), "branch_moved", reason)));
         Ok(Applied::Deferred)
     }
 
@@ -158,7 +159,7 @@ impl Executor<'_> {
     ) -> Outcome<Applied> {
         let entry = (repo.clone(), held.clone());
         if !summary.held_messages.contains(&entry) {
-            let wait = WaitObservation { work: held.about.clone(), reason: held.reason.clone() };
+            let wait = egregore_wait(held.about.clone(), "message_held", held.reason.clone());
             summary.other_waits.push((repo.clone(), wait));
             summary.held_messages.push(entry);
         }
@@ -272,4 +273,9 @@ impl Executor<'_> {
         })?;
         Ok(applied)
     }
+}
+
+/// Returns the wait of `work` that egregore ends by itself.
+fn egregore_wait(work: String, condition: &str, reason: String) -> WaitObservation {
+    WaitObservation { work, condition: condition.to_owned(), waits_on: WaitsOn::Egregore, reason, until: None }
 }
