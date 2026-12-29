@@ -10,6 +10,7 @@ pub(super) fn polling(state: DaemonPollingState) -> Value {
     match state {
         DaemonPollingState::Polling => json!("polling"),
         DaemonPollingState::Paused => json!("paused"),
+        DaemonPollingState::Stopped => json!("stopped"),
     }
 }
 

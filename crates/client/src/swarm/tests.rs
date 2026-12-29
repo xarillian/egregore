@@ -61,7 +61,7 @@ fn terminal() -> TerminalInfo {
 }
 
 fn agent_counts() -> AgentCounts {
-    AgentCounts { working: 2, waiting: 3, aeon: "w1:p1".to_owned() }
+    AgentCounts { working: 2, waiting: 3, aeon: "w1:p1".to_owned(), stopping: 1, stopped: 2 }
 }
 
 fn cooldown() -> Cooldown {
@@ -280,6 +280,16 @@ impl sc::daemon_control::Server for FakeSwarm {
         let asked = params.get()?;
         let state = from_capnp_polling(asked.get_state()?);
         self.record(format!("set_polling_state {state:?} at {}", asked.get_updated_at()));
+        Ok(())
+    }
+
+    async fn resume_agent(
+        self: Rc<Self>,
+        params: sc::daemon_control::ResumeAgentParams,
+        _results: sc::daemon_control::ResumeAgentResults,
+    ) -> capnp::Result<()> {
+        let agent = text_str(params.get()?.get_agent()?)?;
+        self.record(format!("resume_agent {agent}"));
         Ok(())
     }
 
@@ -550,6 +560,7 @@ async fn the_daemon_control_calls_reach_the_daemon() {
         .run_until(async {
             rpc_set_polling_state(&service, DaemonPollingState::Polling, 5).await.expect("poll");
             rpc_set_polling_state(&service, DaemonPollingState::Paused, 6).await.expect("pause");
+            rpc_resume_agent(&service, "ldthmrgp").await.expect("resume");
             rpc_request_shutdown(&service).await.expect("shutdown");
             rpc_polling_state(&service).await.expect("state")
         })
@@ -559,7 +570,12 @@ async fn the_daemon_control_calls_reach_the_daemon() {
     assert_eq!(state, DaemonPollingState::Paused);
     assert_eq!(
         *swarm.asked.borrow(),
-        ["set_polling_state Polling at 5", "set_polling_state Paused at 6", "request_shutdown"]
+        [
+            "set_polling_state Polling at 5",
+            "set_polling_state Paused at 6",
+            "resume_agent ldthmrgp",
+            "request_shutdown"
+        ]
     );
 }
 

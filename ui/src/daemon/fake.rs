@@ -152,6 +152,7 @@ impl sc::daemon_control::Server for Server {
         results.get().set_state(match self.0.lock().unwrap().polling {
             DaemonPollingState::Polling => sc::PollingState::Polling,
             DaemonPollingState::Paused => sc::PollingState::Paused,
+            DaemonPollingState::Stopped => sc::PollingState::Stopped,
         });
         Ok(())
     }
@@ -164,6 +165,7 @@ impl sc::daemon_control::Server for Server {
         self.0.lock().unwrap().polling = match params.get()?.get_state()? {
             sc::PollingState::Polling => DaemonPollingState::Polling,
             sc::PollingState::Paused => DaemonPollingState::Paused,
+            sc::PollingState::Stopped => DaemonPollingState::Stopped,
         };
         Ok(())
     }

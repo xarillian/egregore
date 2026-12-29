@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
@@ -6,7 +7,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, Approval, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId,
     IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, StackedBase, StateStore as _,
-    StatusVerdict, TriageVerdict, TriageVerdictRecord,
+    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use rusqlite::Connection;
@@ -222,6 +223,104 @@ fn daemon_polling_state_defaults_to_polling_and_persists_pauses() {
         (default, paused, resumed),
         (DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Polling)
     );
+}
+
+fn stop_request(terminal: &str, asked_at: u64) -> StopRequest {
+    StopRequest { terminal: terminal.to_owned(), agent: format!("agent-{terminal}"), asked_at, resumed_at: None }
+}
+
+fn terminal(address: &str) -> TerminalInfo {
+    TerminalInfo {
+        address: address.to_owned(),
+        name: Some(format!("agent-{address}")),
+        cwd: PathBuf::new(),
+        status_state: "working".to_owned(),
+        labels: BTreeMap::new(),
+        activity: TerminalActivity::default(),
+    }
+}
+
+#[test]
+fn each_polling_state_and_every_stop_request_survive_a_reopen() {
+    // Setup
+    let dir = std::env::temp_dir().join(format!("egregore-ledger-stop-{}", std::process::id()));
+    let database = dir.join("egregore.db");
+    let states = [DaemonPollingState::Stopped, DaemonPollingState::Paused, DaemonPollingState::Polling];
+
+    // Execute
+    let read = states.map(|state| {
+        SqliteLedger::open(&database).expect("ledger").set_daemon_polling_state(state, 100).expect("set");
+        SqliteLedger::open(&database).expect("ledger").daemon_polling_state().expect("state")
+    });
+    let ledger = SqliteLedger::open(&database).expect("ledger");
+    ledger.record_stop_request(&stop_request("t2", 120)).expect("record");
+    ledger.record_stop_request(&stop_request("t1", 110)).expect("record");
+    ledger.record_stop_request(&stop_request("t1", 999)).expect("record again");
+    let requests = SqliteLedger::open(&database).expect("ledger").stop_requests().expect("requests");
+
+    // Assert
+    assert_eq!(read, states);
+    assert_eq!(requests, [stop_request("t1", 110), stop_request("t2", 120)]);
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[test]
+fn a_stopped_factory_reads_as_paused_to_a_build_that_knows_only_polling() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    // Execute
+    ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 100).expect("stop");
+    let polling: i64 =
+        ledger.conn.query_row("SELECT polling FROM daemon_state WHERE id = 1", [], |r| r.get(0)).expect("row");
+
+    // Assert
+    assert_eq!(polling, 0);
+}
+
+#[test]
+fn a_polling_state_saved_before_stop_existed_still_loads() {
+    // Setup
+    let conn = Connection::open_in_memory().expect("conn");
+    conn.execute_batch(
+        "CREATE TABLE daemon_state (id INTEGER PRIMARY KEY CHECK (id = 1), polling INTEGER NOT NULL DEFAULT 1,
+             updated_at INTEGER NOT NULL);
+         INSERT INTO daemon_state (id, polling, updated_at) VALUES (1, 0, 100);",
+    )
+    .expect("old schema");
+
+    // Execute
+    init_schema(&conn).expect("upgrade");
+    let loaded = SqliteLedger { conn }.daemon_polling_state().expect("state");
+
+    // Assert
+    assert_eq!(loaded, DaemonPollingState::Paused);
+}
+
+#[test]
+fn a_resumed_request_lasts_until_the_polling_state_is_set_and_a_closed_agent_loses_its_request() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    for terminal in ["resumed", "open", "closed", "reused"] {
+        ledger.record_stop_request(&stop_request(terminal, 100)).expect("record");
+    }
+    ledger.mark_stop_request_resumed("resumed", 150).expect("resume");
+    let terminals = |ledger: &SqliteLedger| {
+        let requests = ledger.stop_requests().expect("requests");
+        requests.into_iter().map(|request| (request.terminal, request.resumed_at)).collect::<Vec<_>>()
+    };
+
+    let successor = TerminalInfo { name: Some("successor".to_owned()), ..terminal("reused") };
+
+    // Execute
+    ledger.drop_closed_stop_requests(&[terminal("resumed"), terminal("open"), successor]).expect("drop closed");
+    let before = terminals(&ledger);
+    ledger.set_daemon_polling_state(DaemonPollingState::Stopped, 200).expect("stop");
+    let after = terminals(&ledger);
+
+    // Assert
+    assert_eq!(before, [("open".to_owned(), None), ("resumed".to_owned(), Some(150))]);
+    assert_eq!(after, [("open".to_owned(), None)]);
 }
 
 /// Returns review triage's hold of pull request #9 at `head_sha` in `repo` by `classifiers`.
