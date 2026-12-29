@@ -12,7 +12,7 @@ use egregore_factory_rules::guardrails::covers;
 use egregore_factory_rules::hooks::HookVerdict;
 use egregore_factory_rules::ports::{ClassificationRequest, ClassifierBackend, GitInspector};
 use egregore_factory_rules::triage::classifiers::{LINTS_DIR, Lint, choice_questions, load_lints};
-use egregore_factory_rules::triage::lints::{LintVerdict, score_lints};
+use egregore_factory_rules::triage::lints::{LintVerdict, score_lints, worst_result};
 
 use crate::change::{WorkingChange, working_change};
 use crate::diagnose::{DoctorFinding, badged_line};
@@ -105,13 +105,6 @@ pub struct LintJudgement {
     pub verdicts: Vec<LintVerdict>,
 }
 
-impl LintJudgement {
-    /// Returns the worst result of any lint.
-    fn worst(&self) -> Option<LintResult> {
-        self.verdicts.iter().map(|verdict| verdict.result).max()
-    }
-}
-
 /// What `egregore lint` found.
 #[derive(Debug)]
 pub enum LintOutcome {
@@ -138,7 +131,7 @@ impl LintOutcome {
     pub fn passed(&self) -> bool {
         match self {
             Self::NoLints | Self::EmptyDiff { .. } | Self::NothingApplies => true,
-            Self::Judged { judgement, .. } => judgement.worst() != Some(LintResult::Fail),
+            Self::Judged { judgement, .. } => worst_result(&judgement.verdicts) != Some(LintResult::Fail),
         }
     }
 
@@ -185,9 +178,10 @@ pub fn run_lints(
     repo_path: &Path,
     base: Option<&str>,
 ) -> Result<LintOutcome> {
-    let Some(lints) = load_lints(repo_path)?.filter(|lints| !lints.is_empty()) else {
+    let lints = load_lints(repo_path)?;
+    if lints.is_empty() {
         return Ok(LintOutcome::NoLints);
-    };
+    }
     let base = base.unwrap_or(&config.default_branch);
     let WorkingChange { diff, .. } = working_change(deps.git, repo_path, base)?;
     if diff.authored.is_empty() {
@@ -234,7 +228,7 @@ pub fn advise_on_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_path: &
     let LintOutcome::Judged { judgement, .. } = &outcome else {
         return HookVerdict::Allow;
     };
-    let verdict = match judgement.worst() {
+    let verdict = match worst_result(&judgement.verdicts) {
         Some(LintResult::Fail) => "Lints failed.",
         Some(LintResult::Hold) => "Lints hold this change for the operator.",
         Some(LintResult::Warn) => "Lints passed with warnings.",

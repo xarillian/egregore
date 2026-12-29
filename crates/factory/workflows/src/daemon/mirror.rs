@@ -12,6 +12,7 @@ use egregore_factory_rules::daemon::effect::{
     reapproval_new_head,
 };
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
+use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
@@ -30,7 +31,7 @@ use egregore_factory_rules::ports::{
     StatusVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::triage::classifiers::load_lints;
-use egregore_factory_rules::triage::lints::{LINT_REPORT_MARKER, is_lint_failure, is_lint_hold, report_on_head};
+use egregore_factory_rules::triage::lints::{is_lint_failure, is_lint_hold, report_on_head, trusted_reports};
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 use super::{DaemonDeps, ProjectHandle};
@@ -383,7 +384,7 @@ fn lint_requirement(project: &ProjectHandle<'_>, errors: &mut Vec<(&'static str,
         return LintRequirement::NotRequired;
     }
     match load_lints(&project.path) {
-        Ok(lints) if lints.as_ref().is_none_or(BTreeMap::is_empty) => LintRequirement::NotRequired,
+        Ok(lints) if lints.is_empty() => LintRequirement::NotRequired,
         Ok(_) => LintRequirement::Required,
         Err(err) => {
             errors.push(("load lints", err));
@@ -400,9 +401,11 @@ fn read_lint_reports(
     errors: &mut Vec<(&'static str, Error)>,
 ) -> BTreeMap<u64, Option<String>> {
     let mut reports = BTreeMap::new();
+    let forge = project.config.forge.kind;
+    let maintainer = project.config.tracker.effective_maintainer(&project.repo);
     for pr in open_prs {
-        let reported =
-            pr.lints.as_ref().is_some_and(|status| is_lint_failure(&status.verdict) || is_lint_hold(&status.verdict));
+        let reported = uncleared_lints(pr, forge, maintainer)
+            .is_some_and(|status| is_lint_failure(&status.verdict) || is_lint_hold(&status.verdict));
         if !reported {
             continue;
         }
@@ -420,13 +423,8 @@ fn read_lint_reports(
 fn lint_report_on_head(project: &ProjectHandle<'_>, pr: &OpenPullRequest) -> Result<Option<String>> {
     let forge = project.config.forge.kind;
     let maintainer = project.config.tracker.effective_maintainer(&project.repo);
-    let comments = project.forge.report_comments(pr.number, LINT_REPORT_MARKER)?;
-    Ok(comments
-        .iter()
-        .rev()
-        .filter(|comment| comment.is_from_triage(forge, maintainer))
-        .find_map(|comment| report_on_head(&comment.body, &pr.head_sha))
-        .map(str::to_owned))
+    let comments = trusted_reports(project.forge, forge, maintainer, pr.number)?;
+    Ok(comments.iter().find_map(|comment| report_on_head(&comment.body, &pr.head_sha)).map(str::to_owned))
 }
 
 /// Looks up the pull request whose head is the recorded base of each stacked pull request that is still open.

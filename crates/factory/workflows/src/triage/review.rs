@@ -1,6 +1,5 @@
 //! Pull request review triage orchestration supporting GitHub/Linear trackers and pluggable classifiers.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -16,10 +15,11 @@ use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
     CiRun, ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueEvent, IssueId,
-    IssueTracker, LedgerStore, OverrideRecord, PullRequest, RepoId, RuleRunner, TriageVerdict, TriageVerdictRecord,
+    IssueTracker, LedgerStore, OverrideRecord, PullRequest, RepoId, RuleRunner, STATUS_DESCRIPTION_MAX_CHARS,
+    TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::classifiers::{
-    ClassifierScore, ReviewClassifier, choice_questions, load_review_classifiers, score_review_answers,
+    ClassifierScore, choice_questions, load_review_classifiers, score_review_answers,
 };
 use egregore_factory_rules::triage::review_rules::{
     CheckConclusion, HoldReason, SignOff, extract_issue_id, maintainer_sign_off, marked_attribution,
@@ -27,7 +27,10 @@ use egregore_factory_rules::triage::review_rules::{
 };
 use egregore_factory_rules::triage::summary::{ReviewClassifierSummary, render_summary};
 
-use super::{Triggering, awaits_fork_label, classified_issue, record_verdict, triggering_pull_request};
+use super::{
+    Triggering, awaits_fork_label, ci_passed, classified_issue, pull_request_change, record_verdict,
+    triggering_pull_request,
+};
 
 use crate::change::{WorkingChange, working_change};
 use crate::diagnose::{CheckStatus, DoctorFinding};
@@ -184,13 +187,13 @@ const FIXED_RULES: &str = "fixed rules";
 /// Renders a review classifier's score as a doctor-style line showing its top choice and the probability mass on its
 /// passing (`merges_on`) choices.
 fn score_line(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
-    let status = if score.allowed { CheckStatus::Pass } else { CheckStatus::Fail };
-    DoctorFinding { check: score.name.clone(), status, detail: score_detail(score, floor) }.to_string()
-}
-
-fn score_detail(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
-    let verdict = format!("{}; passing choices {:.2}", score.choice, score.merging_probability);
-    if score.allowed { verdict } else { format!("{verdict}, needs {:.2}", floor.get()) }
+    let detail = format!("{}; passing choices {:.2}", score.choice, score.merging_probability);
+    let (status, detail) = if score.allowed {
+        (CheckStatus::Pass, detail)
+    } else {
+        (CheckStatus::Fail, format!("{detail}, needs {:.2}", floor.get()))
+    };
+    DoctorFinding { check: score.name.clone(), status, detail }.to_string()
 }
 
 fn hold_line(reason: &HoldReason) -> String {
@@ -262,11 +265,7 @@ fn decide_pull_request(
         return Ok(ReviewDecision::Decided { pr, verdict, allowed_attribution: Vec::new() });
     }
 
-    if input.commit_source == CommitSource::FetchOrigin {
-        deps.git.fetch_pr_refs(&input.repo_path, &pr.base_ref, pr.number)?;
-    }
-    let merge_base = deps.git.merge_base(&input.repo_path, &pr.base_sha, &pr.head_sha)?;
-    let diff = deps.git.diff(&input.repo_path, &merge_base, &pr.head_sha)?;
+    let (merge_base, diff) = pull_request_change(deps.git, input, &pr)?;
     let change = Change {
         repo_path: &input.repo_path,
         merge_base: &merge_base,
@@ -492,7 +491,7 @@ fn pull_request_rules(
         )));
     }
 
-    if ci_run.and_then(|run| run.conclusion.as_deref()) != Some("success") {
+    if !ci_passed(ci_run) {
         reasons.push(hold("CI has not passed"));
     }
     reasons
@@ -578,18 +577,9 @@ fn classify_change(
         },
         "diff": proposal.diff,
     });
-    judge(backend, &classifiers, state, floor)
-}
-
-fn judge(
-    backend: &dyn ClassifierBackend,
-    classifiers: &BTreeMap<String, ReviewClassifier>,
-    state: serde_json::Value,
-    floor: ProbabilityFloor,
-) -> Result<ReviewClassifierSummary> {
-    let questions = choice_questions(classifiers);
+    let questions = choice_questions(&classifiers);
     let response = backend.evaluate(&ClassificationRequest { state, questions })?;
-    let answers = score_review_answers(classifiers, &response.answers, floor);
+    let answers = score_review_answers(&classifiers, &response.answers, floor);
     Ok(ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, floor, answers })
 }
 
@@ -734,7 +724,7 @@ fn conclude_review(
     }
 
     // GitHub refuses a commit status description longer than 140 characters.
-    let description: String = status_description(verdict, reasons).chars().take(140).collect();
+    let description: String = status_description(verdict, reasons).chars().take(STATUS_DESCRIPTION_MAX_CHARS).collect();
 
     forge.create_commit_status(&CommitStatusRequest {
         context: REVIEW_TRIAGE.to_owned(),

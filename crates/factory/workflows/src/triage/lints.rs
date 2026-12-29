@@ -5,15 +5,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use egregore_factory_rules::config::{LintResult, ProjectConfig};
-use egregore_factory_rules::diff::ChangeDiff;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{CodeForge, CommitStatusRequest, GitInspector, PullRequest};
 use egregore_factory_rules::triage::classifiers::{Lint, load_lints};
-use egregore_factory_rules::triage::lints::{LINT_REPORT_MARKER, LINTS, LintStatus, LintVerdict, lint_report};
+use egregore_factory_rules::triage::lints::{LINTS, LintStatus, LintVerdict, lint_report, trusted_reports};
 use egregore_factory_rules::triage::review_rules::maintainer_sign_off;
 
-use super::review::{CommitSource, ReviewTriageInput, changed_lines};
-use super::{Triggering, awaits_fork_label, triggering_pull_request};
+use super::review::{ReviewTriageInput, changed_lines};
+use super::{Triggering, awaits_fork_label, ci_passed, pull_request_change, triggering_pull_request};
 use crate::lint::{LintQuestions, ModelConnector, lints_need_a_model};
 
 /// Port dependencies injected into [`run_lint_triage`].
@@ -73,8 +72,8 @@ impl fmt::Display for LintTriageOutcome {
 /// `Lints` status says why before the error returns.
 pub fn run_lint_triage(deps: &LintTriageDeps<'_>, input: &ReviewTriageInput) -> Result<LintTriageOutcome> {
     let config = ProjectConfig::load_from_repo(&input.repo_path)?;
-    let lints = load_lints(&input.repo_path).map(|found| found.filter(|lints| !lints.is_empty()));
-    if !config.lint.run.runs_in_ci() || matches!(lints, Ok(None)) {
+    let lints = load_lints(&input.repo_path);
+    if !config.lint.run.runs_in_ci() || matches!(&lints, Ok(lints) if lints.is_empty()) {
         return Ok(LintTriageOutcome::Silent(LintSilence::NoLintsInCi));
     }
     let head_sha = input.head_sha.as_deref();
@@ -91,8 +90,7 @@ pub fn run_lint_triage(deps: &LintTriageDeps<'_>, input: &ReviewTriageInput) -> 
         return Ok(LintTriageOutcome::Silent(silence));
     }
     match lints {
-        Ok(Some(lints)) => head.judge(&config, &lints),
-        Ok(None) => Ok(LintTriageOutcome::Silent(LintSilence::NoLintsInCi)),
+        Ok(lints) => head.judge(&config, &lints),
         Err(err) => head.unanswered(err),
     }
 }
@@ -103,7 +101,7 @@ fn silence(forge: &dyn CodeForge, maintainer: &str, pr: &PullRequest) -> Result<
     let events = forge.list_issue_events(pr.number)?;
     Ok(if awaits_fork_label(maintainer, pr, ci_run.as_ref(), &events) {
         Some(LintSilence::ForkAwaitsLabel)
-    } else if ci_run.and_then(|run| run.conclusion).as_deref() != Some("success") {
+    } else if !ci_passed(ci_run.as_ref()) {
         Some(LintSilence::CiNotPassed)
     } else {
         None
@@ -119,10 +117,10 @@ struct Head<'a> {
 
 impl Head<'_> {
     fn judge(&self, config: &ProjectConfig, lints: &BTreeMap<String, Lint>) -> Result<LintTriageOutcome> {
-        let diff = self.diff()?;
+        let (_, diff) = pull_request_change(self.deps.git, self.input, self.pr)?;
         let questions = LintQuestions::about(lints, &diff, &config.lint.exclude);
         if questions.is_empty() {
-            self.report(config, &[], ReportedOn::ExistingOnly)?;
+            self.report(config, &[])?;
             return self.post(LintStatus::NothingApplies);
         }
         let model = match (self.deps.connect)(config) {
@@ -132,9 +130,7 @@ impl Head<'_> {
         };
         match questions.ask(model.as_ref(), &config.lint.thresholds) {
             Ok(judgement) => {
-                let passed = judgement.verdicts.iter().all(|verdict| verdict.result == LintResult::Pass);
-                let reported = if passed { ReportedOn::ExistingOnly } else { ReportedOn::NewOrExisting };
-                self.report(config, &judgement.verdicts, reported)?;
+                self.report(config, &judgement.verdicts)?;
                 self.post(LintStatus::of(&judgement.verdicts))
             }
             Err(Error::TooLargeForModel(_)) => {
@@ -144,25 +140,17 @@ impl Head<'_> {
         }
     }
 
-    fn diff(&self) -> Result<ChangeDiff> {
-        let (git, repo_path, pr) = (self.deps.git, &self.input.repo_path, self.pr);
-        if self.input.commit_source == CommitSource::FetchOrigin {
-            git.fetch_pr_refs(repo_path, &pr.base_ref, pr.number)?;
-        }
-        let merge_base = git.merge_base(repo_path, &pr.base_sha, &pr.head_sha)?;
-        git.diff(repo_path, &merge_base, &pr.head_sha)
-    }
-
-    /// Writes the report on this head into the pull request's report comment.
-    fn report(&self, config: &ProjectConfig, verdicts: &[LintVerdict], reported: ReportedOn) -> Result<()> {
-        let comments = self.deps.forge.report_comments(self.pr.number, LINT_REPORT_MARKER)?;
-        let existing =
-            comments.iter().rev().find(|comment| comment.is_from_triage(config.forge.kind, &self.input.maintainer));
+    /// Writes the report on this head into the pull request's report comment. Passing lints update an earlier report but
+    /// start none.
+    fn report(&self, config: &ProjectConfig, verdicts: &[LintVerdict]) -> Result<()> {
+        let (forge, number) = (self.deps.forge, self.pr.number);
+        let comments = trusted_reports(forge, config.forge.kind, &self.input.maintainer, number)?;
         let body = lint_report(&self.pr.head_sha, verdicts);
-        match (existing, reported) {
-            (Some(comment), _) => self.deps.forge.edit_pull_request_comment(self.pr.number, comment.id, &body),
-            (None, ReportedOn::NewOrExisting) => self.deps.forge.comment_on_pull_request(self.pr.number, &body),
-            (None, ReportedOn::ExistingOnly) => Ok(()),
+        let passed = verdicts.iter().all(|verdict| verdict.result == LintResult::Pass);
+        match comments.first() {
+            Some(comment) => forge.edit_pull_request_comment(number, comment.id, &body),
+            None if passed => Ok(()),
+            None => forge.comment_on_pull_request(number, &body),
         }
     }
 
@@ -184,12 +172,4 @@ impl Head<'_> {
             Err(err) => Err(Error::Forge(format!("{failure}; publishing the {LINTS} status failed: {err}"))),
         }
     }
-}
-
-/// Which report comments a run writes to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReportedOn {
-    /// Creates the comment when the pull request has none.
-    NewOrExisting,
-    ExistingOnly,
 }
