@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, TrackerKind, TriageOnFail};
 use crate::daemon::effect::{
-    Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
+    CONTINUE_MESSAGE, Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
 };
 use crate::daemon::issue_triage::IssueTriage;
 use crate::daemon::roles::Role;
@@ -25,8 +25,8 @@ use crate::ports::{
 };
 
 use super::{
-    BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, SpecHandover,
-    StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
+    BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, ResumeStopped,
+    SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
 };
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::testing::fingerprint_factory_work;
@@ -2573,4 +2573,37 @@ fn board_news_waits_for_an_agent_that_was_asked_to_stop_even_with_a_slot_free() 
         })
         .collect();
     assert_eq!(told, ["t-unasked"]);
+}
+
+#[test]
+fn each_agent_with_an_open_stop_request_is_told_to_continue_and_no_other() {
+    // Setup
+    let app = repo("acme/app");
+    let agents = ["t-asked", "t-unasked"].map(|address| {
+        let mut terminal = term(address, "/wt", "idle", Some("claude"), Some(&app));
+        terminal.labels.insert(STAGE_LABEL.to_owned(), "implement".to_owned());
+        terminal.labels.insert(ISSUE_LABEL.to_owned(), "12".to_owned());
+        terminal
+    });
+    let ledger = LedgerSnapshot { stop_requests: vec![StopRequest::of(&agents[0], 100)], ..LedgerSnapshot::default() };
+    let config = base_config();
+    let snapshot =
+        WorldSnapshot { projects: Vec::new(), terminals: agents.to_vec(), current_hour: 14, now_epoch_secs: 200 };
+    let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+    let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+    // Execute
+    let intents = ResumeStopped.reconcile(&view);
+
+    // Assert
+    let told: Vec<(&str, String)> = intents
+        .iter()
+        .filter_map(|intent| {
+            let Effect::MessageAgent { terminal, purpose } = &intent.effect else {
+                return None;
+            };
+            Some((terminal.as_str(), purpose.message()))
+        })
+        .collect();
+    assert_eq!(told, [("t-asked", CONTINUE_MESSAGE.to_owned())]);
 }

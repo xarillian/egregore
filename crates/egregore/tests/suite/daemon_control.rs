@@ -6,7 +6,7 @@ use crate::support::write_stand_in;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -588,6 +588,34 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
     let attach_offline = isolated::egregore(&home).args(["archon", "attach", "herald"]).output()?;
     assert!(!attach_offline.status.success());
     assert!(String::from_utf8_lossy(&attach_offline.stderr).contains("No daemon is running."));
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn a_daemon_started_in_standby_asks_the_working_agent_of_a_stopped_factory() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("standby")?;
+    let ledger = home.join("egregore.db");
+    let database = ledger.display().to_string();
+    let config = home.join("config.toml");
+    fs::write(&config, "")?;
+    let opened = SqliteLedger::open(&ledger).map_err(io::Error::other)?;
+    opened.set_daemon_polling_state(DaemonPollingState::Stopped, 100).map_err(io::Error::other)?;
+    let mut run = egregore_with_fake_hc(&home)?;
+    run.args(["daemon", "run", "--paused", "--ledger", &database, "--config"]).arg(&config).current_dir(&home);
+
+    // Execute
+    let mut daemon = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let sent = (0..300).find_map(|_| {
+        thread::sleep(Duration::from_millis(100));
+        fs::read_to_string(home.join("bin/sent")).ok().filter(|sent| sent.contains('\n'))
+    });
+    daemon.kill()?;
+    daemon.wait()?;
+
+    // Assert
+    assert!(sent.as_deref().is_some_and(|sent| sent.starts_with("t3 The operator pressed Stop.")), "{sent:?}");
     drop(fs::remove_dir_all(&home));
     Ok(())
 }

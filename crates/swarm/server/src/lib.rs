@@ -23,19 +23,20 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::rc::Rc as StdRc;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use capnp::capability::Rc;
     use egregore_client::{
         decode_log_record, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach,
         rpc_enqueue_mailbox_item, rpc_is_harness_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state,
-        rpc_prepare_attach, rpc_recent_logs, rpc_request_shutdown, rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute,
-        rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
+        rpc_prepare_attach, rpc_recent_logs, rpc_request_shutdown, rpc_resume_agent, rpc_schedule_alarm,
+        rpc_set_briefing, rpc_set_mute, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot,
+        rpc_trigger_wake,
     };
     use egregore_contracts::swarm_capnp as sc;
     use egregore_contracts::{
-        AEON_TERMINAL_NAME, Cooldown, DaemonPollingState, HARNESS_LABEL, LogBlock, LogRecord, LogTone,
+        AEON_TERMINAL_NAME, Cooldown, DaemonPollingState, Error, HARNESS_LABEL, LogBlock, LogRecord, LogTone,
         SwarmRuntimeState as _, TerminalActivity, TerminalInfo,
     };
     use egregore_ipc::rpc::connect_uds;
@@ -149,6 +150,8 @@ mod tests {
             next_pass: None,
         });
         let shutdown = ShutdownSignal::detached();
+        let resumed = Arc::new(Mutex::new(Vec::new()));
+        let told = Arc::clone(&resumed);
         let term = TerminalInfo {
             address: "t1".to_owned(),
             name: Some("worker".to_owned()),
@@ -167,7 +170,10 @@ mod tests {
             kill_terminal: None,
             launch_stop: Arc::new(|_| Ok(None)),
             stop_requests: Arc::new(|| Ok(Vec::new())),
-            resume_agent: None,
+            resume_agent: Some(Arc::new(move |agent| {
+                told.lock().map_err(|_poisoned| Error::Ipc("resumed poisoned".to_owned()))?.push(agent.to_owned());
+                Ok(())
+            })),
             now_epoch_secs: Arc::new(|| 150),
             persistent: None,
         };
@@ -200,6 +206,7 @@ mod tests {
 
                 rpc_set_polling_state(&service, DaemonPollingState::Paused, 151).await.expect("pause");
                 let paused = rpc_polling_state(&service).await.expect("polling");
+                rpc_resume_agent(&service, "worker").await.expect("resume");
                 rpc_request_shutdown(&service).await.expect("shutdown");
 
                 drop(service);
@@ -216,6 +223,7 @@ mod tests {
         assert_eq!(recent.len(), 1);
         assert!(cooling);
         assert_eq!(paused, DaemonPollingState::Paused);
+        assert_eq!(*resumed.lock().expect("resumed"), ["worker"]);
         assert!(shutdown_after);
         assert_eq!(received.borrow().len(), 2);
         drop(fs::remove_dir_all(&dir));
