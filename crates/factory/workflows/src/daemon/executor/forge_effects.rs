@@ -8,8 +8,8 @@ use egregore_factory_rules::daemon::reconciler::VerdictNotice;
 use egregore_factory_rules::daemon::world::PassOverlay;
 use egregore_factory_rules::daemon_log::{DaemonEvent, QueueStep};
 use egregore_factory_rules::ports::{
-    Approval, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, LintHold, MergeBasis, RepoId, Stage,
-    WaitObservation,
+    Approval, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, HoldPost, IssueId, LintHold, MergeBasis, RepoId,
+    Stage, WaitObservation,
 };
 
 use super::{Applied, Executor, Outcome, PassSummary, attempt};
@@ -187,9 +187,11 @@ impl Executor<'_> {
     }
 
     pub(super) fn post_lint_hold(&self, hold: &LintHold) -> Outcome<Applied> {
-        attempt("put lint hold on the board", self.deps.board.post_lint_hold(hold, self.now_epoch_secs))?;
-        let LintHold { repo, pr_number, description, .. } = hold;
-        self.log(&DaemonEvent::LintHoldPosted { repo, pr_number: *pr_number, description })?;
+        let posted = attempt("put lint hold on the board", self.deps.board.post_lint_hold(hold, self.now_epoch_secs))?;
+        if posted == HoldPost::Posted {
+            let LintHold { repo, pr_number, description, .. } = hold;
+            self.log(&DaemonEvent::LintHoldPosted { repo, pr_number: *pr_number, description })?;
+        }
         Ok(Applied::Done)
     }
 
