@@ -35,6 +35,7 @@ use egregore_factory_rules::aeon::InterfaceMode;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_workflows::work_registry::WorkRegistry;
 use egregore_interface::{
     Agents, BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardMessage, BoardReaction,
     BoardRequestedFile, BoardSpeaker, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, Command,
@@ -58,6 +59,7 @@ use crate::live_machine::Live;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::rpc::{call, call_if_live};
 use crate::wiring::{daemon_config_path, now_epoch_secs};
+use crate::work_viewer::{WorkSources, work_viewer_client};
 
 /// How often the feed snapshots the ranked board, swarm counts, and dependency graphs.
 const FEED_EVERY: Duration = Duration::from_secs(2);
@@ -126,6 +128,7 @@ impl DaemonRpcHost {
         bridge: Live<Option<OperatorBridge>>,
         swarm: SwarmHandle,
         graphs: GraphRegistry,
+        work: WorkRegistry,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
         let sockets = RpcSockets::in_runtime_dir()?;
@@ -138,6 +141,12 @@ impl DaemonRpcHost {
             Arc::clone(&swarm.list_terminals),
             Arc::<FaceLog>::clone(log),
         ));
+        let work = WorkSources {
+            registry: work,
+            state: swarm.state.clone(),
+            divining: divining.clone(),
+            db_path: db_path.to_path_buf(),
+        };
         let host = RpcThread {
             sockets: sockets.clone(),
             divining,
@@ -145,6 +154,7 @@ impl DaemonRpcHost {
             config: issue_config,
             swarm,
             graphs,
+            work,
             mint_requests,
             log: Arc::clone(log),
         };
@@ -192,6 +202,7 @@ struct RpcThread {
     config: Live<DaemonConfig>,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
+    work: WorkSources,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
 }
@@ -211,7 +222,8 @@ impl RpcThread {
             let services = AgentServices { store: self.divining.clone(), desks: self.desks, config: self.config };
             let workers = Workers::spawn(services, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
-            let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs);
+            let factory = (self.graphs, self.work);
+            let bound = servers.bind(&self.sockets, self.divining, self.swarm, factory);
             if bound.is_ok() {
                 drop(ready.send(Ok(())));
                 drop(stop.await);
@@ -238,12 +250,12 @@ impl Servers {
         sockets: &RpcSockets,
         divining: StoreHandle,
         swarm: SwarmHandle,
-        graphs: GraphRegistry,
+        (graphs, work): (GraphRegistry, WorkSources),
     ) -> Result<()> {
         self.0.push(spawn_divining_uds_server(&sockets.divining, divining)?);
         self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm.clone())?);
         self.0.push(spawn_agent_swarm_uds_server(&sockets.aeon_swarm, swarm, AgentSwarmIdentity::aeon())?);
-        self.0.push(spawn_factory_uds_server(&sockets.factory, graphs)?);
+        self.0.push(spawn_factory_uds_server(&sockets.factory, graphs, work_viewer_client(work))?);
         Ok(())
     }
 

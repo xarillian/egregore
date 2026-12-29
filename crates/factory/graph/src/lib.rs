@@ -280,6 +280,11 @@ mod rpc_tests {
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+    /// A `WorkViewer` that answers no call, for a server that only its graphs are asked of.
+    struct NoWork;
+
+    impl fc::work_viewer::Server for NoWork {}
+
     #[tokio::test]
     async fn graph_viewer_uds_round_trips_snapshot() {
         // Setup
@@ -317,7 +322,7 @@ mod rpc_tests {
         // Execute
         let (projects, fetched, all) = local
             .run_until(async {
-                let server = spawn_factory_uds_server(&sock, registry).expect("server");
+                let server = spawn_factory_uds_server(&sock, registry, capnp_rpc::new_client(NoWork)).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&sock).await.expect("connect");
                 let projects = rpc_list_graph_projects(&service).await.expect("projects");
                 let fetched = rpc_graph_snapshot(&service, "acme/app").await.expect("get");

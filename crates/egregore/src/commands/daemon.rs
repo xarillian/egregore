@@ -32,6 +32,7 @@ use egregore_factory_workflows::daemon::{
     PassContext, ProjectRoster as _, launch_stop, run_once,
 };
 use egregore_factory_workflows::time::regina_hour;
+use egregore_factory_workflows::work_registry::WorkRegistry;
 use egregore_interface::{Interface, Update};
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::{
@@ -312,6 +313,7 @@ fn run_foreground(
     runtime_state.set_polling_state(initial_polling)?;
     let mirrors = InMemoryMirrorStore::new();
     let graph_registry = GraphRegistry::new();
+    let work_registry = WorkRegistry::new();
     let specs = DiviningSpecStore::open(&db_path)?;
     let bridge = Live::new(OperatorBridge::from_config(daemon_cfg.notify.as_ref()));
     let db_for_polling = db_path.clone();
@@ -350,6 +352,7 @@ fn run_foreground(
         bridge.clone(),
         swarm_handle,
         graph_registry.clone(),
+        work_registry.clone(),
         &shared_log,
     )?;
     startup.finish("ledger", &db_path.display().to_string())?;
@@ -403,6 +406,7 @@ fn run_foreground(
         cli_help: Some(&cli_help),
         graph_dir: Some(&graph_dir),
         graph_registry: Some(&graph_registry),
+        work_registry: Some(&work_registry),
         ..PassContext::default()
     };
 
