@@ -53,12 +53,24 @@ pub(crate) fn judgement_due(project: &ProjectWorld, pr: &OpenPullRequest) -> Opt
     }
 }
 
+/// Returns each open pull request of `project` that still waits for a judgement the daemon failed to make, and the
+/// reason of the last failure.
+#[must_use]
+pub fn failed_judgements<'a>(world: &WorldView<'a>, project: &'a ProjectWorld) -> Vec<(&'a OpenPullRequest, &'a str)> {
+    let open_prs = project.open_prs.as_ref().map(Vec::as_slice).unwrap_or_default();
+    open_prs
+        .iter()
+        .filter(|pr| judgement_due(project, pr).is_some())
+        .filter_map(|pr| Some((pr, world.failed_judgement(&project.repo, pr)?.reason.as_str())))
+        .collect()
+}
+
 fn next_judgement(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
     let open_prs = project.open_prs.as_ref().map(Vec::as_slice).unwrap_or_default();
     open_prs
         .iter()
         .filter_map(|pr| Some((pr, judgement_due(project, pr)?)))
-        .min_by_key(|(pr, _)| (world.failed_judgement_at(&project.repo, pr), pr.number))
+        .min_by_key(|(pr, _)| (world.failed_judgement(&project.repo, pr).map(|failed| failed.failed_at), pr.number))
         .map(|(pr, cause)| Intent::judge_review(project.repo.clone(), pr.number, pr.head_sha.clone(), cause))
         .into_iter()
         .collect()
