@@ -2,7 +2,7 @@
 //! Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
 use egregore_client::{
-    DaemonPollingState, GraphSnapshot, HeldAction, HeldState, WorkIssue, WorkItem, divining_capnp as dc,
+    DaemonPollingState, GraphSnapshot, HeldAction, HeldState, PollingUndo, WorkIssue, WorkItem, divining_capnp as dc,
     factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
 };
 use egregore_contracts::wire::{
@@ -43,9 +43,9 @@ pub(crate) struct FakeHeld {
     pub(crate) reason: String,
 }
 
-/// Whether the fake answers a read of a thread.
+/// Whether the fake answers a call.
 #[derive(Clone, Copy, Default, PartialEq)]
-pub(crate) enum ThreadReads {
+pub(crate) enum Answering {
     #[default]
     Answered,
     Hung,
@@ -53,19 +53,37 @@ pub(crate) enum ThreadReads {
 
 #[derive(Default)]
 pub(crate) struct Answers {
-    pub(crate) thread_reads: ThreadReads,
+    pub(crate) thread_reads: Answering,
+    /// Whether the fake answers a call that holds an action.
+    pub(crate) holds: Answering,
     pub(crate) polling: DaemonPollingState,
+    pub(crate) polling_undo: Option<PollingUndo>,
+    /// How long a change of the daemon can be undone, in milliseconds, or an hour when unset.
+    pub(crate) polling_undo_ms: Option<u64>,
+    pub(crate) stopping: u32,
+    pub(crate) stopped: u32,
     pub(crate) threads: Vec<FakeThread>,
     pub(crate) score: f64,
     /// The issues the factory answers with, or `None` while it has not read its projects.
     pub(crate) issues: Option<Vec<WorkIssue>>,
     pub(crate) graphs: Vec<GraphSnapshot>,
-    /// Each call on the board and the factory so far, such as `ranked_feed`, `get_thread thr-1`, `get_spec spec-1`,
-    /// `undo 1`, `work`, `item acme/app#4`, or `graph acme/app`. A `hold` shows its action as JSON.
+    /// Each change of the daemon and each call on the board and the factory so far, such as `ranked_feed`,
+    /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `swarm_snapshot`, `undo 1`,
+    /// `work`, `item acme/app#4`, or `graph acme/app`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     pub(crate) held: Vec<FakeHeld>,
     /// Why the fake refuses to hold anything, when set.
     pub(crate) refusal: Option<String>,
+}
+
+impl Answers {
+    /// Ends the undo time of a change of the daemon that is past it, as the real daemon's timer does.
+    fn end_undo_time(&mut self) {
+        let ended = self.polling_undo.take_if(|undo| undo.undo_until_ms <= crate::model::now_ms());
+        if ended.is_some_and(|undo| undo.waits()) {
+            self.polling = DaemonPollingState::Polling;
+        }
+    }
 }
 
 /// Serves the sockets on a thread of its own while started.
@@ -155,6 +173,46 @@ impl sc::swarm_service::Server for Server {
         results.get().set_control(self.client());
         Ok(())
     }
+
+    async fn observer(
+        self: Rc<Self>,
+        _params: sc::swarm_service::ObserverParams,
+        mut results: sc::swarm_service::ObserverResults,
+    ) -> capnp::Result<()> {
+        results.get().set_observer(self.client());
+        Ok(())
+    }
+}
+
+impl sc::swarm_observer::Server for Server {
+    async fn snapshot(
+        self: Rc<Self>,
+        _params: sc::swarm_observer::SnapshotParams,
+        mut results: sc::swarm_observer::SnapshotResults,
+    ) -> capnp::Result<()> {
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push("swarm_snapshot".into());
+        let mut agents = results.get().init_snapshot().init_agents();
+        agents.set_stopping(answers.stopping);
+        agents.set_stopped(answers.stopped);
+        Ok(())
+    }
+}
+
+fn to_wire(state: DaemonPollingState) -> sc::PollingState {
+    match state {
+        DaemonPollingState::Polling => sc::PollingState::Polling,
+        DaemonPollingState::Paused => sc::PollingState::Paused,
+        DaemonPollingState::Stopped => sc::PollingState::Stopped,
+    }
+}
+
+fn from_wire(state: sc::PollingState) -> DaemonPollingState {
+    match state {
+        sc::PollingState::Polling => DaemonPollingState::Polling,
+        sc::PollingState::Paused => DaemonPollingState::Paused,
+        sc::PollingState::Stopped => DaemonPollingState::Stopped,
+    }
 }
 
 impl sc::daemon_control::Server for Server {
@@ -163,11 +221,9 @@ impl sc::daemon_control::Server for Server {
         _params: sc::daemon_control::PollingStateParams,
         mut results: sc::daemon_control::PollingStateResults,
     ) -> capnp::Result<()> {
-        results.get().set_state(match self.0.lock().unwrap().polling {
-            DaemonPollingState::Polling => sc::PollingState::Polling,
-            DaemonPollingState::Paused => sc::PollingState::Paused,
-            DaemonPollingState::Stopped => sc::PollingState::Stopped,
-        });
+        let mut answers = self.0.lock().unwrap();
+        answers.end_undo_time();
+        results.get().set_state(to_wire(answers.polling));
         Ok(())
     }
 
@@ -176,11 +232,66 @@ impl sc::daemon_control::Server for Server {
         params: sc::daemon_control::SetPollingStateParams,
         _results: sc::daemon_control::SetPollingStateResults,
     ) -> capnp::Result<()> {
-        self.0.lock().unwrap().polling = match params.get()?.get_state()? {
-            sc::PollingState::Polling => DaemonPollingState::Polling,
-            sc::PollingState::Paused => DaemonPollingState::Paused,
-            sc::PollingState::Stopped => DaemonPollingState::Stopped,
-        };
+        let mut answers = self.0.lock().unwrap();
+        answers.polling = from_wire(params.get()?.get_state()?);
+        answers.polling_undo = None;
+        Ok(())
+    }
+
+    async fn change_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::ChangePollingParams,
+        mut results: sc::daemon_control::ChangePollingResults,
+    ) -> capnp::Result<()> {
+        let to = from_wire(params.get()?.get_state()?);
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("change_polling {to:?}"));
+        if answers.polling == to {
+            answers.polling_undo.take_if(|undo| undo.waits());
+            return Ok(());
+        }
+        let id = answers.asked.iter().filter(|asked| asked.starts_with("change_polling")).count();
+        let id = u64::try_from(id).unwrap();
+        let undo_ms = answers.polling_undo_ms.unwrap_or(3_600_000);
+        let undo_until_ms = crate::model::now_ms() + undo_ms;
+        let undo = PollingUndo { id, from: answers.polling, to, undo_until_ms, undo_ms };
+        answers.polling_undo = Some(undo);
+        if !undo.waits() {
+            answers.polling = to;
+        }
+        results.get().set_changed(true);
+        results.get().set_id(id);
+        Ok(())
+    }
+
+    async fn undo_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::UndoPollingParams,
+        _results: sc::daemon_control::UndoPollingResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("undo_polling {id}"));
+        let undo = answers.polling_undo.take_if(|undo| undo.id == id);
+        answers.polling = undo.ok_or_else(|| refused("This can no longer be undone."))?.from;
+        Ok(())
+    }
+
+    async fn polling_undo(
+        self: Rc<Self>,
+        _params: sc::daemon_control::PollingUndoParams,
+        mut results: sc::daemon_control::PollingUndoResults,
+    ) -> capnp::Result<()> {
+        if let Some(undo) = self.0.lock().unwrap().polling_undo {
+            let mut found = results.get();
+            found.set_found(true);
+            let mut out = found.init_undo();
+            out.set_id(undo.id);
+            out.set_from(to_wire(undo.from));
+            out.set_to(to_wire(undo.to));
+            out.set_undo_until_ms(undo.undo_until_ms);
+            out.set_undo_ms(undo.undo_ms);
+        }
         Ok(())
     }
 }
@@ -237,7 +348,7 @@ impl dc::board_reader::Server for Server {
             answers.asked.push(format!("get_thread {id}"));
             (answers.threads.iter().find(|thread| thread.id == id).cloned(), answers.thread_reads)
         };
-        if reads == ThreadReads::Hung {
+        if reads == Answering::Hung {
             std::future::pending::<()>().await;
         }
         let thread = found.ok_or_else(|| capnp::Error::failed(format!("no thread {id}")))?;
@@ -253,8 +364,15 @@ impl dc::feed_viewer::Server for Server {
         mut results: dc::feed_viewer::HoldResults,
     ) -> capnp::Result<()> {
         let json = params.get()?.get_action_json()?.to_string()?;
+        let holds = {
+            let mut answers = self.0.lock().unwrap();
+            answers.asked.push(format!("hold {json}"));
+            answers.holds
+        };
+        if holds == Answering::Hung {
+            std::future::pending::<()>().await;
+        }
         let mut answers = self.0.lock().unwrap();
-        answers.asked.push(format!("hold {json}"));
         if let Some(refusal) = &answers.refusal {
             return Err(refused(refusal));
         }

@@ -1215,22 +1215,22 @@ fn daemon_lookup(
     move |a| Ok(read_daemon(&reads, machine.as_deref(), key(a.string(0)?.to_owned())))
 }
 
-/// What a change to the board resolves with.
-type Changed = std::pin::Pin<Box<dyn std::future::Future<Output = HostResult> + Send>>;
+/// What an action of the daemon resolves with.
+type Performed = std::pin::Pin<Box<dyn std::future::Future<Output = HostResult> + Send>>;
 
-/// The host function of a change to the board, which `act` reads from the arguments. It queues the change during the
-/// call, so the change reaches the daemon even if the copy that asked closes.
-fn board_change(
+/// The host function that has the daemon do what `act` reads from the arguments. It queues the action during the call,
+/// so the action reaches the daemon even if the copy that asked closes.
+fn daemon_action(
     machine: Option<String>,
     act: impl Fn(&HostArguments) -> Result<daemon::Act, HostError> + 'static,
-) -> impl Fn(&HostArguments) -> Result<Changed, HostError> + 'static {
+) -> impl Fn(&HostArguments) -> Result<Performed, HostError> + 'static {
     move |a| {
         let act = act(a)?;
         let outcome = match &machine {
             Some(machine) => {
                 daemon::rejected(format!("This space is on {machine}, and the daemon can only be reached there."))
             }
-            None if checking() => daemon::rejected("A check does not answer the board."),
+            None if checking() => daemon::rejected("A check changes nothing in the daemon or on the board."),
             None => daemon::perform(act),
         };
         Ok(Box::pin(async move {
@@ -1787,30 +1787,34 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
         .function("graph", daemon_lookup(reads, machine.clone(), daemon::Key::Graph))
         .async_function(
             "reply",
-            board_change(machine.clone(), |a| {
+            daemon_action(machine.clone(), |a| {
                 let (thread, body) = (a.string(0)?.to_owned(), a.string(1)?.to_owned());
                 Ok(daemon::Act::Reply { thread, body, parent: opt_str(a.get(2), "parent") })
             }),
         )
         .async_function(
             "answer",
-            board_change(machine.clone(), |a| {
+            daemon_action(machine.clone(), |a| {
                 Ok(daemon::Act::Answer { attachment: a.string(0)?.to_owned(), answer: from_host(a.value(1)?) })
             }),
         )
         .async_function(
             "react",
-            board_change(machine.clone(), |a| {
+            daemon_action(machine.clone(), |a| {
                 Ok(daemon::Act::React { target: from_host(a.value(0)?), reaction: a.string(1)?.to_owned() })
             }),
         )
         .async_function(
             "undo",
-            board_change(machine.clone(), |a| Ok(daemon::Act::Undo { id: a.string(0)?.to_owned() })),
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::Undo { id: a.string(0)?.to_owned() })),
         )
         .async_function(
             "sendAgain",
-            board_change(machine, |a| Ok(daemon::Act::SendAgain { id: a.string(0)?.to_owned() })),
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::SendAgain { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "setDaemon",
+            daemon_action(machine, |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
         )
         .declarations(EGREGORE_DECLARATIONS)
 }
