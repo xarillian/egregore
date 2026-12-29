@@ -105,5 +105,12 @@ pub trait BoardStore: Send + Sync {
     /// # Errors
     ///
     /// Returns database errors, or a validation error when the repository gives no valid board name.
-    fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<()>;
+    fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<HoldPost>;
+}
+
+/// What posting a lint hold did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldPost {
+    Posted,
+    ThreadAlreadyOpen,
 }

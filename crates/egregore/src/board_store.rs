@@ -8,7 +8,7 @@ use egregore_divining_domain::{
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AnswerFrom, AskedQuestion, BoardStore, Letter, LintHold, OpenRequest, RequestKind,
+    AnswerFrom, AskedQuestion, BoardStore, HoldPost, Letter, LintHold, OpenRequest, RequestKind,
 };
 
 use crate::divining_adapter::{DiviningSpecStore, spec_board};
@@ -27,14 +27,14 @@ impl BoardStore for DiviningSpecStore {
         })
     }
 
-    fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<()> {
+    fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<HoldPost> {
         self.with_store(|store| {
             let thread = lint_hold_thread(hold, at)?;
             let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
             if open.iter().any(|earlier| earlier.author_role == thread.author_role && earlier.title == thread.title) {
-                return Ok(());
+                return Ok(HoldPost::ThreadAlreadyOpen);
             }
-            store.post_thread(&thread).map(drop)
+            store.post_thread(&thread).map(|_| HoldPost::Posted)
         })
     }
 
