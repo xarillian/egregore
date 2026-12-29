@@ -15,14 +15,14 @@ pub(crate) const TO_POLL: &str = "hit r to begin polling";
 pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
     let interrupt = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
     match &model.prompt {
-        Prompt::ConfirmStop if interrupt || key.code == KeyCode::Char('q') => return Some(Action::Stop),
-        Prompt::ConfirmStop => return Some(Action::Cancel),
-        _ if interrupt => return Some(Action::AskStop),
+        Prompt::ConfirmQuit if interrupt || key.code == KeyCode::Char('q') => return Some(Action::Quit),
+        Prompt::ConfirmQuit => return Some(Action::Cancel),
+        _ if interrupt => return Some(Action::AskQuit),
         Prompt::Writing(_) | Prompt::Denying(_) => return writing(key.code),
         Prompt::None => {}
     }
     if model.phase != Phase::Running {
-        return (key.code == KeyCode::Char('q')).then_some(Action::AskStop);
+        return (key.code == KeyCode::Char('q')).then_some(Action::AskQuit);
     }
     if model.screen == Screen::Config {
         return config_view(key.code);
@@ -41,7 +41,7 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
         (_, _, KeyCode::Char('p')) => Some(Action::Pause),
         (_, _, KeyCode::Char('r')) => Some(Action::Resume),
         (_, _, KeyCode::Char('c')) => Some(Action::ShowConfig),
-        (Panel::Log, _, KeyCode::Char('q')) => Some(Action::AskStop),
+        (Panel::Log, _, KeyCode::Char('q')) => Some(Action::AskQuit),
         (Panel::Graph, _, KeyCode::Left) => Some(Action::GraphMove(GraphDir::Left)),
         (Panel::Graph, _, KeyCode::Right) => Some(Action::GraphMove(GraphDir::Right)),
         (Panel::Graph, _, KeyCode::Up) => Some(Action::GraphMove(GraphDir::Up)),
@@ -275,7 +275,7 @@ mod tests {
         quits.push(action(&model, key(KeyCode::Char('q'))));
 
         // Assert
-        assert_eq!(quits, [Some(Action::AskStop), None, None, None]);
+        assert_eq!(quits, [Some(Action::AskQuit), None, None, None]);
     }
 
     #[test]
@@ -295,7 +295,7 @@ mod tests {
         asks.push(action(&model, ctrl_c));
 
         // Assert
-        assert_eq!(asks, [Some(Action::AskStop); 4]);
+        assert_eq!(asks, [Some(Action::AskQuit); 4]);
     }
 
     #[test]
@@ -371,15 +371,15 @@ mod tests {
         let mut model = Model::new();
 
         // Execute & Assert: startup phase
-        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::AskStop));
+        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::AskQuit));
         assert_eq!(action(&model, key(KeyCode::Char('m'))), None);
-        assert_eq!(action(&model, ctrl_c), Some(Action::AskStop));
+        assert_eq!(action(&model, ctrl_c), Some(Action::AskQuit));
 
-        // ConfirmStop prompt
+        // ConfirmQuit prompt
         model.phase = Phase::Running;
-        model.prompt = Prompt::ConfirmStop;
-        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::Stop));
-        assert_eq!(action(&model, ctrl_c), Some(Action::Stop));
+        model.prompt = Prompt::ConfirmQuit;
+        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::Quit));
+        assert_eq!(action(&model, ctrl_c), Some(Action::Quit));
         assert_eq!(action(&model, key(KeyCode::Char('x'))), Some(Action::Cancel));
 
         // Writing prompt
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(action(&model, key(KeyCode::Char('p'))), Some(Action::Pause));
         assert_eq!(action(&model, key(KeyCode::Char('r'))), Some(Action::Resume));
         assert_eq!(action(&model, key(KeyCode::Char('c'))), Some(Action::ShowConfig));
-        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::AskStop));
+        assert_eq!(action(&model, key(KeyCode::Char('q'))), Some(Action::AskQuit));
 
         // Graph panel
         model.panel = Panel::Graph;

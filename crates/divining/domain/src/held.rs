@@ -1,0 +1,124 @@
+//! What the operator did on the board that the daemon holds so that it can be undone.
+
+use egregore_contracts::error::{Error, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::attachment::VerdictKind;
+use crate::ids::{AttachmentId, MessageId, ThreadId};
+use crate::persisted::persisted_enum;
+use crate::reaction::{ReactionKind, ReactionTarget};
+
+/// One change the operator asked the board for. It names no author: the daemon writes it as the operator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HeldAction {
+    Reply {
+        thread_id: ThreadId,
+        parent_message_id: Option<MessageId>,
+        body: String,
+    },
+    Verdict {
+        attachment_id: AttachmentId,
+        verdict: VerdictKind,
+        choice: Option<String>,
+        note: String,
+    },
+    /// Saves `body` as the next revision of an attached spec, and records a `revise` verdict.
+    Revision {
+        attachment_id: AttachmentId,
+        body: String,
+        note: String,
+    },
+    Reaction {
+        target: ReactionTarget,
+        reaction: ReactionKind,
+    },
+}
+
+impl HeldAction {
+    /// Returns the word for what the action does: `reply`, a verdict, `revise`, or a reaction.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Reply { .. } => "reply",
+            Self::Verdict { verdict, .. } => verdict.as_str(),
+            Self::Revision { .. } => VerdictKind::Revise.as_str(),
+            Self::Reaction { reaction, .. } => reaction.as_str(),
+        }
+    }
+
+    /// Returns the attachment the action answers.
+    #[must_use]
+    pub const fn attachment_id(&self) -> Option<&AttachmentId> {
+        match self {
+            Self::Verdict { attachment_id, .. } | Self::Revision { attachment_id, .. } => Some(attachment_id),
+            Self::Reply { .. } | Self::Reaction { .. } => None,
+        }
+    }
+
+    /// Returns the option a `choice` verdict picked.
+    #[must_use]
+    pub fn choice(&self) -> Option<&str> {
+        match self {
+            Self::Verdict { choice, .. } => choice.as_deref(),
+            Self::Reply { .. } | Self::Revision { .. } | Self::Reaction { .. } => None,
+        }
+    }
+
+    /// Returns what the operator wrote: the reply, the revised spec, or the verdict's note.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Reply { body, .. } | Self::Revision { body, .. } => body,
+            Self::Verdict { note, .. } => note,
+            Self::Reaction { .. } => "",
+        }
+    }
+
+    /// Encodes the action as the store and the wire carry it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the action does not encode.
+    pub fn to_json(&self) -> Result<String> {
+        serde_json::to_string(self).map_err(|err| Error::Validation(format!("failed to encode held action: {err}")))
+    }
+
+    /// Decodes what [`Self::to_json`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `raw` is not an action.
+    pub fn from_json(raw: &str) -> Result<Self> {
+        serde_json::from_str(raw).map_err(|err| Error::Validation(format!("invalid held action JSON: {err}")))
+    }
+}
+
+persisted_enum! {
+    /// Where a held answer stands.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum HeldState: "held answer state" {
+        /// The board does not have it yet.
+        Waiting = "waiting",
+        /// A reaction the board already has, which the operator can still undo.
+        Applied = "applied",
+        /// The board does not have it, and nothing adds it unless the operator sends it again.
+        NotApplied = "not_applied",
+    }
+}
+
+/// One action the daemon holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldAnswer {
+    pub id: u64,
+    pub thread_id: ThreadId,
+    pub thread_title: String,
+    pub action: HeldAction,
+    pub state: HeldState,
+    /// Why the board does not have it. Blank unless `state` is [`HeldState::NotApplied`].
+    pub reason: String,
+    /// When the undo time ends, in milliseconds since the epoch.
+    pub undo_until_ms: u64,
+    /// The full undo time, in milliseconds.
+    pub undo_ms: u64,
+}

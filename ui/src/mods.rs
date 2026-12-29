@@ -3,7 +3,9 @@
 
 use crate::{daemon, layout::Node, links};
 use gpui::App;
-use herdr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
+use herdr_shell::{
+    Capabilities, ExecuteGrant, HostArguments, HostError, HostModule, HostObject, HostResult, HostValue, NetworkGrant,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -1079,7 +1081,7 @@ pub fn publish_focused(mut v: Value) -> bool {
 struct LiveReads {
     /// The revision of each value a copy read, as of its last refresh.
     seen: HashMap<&'static str, u64>,
-    /// The keys the copy read that the daemon is read for only on request.
+    /// What the copy asked the daemon for.
     asked: BTreeSet<daemon::Key>,
 }
 
@@ -1163,16 +1165,16 @@ fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::K
             REVISIONS.with_borrow(|r| reads.borrow_mut().record(key.function(), r));
             let last = daemon::last(&key);
             // Ask after the read, which starts the reader.
-            if key.is_read_on_request() && reads.borrow_mut().asked.insert(key) {
-                want_reads();
+            if reads.borrow_mut().asked.insert(key) {
+                want_what_copies_read();
             }
             last
         }
     }
 }
 
-/// Has the daemon read what the loaded copies asked for, and nothing else that is read on request.
-fn want_reads() {
+/// Has the daemon read what the loaded copies asked for, and nothing else.
+fn want_what_copies_read() {
     let keys = LIVE_READS.with_borrow(|copies| {
         copies.values().filter_map(Weak::upgrade).flat_map(|reads| reads.borrow().asked.clone()).collect()
     });
@@ -1182,7 +1184,7 @@ fn want_reads() {
 /// Drops what an unloaded copy read.
 pub(crate) fn forget_reads(copy: u64) {
     if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
-        want_reads();
+        want_what_copies_read();
     }
 }
 
@@ -1211,6 +1213,31 @@ fn daemon_lookup(
     key: fn(String) -> daemon::Key,
 ) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
     move |a| Ok(read_daemon(&reads, machine.as_deref(), key(a.string(0)?.to_owned())))
+}
+
+/// What a change to the board resolves with.
+type Changed = std::pin::Pin<Box<dyn std::future::Future<Output = HostResult> + Send>>;
+
+/// The host function of a change to the board, which `act` reads from the arguments. It queues the change during the
+/// call, so the change reaches the daemon even if the copy that asked closes.
+fn board_change(
+    machine: Option<String>,
+    act: impl Fn(&HostArguments) -> Result<daemon::Act, HostError> + 'static,
+) -> impl Fn(&HostArguments) -> Result<Changed, HostError> + 'static {
+    move |a| {
+        let act = act(a)?;
+        let outcome = match &machine {
+            Some(machine) => {
+                daemon::rejected(format!("This space is on {machine}, and the daemon can only be reached there."))
+            }
+            None if checking() => daemon::rejected("A check does not answer the board."),
+            None => daemon::perform(act),
+        };
+        Ok(Box::pin(async move {
+            let done = outcome.recv().await.map_err(|_| HostError::new("The daemon cannot be read."))?;
+            done.map(|value| to_host(&value)).map_err(HostError::new)
+        }))
+    }
 }
 
 fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
@@ -1753,10 +1780,38 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
         })
         .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
         .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
+        .function("waitingAnswers", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Waiting))
         .function("thread", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Thread))
         .function("work", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Work))
         .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
-        .function("graph", daemon_lookup(reads, machine, daemon::Key::Graph))
+        .function("graph", daemon_lookup(reads, machine.clone(), daemon::Key::Graph))
+        .async_function(
+            "reply",
+            board_change(machine.clone(), |a| {
+                let (thread, body) = (a.string(0)?.to_owned(), a.string(1)?.to_owned());
+                Ok(daemon::Act::Reply { thread, body, parent: opt_str(a.get(2), "parent") })
+            }),
+        )
+        .async_function(
+            "answer",
+            board_change(machine.clone(), |a| {
+                Ok(daemon::Act::Answer { attachment: a.string(0)?.to_owned(), answer: from_host(a.value(1)?) })
+            }),
+        )
+        .async_function(
+            "react",
+            board_change(machine.clone(), |a| {
+                Ok(daemon::Act::React { target: from_host(a.value(0)?), reaction: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "undo",
+            board_change(machine.clone(), |a| Ok(daemon::Act::Undo { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "sendAgain",
+            board_change(machine, |a| Ok(daemon::Act::SendAgain { id: a.string(0)?.to_owned() })),
+        )
         .declarations(EGREGORE_DECLARATIONS)
 }
 

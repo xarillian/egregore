@@ -150,7 +150,15 @@ CREATE TABLE IF NOT EXISTS issue_stages (
 CREATE TABLE IF NOT EXISTS daemon_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     polling INTEGER NOT NULL DEFAULT 1,
+    stopped INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stop_requests (
+    terminal TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    asked_at INTEGER NOT NULL,
+    resumed_at INTEGER
 );
 ";
 
@@ -281,6 +289,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     .db()?;
     ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "daemon_state", "stopped", "INTEGER NOT NULL DEFAULT 0")?;
     drop_retired_ram_tables(conn)?;
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 2, 0)",

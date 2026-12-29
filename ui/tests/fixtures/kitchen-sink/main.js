@@ -136,7 +136,10 @@ import {
   nextCommand,
   watchFolder,
 } from "herdr";
-import { resolvedConfig, daemon, inbox, thread, work, workItem, graph, pages, setPageCount } from "egregore";
+import {
+  resolvedConfig, daemon, inbox, thread, work, workItem, graph, pages, setPageCount, waitingAnswers, reply, answer,
+  react, undo, sendAgain,
+} from "egregore";
 
 class ChildCard extends View {
   /** @param {import("gpui-shell").Props} props */
@@ -438,6 +441,7 @@ export default class KitchenSink extends View {
     void daemon();
     void inbox();
     void thread("thr-1");
+    void waitingAnswers();
     void work();
     void workItem("acme/app#4");
     void graph("acme/app");
@@ -486,6 +490,11 @@ export default class KitchenSink extends View {
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });
       await nextCommand();
+      await reply("thr-1", "Yes");
+      await answer("att-1", { verdict: "approve" });
+      await react({ thread: "thr-1" }, "dismiss");
+      await undo("1");
+      await sendAgain("1");
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

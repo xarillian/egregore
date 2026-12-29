@@ -32,7 +32,8 @@ struct PublishedIssue {
     /// The issue without its conditions, which depend on the polling state.
     summary: WorkIssue,
     polling: Vec<WorkCondition>,
-    paused: Vec<WorkCondition>,
+    /// The conditions while the daemon stands by, paused or stopped.
+    standby: Vec<WorkCondition>,
     pull_request: Option<WorkPullRequest>,
     agents: Vec<WorkAgent>,
     rank: Rank,
@@ -49,10 +50,7 @@ enum Listing {
 
 impl PublishedIssue {
     fn issue(&self, polling: DaemonPollingState) -> WorkIssue {
-        let conditions = match polling {
-            DaemonPollingState::Polling => &self.polling,
-            DaemonPollingState::Paused => &self.paused,
-        };
+        let conditions = if polling.stands_by() { &self.standby } else { &self.polling };
         WorkIssue { conditions: conditions.clone(), ..self.summary.clone() }
     }
 }
@@ -159,7 +157,7 @@ impl ProjectSource<'_> {
             issue_id: issue_id.clone(),
             summary: self.summary(issue_id, listed, state),
             polling: conditions(state, DaemonPollingState::Polling),
-            paused: conditions(state, DaemonPollingState::Paused),
+            standby: conditions(state, DaemonPollingState::Paused),
             pull_request,
             agents,
             rank: rank(listed),

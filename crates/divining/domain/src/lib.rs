@@ -6,6 +6,7 @@
 pub mod attachment;
 pub mod attention;
 pub mod events;
+pub mod held;
 pub mod ids;
 pub mod model;
 mod persisted;
@@ -23,6 +24,7 @@ pub use attachment::{
 pub use attention::{EngagementEvent, EngagementKind, NewEngagementEvent};
 pub use egregore_contracts::error::{Error, Result};
 pub use events::{ThreadEvent, ThreadEventBody};
+pub use held::{HeldAction, HeldAnswer, HeldState};
 pub use ids::{AttachmentId, BoardId, Cursor, MessageId, Seq, ThreadId};
 pub use model::{
     AuthorRole, Board, Message, NewAttachment, NewReply, NewThread, NewVerdict, ThreadDetail, ThreadFilter,

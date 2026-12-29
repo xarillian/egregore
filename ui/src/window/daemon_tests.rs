@@ -44,8 +44,6 @@ fn open_probe(
     cx: &mut gpui::TestAppContext,
     layout: serde_json::Value,
 ) -> (gpui::Entity<super::AppWindow>, &mut gpui::VisualTestContext) {
-    // The daemon's reader calls from its own thread, which it may do while the window opens.
-    cx.executor().allow_parking();
     open_window(cx, "daemon-probe", DAEMON_PROBE, layout)
 }
 
@@ -130,7 +128,7 @@ fn thread_changes_reach_mod(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn the_daemon_function_changes_when_another_client_pauses_and_resumes_the_daemon() {
+fn the_daemon_function_changes_when_another_client_pauses_stops_and_resumes_the_daemon() {
     with_a_runtime_dir("mod_sees_pause");
 }
 
@@ -147,6 +145,8 @@ fn mod_sees_pause(cx: &mut gpui::TestAppContext) {
 
     crate::daemon::fake::set_polling_state(DaemonPollingState::Paused);
     until(cx, "probe.daemon", "/polling", json!("paused"));
+    crate::daemon::fake::set_polling_state(DaemonPollingState::Stopped);
+    until(cx, "probe.daemon", "/polling", json!("stopped"));
     crate::daemon::fake::set_polling_state(DaemonPollingState::Polling);
     until(cx, "probe.daemon", "/polling", json!("polling"));
 }
@@ -216,14 +216,15 @@ fn mod_reads_no_daemon(cx: &mut gpui::TestAppContext) {
     assert_eq!(graph, json!({ "running": false, "error": NOT_RUNNING, "graph": null }));
 }
 
-/// Shows a space on the machine `far`, whose one pane holds a probe with `props`.
+/// Shows a space on the machine `far`, whose one pane holds the mod `name` with `props`.
 fn show_a_pane_on_another_machine(
     view: &gpui::Entity<super::AppWindow>,
     cx: &mut gpui::VisualTestContext,
+    name: &str,
     props: serde_json::Value,
 ) {
     view.update_in(cx, |this, window, cx| {
-        let content = super::Content::Mod { name: "daemon-probe".into(), props };
+        let content = super::Content::Mod { name: name.into(), props };
         let tab = super::Tab::with_pane("tab", "", super::Node::block("pane", content));
         this.model.add_space("space", "test", "/", tab);
         this.model.space_mut("space").unwrap().machine = Some("far".into());
@@ -254,7 +255,7 @@ fn remote_copy_is_not_redrawn(cx: &mut gpui::TestAppContext) {
         { "id": "context", "type": "block", "content": { "tab": "active" } },
     ] });
     let (view, cx) = open_probe(cx, layout);
-    show_a_pane_on_another_machine(&view, cx, json!({ "at": "pane" }));
+    show_a_pane_on_another_machine(&view, cx, "daemon-probe", json!({ "at": "pane" }));
     until(cx, "pane.inbox", "/running", json!(false));
     after_reads(cx, &daemon, 2);
     let settled = renders(&view, cx);
@@ -286,7 +287,7 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
     ] });
     let (view, cx) = open_probe(cx, layout);
 
-    show_a_pane_on_another_machine(&view, cx, factory_probe("pane"));
+    show_a_pane_on_another_machine(&view, cx, "daemon-probe", factory_probe("pane"));
 
     let away = "This space is on far, and the daemon can only be read there.";
     for at in ["pane", "header"] {

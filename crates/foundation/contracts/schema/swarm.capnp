@@ -5,6 +5,7 @@ using Common = import "common.capnp";
 enum PollingState {
   polling @0;
   paused @1;
+  stopped @2;
 }
 
 enum LogTone {
@@ -78,6 +79,8 @@ struct AgentCounts {
   working @0 :UInt32;
   waiting @1 :UInt32;
   aeon @2 :Text;
+  stopping @3 :UInt32;
+  stopped @4 :UInt32;
 }
 
 struct Cooldown {
@@ -123,6 +126,8 @@ interface DaemonControl {
   pollingState @0 () -> (state :PollingState);
   setPollingState @1 (state :PollingState, updatedAt :UInt64) -> ();
   requestShutdown @2 () -> ();
+  # Tells one agent that was asked to stop to continue. `agent` is its terminal address or its name.
+  resumeAgent @3 (agent :Text) -> ();
 }
 
 interface SwarmControl {

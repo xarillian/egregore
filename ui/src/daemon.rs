@@ -1,8 +1,11 @@
-//! What mods read of the daemon: `daemon()`, `inbox()`, `thread(id)`, `work()`, `workItem(id)`, and `graph(project)`.
+//! What mods read of the daemon, with `daemon()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`, `workItem(id)`,
+//! and `graph(project)`, and what they have it do, with `reply`, `answer`, `react`, `undo`, and `sendAgain`.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+mod actions;
 #[cfg(all(test, unix))]
 pub(crate) mod fake;
 #[cfg(unix)]
@@ -14,12 +17,35 @@ mod reader;
 
 #[cfg(unix)]
 pub(crate) use last_reads::{Failure, Update, store};
-pub(crate) use last_reads::{last, want};
+pub(crate) use last_reads::{last, perform, want};
+
+/// What a mod has the daemon do, with the arguments it gave.
+#[derive(Debug)]
+pub(crate) enum Act {
+    Reply { thread: String, body: String, parent: Option<String> },
+    Answer { attachment: String, answer: Value },
+    React { target: Value, reaction: String },
+    Undo { id: String },
+    SendAgain { id: String },
+}
+
+/// Gets what the function of an [`Act`] resolves with, or why it rejects.
+pub(crate) type Outcome = async_channel::Receiver<Result<Value, String>>;
+
+/// Returns the outcome of an action that goes nowhere, for `reason`.
+pub(crate) fn rejected(reason: impl Into<String>) -> Outcome {
+    let (answer, outcome) = async_channel::bounded(1);
+    // The new channel has room, and `outcome` keeps it open.
+    drop(answer.try_send(Err(reason.into())));
+    outcome
+}
 
 /// One function mods read the daemon with, and what it was asked for.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Key {
     State,
+    // The reader reads the board's keys in this order, so that no other read delays the undo bar.
+    Waiting,
     Inbox,
     Thread(String),
     Work,
@@ -36,15 +62,11 @@ impl Key {
             Self::State => "daemon",
             Self::Inbox => "inbox",
             Self::Thread(_) => "thread",
+            Self::Waiting => "waitingAnswers",
             Self::Work => "work",
             Self::WorkItem(_) => "workItem",
             Self::Graph(_) => "graph",
         }
-    }
-
-    /// Returns whether the daemon is read for this key only while a loaded copy asks for it.
-    pub(crate) fn is_read_on_request(&self) -> bool {
-        !matches!(self, Self::State | Self::Inbox)
     }
 
     /// Returns the field that holds what the daemon answered.
@@ -53,6 +75,7 @@ impl Key {
             Self::State => "polling",
             Self::Inbox => "threads",
             Self::Thread(_) => "thread",
+            Self::Waiting => "answers",
             Self::Work => "issues",
             Self::WorkItem(_) => "item",
             Self::Graph(_) => "graph",
@@ -62,7 +85,7 @@ impl Key {
     /// Returns the value of [`Key::field`] before the daemon has answered.
     fn empty(&self) -> Value {
         match self {
-            Self::Inbox | Self::Work => json!([]),
+            Self::Inbox | Self::Waiting | Self::Work => json!([]),
             Self::State | Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,
         }
     }

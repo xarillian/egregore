@@ -414,6 +414,13 @@ impl Forge {
         *lock(&self.down) = error.map(str::to_owned);
     }
 
+    /// Passes CI on open pull request `number` and has the maintainer approve it, so a pass merges it.
+    pub(crate) fn approve(&self, number: u64) {
+        for pr in lock(&self.open).iter_mut().filter(|pr| pr.number == number) {
+            (pr.ci, pr.approval) = (HeadCi::Passed, Approval::Maintainer);
+        }
+    }
+
     pub(crate) fn fail_closed_listing_with(&self, error: &str) {
         *lock(&self.closed_down) = Some(error.to_owned());
     }
@@ -537,6 +544,8 @@ pub(crate) struct Herdr {
     prompts: Mutex<Vec<String>>,
     sent: Mutex<Vec<(String, String)>>,
     listings: Mutex<usize>,
+    /// The terminal address that takes no message, while set.
+    refusing: Mutex<Option<String>>,
     /// The error every listing of terminals answers with, while set.
     down: Mutex<Option<String>>,
     named: Mutex<usize>,
@@ -575,6 +584,17 @@ impl Herdr {
         let terminals = lock(&self.terminals);
         let terminal = terminals.iter().find(|t| t.name.as_deref() == Some(agent))?;
         Fingerprint::parse(terminal.labels.get(FINGERPRINT_LABEL)?)
+    }
+
+    /// Opens a working agent on harness `claude` that the daemon launched for no issue, so it only holds a slot.
+    pub(crate) fn seed_bystander(&self) {
+        let labels = BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]);
+        drop(self.open("bystander", Path::new("/"), "", labels));
+    }
+
+    /// Refuses each message to the agent named `agent`, or takes every message again for `None`.
+    pub(crate) fn refuse_sends_to(&self, agent: Option<&str>) {
+        *lock(&self.refusing) = agent.map(|name| format!("t-{name}"));
     }
 
     pub(crate) fn seed_aeon(&self) {
@@ -673,6 +693,9 @@ impl HarnessLauncher for Herdr {
         Ok(self.open(&spec.name, &spec.cwd, &spec.prompt, BTreeMap::new()))
     }
     fn send(&self, address: &str, text: &str) -> Result<()> {
+        if lock(&self.refusing).as_deref() == Some(address) {
+            return Err(Error::Config("the terminal takes no input".to_owned()));
+        }
         lock(&self.journal).push(format!("send {address}"));
         lock(&self.sent).push((address.to_owned(), text.to_owned()));
         Ok(())
@@ -751,8 +774,9 @@ impl WorktreeManager for Worktrees {
     fn tear_down(&self, _: &Path, _: &[String]) -> Result<()> {
         unused()
     }
-    fn remove_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<()> {
-        unused()
+    fn remove_worktree(&self, _: &Path, worktree: &Path, _: &str) -> Result<()> {
+        lock(&self.checkouts).retain(|checkout| checkout.path != worktree);
+        Ok(())
     }
     fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
         repo_path.join("target")

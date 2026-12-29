@@ -227,6 +227,23 @@ struct Answer {
   at @2 :UInt64;
 }
 
+enum HeldState {
+  waiting @0;
+  applied @1;
+  notApplied @2;
+}
+
+struct HeldAnswer {
+  id @0 :UInt64;
+  threadId @1 :Common.ThreadId;
+  threadTitle @2 :Text;
+  actionJson @3 :Text;
+  state @4 :HeldState;
+  reason @5 :Text;
+  undoUntilMs @6 :UInt64;
+  undoMs @7 :UInt64;
+}
+
 interface ThreadEventSink {
   onEvent @0 (event :ThreadEvent) -> (ack :Common.StreamAck);
 }
@@ -271,6 +288,10 @@ interface FeedViewer {
   recordEngagement @5 (events :List(NewEngagementEvent)) -> (lastSeq :Common.Seq);
   getSpec @6 (specId :Text) -> (spec :SpecRecord, found :Bool);
   reviseSpec @7 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, body :Text, note :Text, resolvedAt :UInt64) -> (spec :SpecRecord, resolved :AttachmentVerdict);
+  hold @8 (actionJson :Text) -> (id :UInt64);
+  undo @9 (id :UInt64) -> ();
+  sendAgain @10 (id :UInt64) -> ();
+  waitingAnswers @11 () -> (answers :List(HeldAnswer));
 }
 
 interface DiviningService {

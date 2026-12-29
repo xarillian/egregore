@@ -97,7 +97,8 @@ impl ResumeWork {
             | MessagePurpose::SpecDenied(_)
             | MessagePurpose::Nudge(_)
             | MessagePurpose::BranchUpdated(_)
-            | MessagePurpose::Verdict(_) => {}
+            | MessagePurpose::Verdict(_)
+            | MessagePurpose::Continue(_) => {}
         }
     }
 
