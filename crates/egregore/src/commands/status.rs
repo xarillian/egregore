@@ -130,6 +130,13 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
     fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()> {
         self.fallback.set_launch_stop(until_epoch_secs)
     }
+
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        if let Some(snapshot) = self.query(|svc| async move { rpc_swarm_snapshot(&svc).await }) {
+            return Ok(snapshot.memory_limit_since);
+        }
+        self.fallback.memory_limit_since()
+    }
 }
 
 pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {

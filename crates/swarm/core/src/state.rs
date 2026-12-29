@@ -43,6 +43,8 @@ struct Inner {
     aeon_limit: Option<AeonLimit>,
     /// When polling starts again after every harness reached its usage limit, in epoch seconds.
     launch_stop: Option<u64>,
+    /// Since when agents are at their shared memory limit, in epoch seconds.
+    memory_limit_since: Option<u64>,
 }
 
 impl Inner {
@@ -235,6 +237,16 @@ impl InMemorySwarmState {
         Ok(limits.filter(|limit| !limit.has_reset(now_epoch_secs)).cloned().collect())
     }
 
+    /// Records since when agents are at their shared memory limit, or that they are below it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn set_memory_limit_since(&self, since_epoch_secs: Option<u64>) -> Result<()> {
+        self.lock()?.memory_limit_since = since_epoch_secs;
+        Ok(())
+    }
+
     /// Asks for a pass as soon as the loop can start one.
     ///
     /// # Errors
@@ -337,6 +349,10 @@ impl SwarmRuntimeState for InMemorySwarmState {
     fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()> {
         self.lock()?.launch_stop = until_epoch_secs;
         Ok(())
+    }
+
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        Ok(self.lock()?.memory_limit_since)
     }
 }
 

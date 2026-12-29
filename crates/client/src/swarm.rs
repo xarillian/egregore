@@ -27,6 +27,8 @@ pub struct SwarmSnapshot {
     pub no_agents_until: Option<u64>,
     /// When the live aeon's usage limit ends.
     pub aeon_limit_until: Option<u64>,
+    /// Since when agents are at their shared memory limit, or `None` while they are below it.
+    pub memory_limit_since: Option<u64>,
 }
 
 /// Reads a live [`SwarmSnapshot`] from `service`.
@@ -50,6 +52,7 @@ pub async fn rpc_swarm_snapshot(service: &sc::swarm_service::Client) -> Result<S
         cooldowns,
         no_agents_until: snap.get_has_no_agents_until().then_some(snap.get_no_agents_until()),
         aeon_limit_until: snap.get_has_aeon_limit_until().then_some(snap.get_aeon_limit_until()),
+        memory_limit_since: snap.get_has_memory_limit_since().then_some(snap.get_memory_limit_since()),
     })
 }
 

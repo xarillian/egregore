@@ -1,6 +1,7 @@
 //! The systemd slice that holds every agent the daemon starts: the CPU and memory limits of the slice and of an
 //! archon's own scope, the command that starts an agent in a scope, the file that makes the kernel stop an agent's
-//! build before the agent, and the processes of each scope that the kernel stopped at a memory limit.
+//! build before the agent, the processes of each scope that the kernel stopped at a memory limit, and how close the
+//! slice is to its own memory limit.
 
 use std::cell::OnceCell;
 use std::env;
@@ -24,8 +25,13 @@ use crate::strata::meminfo::mem_total_mib;
 /// The slice that every agent the daemon starts runs in.
 pub const AGENTS_SLICE: &str = "egregore-agents.slice";
 
-/// `MemoryHigh` as a part of `MemoryMax`, so that builds slow down before the kernel stops a process.
-const MEMORY_HIGH_PART: f64 = 0.9;
+/// Lifts `MemoryHigh`. Above it, the kernel throttles the agents and stops no process, so memory that it cannot reclaim
+/// would stall them without end.
+///
+/// `systemctl set-property` writes a percentage and an absolute value, `infinity` included, to two files, and the
+/// percentage wins at the next `daemon-reload`. Earlier daemons set a percentage, so only another one replaces it. The
+/// same holds for `MemoryMax`.
+const NO_THROTTLE: &str = "MemoryHigh=100%";
 
 /// The controllers that the systemd user manager needs for the limits to have an effect.
 const CONTROLLERS: [&str; 2] = ["cpu", "memory"];
@@ -44,6 +50,13 @@ const MIB_PER_GIB: f64 = 1024.0;
 
 /// Where Linux mounts the control groups.
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+
+const MEMORY_CURRENT: &str = "memory.current";
+const MEMORY_MAX: &str = "memory.max";
+const MEMORY_STAT: &str = "memory.stat";
+const MEMORY_EVENTS: &str = "memory.events";
+/// Counts only what happened at the control group's own limit, and not at the limit of a scope inside it.
+const MEMORY_EVENTS_LOCAL: &str = "memory.events.local";
 
 /// The parts of the machine that a slice or a scope is limited to. A part that is not set has no limit of its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,7 +95,7 @@ impl Shares {
     fn lifted(self) -> impl Iterator<Item = &'static str> {
         let memory: &[&str] = match self.memory {
             Some(_) => &[],
-            None => &["MemoryMax=infinity", "MemoryHigh=infinity", "MemorySwapMax=infinity"],
+            None => &["MemoryMax=100%", NO_THROTTLE, "MemorySwapMax=infinity"],
         };
         memory.iter().copied().chain(self.cpu.is_none().then_some("CPUQuota="))
     }
@@ -121,14 +134,10 @@ impl ScopeLimits {
     }
 }
 
-/// systemd takes each percentage of the installed memory.
+/// systemd takes the percentage of the installed memory.
 fn memory_properties(share: MemoryShare) -> [String; 3] {
     let percent = share.get() * 100.0;
-    [
-        format!("MemoryMax={percent:.2}%"),
-        format!("MemoryHigh={:.2}%", percent * MEMORY_HIGH_PART),
-        "MemorySwapMax=0".to_owned(),
-    ]
+    [format!("MemoryMax={percent:.2}%"), NO_THROTTLE.to_owned(), "MemorySwapMax=0".to_owned()]
 }
 
 /// systemd counts 100% of `CPUQuota` as one core.
@@ -314,6 +323,31 @@ pub struct StoppedProcesses {
     pub count: u64,
 }
 
+/// One reading of a slice's memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SliceMemory {
+    /// Bytes in use that the kernel cannot reclaim without swap.
+    pub unreclaimable: u64,
+    /// `MemoryMax` in bytes, or `None` for a slice without a limit.
+    pub limit: Option<u64>,
+    /// How often an allocation failed at the slice's own limit. The count restarts with the slice.
+    pub oom: u64,
+}
+
+impl SliceMemory {
+    /// The memory of a slice that does not run. A slice that starts after this reading counts `oom` from zero.
+    pub const NOT_RUNNING: Self = Self { unreclaimable: 0, limit: None, oom: 0 };
+
+    /// Returns whether the slice is at its memory limit: at least 90% of the limit is memory that the kernel cannot
+    /// reclaim, or an allocation failed at the limit since the `previous` reading. A slice without a limit never is.
+    #[must_use]
+    pub fn is_at_limit(&self, previous: Option<&Self>) -> bool {
+        // A stopped process frees its memory at once, so a reading between two peaks can be low.
+        let failed_since = previous.is_some_and(|previous| self.oom > previous.oom);
+        self.limit.is_some_and(|limit| failed_since || self.unreclaimable >= limit - limit / 10)
+    }
+}
+
 /// The scopes of one slice. The control group of a slice keeps its path, so it is looked up only until the slice first
 /// runs.
 #[derive(Debug)]
@@ -336,6 +370,16 @@ impl SliceScopes {
     /// [`Error::Io`] if the slice's control group cannot be read.
     pub fn stopped_processes(&self) -> Result<Vec<StoppedProcesses>> {
         self.cgroup()?.map_or_else(|| Ok(Vec::new()), stopped_in)
+    }
+
+    /// Returns the memory of the slice now, or `None` when it does not run.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if `systemctl` fails or a memory file of the slice lacks a readable value, and
+    /// [`Error::Io`] if one cannot be read.
+    pub fn memory(&self) -> Result<Option<SliceMemory>> {
+        self.cgroup()?.map_or(Ok(None), memory_of)
     }
 
     fn cgroup(&self) -> Result<Option<&Path>> {
@@ -362,12 +406,8 @@ fn stopped_in(slice: &Path) -> Result<Vec<StoppedProcesses>> {
         if !unit.ends_with(".scope") {
             continue;
         }
-        let events = match fs::read_to_string(entry.path().join("memory.events")) {
-            Ok(events) => events,
-            Err(err) if ended(&err) => continue,
-            Err(err) => return Err(err.into()),
-        };
-        let count = oom_kills(&events)?;
+        let Some(events) = read_unless_ended(&entry.path().join(MEMORY_EVENTS))? else { continue };
+        let count = value_of(&events, "oom_kill", MEMORY_EVENTS)?;
         if count > 0 {
             stopped.push(StoppedProcesses { unit, count });
         }
@@ -375,17 +415,53 @@ fn stopped_in(slice: &Path) -> Result<Vec<StoppedProcesses>> {
     Ok(stopped)
 }
 
+/// Returns the memory of the control group `slice`, or `None` once it has ended.
+fn memory_of(slice: &Path) -> Result<Option<SliceMemory>> {
+    let read = |file: &str| read_unless_ended(&slice.join(file));
+    let (Some(current), Some(max), Some(stat), Some(events)) =
+        (read(MEMORY_CURRENT)?, read(MEMORY_MAX)?, read(MEMORY_STAT)?, read(MEMORY_EVENTS_LOCAL)?)
+    else {
+        return Ok(None);
+    };
+    let reclaimable = ["active_file", "inactive_file", "slab_reclaimable"]
+        .into_iter()
+        .try_fold(0_u64, |sum, key| Ok::<_, Error>(sum.saturating_add(value_of(&stat, key, MEMORY_STAT)?)))?;
+    let limit = match max.trim() {
+        "max" => None,
+        bytes => Some(parsed(bytes, MEMORY_MAX)?),
+    };
+    Ok(Some(SliceMemory {
+        unreclaimable: parsed(&current, MEMORY_CURRENT)?.saturating_sub(reclaimable),
+        limit,
+        oom: value_of(&events, "oom", MEMORY_EVENTS_LOCAL)?,
+    }))
+}
+
+/// Returns the text of a control group's file, or `None` once the control group has ended.
+fn read_unless_ended(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if ended(&err) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// Returns whether `err` says that a control group ended after it was listed.
 fn ended(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(rustix::io::Errno::NODEV.raw_os_error())
 }
 
-fn oom_kills(events: &str) -> Result<u64> {
-    events
-        .lines()
-        .find_map(|line| line.strip_prefix("oom_kill "))
-        .and_then(|count| count.trim().parse().ok())
-        .ok_or_else(|| Error::Config("memory.events has no readable oom_kill line".to_owned()))
+/// Returns the value on the `key` line of `text`, which the control group's `file` holds.
+fn value_of(text: &str, key: &str, file: &str) -> Result<u64> {
+    text.lines()
+        .filter_map(|line| line.split_once(' '))
+        .find_map(|(name, value)| (name == key).then_some(value))
+        .and_then(|value| value.trim().parse().ok())
+        .ok_or_else(|| Error::Config(format!("{file} has no readable {key} line")))
+}
+
+fn parsed(bytes: &str, file: &str) -> Result<u64> {
+    bytes.trim().parse().map_err(|err| Error::Config(format!("{file} holds no number of bytes: {err}")))
 }
 
 fn systemctl(args: &[&str]) -> Result<String> {
