@@ -3,10 +3,10 @@ use egregore_client::divining_capnp as dc;
 use egregore_client::{AttachmentPayload, FileChange, HeldAction, HeldState, MergedPullRequest, RequestedFile};
 
 /// Opens the shipped Inbox page over a daemon that serves `threads`.
-fn open_inbox<'a>(
-    cx: &'a mut gpui::TestAppContext,
+fn open_inbox(
+    cx: &mut gpui::TestAppContext,
     threads: Vec<FakeThread>,
-) -> (gpui::Entity<super::AppWindow>, FakeDaemon, &'a mut gpui::VisualTestContext) {
+) -> (gpui::Entity<super::AppWindow>, FakeDaemon, &mut gpui::VisualTestContext) {
     let daemon = inbox_daemon(threads);
     let (view, cx) = open_inbox_page(cx, "Inbox");
     (view, daemon, cx)
@@ -123,7 +123,7 @@ fn board_changes(daemon: &FakeDaemon) -> Vec<serde_json::Value> {
 /// Returns the engagements the daemon got, such as `thr-1 ThreadOpened`.
 fn engagements(daemon: &FakeDaemon) -> Vec<String> {
     let asked = daemon.answers().asked.clone();
-    asked.iter().filter_map(|asked| asked.strip_prefix("engage egregore ")).map(str::to_owned).collect()
+    asked.iter().filter_map(|asked| asked.strip_prefix("engage ")).map(str::to_owned).collect()
 }
 
 fn verdict_on(attachment: &str, verdict: &str, choice: Option<&str>, note: &str) -> serde_json::Value {

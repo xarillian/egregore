@@ -13,7 +13,8 @@ use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64};
 pub(crate) const ATTENTION_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 
 impl DiviningStore {
-    /// Appends a batch of engagement events atomically and returns the highest recorded [`Seq`].
+    /// Appends a batch of engagement events atomically and returns the highest recorded [`Seq`]. An event without a
+    /// board gets the board of its thread.
     ///
     /// # Errors
     ///
@@ -28,7 +29,7 @@ impl DiviningStore {
             let high = i64::from(u8::from(event.kind.is_high_frequency()));
             tx.execute(
                 "INSERT INTO attention_log (kind, high_frequency, thread_id, board_id, dwell_ms, metadata_json, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 VALUES (?1, ?2, ?3, COALESCE(?4, (SELECT board_id FROM threads WHERE id = ?3)), ?5, ?6, ?7)",
                 params![
                     event.kind.as_str(),
                     high,

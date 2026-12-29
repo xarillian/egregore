@@ -1242,19 +1242,24 @@ fn daemon_reader(
     move |_| Ok(read_daemon(&reads, machine.as_deref(), key.clone()))
 }
 
-/// The host function of `thread(id)`, `workItem(id)`, `graph(project)`, or `mergedPullRequests(count)`, which make their
-/// key from their argument.
+/// The host function of `thread(id)`, `workItem(id)`, or `graph(project)`, which make their key from their argument.
 fn daemon_lookup(
     reads: Rc<RefCell<LiveReads>>,
     machine: Option<String>,
-    key: fn(&HostArguments) -> Result<daemon::Key, HostError>,
+    key: fn(String) -> daemon::Key,
 ) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
-    move |a| Ok(read_daemon(&reads, machine.as_deref(), key(a)?))
+    move |a| Ok(read_daemon(&reads, machine.as_deref(), key(a.string(0)?.to_owned())))
 }
 
-fn merged_key(args: &HostArguments) -> Result<daemon::Key, HostError> {
-    let count = u32::try_from(args.integer(0)?).map_err(|_| HostError::new("count must be 0 or more"))?;
-    Ok(daemon::Key::Merged(count))
+/// The host function of `mergedPullRequests(count)`.
+fn merged_reader(
+    reads: Rc<RefCell<LiveReads>>,
+    machine: Option<String>,
+) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    move |a| {
+        let count = u32::try_from(a.integer(0)?).map_err(|_| HostError::new("count must be 0 or more"))?;
+        Ok(read_daemon(&reads, machine.as_deref(), daemon::Key::Merged(count)))
+    }
 }
 
 /// What an action of the daemon resolves with.
@@ -1824,20 +1829,11 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
         .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
         .function("waitingAnswers", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Waiting))
-        .function(
-            "thread",
-            daemon_lookup(reads.clone(), machine.clone(), |a| Ok(daemon::Key::Thread(a.string(0)?.to_owned()))),
-        )
+        .function("thread", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Thread))
         .function("work", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Work))
-        .function(
-            "workItem",
-            daemon_lookup(reads.clone(), machine.clone(), |a| Ok(daemon::Key::WorkItem(a.string(0)?.to_owned()))),
-        )
-        .function(
-            "graph",
-            daemon_lookup(reads.clone(), machine.clone(), |a| Ok(daemon::Key::Graph(a.string(0)?.to_owned()))),
-        )
-        .function("mergedPullRequests", daemon_lookup(reads.clone(), machine.clone(), merged_key))
+        .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
+        .function("graph", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Graph))
+        .function("mergedPullRequests", merged_reader(reads.clone(), machine.clone()))
         .function("usage", daemon_reader(reads, machine.clone(), daemon::Key::Usage))
         .async_function(
             "reply",

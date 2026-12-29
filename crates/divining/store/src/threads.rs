@@ -439,11 +439,7 @@ impl DiviningStore {
     }
 
     /// Returns when each dismissed thread was last dismissed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
-    pub fn dismissal_times(&self) -> Result<BTreeMap<ThreadId, u64>> {
+    fn dismissal_times(&self) -> Result<BTreeMap<ThreadId, u64>> {
         let mut stmt = self
             .conn
             .prepare(
@@ -472,7 +468,7 @@ impl DiviningStore {
     ) -> Result<Vec<ThreadSnapshot>> {
         let summaries = self.list_threads(board_id, filter)?;
         let pinned = self.thread_ids_with_reaction(ReactionKind::Pin)?;
-        let dismissed = self.thread_ids_with_reaction(ReactionKind::Dismiss)?;
+        let dismissals = self.dismissal_times()?;
         let snoozed = self.thread_ids_with_reaction(ReactionKind::Snooze)?;
         let recent_replies = self.recent_reply_counts(recent_since_epoch_secs)?;
         let snapshots = summaries.into_iter().map(|summary| {
@@ -481,7 +477,7 @@ impl DiviningStore {
                 || summary.title.contains("@operator");
             ThreadSnapshot {
                 pinned: FlagState::from(pinned.contains(&summary.id)),
-                dismissed: FlagState::from(dismissed.contains(&summary.id)),
+                dismissed_at: dismissals.get(&summary.id).copied(),
                 snoozed: FlagState::from(snoozed.contains(&summary.id)),
                 unresolved_mention: FlagState::from(has_mention),
                 recent_reply_count: recent_replies.get(&summary.id).copied().unwrap_or(0),

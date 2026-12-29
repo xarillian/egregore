@@ -2,7 +2,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { ageOf } from "./items.js";
-import { answerButtons, authorMark, issueLink, pressable, textButton } from "./item.js";
+import { answerButtons, authorMark, dismissButton, issueLink, pressable } from "./item.js";
 
 function tail(t, item, page) {
   const { thread, subject, pages } = item;
@@ -15,7 +15,7 @@ function buttons(t, item, page, fill) {
   const { thread, open, asks } = item;
   if (open.length) return answerButtons(t, "row", open[0], page, thread, fill);
   if (asks) return [];
-  return [textButton(t, `row-dismiss-${thread.id}`, { label: "Dismiss", state: page.state, fill }, (cx) => page.dismiss(thread, cx))];
+  return [dismissButton(t, "row", page, thread, fill)];
 }
 
 function row(t, item, page) {

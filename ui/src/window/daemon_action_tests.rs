@@ -155,7 +155,7 @@ fn mod_pins_and_engages(cx: &mut gpui::TestAppContext) {
     assert!(acted[3]["error"].as_str().unwrap().contains("stared_at"), "{acted:?}");
     assert_eq!(
         changes(&daemon)[1..],
-        ["remove_reaction thr-1 Pin", "engage egregore thr-1 ThreadOpened", "engage egregore thr-2 ReplySent"]
+        ["remove_reaction thr-1 Pin", "engage thr-1 ThreadOpened", "engage thr-2 ReplySent"]
     );
 }
 
