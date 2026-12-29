@@ -205,19 +205,29 @@ test("Enter opens the selected page, and Escape returns to the pane", async () =
   expect(h.ran).toEqual([["page.open", { name: "Inbox", mod: "inbox" }], ["pane.go", { direction: "right" }], ["pane.go", { direction: "right" }]]);
 });
 
-test("the banner's yellow band goes with the daemon and its red one with the last count, and the agents stay", async () => {
+test("the banner's yellow band shows while the daemon polls, its red one while a page counts, and the agents stay", async () => {
+  // Setup
   const world = workspace();
+  let read = { running: true, polling: "polling" };
   const svg = (path: string) => { const layer = element(); layer.calls.path = [path]; return layer; };
-  const banner = await load("sheet-pane", "banner.js", "banner", { div: element, svg, pages: () => world.pages, terminals: () => world.terminals });
+  const banner = await load("sheet-pane", "banner.js", "banner", { div: element, svg, pages: () => world.pages, daemon: () => read });
   const bands = () => banner({}).nodes.map((layer: Element) => layer.calls.path[0].split("/").at(-1));
   const work = await load("sheet-side", "work.js", "workRows");
   const names = () => work(world.terminals, world.agents, world.panes, world.spaces).map((row: any) => row.name);
   const listed = names();
-  expect(bands()).toEqual(["ink.svg", "red.svg", "yellow.svg", "blue.svg", "name.svg"]);
 
-  world.terminals = world.terminals.filter(terminal => terminal.address !== "a5");
+  // Execute
+  const polling = bands();
+  read = { running: true, polling: "paused" };
   world.pages[0].count = 0;
+  const paused = bands();
+  read = { running: false, polling: "polling" };
+  world.terminals = world.terminals.filter(terminal => terminal.address !== "a5");
+  const stopped = bands();
 
-  expect(bands()).toEqual(["ink.svg", "blue.svg", "name.svg"]);
+  // Assert
+  expect(polling).toEqual(["ink.svg", "red.svg", "yellow.svg", "blue.svg", "name.svg"]);
+  expect(paused).toEqual(["ink.svg", "blue.svg", "name.svg"]);
+  expect(stopped).toEqual(["ink.svg", "blue.svg", "name.svg"]);
   expect(names()).toEqual(listed);
 });
