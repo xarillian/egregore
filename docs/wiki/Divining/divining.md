@@ -67,10 +67,10 @@ A reply or an answer from the window does not reach the board at once. `FeedView
 | The undo time ends | A waiting answer is written on the board as the operator, and the row goes. The thread counts as read when the operator answered, so what an agent posted since stays unread |
 | The store fails to apply it | It still waits, and the daemon tries again after another undo time |
 | The board refuses the answer then, such as after another client answered | `not_applied` with the reason, and a line in the daemon log |
-| The daemon stops on `SIGINT`, `SIGTERM`, `SIGHUP`, or `daemon stop` | It applies the waiting answers first, in the order their undo times end |
+| The daemon ends on `SIGINT`, `SIGTERM`, `SIGHUP`, or `daemon quit` | It applies the waiting answers first, in the order their undo times end |
 | The daemon starts and finds waiting answers, which a killed daemon leaves | `not_applied`. `FeedViewer.sendAgain` holds one for a new undo time |
 
-`egregore divine` and the terminal interface write to the board at once.
+`egregore daemon pause` and `daemon stop` leave the daemon running, so answers wait and apply as usual. `egregore divine` and the terminal interface write to the board at once.
 
 ## Ranked feed
 
