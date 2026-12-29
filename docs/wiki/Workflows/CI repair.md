@@ -9,7 +9,7 @@ Egregore repairs the failing CI of every pull request in the project's filter, w
 1. The failed workflow is not `Review triage`.
 2. No newer run of that workflow has started on the PR.
 3. The maintainer has not approved a head whose lints failed.
-4. The failure is older than the manifest's `[ci] repair_delay_minutes` (default `10`).
+4. The workflow has been failing on the pull request for the manifest's `[ci] repair_delay_minutes` (default `10`). See [[#When the delay starts]].
 5. The pull request is in the filter (see [[#Which pull requests are repaired]]), and no agent carrying its [[Fingerprints|fingerprint]] is busy or stopped on an error.
 6. Fewer than the manifest's `[ci] max_repair_attempts` (default `2`) repairs have run for that head.
 
@@ -18,6 +18,22 @@ A failed `Lints` status is repaired before a failed workflow, and both count tow
 When an idle or done agent carries the fingerprint, the daemon sends it a message with `hc send` naming the pull request, head SHA, failing workflow, and failed run URL, without launching a new agent. The message waits for a later pass while the agent's harness has no [[Harness slots|slot]] to give. When no live agent carries it, the daemon launches a repair agent with that fingerprint in the checkout whose git directory carries it. When no checkout carries it, the daemon creates a `pr-<number>` worktree at the pull request's pushed head, tracking `origin/<head>`. A local branch behind that head fast-forwards. When a local branch diverged from that head, or has commits that were never pushed, the daemon launches no agent and keeps the branch with its commits. The same holds for a `pr-<number>` worktree that is no longer on the branch. The daemon logs an `open worktree` fault each pass and repairs the other pull requests. When a directory without the fingerprint, such as the main checkout, has the branch checked out, the repair waits, and the condition `checked_out_elsewhere` names that directory. An agent carrying the fingerprint that stopped on an error holds the work: the issue has the condition `agent_errored` until someone closes that agent.
 
 On GitHub, the launch prompt includes the end of each failed job's log from the failed run under the job's name. The daemon strips timestamp prefixes and ANSI escape sequences, ends each log at its last `##[error]` line when one exists, and keeps fewer than 4,000 characters per job. When the daemon cannot fetch a log, it sends the prompt with only the run URL and logs a `read CI job logs` fault. Prompts on GitLab and Forgejo carry only the run URL, and `hc send` messages to a live agent carry only the run URL.
+
+## When the delay starts
+
+The delay counts from the first of the workflow's consecutive failures on the pull request, on whichever head it happened. A new head, such as a merge of `main`, does not start the delay again while the workflow keeps failing. The daemon reads the workflow's finished runs from the forge on each pass while a repair would otherwise wait.
+
+- **A passing run on any head ends the streak.** The next failure starts a new delay. Runs are ordered by creation, so an old head's slow run that passes after a newer run failed does not end the streak.
+- **Cancelled, skipped, and unfinished runs** neither extend nor end the streak. An unfinished run on the current head holds the repair however old the streak is.
+- **Runs the daemon cannot read:** the daemon logs a `read CI run history` fault, and the delay counts from the failure on the current head.
+- **Long histories:** the daemon reads the newest 100 runs of the branch on GitHub, the newest 100 pipelines of the merge request on GitLab, and the newest 50 pull request runs of the repository on Forgejo. When the first failure is older than that page, the delay counts from the oldest failure on the page.
+- **Failed lints:** the delay counts from the `Lints` status on the current head.
+
+While only the delay holds a repair, the daemon logs one line per head, which `daemon_actions` records across restarts:
+
+```text
+2026-12-23T01:06:40-06:00 PR 539           CI repair: waits until 2026-12-23T01:11:12-06:00 (CI failing since 2026-12-23T00:51:12-06:00) [egregore]
+```
 
 ## Which pull requests are repaired
 

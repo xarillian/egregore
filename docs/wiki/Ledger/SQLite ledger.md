@@ -64,7 +64,7 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 | `verdict_handovers` | Last `Review triage` status handed over to an agent per repository, pull request, and head SHA. |
 | `snags` | Fingerprinted repair and improvement events and linked issue numbers. A snag fingerprint is a hash of the event, unrelated to work fingerprints. |
 | `digests` | Timestamp and cursor of sent morning digests. |
-| `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, and comment hand-overs, so no effect runs twice across restarts. |
+| `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, logged CI repair waits, and comment hand-overs, so no effect runs twice across restarts. |
 | `fingerprints` | The [[Fingerprints|fingerprint]] of each issue the daemon launched work for, one row per repository, tracker kind, and issue. |
 | `pull_request_fingerprints` | The [[Fingerprints#Pull request fingerprints|fingerprint]] of each pull request that a repair took and no issue's fingerprint covers, one row per repository and pull request, added in `ledger` schema v6. |
 | `resolutions` | Issues closed with `egregore issue resolve`, one row per repository, issue, and claim episode, with the worktree branch. |

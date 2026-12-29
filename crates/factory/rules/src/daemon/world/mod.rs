@@ -42,6 +42,7 @@ pub enum Resource {
     TriageStatuses,
     LintReports,
     PickupIssues,
+    FailingSince,
 }
 
 impl Resource {
@@ -60,6 +61,7 @@ impl Resource {
             Self::TriageStatuses => 1 << 10,
             Self::LintReports => 1 << 11,
             Self::PickupIssues => 1 << 12,
+            Self::FailingSince => 1 << 13,
         }
     }
 }
@@ -83,7 +85,8 @@ impl ResourceSet {
             | Resource::FailedRuns.bit()
             | Resource::TriageStatuses.bit()
             | Resource::LintReports.bit()
-            | Resource::PickupIssues.bit(),
+            | Resource::PickupIssues.bit()
+            | Resource::FailingSince.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -93,7 +96,8 @@ impl ResourceSet {
             | Resource::OpenPrs.bit()
             | Resource::Worktrees.bit()
             | Resource::FailedRuns.bit()
-            | Resource::PickupIssues.bit(),
+            | Resource::PickupIssues.bit()
+            | Resource::FailingSince.bit(),
     );
 
     /// Returns whether `resource` is included in this refresh set.
@@ -208,6 +212,10 @@ pub struct ProjectWorld {
     /// `Review triage` statuses by pull request number, read after the ledger only on heads whose ready agent may not
     /// have heard the verdict, and `Skipped` otherwise.
     pub triage_statuses: Observed<BTreeMap<u64, CommitStatus>>,
+    /// When the consecutive failures of the failed workflow on each open pull request began (Unix epoch seconds), by
+    /// pull request number. A pull request has an entry only while its own failure is younger than the repair delay and
+    /// its runs could be read.
+    pub failing_since: Observed<BTreeMap<u64, u64>>,
     /// Whether the project's merges wait for `Lints`, from its lints and `[lint] run`.
     pub lints: LintRequirement,
     /// The lint report on each open pull request head whose lints failed or hold it, by pull request number. A head

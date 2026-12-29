@@ -263,3 +263,76 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
     assert_eq!(merged_moved, HeadGuarded::HeadMoved);
     assert_eq!(rebased, HeadGuarded::Applied);
 }
+
+#[test]
+fn finished_workflow_runs_keeps_the_merge_request_pipelines_that_passed_or_failed() {
+    // Setup
+    use egregore_factory_rules::ports::{
+        Approval, CodeForge as _, FinishedRun, HeadCi, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId,
+        RunOutcome,
+    };
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let pipeline = |status: &str, updated_at: Option<&str>| {
+        serde_json::json!({
+            "status": status,
+            "web_url": "https://gl.example/p/1",
+            "created_at": "2026-12-05T16:00:00Z",
+            "updated_at": updated_at,
+        })
+    };
+    let ended_at = Some("2026-12-05T16:01:00Z");
+    let pipelines = serde_json::json!([
+        pipeline("failed", ended_at),
+        pipeline("success", None),
+        pipeline("canceled", ended_at),
+        pipeline("skipped", ended_at),
+        pipeline("running", ended_at),
+    ])
+    .to_string();
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        "/projects/acme%2Fapp/merge_requests/7/pipelines?per_page=100" => MockResponse::json(200, pipelines.clone()),
+        path => MockResponse::text(404, format!("unhandled {path}")),
+    })
+    .expect("server");
+    let adapter =
+        super::GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), server.base_url(), "tok");
+    let pr = OpenPullRequest {
+        number: 7,
+        title: "Seven".to_owned(),
+        head_sha: "sha-7".to_owned(),
+        head_ref: "feat/7".to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        ci: HeadCi::Unfinished,
+        review_triage: None,
+        lints: None,
+        body: String::new(),
+        label_actors: Vec::new(),
+        mergeable: Mergeability::Clean,
+        approval: Approval::None,
+        origin: PullRequestOrigin::SameRepository,
+        unresolved_threads: false,
+    };
+
+    // Execute
+    let finished = adapter.finished_workflow_runs(&pr, "CI").expect("pipelines");
+
+    // Assert
+    let created_at_epoch_secs = 1_796_486_400;
+    assert_eq!(
+        finished,
+        [
+            FinishedRun {
+                outcome: RunOutcome::Failed,
+                created_at_epoch_secs,
+                finished_at_epoch_secs: created_at_epoch_secs + 60,
+            },
+            FinishedRun {
+                outcome: RunOutcome::Passed,
+                created_at_epoch_secs,
+                finished_at_epoch_secs: created_at_epoch_secs,
+            },
+        ]
+    );
+}

@@ -191,3 +191,72 @@ fn a_label_event_with_an_unreadable_time_fails_the_read() {
     // Assert
     assert!(actors.is_err(), "{actors:?}");
 }
+
+#[test]
+fn finished_workflow_runs_keeps_the_runs_of_one_workflow_on_the_pull_requests_own_branch_since_it_opened() {
+    // Setup
+    use egregore_factory_rules::ports::{
+        Approval, CodeForge as _, FinishedRun, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, RunOutcome,
+    };
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let run = |name: &str, conclusion: Option<&str>, repo: Option<&str>| {
+        serde_json::json!({
+            "name": name,
+            "html_url": "https://ci.example/1",
+            "conclusion": conclusion,
+            "created_at": "2026-12-05T16:00:00Z",
+            "updated_at": "2026-12-05T16:01:00Z",
+            "head_repository": repo.map(|full_name| serde_json::json!({ "full_name": full_name })),
+        })
+    };
+    let runs = serde_json::json!({ "workflow_runs": [
+        run("CI", Some("failure"), Some("Acme/app")),
+        run("CI", Some("success"), Some("acme/app")),
+        run("CI", Some("cancelled"), Some("acme/app")),
+        run("CI", None, Some("acme/app")),
+        run("Docs", Some("success"), Some("acme/app")),
+        run("CI", Some("success"), Some("mallory/app")),
+        run("CI", Some("success"), None),
+    ] })
+    .to_string();
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        "/repos/acme/app/pulls/7" => MockResponse::json(200, r#"{"created_at":"2026-12-05T15:00:00Z"}"#),
+        "/repos/acme/app/actions/runs?branch=feat%2F7&created=%3E%3D2026-12-05T15%3A00%3A00Z&per_page=100" => {
+            MockResponse::json(200, runs.clone())
+        }
+        path => MockResponse::text(404, format!("unhandled {path}")),
+    })
+    .expect("server");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let graphql = format!("{}/graphql", server.base_url());
+    let adapter = super::GitHubAdapter::with_urls(repo, server.base_url(), graphql, "tok");
+    let pr = OpenPullRequest {
+        number: 7,
+        title: "Seven".to_owned(),
+        head_sha: "sha-7".to_owned(),
+        head_ref: "feat/7".to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        ci: HeadCi::Unfinished,
+        review_triage: None,
+        lints: None,
+        body: String::new(),
+        label_actors: Vec::new(),
+        mergeable: Mergeability::Clean,
+        approval: Approval::None,
+        origin: PullRequestOrigin::SameRepository,
+        unresolved_threads: false,
+    };
+
+    // Execute
+    let finished = adapter.finished_workflow_runs(&pr, "CI").expect("runs");
+
+    // Assert
+    let ended = |outcome| FinishedRun {
+        outcome,
+        created_at_epoch_secs: FIRST_EVENT_AT,
+        finished_at_epoch_secs: FIRST_EVENT_AT + 60,
+    };
+    assert_eq!(finished, [ended(RunOutcome::Failed), ended(RunOutcome::Passed)]);
+}

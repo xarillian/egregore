@@ -71,7 +71,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `agent_without_slot` | egregore | Its resting agent has work to hear about and no [[Harness slots\|slot]] |
 | `ci` | egregore | CI is unfinished, or a newer run of the failed workflow started |
 | `review_triage` | egregore | CI passed, and review triage has no final verdict |
-| `ci_repair_delay` | egregore | The CI or lint failure is younger than `[ci] repair_delay_minutes` |
+| `ci_repair_delay` | egregore | The workflow or the lints have been failing for less than `[ci] repair_delay_minutes` (see [[CI repair#When the delay starts]]) |
 | `lints` | egregore | Its pull request needs a `Lints` status that is not posted yet |
 | `stacked_on` | egregore | Its pull request targets another branch |
 | `merge` | egregore | Nothing holds the merge, or the forge still computes mergeability |

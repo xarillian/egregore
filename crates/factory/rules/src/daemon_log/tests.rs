@@ -10,6 +10,7 @@ use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::repair_fingerprint::RepairFingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, UsageLimitPause, Work};
@@ -465,6 +466,25 @@ fn a_limit_names_when_it_ends() {
     assert_eq!(agent, "#171 watch: paused (claude usage limit, until <7000>) [app]");
     assert_eq!(harness, "claude rate limit: until <7> (429)");
     assert_eq!(model, "aeon claude/fable rate limit: until <7> (429)");
+}
+
+#[test]
+fn a_waiting_repair_names_the_pull_request_its_start_and_since_when_the_workflow_fails() {
+    // Setup
+    let repair = WaitingRepair {
+        repo: app(),
+        pr_number: 7,
+        head_sha: "sha-7".to_owned(),
+        workflow_name: "Mutation testing".to_owned(),
+        failing_since_epoch_secs: 100,
+        starts_at: 1_300,
+    };
+
+    // Execute
+    let waiting = line(&DaemonEvent::RepairWaiting { repair: &repair });
+
+    // Assert
+    assert_eq!(waiting, "PR 7 CI repair: waits until <1300> (Mutation testing failing since <100>) [app]");
 }
 
 #[test]

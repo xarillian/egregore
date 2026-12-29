@@ -40,6 +40,7 @@ pub mod mirror;
 mod observations;
 pub(crate) use observations::is_read_in_full;
 mod roster;
+mod waiting_repairs;
 
 pub use controller::{ControllerOptions, FactoryController};
 pub use launch_stop::launch_stop;
@@ -296,6 +297,7 @@ fn run_recorded_pass(
     mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
     mirror::commit_activity(deps, &view)?;
     log_untrusted_ready_markers(deps.log, &view)?;
+    waiting_repairs::log_waiting_repairs(deps, &view)?;
     let forecast = forecast_dispatch(&view);
     let states = work_states(&view, &forecast);
     summary.outlook = observed

@@ -292,6 +292,22 @@ pub struct CiFailure {
     pub has_newer_run: bool,
 }
 
+/// How a workflow run that judged a pull request's code ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    Passed,
+    Failed,
+}
+
+/// Workflow run on any head of a pull request that passed or failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FinishedRun {
+    pub outcome: RunOutcome,
+    pub created_at_epoch_secs: u64,
+    /// When the run ended, or when it was created on forges that serve no end time.
+    pub finished_at_epoch_secs: u64,
+}
+
 /// Commit status that the triage workflow posts on a pull request's head commit, such as `Review triage` or `Lints`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusVerdict {
@@ -701,6 +717,16 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>>;
+
+    /// Lists the runs of `workflow_name` that passed or failed on any head of `pr`, in no set order.
+    ///
+    /// Leaves out cancelled, skipped, and unfinished runs. Reads one page of the newest runs, so older runs can be
+    /// missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn finished_workflow_runs(&self, pr: &OpenPullRequest, workflow_name: &str) -> Result<Vec<FinishedRun>>;
 
     /// Lists the Egregore workflow runs that finished as failed, newest first.
     ///
