@@ -302,6 +302,7 @@ fn run_recorded_pass(
         })
         .collect();
     observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
+    observations::record_steps(deps, &observed.snapshot, &states)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
     if let Some(dir) = context.graph_dir {
         dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;

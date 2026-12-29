@@ -234,6 +234,10 @@ impl HarnessLauncher for RecordingLauncher {
         Ok(())
     }
 
+    fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }
@@ -257,6 +261,7 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
         environment: AgentEnvironment::aeon_outside_projects(&egregore_factory_rules::environment::AgentsConfig::new())
             .to_environment_bundle(),
         fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
+        issue: None,
     })
 }
 

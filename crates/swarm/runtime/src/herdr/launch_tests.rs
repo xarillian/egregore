@@ -1,0 +1,128 @@
+//! What a launch comes to, from how `hc run` answers and what `hc get` then says of the agent's terminal.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use egregore_config::environment::AgentEnvironment;
+use egregore_contracts::error::{Error, Result};
+use egregore_contracts::fingerprint::Fingerprint;
+use egregore_contracts::{
+    AeonLaunchSpec, AgentLaunchSpec, ContextLimit, HarnessCommandBuilder, HarnessLauncher as _, LaunchOutcome,
+    RefusalCause, RepoId, TabNaming, UsageLimit, WorkRef,
+};
+use egregore_test_support::write_executable;
+
+use super::HerdrAdapter;
+
+/// Starts `claude` for every launch, and takes text that names a usage limit for the harness's limit.
+#[derive(Debug)]
+struct Builder;
+
+impl HarnessCommandBuilder for Builder {
+    fn preflight(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn build_agent_command(&self, _: &AgentLaunchSpec) -> Result<Vec<String>> {
+        Ok(vec!["claude".to_owned()])
+    }
+
+    fn build_aeon_command(&self, _: &AeonLaunchSpec) -> Result<Vec<String>> {
+        Ok(vec!["claude".to_owned()])
+    }
+
+    fn looks_rate_limited(&self, text: &str) -> bool {
+        text.contains("usage limit")
+    }
+
+    fn usage_limit_on_screen(&self, _: &str, _: u64) -> Option<UsageLimit> {
+        None
+    }
+}
+
+/// Launches an agent when `hc run` runs the shell commands `run` and `hc get` prints `terminal`. The files of the
+/// launch go in a directory named after `test`.
+fn launch(test: &str, run: &str, terminal: &str) -> Result<LaunchOutcome> {
+    let dir = std::env::temp_dir().join(format!("eg-herdr-launch-{test}-{}", std::process::id()));
+    let hc = dir.join("hc");
+    write_executable(
+        &hc,
+        &format!("#!/bin/sh\ncase \"$1\" in\n    run) {run} ;;\n    get) echo '{terminal}' ;;\nesac\n"),
+    )?;
+    let mut adapter =
+        HerdrAdapter::with_bin(hc.to_string_lossy(), Duration::from_millis(100), Duration::from_millis(10))
+            .with_command_builder(Arc::new(Builder));
+    // A test run inside Herdr would otherwise join the space of its own terminal.
+    adapter.own_terminal = None;
+    let spec = AgentLaunchSpec {
+        name: "fxbg".to_owned(),
+        title: "#9: Work".to_owned(),
+        heading: "(#9) Work".to_owned(),
+        repo: RepoId::parse("acme/app")?,
+        harness: "claude".to_owned(),
+        model: "opus".to_owned(),
+        effort: String::new(),
+        context_limit: ContextLimit::Default,
+        work: WorkRef { kind: "implement".to_owned(), key: "#9".to_owned(), labels: Vec::new() },
+        worktree: dir.clone(),
+        branch: "egregore/issue-9".to_owned(),
+        prompt: "go".to_owned(),
+        cargo_target_dir: None,
+        environment: AgentEnvironment::aeon_outside_projects(&BTreeMap::new()).to_environment_bundle(),
+        fingerprint: Fingerprint::parse("tst-abc123").ok_or_else(|| Error::Config("fingerprint".to_owned()))?,
+        issue: Some("#9".to_owned()),
+    };
+    let outcome = adapter.launch(&spec);
+    std::fs::remove_dir_all(&dir)?;
+    outcome
+}
+
+fn refusal_cause(outcome: &Result<LaunchOutcome>) -> Option<RefusalCause> {
+    match outcome {
+        Ok(LaunchOutcome::RateLimited { cause, .. }) => Some(*cause),
+        Ok(LaunchOutcome::Launched { .. }) | Err(_) => None,
+    }
+}
+
+#[test]
+fn a_launch_succeeds_once_the_terminal_starts_working() {
+    // Execute
+    let outcome = launch("working", ":", r#"{"address":"t9","status":"working"}"#);
+
+    // Assert
+    assert!(
+        matches!(
+            &outcome,
+            Ok(LaunchOutcome::Launched { terminal_address, tab: TabNaming::Pending { .. } })
+                if terminal_address == "t9"
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_launch_is_refused_for_a_usage_limit_that_hc_or_the_terminal_reports() {
+    // Setup
+    let refused_by_hc = "echo 'usage limit reached' >&2; exit 1";
+    let erred_at_limit = r#"{"address":"t9","status":{"state":"error","msg":"usage limit reached"}}"#;
+
+    // Execute
+    let outcomes = [launch("hc-limit", refused_by_hc, "{}"), launch("terminal-limit", ":", erred_at_limit)];
+
+    // Assert
+    assert_eq!(outcomes.map(|outcome| refusal_cause(&outcome)), [Some(RefusalCause::UsageLimit); 2]);
+}
+
+#[test]
+fn a_launch_waits_out_its_start_timeout_unless_the_terminal_both_errs_and_names_a_limit() {
+    // Setup
+    let other_error = r#"{"address":"t9","status":{"state":"error","msg":"no credentials"}}"#;
+    let limit_without_error = r#"{"address":"t9","status":{"state":"blocked","msg":"usage limit reached"}}"#;
+
+    // Execute
+    let outcomes = [launch("other-error", ":", other_error), launch("no-error", ":", limit_without_error)];
+
+    // Assert
+    assert_eq!(outcomes.map(|outcome| refusal_cause(&outcome)), [Some(RefusalCause::StartTimeout); 2]);
+}

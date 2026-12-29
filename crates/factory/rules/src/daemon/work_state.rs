@@ -54,16 +54,24 @@ pub enum Step {
     Merged,
 }
 
-impl fmt::Display for Step {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Step {
+    /// Returns the words `egregore status` shows and the ledger stores for this step.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
             Self::Queued => "queued",
             Self::Spec => "spec",
             Self::SpecReview => "spec review",
             Self::Implementation => "implementation",
             Self::PullRequest => "pull request",
             Self::Merged => "merged",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
