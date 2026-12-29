@@ -346,6 +346,9 @@ impl SwarmRuntimeState for FaultySwarmState {
     fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()> {
         self.inner.set_launch_stop(until_epoch_secs)
     }
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        self.inner.memory_limit_since()
+    }
 }
 
 struct FaultyMirrorStore {

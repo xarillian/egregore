@@ -127,6 +127,9 @@ impl SwarmRuntimeState for FakeSwarm {
         *locked(&self.stop) = until;
         Ok(())
     }
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
 }
 
 impl MirrorStore for FakeSwarm {

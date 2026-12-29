@@ -326,6 +326,13 @@ enum SpecStage {
     On,
 }
 
+/// Whether agents are at their shared memory limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Memory {
+    Free,
+    AtLimit,
+}
+
 #[derive(Debug, Clone)]
 struct Setting {
     tracker: TrackerKind,
@@ -339,6 +346,7 @@ struct Setting {
     max_concurrent: usize,
     delay_minutes: u64,
     filter_query: FilterQuery,
+    memory: Memory,
     cases: Vec<Case>,
 }
 
@@ -356,6 +364,7 @@ impl Default for Setting {
             max_concurrent: 4,
             delay_minutes: 0,
             filter_query: FilterQuery::Answered,
+            memory: Memory::Free,
             cases: Vec::new(),
         }
     }
@@ -543,7 +552,8 @@ impl Setting {
     }
 
     fn build(&self) -> Built {
-        let mut ledger = LedgerSnapshot::default();
+        let memory_limit_since = (self.memory == Memory::AtLimit).then_some(NOW);
+        let mut ledger = LedgerSnapshot { memory_limit_since, ..LedgerSnapshot::default() };
         let mut terminals = Vec::new();
         let (mut issues, mut open_prs, mut comments) = (Vec::new(), Vec::new(), Vec::new());
         let (mut checkouts, mut worktrees, mut current) = (Vec::new(), Vec::new(), BTreeSet::new());
@@ -912,7 +922,7 @@ fn setting() -> impl Strategy<Value = Setting> {
         1..4_usize,
         1..4_usize,
         select(vec![0, 10]),
-        select(vec![FilterQuery::Answered, FilterQuery::Failed]),
+        (select(vec![FilterQuery::Answered, FilterQuery::Failed]), select(vec![Memory::Free, Memory::AtLimit])),
         proptest::collection::vec(case(), 1..5),
     )
         .prop_map(
@@ -927,7 +937,7 @@ fn setting() -> impl Strategy<Value = Setting> {
                 slots,
                 max_concurrent,
                 delay_minutes,
-                filter_query,
+                (filter_query, memory),
                 cases,
             )| {
                 Setting {
@@ -942,6 +952,7 @@ fn setting() -> impl Strategy<Value = Setting> {
                     max_concurrent,
                     delay_minutes,
                     filter_query,
+                    memory,
                     cases,
                 }
             },

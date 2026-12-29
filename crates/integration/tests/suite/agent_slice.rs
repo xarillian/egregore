@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use egregore_config::share::{CpuShare, MemoryShare};
 use egregore_swarm_runtime::agent_slice::{
-    Agent, BASH_ENV, Limits, Shares, SliceScopes, install_bash_env, limit_archon_scopes, probe, scope_prefix,
+    Agent, BASH_ENV, Limits, Shares, SliceScopes, install_bash_env, limit_archon_scopes, limit_unit, probe,
+    scope_prefix,
 };
 
 use crate::support::TestResult;
@@ -20,6 +21,36 @@ const OWN_CGROUP: &str = "sed -n 's/^0:://p' /proc/self/cgroup";
 
 /// Allocates without end by doubling a string, which does not depend on the machine's coreutils.
 const RUNAWAY: &str = "bash -c 'x=a; while :; do x+=$x; done'";
+
+/// How long a test waits for something that the kernel or another process does.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// Returns a command that takes `mib` MiB of anonymous memory in small steps, prints `held`, and keeps the memory.
+fn hold_anonymous(mib: u32) -> String {
+    format!(
+        "bash -c 'for ((i = 0; i < {mib}; i++)); do printf -v \"held[i]\" \"%*s\" 1048576 \"\"; \
+         ((i % 8)) || sleep 0.05; done; echo held; while :; do sleep 1; done'"
+    )
+}
+
+/// Returns whether `done` returned true before [`PATIENCE`] ran out.
+fn wait_until(done: impl Fn() -> TestResult<bool>) -> TestResult<bool> {
+    let deadline = Instant::now() + PATIENCE;
+    while !done()? {
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(true)
+}
+
+/// Returns the first line that `child` prints.
+fn first_line(child: &mut Child) -> TestResult<String> {
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().ok_or("no stdout")?).read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
 
 /// A slice for one test. Dropping it stops everything in it and removes its limits.
 struct Slice {
@@ -39,8 +70,9 @@ impl Slice {
             }
         };
         let slice = Self { name, systemd_run };
-        let max = format!("MemoryMax={memory}");
-        systemctl(&["set-property", "--runtime", &slice.name, &max, "MemorySwapMax=0"])?;
+        // Set what the daemon sets, and lower only the limit itself, so that a throttle below it would show here too.
+        limit_unit(&slice.name, Shares { cpu: None, memory: Some(MemoryShare::default()) })?;
+        systemctl(&["set-property", "--runtime", &slice.name, &format!("MemoryMax={memory}")])?;
         Ok(Some(slice))
     }
 
@@ -138,6 +170,90 @@ fn a_command_stopped_at_the_limit_of_the_slice_is_counted_in_its_own_scope_and_i
     let prefix = Agent::Terminal("runaway").unit_prefix();
     assert!(matches!(stopped.as_slice(), [scope] if scope.unit.starts_with(&prefix) && scope.count > 0), "{stopped:?}");
     fs::remove_dir_all(state)?;
+    Ok(())
+}
+
+#[test]
+fn agents_that_fill_the_limit_with_anonymous_memory_lose_one_process_and_the_others_keep_working() -> TestResult {
+    // Setup
+    let Some(slice) = Slice::limited_to("filled", "256M")? else { return Ok(()) };
+    let state = std::env::temp_dir().join(format!("egregore-filled-{}", std::process::id()));
+    let bash_env = install_bash_env(&state)?;
+    let counter = state.join("counter");
+    let script = format!(
+        "{OWN_CGROUP}; n=0; while :; do n=$((n + 1)); echo $n > '{0}.new'; mv '{0}.new' '{0}'; sleep 0.1; done",
+        counter.display()
+    );
+    let mut bystander = slice.run(Agent::Terminal("bystander"), &[], &script)?.stdout(Stdio::piped()).spawn()?;
+    let scope = Path::new("/sys/fs/cgroup").join(first_line(&mut bystander)?.trim_start_matches('/'));
+    let cgroup = scope.parent().ok_or("the scope is in no slice")?;
+    let scopes = SliceScopes::new(&slice.name);
+
+    // Execute: together the three commands need 360 MiB. Each scope's own shell outlives its command.
+    let fill = format!("{}; exec sleep 600", hold_anonymous(120));
+    let mut agents = vec![bystander];
+    for name in ["first", "second", "third"] {
+        let mut agent = slice.run(Agent::Terminal(name), &[], &fill)?;
+        agents.push(agent.env(BASH_ENV, &bash_env).stdout(Stdio::null()).spawn()?);
+    }
+    let was_stopped = wait_until(|| Ok(!scopes.stopped_processes()?.is_empty()))?;
+    let count = || -> TestResult<u64> { Ok(fs::read_to_string(&counter)?.trim().parse()?) };
+    let at_stop = count()?;
+    let still_counts = wait_until(|| Ok(count()? > at_stop + 5))?;
+    let stopped = scopes.stopped_processes()?;
+    let (high, events) =
+        (fs::read_to_string(cgroup.join("memory.high"))?, fs::read_to_string(cgroup.join("memory.events"))?);
+    let mut ended = Vec::new();
+    for agent in &mut agents {
+        ended.extend(agent.try_wait()?);
+        agent.kill()?;
+        agent.wait()?;
+    }
+
+    // Assert
+    assert!(was_stopped, "the kernel stopped no process: {events}");
+    assert!(still_counts, "the bystander stalled at {at_stop}");
+    let bystander = Agent::Terminal("bystander").unit_prefix();
+    assert!(stopped.iter().all(|scope| !scope.unit.starts_with(&bystander)), "{stopped:?}");
+    assert!(ended.is_empty(), "a scope's own shell ended: {ended:?}");
+    assert_eq!(high.trim(), "max");
+    assert!(events.lines().any(|line| line == "high 0"), "{events}");
+    fs::remove_dir_all(state)?;
+    Ok(())
+}
+
+#[test]
+fn a_slice_nearly_full_of_anonymous_memory_reads_as_at_its_limit_and_one_full_of_page_cache_does_not() -> TestResult {
+    // Setup
+    let Some(anonymous) = Slice::limited_to("anonymous", "256M")? else { return Ok(()) };
+    let Some(cached) = Slice::limited_to("cached", "256M")? else { return Ok(()) };
+    // Keep the file out of `/tmp`, which can be a tmpfs, whose files the kernel cannot reclaim.
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("page-cache-{}", std::process::id()));
+    fs::File::create(&file)?.set_len(512 << 20)?;
+    let read = format!("cat '{}' > /dev/null; {OWN_CGROUP}; exec sleep 600", file.display());
+
+    // Execute
+    let mut holder =
+        anonymous.run(Agent::Terminal("holder"), &[], &hold_anonymous(236))?.stdout(Stdio::piped()).spawn()?;
+    let mut reader = cached.run(Agent::Terminal("reader"), &[], &read)?.stdout(Stdio::piped()).spawn()?;
+    let held = first_line(&mut holder)?;
+    let full = SliceScopes::new(&anonymous.name).memory();
+    let scope = Path::new("/sys/fs/cgroup").join(first_line(&mut reader)?.trim_start_matches('/'));
+    let in_use = fs::read_to_string(scope.with_file_name("memory.current"));
+    let reclaimable = SliceScopes::new(&cached.name).memory();
+    for child in [&mut holder, &mut reader] {
+        child.kill()?;
+        child.wait()?;
+    }
+    fs::remove_file(file)?;
+
+    // Assert
+    assert_eq!(held, "held");
+    let full = full?.ok_or("the slice does not run")?;
+    assert!(full.is_at_limit(None), "{full:?}");
+    let (in_use, reclaimable) = (in_use?.trim().parse::<u64>()?, reclaimable?.ok_or("the slice does not run")?);
+    assert!(in_use >= 230 << 20, "the page cache left {in_use} bytes in use");
+    assert!(!reclaimable.is_at_limit(None), "{reclaimable:?}");
     Ok(())
 }
 

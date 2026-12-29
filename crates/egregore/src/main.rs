@@ -23,6 +23,7 @@ mod issue_desk;
 mod live_machine;
 #[cfg(test)]
 mod logged_lines;
+mod memory_limit;
 mod memory_stops;
 mod needed_secrets;
 mod operator_bridge;

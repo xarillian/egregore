@@ -68,6 +68,8 @@ impl Executor<'_> {
         'reconcilers: for reconciler in reconcilers {
             let mut replans_left = self.config.harnesses.len();
             loop {
+                // A long pass can reach the limit after its mirrors were read.
+                overlay.hold_at_memory_limit(self.deps.runtime_state.memory_limit_since()?);
                 let view = WorldView { config: self.config, snapshot, diff, ledger, overlay: &overlay };
                 let intents = reconciler.reconcile(&view);
                 match self.apply_reconciler(
