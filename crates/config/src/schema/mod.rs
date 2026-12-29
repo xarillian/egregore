@@ -47,6 +47,15 @@ pub struct KeyDoc {
 }
 
 impl KeyDoc {
+    /// Returns the values to pick from, or nothing for a key that takes any value of its type.
+    #[must_use]
+    pub fn choices(&self) -> Vec<String> {
+        match self.kind.as_str() {
+            "boolean" => vec!["true".to_owned(), "false".to_owned()],
+            _ => self.allowed.iter().map(|(value, _)| value.clone()).collect(),
+        }
+    }
+
     /// Returns whether no key of `docs` sits under this one, so a file gives it a value rather than a table of keys.
     #[must_use]
     pub fn is_leaf<'a>(&self, docs: impl IntoIterator<Item = &'a Self>) -> bool {
