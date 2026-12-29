@@ -1,10 +1,61 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::{FINGERPRINT_LABEL, LedgerSnapshot, Observed, WorldSnapshot};
+use super::{FINGERPRINT_LABEL, LedgerSnapshot, LintRequirement, Observed, ProjectWorld, WorldSnapshot};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
 use crate::daemon::comment_handover::branch_issue;
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::fingerprint::{Fingerprint, with_marker};
-use crate::ports::{Checkout, IssueId};
+use crate::ports::{Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId};
+
+/// Returns a GitHub project with a green default branch, no work, no merges, and no lints.
+pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
+    ProjectWorld {
+        maintainer: repo.owner.clone(),
+        repo,
+        spec_enabled: false,
+        ci: CiConfig::default(),
+        auto_merge: AutoMergeMode::Off,
+        default_branch: "main".to_owned(),
+        forge: ForgeKind::GitHub,
+        tracker: TrackerKind::GitHub,
+        triage_on_fail: TriageOnFail::default(),
+        default_branch_failure: Observed::Fresh(None),
+        issues: Observed::Fresh(Vec::new()),
+        closed_issues: Observed::Fresh(Vec::new()),
+        open_prs: Observed::Fresh(Vec::new()),
+        closed_prs: Observed::Fresh(Vec::new()),
+        worktrees: Observed::Fresh(Vec::new()),
+        checkouts: Observed::Fresh(Vec::new()),
+        comments: Observed::Fresh(Vec::new()),
+        stacked_prs: Observed::Skipped,
+        merge_state: Observed::Skipped,
+        failed_runs: Observed::Skipped,
+        triage_statuses: Observed::Skipped,
+        lints: LintRequirement::NotRequired,
+        lint_reports: Observed::Fresh(BTreeMap::new()),
+    }
+}
+
+/// Returns an open pull request that passed CI, merges cleanly, and has no `Review triage` or `Lints` status.
+pub(crate) fn passed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
+    OpenPullRequest {
+        number,
+        title: format!("Fix {number}"),
+        head_sha: format!("sha-{number}"),
+        head_ref: head_ref.to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        ci: HeadCi::Passed,
+        review_triage: None,
+        lints: None,
+        body: String::new(),
+        label_actors: Vec::new(),
+        mergeable: Mergeability::Clean,
+        approval: Approval::None,
+        unresolved_threads: false,
+    }
+}
 
 /// Returns the fingerprint the fixtures give the work on `branch`.
 pub(crate) fn branch_fingerprint(branch: &str) -> Fingerprint {

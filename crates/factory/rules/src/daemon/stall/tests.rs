@@ -1,11 +1,10 @@
-use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::{RecordedPause, Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess};
-use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
 use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose, SpecDenial, SpecReturn};
 use crate::daemon::reconciler::Reconciler;
+use crate::daemon::world::testing::{empty_project, passed_pr};
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
     STAGE_LABEL, SourceFailure, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
@@ -58,23 +57,8 @@ impl Scene {
             label_actors: Vec::new(),
         };
         let project = ProjectWorld {
-            lint_reports: Observed::Fresh(Default::default()),
-            lints: LintRequirement::NotRequired,
-            repo: repo(),
             spec_enabled: true,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
-            auto_merge: AutoMergeMode::Off,
-            default_branch: "main".to_owned(),
-            forge: ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            maintainer: "acme".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(vec![issue]),
-            closed_issues: Observed::Fresh(Vec::new()),
-            open_prs: Observed::Fresh(Vec::new()),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(vec![
                 Checkout {
                     path: PathBuf::from("/repo"),
@@ -89,11 +73,8 @@ impl Scene {
                     fingerprint: None,
                 },
             ]),
-            comments: Observed::Fresh(Vec::new()),
             stacked_prs: Observed::Fresh(Vec::new()),
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
+            ..empty_project(repo())
         };
         let terminal = TerminalInfo {
             address: "t-agent".to_owned(),
@@ -249,22 +230,7 @@ impl Scene {
 }
 
 fn pull_request(ci: HeadCi) -> OpenPullRequest {
-    OpenPullRequest {
-        lints: None,
-        number: 47,
-        approval: crate::ports::Approval::None,
-        title: "Add a flag".to_owned(),
-        head_sha: "sha-47".to_owned(),
-        head_ref: BRANCH.to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci,
-        review_triage: None,
-        body: String::new(),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Unknown,
-        unresolved_threads: false,
-    }
+    OpenPullRequest { title: "Add a flag".to_owned(), ci, mergeable: Mergeability::Unknown, ..passed_pr(47, BRANCH) }
 }
 
 fn failed_ci() -> HeadCi {
