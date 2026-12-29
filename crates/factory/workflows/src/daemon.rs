@@ -19,9 +19,9 @@ use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingI
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, KeepAwake,
-    LedgerStore, MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation,
-    WorktreeManager,
+    BoardStore, ClassifierBackend, CodeForge, DaemonPollingState, HarnessLauncher, HeldMessage, IssueId, IssueTracker,
+    KeepAwake, LedgerStore, MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo,
+    WaitObservation, WorktreeManager,
 };
 
 use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
@@ -38,6 +38,7 @@ pub(crate) mod fakes;
 mod launch_stop;
 pub mod mirror;
 mod observations;
+pub(crate) use observations::is_read_in_full;
 mod roster;
 
 pub use controller::{ControllerOptions, FactoryController};
@@ -302,7 +303,13 @@ fn run_recorded_pass(
         .projects
         .iter()
         .flat_map(|project| {
-            ProjectOutlook::new(project, view.active_terminals(), &view, (&forecast, &states)).summary()
+            ProjectOutlook::new(
+                project,
+                view.active_terminals(),
+                &view,
+                (&forecast, &states, DaemonPollingState::Polling),
+            )
+            .summary()
         })
         .collect();
     observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
@@ -325,7 +332,9 @@ fn observe_projects(
 ) -> Result<ObservedPass> {
     let resources = ResourceSet::DAEMON_PASS;
     let observed = mirror::observe_world(config, projects, deps, resources, policy, current_hour, now_epoch_secs)?;
-    observations::record_observations(deps, &observed)?;
+    let ObservedPass { snapshot, diff, ledger, .. } = &observed;
+    let overlay = PassOverlay::default();
+    observations::record_observations(deps, &WorldView { config, snapshot, diff, ledger, overlay: &overlay })?;
     Ok(observed)
 }
 

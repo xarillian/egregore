@@ -12,7 +12,7 @@ use egregore_factory_rules::daemon::world::{HARNESS_LABEL, MODEL_LABEL, ProjectW
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{DaemonPollingState, IssueId, RepoId, TerminalInfo};
 
-use crate::daemon::ProjectHandle;
+use crate::daemon::{ProjectHandle, is_read_in_full};
 
 /// The last published work of each polled project. The pass thread writes it and the RPC thread reads it, and every
 /// clone shares it.
@@ -108,8 +108,8 @@ impl WorkRegistry {
 
     /// Publishes `states`, the work `view` shows of `projects`, taking titles and links from `graphs`.
     ///
-    /// A project whose issues or open pull requests `view` could not read keeps what it last published. A project not
-    /// in `projects` is dropped.
+    /// A project that `view` could not read in full keeps what it last published, since a missing read can show an
+    /// issue at the wrong step. A project not in `projects` is dropped.
     pub fn publish(
         &self,
         (view, states): (&WorldView<'_>, &BTreeMap<(RepoId, IssueId), WorkState>),
@@ -122,7 +122,7 @@ impl WorkRegistry {
         let mut agents = agents_by_issue(view);
         let next = projects.iter().map(|handle| {
             let kept = previous.remove(&handle.repo).unwrap_or_default();
-            let read = view.project(&handle.repo).filter(|project| was_read(project));
+            let read = view.project(&handle.repo).filter(|project| is_read_in_full(project));
             let issues = read.map(|project| {
                 let graph = graphs.and_then(|graphs| graphs.get(&handle.repo.to_string()));
                 let nodes = graph.map_or_else(Vec::new, |graph| graph.nodes);
@@ -137,10 +137,6 @@ impl WorkRegistry {
         let next = next.collect();
         *self.published.write().unwrap_or_else(PoisonError::into_inner) = Some(next);
     }
-}
-
-fn was_read(project: &ProjectWorld) -> bool {
-    project.issues.as_ref().is_some() && project.open_prs.as_ref().is_some()
 }
 
 /// What one project's published issues are built from.
