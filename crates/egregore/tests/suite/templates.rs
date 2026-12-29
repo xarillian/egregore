@@ -98,6 +98,30 @@ fn a_worktree_without_the_manifest_reads_the_template_of_the_forge_that_the_main
 }
 
 #[test]
+fn diagnose_names_the_file_that_each_template_comes_from() {
+    // Setup
+    let project = TempRepo::new("template-diagnose").expect("project");
+    project.write(".agents/egregore.toml", "").expect("manifest");
+    project.write(".agents/templates/snag.md", "{{summary}} {{nobody}}\n").expect("template");
+    project.init_git_with_base("main").expect("repository");
+
+    // Execute
+    let diagnosed = isolated::egregore(&home_of(&project))
+        .args(["diagnose", "--repo-path"])
+        .arg(&project.path)
+        .output()
+        .expect("run egregore");
+
+    // Assert
+    let printed = text(&diagnosed.stdout);
+    let line = |check: &str| printed.lines().find(|line| line.contains(check)).unwrap_or_default().to_owned();
+    assert!(line("template:pull-request").contains("the template that egregore ships"), "{printed}");
+    assert!(line("template:comment-signature").contains("the template that egregore ships"), "{printed}");
+    let snag = line("template:snag");
+    assert!(snag.contains("WARN") && snag.contains("`{{nobody}}`") && snag.contains("templates/snag.md"), "{printed}");
+}
+
+#[test]
 fn an_unknown_name_is_refused_with_the_names_there_are() {
     // Setup
     let project = TempRepo::new("template-unknown").expect("project");
