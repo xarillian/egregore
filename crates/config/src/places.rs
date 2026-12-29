@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item};
 
-use crate::config::{LintThresholds, ManifestDefaults, ProjectConfig};
+use crate::config::{ForgeKind, LintThresholds, ManifestDefaults, ProjectConfig};
 use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::library::{LibraryEntry, Shelf, user_servers};
@@ -20,6 +20,7 @@ use crate::pickup::MISSING_PICKUP;
 use crate::roles::Role;
 use crate::rules::{RULE_EXTENSION, RuleKind, RuleText};
 use crate::schema::{Field, Source, checkout_fields, fields, keys, layered_fields};
+use crate::templates::{FoundTemplate, TEMPLATES, Template, TemplateScope, TemplateSource};
 
 /// The files that hold instructions for agents, in any folder of a repository.
 pub(crate) const DOCUMENTS: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
@@ -32,6 +33,13 @@ pub(crate) const LISTS: [&str; 2] = [".agents/guardrails", ".agents/protected"];
 pub struct MachineFiles {
     pub config: PathBuf,
     pub home: PathBuf,
+}
+
+impl MachineFiles {
+    /// Returns the folder of the machine's templates, which is next to the config.
+    pub(crate) fn templates_dir(&self) -> PathBuf {
+        self.config.with_file_name("templates")
+    }
 }
 
 /// The text of files as they are on disk, with drafted texts in place of some.
@@ -58,14 +66,25 @@ impl Texts {
         }
     }
 
+    /// Returns the drafted text for the file at `path`: `Some(None)` for a file that is to go, and `None` for one that
+    /// has no draft.
+    pub(crate) fn drafted(&self, path: &Path) -> Option<Option<&str>> {
+        self.drafted.get(path).map(Option::as_deref)
+    }
+
+    /// Adds the drafted files right in `dir` to `files`, and takes out the ones that are to go.
+    pub(crate) fn apply_drafts(&self, dir: &Path, files: &mut Vec<PathBuf>) {
+        files.retain(|path| !self.drafted.contains_key(path));
+        let written = self.drafted.iter().filter(|(path, text)| text.is_some() && path.parent() == Some(dir));
+        files.extend(written.map(|(path, _)| path.clone()));
+    }
+
     /// Returns the files right in `dir`, sorted.
     pub(crate) fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
         let on_disk = fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
-        let drafted = self.drafted.keys().filter(|path| path.parent() == Some(dir)).cloned();
-        let mut files: Vec<PathBuf> = on_disk.chain(drafted).collect();
+        let mut files: Vec<PathBuf> = on_disk.filter(|path| path.is_file()).collect();
+        self.apply_drafts(dir, &mut files);
         files.sort();
-        files.dedup();
-        files.retain(|path| self.drafted.get(path).map_or_else(|| path.is_file(), Option::is_some));
         files
     }
 }
@@ -116,6 +135,23 @@ pub struct TextFile {
     pub text: String,
 }
 
+/// A template that a person can edit, as a place has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlacedTemplate {
+    pub name: &'static str,
+    /// The place's own file, or where a new one goes.
+    pub path: PathBuf,
+    /// The text in force.
+    pub text: String,
+    pub source: ValueSource,
+    /// The text in force when the place has no file of its own.
+    pub inherited: String,
+    /// The placeholders in `text` that egregore does not fill in.
+    pub unfilled: Vec<String>,
+    /// Why egregore cannot use the file at `path`.
+    pub error: Option<String>,
+}
+
 /// The machine config, or a project with everything of it that the operator can set.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Place {
@@ -135,6 +171,7 @@ pub struct Place {
     pub rules: Vec<RuleFile>,
     pub documents: Vec<TextFile>,
     pub lists: Vec<TextFile>,
+    pub templates: Vec<PlacedTemplate>,
     pub skills: Vec<LibraryEntry>,
     pub commands: Vec<LibraryEntry>,
     /// Names of the MCP servers in the operator's own Claude Code setup.
@@ -150,7 +187,7 @@ pub struct Place {
 /// Returns [`Error::Config`] when a file is there and cannot be read.
 pub fn places(machine: &MachineFiles, texts: &Texts, listing: Listing<'_>) -> Result<Vec<Place>> {
     let text = texts.read(&machine.config)?.unwrap_or_default();
-    let mut found = vec![machine_place(machine, &text, listing)];
+    let mut found = vec![machine_place(machine, &text, texts, listing)];
     for (repo, root) in listed_projects(&text) {
         found.push(project_place(machine, &text, repo, root, texts, listing)?);
     }
@@ -172,7 +209,7 @@ pub(crate) fn listed_projects(text: &str) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-fn machine_place(machine: &MachineFiles, text: &str, listing: Listing<'_>) -> Place {
+fn machine_place(machine: &MachineFiles, text: &str, texts: &Texts, listing: Listing<'_>) -> Place {
     let written = fields(ConfigFile::Machine, text).unwrap_or_else(|_| Vec::new());
     let inherited = layered_fields("", Some(text)).unwrap_or_else(|_| Vec::new());
     let mut settings = placed(&written, ConfigFile::Machine);
@@ -190,6 +227,7 @@ fn machine_place(machine: &MachineFiles, text: &str, listing: Listing<'_>) -> Pl
     let mut place = Place {
         path: machine.config.clone(),
         error: DaemonConfig::parse(text).err().map(Error::into_reason),
+        templates: machine_templates(&machine.templates_dir(), texts),
         ..Place::default()
     };
     place.fill_library(shelf, &settings, listing);
@@ -228,6 +266,14 @@ fn project_place(
         join_lint_thresholds(&mut settings, LINT_THRESHOLDS);
         settings.into_iter().map(|(key, placed)| (key, placed.value)).collect()
     });
+    // A manifest that does not load names no forge, so its templates are looked for as on GitHub.
+    let forge = loaded.as_ref().map_or(ForgeKind::GitHub, |config| config.forge.kind);
+    let scope = TemplateScope {
+        checkout: root.clone(),
+        main_checkout: root.clone(),
+        forge,
+        machine_dir: Some(machine.templates_dir()),
+    };
     let mut place = Place {
         error: loaded.err().map(Error::into_reason),
         warning,
@@ -235,6 +281,7 @@ fn project_place(
         rules: rule_files(&root, texts)?,
         documents: documents(&repo, &root, texts, listing)?,
         lists: text_files(LISTS.iter().map(|list| root.join(list)), texts)?,
+        templates: project_templates(&scope, texts)?,
         path,
         project: Some(repo),
         ..Place::default()
@@ -243,6 +290,59 @@ fn project_place(
     place.settings = settings;
     place.root = Some(root);
     Ok(place)
+}
+
+fn machine_templates(dir: &Path, texts: &Texts) -> Vec<PlacedTemplate> {
+    let placed = |template: Template| {
+        let found = template.find_on_machine(Some(dir), texts);
+        placed_template(template, template.machine_path(dir), found, template.shipped().to_owned())
+    };
+    TEMPLATES.into_iter().map(placed).collect()
+}
+
+fn project_templates(scope: &TemplateScope, texts: &Texts) -> Result<Vec<PlacedTemplate>> {
+    let placed = |template: Template| {
+        let path = template.project_path_or_first(scope, texts)?;
+        // The machine's own place says why its file cannot be read.
+        let inherited = template
+            .find_on_machine(scope.machine_dir.as_deref(), texts)
+            .map_or_else(|_| template.shipped().to_owned(), |found| found.text().to_owned());
+        Ok(placed_template(template, path, template.find_in(scope, texts), inherited))
+    };
+    TEMPLATES.into_iter().map(placed).collect()
+}
+
+fn placed_template(
+    template: Template,
+    path: PathBuf,
+    found: Result<FoundTemplate>,
+    inherited: String,
+) -> PlacedTemplate {
+    let name = template.name();
+    match found {
+        Ok(found) => PlacedTemplate {
+            name,
+            source: match found.source() {
+                TemplateSource::Project(own) | TemplateSource::Machine(own) if *own == path => ValueSource::File,
+                TemplateSource::Project(_) | TemplateSource::Machine(_) => ValueSource::Defaults,
+                TemplateSource::Shipped => ValueSource::Egregore,
+            },
+            text: found.text().to_owned(),
+            unfilled: found.unfilled_placeholders().into_iter().map(str::to_owned).collect(),
+            path,
+            inherited,
+            error: None,
+        },
+        Err(err) => PlacedTemplate {
+            name,
+            path,
+            text: String::new(),
+            source: ValueSource::File,
+            inherited,
+            unfilled: Vec::new(),
+            error: Some(err.into_reason()),
+        },
+    }
 }
 
 impl Place {

@@ -9,6 +9,7 @@ use egregore_contracts::xdg::xdg_path;
 
 use crate::config::{ForgeKind, TemplatePlaces};
 use crate::error::{Error, Result};
+use crate::places::Texts;
 use crate::template::placeholders;
 
 /// The description of a pull request. An agent or a person fills it in, so it has no placeholders.
@@ -129,18 +130,61 @@ impl Template {
     /// Returns [`Error::Config`] naming the path when a file exists and cannot be read, such as a dangling symlink, or
     /// when a project's file links out of the checkout. It never goes on to the next place, because the person would not learn that egregore ignores their template.
     pub fn find(&self, scope: &TemplateScope) -> Result<FoundTemplate> {
-        if let Some(path) = self.project_path(scope)?
-            && let Some(text) = read_if_present(&path)?
+        self.find_in(scope, &Texts::default())
+    }
+
+    /// Finds the template as [`Self::find`] does, with the drafted texts of `texts` in place of the files.
+    pub(crate) fn find_in(&self, scope: &TemplateScope, texts: &Texts) -> Result<FoundTemplate> {
+        if let Some(path) = self.project_path(scope, texts)?
+            && let Some(text) = read_if_present(&path, texts)?
         {
             refuse_link_out_of(self.project_file.root(scope), &path)?;
             return Ok(self.found(text, TemplateSource::Project(path)));
         }
-        if let Some(path) = scope.machine_dir.as_ref().map(|dir| dir.join(self.name).with_extension("md"))
-            && let Some(text) = read_if_present(&path)?
+        self.find_on_machine(scope.machine_dir.as_deref(), texts)
+    }
+
+    /// Finds the template that a project without a file of its own gets.
+    pub(crate) fn find_on_machine(&self, machine_dir: Option<&Path>, texts: &Texts) -> Result<FoundTemplate> {
+        if let Some(path) = machine_dir.map(|dir| self.machine_path(dir))
+            && let Some(text) = read_if_present(&path, texts)?
         {
             return Ok(self.found(text, TemplateSource::Machine(path)));
         }
         Ok(self.as_shipped())
+    }
+
+    pub(crate) fn machine_path(&self, machine_dir: &Path) -> PathBuf {
+        machine_dir.join(self.name).with_extension("md")
+    }
+
+    /// Returns the project's file, or the first place that egregore looks for one when there is none.
+    pub(crate) fn project_path_or_first(&self, scope: &TemplateScope, texts: &Texts) -> Result<PathBuf> {
+        let first = || {
+            let places = scope.forge.pull_request_template_places();
+            let file = places.directories.first().into_iter().chain(places.names.first());
+            self.project_file.root(scope).join(file.collect::<PathBuf>())
+        };
+        Ok(self.project_path(scope, texts)?.unwrap_or_else(first))
+    }
+
+    /// Returns whether a project on some forge can keep the template at `relative`, a path from the repository root.
+    pub(crate) fn is_kept_at(&self, relative: &Path) -> bool {
+        match self.project_file {
+            ProjectFile::At(path) => relative == Path::new(path),
+            ProjectFile::ReadByForge => {
+                let (Some(directory), Some(file)) =
+                    (relative.parent(), relative.file_name().and_then(|name| name.to_str()))
+                else {
+                    return false;
+                };
+                [ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Forgejo].into_iter().any(|forge| {
+                    let places = forge.pull_request_template_places();
+                    places.directories.iter().any(|place| directory == Path::new(place))
+                        && places.names.iter().any(|name| places.letter_case.matches(name, file))
+                })
+            }
+        }
     }
 
     /// Returns the template as egregore ships it, whatever files exist.
@@ -153,11 +197,11 @@ impl Template {
         FoundTemplate { template: *self, text, source }
     }
 
-    fn project_path(&self, scope: &TemplateScope) -> Result<Option<PathBuf>> {
+    fn project_path(&self, scope: &TemplateScope, texts: &Texts) -> Result<Option<PathBuf>> {
         let root = self.project_file.root(scope);
         match self.project_file {
             ProjectFile::At(path) => Ok(Some(root.join(path))),
-            ProjectFile::ReadByForge => first_in(root, scope.forge.pull_request_template_places()),
+            ProjectFile::ReadByForge => first_in(root, scope.forge.pull_request_template_places(), texts),
         }
     }
 }
@@ -221,9 +265,9 @@ pub fn machine_templates_dir() -> Result<PathBuf> {
 }
 
 /// Returns the first file under `checkout` that `places` names.
-fn first_in(checkout: &Path, places: TemplatePlaces) -> Result<Option<PathBuf>> {
+fn first_in(checkout: &Path, places: TemplatePlaces, texts: &Texts) -> Result<Option<PathBuf>> {
     for directory in places.directories {
-        let files = files_in(&checkout.join(directory))?;
+        let files = files_in(&checkout.join(directory), texts)?;
         let named = |name: &str| {
             files.iter().find(|path| {
                 path.file_name()
@@ -240,27 +284,30 @@ fn first_in(checkout: &Path, places: TemplatePlaces) -> Result<Option<PathBuf>> 
 
 /// Returns the entries of `directory` that are not directories, sorted, or none when there is no such directory. A
 /// dangling symlink is among them.
-fn files_in(directory: &Path) -> Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(err) if matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
-            return Ok(Vec::new());
-        }
-        Err(err) => return Err(unreadable(directory, &err)),
-    };
+fn files_in(directory: &Path, texts: &Texts) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    for entry in entries {
-        let path = entry.map_err(|err| unreadable(directory, &err))?.path();
-        if !path.is_dir() {
-            files.push(path);
+    match fs::read_dir(directory) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = entry.map_err(|err| unreadable(directory, &err))?.path();
+                if !path.is_dir() {
+                    files.push(path);
+                }
+            }
         }
+        Err(err) if matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+        Err(err) => return Err(unreadable(directory, &err)),
     }
+    texts.apply_drafts(directory, &mut files);
     files.sort();
     Ok(files)
 }
 
 /// Reads the file at `path`, or returns `None` when nothing is there. A dangling symlink is an error.
-fn read_if_present(path: &Path) -> Result<Option<String>> {
+fn read_if_present(path: &Path, texts: &Texts) -> Result<Option<String>> {
+    if let Some(drafted) = texts.drafted(path) {
+        return Ok(drafted.map(str::to_owned));
+    }
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
@@ -270,7 +317,7 @@ fn read_if_present(path: &Path) -> Result<Option<String>> {
 
 /// Refuses a project's template at `path` that links to a file outside `checkout`. A merged branch could otherwise point
 /// the comment signature at a secret of this machine, which agents would then post.
-fn refuse_link_out_of(checkout: &Path, path: &Path) -> Result<()> {
+pub(crate) fn refuse_link_out_of(checkout: &Path, path: &Path) -> Result<()> {
     if !path.is_symlink() {
         return Ok(());
     }
