@@ -71,6 +71,29 @@ impl SwarmHandle {
     }
 }
 
+#[cfg(test)]
+impl SwarmHandle {
+    /// Returns the handle of a daemon that runs no agent.
+    pub(crate) fn idle() -> Self {
+        Self {
+            state: InMemorySwarmState::new(),
+            log_hub: Arc::new(LogHub::new(1)),
+            shutdown: ShutdownSignal::detached(),
+            list_terminals: Arc::new(|| Ok(Vec::new())),
+            on_polling_change: None,
+            send_terminal: None,
+            kill_terminal: None,
+            launch_stop: Arc::new(|_| Ok(None)),
+            stop_requests: Arc::new(|| Ok(Vec::new())),
+            resume_agent: None,
+            undo_time: Arc::new(|| Duration::from_secs(8)),
+            log_failure: Arc::new(|_, _| {}),
+            now_epoch_secs: Arc::new(|| 100),
+            persistent: None,
+        }
+    }
+}
+
 impl fmt::Debug for SwarmHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SwarmHandle")

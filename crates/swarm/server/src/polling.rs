@@ -112,8 +112,6 @@ mod tests {
     use egregore_contracts::{DaemonPollingState, Error, PollingUndo, StopRequest};
     use egregore_ipc::rpc::connect_uds;
     use egregore_swarm_core::InMemorySwarmState;
-    use egregore_swarm_runtime::daemon_log::LogHub;
-    use egregore_swarm_runtime::shutdown::ShutdownSignal;
     use egregore_test_support::temp_socket_dir;
     use tokio::task::LocalSet;
 
@@ -152,16 +150,10 @@ mod tests {
         state.set_polling_state(start).expect("start");
         let handle = SwarmHandle {
             state,
-            log_hub: Arc::new(LogHub::new(1)),
-            shutdown: ShutdownSignal::detached(),
-            list_terminals: Arc::new(|| Ok(Vec::new())),
             on_polling_change: Some(Arc::new(move |state, _| {
                 states.lock().map_err(poisoned)?.states.push(state);
                 Ok(())
             })),
-            send_terminal: None,
-            kill_terminal: None,
-            launch_stop: Arc::new(|_| Ok(None)),
             stop_requests: Arc::new(move || Ok(requests.clone())),
             resume_agent: Some(Arc::new(move |agent| {
                 resumed.lock().map_err(poisoned)?.resumed.push(agent.to_owned());
@@ -171,8 +163,7 @@ mod tests {
             log_failure: Arc::new(move |call, error| {
                 failures.lock().expect("heard").failures.push(format!("{call}: {error}"));
             }),
-            now_epoch_secs: Arc::new(|| 100),
-            persistent: None,
+            ..SwarmHandle::idle()
         };
         (handle, heard)
     }
