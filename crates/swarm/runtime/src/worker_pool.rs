@@ -431,9 +431,8 @@ impl WarmWorker {
             cost_microusd: 0,
             outcome: TurnOutcome::Error,
             error_text: Some(format!(
-                "turn stalled: {} reported no events for {}",
-                self.codec.harness().as_str(),
-                format_quiet_duration(stall_after)
+                "turn stalled: {} reported no events for {stall_after:?}",
+                self.codec.harness().as_str()
             )),
             rate_limit_resets_at: None,
             stream_closed: true,
@@ -581,18 +580,6 @@ struct RawTurnResult {
     error_text: Option<String>,
     rate_limit_resets_at: Option<u64>,
     stream_closed: bool,
-}
-
-/// Formats a stall duration concisely for error messages (`60m`, `30s`, or `250ms`).
-fn format_quiet_duration(duration: Duration) -> String {
-    let secs = duration.as_secs();
-    if secs > 0 && secs.is_multiple_of(60) && duration.subsec_millis() == 0 {
-        format!("{}m", secs / 60)
-    } else if secs > 0 {
-        format!("{secs}s")
-    } else {
-        format!("{}ms", duration.as_millis())
-    }
 }
 
 /// Returns the context tokens at which a session hands off: its limit, or an earlier share of a known window.
@@ -839,7 +826,7 @@ mod tests {
     use egregore_harness_core::stdio::{TurnOutcome, WorkerEvent};
     use egregore_test_support::write_executable;
 
-    use super::{HANDOFF_TURN_PROMPT, WarmWorkerPool, WorkerSpawnConfig};
+    use super::{HANDOFF_TURN_PROMPT, WarmWorker, WarmWorkerPool, WorkerSpawnConfig};
 
     fn scratch(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("egregore-worker-pool-{label}-{}", std::process::id()));
@@ -1271,6 +1258,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_prompt_write_that_fails_for_another_reason_than_a_broken_pipe_returns_its_error() {
+        // Setup
+        let dir = scratch("closed-stdin");
+        let script = dir.join("eager-worker.sh");
+        write_executable(
+            &script,
+            r#"#!/bin/sh
+printf '{"type":"result","subtype":"success","result":"unasked"}\n'
+"#,
+        )
+        .expect("write script");
+        let cfg = spawn_config("auditor", &script, &dir, 60, 300_000);
+        let pool = WarmWorkerPool::new();
+        let mut worker = WarmWorker::spawn(&cfg, &pool.events_tx).await.expect("spawn");
+        drop(worker.stdin.take());
+
+        // Execute
+        let turn = worker.execute_prompt(&cfg.agent_name, "hello", cfg.stall_after, &pool.events_tx).await;
+
+        // Assert
+        let err = turn.map(drop).expect_err("the prompt was never written");
+        assert!(err.to_string().contains("worker stdin is already closed"), "{err}");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
     async fn zero_context_turn_preserves_prior_tokens_and_rate_limit_guard_checks_text() {
         // Setup: worker emits 12_000 tokens on turn 1, then 0 tokens + rate_limit_event with non-empty text on turn 2,
         // then rate_limit_event with empty text on turn 3.
@@ -1341,8 +1354,7 @@ sleep 5
 
         // Assert
         assert_eq!(out.outcome, TurnOutcome::Error);
-        let err = out.error_text.expect("error_text");
-        assert!(err.contains("turn stalled") && err.contains("claude"), "{err}");
+        assert_eq!(out.error_text.as_deref(), Some("turn stalled: claude reported no events for 200ms"));
         assert!(pool.snapshot("herald").is_none());
         drop(fs::remove_dir_all(&dir));
     }
