@@ -1,9 +1,9 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
-    AgentCounts, Attachment, AttachmentPayload, AttachmentVerdict, DaemonPollingState, EdgeCourse, GraphHold,
-    GraphNode, GraphProgress, GraphSnapshot, HeldAnswer, HeldState, Message, NodeMembership, NodePlacement,
-    PollingUndo, RankedThread, RequestedFile, Result, ThreadDetail, ThreadSummary, WorkAgent, WorkChange,
-    WorkCondition, WorkIssue, WorkItem, WorkQuestion, WorkSpec,
+    AgentCounts, AllowanceLimit, Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState,
+    EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, Message,
+    NodeMembership, NodePlacement, PollingUndo, RankedThread, RequestedFile, Result, RoleTokens, ThreadDetail,
+    ThreadSummary, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkQuestion, WorkSpec,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -285,6 +285,38 @@ fn graph_issue(node: &GraphNode) -> Value {
         "row": node.row,
         "loose": node.placement == NodePlacement::Loose,
     })
+}
+
+/// Returns the harnesses in the daemon's order.
+pub(super) fn usage(harnesses: &[HarnessUsage]) -> Value {
+    harnesses
+        .iter()
+        .map(|harness| {
+            json!({
+                "id": harness.id,
+                "limits": harness.limits.iter().map(allowance_limit).collect::<Value>(),
+                "cooldowns": harness.cooldowns.iter().map(cooldown).collect::<Value>(),
+                "tokens": harness.tokens.iter().map(role_tokens).collect::<Value>(),
+            })
+        })
+        .collect()
+}
+
+fn allowance_limit(limit: &AllowanceLimit) -> Value {
+    json!({
+        "window": limit.window.as_str(),
+        "group": limit.group,
+        "used": limit.used_percent,
+        "resets_at": limit.resets_at.map(millis),
+    })
+}
+
+fn cooldown(cooldown: &Cooldown) -> Value {
+    json!({ "model": cooldown.model, "until": millis(cooldown.until) })
+}
+
+fn role_tokens(tokens: &RoleTokens) -> Value {
+    json!({ "role": tokens.role, "archon": tokens.archon, "output": tokens.output })
 }
 
 /// Returns the store's seconds as the milliseconds mods count in.

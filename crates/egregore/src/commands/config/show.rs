@@ -12,7 +12,7 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::migration::ConfigFile;
-use egregore_factory_rules::schema::{Field, Setting, Source, effective, layered_fields, pools};
+use egregore_factory_rules::schema::{Field, Setting, Source, checkout_fields, effective, pools};
 
 use super::migrate::named_or_checkout_manifest;
 use crate::wiring::{daemon_config_path, defaults_path};
@@ -100,7 +100,7 @@ fn sections(args: &ShowArgs, machine: &Path, defaults: &Path, out: &mut impl Wri
         Some(path) => match read(&path)? {
             Some(text) => {
                 writeln!(out, "# project manifest: {}", path.display())?;
-                let settings = manifest_settings(&text, defaults_text.as_deref(), out)?;
+                let settings = manifest_settings(&path, &text, defaults_text.as_deref(), out)?;
                 sections.push(Section { namespace: "manifest", settings, path });
             }
             None => writeln!(out, "# project manifest: none at {}", path.display())?,
@@ -111,11 +111,11 @@ fn sections(args: &ShowArgs, machine: &Path, defaults: &Path, out: &mut impl Wri
 }
 
 /// Returns the manifest's settings, noting on `out` why they show no `[defaults]` when a file does not load.
-fn manifest_settings(text: &str, machine: Option<&str>, out: &mut impl Write) -> Result<Vec<Setting>> {
-    let fields = match inherited_fields(text, machine) {
+fn manifest_settings(path: &Path, text: &str, machine: Option<&str>, out: &mut impl Write) -> Result<Vec<Setting>> {
+    let fields = match inherited_fields(path, text, machine) {
         Ok(fields) => fields,
         Err(reason) => {
-            let alone = layered_fields(text, None)?;
+            let alone = checkout_fields(path, text, None)?;
             writeln!(out, "# [defaults]: not shown, because {reason}")?;
             alone
         }
@@ -123,11 +123,15 @@ fn manifest_settings(text: &str, machine: Option<&str>, out: &mut impl Write) ->
     Ok(fields.into_iter().map(|field| field.setting).collect())
 }
 
-/// Returns the settings of the manifest `text` over the `[defaults]` of the machine config `machine`, or which of the
+/// Returns the settings of the manifest `text` at `path` over the `[defaults]` of the machine config `machine`, or which of the
 /// two does not load.
-pub(super) fn inherited_fields(text: &str, machine: Option<&str>) -> std::result::Result<Vec<Field>, String> {
+pub(super) fn inherited_fields(
+    path: &Path,
+    text: &str,
+    machine: Option<&str>,
+) -> std::result::Result<Vec<Field>, String> {
     ProjectConfig::parse(text).map_err(|err| format!("the project manifest does not load: {err}"))?;
-    layered_fields(text, machine).map_err(|err| format!("the machine config does not load: {err}"))
+    checkout_fields(path, text, machine).map_err(|err| format!("the machine config does not load: {err}"))
 }
 
 pub(super) fn read(path: &Path) -> Result<Option<String>> {
@@ -172,6 +176,7 @@ pub(super) fn source(path: &Path, defaults: &Path, source: Source) -> String {
     match source {
         Source::Line(line) => format!("{}:{line}", from_home(path)),
         Source::Defaults(line) => format!("{}:{line}", from_home(defaults)),
+        Source::ReviewWorkflow => "the review workflow in the checkout".to_owned(),
         Source::Default => "default".to_owned(),
     }
 }

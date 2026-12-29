@@ -2,16 +2,20 @@
 //! a rule that has drifted.
 
 use std::io;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
-use crate::support::{ClassifierSet, MockServer, RecordedRequest, TempRepo, write_standard_classifiers};
 use egregore_factory_forge::github::GitHubAdapter;
-use egregore_factory_rules::config::ManifestDefaults;
+use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig};
+use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::environment::AgentsConfig;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_workflows::diagnose::{CheckStatus, DoctorFinding, run_doctor};
-use egregore_factory_workflows::merge_rule::{MergeRuleSync, sync_merge_rule};
+use egregore_factory_workflows::merge_rule::{MergeRuleSync, StatusPoster, sync_merge_rule};
+use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
+
+use crate::fixtures::Checkout;
 
 const REPO: &str = "/repos/xarillian/egregore";
 
@@ -71,8 +75,8 @@ fn protect_main(checks: &[Value], bypass_actors: &[Value]) -> Value {
 }
 
 /// Serves `rulesets` as the rulesets that apply to `main`, and accepts every write to them.
-fn ruleset_server(rulesets: Vec<Value>) -> io::Result<MockServer> {
-    MockServer::start(move |req| {
+fn ruleset_server(rulesets: Vec<Value>) -> io::Result<MockHttpServer> {
+    MockHttpServer::with_handler(move |req| {
         let path = req.path.strip_prefix(REPO).unwrap_or_default();
         match (req.method.as_str(), path) {
             ("GET", "/rules/branches/main?per_page=100") => {
@@ -86,28 +90,28 @@ fn ruleset_server(rulesets: Vec<Value>) -> io::Result<MockServer> {
                         })
                     })
                     .collect();
-                (200, Value::from(rules).to_string())
+                MockResponse::json(200, Value::from(rules).to_string())
             }
             ("GET", p) if p.starts_with("/rulesets/") => {
                 let id: Option<u64> = p.trim_start_matches("/rulesets/").parse().ok();
                 match rulesets.iter().find(|ruleset| ruleset["id"].as_u64() == id) {
-                    Some(ruleset) => (200, ruleset.to_string()),
-                    None => (404, "{}".to_owned()),
+                    Some(ruleset) => MockResponse::json(200, ruleset.to_string()),
+                    None => MockResponse::json(404, "{}".to_owned()),
                 }
             }
-            ("PUT", p) if p.starts_with("/rulesets/") => (200, "{}".to_owned()),
-            ("POST", "/rulesets") => (201, "{}".to_owned()),
-            _ => (404, json!({ "message": "Not Found" }).to_string()),
+            ("PUT", p) if p.starts_with("/rulesets/") => MockResponse::json(200, "{}".to_owned()),
+            ("POST", "/rulesets") => MockResponse::json(201, "{}".to_owned()),
+            _ => MockResponse::json(404, json!({ "message": "Not Found" }).to_string()),
         }
     })
 }
 
-fn github_at(server: &MockServer) -> egregore_factory_rules::error::Result<GitHubAdapter> {
+fn github_at(server: &MockHttpServer) -> egregore_factory_rules::error::Result<GitHubAdapter> {
     let repo = RepoId::parse("xarillian/egregore")?;
-    Ok(GitHubAdapter::with_urls(repo, &server.base_url, format!("{}/graphql", server.base_url), "tok"))
+    Ok(GitHubAdapter::with_urls(repo, server.base_url(), format!("{}/graphql", server.base_url()), "tok"))
 }
 
-fn writes(server: &MockServer) -> Vec<RecordedRequest> {
+fn writes(server: &MockHttpServer) -> Vec<RecordedRequest> {
     server.requests().into_iter().filter(|req| req.method != "GET").collect()
 }
 
@@ -119,7 +123,8 @@ fn body(request: &RecordedRequest) -> Option<Value> {
 fn sync_adds_the_rule_to_the_default_branch_ruleset_and_keeps_its_other_rules() {
     let server = ruleset_server(vec![protect_main(&[ci_check()], &[])]).expect("github mock");
 
-    let outcome = sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
+    let outcome =
+        sync_merge_rule(&github_at(&server).expect("adapter"), &judged_in("ci").expect("manifest"), APP).expect("sync");
 
     assert_eq!(outcome, MergeRuleSync::AddedTo { ruleset: "Protect main".to_owned() });
     let [put] = writes(&server).try_into().unwrap_or_else(|w: Vec<_>| panic!("expected one write, got {w:?}"));
@@ -135,7 +140,7 @@ fn sync_pins_an_unpinned_review_triage_check_and_keeps_existing_bypass_actors() 
     let unpinned = json!({ "context": "Review triage" });
     let server = ruleset_server(vec![protect_main(&[unpinned, ci_check()], &[team(42)])]).expect("github mock");
 
-    sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
+    sync_merge_rule(&github_at(&server).expect("adapter"), &judged_in("ci").expect("manifest"), APP).expect("sync");
 
     let [put] = writes(&server).try_into().unwrap_or_else(|w: Vec<_>| panic!("expected one write, got {w:?}"));
     let written = body(&put).expect("JSON body");
@@ -148,7 +153,8 @@ fn sync_pins_an_unpinned_review_triage_check_and_keeps_existing_bypass_actors() 
 fn sync_adds_the_admin_bypass_to_a_ruleset_that_already_requires_review_triage() {
     let server = ruleset_server(vec![protect_main(&[review_triage_from_ci()], &[])]).expect("github mock");
 
-    let outcome = sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
+    let outcome =
+        sync_merge_rule(&github_at(&server).expect("adapter"), &judged_in("ci").expect("manifest"), APP).expect("sync");
 
     assert_eq!(outcome, MergeRuleSync::AddedTo { ruleset: "Protect main".to_owned() });
     let [put] = writes(&server).try_into().unwrap_or_else(|w: Vec<_>| panic!("expected one write, got {w:?}"));
@@ -160,7 +166,8 @@ fn sync_creates_a_ruleset_when_no_repository_ruleset_applies() {
     let inherited = json!({ "id": 99, "name": "Org rules", "source_type": "Organization" });
     let server = ruleset_server(vec![inherited]).expect("github mock");
 
-    let outcome = sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
+    let outcome =
+        sync_merge_rule(&github_at(&server).expect("adapter"), &judged_in("ci").expect("manifest"), APP).expect("sync");
 
     assert_eq!(outcome, MergeRuleSync::Created { ruleset: "Require review triage".to_owned() });
     let [post] = writes(&server).try_into().unwrap_or_else(|w: Vec<_>| panic!("expected one write, got {w:?}"));
@@ -186,17 +193,17 @@ fn sync_leaves_a_ruleset_that_already_blocks_merges_alone() {
     let blocking = protect_main(&[ci_check(), review_triage_from_ci()], &[repository_admin()]);
     let server = ruleset_server(vec![blocking]).expect("github mock");
 
-    let outcome = sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
+    let outcome =
+        sync_merge_rule(&github_at(&server).expect("adapter"), &judged_in("ci").expect("manifest"), APP).expect("sync");
 
     assert_eq!(outcome, MergeRuleSync::AlreadyRequired { ruleset: "Protect main".to_owned() });
     assert!(writes(&server).is_empty(), "sync wrote to a ruleset that already blocks merges: {:?}", writes(&server));
 }
 
-/// Runs doctor on a standard repository whose default branch is `main`, reading rulesets from `forge`.
+/// Runs doctor on a repository that review triage judges in CI and whose default branch is `main`, reading rulesets from `forge`.
 fn merge_rule_finding(forge: Result<&dyn CodeForge, &str>) -> Option<DoctorFinding> {
-    let repo = TempRepo::new("doctor-merge-rule").ok()?;
-    write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).ok()?;
-    run_doctor(&repo.path, forge, &AgentsConfig::new(), &ManifestDefaults::default())
+    let checkout = Checkout::with(&[(".agents/egregore.toml", "[review]\nruns = \"ci\"\n")]).ok()?;
+    run_doctor(&checkout.0, forge, &AgentsConfig::new(), &ManifestDefaults::default(), StatusPoster::Unknown)
         .into_iter()
         .find(|f| f.check == "merge-rule")
 }
@@ -275,4 +282,138 @@ fn diagnose_skips_with_the_reason_it_has_no_forge() {
 
     assert_eq!(finding.status, CheckStatus::Skip);
     assert!(finding.detail.contains("pass --repo"), "{}", finding.detail);
+}
+
+/// Serves the rulesets as [`ruleset_server`] does, keeping what each `PUT` changes.
+fn editable_ruleset_server(rulesets: Vec<Value>) -> io::Result<MockHttpServer> {
+    let rulesets = Mutex::new(rulesets);
+    MockHttpServer::with_handler(move |req| {
+        let mut rulesets = rulesets.lock().unwrap_or_else(PoisonError::into_inner);
+        let path = req.path.strip_prefix(REPO).unwrap_or_default();
+        let id = path.strip_prefix("/rulesets/").and_then(|id| id.parse::<u64>().ok());
+        let named = rulesets.iter_mut().find(|ruleset| ruleset["id"].as_u64() == id);
+        match (req.method.as_str(), named) {
+            ("GET", Some(ruleset)) => MockResponse::json(200, ruleset.to_string()),
+            ("PUT", Some(ruleset)) => {
+                let Ok(written) = serde_json::from_str::<Value>(&req.body) else {
+                    return MockResponse::json(400, "{}".to_owned());
+                };
+                for field in ["rules", "bypass_actors"] {
+                    ruleset[field] = written[field].clone();
+                }
+                MockResponse::json(200, ruleset.to_string())
+            }
+            ("GET", None) if path == "/rules/branches/main?per_page=100" => {
+                let rule = |ruleset: &Value| json!({ "type": "deletion", "ruleset_source_type": "Repository", "ruleset_id": ruleset["id"] });
+                MockResponse::json(200, Value::from(rulesets.iter().map(rule).collect::<Vec<_>>()).to_string())
+            }
+            _ => MockResponse::json(404, json!({ "message": "Not Found" }).to_string()),
+        }
+    })
+}
+
+const APP: StatusPoster = StatusPoster::App(4_242);
+
+/// Returns what `diagnose` finds on a project whose review triage runs in `runs`, on a machine that posts as `poster`.
+fn finding_for(server: &MockHttpServer, runs: &str, poster: StatusPoster) -> Option<CheckStatus> {
+    let checkout = Checkout::with(&[(".agents/egregore.toml", &format!("[review]\nruns = \"{runs}\"\n"))]).ok()?;
+    let github = github_at(server).ok()?;
+    run_doctor(&checkout.0, Ok(&github), &AgentsConfig::new(), &ManifestDefaults::default(), poster)
+        .into_iter()
+        .find(|finding| finding.check == "merge-rule")
+        .map(|finding| finding.status)
+}
+
+/// Returns the settings of a project whose review triage runs in `runs`.
+fn judged_in(runs: &str) -> egregore_factory_rules::error::Result<ProjectConfig> {
+    ProjectConfig::parse(&format!("[review]\nruns = \"{runs}\"\n"))
+}
+
+#[test]
+fn sync_moves_the_check_to_the_app_and_back_in_every_ruleset_and_diagnose_agrees_each_time() {
+    // Setup
+    let mut second = protect_main(&[review_triage_from_ci()], &[repository_admin()]);
+    second["id"] = json!(8);
+    second["name"] = json!("Also main");
+    let mut unrelated = protect_main(&[ci_check()], &[repository_admin()]);
+    unrelated["id"] = json!(9);
+    let first = protect_main(&[ci_check(), review_triage_from_ci()], &[repository_admin()]);
+    let server = editable_ruleset_server(vec![first, second, unrelated]).expect("github mock");
+    let github = github_at(&server).expect("adapter");
+
+    for (from, to) in [("ci", "daemon"), ("daemon", "ci")] {
+        // Execute
+        let before = finding_for(&server, to, APP);
+        let moved = sync_merge_rule(&github, &judged_in(to).expect("manifest"), APP).expect("sync");
+        let after = [finding_for(&server, to, APP), finding_for(&server, from, APP)];
+        let again = sync_merge_rule(&github, &judged_in(to).expect("manifest"), APP).expect("sync");
+
+        // Assert
+        let rulesets = vec!["Protect main".to_owned(), "Also main".to_owned()];
+        assert_eq!(before, Some(CheckStatus::Fail), "to {to}");
+        assert_eq!(moved, MergeRuleSync::Corrected { rulesets }, "to {to}");
+        assert_eq!(after, [Some(CheckStatus::Pass), Some(CheckStatus::Fail)], "to {to}");
+        assert_eq!(again, MergeRuleSync::AlreadyRequired { ruleset: "Protect main".to_owned() }, "to {to}");
+    }
+    assert_eq!(writes(&server).len(), 4, "the ruleset that does not require review triage is left alone");
+}
+
+#[test]
+fn without_a_machine_config_diagnose_accepts_any_source_but_ci_for_a_project_the_daemon_judges() {
+    // Setup
+    let from_app = json!({ "context": "Review triage", "integration_id": 4_242 });
+    let unpinned = json!({ "context": "Review triage" });
+
+    // Execute
+    let found = [from_app, unpinned, review_triage_from_ci()].map(|check| {
+        let server = ruleset_server(vec![protect_main(&[check], &[repository_admin()])]).expect("github mock");
+        finding_for(&server, "daemon", StatusPoster::Unknown)
+    });
+
+    // Assert
+    assert_eq!(found, [Some(CheckStatus::Pass), Some(CheckStatus::Pass), Some(CheckStatus::Fail)]);
+}
+
+#[test]
+fn sync_without_a_machine_config_keeps_the_app_that_a_rule_names_and_replaces_ci() {
+    // Setup
+    let from_app = json!({ "context": "Review triage", "integration_id": 4_242 });
+    let synced = |check: Value, bypassers: &[Value]| {
+        let server = editable_ruleset_server(vec![protect_main(&[check], bypassers)]).expect("github mock");
+        let github = github_at(&server).expect("adapter");
+        sync_merge_rule(&github, &judged_in("daemon").expect("manifest"), StatusPoster::Unknown).expect("sync");
+        writes(&server).iter().filter_map(body).map(|written| required_checks(&written)).collect::<Vec<_>>()
+    };
+
+    // Execute
+    let blocking = synced(from_app.clone(), &[repository_admin()]);
+    let without_bypass = synced(from_app.clone(), &[]);
+    let from_ci = synced(review_triage_from_ci(), &[repository_admin()]);
+
+    // Assert
+    assert_eq!(blocking, Vec::<Value>::new());
+    assert_eq!(without_bypass, [json!([from_app])]);
+    assert_eq!(from_ci, [json!([{ "context": "Review triage" }])]);
+}
+
+/// Returns the status checks that a ruleset sent to GitHub requires.
+fn required_checks(written: &Value) -> Value {
+    let rules = written["rules"].as_array().into_iter().flatten();
+    let checks = rules.filter(|rule| rule["type"] == "required_status_checks");
+    checks.map(|rule| rule["parameters"]["required_status_checks"].clone()).next().unwrap_or_default()
+}
+
+#[test]
+fn the_app_posts_review_triage_only_on_a_machine_that_acts_as_the_servitor() {
+    // Setup
+    let app = "[github_app]\napp_id = 4242\ninstallation_id = 7\nprivate_key_path = \"/keys/app.pem\"\n";
+    let machine = |text: &str| DaemonConfig::parse(text).expect("machine config");
+
+    // Execute
+    let servitor = StatusPoster::of_machine(Some(&machine(app)));
+    let operator = StatusPoster::of_machine(Some(&machine(&format!("identity = \"operator\"\n{app}"))));
+    let unconfigured = StatusPoster::of_machine(None);
+
+    // Assert
+    assert_eq!([servitor, operator, unconfigured], [APP, StatusPoster::Operator, StatusPoster::Unknown]);
 }

@@ -7,7 +7,7 @@ use egregore_factory_rules::labels::EgregoreLabel;
 use crate::http::encode_path_segment;
 use egregore_factory_rules::ports::{
     CodeLocation, CommentKind, CommentTarget, CommitStatus, FinishedRun, Mergeability, PrReview, PullRequestOrigin,
-    RunOutcome, StatusVerdict,
+    RunOutcome, StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
@@ -395,7 +395,7 @@ impl GitLabCommitStatus {
             verdict: StatusVerdict {
                 state: self.status,
                 description: self.description.unwrap_or_default(),
-                creator: None,
+                source: StatusSource::Forge(None),
             },
             target_url: self.target_url.unwrap_or_default(),
             created_at_epoch_secs,

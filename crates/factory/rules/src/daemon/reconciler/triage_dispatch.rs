@@ -1,5 +1,6 @@
 //! Dispatches review triage for a pull request whose head CI concluded, on a forge that cannot trigger it itself.
 
+use crate::config::ReviewRuns;
 use crate::daemon::effect::Intent;
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::ports::{HeadCi, OpenPullRequest};
@@ -31,9 +32,12 @@ impl Reconciler for TriageDispatch {
     }
 }
 
-/// Returns whether the daemon has yet to start review triage on `pr`: its forge cannot trigger it itself, CI concluded,
-/// and the head carries no verdict.
+/// Returns whether the daemon has yet to start review triage in CI on `pr`: its forge cannot trigger it itself, CI
+/// concluded, and the head carries no verdict.
 pub(crate) fn is_triage_due(project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
     let concluded = matches!(pr.ci, HeadCi::Passed | HeadCi::Failed(_));
-    project.forge.dispatches_triage() && concluded && pr.review_triage.is_none()
+    project.review_runs == ReviewRuns::Ci
+        && project.forge.dispatches_triage()
+        && concluded
+        && pr.review_triage.is_none()
 }

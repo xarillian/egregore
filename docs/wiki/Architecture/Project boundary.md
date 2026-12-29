@@ -21,7 +21,7 @@ Keeping domain rules inside each repository ensures any contributor can build an
 - `subscribe` calls back with the resolved config at the start and after each change to its value, whichever program or editor made the change.
 - `set_value` changes one key and keeps the file's comments, order, and symlink. It refuses a value the file would not load with, and leaves the file as it was.
 
-`ResolvedConfig` applies the machine config's [[Machine config#Defaults for every project|`[defaults]`]] to the project it returns. Review triage reads the manifest alone.
+`ResolvedConfig` applies the machine config's [[Machine config#Defaults for every project|`[defaults]`]] to the project it returns. Review triage in CI reads the manifest alone.
 
 Commands that check a branch, such as [[verify]], [[hook]], and [[triage review]], read the manifest of the checkout they are given instead. A branch that changes the manifest is judged by its own copy.
 

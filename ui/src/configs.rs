@@ -120,7 +120,8 @@ fn origin(source: Source) -> Value {
     json!(match source {
         Source::Line(_) => "file",
         Source::Defaults(_) => "defaults",
-        Source::Default => "egregore",
+        // Mods know three sources, and egregore reads the workflow from the checkout itself.
+        Source::ReviewWorkflow | Source::Default => "egregore",
     })
 }
 

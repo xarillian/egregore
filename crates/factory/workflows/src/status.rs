@@ -624,8 +624,8 @@ mod tests {
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::labels::Priority;
     use egregore_factory_rules::ports::{
-        HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
-        UsageLimit,
+        HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusSource, StatusVerdict, TerminalActivity,
+        TerminalInfo, UsageLimit,
     };
 
     use super::{AgentSlot, FactoryStatus, ProjectOutlook, RunningAgent, shown_state};
@@ -815,7 +815,7 @@ mod tests {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "Approved by the maintainer.".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
+                source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
             }),
             body: String::new(),
             label_actors: Vec::new(),

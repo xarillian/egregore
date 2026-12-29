@@ -6,15 +6,16 @@ use crate::config::MergeMethod;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
-use crate::daemon::reconciler::{BoardMail, VerdictNotice, format_verdict_message};
+use crate::daemon::reconciler::{BoardMail, JudgementCause, VerdictNotice, format_verdict_message};
 use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause, stall_key};
+use crate::daemon::world::HoldRelease;
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
     Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId,
-    SpecRuling, Stage,
+    SpecRuling, Stage, StatusVerdict,
 };
 use crate::template::fill;
 
@@ -61,6 +62,10 @@ pub enum EffectKind {
     RepairWait,
     /// A pull request closed unmerged and returned its issue to implementation, counted per pull request.
     Return,
+    /// The daemon judged a pull request head, or last failed to.
+    ReviewJudgement,
+    /// The daemon logged why it could not post a review verdict it stored.
+    ReviewPost,
     /// The daemon asked an aeon to review an issue's submitted spec.
     SpecReviewRequest,
     /// A denied spec went back to a spec agent.
@@ -395,6 +400,18 @@ pub enum Effect {
     DispatchTriage {
         pr_number: u64,
         head_sha: String,
+    },
+    /// Runs review triage on a pull request head on this machine, stores its verdict, and posts it.
+    JudgeReview {
+        pr_number: u64,
+        head_sha: String,
+        cause: JudgementCause,
+    },
+    /// Posts the stored review verdict on a head where the forge shows another one, or none.
+    PostReviewVerdict {
+        pr_number: u64,
+        head_sha: String,
+        verdict: StatusVerdict,
     },
     RecordPause {
         failed_run_url: String,
@@ -788,6 +805,27 @@ impl Intent {
         Self { repo, key: Some(key), effect: Effect::DispatchTriage { pr_number, head_sha } }
     }
 
+    /// Constructs the intent judging `pr_number`'s head, keyed by that head and what released a hold on it, so the
+    /// decision model answers once about a head.
+    #[must_use]
+    pub fn judge_review(repo: RepoId, pr_number: u64, head_sha: String, cause: JudgementCause) -> Self {
+        let event = match cause {
+            JudgementCause::CiPassed => head_sha.clone(),
+            JudgementCause::Released(HoldRelease::Approved) => format!("{head_sha} approved"),
+            JudgementCause::Released(HoldRelease::Labelled) => format!("{head_sha} labelled"),
+        };
+        let key = EffectKey { kind: EffectKind::ReviewJudgement, subject: pr_subject(&repo, pr_number), event };
+        Self { repo, key: Some(key), effect: Effect::JudgeReview { pr_number, head_sha, cause } }
+    }
+
+    /// Constructs the unkeyed intent posting `verdict` on `pr_number`'s head.
+    ///
+    /// It carries no key because the post ends it: the next pass reads the status back. A failed post is tried again.
+    #[must_use]
+    pub fn post_review_verdict(repo: RepoId, pr_number: u64, head_sha: String, verdict: StatusVerdict) -> Self {
+        Self { repo, key: None, effect: Effect::PostReviewVerdict { pr_number, head_sha, verdict } }
+    }
+
     /// Constructs the unkeyed intent triaging the offered issue `issue_id`.
     ///
     /// It carries no key because triage moves the issue on: a pass claims an issue that passes, and a failing one leaves
@@ -832,6 +870,26 @@ pub fn triage_runs_unsupported_key(repo: &RepoId) -> EffectKey {
 #[must_use]
 pub fn repair_wait_key(repo: &RepoId, number: u64, head_sha: &str) -> EffectKey {
     EffectKey { kind: EffectKind::RepairWait, subject: pr_subject(repo, number), event: head_sha.to_owned() }
+}
+
+/// Returns the key recording when the daemon last failed to judge `head_sha`.
+#[must_use]
+pub fn failed_judgement_key(repo: &RepoId, pr_number: u64, head_sha: &str) -> EffectKey {
+    EffectKey {
+        kind: EffectKind::ReviewJudgement,
+        subject: pr_subject(repo, pr_number),
+        event: format!("{head_sha} failed"),
+    }
+}
+
+/// Returns the key recording that the daemon logged `reason`, why it could not post the review verdict on `head_sha`.
+#[must_use]
+pub fn failed_review_post_key(repo: &RepoId, pr_number: u64, head_sha: &str, reason: &str) -> EffectKey {
+    EffectKey {
+        kind: EffectKind::ReviewPost,
+        subject: pr_subject(repo, pr_number),
+        event: format!("{head_sha}: {reason}"),
+    }
 }
 
 /// Formats `repo` and `issue_id` as the ledger subject string for issue-scoped effects.

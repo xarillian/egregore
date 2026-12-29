@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BranchRuleset, Bypasser, CiFailure, CodeLocation, CommentKind, CommentTarget, CommitStatus, FailedTriageRun,
-    FinishedRun, ForgeComment, HeadCi, LabelActor, LabelChangeKind, Mergeability, PullRequestOrigin, RepoId,
-    RequiredCheck, RunOutcome, StatusVerdict,
+    BranchRuleset, Bypasser, CheckSource, CiFailure, CodeLocation, CommentKind, CommentTarget, CommitStatus,
+    FailedTriageRun, FinishedRun, ForgeComment, HeadCi, LabelActor, LabelChangeKind, Mergeability, PullRequestOrigin,
+    RepoId, RequiredCheck, RunOutcome, StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::{REVIEW_TRIAGE, TRIAGE_WORKFLOW_NAME};
@@ -179,7 +179,7 @@ impl GraphQlStatusContext {
         StatusVerdict {
             state: self.state.to_ascii_lowercase(),
             description: self.description.clone().unwrap_or_default(),
-            creator: self.creator.clone().map(|actor| rest_login(Some(actor))),
+            source: StatusSource::Forge(self.creator.clone().map(|actor| rest_login(Some(actor)))),
         }
     }
 }
@@ -376,7 +376,7 @@ impl RestCommitStatus {
             verdict: StatusVerdict {
                 state: self.state,
                 description: self.description.unwrap_or_default(),
-                creator: self.creator.map(|actor| actor.login),
+                source: StatusSource::Forge(self.creator.map(|actor| actor.login)),
             },
             target_url: self.target_url.unwrap_or_default(),
             created_at_epoch_secs,
@@ -616,13 +616,23 @@ pub(super) struct RestRequiredCheck {
 
 impl From<&RequiredCheck> for RestRequiredCheck {
     fn from(check: &RequiredCheck) -> Self {
-        Self { context: check.context.clone(), integration_id: check.ci_only.then_some(super::GITHUB_ACTIONS_APP_ID) }
+        let integration_id = match check.source {
+            CheckSource::Anyone => None,
+            CheckSource::ForgeCi => Some(super::GITHUB_ACTIONS_APP_ID),
+            CheckSource::App(id) => Some(id),
+        };
+        Self { context: check.context.clone(), integration_id }
     }
 }
 
 impl From<RestRequiredCheck> for RequiredCheck {
     fn from(check: RestRequiredCheck) -> Self {
-        Self { context: check.context, ci_only: check.integration_id == Some(super::GITHUB_ACTIONS_APP_ID) }
+        let source = match check.integration_id {
+            None => CheckSource::Anyone,
+            Some(super::GITHUB_ACTIONS_APP_ID) => CheckSource::ForgeCi,
+            Some(id) => CheckSource::App(id),
+        };
+        Self { context: check.context, source }
     }
 }
 

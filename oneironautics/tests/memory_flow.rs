@@ -9,6 +9,7 @@ use std::{env, fs, iter};
 
 use egregore_test_support::{checkout_commit, write_executable};
 use oneironautics::log::open_log;
+use oneironautics::usage::{RoleOutput, role_output_since};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -95,6 +96,7 @@ impl Machine {
             .env_remove("PI_SESSION_ID")
             // What marks a session's issue and origin, which the terminal running these tests may have set.
             .env_remove("EGREGORE_ISSUE")
+            .env_remove("EGREGORE_ARCHON")
             .env_remove("EGREGORE_BOARD_SOCKET")
             .env_remove("EGREGORE_WINDOW")
             .env_remove("TERM_PROGRAM")
@@ -448,6 +450,36 @@ fn a_session_launched_for_an_issue_is_logged_with_its_issue_origin_and_start_tim
     let sessions =
         machine.query("SELECT issue, origin, started_at IS NOT NULL AS stamped FROM sessions").expect("query");
     assert_eq!(sessions, [json!({ "issue": "#632", "origin": "egregore", "stamped": 1 })]);
+    assert_eq!(machine.hook_errors(), "");
+}
+
+#[test]
+fn an_archons_session_gets_its_role_and_the_tokens_of_its_subagent() {
+    // Setup
+    let machine = Machine::new("archon").expect("machine");
+    let wrote = |id: &str, output_tokens: u64| {
+        let message = json!({ "id": id, "model": "m", "role": "assistant", "content": "done",
+                              "usage": { "input_tokens": 1, "output_tokens": output_tokens } });
+        json!({ "type": "assistant", "timestamp": "2026-12-04T10:00:02Z", "message": message })
+    };
+    let payload =
+        machine.transcript("s1", &[said("user", &json!("a mail arrived")), wrote("m1", 40)]).expect("transcript");
+    let subagents = machine.dir.join("s1/subagents");
+    fs::create_dir_all(&subagents).expect("subagents");
+    let lines = [said("user", &json!("look it up")), wrote("m2", 2)].map(|line| format!("{line}\n")).concat();
+    fs::write(subagents.join("agent-a1.jsonl"), lines).expect("subagent transcript");
+    let mut ingest = machine.command().expect("command");
+    ingest.arg("--db").arg(machine.db()).args(["ingest", "claude"]).env("EGREGORE_ARCHON", "herald");
+
+    // Execute
+    let ingested = machine.run(&mut ingest, &payload).expect("run memory");
+    let since = |at: &str| role_output_since(&open_log(&machine.db()).expect("log"), at).expect("output");
+
+    // Assert
+    assert!(ingested.status.success(), "{}", stderr(&ingested));
+    let herald = RoleOutput { harness: "claude".to_owned(), role: "archon:herald".to_owned(), output_tokens: 42 };
+    assert_eq!(since("2026-12-04T10:00:00Z"), [herald]);
+    assert_eq!(since("2026-12-05T10:00:00Z"), []);
     assert_eq!(machine.hook_errors(), "");
 }
 

@@ -42,6 +42,7 @@ pub fn failed_review_runs<'a>(
 mod tests {
     use super::{failed_review_runs, run_pull_request, status_supersedes_run, verdict_on_run_head};
     use crate::daemon::world::testing::passed_pr;
+    use crate::ports::StatusSource;
     use crate::ports::{CommitStatus, FailedTriageRun, OpenPullRequest, StatusVerdict};
 
     const RUN_CREATED: u64 = 1_000;
@@ -53,7 +54,7 @@ mod tests {
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "May merge on its own".to_owned(),
-                creator: None,
+                source: StatusSource::Forge(None),
             }),
             ..passed_pr(number, &format!("egregore/issue-{number}"))
         }
@@ -73,7 +74,11 @@ mod tests {
 
     fn review_status(target_url: &str, created_at_epoch_secs: u64) -> CommitStatus {
         CommitStatus {
-            verdict: StatusVerdict { state: "success".to_owned(), description: String::new(), creator: None },
+            verdict: StatusVerdict {
+                state: "success".to_owned(),
+                description: String::new(),
+                source: StatusSource::Forge(None),
+            },
             target_url: target_url.to_owned(),
             created_at_epoch_secs,
         }

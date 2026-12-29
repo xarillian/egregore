@@ -9,14 +9,15 @@ use proptest::sample::select;
 
 use super::{Condition, Repair, Step, WaitsOn, WorkState, state_of};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
+use crate::config::ReviewRuns;
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
 use crate::daemon::world::testing::{ci_verdict, empty_project};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
-    ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot,
-    WorldView,
+    FINGERPRINT_LABEL, HARNESS_LABEL, HeadReview, HoldRelease, ISSUE_LABEL, LedgerSnapshot, LintRequirement,
+    MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, SubmittedSpec,
+    WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
@@ -44,6 +45,7 @@ enum Action {
     ResolveConflict,
     Merge,
     DispatchTriage,
+    JudgeReview,
     RevertReady,
     AnswerComments,
 }
@@ -89,6 +91,10 @@ impl Action {
             Self::ResolveConflict => state.step == Step::PullRequest && holds(&Condition::ResolvingConflict),
             Self::Merge => state.step == Step::PullRequest && holds(&Condition::Merge),
             Self::DispatchTriage => state.step == Step::PullRequest && !holds(&Condition::Ci),
+            Self::JudgeReview => {
+                state.step == Step::PullRequest
+                    && !held.any(|condition| matches!(condition, Condition::HeldByReviewTriage { .. }))
+            }
             // Reverting the marker on an issue whose pull request is open changes no step.
             Self::RevertReady => {
                 state.step == Step::PullRequest
@@ -209,6 +215,8 @@ struct Pull {
     tip: Tip,
     attempts: Attempts,
     lints: Lints,
+    /// How the maintainer released the head, which only a project that runs review triage in the daemon observes.
+    release: Option<HoldRelease>,
     body: Body,
     origin: PullRequestOrigin,
 }
@@ -227,6 +235,7 @@ impl Default for Pull {
             tip: Tip::Contained,
             attempts: Attempts::Left,
             lints: Lints::Passed,
+            release: None,
             body: Body::Own,
             origin: PullRequestOrigin::SameRepository,
         }
@@ -322,6 +331,7 @@ struct Setting {
     tracker: TrackerKind,
     forge: ForgeKind,
     auto_merge: AutoMergeMode,
+    review_runs: ReviewRuns,
     branch: Branch,
     spec_stage: SpecStage,
     aeon: Aeon,
@@ -338,6 +348,7 @@ impl Default for Setting {
             tracker: TrackerKind::GitHub,
             forge: ForgeKind::GitHub,
             auto_merge: AutoMergeMode::Squash,
+            review_runs: ReviewRuns::Ci,
             branch: Branch::Green,
             spec_stage: SpecStage::Off,
             aeon: Aeon::Unconfigured,
@@ -514,8 +525,21 @@ impl Setting {
             default_branch_failure: Observed::Fresh(red),
             lints: LintRequirement::Required,
             lint_reports: Observed::Skipped,
+            review_runs: self.review_runs,
+            head_reviews: match self.review_runs {
+                ReviewRuns::Daemon => Observed::Fresh(self.head_reviews()),
+                ReviewRuns::Ci => Observed::Skipped,
+            },
             ..empty_project(repo())
         }
+    }
+
+    /// Returns what the forge shows of each pull request, where the daemon has posted no verdict.
+    fn head_reviews(&self) -> BTreeMap<u64, HeadReview> {
+        let pulls = (1..).zip(&self.cases).filter_map(|(number, case)| Some((number, case.pull_request()?)));
+        pulls
+            .map(|(number, pull)| (PULL_REQUEST + number, HeadReview { posted: None, release: pull.release }))
+            .collect()
     }
 
     fn build(&self) -> Built {
@@ -699,7 +723,9 @@ impl Built {
             Effect::DispatchTriage { pr_number, .. } => {
                 (!self.is_superseded(*pr_number)).then(|| (issue_of(*pr_number), Action::DispatchTriage))
             }
+            Effect::JudgeReview { pr_number, .. } => Some((issue_of(*pr_number), Action::JudgeReview)),
             Effect::RemoveWorktree { .. }
+            | Effect::PostReviewVerdict { .. }
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
             | Effect::RecordPause { .. }
@@ -781,8 +807,10 @@ fn planned(setting: &Setting) -> Vec<Planned> {
     let built = setting.build();
     let changes_no_step = |planned: &Planned| {
         let case = &setting.cases[usize::try_from(planned.number - 1).expect("index")];
-        let about_the_pull_request =
-            matches!(planned.action, Action::Merge | Action::DispatchTriage | Action::PutLintHoldOnBoard);
+        let about_the_pull_request = matches!(
+            planned.action,
+            Action::Merge | Action::DispatchTriage | Action::JudgeReview | Action::PutLintHoldOnBoard
+        );
         about_the_pull_request && case.has_hand_opened_pull_request()
     };
     let planned = DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| built.planned(reconciler));
@@ -806,8 +834,11 @@ fn pull() -> impl Strategy<Value = Pull> {
         select(vec![Tip::Contained, Tip::Behind]),
         select(vec![Attempts::Left, Attempts::UsedUp]),
         select(vec![Lints::Unposted, Lints::Passed, Lints::Failed, Lints::Held]),
-        select(vec![Body::Own, Body::Missing, Body::Unknown]),
-        select(vec![PullRequestOrigin::SameRepository, PullRequestOrigin::Fork]),
+        (
+            select(vec![Body::Own, Body::Missing, Body::Unknown]),
+            select(vec![PullRequestOrigin::SameRepository, PullRequestOrigin::Fork]),
+            select(vec![None, Some(HoldRelease::Approved), Some(HoldRelease::Labelled)]),
+        ),
     )
         .prop_map(
             |(
@@ -821,8 +852,7 @@ fn pull() -> impl Strategy<Value = Pull> {
                 tip,
                 attempts,
                 lints,
-                body,
-                origin,
+                (body, origin, release),
             )| Pull {
                 ci,
                 failed_at,
@@ -837,6 +867,7 @@ fn pull() -> impl Strategy<Value = Pull> {
                 lints,
                 body,
                 origin,
+                release,
             },
         )
 }
@@ -874,6 +905,7 @@ fn setting() -> impl Strategy<Value = Setting> {
         select(vec![TrackerKind::GitHub, TrackerKind::GitLab, TrackerKind::Forgejo]),
         select(vec![ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Forgejo]),
         select(vec![AutoMergeMode::Off, AutoMergeMode::Squash]),
+        select(vec![ReviewRuns::Daemon, ReviewRuns::Ci]),
         select(vec![Branch::Green, Branch::Red]),
         select(vec![SpecStage::Off, SpecStage::On]),
         select(vec![Aeon::Unconfigured, Aeon::Absent, Aeon::Live]),
@@ -888,6 +920,7 @@ fn setting() -> impl Strategy<Value = Setting> {
                 tracker,
                 forge,
                 auto_merge,
+                review_runs,
                 branch,
                 spec_stage,
                 aeon,
@@ -901,6 +934,7 @@ fn setting() -> impl Strategy<Value = Setting> {
                     tracker,
                     forge,
                     auto_merge,
+                    review_runs,
                     branch,
                     spec_stage,
                     aeon,
@@ -1011,6 +1045,22 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
         (Action::ResolveConflict, one(Case { pull: Some(conflicting), ..Case::default() })),
         (Action::Merge, pulled(Pull::default())),
         (Action::Merge, pulled(Pull { tip: Tip::Behind, ..Pull::default() })),
+        (
+            Action::JudgeReview,
+            Setting { review_runs: ReviewRuns::Daemon, ..pulled(Pull { verdict: None, ..Pull::default() }) },
+        ),
+        (
+            Action::JudgeReview,
+            Setting {
+                review_runs: ReviewRuns::Daemon,
+                ..pulled(Pull {
+                    ci: Ci::Failed,
+                    verdict: Some("failure"),
+                    release: Some(HoldRelease::Approved),
+                    ..Pull::default()
+                })
+            },
+        ),
         (Action::DispatchTriage, Setting { forge: ForgeKind::Forgejo, ..pulled(failed) }),
         (
             Action::AnswerComments,

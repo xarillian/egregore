@@ -40,6 +40,8 @@ pub struct AppPermission {
     pub level: AccessLevel,
 }
 
+const COMMIT_STATUSES: &str = "statuses";
+
 /// Every permission the App needs, in the order of the table in the `token` wiki note.
 pub const REQUIRED_APP_PERMISSIONS: [AppPermission; 8] = [
     AppPermission { name: "Metadata", key: "metadata", level: AccessLevel::Read },
@@ -49,8 +51,26 @@ pub const REQUIRED_APP_PERMISSIONS: [AppPermission; 8] = [
     AppPermission { name: "Workflows", key: "workflows", level: AccessLevel::Write },
     AppPermission { name: "Actions", key: "actions", level: AccessLevel::Read },
     AppPermission { name: "Checks", key: "checks", level: AccessLevel::Read },
-    AppPermission { name: "Commit statuses", key: "statuses", level: AccessLevel::Read },
+    AppPermission { name: "Commit statuses", key: COMMIT_STATUSES, level: AccessLevel::Write },
 ];
+
+/// Returns the permissions to ask for in an agent's token, by API field: those the App needs, with commit statuses only
+/// to read, since a status an agent posts could pass its own pull request.
+///
+/// Each is at the lower of the needed and the `granted` level, and one that the installation lacks is left out, since
+/// GitHub refuses a token that asks for more than the grant.
+#[must_use]
+pub fn agent_permissions(granted: &BTreeMap<String, String>) -> BTreeMap<&'static str, &'static str> {
+    REQUIRED_APP_PERMISSIONS
+        .iter()
+        .filter_map(|permission| {
+            let needed = if permission.key == COMMIT_STATUSES { AccessLevel::Read } else { permission.level };
+            let has = granted.get(permission.key)?;
+            let level = [needed, AccessLevel::Read].into_iter().find(|level| level.is_met_by(has))?;
+            Some((permission.key, level.as_str()))
+        })
+        .collect()
+}
 
 /// What GitHub granted the App's installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +103,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{AccessLevel, REQUIRED_APP_PERMISSIONS, shortfalls};
+    use super::{AccessLevel, REQUIRED_APP_PERMISSIONS, agent_permissions, shortfalls};
 
     const TABLE_HEADER: &str = "| Permission | Level | Used for |";
 
@@ -105,6 +125,26 @@ mod tests {
                 (cells.next().expect("name cell"), cells.next().expect("level cell"))
             })
             .collect()
+    }
+
+    #[test]
+    fn an_agent_only_reads_commit_statuses_and_gets_every_other_permission_at_the_level_needed_and_granted() {
+        // Setup
+        let mut granted = full_grant();
+        granted.insert("checks".to_owned(), "write".to_owned());
+        granted.insert("issues".to_owned(), "read".to_owned());
+        granted.insert("administration".to_owned(), "write".to_owned());
+        granted.remove("metadata");
+
+        // Execute
+        let asked = agent_permissions(&granted);
+
+        // Assert
+        let read = ["checks", "issues", "statuses"].map(|key| asked.get(key).copied());
+        assert_eq!(read, [Some("read"); 3]);
+        let written = ["contents", "pull_requests"].map(|key| asked.get(key).copied());
+        assert_eq!(written, [Some("write"); 2]);
+        assert_eq!(["administration", "metadata"].map(|key| asked.get(key)), [None; 2]);
     }
 
     #[test]

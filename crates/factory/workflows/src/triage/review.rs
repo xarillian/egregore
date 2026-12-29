@@ -8,15 +8,16 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use egregore_factory_rules::config::{ProbabilityFloor, ProjectConfig, ReviewConfig};
+use egregore_factory_rules::daemon::world::HoldRelease;
 use egregore_factory_rules::diff::{ChangeDiff, ChangeSize};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::guardrails::{covered_paths, listed_patterns};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
-    CiRun, ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueEvent, IssueId,
-    IssueTracker, LedgerStore, OverrideRecord, PullRequest, RepoId, RuleRunner, STATUS_DESCRIPTION_MAX_CHARS,
-    TriageVerdict, TriageVerdictRecord,
+    ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueId, IssueTracker,
+    LedgerStore, OpenPullRequest, OverrideRecord, PullRequest, PullRequestOrigin, RepoId, RuleRunner,
+    STATUS_DESCRIPTION_MAX_CHARS, StatusVerdict, StoredReviewVerdict, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::classifiers::{
     ClassifierScore, choice_questions, load_review_classifiers, score_review_answers,
@@ -43,6 +44,15 @@ pub enum CommitSource {
     LocalRepo,
 }
 
+/// How review triage knows whether CI passed on the head commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CiEvidence {
+    /// From the forge's latest CI run on the commit.
+    LatestRun,
+    /// The caller saw CI pass. On GitHub that covers every workflow, where the latest run is of one named `CI`.
+    SeenPassed,
+}
+
 /// Inputs describing the pull request or commit event triggering review triage.
 #[derive(Debug, Clone)]
 pub struct ReviewTriageInput {
@@ -56,6 +66,28 @@ pub struct ReviewTriageInput {
     pub repo_path: PathBuf,
     pub maintainer: String,
     pub commit_source: CommitSource,
+}
+
+impl ReviewTriageInput {
+    /// Returns what a judgement of the pull request reads, apart from the event and where the result goes.
+    pub(super) fn grounds(&self) -> ReviewGrounds<'_> {
+        ReviewGrounds {
+            repo_path: &self.repo_path,
+            maintainer: &self.maintainer,
+            commit_source: self.commit_source,
+            ci: CiEvidence::LatestRun,
+        }
+    }
+}
+
+/// The checkout, maintainer, and CI evidence that a pull request is judged by.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReviewGrounds<'a> {
+    /// Checkout of the default branch, whose rules judge the pull request.
+    pub(crate) repo_path: &'a Path,
+    pub(crate) maintainer: &'a str,
+    pub(crate) commit_source: CommitSource,
+    pub(crate) ci: CiEvidence,
 }
 
 /// Port dependencies injected into [`run_review_triage`].
@@ -247,39 +279,36 @@ pub fn decide_review(
         Triggering::Stale { head_sha } => return Ok(ReviewDecision::Stale { head_sha: head_sha.to_owned() }),
     };
     let pr = Box::new(deps.forge.get_pull_request(pr_number)?);
-    decide_pull_request(deps, input, config, pr)
+    decide_pull_request(deps, input.grounds(), config, pr)
 }
 
 fn decide_pull_request(
     deps: &ReviewDeps<'_>,
-    input: &ReviewTriageInput,
+    grounds: ReviewGrounds<'_>,
     config: &ProjectConfig,
     pr: Box<PullRequest>,
 ) -> Result<ReviewDecision> {
-    let ci_run = deps.forge.latest_ci_run(&pr.head_sha)?;
     let reviews = deps.forge.list_pr_reviews(pr.number)?;
-    let events = deps.forge.list_issue_events(pr.number)?;
-
-    if let Some(sign_off) = maintainer_sign_off(&input.maintainer, &pr.head_sha, &reviews) {
+    if let Some(sign_off) = maintainer_sign_off(grounds.maintainer, &pr.head_sha, &reviews) {
         let verdict = ReviewVerdict::SignedOff(sign_off);
         return Ok(ReviewDecision::Decided { pr, verdict, allowed_attribution: Vec::new() });
     }
 
-    let (merge_base, diff) = pull_request_change(deps.git, input, &pr)?;
+    let (merge_base, diff) = pull_request_change(deps.git, grounds, &pr)?;
     let change = Change {
-        repo_path: &input.repo_path,
+        repo_path: grounds.repo_path,
         merge_base: &merge_base,
         head: &pr.head_sha,
         diff: &diff,
         description: &pr.body,
         attribution: marked_attribution(&pr),
     };
-    let mut reasons = pull_request_rules(&input.maintainer, &pr, ci_run.as_ref(), &events);
+    let mut reasons = pull_request_rules(deps.forge, grounds, &pr)?;
     let ChangeFindings { holds, allowed_attribution } = change_rules(config, deps.git, deps.rules, &change)?;
     reasons.extend(holds);
     let judged = match FixedRules::judge(reasons, extract_issue_id(&pr.body, &pr.head_ref, &config.tracker)) {
         FixedRules::Held(reasons) => Ok(ReviewVerdict::Held(reasons)),
-        FixedRules::Passed(issue_id) => judge_pull_request(deps, input, config, &pr, &issue_id, &diff),
+        FixedRules::Passed(issue_id) => judge_pull_request(deps, grounds.repo_path, config, &pr, &issue_id, &diff),
     };
     Ok(match judged {
         Ok(verdict) => ReviewDecision::Decided { pr, verdict, allowed_attribution },
@@ -294,7 +323,7 @@ fn decide_pull_request(
 /// Returns the reason they could not judge it.
 fn judge_pull_request(
     deps: &ReviewDeps<'_>,
-    input: &ReviewTriageInput,
+    repo_path: &Path,
     config: &ProjectConfig,
     pr: &PullRequest,
     issue_id: &IssueId,
@@ -305,7 +334,7 @@ fn judge_pull_request(
     };
     let model_diff = diff.for_model();
     let proposal = Proposal { issue_id, title: &pr.title, description: &pr.body, diff: &model_diff };
-    classified_verdict(model, deps.tracker, &input.repo_path, config, &proposal, diff)
+    classified_verdict(model, deps.tracker, repo_path, config, &proposal, diff)
 }
 
 /// A working tree to review as if a pull request carried its change.
@@ -477,24 +506,38 @@ impl FixedRules {
 }
 
 /// Checks the rules only a pull request can break, namely a fork pull request's `egregore:review` label and CI.
-fn pull_request_rules(
-    maintainer: &str,
-    pr: &PullRequest,
-    ci_run: Option<&CiRun>,
-    events: &[IssueEvent],
-) -> Vec<HoldReason> {
+///
+/// # Errors
+///
+/// Returns an error if the forge cannot read the CI run or the label events.
+fn pull_request_rules(forge: &dyn CodeForge, grounds: ReviewGrounds<'_>, pr: &PullRequest) -> Result<Vec<HoldReason>> {
     let mut reasons = Vec::new();
-    if awaits_fork_label(maintainer, pr, ci_run, events) {
-        reasons.push(hold(format!(
-            "fork PR waits for the maintainer to add the `{}` label after its latest push",
-            EgregoreLabel::Review.name()
-        )));
+    if grounds.ci == CiEvidence::SeenPassed && pr.origin != PullRequestOrigin::Fork {
+        return Ok(reasons);
     }
-
-    if !ci_passed(ci_run) {
+    let (pushed_by, passed) = match grounds.ci {
+        CiEvidence::SeenPassed => (forge.head_pushed_by(&pr.head_sha)?, true),
+        CiEvidence::LatestRun => {
+            let ci_run = forge.latest_ci_run(&pr.head_sha)?;
+            let passed = ci_passed(ci_run.as_ref());
+            (ci_run.map(|run| run.created_at), passed)
+        }
+    };
+    let events = forge.list_issue_events(pr.number)?;
+    if awaits_fork_label(grounds.maintainer, pr, pushed_by.as_deref(), &events) {
+        reasons.push(hold(fork_label_hold()));
+    }
+    if !passed {
         reasons.push(hold("CI has not passed"));
     }
-    reasons
+    Ok(reasons)
+}
+
+fn fork_label_hold() -> String {
+    format!(
+        "fork PR waits for the maintainer to add the `{}` label after its latest push",
+        EgregoreLabel::Review.name()
+    )
 }
 
 /// Checks the rules any change can break, covering its size, guardrail and protected paths, model attribution, and
@@ -613,28 +656,149 @@ fn publish_verdict(
         CheckConclusion::Success => publish()?,
         CheckConclusion::ActionRequired => hold_pull_request(deps.forge, pr, publish).map_err(Error::Forge)?,
     }
-    let reason_strings: Vec<String> = reasons.iter().map(|r| r.reason.clone()).collect();
-    record_review_verdict(deps, pr, conclusion, reason_strings, verdict.held_classifiers())?;
+    record_verdict(deps.ledger, &verdict_record(deps.forge.repo_id(), pr, verdict))?;
     Ok(conclusion)
 }
 
-/// Records the review triage verdict `conclusion` on `pr`'s head in the ledger.
-fn record_review_verdict(
-    deps: &ReviewDeps<'_>,
+/// Returns what the ledger keeps of `verdict` on `pr`'s head.
+fn verdict_record(repo: &RepoId, pr: &PullRequest, verdict: &ReviewVerdict) -> TriageVerdictRecord {
+    let concluded = (verdict.conclusion(), verdict.headline());
+    TriageVerdictRecord {
+        classifiers: verdict.held_classifiers(),
+        ..conclusion_record(repo, pr, concluded, verdict.hold_reasons())
+    }
+}
+
+/// Returns the ledger record of a conclusion and its headline on `pr`'s head, which no classifier held.
+fn conclusion_record(
+    repo: &RepoId,
     pr: &PullRequest,
-    conclusion: CheckConclusion,
-    reasons: Vec<String>,
-    classifiers: Vec<String>,
-) -> Result<()> {
-    record_verdict(
-        deps.ledger,
-        &TriageVerdictRecord {
-            repo: deps.forge.repo_id().clone(),
-            verdict: TriageVerdict::Review { number: pr.number, head_sha: pr.head_sha.clone(), conclusion },
-            reasons,
-            classifiers,
+    (conclusion, headline): (CheckConclusion, &str),
+    reasons: Vec<HoldReason>,
+) -> TriageVerdictRecord {
+    TriageVerdictRecord {
+        repo: repo.clone(),
+        verdict: TriageVerdict::Review {
+            number: pr.number,
+            head_sha: pr.head_sha.clone(),
+            conclusion,
+            description: status_description(headline, &reasons),
         },
-    )
+        reasons: reasons.into_iter().map(|hold| hold.reason).collect(),
+        classifiers: Vec::new(),
+    }
+}
+
+/// A verdict on the head of a pull request that the daemon has yet to store and post.
+#[derive(Debug)]
+pub(crate) struct HeadJudgement {
+    pub(crate) pr: PullRequest,
+    verdict: ReviewVerdict,
+}
+
+/// Returns pull request `number`, or `None` when it has moved on from `head_sha` to another head.
+///
+/// # Errors
+///
+/// Returns an error if the forge cannot read the pull request.
+pub(crate) fn pull_request_at(forge: &dyn CodeForge, (number, head_sha): (u64, &str)) -> Result<Option<PullRequest>> {
+    Ok(Some(forge.get_pull_request(number)?).filter(|pr| pr.head_sha == head_sha))
+}
+
+/// Decides review triage's verdict on `pr`'s head. Writes nothing.
+///
+/// # Errors
+///
+/// Returns an error as [`decide_review`] does, and when the classifiers could not judge the change.
+pub(crate) fn judge_head(
+    deps: &ReviewDeps<'_>,
+    grounds: ReviewGrounds<'_>,
+    config: &ProjectConfig,
+    pr: PullRequest,
+) -> Result<Option<HeadJudgement>> {
+    match decide_pull_request(deps, grounds, config, Box::new(pr))? {
+        ReviewDecision::Decided { pr, verdict, .. } => Ok(Some(HeadJudgement { pr: *pr, verdict })),
+        ReviewDecision::Unclassified { failure, .. } => Err(failure),
+        ReviewDecision::Stale { .. } => Ok(None),
+    }
+}
+
+/// Returns the verdict that the maintainer's approval gives `pr`'s head, or `None` when nothing approves it.
+///
+/// # Errors
+///
+/// Returns an error if the forge cannot read the reviews.
+pub(crate) fn approved_head(forge: &dyn CodeForge, maintainer: &str, pr: PullRequest) -> Result<Option<HeadJudgement>> {
+    let sign_off = maintainer_sign_off(maintainer, &pr.head_sha, &forge.list_pr_reviews(pr.number)?);
+    Ok(sign_off.map(|sign_off| HeadJudgement { pr, verdict: ReviewVerdict::SignedOff(sign_off) }))
+}
+
+/// Returns how the maintainer released the head of `pr` that the stored verdict `held`, or `None` while it still holds.
+///
+/// # Errors
+///
+/// Returns an error if the forge cannot read the pull request, its reviews, or its label events.
+pub(crate) fn hold_release(
+    forge: &dyn CodeForge,
+    maintainer: &str,
+    pr: &OpenPullRequest,
+    held: &StoredReviewVerdict,
+) -> Result<Option<HoldRelease>> {
+    if maintainer_sign_off(maintainer, &pr.head_sha, &forge.list_pr_reviews(pr.number)?).is_some() {
+        return Ok(Some(HoldRelease::Approved));
+    }
+    let labelled = pr.labels.iter().any(|label| label == EgregoreLabel::Review.name());
+    if !labelled || !held.reasons.contains(&fork_label_hold()) {
+        return Ok(None);
+    }
+    let pushed_by = forge.head_pushed_by(&pr.head_sha)?;
+    let events = forge.list_issue_events(pr.number)?;
+    let waits = awaits_fork_label(maintainer, &forge.get_pull_request(pr.number)?, pushed_by.as_deref(), &events);
+    Ok((!waits).then_some(HoldRelease::Labelled))
+}
+
+/// Records `judgement` in `ledger`, with the override of the classifiers that a maintainer's approval passed over, and
+/// returns the verdict to post.
+///
+/// # Errors
+///
+/// Returns an error if the ledger cannot be written.
+pub(crate) fn store_judgement(
+    ledger: &dyn LedgerStore,
+    repo: &RepoId,
+    judgement: &HeadJudgement,
+) -> Result<StatusVerdict> {
+    let HeadJudgement { pr, verdict } = judgement;
+    if let ReviewVerdict::SignedOff(sign_off) = verdict {
+        record_override(Some(ledger), repo, pr, *sign_off)?;
+    }
+    ledger.record_triage_verdict(&verdict_record(repo, pr, verdict))?;
+    let description = status_description(verdict.headline(), &verdict.hold_reasons());
+    Ok(StatusVerdict::stored(verdict.conclusion(), description))
+}
+
+/// Posts the stored `verdict` as the `Review triage` status on `pr`'s head, turning off auto-merge first on a hold.
+///
+/// Posts nothing while auto-merge stays on. The daemon tries again until the forge shows the verdict, so a hold that
+/// shows has turned auto-merge off.
+///
+/// # Errors
+///
+/// Returns an error if the forge refuses the status or keeps auto-merge on.
+pub(crate) fn post_stored_verdict(forge: &dyn CodeForge, pr: &PullRequest, verdict: &StatusVerdict) -> Result<()> {
+    let conclusion = if verdict.passed() {
+        CheckConclusion::Success
+    } else {
+        withhold_auto_merge(forge, pr)?;
+        CheckConclusion::ActionRequired
+    };
+    forge.create_commit_status(&CommitStatusRequest {
+        context: REVIEW_TRIAGE.to_owned(),
+        sha: pr.head_sha.clone(),
+        state: conclusion.into(),
+        target_url: String::new(),
+        description: verdict.description.clone(),
+    })
 }
 
 fn record_override(ledger: Option<&dyn LedgerStore>, repo: &RepoId, pr: &PullRequest, sign_off: SignOff) -> Result<()> {
@@ -656,6 +820,8 @@ fn record_override(ledger: Option<&dyn LedgerStore>, repo: &RepoId, pr: &PullReq
     })
 }
 
+const COULD_NOT_CLASSIFY: &str = "Review triage could not classify";
+
 /// Withholds auto-merge, publishes an `action_required` status naming why classification failed, records the hold,
 /// then returns the failure.
 ///
@@ -676,7 +842,7 @@ fn publish_classifier_failure(
             &pr.head_sha,
             &Conclusion {
                 conclusion: CheckConclusion::ActionRequired,
-                verdict: "Review triage could not classify",
+                verdict: COULD_NOT_CLASSIFY,
                 reasons: std::slice::from_ref(&reason),
                 judgement: None,
                 notes,
@@ -686,7 +852,9 @@ fn publish_classifier_failure(
     if let Err(hold_err) = held {
         return Error::Forge(format!("{failure}; {hold_err}"));
     }
-    match record_review_verdict(deps, pr, CheckConclusion::ActionRequired, vec![reason.reason], Vec::new()) {
+    let concluded = (CheckConclusion::ActionRequired, COULD_NOT_CLASSIFY);
+    let record = conclusion_record(deps.forge.repo_id(), pr, concluded, vec![reason]);
+    match record_verdict(deps.ledger, &record) {
         Ok(()) => failure,
         Err(ledger_err) => {
             Error::Database(format!("{failure}; recording the hold in the ledger also failed: {ledger_err}"))
@@ -723,22 +891,20 @@ fn conclude_review(
         file.write_all(summary.as_bytes())?;
     }
 
-    // GitHub refuses a commit status description longer than 140 characters.
-    let description: String = status_description(verdict, reasons).chars().take(STATUS_DESCRIPTION_MAX_CHARS).collect();
-
     forge.create_commit_status(&CommitStatusRequest {
         context: REVIEW_TRIAGE.to_owned(),
         sha: head_sha.to_owned(),
         state: conclusion.into(),
         target_url: input.run_url.clone(),
-        description,
+        description: status_description(verdict, reasons),
     })
 }
 
-/// Joins the verdict and its hold reasons after `: `.
+/// Joins the verdict and its hold reasons after `: `, cut to the length GitHub accepts in a commit status.
 fn status_description(verdict: &str, reasons: &[HoldReason]) -> String {
     let holds = reasons.iter().map(|reason| reason.reason.as_str()).collect::<Vec<_>>().join("; ");
-    if holds.is_empty() { verdict.to_owned() } else { format!("{verdict}: {holds}") }
+    let description = if holds.is_empty() { verdict.to_owned() } else { format!("{verdict}: {holds}") };
+    description.chars().take(STATUS_DESCRIPTION_MAX_CHARS).collect()
 }
 
 /// Turns off auto-merge, then publishes a hold with `publish`.

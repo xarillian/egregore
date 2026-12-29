@@ -122,13 +122,16 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>> {
-        let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request&per_page=50", self.repo_path());
-        let raw: RestWorkflowRuns = self.rest_get(&path)?;
-        Ok(raw
-            .workflow_runs
+        let runs = self.pull_request_runs(sha)?;
+        Ok(runs
             .into_iter()
             .find(|run| run.name == "CI")
             .map(|run| CiRun { conclusion: run.conclusion, created_at: run.created_at }))
+    }
+
+    /// Reads the oldest run of any workflow, since the label itself can start a newer one.
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.pull_request_runs(sha)?.into_iter().map(|run| run.created_at).min())
     }
 
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
@@ -327,6 +330,10 @@ impl CodeForge for GitHubAdapter {
             });
         }
         Ok(out)
+    }
+
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        Ok(pr.unresolved_threads)
     }
 
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
