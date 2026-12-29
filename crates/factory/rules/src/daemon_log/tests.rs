@@ -10,6 +10,7 @@ use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::repair_fingerprint::RepairFingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, UsageLimitPause, Work};
 use crate::daemon::world::testing::passed_pr;
@@ -217,7 +218,8 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
         default_tip: "tip".to_owned(),
         checkout: None,
         attempt: 2,
-        fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+        fingerprint: RepairFingerprint::Stored(Fingerprint::parse("tst-abc123").expect("fingerprint")),
+        issue: None,
     };
     let batch = |work| CommentBatch {
         repo: app.clone(),

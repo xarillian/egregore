@@ -21,9 +21,9 @@ The first rule that matches an issue gives its step.
 | 5 | A claimed issue has no spec yet in a project with the [[Spec stage]] | `spec` |
 | 6 | The issue is claimed | `implementation` |
 
-An issue that matches no rule has no state. A pull request belongs to the issue whose stored [[Fingerprints|fingerprint]] it carries. Without a stored fingerprint, it belongs to the issue that its branch names, and then to the issue that its description closes. When several pull requests belong to one issue, the state follows a factory pull request before any other, and then the lowest number.
+An issue that matches no rule has no state. A pull request belongs to the issue whose stored [[Fingerprints|fingerprint]] it carries. Without a stored fingerprint, it belongs to the issue that its branch names, and then to the issue that its description closes. When several pull requests belong to one issue, the state follows the one that carries the issue's own fingerprint, then one whose branch has a managed worktree, then one that an agent may repair, and then the lowest number.
 
-A factory pull request carries a stored fingerprint, or its branch has a managed worktree. While one is open, dispatch launches no agent for its issue. Dispatch also launches nothing in a project whose open pull requests it cannot read, since one of them may already carry an issue. While it cannot read the worktrees, it counts every open pull request as a factory one.
+A factory pull request carries a stored fingerprint, its branch has a managed worktree, or it needs a CI or conflict repair that an agent may take (see [[CI repair#Which pull requests are repaired]]). A pull request that a person opened and that needs no repair changes nothing, so its unclaimed issue stays queued. While one is open, dispatch launches no agent for its issue. Dispatch also launches nothing in a project whose open pull requests it cannot read, since one of them may already carry an issue. While it cannot read the worktrees, it counts every open pull request as a factory one.
 
 A paused or stopped daemon stands by and acts on nothing, so each `WorkState` holds a second list of conditions for it, and `conditions_while` returns the list for the daemon's polling state. See [[#While the daemon stands by]].
 
@@ -41,7 +41,9 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `held_by_review_triage` | Operator | Review triage holds its pull request |
 | `held_by_lints` | Operator | The [[Decision-model lints\|lints]] hold its pull request, or could not judge it |
 | `repair_attempts_used_up` | Operator | Its head is red, failed a lint, or conflicts, and no repair attempts are left |
-| `no_fingerprint` | Operator | Work needs an agent, and egregore knows no fingerprint for it |
+| `no_fingerprint` | Operator | Work needs an agent, and egregore knows no fingerprint for it, or its pull request's marker is refused |
+| `outside_filter` | Operator | Its pull request needs a repair, and the issue does not pass the [[Pickup filter]] |
+| `from_fork` | Operator | Its pull request needs a repair and comes from a fork |
 | `checked_out_elsewhere` | Operator | Its branch is checked out in a directory without its fingerprint |
 | `worktree_carries_other` | Operator | Its worktree carries the fingerprint of other work |
 | `not_ready` | Operator | It is listed at a stage that dispatch does not pick up |
@@ -49,7 +51,6 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `awaits_reapproval` | Operator | Updating an approved branch produced a head that review triage holds or a lint fails |
 | `merge_by_hand` | Operator | Its pull request passed, and `auto_merge` is off |
 | `merge_blocked` | Operator | The forge blocks the merge |
-| `conflict_without_worktree` | Operator | Its pull request conflicts, and its branch has no managed worktree |
 | `ci_inconclusive` | Operator | CI ended with a result that is neither a pass nor a failure |
 | `polling_paused` | Operator | The daemon is paused or stopped, and egregore would act on the issue if it polled |
 | `agent_errored` | Aeon or operator | Its agent stopped on an error |
@@ -60,9 +61,10 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `implementing` | Agent | An agent implements it |
 | `fixing_ci` | Agent | An agent repairs its CI or a failed lint, or a repair is due |
 | `answering_review` | Agent | It has an unresolved thread, a new comment, or a busy agent on a held pull request |
-| `resolving_conflict` | Agent | Its pull request conflicts with the default branch |
+| `resolving_conflict` | Agent | An agent resolves its pull request's conflict with the default branch, or that repair is due |
 | `fingerprint_live` | Agent | A live agent already carries its fingerprint |
 | `open_blockers` | egregore | It has an open blocker |
+| `filter_unread` | egregore | Its pull request needs a repair, and the tracker did not say whether the issue passes the [[Pickup filter]] |
 | `default_branch_red` | egregore | The default branch is red, so nothing launches or merges |
 | `project_full` | egregore | The project runs its `max_concurrent` |
 | `no_free_slot` | egregore | No entry in the role's pool has a free slot |

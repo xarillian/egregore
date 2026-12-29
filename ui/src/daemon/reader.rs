@@ -2,7 +2,7 @@
 //! threads, so this one holds the clients and sends the window each answer that differs from the one before.
 use super::{
     Failure, Key, Update,
-    actions::{Queued, perform_actions},
+    actions::{Action, Answered, BoardAction, DaemonAction, Queued, change_board, change_daemon, perform_actions},
     json,
 };
 use crate::{
@@ -11,9 +11,10 @@ use crate::{
 };
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AttachmentPayload, Error, HeldAnswer, HeldState, Result, ThreadDetail, ThreadFilter, ThreadId,
-    divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread, rpc_graph_snapshot, rpc_polling_state,
-    rpc_ranked_feed, rpc_waiting_answers, rpc_work, rpc_work_item, swarm_capnp as sc,
+    AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, Result, ThreadDetail,
+    ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread,
+    rpc_graph_snapshot, rpc_polling_undo, rpc_ranked_feed, rpc_swarm_snapshot, rpc_waiting_answers, rpc_work,
+    rpc_work_item, swarm_capnp as sc,
 };
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -33,11 +34,23 @@ use tokio::{
 pub(super) struct Reader {
     /// What loaded mods have read.
     pub(super) wanted: watch::Sender<BTreeSet<Key>>,
-    pub(super) actions: mpsc::UnboundedSender<Queued>,
+    board_actions: mpsc::UnboundedSender<Queued<BoardAction>>,
+    daemon_actions: mpsc::UnboundedSender<Queued<DaemonAction>>,
+}
+
+impl Reader {
+    pub(super) fn queue(&self, action: Action, answer: Answered) -> std::result::Result<(), String> {
+        let sent = match action {
+            Action::Board(action) => self.board_actions.send((action, answer)).is_ok(),
+            Action::Daemon(action) => self.daemon_actions.send((action, answer)).is_ok(),
+        };
+        // Only a thread that ended takes no action.
+        if sent { Ok(()) } else { Err("The daemon cannot be read.".to_owned()) }
+    }
 }
 
 const READ_EVERY: Duration = Duration::from_secs(2);
-/// How long past the end of an undo time the daemon has applied the answer.
+/// How long past the end of an undo time the daemon has applied what it held.
 const APPLIED_WITHIN: Duration = Duration::from_millis(100);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
@@ -46,35 +59,63 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     let cannot = |error: std::io::Error| format!("The daemon cannot be read: {error}");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(cannot)?;
     let (wanted, wants) = watch::channel(BTreeSet::new());
-    let (actions, queued) = mpsc::unbounded_channel();
+    let (board_actions, for_board) = mpsc::unbounded_channel();
+    let (daemon_actions, for_daemon) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("egregore-ui-daemon".into())
         .spawn(move || {
             LocalSet::new().block_on(&runtime, async {
-                let performed = Rc::new(Notify::new());
+                let (board_changed, daemon_changed) = (Rc::new(Notify::new()), Rc::new(Notify::new()));
                 tokio::select! {
-                    () = read_state(wants.clone()) => {}
-                    () = read_board(wants.clone(), Rc::clone(&performed)) => {}
+                    () = read_state(wants.clone(), Rc::clone(&daemon_changed)) => {}
+                    () = read_board(wants.clone(), Rc::clone(&board_changed)) => {}
                     () = read_factory(wants) => {}
-                    () = perform_actions(queued, performed) => {}
+                    () = perform_actions(Socket::new("divining"), change_board, for_board, board_changed) => {}
+                    () = perform_actions(Socket::new("swarm"), change_daemon, for_daemon, daemon_changed) => {}
                 }
             });
         })
         .map_err(cannot)?;
-    Ok(Reader { wanted, actions })
+    Ok(Reader { wanted, board_actions, daemon_actions })
 }
 
-/// Reads whether the daemon polls, again and again, while a mod wants to know.
-async fn read_state(mut wanted: watch::Receiver<BTreeSet<Key>>) {
+/// Reads the daemon's state while a mod wants to know. It reads again after [`READ_EVERY`], when an undo time ends, or
+/// after an action.
+async fn read_state(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<Notify>) {
     let mut swarm = Socket::<sc::swarm_service::Client>::new("swarm");
     let mut sent = Sent::default();
+    let mut agents = AgentCounts::default();
     loop {
         if wanted.wait_for(|keys| keys.contains(&Key::State)).await.is_err() {
             return;
         }
-        let state = swarm.call(async |client| rpc_polling_state(&client).await).await;
-        sent.publish(Key::State, state.map(json::polling));
-        tokio::time::sleep(READ_EVERY).await;
+        let read = swarm.call(async |client| rpc_polling_undo(&client).await).await;
+        let undo = read.as_ref().ok().and_then(|(_, undo)| undo.as_ref());
+        let next_round = until_next_round(undo.map(|undo| undo.undo_until_ms), now_ms());
+        match read {
+            Ok((polling, undo)) => {
+                let state = |agents: &AgentCounts| json::daemon_state(polling, agents, undo.as_ref());
+                let stopped = polling == DaemonPollingState::Stopped;
+                if !stopped {
+                    agents = AgentCounts::default();
+                }
+                // Publish the state before the counts, which take the daemon a listing of every terminal.
+                sent.publish(Key::State, Ok(state(&agents)));
+                if stopped {
+                    let counted = swarm.call(async |client| rpc_swarm_snapshot(&client).await).await;
+                    // Keep the last counts without an answer. The next read of the state reports a daemon that is gone.
+                    if let Ok(snapshot) = counted {
+                        agents = snapshot.agents;
+                        sent.publish(Key::State, Ok(state(&agents)));
+                    }
+                }
+            }
+            Err(failure) => sent.publish(Key::State, Err(failure)),
+        }
+        tokio::select! {
+            () = performed.notified() => {}
+            () = tokio::time::sleep(next_round) => {}
+        }
     }
 }
 
@@ -96,7 +137,7 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                 (Some(failure), _) => Err(Failure::clone(failure)),
                 (None, Key::Waiting) => {
                     let held = board.call(async |client| rpc_waiting_answers(&client).await).await;
-                    next_round = held.as_ref().map_or(READ_EVERY, |held| until_next_round(held, now_ms()));
+                    next_round = held.as_ref().map_or(READ_EVERY, |held| until_next_round(undo_ends(held), now_ms()));
                     held.map(|held| json::waiting_answers(&held))
                 }
                 (None, Key::Inbox) => board.call(async |client| ranked_feed(&client).await).await,
@@ -159,11 +200,16 @@ async fn graph(client: &fc::factory_service::Client, project: &str) -> Result<Va
     Ok(rpc_graph_snapshot(client, project).await?.as_ref().map_or(Value::Null, json::graph))
 }
 
-/// Returns [`READ_EVERY`], or less when the daemon drops something it holds sooner.
-fn until_next_round(held: &[HeldAnswer], now_ms: u64) -> Duration {
-    held.iter()
-        .filter(|held| held.state != HeldState::NotApplied)
-        .map(|held| Duration::from_millis(held.undo_until_ms.saturating_sub(now_ms)) + APPLIED_WITHIN)
+/// Returns when the undo time of each answer that has one ends, in milliseconds since the epoch.
+fn undo_ends(held: &[HeldAnswer]) -> impl Iterator<Item = u64> {
+    held.iter().filter(|held| held.state != HeldState::NotApplied).map(|held| held.undo_until_ms)
+}
+
+/// Returns [`READ_EVERY`], or less when an undo time ends sooner. `undo_ends` are milliseconds since the epoch.
+fn until_next_round(undo_ends: impl IntoIterator<Item = u64>, now_ms: u64) -> Duration {
+    undo_ends
+        .into_iter()
+        .map(|end| Duration::from_millis(end.saturating_sub(now_ms)) + APPLIED_WITHIN)
         // One past its time waits for the daemon's machine to catch up, as after a sleep.
         .filter(|left| *left > APPLIED_WITHIN)
         .fold(READ_EVERY, Duration::min)

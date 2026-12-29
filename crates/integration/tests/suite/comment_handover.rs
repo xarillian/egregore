@@ -271,6 +271,7 @@ fn open_pull_request(body: &str) -> serde_json::Value {
         "title": "Add the flag",
         "body": body,
         "headRefOid": "sha-31",
+        "isCrossRepository": false,
         "headRefName": BRANCH,
         "baseRefName": "main",
         "labels": { "nodes": [] },
@@ -474,6 +475,8 @@ fn gitlab() -> TestResult<MockServer> {
                 "description": description,
                 "sha": "sha-8",
                 "source_branch": BRANCH,
+                "source_project_id": 1,
+                "target_project_id": 1,
                 "target_branch": "main",
                 "labels": []
             }])

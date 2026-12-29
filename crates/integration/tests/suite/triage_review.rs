@@ -1140,6 +1140,19 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
+    fn record_pull_request_fingerprint(
+        &self,
+        _repo: &RepoId,
+        _pr: u64,
+        _fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn pull_request_fingerprints(&self, _repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>, Error> {
+        Err(unused_ledger_method())
+    }
+
     fn held_classifiers_for_sha(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<Option<Vec<String>>, Error> {
         Err(unused_ledger_method())
     }

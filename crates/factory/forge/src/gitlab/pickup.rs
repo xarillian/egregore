@@ -5,12 +5,13 @@ use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
 
 use crate::http::encode_path_segment;
 
-/// Returns one query per assignee and priority pair for the unclaimed issues carrying `stage_label`. GitLab requires
-/// every label in `labels`, so the stage, the required labels and the priority share that one parameter.
-pub(super) fn unclaimed_queries(
+/// Returns one query per assignee and priority pair for the issues passing `filter` and carrying `stage_label`, or at any
+/// stage without one. GitLab requires every label in `labels`, so the stage, the required labels and the priority share
+/// that one parameter.
+pub(super) fn passing_queries(
     filter: &PickupFilter,
     maintainer: Option<&str>,
-    stage_label: &str,
+    stage_label: Option<&str>,
     names: &LabelNames,
 ) -> Vec<String> {
     let priorities: Vec<Option<&str>> = if filter.priorities().is_empty() {
@@ -23,13 +24,16 @@ pub(super) fn unclaimed_queries(
         .iter()
         .flat_map(|assignee| {
             priorities.iter().map(move |priority| {
-                let labels = std::iter::once(stage_label)
+                let labels = stage_label
+                    .into_iter()
                     .chain(filter.labels().iter().map(String::as_str))
                     .chain(*priority)
                     .map(encode_path_segment)
                     .collect::<Vec<_>>()
                     .join(",");
-                let params = std::iter::once(format!("labels={labels}"))
+                let params = (!labels.is_empty())
+                    .then(|| format!("labels={labels}"))
+                    .into_iter()
                     .chain(excluded_labels(filter))
                     .chain(std::iter::once(assignee_param(*assignee)))
                     .chain(filter.creator().map(|user| format!("author_username={}", encode_path_segment(user))))
@@ -61,7 +65,7 @@ mod tests {
     use egregore_factory_rules::labels::LabelNames;
     use egregore_factory_rules::pickup::PickupFilter;
 
-    use super::unclaimed_queries;
+    use super::passing_queries;
 
     #[test]
     fn the_default_asks_once_for_each_of_the_credentials_user_the_maintainer_and_nobody() {
@@ -69,7 +73,7 @@ mod tests {
         let filter = PickupFilter::default();
 
         // Execute
-        let queries = unclaimed_queries(&filter, Some("austin"), "egregore:implementation", &LabelNames::default());
+        let queries = passing_queries(&filter, Some("austin"), Some("egregore:implementation"), &LabelNames::default());
 
         // Assert
         assert_eq!(
@@ -91,7 +95,7 @@ mod tests {
         let filter = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
 
         // Execute
-        let queries = unclaimed_queries(&filter, Some("austin"), "egregore:triage", &LabelNames::default());
+        let queries = passing_queries(&filter, Some("austin"), Some("egregore:triage"), &LabelNames::default());
 
         // Assert
         let rest = "not[labels]=blocked,wontfix&assignee_username=alice&author_username=bob&milestone=v2";

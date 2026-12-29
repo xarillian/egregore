@@ -1,6 +1,6 @@
-//! Hands each factory pull request that conflicts with the default branch to its implementing agent, the way CI repair
-//! hands over a red pull request: messages an idle or done agent, waits while the agent works, and launches one in the
-//! existing checkout when none is alive.
+//! Hands each pull request in the project's filter that conflicts with the default branch to the agent carrying its
+//! fingerprint, the way CI repair hands over a red pull request: messages an idle or done agent, waits while the agent
+//! works, and launches one when none is alive, in the existing checkout or in a new worktree.
 //!
 //! Each hand-over counts toward the manifest's `[ci] max_repair_attempts` for the pull request's head, apart from its
 //! CI repairs.
@@ -9,14 +9,14 @@ use std::path::PathBuf;
 
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
-use crate::daemon::slots::{BranchHandover, Slots};
-use crate::daemon::work_state::{Condition, Repair};
+use crate::daemon::repair_fingerprint::{RepairFingerprint, repair_fingerprint};
+use crate::daemon::slots::{BranchHandover, MissingCheckout, Slots};
+use crate::daemon::work_state::{Condition, Repair, issue_of_pull_request};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::fingerprint::Fingerprint;
-use crate::ports::{Mergeability, OpenPullRequest, RepoId};
+use crate::ports::{IssueId, Mergeability, OpenPullRequest, RepoId};
 use crate::template::fill;
 
-/// Factory pull request that conflicts with the default branch, with the hand-over attempt this would be.
+/// Pull request that conflicts with the default branch, with the hand-over attempt this would be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictRepair {
     pub repo: RepoId,
@@ -29,7 +29,9 @@ pub struct ConflictRepair {
     /// The checkout of `head_ref` that carries the fingerprint, where its agent merges, when there is one.
     pub checkout: Option<PathBuf>,
     pub attempt: u64,
-    pub fingerprint: Fingerprint,
+    pub fingerprint: RepairFingerprint,
+    /// The issue the pull request belongs to.
+    pub issue: Option<IssueId>,
 }
 
 /// Formats the single-line message handing a conflict to the agent on the pull request's branch.
@@ -50,7 +52,7 @@ pub fn format_conflict_message(conflict: &ConflictRepair) -> String {
 
 const CONFLICT_MESSAGE: &str = include_str!("prompts/conflict_message.md").trim_ascii_end();
 
-/// Hands each conflicting factory pull request to the agent on its branch until its head runs out of attempts.
+/// Hands each conflicting pull request in the filter to the agent carrying its fingerprint until its head runs out of attempts.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ConflictHandover;
 
@@ -74,44 +76,45 @@ pub fn conflicts_with_default_branch(pr: &OpenPullRequest, default_branch: &str)
 }
 
 /// The hand-over a conflicting pull request's head is due.
-pub(crate) struct ConflictAttempt<'a> {
-    pub fingerprint: &'a Fingerprint,
+pub(crate) struct ConflictAttempt {
+    pub fingerprint: RepairFingerprint,
     pub attempt: u64,
 }
 
 /// Returns the hand-over `pr`'s conflict with the default branch is due, or what holds it. `None` when `pr` has no such
-/// conflict, or its branch has no managed worktree. Worktrees that were not read rule nothing out.
-pub(crate) fn conflict_repair<'a>(
-    world: &WorldView<'a>,
+/// conflict.
+pub(crate) fn conflict_repair(
+    world: &WorldView<'_>,
     project: &ProjectWorld,
     pr: &OpenPullRequest,
-) -> Option<Result<ConflictAttempt<'a>, Condition>> {
-    let unmanaged = project
-        .worktrees
-        .as_ref()
-        .is_some_and(|worktrees| !worktrees.iter().any(|state| state.worktree.branch == pr.head_ref));
-    if unmanaged || !conflicts_with_default_branch(pr, &project.default_branch) {
-        return None;
-    }
-    let Some(fingerprint) = world.pr_fingerprint(&project.repo, pr) else {
-        return Some(Err(Condition::NoFingerprint));
-    };
-    let attempts = world.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-    if attempts >= u64::from(project.ci.max_repair_attempts) {
-        return Some(Err(Condition::RepairAttemptsUsedUp { repair: Repair::Conflict, attempts }));
-    }
-    Some(Ok(ConflictAttempt { fingerprint, attempt: attempts.saturating_add(1) }))
+) -> Option<Result<ConflictAttempt, Condition>> {
+    conflicts_with_default_branch(pr, &project.default_branch).then(|| next_attempt(world, project, pr))
 }
 
-/// Returns the fingerprinted factory pull requests on the default branch that the forge reports conflicting and whose
-/// head has attempts left. External, unfingerprinted and stacked pull requests never qualify.
+fn next_attempt(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+) -> Result<ConflictAttempt, Condition> {
+    let fingerprint = repair_fingerprint(world, project, pr)?;
+    let attempts = world.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha);
+    if attempts >= u64::from(project.ci.max_repair_attempts) {
+        return Err(Condition::RepairAttemptsUsedUp { repair: Repair::Conflict, attempts });
+    }
+    Ok(ConflictAttempt { fingerprint, attempt: attempts.saturating_add(1) })
+}
+
+/// Returns the pull requests in `project`'s filter on the default branch that the forge reports conflicting and whose
+/// head has attempts left. Stacked pull requests never qualify. With unread checkouts there are none, since a branch may
+/// already be checked out.
 fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepair> {
-    let Some(merge_state) = project.merge_state.as_ref() else {
+    let (Some(open_prs), Some(merge_state), Some(_checkouts)) =
+        (project.open_prs.as_ref(), project.merge_state.as_ref(), project.checkouts.as_ref())
+    else {
         return Vec::new();
     };
-    project
-        .factory_pull_requests()
-        .into_iter()
+    open_prs
+        .iter()
         .filter_map(|pr| {
             let ConflictAttempt { fingerprint, attempt } = conflict_repair(world, project, pr)?.ok()?;
             Some(ConflictRepair {
@@ -123,35 +126,39 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
                 default_branch: project.default_branch.clone(),
                 default_tip: merge_state.default_tip.clone(),
                 checkout: world
-                    .launch_checkout(&project.repo, fingerprint, &pr.head_ref)
+                    .launch_checkout(&project.repo, fingerprint.as_fingerprint(), &pr.head_ref)
                     .ok()
                     .flatten()
                     .map(|checkout| checkout.path.clone()),
                 attempt,
-                fingerprint: fingerprint.clone(),
+                fingerprint,
+                issue: issue_of_pull_request(world, project, pr),
             })
         })
         .collect()
 }
 
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair) -> Option<Intent> {
-    Some(match slots.hand_over(world, &conflict.repo, &conflict.fingerprint, &conflict.head_ref)? {
+    let fingerprint = conflict.fingerprint.as_fingerprint();
+    let reached = slots.hand_over(world, &conflict.repo, fingerprint, &conflict.head_ref, MissingCheckout::Opens)?;
+    Some(match reached {
         BranchHandover::Deliver(terminal) => {
             slots.deliver(world, terminal, MessagePurpose::Conflict(Box::new(conflict)))
         }
-        BranchHandover::Launch(checkout, entry) => Intent::repair_conflict(conflict, checkout, entry),
+        BranchHandover::Launch(_, entry) => Intent::repair_conflict(conflict, entry),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
     use super::{ConflictHandover, ConflictRepair, format_conflict_message};
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
+    use crate::daemon::repair_fingerprint::RepairFingerprint;
     use crate::daemon::slots::{HoldReason, SlotUse};
     use crate::daemon::world::testing::{branch_fingerprint, empty_project, fingerprint_factory_work, passed_pr};
     use crate::daemon::world::{
@@ -159,7 +166,8 @@ mod tests {
         WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::ports::{
-        Checkout, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
+        Checkout, IssueId, Mergeability, OpenPullRequest, PullRequestBranchState, PullRequestOrigin, RepoId,
+        TerminalActivity, TerminalInfo,
     };
 
     const WORKTREE: &str = "/repo/.agents/worktrees/issue-7";
@@ -261,16 +269,42 @@ default_effort = \"high\"
             default_tip: "tip-sha".to_owned(),
             checkout: Some(PathBuf::from(WORKTREE)),
             attempt,
-            fingerprint: branch_fingerprint(BRANCH),
+            fingerprint: RepairFingerprint::Stored(branch_fingerprint(BRANCH)),
+            issue: Some(IssueId::GitHub(7)),
         }
     }
 
     #[test]
-    fn a_conflicting_pull_request_without_a_fingerprint_reaches_no_agent() {
+    fn a_conflicting_pull_request_outside_the_filter_reaches_no_agent() {
         let intents =
             hand_over_unfingerprinted(project(conflicting()), vec![agent("idle")], &LedgerSnapshot::default());
 
         assert_eq!(intents, []);
+    }
+
+    #[test]
+    fn a_hand_opened_conflicting_pull_request_in_the_filter_launches_an_agent_that_opens_a_worktree() {
+        // Setup
+        let hand_opened = ProjectWorld {
+            pickup_issues: Observed::Fresh(BTreeSet::from([IssueId::GitHub(7)])),
+            worktrees: Observed::Fresh(Vec::new()),
+            checkouts: Observed::Fresh(Vec::new()),
+            ..project(conflicting())
+        };
+
+        // Execute
+        let intents = hand_over_unfingerprinted(hand_opened, Vec::new(), &LedgerSnapshot::default());
+
+        // Assert
+        let [Intent { effect: Effect::LaunchAgent(launch), .. }] = intents.as_slice() else {
+            panic!("expected one launch: {intents:?}");
+        };
+        let LaunchIntent::ConflictRepair { conflict, .. } = launch.as_ref() else {
+            panic!("expected a conflict repair: {launch:?}");
+        };
+        assert_eq!(conflict.checkout, None);
+        assert!(matches!(conflict.fingerprint, RepairFingerprint::New(_)), "{conflict:?}");
+        assert_eq!(conflict.issue, Some(IssueId::GitHub(7)));
     }
 
     #[test]
@@ -302,13 +336,10 @@ default_effort = \"high\"
         let Effect::LaunchAgent(launch) = &intents[0].effect else {
             panic!("expected a launch: {intents:?}");
         };
-        let LaunchIntent::ConflictRepair { conflict, checkout, entry } = launch.as_ref() else {
+        let LaunchIntent::ConflictRepair { conflict, entry } = launch.as_ref() else {
             panic!("expected a conflict repair launch: {launch:?}");
         };
-        assert_eq!(
-            (conflict, checkout.as_path(), entry.harness.as_str()),
-            (&repair(1), PathBuf::from(WORKTREE).as_path(), "claude")
-        );
+        assert_eq!((conflict, entry.harness.as_str()), (&repair(1), "claude"));
         assert_eq!(
             intents[0].key,
             Intent::message_agent(MessagePurpose::Conflict(Box::new(repair(1))), "t7".to_owned()).key
@@ -355,16 +386,13 @@ default_effort = \"high\"
     }
 
     #[test]
-    fn external_stacked_clean_and_unchecked_pull_requests_are_never_handed_over() {
-        let external = ProjectWorld {
-            worktrees: Observed::Fresh(Vec::new()),
-            ..project(OpenPullRequest { head_ref: "contributor/fix".to_owned(), ..conflicting() })
-        };
+    fn forked_stacked_clean_and_unchecked_pull_requests_are_never_handed_over() {
+        let forked = project(OpenPullRequest { origin: PullRequestOrigin::Fork, ..conflicting() });
         let stacked = project(OpenPullRequest { base_ref: "egregore/issue-3".to_owned(), ..conflicting() });
         let clean = project(OpenPullRequest { mergeable: Mergeability::Clean, ..conflicting() });
         let unchecked = project(OpenPullRequest { mergeable: Mergeability::Unknown, ..conflicting() });
 
-        for project in [external, stacked, clean, unchecked] {
+        for project in [forked, stacked, clean, unchecked] {
             assert_eq!(hand_over(project, vec![agent("idle")], &LedgerSnapshot::default()), []);
         }
     }

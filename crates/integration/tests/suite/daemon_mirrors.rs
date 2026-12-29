@@ -351,6 +351,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
                                 "number": 9,
                                 "title": "Open PR",
                                 "headRefOid": "sha-9",
+                                "isCrossRepository": false,
                                 "headRefName": "feat/open-pr",
                                 "baseRefName": "main",
                                 "labels": { "nodes": [] },
@@ -567,6 +568,7 @@ fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockSe
                                     "number": 7,
                                     "title": "Tracked PR",
                                     "headRefOid": "sha-7",
+                                    "isCrossRepository": false,
                                     "headRefName": "feat/7",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -601,7 +603,9 @@ fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockSe
                 .to_string(),
             )
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+        ("POST", "/graphql") => {
+            (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}"#.to_owned())
+        }
         ("GET", p) if p.starts_with("/repos/acme/app/pulls?state=closed") => (
             200,
             serde_json::json!([{
@@ -689,7 +693,7 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
             "PR 7 state: open (for #7) [app]",
             "PR 7 CI passed → failed (CI in https://ci.example/7) [app]",
             "PR 7 review pending: Wait → success: Pass [app]",
-            "#7 wait: it has no fingerprint egregore knows, so no agent takes it over [app]",
+            "#7 wait: it does not pass [pickup], so no agent repairs its pull request [app]",
         ]
     );
     assert_eq!(p2.closed_prs.len(), 1);
@@ -739,6 +743,8 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
                 "title": "Fix widget",
                 "sha": "sha-8",
                 "source_branch": "egregore/3-widget",
+                "source_project_id": 1,
+                "target_project_id": 1,
                 "target_branch": "main",
                 "labels": ["p1"]
             }])
@@ -770,6 +776,8 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
                 "iid": 6,
                 "state": "merged",
                 "source_branch": "egregore/old",
+                "source_project_id": 1,
+                "target_project_id": 1,
                 "target_branch": "main",
                 "labels": [],
                 "merged_at": "2026-12-07T00:05:00Z",
@@ -1037,7 +1045,7 @@ fn a_restarted_daemon_logs_what_changed_while_it_was_down() {
         [
             "PR 7 CI passed → failed (CI in https://ci.example/7) [app]",
             "PR 7 review pending: Wait → success: Pass [app]",
-            "#7 wait: it has no fingerprint egregore knows, so no agent takes it over [app]",
+            "#7 wait: it does not pass [pickup], so no agent repairs its pull request [app]",
         ]
     );
 }

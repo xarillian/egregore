@@ -151,11 +151,6 @@ pub(super) struct GitLabClosedIssue {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct GitLabCreatedIssue {
-    pub(super) iid: u64,
-}
-
-#[derive(Debug, Deserialize)]
 pub(super) struct GitLabNote {
     pub(super) id: u64,
     pub(super) body: String,
@@ -242,6 +237,11 @@ pub(super) struct GitLabReferences {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct GitLabIssueIid {
+    pub(super) iid: u64,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct GitLabDiffRefs {
     pub(super) base_sha: Option<String>,
     pub(super) head_sha: Option<String>,
@@ -266,12 +266,8 @@ pub(super) struct GitLabMergeRequest {
 }
 
 impl GitLabMergeRequest {
-    /// Treats a merge request without both project IDs as coming from a fork, so it still needs the review label.
     pub(super) fn origin(&self) -> PullRequestOrigin {
-        match (self.source_project_id, self.target_project_id) {
-            (Some(source), Some(target)) if source == target => PullRequestOrigin::SameRepository,
-            _ => PullRequestOrigin::Fork,
-        }
+        PullRequestOrigin::of_repositories(self.source_project_id, self.target_project_id)
     }
 }
 
@@ -308,6 +304,8 @@ pub(super) struct GitLabOpenMr {
     pub(super) merge_status: Option<String>,
     #[serde(default)]
     pub(super) detailed_merge_status: Option<String>,
+    pub(super) source_project_id: Option<u64>,
+    pub(super) target_project_id: Option<u64>,
 }
 
 impl GitLabOpenMr {

@@ -97,11 +97,11 @@ impl GitLabAdapter {
 
     /// Returns the queries that list the open issues at `stage`: claimed issues skip the pickup filter.
     fn listing_queries(&self, stage: Stage, label: EgregoreLabel) -> Vec<String> {
-        if stage.is_claimed() {
-            vec![label_query(label.name())]
-        } else {
-            pickup::unclaimed_queries(&self.pickup, Some(&self.maintainer), label.name(), &self.labels)
-        }
+        if stage.is_claimed() { vec![label_query(label.name())] } else { self.passing_queries(Some(label.name())) }
+    }
+
+    fn passing_queries(&self, stage_label: Option<&str>) -> Vec<String> {
+        pickup::passing_queries(&self.pickup, Some(&self.maintainer), stage_label, &self.labels)
     }
 
     fn encoded_project(&self) -> String {

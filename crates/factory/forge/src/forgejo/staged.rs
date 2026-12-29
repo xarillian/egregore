@@ -98,6 +98,20 @@ impl IssueTracker for StagedForgejoTracker {
         Ok(queued)
     }
 
+    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let wanted = issues.iter().map(ForgejoAdapter::require_number).collect::<Result<BTreeSet<u64>>>()?;
+        if wanted.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let ForgejoAdapter { pickup, maintainer, labels, .. } = &self.inner;
+        let daemon = self.inner.current_user()?;
+        let open = self.inner.open_issues(pickup.raw())?.into_iter();
+        Ok(open
+            .filter(|issue| wanted.contains(&issue.number) && admits(issue, pickup, &daemon, maintainer, labels))
+            .map(|issue| IssueId::Forgejo(issue.number))
+            .collect())
+    }
+
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         let stages = self.recorded()?;
         Ok(self

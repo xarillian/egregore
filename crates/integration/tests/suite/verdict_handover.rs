@@ -215,6 +215,7 @@ fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::
                                 "title": "Fix 106",
                                 "body": body,
                                 "headRefOid": HEAD_SHA,
+                                "isCrossRepository": false,
                                 "headRefName": HEAD_BRANCH,
                                 "baseRefName": "main",
                                 "labels": { "nodes": [] },

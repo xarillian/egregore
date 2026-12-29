@@ -204,18 +204,50 @@
       "resizable": false,
       "children": [
         {
-          "id": "tabs",
-          "type": "block",
+          "id": "tab-row",
+          "type": "row",
           "size": {
             "px": 42
           },
           "window_drag": true,
-          "content": {
-            "mod": "sheet-tabs",
-            "props": {
-              "look": "pages"
+          "resizable": false,
+          "children": [
+            {
+              "id": "tabs",
+              "type": "block",
+              "content": {
+                "mod": "sheet-tabs",
+                "props": {
+                  "look": "pages"
+                }
+              }
+            },
+            {
+              "id": "daemon-buttons",
+              "type": "block",
+              "size": {
+                "px": 144
+              },
+              "content": {
+                "mod": "daemon-buttons"
+              }
+            },
+            {
+              "id": "window-buttons",
+              "type": "block",
+              "hidden": true,
+              "size": {
+                "px": 120
+              },
+              "content": {
+                "mod": "sheet-tabs",
+                "props": {
+                  "look": "pages",
+                  "part": "window-buttons"
+                }
+              }
             }
-          }
+          ]
         },
         {
           "id": "work-body",

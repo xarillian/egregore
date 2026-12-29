@@ -220,7 +220,7 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `strata.<name>.ready_timeout_secs` | integer | `300` | Seconds egregore waits for the server to answer after `serve` exits. |
 | `strata.<name>.serve` | list of strings |  | Command that starts the server when no server answers. It must exit once the server is ready. |
 | `strata.<name>.stop` | list of strings |  | Command that stops a server that egregore started. Without it, egregore leaves every server running. |
-| `undo_secs` | integer | `8` | Seconds the daemon holds a reply or an answer from the window before it applies it, so that the operator can undo it. |
+| `undo_secs` | integer | `8` | Seconds the daemon holds a reply, an answer, or Play from the window before it applies it, so that the operator can undo it. Pause and Stop from the window apply at once, and can be undone for as long. |
 
 <!-- End of the generated reference. -->
 
