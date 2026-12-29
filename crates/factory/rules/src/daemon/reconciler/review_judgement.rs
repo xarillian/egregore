@@ -57,19 +57,18 @@ pub(crate) fn judgement_due(project: &ProjectWorld, pr: &OpenPullRequest) -> Opt
 /// reason of the last failure.
 #[must_use]
 pub fn failed_judgements<'a>(world: &WorldView<'a>, project: &'a ProjectWorld) -> Vec<(&'a OpenPullRequest, &'a str)> {
-    let open_prs = project.open_prs.as_ref().map(Vec::as_slice).unwrap_or_default();
-    open_prs
-        .iter()
-        .filter(|pr| judgement_due(project, pr).is_some())
-        .filter_map(|pr| Some((pr, world.failed_judgement(&project.repo, pr)?.reason.as_str())))
+    due_judgements(project)
+        .filter_map(|(pr, _)| Some((pr, world.failed_judgement(&project.repo, pr)?.reason.as_deref()?)))
         .collect()
 }
 
+fn due_judgements(project: &ProjectWorld) -> impl Iterator<Item = (&OpenPullRequest, JudgementCause)> {
+    let open_prs = project.open_prs.as_ref().into_iter().flatten();
+    open_prs.filter_map(|pr| Some((pr, judgement_due(project, pr)?)))
+}
+
 fn next_judgement(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
-    let open_prs = project.open_prs.as_ref().map(Vec::as_slice).unwrap_or_default();
-    open_prs
-        .iter()
-        .filter_map(|pr| Some((pr, judgement_due(project, pr)?)))
+    due_judgements(project)
         .min_by_key(|(pr, _)| (world.failed_judgement(&project.repo, pr).map(|failed| failed.failed_at), pr.number))
         .map(|(pr, cause)| Intent::judge_review(project.repo.clone(), pr.number, pr.head_sha.clone(), cause))
         .into_iter()

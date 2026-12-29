@@ -26,8 +26,9 @@ impl Executor<'_> {
     ) -> Outcome<Applied> {
         let judged = self.judge_and_post(repo, pr_number, head_sha, cause);
         if let Err(failure) = &judged {
-            let key = failed_judgement_key(repo, pr_number, head_sha, &failure.error.to_string());
-            attempt("record failed judgement", self.deps.ledger.renew_effect(&key, self.now_epoch_secs))?;
+            let key = failed_judgement_key(repo, pr_number, head_sha);
+            let reason = failure.error.to_string();
+            attempt("record failed judgement", self.deps.ledger.renew_effect(&key, self.now_epoch_secs, &reason))?;
         }
         judged
     }

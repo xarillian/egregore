@@ -304,6 +304,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     ensure_column(conn, "triage_verdicts", "description", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "daemon_state", "stopped", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "daemon_actions", "detail", "TEXT")?;
     drop_retired_ram_tables(conn)?;
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 2, 0)",

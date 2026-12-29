@@ -42,7 +42,8 @@ impl SubmittedSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedJudgement {
     pub failed_at: u64,
-    pub reason: String,
+    /// `None` when a build that kept no reason recorded the failure.
+    pub reason: Option<String>,
 }
 
 /// Preloaded ledger state read once during observation so reconcilers stay pure and synchronous.
