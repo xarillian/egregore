@@ -4,7 +4,7 @@ tags: [egregore/daemon]
 ---
 # Fingerprints
 
-A fingerprint names one piece of factory work: an issue and everything bare `egregore`s for it. The daemon sends work only to an agent that carries the fingerprint of that work. A pull request, branch, or checkout that carries no fingerprint gets no agent.
+A fingerprint names one piece of factory work: an issue with its agents, worktree, and pull request. The daemon sends work only to an agent that carries the fingerprint of that work. A pull request, branch, or checkout that carries no fingerprint gets no agent.
 
 ## Form
 
