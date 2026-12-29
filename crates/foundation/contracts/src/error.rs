@@ -36,6 +36,12 @@ impl Error {
     pub fn validation_reason(message: &str) -> &str {
         message.split_once(VALIDATION).map_or(message, |(_, reason)| reason)
     }
+
+    /// Returns what went wrong without the label of [`Error::Config`], for a message that quotes it.
+    #[must_use]
+    pub fn into_reason(self) -> String {
+        if let Self::Config(reason) = self { reason } else { self.to_string() }
+    }
 }
 
 impl fmt::Display for Error {

@@ -60,6 +60,7 @@ impl Daemon {
             .env("GITLAB_TOKEN", "dummy")
             .env("LINEAR_API_KEY", "lin_operator")
             .env_remove("LINEAR_CLIENT_ID")
+            .env_remove("TYPESAFE_API_KEY")
             .env_remove("LINEAR_CLIENT_SECRET")
             .current_dir(&self.home)
             .stdin(Stdio::null())

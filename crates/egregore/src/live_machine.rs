@@ -22,13 +22,14 @@ use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost, manifest_defaults_file};
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
 
-use crate::commands::daemon::unset_optional_secrets;
 use crate::credentials::{LocalCredentials, secret};
 use crate::interface::mode_choice;
+use crate::needed_secrets::{needed_secrets, project_needs, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::ProjectScope;
 use crate::wiring::{
-    build_classifier, build_herdr_launcher, connect_projects, digest_delivery, reconnect_project, reload_projects,
+    LoadedProject, build_classifier, build_herdr_launcher, connect_projects, digest_delivery, reconnect_project,
+    reload_projects,
 };
 
 /// A value several threads read while the daemon may replace it. A reader keeps the value it took.
@@ -242,7 +243,7 @@ impl LiveMachine {
     /// Returns why the config cannot be applied, having changed nothing.
     pub(crate) fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Applied> {
         let loaded = reload_projects(config, &self.scope, running)?;
-        let mut warnings = unset_optional_secrets(config, &loaded, secret);
+        let mut warnings = unset_optional_secrets(&needed_secrets(config, &loaded), secret);
         let projects = connect_projects(loaded, config, self.ledger_path.as_deref())?;
         let credentials = LocalCredentials::for_machine(Some(config))?;
         let machine = self.builder.build(config)?;
@@ -267,9 +268,17 @@ impl LiveMachine {
         Ok(Applied { projects, warnings })
     }
 
-    /// Rebuilds a project whose manifest changed.
-    pub(crate) fn reconnect(&self, repo: &RepoId, path: &Path, config: ProjectConfig) -> Result<OwnedProject> {
-        reconnect_project(&self.strata.machine.current().config, repo, path, config, self.ledger_path.as_deref())
+    /// Rebuilds a project whose manifest changed, and returns a warning for each optional secret it needs but lacks.
+    pub(crate) fn reconnect(
+        &self,
+        repo: &RepoId,
+        path: &Path,
+        config: ProjectConfig,
+    ) -> Result<(OwnedProject, Vec<String>)> {
+        let machine = self.strata.machine.current();
+        let loaded = LoadedProject { repo: repo.clone(), path: path.to_path_buf(), config: config.clone() };
+        let project = reconnect_project(&machine.config, repo, path, config, self.ledger_path.as_deref())?;
+        Ok((project, unset_optional_secrets(&project_needs(&machine.config, &loaded), secret)))
     }
 
     /// Builds the decision model that judges a project's triage.
@@ -564,7 +573,8 @@ mod tests {
     fn an_applied_config_warns_about_a_feature_whose_secret_is_missing() {
         // Setup
         let fixture = Fixture::started_on("");
-        let digest = parsed("[digest]\nenabled = true\nto = \"me@example.com\"\nfrom = \"egregore@example.com\"\n");
+        let digest =
+            parsed("[digest]\nhour = 7\nenabled = true\nto = \"me@example.com\"\nfrom = \"egregore@example.com\"\n");
 
         // Execute
         let applied = fixture.live.apply(&digest, &[]).expect("applied");
