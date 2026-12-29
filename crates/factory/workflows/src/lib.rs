@@ -23,3 +23,4 @@ pub mod status;
 pub mod sync;
 pub mod time;
 pub mod triage;
+pub mod work_registry;
