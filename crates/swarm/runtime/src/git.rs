@@ -62,6 +62,7 @@ impl GitInspector for LocalGit {
         remove_stale_ref_locks(&git_dir.join("refs"))?;
         run_git(clone, &["config", "core.hooksPath", "/dev/null"])?;
         run_git(clone, &["config", "remote.origin.url", &origin_url(repo_path)?])?;
+        copy_transport_settings(repo_path, clone)?;
         self.fetch(clone, &[&format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")])?;
         if !run_git(clone, &["branch", "--remotes", "--contains", tip])?.contains(&format!("origin/{branch}")) {
             return Err(Error::Git(format!("`{branch}` on origin does not hold {tip}")));
@@ -135,6 +136,29 @@ impl GitInspector for LocalGit {
             sha => Ok(sha.to_owned()),
         }
     }
+}
+
+/// Names the settings by which a checkout reaches its remote.
+const TRANSPORT_SETTINGS: &str = r"^(credential|http)\.|^core\.(sshcommand|askpass)$|^ssh\.variant$";
+
+/// Gives `clone` the transport settings of the checkout at `repo_path`, and drops those the checkout no longer has. They
+/// go in an included file of their own, so the clone takes no other setting, such as a hook.
+fn copy_transport_settings(repo_path: &Path, clone: &Path) -> Result<()> {
+    let query = ["config", "--local", "--includes", "--null", "--get-regexp", TRANSPORT_SETTINGS];
+    let found = git_output(repo_path, &query)?;
+    // Git exits with 1 when no setting matches.
+    if !found.status.success() && found.status.code() != Some(1) {
+        return Err(Error::Git(format!("read transport settings: {}", String::from_utf8_lossy(&found.stderr).trim())));
+    }
+    let copied = clone.join(".git/transport");
+    fs::write(&copied, "")?;
+    let copied = copied.to_string_lossy();
+    for setting in String::from_utf8_lossy(&found.stdout).split_terminator('\0') {
+        // Git prints a setting without a value, which means true, as the key alone.
+        let (key, value) = setting.split_once('\n').unwrap_or((setting, "true"));
+        run_git(clone, &["config", "--file", &copied, "--add", key, value])?;
+    }
+    run_git(clone, &["config", "include.path", "transport"]).map(drop)
 }
 
 /// Removes the locks directly in `dir` that a git process killed in a private clone leaves behind, since no other
