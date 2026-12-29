@@ -265,6 +265,7 @@ impl GitLabAdapter {
         };
         match latest.status.as_str() {
             "success" => Ok(HeadCi::Passed),
+            "failed" if self.failed_only_on_review_triage(sha, latest.id)? => Ok(HeadCi::Passed),
             "failed" | "canceled" => {
                 let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
                 Ok(HeadCi::Failed(CiFailure {
@@ -277,6 +278,15 @@ impl GitLabAdapter {
             }
             other => Ok(HeadCi::Other(other.to_owned())),
         }
+    }
+
+    /// Returns whether a `Review triage` status is all that failed pipeline `id` on commit `sha`. GitLab lists the
+    /// statuses posted on a pipeline among its jobs, and fails the pipeline on either.
+    fn failed_only_on_review_triage(&self, sha: &str, id: u64) -> Result<bool> {
+        let path = format!("/projects/{}/repository/commits/{sha}/statuses?pipeline_id={id}", self.encoded_project());
+        let jobs: Vec<GitLabCommitStatus> = self.rest_pages(&path)?;
+        let mut failed = jobs.iter().filter(|job| job.fails_its_pipeline()).peekable();
+        Ok(failed.peek().is_some() && failed.all(|job| job.name == REVIEW_TRIAGE))
     }
 
     fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {

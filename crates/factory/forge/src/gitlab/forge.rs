@@ -7,7 +7,7 @@ use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadGuarded,
     IssueEvent, JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel,
-    RepoId, ReportComment, RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
+    RepoId, ReportComment, RequiredCheck, RunOutcome, StatusState, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 
@@ -152,7 +152,15 @@ impl CodeForge for GitLabAdapter {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/merge_requests/{}/pipelines?per_page=100", pr.number);
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        pipelines.iter().filter_map(|pipeline| pipeline.finished_run().transpose()).collect()
+        let mut finished = Vec::new();
+        for pipeline in pipelines {
+            let Some(mut run) = pipeline.finished_run()? else { continue };
+            if run.outcome == RunOutcome::Failed && self.failed_only_on_review_triage(&run.head_sha, pipeline.id)? {
+                run.outcome = RunOutcome::Passed;
+            }
+            finished.push(run);
+        }
+        Ok(finished)
     }
 
     /// Returns no runs: GitLab runs triage in `.gitlab-ci.yml` pipelines, whose jobs the adapter does not read yet.

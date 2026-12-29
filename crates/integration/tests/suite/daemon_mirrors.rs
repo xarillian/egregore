@@ -753,6 +753,7 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
         ("GET", "/api/v4/projects/group%2Fapp/pipelines?sha=sha-8&per_page=20") => (
             200,
             serde_json::json!([{
+                "id": 1,
                 "status": "success",
                 "web_url": "https://gitlab.example/p/1",
                 "created_at": "2026-12-07T00:00:00Z"
@@ -817,7 +818,7 @@ fn gitlab_with_closed_claimed_issue(req: &support::RecordedRequest) -> (u16, Str
     match (req.method.as_str(), path) {
         ("GET", p) if p.starts_with("/pipelines?") => (
             200,
-            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }])
+            serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }])
                 .to_string(),
         ),
         ("GET", "/issues?state=closed&labels=egregore%3Ain-progress&per_page=100") => (

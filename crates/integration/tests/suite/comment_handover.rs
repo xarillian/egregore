@@ -487,7 +487,7 @@ fn gitlab() -> TestResult<MockServer> {
         }
         ("GET", p) if p.contains("/pipelines?") => (
             200,
-            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T10:00:00Z" }]).to_string(),
+            serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T10:00:00Z" }]).to_string(),
         ),
         ("GET", "/api/v4/projects/acme%2Fapp/merge_requests/8/discussions?per_page=100&page=1") => (
             200,

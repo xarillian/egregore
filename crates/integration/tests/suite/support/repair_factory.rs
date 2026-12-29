@@ -15,6 +15,7 @@ use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{
     CodeForge, IssueId, IssueTracker, LedgerStore, PullRequestOrigin, RepoId, WorktreeManager,
 };
+use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
@@ -27,6 +28,8 @@ use super::{
 pub(crate) const NOW: u64 = 1_796_385_600;
 const FAILED_AT: &str = "2026-12-04T11:40:00Z";
 pub(crate) const HEAD_SHA: &str = "sha-red-ci";
+/// Why review triage holds a head, as the `Review triage` status on GitLab says it.
+pub(crate) const HOLD: &str = "Classifier held diff";
 pub(crate) const RUN_URL: &str = "https://github.com/acme/app/actions/runs/47";
 
 /// A live terminal the fake `hc` lists: its address, working directory, agent status, and the fingerprint it carries.
@@ -88,6 +91,8 @@ struct Served {
     issues: Vec<FakeIssue>,
     filter_query: FilterQuery,
     job_logs: JobLogs,
+    /// The jobs and commit statuses that failed the pipeline of every GitLab merge request.
+    failed_jobs: Vec<&'static str>,
 }
 
 type SharedServed = Arc<Mutex<Served>>;
@@ -154,6 +159,7 @@ impl Factory {
             issues,
             filter_query: FilterQuery::Answers,
             job_logs: JobLogs::Served,
+            failed_jobs: vec!["test"],
         }));
         let server = match forge {
             Forge::GitHub => github(&served)?,
@@ -190,6 +196,10 @@ impl Factory {
 
     pub(crate) fn fail_job_logs(&self) {
         lock(&self.served).job_logs = JobLogs::Failing;
+    }
+
+    pub(crate) fn fail_gitlab_jobs(&self, names: &[&'static str]) {
+        lock(&self.served).failed_jobs = names.to_vec();
     }
 
     pub(crate) fn answer_filter_queries(&self, filter_query: FilterQuery) {
@@ -451,11 +461,18 @@ fn gitlab(served: &SharedServed) -> std::io::Result<MockServer> {
         }
         ("GET", p) if p.contains(&format!("/pipelines?sha={HEAD_SHA}")) => (
             200,
-            serde_json::json!([{ "status": "failed", "web_url": RUN_URL, "created_at": FAILED_AT, "name": "CI" }]).to_string(),
+            serde_json::json!([{ "id": 1, "status": "failed", "web_url": RUN_URL, "created_at": FAILED_AT, "name": "CI" }]).to_string(),
         ),
+        ("GET", p) if p.starts_with("/projects/acme%2Fapp/merge_requests/") && p.ends_with("/approvals") => {
+            (200, r#"{"approved_by":[]}"#.to_owned())
+        }
+        ("GET", p) if p.contains("/statuses?pipeline_id=1&") => (200, failed_statuses(served.failed_jobs.iter())),
+        ("GET", p) if p.contains("/statuses?name=Review%20triage") => {
+            (200, failed_statuses(served.failed_jobs.iter().filter(|name| **name == REVIEW_TRIAGE)))
+        }
         ("GET", p) if p.contains("/pipelines?") => (
             200,
-            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
+            serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
                 .to_string(),
         ),
         ("GET", p)
@@ -467,15 +484,30 @@ fn gitlab(served: &SharedServed) -> std::io::Result<MockServer> {
         {
             (200, "[]".to_owned())
         }
+        ("GET", p) => {
+            let asked = |pr: &&ServedPullRequest| p == format!("/projects/acme%2Fapp/merge_requests/{}", pr.number);
+            let one = served.pull_requests.iter().find(asked).map(gitlab_merge_request);
+            one.map_or_else(|| (404, "{}".to_owned()), |merge_request| (200, merge_request.to_string()))
+        }
         _ => (404, "{}".to_owned()),
     }
     })
+}
+
+fn failed_statuses<'a>(names: impl Iterator<Item = &'a &'static str>) -> String {
+    let failed = |name| {
+        serde_json::json!({
+            "id": 1, "name": name, "status": "failed", "description": HOLD, "created_at": FAILED_AT
+        })
+    };
+    names.map(failed).collect::<serde_json::Value>().to_string()
 }
 
 fn gitlab_merge_request(pr: &ServedPullRequest) -> serde_json::Value {
     serde_json::json!({
         "iid": pr.number,
         "title": format!("Fix #{}", pr.number),
+        "author": { "username": "servitor" },
         "description": pr.body,
         "sha": HEAD_SHA,
         "source_branch": pr.head_ref,
