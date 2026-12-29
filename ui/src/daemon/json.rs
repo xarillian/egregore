@@ -1,9 +1,10 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
     AgentCounts, AllowanceLimit, Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState,
-    EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, Message,
-    NodeMembership, NodePlacement, PollingUndo, RankedThread, RequestedFile, Result, RoleTokens, ThreadDetail,
-    ThreadSummary, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkQuestion, WorkSpec,
+    EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState,
+    MergedPullRequest, Message, NodeMembership, NodePlacement, PollingUndo, RankedThread, RequestedFile, Result,
+    RoleTokens, ThreadDetail, ThreadSummary, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkQuestion,
+    WorkSpec,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -56,6 +57,8 @@ pub(super) fn inbox(feed: &[RankedThread]) -> Value {
             let mut thread = summary(&ranked.summary);
             thread["replies"] = json!(ranked.summary.reply_count);
             thread["read_at"] = json!(ranked.read_at.map(millis));
+            thread["pinned"] = json!(ranked.pinned.is_present());
+            thread["dismissed_at"] = json!(ranked.dismissed_at.map(millis));
             thread
         })
         .collect()
@@ -244,6 +247,22 @@ fn work_change(change: &WorkChange) -> Value {
         "new": change.new,
         "reason": change.reason,
     })
+}
+
+/// Returns the merged pull requests in the daemon's order.
+pub(super) fn merged(pull_requests: &[MergedPullRequest]) -> Value {
+    pull_requests
+        .iter()
+        .map(|merged| {
+            json!({
+                "project": merged.project,
+                "number": merged.number,
+                "title": merged.title,
+                "url": merged.url,
+                "merged_at": millis(merged.merged_at),
+            })
+        })
+        .collect()
 }
 
 /// Returns one project's graph, with each edge naming its issues by key.

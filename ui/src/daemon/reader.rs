@@ -13,8 +13,8 @@ use capnp::capability::FromClientHook;
 use egregore_client::{
     AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, Result, ThreadDetail,
     ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread,
-    rpc_graph_snapshot, rpc_polling_undo, rpc_ranked_feed, rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers,
-    rpc_work, rpc_work_item, swarm_capnp as sc,
+    rpc_graph_snapshot, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed, rpc_swarm_snapshot, rpc_usage,
+    rpc_waiting_answers, rpc_work, rpc_work_item, swarm_capnp as sc,
 };
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -133,7 +133,9 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
         let mut silent = None;
         for key in &keys {
             let read = match (&silent, key) {
-                (_, Key::State | Key::Work | Key::WorkItem(_) | Key::Graph(_) | Key::Usage) => continue,
+                (_, Key::State | Key::Work | Key::WorkItem(_) | Key::Graph(_) | Key::Merged(_) | Key::Usage) => {
+                    continue;
+                }
                 (Some(failure), _) => Err(Failure::clone(failure)),
                 (None, Key::Waiting) => {
                     let held = board.call(async |client| rpc_waiting_answers(&client).await).await;
@@ -175,6 +177,7 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
                 (Key::Work, None) => factory.call(async |client| work(&client).await).await,
                 (Key::WorkItem(id), None) => factory.call(async |client| work_item(&client, id).await).await,
                 (Key::Graph(project), None) => factory.call(async |client| graph(&client, project).await).await,
+                (Key::Merged(count), None) => factory.call(async |client| merged(&client, *count).await).await,
                 (Key::Usage, None) => factory.call(async |client| usage(&client).await).await,
             };
             silent = unanswered(&read);
@@ -199,6 +202,10 @@ async fn work_item(client: &fc::factory_service::Client, id: &str) -> Result<Val
 
 async fn graph(client: &fc::factory_service::Client, project: &str) -> Result<Value> {
     Ok(rpc_graph_snapshot(client, project).await?.as_ref().map_or(Value::Null, json::graph))
+}
+
+async fn merged(client: &fc::factory_service::Client, count: u32) -> Result<Value> {
+    Ok(json::merged(&rpc_merged_pull_requests(client, count).await?))
 }
 
 async fn usage(client: &fc::factory_service::Client) -> Result<Value> {
