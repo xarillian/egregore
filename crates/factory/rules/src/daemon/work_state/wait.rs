@@ -31,10 +31,10 @@ impl Wait {
 
 /// Returns the conditions `waits` read as while the daemon is in `polling`, in the order of the waits.
 pub(super) fn resolved(waits: Vec<Wait>, polling: DaemonPollingState) -> Vec<Condition> {
-    let read = |wait| match (wait, polling) {
-        (Wait::Now(condition), _) => Some(condition),
-        (Wait::Due(working), DaemonPollingState::Polling) => working,
-        (Wait::Due(_), DaemonPollingState::Paused) => Some(Condition::PollingPaused),
+    let read = |wait| match wait {
+        Wait::Now(condition) => Some(condition),
+        Wait::Due(_) if polling.stands_by() => Some(Condition::PollingPaused),
+        Wait::Due(working) => working,
     };
     waits.into_iter().filter_map(read).collect()
 }

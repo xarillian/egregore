@@ -585,7 +585,8 @@ impl Built {
                 | MessagePurpose::StackSettled(_)
                 | MessagePurpose::BranchUpdated(_)
                 | MessagePurpose::Verdict(_)
-                | MessagePurpose::BoardMail(_) => None,
+                | MessagePurpose::BoardMail(_)
+                | MessagePurpose::Continue(_) => None,
             },
             Effect::ClaimIssue { issue_id } | Effect::TriageIssue { issue_id } => {
                 Some((number(issue_id), Action::Claim))
@@ -666,7 +667,7 @@ struct Planned {
 impl Planned {
     /// Returns whether the state allows the action while the daemon polls, and says it waits for a resume while paused.
     fn agrees(&self) -> bool {
-        self.action.is_allowed_by(&self.state) && self.state.paused_conditions.contains(&Condition::PollingPaused)
+        self.action.is_allowed_by(&self.state) && self.state.standby_conditions.contains(&Condition::PollingPaused)
     }
 }
 
@@ -781,7 +782,7 @@ proptest! {
     fn pausing_adds_only_the_wait_for_a_resume(setting in setting()) {
         for (number, state) in setting.build().states() {
             let Some(state) = state else { continue };
-            for condition in &state.paused_conditions {
+            for condition in &state.standby_conditions {
                 let kept = *condition == Condition::PollingPaused || state.conditions.contains(condition);
                 prop_assert!(kept, "#{number}: {condition:?} only while paused, beside {:?}", state.conditions);
             }

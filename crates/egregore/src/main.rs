@@ -61,7 +61,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Manage the factory daemon (run, pause).
+    /// Manage the factory daemon (run, pause, stop, resume, quit).
     Daemon {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
@@ -202,13 +202,16 @@ mod tests {
     }
 
     #[test]
-    fn daemon_run_and_pause_parse() {
+    fn daemon_state_commands_parse() {
         // Setup
         let cases: &[&[&str]] = &[
             &["egregore", "daemon", "run"],
             &["egregore", "daemon", "run", "--once"],
             &["egregore", "daemon", "run", "--paused"],
             &["egregore", "daemon", "pause"],
+            &["egregore", "daemon", "stop"],
+            &["egregore", "daemon", "resume", "t3"],
+            &["egregore", "daemon", "quit"],
         ];
 
         // Execute / Assert

@@ -1,6 +1,7 @@
 //! The factory as a controller the swarm supervision loop hosts. A tick is one best-effort pass over the projects. A
 //! rest waits for the next pass and wakes early when a slot frees or a harness cooldown ends. While no harness can start
-//! an agent, a rest holds off every pass until one can. While polling is paused, the controller only observes.
+//! an agent, a rest holds off every pass until one can. While polling is paused, the controller only observes, and
+//! while it is stopped, it also asks working agents to stop.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -23,6 +24,7 @@ use super::{
     update_sleep_inhibitor, wait_for_next_pass,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
+use crate::stop::ask_agents_to_stop;
 
 /// Timing, clock, digest, and stderr hooks for [`FactoryController`].
 pub struct ControllerOptions<N, D, W> {
@@ -58,8 +60,11 @@ pub struct FactoryController<'a, N, D, W> {
     warned_states: BTreeSet<UnknownAgentState>,
     /// When polling starts again, while no harness can start an agent.
     held_until: Option<u64>,
-    /// When a paused controller observes again, one interval after the last pass or observation.
+    /// When a paused or stopped controller observes again, one interval after the last pass or observation.
     next_observation_at: u64,
+    /// When a stopped controller next asks working agents to stop. Repeated sweeps reach an agent that a pass launched
+    /// or messaged as the stop landed, one whose terminal refused the message, and one that woke by itself.
+    next_stop_sweep_at: u64,
 }
 
 impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
@@ -99,6 +104,7 @@ impl<'a, N, D, W> FactoryController<'a, N, D, W> {
             warned_states: BTreeSet::new(),
             held_until: None,
             next_observation_at: 0,
+            next_stop_sweep_at: 0,
         }
     }
 }
@@ -142,15 +148,45 @@ where
         log_loop_failure(&log, &mut options.stderr, call, error);
     }
 
-    /// Holds off passes until `until`, unless the operator has paused polling, which already does.
+    /// Holds off passes until `until`, unless the operator has paused or stopped polling, which already does.
     fn hold(&mut self, until: u64) {
         match self.deps.ledger.daemon_polling_state() {
-            Ok(DaemonPollingState::Paused) => return,
+            Ok(DaemonPollingState::Paused | DaemonPollingState::Stopped) => return,
             Ok(DaemonPollingState::Polling) => {}
             Err(err) => self.log_failure("read daemon polling state", &err),
         }
         self.held_until = Some(until);
         record_or_stderr(self.deps.log, &mut self.options.stderr, &DaemonEvent::PollingStopped { until });
+    }
+
+    /// Asks working agents to stop, when polling is stopped and a sweep is due. Sweeps are a poll step apart, since
+    /// each one lists the terminals.
+    fn ask_to_stop_when_due(&mut self) {
+        match self.deps.ledger.daemon_polling_state() {
+            Ok(DaemonPollingState::Stopped) => {}
+            Ok(DaemonPollingState::Polling | DaemonPollingState::Paused) => return,
+            Err(err) => return self.log_failure("read daemon polling state", &err),
+        }
+        let now = (self.options.now_epoch_secs)();
+        if now < self.next_stop_sweep_at {
+            return;
+        }
+        if let Err(err) = ask_agents_to_stop(self.deps.launcher, self.deps.ledger, self.deps.log, now) {
+            self.log_failure("ask agents to stop", &err);
+        }
+        self.next_stop_sweep_at = now.saturating_add(self.options.poll_step.as_secs());
+    }
+
+    /// Observes the projects when an observation is due.
+    fn observe_when_due(&mut self) {
+        let now = (self.options.now_epoch_secs)();
+        if now < self.next_observation_at {
+            return;
+        }
+        self.observe(now);
+        // Wait a full interval after a failed read too.
+        let interval = self.options.interval(self.projects.config());
+        self.next_observation_at = (self.options.now_epoch_secs)().saturating_add(interval.as_secs());
     }
 
     /// Observes the projects as of `now`. It leaves the machine config and manifests as the last pass read them, since
@@ -299,31 +335,28 @@ where
     }
 
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
-        // The operator's pause now decides when polling starts, and the resume line marks it.
+        // The operator's pause or stop now decides when polling starts, and the resume line marks it.
         self.held_until = None;
         let Self { deps, options, .. } = self;
-        match state {
-            DaemonPollingState::Paused => {
-                if let Err(err) = inhibitor.release() {
-                    log_loop_failure(deps.log, &mut options.stderr, "release sleep inhibitor", &err);
-                }
-                record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonPaused);
-            }
-            DaemonPollingState::Polling => {
-                record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonResumed);
-            }
+        let event = match state {
+            DaemonPollingState::Paused => DaemonEvent::DaemonPaused,
+            DaemonPollingState::Stopped => DaemonEvent::DaemonSetToStop,
+            DaemonPollingState::Polling => DaemonEvent::DaemonResumed,
+        };
+        if state.stands_by()
+            && let Err(err) = inhibitor.release()
+        {
+            log_loop_failure(deps.log, &mut options.stderr, "release sleep inhibitor", &err);
+        }
+        record_or_stderr(deps.log, &mut options.stderr, &event);
+        if state == DaemonPollingState::Stopped {
+            self.next_stop_sweep_at = 0;
         }
     }
 
-    fn observe_when_due(&mut self) {
-        let now = (self.options.now_epoch_secs)();
-        if now < self.next_observation_at {
-            return;
-        }
-        self.observe(now);
-        // Wait a full interval after a failed read too.
-        let interval = self.options.interval(self.projects.config());
-        self.next_observation_at = (self.options.now_epoch_secs)().saturating_add(interval.as_secs());
+    fn stand_by(&mut self) {
+        self.ask_to_stop_when_due();
+        self.observe_when_due();
     }
 }
 

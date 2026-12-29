@@ -164,6 +164,8 @@ interface IssueDesk {
   submitSpec @0 (repo :Text, issue :Text, spec :Text) -> (issue :Text);
   blockSpec @1 (repo :Text, issue :Text, reason :Text) -> (issue :Text);
   resolveIssue @2 (repo :Text, issue :Text, comment :Text) -> (issue :Text);
+  # Whether this servitor is asked to stop, so its stop hook lets its turn end with work unfinished.
+  stopAsked @3 () -> (asked :Bool);
 }
 
 interface FactoryService {

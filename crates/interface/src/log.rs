@@ -34,7 +34,8 @@ impl LogLine {
             LogTone::Quiet => Tone::Quiet,
             LogTone::Warning => Tone::Warning,
         };
-        let text = if record.verb == "paused" && record.tone == LogTone::Plain {
+        let standing_by = matches!(record.verb.as_str(), "paused" | "stopped") && record.tone == LogTone::Plain;
+        let text = if standing_by {
             // The daemon log's sentence names `egregore daemon run`, which the interface's r key stands in for.
             TO_POLL.to_owned()
         } else {

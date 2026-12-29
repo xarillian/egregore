@@ -2,7 +2,7 @@
 //!
 //! Each check on one issue lives with the reconciler that acts on it and returns the [`Condition`] that holds the work,
 //! or nothing. The reconcilers act when it returns nothing, and [`state_of`] reports what it returns. While the daemon
-//! is not polling, work that nothing holds waits for the operator to resume instead.
+//! stands by, paused or stopped, work that nothing holds waits for the operator to resume instead.
 
 mod condition;
 mod resume;
@@ -48,8 +48,8 @@ pub struct WorkState {
     /// What it waits for while the daemon polls, ordered by who it waits on. A queued issue with none is the next
     /// dispatch.
     pub conditions: Vec<Condition>,
-    /// What it waits for while the daemon is paused: work that nothing else holds waits for a resume instead.
-    pub paused_conditions: Vec<Condition>,
+    /// What it waits for while the daemon stands by: work that nothing else holds waits for a resume instead.
+    pub standby_conditions: Vec<Condition>,
     /// The open pull request of an issue at [`Step::PullRequest`].
     pub pull_request: Option<u64>,
 }
@@ -58,10 +58,7 @@ impl WorkState {
     /// Returns what the issue waits for while the daemon is in `polling`.
     #[must_use]
     pub fn conditions_while(&self, polling: DaemonPollingState) -> &[Condition] {
-        match polling {
-            DaemonPollingState::Polling => &self.conditions,
-            DaemonPollingState::Paused => &self.paused_conditions,
-        }
+        if polling.stands_by() { &self.standby_conditions } else { &self.conditions }
     }
 }
 
@@ -226,8 +223,8 @@ impl<'p, 'w> Pass<'p, 'w> {
         let resumed = self.resume_work.includes(repo, issue, issues.pull_requests.get(issue).copied());
         waits.extend(resumed.then_some(Wait::Due(None)));
         let conditions = ordered(resolved(waits.clone(), DaemonPollingState::Polling));
-        let paused_conditions = ordered(resolved(waits, DaemonPollingState::Paused));
-        Some(WorkState { step, conditions, paused_conditions, pull_request })
+        let standby_conditions = ordered(resolved(waits, DaemonPollingState::Paused));
+        Some(WorkState { step, conditions, standby_conditions, pull_request })
     }
 
     fn queued_waits(&self, project: &ProjectWorld, issue: &QueuedIssue) -> Vec<Wait> {

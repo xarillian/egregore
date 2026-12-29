@@ -30,6 +30,8 @@ use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
 use super::listing::entry;
+use crate::issue_desk::ask_stop_asked;
+use crate::rpc::agent_socket;
 use crate::wiring::{decision_model, lint_fallback, manifest_defaults};
 
 #[derive(Subcommand)]
@@ -421,10 +423,7 @@ fn hook_verdict(
             run_preflight(&directory, &config, &body, branch, None, ModelAttribution::from_env(), &lints)
         }
         HookEvent::Stop => match root {
-            Some(root) if !extract_already_sent_back(harness, &payload) => {
-                let config = ProjectConfig::load_from_repo(root)?;
-                run_stop(root, &config.verify_cmd, &config.default_branch)?
-            }
+            Some(root) if !extract_already_sent_back(harness, &payload) => stop_verdict(root)?,
             _ => HookVerdict::Allow,
         },
         HookEvent::Secrets => secrets_verdict(harness, &payload),
@@ -432,6 +431,37 @@ fn hook_verdict(
         HookEvent::Filter | HookEvent::Herdr | HookEvent::Mending => HookVerdict::Allow,
     };
     Ok(verdict)
+}
+
+/// Runs the project's checks before the agent ends its turn. A servitor that was asked to stop ends it unchecked,
+/// since its work is unfinished. Its next turn end after it continues runs the checks.
+fn stop_verdict(root: &Path) -> Result<HookVerdict> {
+    if stop_asked()? {
+        return Ok(HookVerdict::Allow);
+    }
+    let config = ProjectConfig::load_from_repo(root)?;
+    let verdict = run_stop(root, &config.verify_cmd, &config.default_branch)?;
+    // Ask again, since a stop request can arrive while the checks run.
+    if matches!(verdict, HookVerdict::Refuse(_)) && stop_asked()? {
+        return Ok(HookVerdict::Allow);
+    }
+    Ok(verdict)
+}
+
+/// Returns whether the daemon asked the agent this hook runs in to stop. Without an agent socket, or when the daemon
+/// cannot say, it returns `false`, so the checks run.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] if stderr cannot take the warning that the daemon could not say.
+fn stop_asked() -> Result<bool> {
+    let Some(socket) = agent_socket() else {
+        return Ok(false);
+    };
+    ask_stop_asked(&socket).or_else(|err| {
+        writeln!(io::stderr().lock(), "egregore: {err}, so the checks run")?;
+        Ok(false)
+    })
 }
 
 /// Returns the text of `file`, or else the payload's string field `key`.

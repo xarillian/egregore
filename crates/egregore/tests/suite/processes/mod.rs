@@ -70,6 +70,11 @@ impl Daemon {
         self.wait_for_listings(listed + 1)
     }
 
+    /// Returns the path of the daemon's `divining.sock`.
+    pub(crate) fn divining_socket(&self) -> PathBuf {
+        self.home.join(".run/egregore/divining.sock")
+    }
+
     /// Returns the path of the database the daemon opens.
     pub(crate) fn database(&self) -> PathBuf {
         self.home.join("ledger.db")
@@ -93,6 +98,14 @@ impl Daemon {
     pub(crate) fn wait_for_lines(&self, text: &str, count: usize) -> io::Result<()> {
         let appeared = wait_until(PATIENCE, || self.lines(text) >= count);
         appeared.then_some(()).ok_or_else(|| io::Error::other(format!("daemon.log has no {count} lines with `{text}`")))
+    }
+
+    /// Ends the daemon as `kill -9` does, with no chance to finish anything.
+    pub(crate) fn kill(&mut self) -> io::Result<()> {
+        let mut process = self.process.take().ok_or_else(|| io::Error::other("no daemon runs"))?;
+        process.kill()?;
+        process.wait()?;
+        Ok(())
     }
 
     /// Asks the daemon to stop and returns whether it exited cleanly.

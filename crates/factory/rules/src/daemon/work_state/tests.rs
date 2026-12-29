@@ -298,7 +298,7 @@ impl Scene {
     /// Returns the state of issue #5 without what it waits for while paused, which [`Scene::paused`] reads.
     fn state_at(&self, now_epoch_secs: u64) -> Option<WorkState> {
         let state = self.full_state_at(now_epoch_secs)?;
-        Some(WorkState { paused_conditions: Vec::new(), ..state })
+        Some(WorkState { standby_conditions: Vec::new(), ..state })
     }
 
     fn full_state_at(&self, now_epoch_secs: u64) -> Option<WorkState> {
@@ -307,7 +307,7 @@ impl Scene {
 
     /// Returns the conditions of issue #5 while the daemon is paused.
     fn paused(&self) -> Vec<Condition> {
-        self.full_state_at(NOW).expect("issue #5 has a state").paused_conditions
+        self.full_state_at(NOW).expect("issue #5 has a state").standby_conditions
     }
 
     fn spec_handover(&self) -> Vec<Intent> {
@@ -321,7 +321,7 @@ impl Scene {
 
 fn at(step: Step, conditions: impl IntoIterator<Item = Condition>) -> WorkState {
     let pull_request = (step == Step::PullRequest).then_some(50);
-    WorkState { step, conditions: conditions.into_iter().collect(), paused_conditions: Vec::new(), pull_request }
+    WorkState { step, conditions: conditions.into_iter().collect(), standby_conditions: Vec::new(), pull_request }
 }
 
 fn question(with: AnswerFrom) -> RequestKind {
