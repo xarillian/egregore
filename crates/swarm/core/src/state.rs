@@ -108,7 +108,8 @@ impl InMemorySwarmState {
     /// Changes the polling state to `to` so that the change can be undone, and returns what to undo. Pause and Stop
     /// apply at once, and Play waits for [`Self::end_polling_undo`]. The change before it can no longer be undone.
     ///
-    /// Returns `None` when `to` is already in force, and drops a Play that waits.
+    /// Returns `None` when `to` is already in force, and drops a Play that waits. Returns `None` too when a Play already
+    /// waits and `to` is Play, whose undo time goes on.
     ///
     /// # Errors
     ///
@@ -123,6 +124,9 @@ impl InMemorySwarmState {
         let from = inner.polling.state;
         if from == to {
             inner.polling_undo.take_if(|undo| undo.waits());
+            return Ok(None);
+        }
+        if inner.polling_undo.is_some_and(|undo| undo.waits() && undo.to == to) {
             return Ok(None);
         }
         inner.last_polling_undo_id += 1;
@@ -161,20 +165,19 @@ impl InMemorySwarmState {
         Ok(undo)
     }
 
-    /// Ends the undo time of the change `id`, and returns whether it was a Play that is in force from now on. It ends
-    /// nothing when a later change replaced `id`, or it was undone.
+    /// Ends the undo time of the change `id`. A Play that waited is in force from now on. Nothing ends when a later
+    /// change replaced `id`, or it was undone.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
-    pub fn end_polling_undo(&self, id: u64) -> Result<bool> {
+    pub fn end_polling_undo(&self, id: u64) -> Result<()> {
         let mut inner = self.lock()?;
-        let plays = inner.take_polling_undo(id).is_some_and(|undo| undo.waits());
-        if plays {
+        if inner.take_polling_undo(id).is_some_and(|undo| undo.waits()) {
             inner.poll(DaemonPollingState::Polling);
         }
         drop(inner);
-        Ok(plays)
+        Ok(())
     }
 
     /// Returns when the usage limit of the aeon in `terminal` ends, or `None` when it shows none at `now_epoch_secs`.
@@ -343,7 +346,7 @@ pub(crate) mod tests {
                     Step::Set(to) => state.set_polling_state(to).expect("set"),
                     Step::Change(to) => drop(state.change_polling(to, 10, 10).expect("change")),
                     Step::Undo(id) => drop(state.undo_polling(id)),
-                    Step::End(id) => drop(state.end_polling_undo(id).expect("end")),
+                    Step::End(id) => state.end_polling_undo(id).expect("end"),
                 }
 
                 // Assert
@@ -358,6 +361,21 @@ pub(crate) mod tests {
                 prop_assert_eq!(started, may_start && before != DaemonPollingState::Polling, "{:?}", step);
             }
         }
+    }
+
+    #[test]
+    fn a_second_play_neither_replaces_nor_extends_the_one_that_waits() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        let play = state.change_polling(DaemonPollingState::Polling, 10, 10).expect("play");
+
+        // Execute
+        let again = state.change_polling(DaemonPollingState::Polling, 20, 10).expect("play again");
+
+        // Assert
+        assert_eq!(again, None);
+        assert_eq!(state.polling_undo().expect("waiting"), (DaemonPollingState::Paused, play));
     }
 
     #[test]

@@ -8,31 +8,37 @@ use egregore_contracts::{DaemonPollingState, PollingUndo};
 
 use crate::handle::SwarmHandle;
 
-/// Changes the polling state to `to`, and returns the id that undoes it. Returns `None` when `to` is already in force.
-/// It runs on a `LocalSet`, whose task ends the undo time.
+/// Changes the polling state to `to`, and returns the id that undoes it. Returns `None` when `to` is already in force or
+/// a Play already waits. It runs on a `LocalSet`, whose task ends the undo time.
 pub(crate) fn change(handle: &SwarmHandle, to: DaemonPollingState) -> Result<Option<u64>> {
+    // Report first here and below: when the report fails, the state stays as it was, and the operator can try again.
+    if to != DaemonPollingState::Polling && to != handle.state.polling_state()? {
+        handle.report_polling(to, (handle.now_epoch_secs)())?;
+    }
     let undo_time = (handle.undo_time)();
     let undo_ms = u64::try_from(undo_time.as_millis()).unwrap_or(u64::MAX);
     let Some(change) = handle.state.change_polling(to, now_ms().saturating_add(undo_ms), undo_ms)? else {
         return Ok(None);
     };
     start_timer(handle.clone(), change.id, undo_time);
-    if !change.waits() {
-        handle.report_polling(to, (handle.now_epoch_secs)())?;
-    }
     Ok(Some(change.id))
 }
 
 /// Undoes the change `id`. Returns the epoch second since when asked agents have to be told to continue, or `None` when
 /// the undo leaves no agent waiting: back in Play, the daemon's next pass tells them.
 pub(crate) fn undo(handle: &SwarmHandle, id: u64) -> Result<Option<u64>> {
-    let undone = handle.state.undo_polling(id)?;
-    if undone.waits() {
-        return Ok(None);
+    if let Some(applied) = pending(handle, id)?.filter(|change| !change.waits()) {
+        handle.report_polling(applied.from, (handle.now_epoch_secs)())?;
     }
-    handle.report_polling(undone.from, (handle.now_epoch_secs)())?;
+    let undone = handle.state.undo_polling(id)?;
     let stop_from_pause = (undone.from, undone.to) == (DaemonPollingState::Paused, DaemonPollingState::Stopped);
     Ok(stop_from_pause.then(|| changed_at_secs(&undone)))
+}
+
+/// Returns the change `id` if it can still be undone.
+fn pending(handle: &SwarmHandle, id: u64) -> Result<Option<PollingUndo>> {
+    let (_, undo) = handle.state.polling_undo()?;
+    Ok(undo.filter(|undo| undo.id == id))
 }
 
 /// Tells each agent with an open stop request from `asked_since` or later to continue, on the blocking pool. It logs
@@ -50,6 +56,10 @@ fn resume_agents_asked_since(handle: &SwarmHandle, asked_since: u64) -> Result<(
         return Ok(());
     };
     for request in (handle.stop_requests)()? {
+        // A new Stop keeps the agents that this loop has not reached.
+        if handle.state.polling_state()? == DaemonPollingState::Stopped {
+            return Ok(());
+        }
         if request.is_open()
             && request.asked_at >= asked_since
             && let Err(error) = resume(&request.terminal)
@@ -70,10 +80,14 @@ fn start_timer(handle: SwarmHandle, id: u64, undo_time: Duration) {
 }
 
 fn end_undo_time(handle: &SwarmHandle, id: u64) -> Result<()> {
-    if handle.state.end_polling_undo(id)? {
-        handle.report_polling(DaemonPollingState::Polling, (handle.now_epoch_secs)())?;
+    if let Some(play) = pending(handle, id)?.filter(PollingUndo::waits)
+        && let Err(error) = handle.report_polling(play.to, (handle.now_epoch_secs)())
+    {
+        // Drop the Play, so that the operator can press it again.
+        handle.state.set_polling_state(play.from)?;
+        return Err(error);
     }
-    Ok(())
+    handle.state.end_polling_undo(id)
 }
 
 const fn changed_at_secs(change: &PollingUndo) -> u64 {
@@ -86,6 +100,8 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::Relaxed;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -325,14 +341,75 @@ mod tests {
         handle.on_polling_change = Some(Arc::new(|_, _| Err(Error::Config("the ledger is locked".to_owned()))));
 
         // Execute
-        served(handle, async |service| {
+        let left = served(handle, async |service| {
             rpc_change_polling(&service, POLLING).await.expect("play");
             after(UNDO_TIME).await;
+            rpc_polling_undo(&service).await.expect("left")
         })
         .await;
 
         // Assert
+        assert_eq!(left, (PAUSED, None));
         assert_eq!(heard.lock().expect("heard").failures, ["start polling: Configuration error: the ledger is locked"]);
+    }
+
+    #[tokio::test]
+    async fn a_change_or_undo_that_cannot_be_stored_leaves_the_state_as_it_was_and_succeeds_when_tried_again() {
+        // Setup
+        let (mut handle, _) = daemon(POLLING, NEVER, Vec::new());
+        let locked = Arc::new(AtomicBool::new(true));
+        let ledger = Arc::clone(&locked);
+        handle.on_polling_change = Some(Arc::new(move |_, _| {
+            if ledger.load(Relaxed) { Err(Error::Config("the ledger is locked".to_owned())) } else { Ok(()) }
+        }));
+
+        // Execute
+        let states = served(handle, async |service| {
+            rpc_change_polling(&service, PAUSED).await.expect_err("locked");
+            let refused = rpc_polling_undo(&service).await.expect("refused");
+            locked.store(false, Relaxed);
+            let id = rpc_change_polling(&service, PAUSED).await.expect("pause").expect("changed");
+            locked.store(true, Relaxed);
+            rpc_undo_polling(&service, id).await.expect_err("locked");
+            let kept = rpc_polling_state(&service).await.expect("kept");
+            locked.store(false, Relaxed);
+            rpc_undo_polling(&service, id).await.expect("undo");
+            (refused, kept, rpc_polling_state(&service).await.expect("undone"))
+        })
+        .await;
+
+        // Assert
+        assert_eq!(states, ((POLLING, None), PAUSED, POLLING));
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_the_messages_of_an_undo_keeps_the_agents_that_were_not_told_yet() {
+        // Setup
+        let asked = now_ms() / 1_000 + 60;
+        let request = |terminal: &str| StopRequest {
+            terminal: terminal.to_owned(),
+            agent: terminal.to_owned(),
+            asked_at: asked,
+            resumed_at: None,
+        };
+        let (mut handle, _) = daemon(PAUSED, NEVER, vec![request("t-1"), request("t-2")]);
+        let (told, state) = (Arc::new(Mutex::new(Vec::new())), handle.state.clone());
+        let hears = Arc::clone(&told);
+        handle.resume_agent = Some(Arc::new(move |agent| {
+            hears.lock().map_err(poisoned)?.push(agent.to_owned());
+            state.set_polling_state(STOPPED)
+        }));
+
+        // Execute
+        served(handle, async |service| {
+            let id = rpc_change_polling(&service, STOPPED).await.expect("stop").expect("changed");
+            rpc_undo_polling(&service, id).await.expect("undo");
+            after(Duration::ZERO).await;
+        })
+        .await;
+
+        // Assert
+        assert_eq!(*told.lock().expect("told"), ["t-1"]);
     }
 
     #[tokio::test]
