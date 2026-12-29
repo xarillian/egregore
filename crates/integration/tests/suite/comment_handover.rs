@@ -69,7 +69,7 @@ impl Factory {
         if matches!(forge, Forge::GitLab) {
             repo.write(
                 ".agents/egregore.toml",
-                "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+                "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n\n[review]\nruns = \"ci\"\n",
             )?;
         }
         repo.write("README.md", "ok\n")?;
@@ -165,6 +165,7 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?;
         Ok(())

@@ -3,6 +3,7 @@
 use std::env;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use capnp::capability::FromClientHook;
 use egregore_contracts::error::{Error, Result};
@@ -45,6 +46,23 @@ pub(crate) fn call_if_live<C: FromClientHook, T>(
         };
         disconnect_after(connection, op(service).await).await.map(Some)
     })?
+}
+
+/// Runs `op` as [`call_if_live`] does, and gives up when it takes longer than `limit`.
+///
+/// # Errors
+///
+/// Returns the errors of [`call_if_live`], and [`Error::Config`] when `op` takes longer than `limit`.
+pub(crate) fn call_if_live_within<C: FromClientHook, T>(
+    socket: &Path,
+    limit: Duration,
+    op: impl AsyncFnOnce(C) -> Result<T>,
+) -> Result<Option<T>> {
+    call_if_live(socket, async |service| {
+        tokio::time::timeout(limit, op(service)).await.map_err(|_elapsed| {
+            Error::Config(format!("the daemon at {} gave no answer within {limit:?}", socket.display()))
+        })?
+    })
 }
 
 fn block_on_local<F: Future>(session: F) -> Result<F::Output> {

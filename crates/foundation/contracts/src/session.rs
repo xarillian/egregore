@@ -1,4 +1,5 @@
-//! The issue an agent session works on, and whether it started in egregore, as the launcher tells the session hooks.
+//! The issue or archon an agent session belongs to, and whether it started in egregore, as the launcher tells the
+//! session hooks.
 
 use std::ffi::OsString;
 
@@ -7,6 +8,9 @@ use crate::xdg::BOARD_SOCKET_ENV;
 
 /// The environment variable that names the issue a launched agent works on, such as `#632`.
 pub const ISSUE_ENV: &str = "EGREGORE_ISSUE";
+
+/// The environment variable that names the archon a session belongs to, as `[archons.<name>]` spells it.
+pub const ARCHON_ENV: &str = "EGREGORE_ARCHON";
 
 /// The `TERM_PROGRAM` that egregore's window sets in each terminal it starts.
 const EGREGORE_PROGRAM: &str = "egregore";

@@ -13,7 +13,7 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
     ActivityMark, Checkout, CiFailure, CommitStatus, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest,
-    OpenRequest, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
+    OpenRequest, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict, StopRequest,
     TerminalActivity, TerminalInfo, UsageLimit,
 };
 
@@ -725,7 +725,7 @@ fn a_stop_report_says_how_the_pull_requests_ci_review_triage_and_lints_stand() {
         verdict: StatusVerdict {
             state: "failure".to_owned(),
             description: "Lints failed: comments".to_owned(),
-            creator: None,
+            source: StatusSource::Forge(None),
         },
         target_url: String::new(),
         created_at_epoch_secs: 0,

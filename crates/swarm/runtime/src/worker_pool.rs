@@ -13,6 +13,7 @@ use std::time::Duration;
 use egregore_config::context_limit::{require_pi_window, without_window_tag};
 use egregore_contracts::ContextLimit;
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::usage::AllowanceLimit;
 use egregore_harness_adapters::stdio::codec_for;
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::stdio::{StdioCodec, TurnOutcome, TurnUsage, WorkerEvent};
@@ -108,6 +109,8 @@ pub struct WorkerTurnOutput {
     pub outcome: TurnOutcome,
     pub error_text: Option<String>,
     pub rate_limit_resets_at: Option<u64>,
+    /// The limits that the harness last reported during the turn. Empty when it reported none.
+    pub allowance: Vec<AllowanceLimit>,
     pub handoff_captured: Option<HandoffCapture>,
 }
 
@@ -123,6 +126,7 @@ impl WorkerTurnOutput {
             outcome: TurnOutcome::Refused,
             error_text: Some(reason.to_string()),
             rate_limit_resets_at: None,
+            allowance: Vec::new(),
             handoff_captured: None,
         }
     }
@@ -244,6 +248,7 @@ impl CheckedOutWorker {
                 outcome: raw.outcome,
                 error_text: raw.error_text,
                 rate_limit_resets_at: raw.rate_limit_resets_at,
+                allowance: raw.allowance,
                 handoff_captured,
             }),
             worker: kept_worker,
@@ -378,6 +383,7 @@ impl WarmWorker {
             | WorkerEvent::TextDelta { .. }
             | WorkerEvent::ToolCall { .. }
             | WorkerEvent::Usage { .. }
+            | WorkerEvent::AllowanceRead { .. }
             | WorkerEvent::RateLimited { .. }
             | WorkerEvent::TurnCompleted { .. } => {}
         }
@@ -435,6 +441,7 @@ impl WarmWorker {
                 self.codec.harness().as_str()
             )),
             rate_limit_resets_at: None,
+            allowance: Vec::new(),
             stream_closed: true,
         }
     }
@@ -450,6 +457,7 @@ impl WarmWorker {
         let mut peak_context_tokens = 0_u64;
         let mut saw_rate_limit = None::<String>;
         let mut rate_limit_resets_at = None::<u64>;
+        let mut allowance = Vec::new();
         let mut deadline = time::Instant::now() + stall_after;
 
         loop {
@@ -478,6 +486,7 @@ impl WarmWorker {
                         latest_usage = usage;
                         peak_context_tokens = peak_context_tokens.max(usage.context_tokens());
                     }
+                    WorkerEvent::AllowanceRead { limits } => allowance = limits,
                     WorkerEvent::RateLimited { resets_at, detail } => {
                         saw_rate_limit = Some(detail);
                         if resets_at.is_some() {
@@ -520,6 +529,7 @@ impl WarmWorker {
                             outcome: effective_outcome,
                             error_text: effective_error,
                             rate_limit_resets_at,
+                            allowance,
                             stream_closed: false,
                         }));
                     }
@@ -550,6 +560,7 @@ impl WarmWorker {
             outcome: TurnOutcome::Error,
             error_text: Some(error_text),
             rate_limit_resets_at,
+            allowance,
             stream_closed: true,
         }))
     }
@@ -579,6 +590,7 @@ struct RawTurnResult {
     outcome: TurnOutcome,
     error_text: Option<String>,
     rate_limit_resets_at: Option<u64>,
+    allowance: Vec<AllowanceLimit>,
     stream_closed: bool,
 }
 

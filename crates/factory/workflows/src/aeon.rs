@@ -266,4 +266,37 @@ watch_minutes = 15
         }
         assert!(!section.contains("{{"), "{section}");
     }
+
+    #[test]
+    fn the_spec_review_duty_checks_the_specs_own_project_design_and_the_whole_purpose() {
+        // Setup & Execute
+        let section = rendered_section();
+
+        // Assert
+        for expected in [
+            "In the checkout of the project the spec belongs to, read its design documents",
+            "read the documents and code at the remote default branch",
+            "never judge another project's spec by them",
+            "including work that the acceptance criteria miss",
+        ] {
+            assert!(section.contains(expected), "missing {expected:?} in:\n{section}");
+        }
+    }
+
+    #[test]
+    fn the_spec_review_duty_accepts_justified_additions_and_sends_only_the_operators_choices_to_them() {
+        // Setup & Execute
+        let section = rendered_section();
+
+        // Assert
+        for expected in [
+            "Never turn a spec down for such an addition alone",
+            "Turn down an addition that serves neither",
+            "only when the choice is the operator's to make",
+            "An addition is not such a choice by itself",
+        ] {
+            assert!(section.contains(expected), "missing {expected:?} in:\n{section}");
+        }
+        assert!(!section.contains("widens scope"), "{section}");
+    }
 }

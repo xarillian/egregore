@@ -13,12 +13,12 @@ pub use view::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, TrackerKind, TriageOnFail};
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
     BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment, IssueId,
-    OpenPullRequest, PullRequestBranchState, RepoId, TerminalInfo, WatchedState,
+    OpenPullRequest, PullRequestBranchState, RepoId, StatusVerdict, TerminalInfo, WatchedState,
 };
 
 use crate::daemon::QueuedIssue;
@@ -171,6 +171,24 @@ pub enum LintRequirement {
     NotRequired,
 }
 
+/// How the maintainer released a head that the daemon's review triage held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldRelease {
+    /// By approving the head.
+    Approved,
+    /// By adding `egregore:review` to a fork pull request that waited for the label.
+    Labelled,
+}
+
+/// What the forge shows of a head that the daemon judges, apart from the verdict it stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeadReview {
+    /// The `Review triage` status on the head, whoever posted it. No decision reads it.
+    pub posted: Option<StatusVerdict>,
+    /// Read only for a head that the stored verdict holds.
+    pub release: Option<HoldRelease>,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
@@ -181,6 +199,9 @@ pub struct ProjectWorld {
     pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
     pub auto_merge: AutoMergeMode,
+    /// Where review triage runs. In the daemon, [`OpenPullRequest::review_triage`] is the verdict the ledger stores for
+    /// the head, and what the forge shows is in `head_reviews`.
+    pub review_runs: ReviewRuns,
     pub default_branch: String,
     pub forge: ForgeKind,
     pub tracker: TrackerKind,
@@ -205,9 +226,11 @@ pub struct ProjectWorld {
     pub merge_state: Observed<MergeState>,
     /// The Egregore workflow runs that finished as failed, newest first.
     pub failed_runs: Observed<Vec<FailedTriageRun>>,
-    /// `Review triage` statuses by pull request number, read after the ledger only on heads whose ready agent may not
-    /// have heard the verdict, and `Skipped` otherwise.
+    /// `Review triage` verdicts by pull request number, from the forge in CI and from the ledger in the daemon, read only
+    /// on heads whose ready agent may not have heard the verdict, and `Skipped` otherwise.
     pub triage_statuses: Observed<BTreeMap<u64, CommitStatus>>,
+    /// What the forge shows of each open pull request's head, by number, where review triage runs in the daemon.
+    pub head_reviews: Observed<BTreeMap<u64, HeadReview>>,
     /// Whether the project's merges wait for `Lints`, from its lints and `[lint] run`.
     pub lints: LintRequirement,
     /// The lint report on each open pull request head whose lints failed or hold it, by pull request number. A head

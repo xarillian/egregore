@@ -24,11 +24,11 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, HarnessLauncher as _, LedgerStore as _, RepoId};
+use egregore_factory_rules::ports::{DaemonPollingState, GitInspector, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
-    PassContext, ProjectRoster as _, launch_stop, run_once,
+    PassContext, ProjectRoster as _, ReviewTools, launch_stop, run_once,
 };
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
 use egregore_factory_workflows::time::regina_hour;
@@ -40,9 +40,10 @@ use egregore_swarm_daemon::{
     run_supervision_loop,
 };
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, SliceScopes};
+use egregore_swarm_runtime::agy_usage::agy_allowance;
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
-use egregore_swarm_runtime::dependency_graph_dir;
+use egregore_swarm_runtime::git::TimedRuleRunner;
 use egregore_swarm_runtime::herdr::{AeonPlace, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{SandboxHost, manifest_defaults_file};
 use egregore_swarm_runtime::secrets::broker::Startup;
@@ -50,14 +51,17 @@ use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataServer};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use egregore_swarm_runtime::{dependency_graph_dir, review_rules_dir};
 use egregore_swarm_server::{SwarmHandle, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
+use oneironautics::log::default_db_path;
 
 use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
 use crate::credentials::{LocalCredentials, secret, secrets_file, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
-    CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
+    CliOperator, DaemonRpcHost, Face, FaceLog, FactoryReadings, InterfaceErrors, LoopErrors, Paths, Steps, feed,
+    subscribe_logs,
 };
 use crate::issue_command::command_log;
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
@@ -67,11 +71,15 @@ use crate::operator_bridge::OperatorBridge;
 use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner, SettleServices};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
+use crate::usage_watcher::{UsageWatcher, logged_output};
 use crate::window::WindowLink;
 use crate::wiring::{
-    connect_projects, daemon_config_path, load_daemon_config, load_runnable_projects, now_epoch_secs, open_ledger,
-    resolve_ledger_path,
+    build_local_git, connect_projects, daemon_config_path, load_daemon_config, load_runnable_projects, now_epoch_secs,
+    open_ledger, resolve_ledger_path,
 };
+
+/// How long a project's `review_rules_cmd` may hold up a pass.
+const REVIEW_RULES_TIME_LIMIT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub(crate) enum DaemonAction {
@@ -394,6 +402,7 @@ fn run_foreground(
     let mirrors = InMemoryMirrorStore::new();
     let graph_registry = GraphRegistry::new();
     let work_registry = WorkRegistry::new();
+    let recent_output = Live::new(Vec::new());
     let specs = DiviningSpecStore::open(&db_path)?;
     let bridge = Live::new(OperatorBridge::from_config(daemon_cfg.notify.as_ref()));
     let db_for_polling = db_path.clone();
@@ -444,8 +453,7 @@ fn run_foreground(
         issue_config.clone(),
         bridge.clone(),
         swarm_handle,
-        graph_registry.clone(),
-        work_registry.clone(),
+        FactoryReadings { graphs: graph_registry.clone(), work: work_registry.clone(), output: recent_output.clone() },
         &shared_log,
     )?;
     startup.finish("ledger", &db_path.display().to_string())?;
@@ -515,6 +523,9 @@ fn run_foreground(
     keeper.tend(Occasion::Startup)?;
     startup.finish("strata", "checked for idle Strata servers")?;
     let judge = |project: &ProjectConfig| live.decision_model(project);
+    let clones = review_rules_dir()?;
+    let git = |forge| -> Box<dyn GitInspector> { Box::new(build_local_git(forge, config_path)) };
+    let rules = TimedRuleRunner { time_limit: REVIEW_RULES_TIME_LIMIT, output_dir: clones.clone() };
     let deps = DaemonDeps {
         worktrees: &worktrees,
         launcher: &launcher,
@@ -525,6 +536,7 @@ fn run_foreground(
         board: &specs,
         log,
         decision_model: &judge,
+        review: Some(ReviewTools { clones: &clones, git: &git, rules: &rules }),
     };
     let aeon_store = SwarmStore::open(&db_path)?;
     // Recover any turns interrupted by a previous daemon crash before evaluating persistent agents.
@@ -605,6 +617,16 @@ fn run_foreground(
                     );
                 })
             });
+            let watched_usage = scope.spawn(|| {
+                let usage = UsageWatcher { config: &slots, state: &runtime_state, output: &recent_output, log };
+                usage.watch(
+                    |since| logged_output(&default_db_path().map_err(|err| Error::Config(err.to_string()))?, since),
+                    || agy_allowance(|| !shutdown.requested()),
+                    |duration| shutdown.sleep(duration),
+                    || !shutdown.requested(),
+                    now_epoch_secs,
+                );
+            });
             let watched = startup
                 .into_interface()
                 .map(|ui| {
@@ -635,6 +657,7 @@ fn run_foreground(
                 store: &aeon_store,
                 specs: &specs,
                 ledger: &ledger,
+                runtime_state: &runtime_state,
                 persistent_runner: &mut persistent_runner,
                 structured_log: log,
                 deps: &deps,
@@ -665,6 +688,7 @@ fn run_foreground(
             if let Some(watched_stops) = watched_stops {
                 watched_stops.join().map_err(|_panic| joined("tells agents about stopped processes"))?;
             }
+            watched_usage.join().map_err(|_panic| joined("reads usage"))?;
             supervised
         }),
     };
@@ -724,6 +748,7 @@ struct SwarmAeonController<'a, C> {
     store: &'a SwarmStore,
     specs: &'a DiviningSpecStore,
     ledger: &'a SqliteLedger,
+    runtime_state: &'a InMemorySwarmState,
     persistent_runner: &'a mut PersistentRunner,
     structured_log: &'a FaceLog,
     deps: &'a DaemonDeps<'a>,
@@ -740,8 +765,7 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         {
             drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
         }
-        let routed =
-            self.persistent_runner.tick(&cfg, self.store, self.specs, self.ledger, self.deps.runtime_state, now);
+        let routed = self.persistent_runner.tick(&cfg, self.store, self.specs, self.ledger, self.runtime_state, now);
         report_routed(self.structured_log, self.deps.log, routed, now);
         self.factory.tick(inhibitor);
     }
@@ -763,7 +787,7 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
             store: self.store,
             divining: self.specs,
             ledger: self.ledger,
-            runtime_state: self.deps.runtime_state,
+            runtime_state: self.runtime_state,
         };
         let settled = self.persistent_runner.settle_turns(services, now);
         report_routed(self.structured_log, self.deps.log, settled, now);
@@ -872,7 +896,7 @@ fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path, daemon_cfg: &Daemo
     // under `target/`, has to be shown to servitors too.
     host.read_only.push(own_egregore.to_path_buf());
     // Servitors keep the same memory as the daemon and every other session.
-    if let Some(memory_dir) = oneironautics::log::default_db_path().ok().as_deref().and_then(Path::parent) {
+    if let Some(memory_dir) = default_db_path().ok().as_deref().and_then(Path::parent) {
         host.writable.push(memory_dir.to_path_buf());
     }
     Ok(host)
