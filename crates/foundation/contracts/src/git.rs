@@ -238,6 +238,8 @@ pub trait RuleRunner {
 
 #[cfg(test)]
 mod properties {
+    use std::path::{Path, PathBuf};
+
     use proptest::prelude::*;
 
     use super::{ChangeDiff, ChangeSize, changed_lines};
@@ -291,12 +293,16 @@ mod properties {
         }
 
         #[test]
-        fn keeping_paths_leaves_every_accepted_section_unchanged_and_in_order(
+        fn keeping_paths_leaves_every_accepted_section_and_generated_path_unchanged_and_in_order(
+            generated in prop::collection::vec("(src|docs)/[a-z]{1,8}", 0..8),
             sections in prop::collection::vec(prop_oneof![file_section("src/[a-z]{1,8}"), file_section("docs/[a-z]{1,8}")], 0..8),
         ) {
             // Setup
             let authored: String = sections.iter().map(|(section, _)| section.as_str()).collect();
-            let change = ChangeDiff { authored, generated: Vec::new() };
+            let generated: Vec<PathBuf> = generated.into_iter().map(PathBuf::from).collect();
+            let in_src = |path: &Path| path.starts_with("src");
+            let accepted_paths: Vec<PathBuf> = generated.iter().filter(|path| in_src(path)).cloned().collect();
+            let change = ChangeDiff { authored, generated };
             let accepted: String = sections
                 .iter()
                 .filter(|(section, _)| section.starts_with("diff --git a/src/"))
@@ -304,10 +310,11 @@ mod properties {
                 .collect();
 
             // Execute
-            let kept = change.keeping(|path| path.starts_with("src"));
+            let kept = change.keeping(in_src);
 
             // Assert
             prop_assert_eq!(kept.authored, accepted);
+            prop_assert_eq!(kept.generated, accepted_paths);
         }
     }
 }
