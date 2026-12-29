@@ -124,7 +124,7 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults` | table |  | Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage in CI never reads them. |
 | `defaults.ci` | table |  | When and how often the daemon repairs failed CI. |
 | `defaults.ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
-| `defaults.ci.repair_delay_minutes` | integer | `10` | Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair. |
+| `defaults.ci.repair_delay_minutes` | integer | `10` | Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon hands it to an agent to repair. |
 | `defaults.classifier` | table |  | The classifier that triages issues and pull requests. |
 | `defaults.classifier.backend` | string |  | Which classifier runs. Naming one beats the machine's `[decision] default`. Allowed: `jev`, `harness`, `none`, `local`. |
 | `defaults.classifier.command` | list of strings |  | Harness command the `harness` backend runs. |

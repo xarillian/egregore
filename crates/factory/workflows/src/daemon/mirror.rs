@@ -12,9 +12,11 @@ use egregore_factory_rules::daemon::effect::{
     AppliedEffect, EffectKey, EffectKind, conflict_subject, failed_judgement_key, handover_key, issue_subject,
     pr_subject, reapproval_new_head,
 };
+use egregore_factory_rules::daemon::failure_streak::failing_since;
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
+use egregore_factory_rules::daemon::reconciler::delayed_ci_failures;
 use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
@@ -178,6 +180,14 @@ pub fn observe_world(
             world.triage_statuses = statuses;
         }
     }
+    // Read after `[pickup]`, which decides whose repair waits.
+    if resources.includes(Resource::FailingSince) {
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let since = read_after_ledger(&view, projects, &recorded, deps, policy, read_failing_since)?;
+        for (world, since) in snapshot.projects.iter_mut().zip(since) {
+            world.failing_since = since;
+        }
+    }
     Ok(ObservedPass { snapshot, diff, ledger, previous })
 }
 
@@ -305,6 +315,27 @@ fn triage_statuses(
         }
     }
     Ok(statuses)
+}
+
+/// Reads when the consecutive CI failures of each pull request whose repair waits out the delay began. A pull request
+/// whose runs could not be read gets no entry, so its delay counts from the failure on its head.
+fn read_failing_since(
+    view: &WorldView<'_>,
+    project: &ProjectHandle<'_>,
+    world: &ProjectWorld,
+    _records: &LedgerRecords,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<BTreeMap<u64, u64>> {
+    let mut since = BTreeMap::new();
+    for (pr, failure) in delayed_ci_failures(view, world) {
+        match project.forge.finished_workflow_runs(pr, &failure.workflow_name) {
+            Ok(runs) => {
+                since.insert(pr.number, failing_since(failure, &pr.head_sha, &runs));
+            }
+            Err(err) => errors.push(("read CI run history", err)),
+        }
+    }
+    Observed::Fresh(since)
 }
 
 /// What the ledger holds of one project that its mirror thread reads.
@@ -499,6 +530,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
         triage_statuses: Observed::Skipped,
+        failing_since: Observed::Skipped,
         head_reviews: Observed::Skipped,
         lints: LintRequirement::Required,
         lint_reports: Observed::Skipped,

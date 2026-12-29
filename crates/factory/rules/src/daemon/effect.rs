@@ -58,6 +58,8 @@ pub enum EffectKind {
     Reopen,
     /// A CI repair attempt on a pull request's head.
     Repair,
+    /// The daemon logged that a CI repair waits out its delay on a pull request's head.
+    RepairWait,
     /// A pull request closed unmerged and returned its issue to implementation, counted per pull request.
     Return,
     /// The daemon judged a pull request head, or last failed to.
@@ -862,6 +864,12 @@ pub fn triage_run_key(repo: &RepoId, run_id: u64) -> EffectKey {
 #[must_use]
 pub fn triage_runs_unsupported_key(repo: &RepoId) -> EffectKey {
     EffectKey { kind: EffectKind::TriageRun, subject: repo.to_string(), event: "unsupported".to_owned() }
+}
+
+/// Returns the key recording that the daemon logged the wait before a CI repair of `head_sha` on pull request `number`.
+#[must_use]
+pub fn repair_wait_key(repo: &RepoId, number: u64, head_sha: &str) -> EffectKey {
+    EffectKey { kind: EffectKind::RepairWait, subject: pr_subject(repo, number), event: head_sha.to_owned() }
 }
 
 /// Returns the key recording when the daemon last failed to judge `head_sha`.

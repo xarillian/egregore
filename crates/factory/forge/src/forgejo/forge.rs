@@ -10,9 +10,9 @@ use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CheckSource,
     CiFailure, CiRun, ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
-    CreatedPullRequest, FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability,
-    OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment, RequiredCheck,
-    StatusVerdict, WatchedTargets,
+    CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog,
+    Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment,
+    RequiredCheck, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
@@ -139,6 +139,20 @@ impl CodeForge for ForgejoAdapter {
             .filter(|run| run.conclusion().is_some() && !run.is_triage_run())
             .max_by_key(ForgejoActionRun::created_epoch_secs);
         Ok(latest.filter(|run| run.conclusion() != Some("success")).and_then(|run| run.html_url))
+    }
+
+    /// Reads every pull request's runs, because Forgejo cannot filter them by pull request. A run names its workflow's
+    /// file and not the workflow, so the workflow is the one of the head's newest finished run, which `head_ci` reports.
+    fn finished_workflow_runs(&self, pr: &OpenPullRequest, _workflow_name: &str) -> Result<Vec<FinishedRun>> {
+        let runs = self.pull_request_runs()?;
+        let Some(on_head) = newest_finished(runs.iter().filter(|run| run.commit_sha.as_ref() == Some(&pr.head_sha)))
+        else {
+            return Ok(Vec::new());
+        };
+        runs.iter()
+            .filter(|run| run.pull_request_number() == Some(pr.number) && run.workflow_id == on_head.workflow_id)
+            .filter_map(|run| run.finished_run().transpose())
+            .collect()
     }
 
     fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
@@ -471,16 +485,9 @@ impl ForgejoAdapter {
 
     fn head_ci(&self, sha: &str) -> Result<HeadCi> {
         // Forgejo's `head_sha` filter does not match a pull request run's commit, so filter here.
-        let runs = self
-            .rest_get_optional::<ForgejoActionRuns>(&format!(
-                "{}/actions/runs?event=pull_request&limit={PAGE_SIZE}",
-                self.encoded_repo()
-            ))?
-            .unwrap_or_default();
-        let mine: Vec<&ForgejoActionRun> =
-            runs.workflow_runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
-        let completed =
-            mine.iter().filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs()).copied();
+        let runs = self.pull_request_runs()?;
+        let mine: Vec<&ForgejoActionRun> = runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
+        let completed = newest_finished(mine.iter().copied());
         let unfinished =
             mine.iter().filter(|run| run.conclusion().is_none()).max_by_key(|run| run.created_epoch_secs()).copied();
         match completed.and_then(ForgejoActionRun::conclusion) {
@@ -582,6 +589,10 @@ impl ForgejoAdapter {
             })
             .collect())
     }
+}
+
+fn newest_finished<'a>(runs: impl Iterator<Item = &'a ForgejoActionRun>) -> Option<&'a ForgejoActionRun> {
+    runs.filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs())
 }
 
 /// Returns a stable identifier for a branch protection, since Forgejo's protection carries no numeric ID.

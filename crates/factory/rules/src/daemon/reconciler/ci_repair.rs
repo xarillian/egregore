@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use crate::config::CiConfig;
 use crate::daemon::effect::{Intent, MessagePurpose};
+use crate::daemon::failure_streak::repair_starts_at;
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::repair_fingerprint::repair_fingerprint;
 use crate::daemon::roles::Role;
@@ -9,7 +9,7 @@ use crate::daemon::slots::Slots;
 use crate::daemon::work_state::{Condition, Repair, issue_of_pull_request};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::daemon::{CiRepairCandidate, FailedLints};
-use crate::ports::{CommitStatus, HeadCi, OpenPullRequest, RepoId};
+use crate::ports::{CiFailure, CommitStatus, HeadCi, OpenPullRequest, RepoId};
 use crate::triage::lints::{LINTS, is_lint_failure};
 
 use super::Reconciler;
@@ -70,23 +70,81 @@ impl Reconciler for CiRepair {
 }
 
 /// The check on a pull request's head that CI repair hands to an agent.
+#[derive(Clone)]
 struct FailedCheck {
     workflow_name: String,
     run_url: String,
     run_id: Option<u64>,
+    /// When the check failed on the current head.
     at_epoch_secs: u64,
+    /// When the consecutive failures of the check began, on this head or an earlier one.
+    failing_since_epoch_secs: u64,
     lints: Option<FailedLints>,
 }
 
-/// Returns when the repair of `failed` starts (Unix epoch seconds): once it has stood for the project's repair delay.
-fn repair_starts_at(ci: &CiConfig, failed: &FailedCheck) -> u64 {
-    failed.at_epoch_secs.saturating_add(ci.repair_delay_minutes.saturating_mul(60))
+/// CI repair that waits out the project's repair delay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingRepair {
+    pub repo: RepoId,
+    pub pr_number: u64,
+    pub head_sha: String,
+    pub workflow_name: String,
+    /// When the consecutive failures of the workflow began (Unix epoch seconds).
+    pub failing_since_epoch_secs: u64,
+    /// When the repair can start (Unix epoch seconds).
+    pub starts_at: u64,
+}
+
+/// Returns the repairs of open pull requests that only the repair delay holds.
+#[must_use]
+pub fn waiting_repairs(world: &WorldView<'_>) -> Vec<WaitingRepair> {
+    let of_project = |project| {
+        delayed_checks(world, project).into_iter().map(|(pr, failed, starts_at)| WaitingRepair {
+            repo: project.repo.clone(),
+            pr_number: pr.number,
+            head_sha: pr.head_sha.clone(),
+            workflow_name: failed.workflow_name,
+            failing_since_epoch_secs: failed.failing_since_epoch_secs,
+            starts_at,
+        })
+    };
+    world.snapshot.projects.iter().flat_map(of_project).collect()
+}
+
+/// Returns the open pull requests of `project` whose CI repair only the repair delay holds, each with the failure on
+/// its head. An earlier run of the failed workflow can start these repairs sooner.
+#[must_use]
+pub fn delayed_ci_failures<'a>(
+    world: &WorldView<'_>,
+    project: &'a ProjectWorld,
+) -> Vec<(&'a OpenPullRequest, &'a CiFailure)> {
+    let failure_of = |(pr, failed, _): (&'a OpenPullRequest, FailedCheck, u64)| match &pr.ci {
+        HeadCi::Failed(failure) if failed.lints.is_none() => Some((pr, failure)),
+        HeadCi::Failed(_) | HeadCi::Unfinished | HeadCi::Passed | HeadCi::Other(_) => None,
+    };
+    delayed_checks(world, project).into_iter().filter_map(failure_of).collect()
+}
+
+/// Returns the failed checks of `project` whose repair only the repair delay holds, with when each repair starts.
+fn delayed_checks<'a>(
+    world: &WorldView<'_>,
+    project: &'a ProjectWorld,
+) -> Vec<(&'a OpenPullRequest, FailedCheck, u64)> {
+    let busy = world.busy_branches();
+    let delayed = |pr: &'a OpenPullRequest| {
+        let failed = failed_check(world, project, pr)?.ok()?;
+        match repair_of(world, project, pr, Ok(failed.clone()), &busy) {
+            Err(Condition::CiRepairDelay { starts_at }) => Some((pr, failed, starts_at)),
+            Ok(_) | Err(_) => None,
+        }
+    };
+    project.open_prs.as_ref().into_iter().flatten().filter_map(delayed).collect()
 }
 
 /// Returns the repair `pr`'s failed lints or failed CI is due, or what holds it. `None` when neither has a failure on
 /// its head that a repair takes.
 ///
-/// A repair is due once the failure outlived the project's repair delay with no newer run, no agent works on the
+/// A repair is due once the check kept failing for the project's repair delay with no newer run, no agent works on the
 /// branch, and the head has attempts left, which failed lints and failed CI share.
 pub(crate) fn ci_repair(
     world: &WorldView<'_>,
@@ -117,7 +175,7 @@ fn failed_check(
             Some(Ok(failed_lints(project, pr, status)))
         }
         Some(_) | None if project.lints_hold_pipeline(pr) => None,
-        Some(_) | None => failed_run(&pr.ci),
+        Some(_) | None => failed_run(project, pr),
     }
 }
 
@@ -128,22 +186,25 @@ fn failed_lints(project: &ProjectWorld, pr: &OpenPullRequest, status: &CommitSta
         run_url: status.target_url.clone(),
         run_id: None,
         at_epoch_secs: status.created_at_epoch_secs,
+        failing_since_epoch_secs: status.created_at_epoch_secs,
         lints: Some(FailedLints { description: status.verdict.description.clone(), report }),
     }
 }
 
-fn failed_run(ci: &HeadCi) -> Option<Result<FailedCheck, Condition>> {
-    let HeadCi::Failed(failure) = ci else {
+fn failed_run(project: &ProjectWorld, pr: &OpenPullRequest) -> Option<Result<FailedCheck, Condition>> {
+    let HeadCi::Failed(failure) = &pr.ci else {
         return None;
     };
     if failure.has_newer_run {
         return Some(Err(Condition::Ci));
     }
+    let failing_since = project.failing_since.as_ref().and_then(|since| since.get(&pr.number)).copied();
     Some(Ok(FailedCheck {
         workflow_name: failure.workflow_name.clone(),
         run_url: failure.run_url.clone(),
         run_id: failure.run_id,
         at_epoch_secs: failure.failed_at_epoch_secs,
+        failing_since_epoch_secs: failing_since.unwrap_or(failure.failed_at_epoch_secs),
         lints: None,
     }))
 }
@@ -158,7 +219,7 @@ fn repair_of(
     let fingerprint = repair_fingerprint(world, project, pr)?;
     let failed = failed?;
     let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-    let starts_at = repair_starts_at(&project.ci, &failed);
+    let starts_at = repair_starts_at(&project.ci, failed.failing_since_epoch_secs);
     if busy.contains(&(project.repo.clone(), pr.head_ref.clone())) {
         return Err(Condition::FixingCi);
     }

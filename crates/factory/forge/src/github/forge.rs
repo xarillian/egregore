@@ -5,8 +5,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
-    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    JOB_LOG_TAIL_MAX_CHARS, JobLog, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft,
+    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadGuarded,
+    IssueEvent, JOB_LOG_TAIL_MAX_CHARS, JobLog, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft,
     RemoteLabel, RepoId, ReportComment, RequiredCheck, WatchedTargets,
 };
 
@@ -140,6 +140,28 @@ impl CodeForge for GitHubAdapter {
         let raw: RestWorkflowRuns = self.rest_get(&path)?;
         let latest_ci = raw.workflow_runs.into_iter().find(|run| run.name == "CI" && run.conclusion.is_some());
         Ok(latest_ci.filter(|run| run.conclusion.as_deref() != Some("success")).map(|run| run.html_url))
+    }
+
+    /// Reads the runs on the head branch since the pull request opened, because a branch name can be reused after an
+    /// earlier pull request closed.
+    fn finished_workflow_runs(&self, pr: &OpenPullRequest, workflow_name: &str) -> Result<Vec<FinishedRun>> {
+        let opened: RestCreatedAt = self.rest_get(&format!("{}/pulls/{}", self.repo_path(), pr.number))?;
+        let branch = crate::http::encode_path_segment(&pr.head_ref);
+        let since = crate::http::encode_path_segment(&format!(">={}", opened.created_at));
+        let path = format!("{}/actions/runs?branch={branch}&created={since}&per_page=100", self.repo_path());
+        let raw: RestBranchRuns = self.rest_get(&path)?;
+        let own = raw.workflow_runs.into_iter();
+        let own = own.filter(|run| run.name.as_deref() == Some(workflow_name) && run.is_from(&self.repo));
+        let mut finished = Vec::new();
+        for run in own {
+            // A re-run replaces the result and times of the attempts before it, so read those on their own.
+            for attempt in 1..run.run_attempt {
+                let path = format!("{}/actions/runs/{}/attempts/{attempt}", self.repo_path(), run.id);
+                finished.extend(self.rest_get::<RestBranchRun>(&path)?.finished_run()?);
+            }
+            finished.extend(run.finished_run()?);
+        }
+        Ok(finished)
     }
 
     /// Lists the newest hundred failed runs of the `Egregore` workflow. A repository without the workflow has none.

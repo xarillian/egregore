@@ -493,7 +493,8 @@ impl Default for ReviewConfig {
 /// CI repair configuration from `[ci]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CiConfig {
-    /// Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
+    /// Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon
+    /// hands it to an agent to repair.
     pub repair_delay_minutes: u64,
     /// CI repairs, and separately conflict hand-overs, a pull request's head gets before the maintainer takes over.
     pub max_repair_attempts: u32,

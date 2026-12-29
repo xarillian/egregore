@@ -19,6 +19,7 @@ use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{PullRequestEvent, SpecDenial};
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::world::LabelChange;
@@ -72,6 +73,10 @@ pub enum DaemonEvent<'a> {
         terminal: &'a str,
         workflow_name: &'a str,
         failed_run_url: &'a str,
+    },
+    /// A CI repair waits out the project's repair delay.
+    RepairWaiting {
+        repair: &'a WaitingRepair,
     },
     VerdictHandedOver {
         repo: &'a RepoId,

@@ -46,6 +46,14 @@ On a GitLab project with `[review] runs = "ci"`, triage runs in `.gitlab-ci.yml`
 - GitLab counts a failed commit status as a failed pipeline. A hold therefore fails the merge request's pipeline until the verdict changes.
 - Egregore reads only the project's own `.gitlab-ci.yml`. A project whose `include:` file runs review triage must set `[review] runs = "ci"`.
 
+For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_runs` lists the runs of one workflow that passed or failed on a pull request, on any head:
+
+| Forge | Request | Runs kept |
+|---|---|---|
+| GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={head}&created=>={opened}&per_page=100`, after `GET /repos/{owner}/{repo}/pulls/{number}` for the opening time. `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}` for each earlier attempt of a re-run | Those of the named workflow whose head repository is this one |
+| GitLab | `GET /projects/{id}/merge_requests/{iid}/pipelines?per_page=100` | All, since a pipeline counts as the one workflow `CI` |
+| Forgejo | `GET /repos/{owner}/{repo}/actions/runs?event=pull_request&limit=50` | Those whose payload names the pull request and whose workflow file is the one of the head's newest finished run. A run has no start or end time, so its creation time stands for both |
+
 ## Stage
 
 Each issue has exactly one stage: `Triage`, `UnderSpecified`, `Ready`, `InProgress`, `InReview`, or `Closed`.

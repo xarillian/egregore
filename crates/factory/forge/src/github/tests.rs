@@ -191,3 +191,109 @@ fn a_label_event_with_an_unreadable_time_fails_the_read() {
     // Assert
     assert!(actors.is_err(), "{actors:?}");
 }
+
+#[test]
+fn finished_workflow_runs_keeps_the_runs_of_one_workflow_on_the_pull_requests_own_branch_since_it_opened() {
+    // Setup
+    use crate::testing::open_pull_request;
+    use egregore_factory_rules::ports::{CodeForge as _, FinishedRun, RepoId, RunOutcome};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let run = |name: &str, conclusion: Option<&str>, repo: Option<&str>| {
+        serde_json::json!({
+            "id": 1,
+            "name": name,
+            "html_url": "https://ci.example/1",
+            "conclusion": conclusion,
+            "head_sha": "sha-7",
+            "run_attempt": 1,
+            "run_started_at": "2026-12-05T16:00:00Z",
+            "updated_at": "2026-12-05T16:01:00Z",
+            "head_repository": repo.map(|full_name| serde_json::json!({ "full_name": full_name })),
+        })
+    };
+    let runs = serde_json::json!({ "workflow_runs": [
+        run("CI", Some("failure"), Some("Acme/app")),
+        run("CI", Some("success"), Some("acme/app")),
+        run("CI", Some("cancelled"), Some("acme/app")),
+        run("CI", None, Some("acme/app")),
+        run("Docs", Some("success"), Some("acme/app")),
+        run("CI", Some("success"), Some("mallory/app")),
+        run("CI", Some("success"), None),
+    ] })
+    .to_string();
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        "/repos/acme/app/pulls/7" => MockResponse::json(200, r#"{"created_at":"2026-12-05T15:00:00Z"}"#),
+        "/repos/acme/app/actions/runs?branch=feat%2F7&created=%3E%3D2026-12-05T15%3A00%3A00Z&per_page=100" => {
+            MockResponse::json(200, runs.clone())
+        }
+        path => MockResponse::text(404, format!("unhandled {path}")),
+    })
+    .expect("server");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let graphql = format!("{}/graphql", server.base_url());
+    let adapter = super::GitHubAdapter::with_urls(repo, server.base_url(), graphql, "tok");
+    let pr = open_pull_request(7, "feat/7");
+
+    // Execute
+    let finished = adapter.finished_workflow_runs(&pr, "CI").expect("runs");
+
+    // Assert
+    let ended = |outcome| FinishedRun {
+        outcome,
+        head_sha: "sha-7".to_owned(),
+        started_at_epoch_secs: FIRST_EVENT_AT,
+        finished_at_epoch_secs: FIRST_EVENT_AT + 60,
+    };
+    assert_eq!(finished, [ended(RunOutcome::Failed), ended(RunOutcome::Passed)]);
+}
+
+#[test]
+fn finished_workflow_runs_counts_each_attempt_of_a_re_run_with_its_own_times() {
+    // Setup
+    use egregore_factory_rules::ports::{CodeForge as _, RepoId, RunOutcome};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    use crate::testing::open_pull_request;
+
+    let attempt = |number: u64, conclusion: &str| {
+        serde_json::json!({
+            "id": 5,
+            "name": "CI",
+            "html_url": "https://ci.example/5",
+            "conclusion": conclusion,
+            "head_sha": "sha-7",
+            "run_attempt": number,
+            "run_started_at": format!("2026-12-05T16:0{number}:00Z"),
+            "updated_at": format!("2026-12-05T16:0{number}:30Z"),
+            "head_repository": { "full_name": "acme/app" },
+        })
+    };
+    let runs = serde_json::json!({ "workflow_runs": [attempt(3, "success")] }).to_string();
+    let (first, second) = (attempt(1, "failure").to_string(), attempt(2, "cancelled").to_string());
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        "/repos/acme/app/pulls/7" => MockResponse::json(200, r#"{"created_at":"2026-12-05T15:00:00Z"}"#),
+        "/repos/acme/app/actions/runs/5/attempts/1" => MockResponse::json(200, first.clone()),
+        "/repos/acme/app/actions/runs/5/attempts/2" => MockResponse::json(200, second.clone()),
+        path if path.starts_with("/repos/acme/app/actions/runs?branch=") => MockResponse::json(200, runs.clone()),
+        path => MockResponse::text(404, format!("unhandled {path}")),
+    })
+    .expect("server");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let graphql = format!("{}/graphql", server.base_url());
+    let adapter = super::GitHubAdapter::with_urls(repo, server.base_url(), graphql, "tok");
+
+    // Execute
+    let finished = adapter.finished_workflow_runs(&open_pull_request(7, "feat/7"), "CI").expect("runs");
+
+    // Assert
+    let times: Vec<_> =
+        finished.iter().map(|run| (run.outcome, run.started_at_epoch_secs, run.finished_at_epoch_secs)).collect();
+    assert_eq!(
+        times,
+        [
+            (RunOutcome::Failed, FIRST_EVENT_AT + 60, FIRST_EVENT_AT + 90),
+            (RunOutcome::Passed, FIRST_EVENT_AT + 180, FIRST_EVENT_AT + 210),
+        ]
+    );
+}

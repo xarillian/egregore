@@ -263,3 +263,51 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
     assert_eq!(merged_moved, HeadGuarded::HeadMoved);
     assert_eq!(rebased, HeadGuarded::Applied);
 }
+
+#[test]
+fn finished_workflow_runs_keeps_the_merge_request_pipelines_that_passed_or_failed() {
+    // Setup
+    use crate::testing::open_pull_request;
+    use egregore_factory_rules::ports::{CodeForge as _, FinishedRun, RepoId, RunOutcome};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let pipeline = |status: &str, updated_at: Option<&str>| {
+        serde_json::json!({
+            "sha": "sha-7",
+            "status": status,
+            "web_url": "https://gl.example/p/1",
+            "created_at": "2026-12-05T16:00:00Z",
+            "updated_at": updated_at,
+        })
+    };
+    let ended_at = Some("2026-12-05T16:01:00Z");
+    let pipelines = serde_json::json!([
+        pipeline("failed", ended_at),
+        pipeline("success", None),
+        pipeline("canceled", ended_at),
+        pipeline("skipped", ended_at),
+        pipeline("running", ended_at),
+    ])
+    .to_string();
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        "/projects/acme%2Fapp/merge_requests/7/pipelines?per_page=100" => MockResponse::json(200, pipelines.clone()),
+        path => MockResponse::text(404, format!("unhandled {path}")),
+    })
+    .expect("server");
+    let adapter =
+        super::GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), server.base_url(), "tok");
+    let pr = open_pull_request(7, "feat/7");
+
+    // Execute
+    let finished = adapter.finished_workflow_runs(&pr, "CI").expect("pipelines");
+
+    // Assert
+    let at = 1_796_486_400;
+    let ended = |outcome, finished_at_epoch_secs| FinishedRun {
+        outcome,
+        head_sha: "sha-7".to_owned(),
+        started_at_epoch_secs: at,
+        finished_at_epoch_secs,
+    };
+    assert_eq!(finished, [ended(RunOutcome::Failed, at + 60), ended(RunOutcome::Passed, at)]);
+}

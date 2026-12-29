@@ -205,6 +205,8 @@ enum FilterQuery {
 struct Pull {
     ci: Ci,
     failed_at: u64,
+    /// When the failures in a row began, when the pass read it.
+    failing_since: Option<u64>,
     verdict: Option<&'static str>,
     approval: Approval,
     threads: Threads,
@@ -224,6 +226,7 @@ impl Default for Pull {
         Self {
             ci: Ci::Passed,
             failed_at: 100,
+            failing_since: None,
             verdict: Some("success"),
             approval: Approval::None,
             threads: Threads::Resolved,
@@ -545,6 +548,7 @@ impl Setting {
         let (mut issues, mut open_prs, mut comments) = (Vec::new(), Vec::new(), Vec::new());
         let (mut checkouts, mut worktrees, mut current) = (Vec::new(), Vec::new(), BTreeSet::new());
         let mut reports = BTreeMap::new();
+        let mut failing_since = BTreeMap::new();
         let mut passing = BTreeSet::new();
         let numbers: Vec<(u64, IssueId)> = (1..).zip(&self.cases).map(|(n, _)| (n, self.id(n))).collect();
         for ((number, id), case) in numbers.iter().cloned().zip(&self.cases) {
@@ -582,6 +586,7 @@ impl Setting {
             }
             if let Some(pull) = pull {
                 reports.insert(PULL_REQUEST + number, None);
+                failing_since.extend(pull.failing_since.map(|since| (PULL_REQUEST + number, since)));
                 if pull.attempts == Attempts::UsedUp {
                     let head = (repo(), PULL_REQUEST + number, format!("sha-{number}"));
                     ledger.ci_repair_attempts.insert(head.clone(), CiConfig::default().max_repair_attempts);
@@ -612,6 +617,7 @@ impl Setting {
             },
             open_prs: Observed::Fresh(open_prs),
             lint_reports: Observed::Fresh(reports),
+            failing_since: Observed::Fresh(failing_since),
             worktrees: Observed::Fresh(worktrees),
             checkouts: Observed::Fresh(checkouts),
             comments: Observed::Fresh(comments),
@@ -818,7 +824,8 @@ fn status() -> impl Strategy<Value = &'static str> {
 fn pull() -> impl Strategy<Value = Pull> {
     (
         select(vec![Ci::Unfinished, Ci::Passed, Ci::Failed, Ci::Superseded, Ci::Cancelled]),
-        select(vec![100, NOW - 60]),
+        // Nest the pair, because a strategy takes at most twelve elements.
+        (select(vec![100, NOW - 60]), select(vec![None, Some(50), Some(NOW - 90)])),
         select(vec![None, Some("pending"), Some("success"), Some("failure")]),
         select(vec![Approval::None, Approval::Maintainer]),
         select(vec![Threads::Resolved, Threads::Unresolved]),
@@ -836,7 +843,7 @@ fn pull() -> impl Strategy<Value = Pull> {
         .prop_map(
             |(
                 ci,
-                failed_at,
+                (failed_at, failing_since),
                 verdict,
                 approval,
                 threads,
@@ -849,6 +856,7 @@ fn pull() -> impl Strategy<Value = Pull> {
             )| Pull {
                 ci,
                 failed_at,
+                failing_since,
                 verdict,
                 approval,
                 threads,

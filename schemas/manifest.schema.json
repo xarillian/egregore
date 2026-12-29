@@ -187,7 +187,7 @@
         },
         "repair_delay_minutes": {
           "default": 10,
-          "description": "Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.",
+          "description": "Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon\nhands it to an agent to repair.",
           "format": "uint64",
           "minimum": 0,
           "type": [
