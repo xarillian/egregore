@@ -19,9 +19,9 @@ use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingI
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, ClassifierBackend, CodeForge, HarnessLauncher, HeldMessage, IssueId, IssueTracker, KeepAwake,
-    LedgerStore, MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation,
-    WorktreeManager,
+    BoardStore, ClassifierBackend, CodeForge, DaemonPollingState, HarnessLauncher, HeldMessage, IssueId, IssueTracker,
+    KeepAwake, LedgerStore, MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo,
+    WaitObservation, WorktreeManager,
 };
 
 use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
@@ -292,7 +292,8 @@ fn run_recorded_pass(
     mirror::commit_activity(deps, &view)?;
     log_untrusted_ready_markers(deps.log, &view)?;
     let forecast = forecast_dispatch(&view);
-    let states = work_states(&view, &forecast);
+    // The summary and the `waits` table tell what the pass did, so they take no account of a pause set during it.
+    let states = work_states(&view, &forecast, DaemonPollingState::Polling);
     summary.outlook = observed
         .snapshot
         .projects

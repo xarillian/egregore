@@ -19,9 +19,9 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, ForgeComment, HeadCi,
-    IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview,
-    SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
+    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, DaemonPollingState,
+    ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId,
+    RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 const NOW: u64 = 10_000;
@@ -620,8 +620,23 @@ impl Built {
         open.any(|pr| pr.number == pr_number && matches!(&pr.ci, HeadCi::Failed(failure) if failure.has_newer_run))
     }
 
-    /// Runs `reconciler` and returns each action it plans, with the state of the issue it plans it for.
-    fn planned(&self, reconciler: &dyn Reconciler) -> Vec<(u64, Action, WorkState)> {
+    fn view<'a>(&'a self, diff: &'a WorldDiff, overlay: &'a PassOverlay) -> WorldView<'a> {
+        WorldView { config: &self.config, snapshot: &self.snapshot, diff, ledger: &self.ledger, overlay }
+    }
+
+    /// Returns the states of each issue the world shows while the daemon polls and while it is paused.
+    fn states(&self) -> Vec<(u64, Option<WorkState>, Option<WorkState>)> {
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = self.view(&diff, &overlay);
+        let both = |(number, id): &(u64, IssueId)| {
+            let polling = state_of(&view, &repo(), id, DaemonPollingState::Polling);
+            (*number, polling, state_of(&view, &repo(), id, DaemonPollingState::Paused))
+        };
+        self.numbers.iter().map(both).collect()
+    }
+
+    /// Runs `reconciler` and returns each action it plans, with the states of the issue it plans it for.
+    fn planned(&self, reconciler: &dyn Reconciler) -> Vec<Planned> {
         let mut overlay = PassOverlay::default();
         // Dispatch launches a GitHub issue only after issue triage passed it.
         if reconciler.name() == "dispatch" {
@@ -630,32 +645,48 @@ impl Built {
             }
         }
         let diff = WorldDiff::default();
-        let view = WorldView {
-            config: &self.config,
-            snapshot: &self.snapshot,
-            diff: &diff,
-            ledger: &self.ledger,
-            overlay: &overlay,
-        };
+        let view = self.view(&diff, &overlay);
         reconciler
             .reconcile(&view)
             .iter()
             .filter_map(|intent| self.action(&intent.effect))
             .map(|(number, action)| {
-                let state = state_of(&view, &repo(), &self.numbers[usize::try_from(number - 1).expect("index")].1)
-                    .expect("an issue with an action has a state");
-                (number, action, state)
+                let id = &self.numbers[usize::try_from(number - 1).expect("index")].1;
+                let state =
+                    |polling| state_of(&view, &repo(), id, polling).expect("an issue with an action has a state");
+                Planned {
+                    number,
+                    action,
+                    polling: state(DaemonPollingState::Polling),
+                    paused: state(DaemonPollingState::Paused),
+                }
             })
             .collect()
     }
 }
 
-/// Returns every action the reconcilers plan in the world `setting` describes, with the state of its issue.
-fn planned(setting: &Setting) -> Vec<(u64, Action, WorkState)> {
+/// An action a reconciler plans for an issue, and the states of the issue it plans it for.
+#[derive(Debug)]
+struct Planned {
+    number: u64,
+    action: Action,
+    polling: WorkState,
+    paused: WorkState,
+}
+
+impl Planned {
+    /// Returns whether the polling state allows the action and the paused one says it waits for a resume.
+    fn agrees(&self) -> bool {
+        self.action.is_allowed_by(&self.polling) && self.paused.conditions.contains(&Condition::PollingPaused)
+    }
+}
+
+/// Returns every action the reconcilers plan in the world `setting` describes, with the states of its issue.
+fn planned(setting: &Setting) -> Vec<Planned> {
     let built = setting.build();
-    let changes_no_step = |(number, action, _): &(u64, Action, WorkState)| {
-        let case = &setting.cases[usize::try_from(number - 1).expect("index")];
-        matches!(action, Action::Merge | Action::DispatchTriage) && case.has_hand_opened_pull_request()
+    let changes_no_step = |planned: &Planned| {
+        let case = &setting.cases[usize::try_from(planned.number - 1).expect("index")];
+        matches!(planned.action, Action::Merge | Action::DispatchTriage) && case.has_hand_opened_pull_request()
     };
     let planned = DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| built.planned(reconciler));
     planned.filter(|planned| !changes_no_step(planned)).collect()
@@ -750,8 +781,28 @@ proptest! {
 
     #[test]
     fn the_state_of_an_issue_allows_every_action_a_reconciler_plans_for_it(setting in setting()) {
-        for (number, action, state) in planned(&setting) {
-            prop_assert!(action.is_allowed_by(&state), "#{number}: {action:?} planned in {state:?}");
+        for planned in planned(&setting) {
+            prop_assert!(planned.action.is_allowed_by(&planned.polling), "{planned:?}");
+        }
+    }
+
+    #[test]
+    fn an_issue_a_reconciler_plans_an_action_for_waits_for_a_resume_while_paused(setting in setting()) {
+        for planned in planned(&setting) {
+            prop_assert!(planned.paused.conditions.contains(&Condition::PollingPaused), "{planned:?}");
+        }
+    }
+
+    #[test]
+    fn pausing_keeps_the_step_of_an_issue_and_adds_only_the_wait_for_a_resume(setting in setting()) {
+        for (number, polling, paused) in setting.build().states() {
+            let step = |state: &Option<WorkState>| state.as_ref().map(|state| state.step);
+            prop_assert_eq!(step(&polling), step(&paused), "#{}", number);
+            let before = polling.iter().flat_map(|state| &state.conditions).collect::<Vec<_>>();
+            for condition in paused.iter().flat_map(|state| &state.conditions) {
+                let kept = *condition == Condition::PollingPaused || before.contains(&condition);
+                prop_assert!(kept, "#{number}: {condition:?} only while paused, beside {before:?}");
+            }
         }
     }
 }
@@ -807,9 +858,9 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
         let planned = planned(&setting);
 
         // Assert
-        assert!(planned.iter().any(|(_, action, _)| *action == expected), "{expected:?} in {setting:?}: {planned:?}");
-        for (number, action, state) in planned {
-            assert!(action.is_allowed_by(&state), "#{number}: {action:?} planned in {state:?} for {setting:?}");
+        assert!(planned.iter().any(|planned| planned.action == expected), "{expected:?} in {setting:?}: {planned:?}");
+        for planned in planned {
+            assert!(planned.agrees(), "{planned:?} for {setting:?}");
         }
     }
 }

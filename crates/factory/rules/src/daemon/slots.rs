@@ -178,7 +178,7 @@ impl Slots {
 
     /// Decides how work carrying `fingerprint` on `branch` reaches its agent: a delivery to a ready agent, or a launch
     /// in the checkout of `branch` carrying the fingerprint on a free `implementation` entry when no agent is alive.
-    /// Returns `None` while the work has to wait, which [`Slots::hand_over_hold`] explains, or while `branch` is checked
+    /// Returns `None` while the work has to wait, which [`Slots::hand_over_state`] explains, or while `branch` is checked
     /// out nowhere.
     pub(crate) fn hand_over<'a>(
         &mut self,
@@ -197,22 +197,22 @@ impl Slots {
         }
     }
 
-    /// Returns what keeps work carrying `fingerprint` on `branch` from reaching an agent now, taking nothing: what keeps
-    /// [`reach`] from finding one, or no slot for the resting agent or for a new one. Returns `None` while an agent
-    /// works on it, and when it can be delivered or launched.
-    pub(crate) fn hand_over_hold(
+    /// Returns where work carrying `fingerprint` on `branch` stands, taking nothing. It is held by what keeps [`reach`]
+    /// from finding an agent, or by no slot for the resting agent or for a new one.
+    pub(crate) fn hand_over_state(
         &self,
         world: &WorldView<'_>,
         repo: &RepoId,
         fingerprint: &Fingerprint,
         branch: &str,
-    ) -> Option<Condition> {
-        match reach(world, repo, fingerprint, branch) {
+    ) -> HandOverState {
+        let hold = match reach(world, repo, fingerprint, branch) {
             Err(hold) => Some(hold),
-            Ok(None) => None,
+            Ok(None) => return HandOverState::Underway,
             Ok(Some(Reach::Deliver(terminal))) => self.delivery_hold(world, terminal),
             Ok(Some(Reach::Launch(_))) => self.launch_hold(world, Role::Implementation, repo),
-        }
+        };
+        hold.map_or(HandOverState::Due, HandOverState::Held)
     }
 
     /// Returns [`Condition::AgentWithoutSlot`] while a message to the resting agent in `terminal` has to wait.
@@ -348,6 +348,15 @@ pub(crate) fn reach<'a>(
         ImplementingAgent::Errored(terminal) => return Err(Condition::agent_errored(world, terminal)),
         ImplementingAgent::Busy => None,
     })
+}
+
+/// Where work for the agent on a branch stands.
+pub(crate) enum HandOverState {
+    /// An agent already works on it.
+    Underway,
+    /// It can be delivered, or an agent launched for it, now.
+    Due,
+    Held(Condition),
 }
 
 /// How work on a branch reaches its implementing agent.

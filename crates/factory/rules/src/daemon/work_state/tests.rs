@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use super::{Condition, Repair, Step, WaitsOn, WorkState, issue_of_agent, state_of, work_states};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
-use crate::daemon::effect::{Effect, Intent};
+use crate::daemon::effect::{Effect, Intent, spec_review_request_key};
 use crate::daemon::reconciler::{Dispatch, Reconciler, SpecHandover, forecast_dispatch};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
@@ -16,10 +16,10 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget,
-    CommitStatus, ForgeComment, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest, OpenRequest,
-    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity,
-    TerminalInfo,
+    AnswerFrom, Approval, AskedQuestion, BranchUpdate, Checkout, CiFailure, ClosedPullRequest, CommentKind,
+    CommentTarget, CommitStatus, DaemonPollingState, ForgeComment, HeadCi, IssueId, Letter, Mergeability,
+    OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict,
+    StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 const BRANCH: &str = "egregore/issue-5";
@@ -287,7 +287,14 @@ impl Scene {
     }
 
     fn state_at(&self, now_epoch_secs: u64) -> Option<WorkState> {
-        self.view_at(now_epoch_secs, |view| state_of(view, &repo(), &IssueId::GitHub(5)))
+        self.view_at(now_epoch_secs, |view| state_of(view, &repo(), &IssueId::GitHub(5), DaemonPollingState::Polling))
+    }
+
+    /// Returns the conditions of issue #5 while the daemon is paused.
+    fn paused(&self) -> Vec<Condition> {
+        let paused = DaemonPollingState::Paused;
+        let state = self.view_at(NOW, |view| state_of(view, &repo(), &IssueId::GitHub(5), paused));
+        state.expect("issue #5 has a state").conditions
     }
 
     fn spec_handover(&self) -> Vec<Intent> {
@@ -300,7 +307,8 @@ impl Scene {
 }
 
 fn at(step: Step, conditions: impl IntoIterator<Item = Condition>) -> WorkState {
-    WorkState { step, conditions: conditions.into_iter().collect() }
+    let pull_request = (step == Step::PullRequest).then_some(50);
+    WorkState { step, conditions: conditions.into_iter().collect(), pull_request }
 }
 
 fn question(with: AnswerFrom) -> RequestKind {
@@ -962,7 +970,7 @@ fn an_unlisted_issue_that_still_owes_a_spec_has_a_state() {
     scene.ledger.unspecced.insert((repo(), IssueId::GitHub(7)), 1);
 
     // Execute
-    let states = scene.view_at(NOW, |view| work_states(view, &forecast_dispatch(view)));
+    let states = scene.view_at(NOW, |view| work_states(view, &forecast_dispatch(view), DaemonPollingState::Polling));
 
     // Assert
     assert_eq!(states.into_keys().collect::<Vec<_>>(), [(repo(), IssueId::GitHub(7))]);
@@ -1109,4 +1117,95 @@ fn the_waits_table_keeps_no_row_for_an_agents_own_work_or_for_ci() {
     let conditions = [Condition::NoFingerprint, Condition::DefaultBranchRed, Condition::FixingCi, Condition::Ci];
 
     assert_eq!(conditions.map(|condition| condition.is_recorded()), [true, true, false, false]);
+}
+
+#[test]
+fn work_that_nothing_holds_waits_for_a_resume_in_place_of_what_would_start_it() {
+    // Setup
+    let scenes = [
+        Scene::queued(),
+        Scene::specced(ruled(SpecVerdict::Approved)),
+        Scene::specced(SpecReview::WithAeon).terminal(aeon()),
+        Scene::specced(ruled(SpecVerdict::Denied)).agent("spec", "idle"),
+        Scene::red().agent("implement", "idle"),
+        Scene::with_pull_request(|_| {}),
+    ];
+
+    // Execute
+    let paused = scenes.map(|scene| scene.paused());
+
+    // Assert
+    assert_eq!(paused, std::array::from_fn(|_| vec![Condition::PollingPaused]));
+}
+
+#[test]
+fn an_issue_that_something_else_holds_or_whose_agent_works_does_not_wait_for_a_resume() {
+    // Setup
+    let mut blocked = Scene::queued();
+    let mut issue = issue(5, Stage::Triage);
+    issue.open_blockers = vec!["#4".to_owned()];
+    blocked.project.issues = Observed::Fresh(vec![issue]);
+    let mut full = Scene::specced(ruled(SpecVerdict::Approved)).terminal(other_agent());
+    full.config = config(ONE_SLOT);
+    let mut asked = Scene::specced(SpecReview::WithAeon).terminal(aeon());
+    let key = spec_review_request_key(&repo(), &IssueId::GitHub(5), (1, 1), "t-aeon");
+    let spec = asked.ledger.awaiting_handover.get_mut(&(repo(), IssueId::GitHub(5))).expect("spec");
+    spec.delivered.insert(key);
+    let scenes = [
+        blocked,
+        full,
+        asked,
+        Scene::claimed().agent("implement", "working"),
+        Scene::claimed().agent("implement", "idle"),
+        Scene::red().agent("implement", "working"),
+    ];
+
+    // Execute
+    let states = scenes.map(|scene| (scene.paused(), scene.state().conditions));
+
+    // Assert
+    for (paused, polling) in states {
+        assert_eq!(paused, polling);
+    }
+}
+
+#[test]
+fn a_verdict_a_branch_update_and_news_from_the_board_for_a_resting_agent_wait_for_a_resume() {
+    // Setup
+    let by_hand = |mut scene: Scene| {
+        scene.project.auto_merge = AutoMergeMode::Off;
+        scene.agent("implement", "idle")
+    };
+    let mut verdict_due = by_hand(Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("failure"))));
+    let status = CommitStatus { verdict: verdict("failure"), target_url: String::new(), created_at_epoch_secs: 900 };
+    verdict_due.project.triage_statuses = Observed::Fresh(BTreeMap::from([(50, status)]));
+    let mut update_due = by_hand(Scene::with_pull_request(|_| {}));
+    let update = BranchUpdate {
+        pr_number: 50,
+        old_head_sha: "sha-49".to_owned(),
+        default_tip_sha: "tip".to_owned(),
+        updated_at: 900,
+        prior_approval: Approval::None,
+    };
+    update_due.ledger.pending_branch_updates.insert(repo(), vec![update]);
+    let mut answered = by_hand(Scene::with_pull_request(|_| {}));
+    answered.ledger.letters.insert("issue-5".to_owned(), vec![letter()]);
+    let mut spec_agent_answered = Scene::specced(SpecReview::WithOperator).agent("spec", "idle");
+    spec_agent_answered.ledger.letters.insert("issue-5".to_owned(), vec![letter()]);
+
+    // Execute
+    let paused = [verdict_due, update_due, answered, spec_agent_answered].map(|scene| scene.paused());
+
+    // Assert
+    let held = Condition::HeldByReviewTriage { reason: "Classifier held diff".to_owned() };
+    let by_hand = || vec![Condition::MergeByHand, Condition::PollingPaused];
+    assert_eq!(
+        paused,
+        [
+            vec![held, Condition::PollingPaused],
+            by_hand(),
+            by_hand(),
+            vec![Condition::SpecWithOperator, Condition::PollingPaused],
+        ]
+    );
 }

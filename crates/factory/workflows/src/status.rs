@@ -164,8 +164,8 @@ pub fn collect_status(
         overlay: &overlay,
     };
     let forecast = forecast_dispatch(&view);
-    let states = work_states(&view, &forecast);
     let daemon_polling = deps.check(None, "read daemon polling state", deps.ledger.daemon_polling_state())?;
+    let states = work_states(&view, &forecast, daemon_polling);
     let projects = observed
         .snapshot
         .projects
