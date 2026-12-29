@@ -169,7 +169,8 @@ impl Executor<'_> {
         );
         let worktree = self.fingerprint_worktree(&attempt("open worktree", opened)?, &fingerprint)?;
         let description = attempt("read issue", project.tracker.get_issue(&issue.issue_id))?.body.unwrap_or_default();
-        let review_passes = project.config.review.effective_passes(&plan.entry.harness, issue.priority, &issue.labels);
+        let priority = project.config.labels.priority(issue.priority);
+        let review_passes = project.config.review.effective_passes(&plan.entry.harness, priority, &issue.labels);
         let spec_ref = match stage {
             AgentStage::Spec if denial.is_none() => None,
             AgentStage::Spec | AgentStage::Implement | AgentStage::Repair => {
