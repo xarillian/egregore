@@ -79,8 +79,8 @@ impl EgregoreHooks {
         Self { bin: PathBuf::from(bin), events: events.to_vec() }
     }
 
-    /// Adds the hooks to Claude Code `settings`, after the user's and the repository's own. `disableAllHooks` is forced
-    /// false, since either could set it true.
+    /// Adds the hooks to Claude Code `settings`, after the user's and the repository's own, and the status line command
+    /// that reports usage limits. `disableAllHooks` is forced false, since either could set it true.
     pub(super) fn join_claude_settings(&self, settings: &mut Map<String, Value>) -> Result<()> {
         settings.insert("disableAllHooks".to_owned(), Value::Bool(false));
         let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
@@ -94,7 +94,24 @@ impl EgregoreHooks {
             };
             entries.push(self.entry("claude", &hook));
         }
+        self.wrap_status_line(settings);
         Ok(())
+    }
+
+    /// Puts `egregore hook claude-status-line` in front of the status line command that `settings` hold, which it runs.
+    /// The status line keeps its other settings, such as `padding`.
+    fn wrap_status_line(&self, settings: &mut Map<String, Value>) {
+        let mut status_line = match settings.remove("statusLine") {
+            Some(Value::Object(status_line)) => status_line,
+            _ => Map::new(),
+        };
+        let mut command = self.hook_command("claude-status-line");
+        if let Some(own) = status_line.get("command").and_then(Value::as_str) {
+            command = format!("{command} --then {}", shell_quote(own));
+        }
+        status_line.insert("type".to_owned(), Value::String("command".to_owned()));
+        status_line.insert("command".to_owned(), Value::String(command));
+        settings.insert("statusLine".to_owned(), Value::Object(status_line));
     }
 
     /// Adds the hooks to agy's named `hooks`, replacing any copy of its own the user's hooks file holds.
@@ -141,8 +158,12 @@ impl EgregoreHooks {
         hooks.into_iter().filter(|hook| self.events.contains(&hook.event))
     }
 
+    fn hook_command(&self, args: &str) -> String {
+        format!("{} hook {args}", shell_quote(&self.bin.display().to_string()))
+    }
+
     fn entry(&self, harness: &str, hook: &Hook) -> Value {
-        let command = format!("{} hook {harness} {}", shell_quote(&self.bin.display().to_string()), hook.event.name());
+        let command = self.hook_command(&format!("{harness} {}", hook.event.name()));
         let mut entry = json!({ "hooks": [{ "type": "command", "command": command, "timeout": hook.timeout }] });
         if let (Some(tools), Value::Object(object)) = (hook.tools, &mut entry) {
             object.insert("matcher".to_owned(), Value::String(tools.to_owned()));
@@ -209,6 +230,28 @@ mod tests {
             (command(stop), &stop["hooks"][0]["timeout"]),
             ("'/opt/egregore bin/egregore' hook claude stop", &json!(1800))
         );
+    }
+
+    #[test]
+    fn the_status_line_reports_limits_and_then_runs_the_users_own_command_with_its_other_settings() {
+        // Setup
+        let own = json!({"type": "command", "command": "echo 'hi'", "padding": 2});
+        let joined = |settings: Value| {
+            let mut settings = object(&settings);
+            EgregoreHooks::at("/opt/egregore bin/egregore", ALL_EVENTS)
+                .join_claude_settings(&mut settings)
+                .expect("join");
+            settings["statusLine"].clone()
+        };
+
+        // Execute
+        let [with, without] = [json!({"statusLine": own}), json!({})].map(joined);
+
+        // Assert
+        let command = "'/opt/egregore bin/egregore' hook claude-status-line";
+        let then = format!("{command} --then {}", crate::shell_quote("echo 'hi'"));
+        assert_eq!(with, json!({"type": "command", "command": then, "padding": 2}));
+        assert_eq!(without, json!({"type": "command", "command": command}));
     }
 
     #[test]

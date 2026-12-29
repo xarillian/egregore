@@ -1,13 +1,14 @@
 //! Attenuated Cap'n Proto capability implementations for the `divining` subsystem.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::Path;
 
 use capnp::capability::Rc;
 use egregore_contracts::common_capnp::thread_id;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::factory_capnp::issue_desk;
+use egregore_contracts::factory_capnp::{issue_desk, usage_desk};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::wire::{
@@ -132,7 +133,7 @@ pub fn spawn_divining_uds_server(
 }
 
 /// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` that `identity` may use, with
-/// `issue_desk` when the agent has one. Every capability it does not hold is refused.
+/// `desks`. Every capability it does not hold is refused.
 ///
 /// # Errors
 ///
@@ -141,17 +142,35 @@ pub fn spawn_agent_uds_server(
     socket_path: &Path,
     handle: StoreHandle,
     identity: BoardIdentity,
-    issue_desk: Option<issue_desk::Client>,
+    desks: AgentDesks,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
     Ok(spawn_uds_server(listener, move |_peer| {
         let service: dc::divining_service::Client = capnp_rpc::new_client(AgentServiceServer {
             handle: handle.clone(),
             identity: identity.clone(),
-            issue_desk: issue_desk.clone(),
+            desks: desks.clone(),
         });
         service.client
     }))
+}
+
+/// The desks that an agent socket grants beside the board. The socket refuses a missing one.
+#[derive(Clone, Default)]
+pub struct AgentDesks {
+    /// Runs the issue commands of a servitor.
+    pub issue: Option<issue_desk::Client>,
+    /// Takes the limits that the agent's harness shows.
+    pub usage: Option<usage_desk::Client>,
+}
+
+impl fmt::Debug for AgentDesks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentDesks")
+            .field("issue", &self.issue.is_some())
+            .field("usage", &self.usage.is_some())
+            .finish()
+    }
 }
 
 /// Who an agent socket speaks for: every post and reply through it carries this name and role.
@@ -206,7 +225,7 @@ impl BoardIdentity {
 struct AgentServiceServer {
     handle: StoreHandle,
     identity: BoardIdentity,
-    issue_desk: Option<issue_desk::Client>,
+    desks: AgentDesks,
 }
 
 impl AgentServiceServer {
@@ -270,13 +289,22 @@ impl dc::divining_service::Server for AgentServiceServer {
         _params: dc::divining_service::IssueDeskParams,
         mut results: dc::divining_service::IssueDeskResults,
     ) -> capnp::Result<()> {
-        let desk = self.issue_desk.clone().ok_or_else(|| {
+        let desk = self.desks.issue.clone().ok_or_else(|| {
             capnp::Error::failed(format!(
                 "only a servitor's socket grants IssueDesk, for the issue the servitor was launched for. Outside the \
                  sandbox, run the command without the socket: `env -u {BOARD_SOCKET_ENV} egregore ...`"
             ))
         })?;
         results.get().set_desk(desk);
+        Ok(())
+    }
+
+    async fn usage_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::UsageDeskParams,
+        mut results: dc::divining_service::UsageDeskResults,
+    ) -> capnp::Result<()> {
+        results.get().set_desk(self.desks.usage.clone().ok_or_else(|| Self::refuse("UsageDesk"))?);
         Ok(())
     }
 }

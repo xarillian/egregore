@@ -18,7 +18,7 @@ use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::{
     BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path, resolve_swarm_socket_path,
 };
-use egregore_contracts::{Error, LogBlock, LogRecord, Result};
+use egregore_contracts::{ARCHON_ENV, Error, LogBlock, LogRecord, Result};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_harness_core::environment::Compaction;
@@ -894,13 +894,14 @@ fn build_attach_command(
         .map(|cfg| cfg.read_only_paths.iter().map(|p| expand_tilde_path(p, &sandbox_host.home)).collect())
         .unwrap_or_default();
     // An attached archon keeps the limits that a woken one has.
-    let (mut argv, scope_env) = match agent_cfg {
+    let (mut argv, mut agent_env) = match agent_cfg {
         Some(cfg) => {
             let scope = sandbox_host.agent_scope(Agent::Archon(agent_name), Shares::of_archon(cfg))?;
             (scope.command, scope.env)
         }
         None => (Vec::new(), BTreeMap::new()),
     };
+    agent_env.insert(ARCHON_ENV.to_owned(), agent_name.to_owned());
     if let Some(spec) = spec.as_ref()
         && spec.sandbox != SandboxProfile::Unsandboxed
     {
@@ -913,13 +914,13 @@ fn build_attach_command(
             read_only_paths: &read_only_paths,
             board_socket: Some(&board_socket),
             swarm_socket: Some(&swarm_socket),
-            env_allowlist: scope_env,
+            env_allowlist: agent_env,
         };
         argv.extend(Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?);
     } else {
         env.insert(BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
         env.insert(SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        env.extend(scope_env);
+        env.extend(agent_env);
     }
     argv.append(&mut harness_argv);
     Ok((argv, cwd, env))
@@ -1119,6 +1120,8 @@ mod tests {
         let own = jobs(egregore_factory_rules::share::CpuShare::new(0.05).expect("a share"));
         assert!(scoped_argv.windows(3).any(|w| w == ["--setenv", "CARGO_BUILD_JOBS", &own]), "{scoped_argv:?}");
         assert_eq!(open_env.get("CARGO_BUILD_JOBS"), Some(&jobs(whole)));
+        assert!(pi_argv.windows(3).any(|w| w == ["--setenv", "EGREGORE_ARCHON", "herald"]), "{pi_argv:?}");
+        assert_eq!(open_env.get("EGREGORE_ARCHON").map(String::as_str), Some("scribe"));
         assert_eq!(pi_cwd, dir.join("state/archons/herald/workspace"));
         drop(std::fs::remove_dir_all(&dir));
     }

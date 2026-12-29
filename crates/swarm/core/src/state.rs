@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{
     ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo, RepoId, Result, SwarmRuntimeState,
 };
@@ -37,6 +38,8 @@ struct Inner {
     harness_cooldowns: BTreeMap<String, u64>,
     /// When each `(harness, model)` leaves cooldown, in epoch seconds.
     model_cooldowns: BTreeMap<(String, String), u64>,
+    /// The limits that each harness last reported.
+    allowances: BTreeMap<String, Vec<AllowanceLimit>>,
     aeon_limit: Option<AeonLimit>,
     /// When polling starts again after every harness reached its usage limit, in epoch seconds.
     launch_stop: Option<u64>,
@@ -192,6 +195,46 @@ impl InMemorySwarmState {
         Ok(limit.map(|limit| limit.until).filter(|until| *until > now_epoch_secs))
     }
 
+    /// Replaces the limits of `harness` with `limits`, which are all that it has.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn set_allowance(&self, harness: &str, limits: Vec<AllowanceLimit>) -> Result<()> {
+        self.lock()?.allowances.insert(harness.to_owned(), limits);
+        Ok(())
+    }
+
+    /// Replaces the limits of `harness` that `reported` holds and keeps the others, because a Claude archon reports
+    /// fewer limits than a terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn update_allowance(&self, harness: &str, reported: Vec<AllowanceLimit>) -> Result<()> {
+        let mut inner = self.lock()?;
+        let limits = inner.allowances.entry(harness.to_owned()).or_default();
+        for limit in reported {
+            match limits.iter_mut().find(|stored| (stored.window, &stored.group) == (limit.window, &limit.group)) {
+                Some(stored) => *stored = limit,
+                None => limits.push(limit),
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the limits that `harness` last reported, without the ones that have reset by `now_epoch_secs`. No
+    /// dispatch decision may read them, because any agent can report limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn allowance(&self, harness: &str, now_epoch_secs: u64) -> Result<Vec<AllowanceLimit>> {
+        let inner = self.lock()?;
+        let limits = inner.allowances.get(harness).into_iter().flatten();
+        Ok(limits.filter(|limit| !limit.has_reset(now_epoch_secs)).cloned().collect())
+    }
+
     /// Asks for a pass as soon as the loop can start one.
     ///
     /// # Errors
@@ -299,6 +342,7 @@ impl SwarmRuntimeState for InMemorySwarmState {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
     use egregore_contracts::{
         ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, SwarmRuntimeState,
     };
@@ -451,6 +495,44 @@ pub(crate) mod tests {
         let (pi, fable) = (cooldown("pi", None, 300), cooldown("claude", Some("fable"), 250));
         assert_eq!(before, [cooldown("claude", None, 200), pi.clone(), fable.clone()]);
         assert_eq!(at_the_end, [pi, fable]);
+    }
+
+    #[test]
+    fn an_allowance_leaves_out_a_limit_that_has_reset_and_keeps_one_without_a_reset_time() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let limit = |window, resets_at| AllowanceLimit { window, group: None, used_percent: 40, resets_at };
+        let (hours, week) = (limit(LimitWindow::FiveHour, Some(200)), limit(LimitWindow::Week, None));
+        state.set_allowance("claude", vec![hours.clone(), week.clone()]).expect("set");
+
+        // Execute
+        let [before, at_the_reset] = [199, 200].map(|now| state.allowance("claude", now).expect("read"));
+        let other = state.allowance("pi", 199).expect("read");
+
+        // Assert
+        assert_eq!(before, [hours, week.clone()]);
+        assert_eq!(at_the_reset, [week]);
+        assert_eq!(other, []);
+    }
+
+    #[test]
+    fn an_update_keeps_the_limits_that_it_leaves_out_and_a_new_allowance_drops_them() {
+        // Setup
+        let limit = |window, used_percent| AllowanceLimit { window, group: None, used_percent, resets_at: Some(200) };
+        let (spend, week) = (limit(LimitWindow::Spend, 95), limit(LimitWindow::Week, 40));
+        let state = InMemorySwarmState::new();
+        state.set_allowance("claude", vec![limit(LimitWindow::FiveHour, 50), spend.clone()]).expect("set");
+        let lower = limit(LimitWindow::FiveHour, 20);
+
+        // Execute
+        state.update_allowance("claude", vec![lower.clone(), week.clone()]).expect("update");
+        let updated = state.allowance("claude", 0).expect("read");
+        state.set_allowance("claude", vec![week.clone()]).expect("set");
+        let replaced = state.allowance("claude", 0).expect("read");
+
+        // Assert
+        assert_eq!(updated, [lower, spend, week.clone()]);
+        assert_eq!(replaced, [week]);
     }
 
     #[test]

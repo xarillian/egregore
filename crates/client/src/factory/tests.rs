@@ -4,13 +4,15 @@ use std::rc::Rc as StdRc;
 use capnp::capability::Rc;
 use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::graph::GraphSnapshot;
+use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 use egregore_contracts::wire::graph::write_snapshot;
+use egregore_contracts::wire::usage::write_usage;
 use egregore_contracts::wire::work::{write_issue, write_item};
 use egregore_contracts::wire::{list_len, text_str, write_list, write_texts};
 use egregore_contracts::work::{Step, WorkIssue, WorkItem};
 use tokio::task::LocalSet;
 
-use super::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_work, rpc_work_item};
+use super::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_usage, rpc_work, rpc_work_item};
 
 /// Answers `factory.sock` with two projects and one issue, and records which project each snapshot request names.
 #[derive(Clone, Default)]
@@ -43,6 +45,15 @@ impl fc::factory_service::Server for FakeFactory {
         self: Rc<Self>,
         _params: fc::factory_service::WorkViewerParams,
         mut results: fc::factory_service::WorkViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(capnp_rpc::new_client(self.as_ref().clone()));
+        Ok(())
+    }
+
+    async fn usage_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::UsageViewerParams,
+        mut results: fc::factory_service::UsageViewerResults,
     ) -> capnp::Result<()> {
         results.get().set_viewer(capnp_rpc::new_client(self.as_ref().clone()));
         Ok(())
@@ -119,6 +130,43 @@ async fn the_work_calls_name_their_issue_and_return_what_the_daemon_answers() {
     assert_eq!(issues, [work_issue()]);
     assert_eq!(found, Some(work_item()));
     assert_eq!(missing, None);
+}
+
+impl fc::usage_viewer::Server for FakeFactory {
+    async fn usage(
+        self: Rc<Self>,
+        _params: fc::usage_viewer::UsageParams,
+        mut results: fc::usage_viewer::UsageResults,
+    ) -> capnp::Result<()> {
+        write_list(results.get().init_harnesses(1), &[claude_usage()], write_usage);
+        Ok(())
+    }
+}
+
+fn claude_usage() -> HarnessUsage {
+    HarnessUsage {
+        id: "claude".to_owned(),
+        limits: vec![AllowanceLimit {
+            window: LimitWindow::Week,
+            group: None,
+            used_percent: 62,
+            resets_at: Some(1_798_502_400),
+        }],
+        cooldowns: Vec::new(),
+        tokens: vec![RoleTokens { role: "spec".to_owned(), archon: None, output: 40 }],
+    }
+}
+
+#[tokio::test]
+async fn the_usage_call_returns_what_the_daemon_answers() {
+    // Setup
+    let service: fc::factory_service::Client = capnp_rpc::new_client(FakeFactory::default());
+
+    // Execute
+    let usage = LocalSet::new().run_until(rpc_usage(&service)).await;
+
+    // Assert
+    assert_eq!(usage.expect("usage"), [claude_usage()]);
 }
 
 impl fc::graph_viewer::Server for FakeFactory {

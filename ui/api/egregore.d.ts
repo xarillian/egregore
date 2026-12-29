@@ -306,6 +306,35 @@ export interface DependencyGraph {
   edges: { from: string; to: string; cycle: boolean }[];
 }
 
+/** One limit of a harness's allowance. */
+export interface AllowanceLimit {
+  /** `spend` is an account's spending limit. */
+  window: "five_hour" | "week" | "spend";
+  /** The models that share the limit, as the harness names them, or null when it covers them all. */
+  group: string | null;
+  /** In percent. It passes 100 when an account may spend beyond the limit. */
+  used: number;
+  /** null when the harness gives no reset time. */
+  resets_at: number | null;
+}
+
+/** What is known of one harness's use. */
+export interface HarnessUsage {
+  /** "claude", "antigravity", or "pi". A later egregore may add ids. */
+  id: string;
+  /** Empty when nothing reports the harness's limits. */
+  limits: AllowanceLimit[];
+  /** The running cooldowns, in which egregore starts no agent. `model` is null when the whole harness cools down. */
+  cooldowns: { model: string | null; until: number }[];
+  /** The output tokens of each role in the last 7 days: first the configured roles that wrote none, then the rest, the
+   *  most first. `archon` names the archon when `role` is "archon". */
+  tokens: { role: string; archon: string | null; output: number }[];
+}
+
+/** The use of each harness that a role or an archon may run on, or that was used in the last 7 days. Mods re-render
+ *  when it changes. */
+export function usage(): DaemonRead & { harnesses: HarnessUsage[] };
+
 /** The issues in the queue or in progress of every project egregore polls, in the order egregore takes them. Mods
  *  re-render when the list changes. */
 export function work(): DaemonRead & { issues: WorkIssue[] };

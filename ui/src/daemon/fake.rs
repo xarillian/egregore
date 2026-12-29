@@ -2,12 +2,13 @@
 //! Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
 use egregore_client::{
-    DaemonPollingState, GraphSnapshot, HeldAction, HeldState, PollingUndo, WorkIssue, WorkItem, divining_capnp as dc,
-    factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
+    DaemonPollingState, GraphSnapshot, HarnessUsage, HeldAction, HeldState, PollingUndo, WorkIssue, WorkItem,
+    divining_capnp as dc, factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
 };
 use egregore_contracts::wire::{
     graph::write_snapshot,
     list_len, text_str,
+    usage::write_usage,
     work::{write_issue, write_item},
     write_list,
 };
@@ -67,9 +68,10 @@ pub(crate) struct Answers {
     /// The issues the factory answers with, or `None` while it has not read its projects.
     pub(crate) issues: Option<Vec<WorkIssue>>,
     pub(crate) graphs: Vec<GraphSnapshot>,
+    pub(crate) usage: Vec<HarnessUsage>,
     /// Each change of the daemon and each call on the board and the factory so far, such as `ranked_feed`,
     /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `swarm_snapshot`, `undo 1`,
-    /// `work`, `item acme/app#4`, or `graph acme/app`. A `hold` shows its action as JSON.
+    /// `work`, `item acme/app#4`, `graph acme/app`, or `usage`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     pub(crate) held: Vec<FakeHeld>,
     /// Why the fake refuses to hold anything, when set.
@@ -491,6 +493,28 @@ impl fc::factory_service::Server for Server {
         mut results: fc::factory_service::WorkViewerResults,
     ) -> capnp::Result<()> {
         results.get().set_viewer(self.client());
+        Ok(())
+    }
+
+    async fn usage_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::UsageViewerParams,
+        mut results: fc::factory_service::UsageViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.client());
+        Ok(())
+    }
+}
+
+impl fc::usage_viewer::Server for Server {
+    async fn usage(
+        self: Rc<Self>,
+        _params: fc::usage_viewer::UsageParams,
+        mut results: fc::usage_viewer::UsageResults,
+    ) -> capnp::Result<()> {
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push("usage".into());
+        write_list(results.get().init_harnesses(list_len(answers.usage.len())), &answers.usage, write_usage);
         Ok(())
     }
 }
