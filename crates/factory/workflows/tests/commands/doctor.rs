@@ -5,6 +5,7 @@ use std::io;
 use egregore_factory_rules::config::{ForgeKind, ManifestDefaults};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::environment::AgentsConfig;
+use egregore_factory_rules::templates::TemplateScope;
 use egregore_factory_workflows::diagnose::{CheckStatus, check_templates, run_doctor};
 use egregore_factory_workflows::merge_rule::StatusPoster;
 
@@ -27,7 +28,13 @@ fn linted(manifest: &str) -> io::Result<Option<(CheckStatus, String)>> {
 /// Returns how `diagnose` judges each template of a project with `files`, on a machine without any.
 fn template_findings(files: &[(&str, &str)]) -> io::Result<Vec<(String, CheckStatus, String)>> {
     let checkout = Checkout::with(files)?;
-    let findings = check_templates(&checkout.0, &checkout.0, ForgeKind::GitHub, &checkout.0.join("machine"));
+    let scope = TemplateScope {
+        checkout: checkout.0.clone(),
+        main_checkout: checkout.0.clone(),
+        forge: ForgeKind::GitHub,
+        machine_dir: Some(checkout.0.join("machine")),
+    };
+    let findings = check_templates(&scope);
     Ok(findings.into_iter().map(|finding| (finding.check, finding.status, finding.detail)).collect())
 }
 

@@ -65,6 +65,22 @@ fn a_worktree_gives_its_own_pull_request_template_and_the_main_checkouts_snag_te
 }
 
 #[test]
+fn a_subdirectory_gives_the_template_of_its_checkout() {
+    // Setup
+    let project = TempRepo::new("template-subdirectory").expect("project");
+    project.git(&["init", "--quiet"]).expect("repository");
+    project.write(".agents/egregore.toml", "[forge]\nkind = \"gitlab\"\n").expect("manifest");
+    project.write(".gitlab/merge_request_templates/Default.md", "# Ours\n").expect("template");
+    project.write("src/lib.rs", "").expect("subdirectory");
+
+    // Execute
+    let shown = show(&home_of(&project), &project.path.join("src"), "pull-request").expect("run egregore");
+
+    // Assert
+    assert_eq!(text(&shown.stdout), "# Ours\n", "{shown:?}");
+}
+
+#[test]
 fn an_unknown_name_is_refused_with_the_names_there_are() {
     // Setup
     let project = TempRepo::new("template-unknown").expect("project");

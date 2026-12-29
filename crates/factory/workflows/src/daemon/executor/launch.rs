@@ -10,7 +10,7 @@ use egregore_factory_rules::daemon::reconciler::{BoardMail, letter_key};
 use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
 use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
 use egregore_factory_rules::daemon::stall::{StallReport, UsageLimitPause};
-use egregore_factory_rules::daemon::world::{PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, WorldSnapshot};
+use egregore_factory_rules::daemon::world::{PULL_REQUEST_LABEL, PassOverlay, WorldSnapshot};
 use egregore_factory_rules::daemon::{CiRepairCandidate, DispatchPlan};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::environment::AgentEnvironment;
@@ -598,16 +598,12 @@ fn sign_as(
     marker: AgentMarker,
 ) -> CommentSignature {
     let template =
-        world_of(snapshot, project).map_or(COMMENT_SIGNATURE.shipped(), |world| world.comment_signature.as_str());
+        snapshot.project(&project.repo).map_or(COMMENT_SIGNATURE.shipped(), |world| world.comment_signature.as_str());
     CommentSignature::new(template, Some(&entry.model), marker)
-}
-
-fn world_of<'a>(snapshot: &'a WorldSnapshot, project: &ProjectHandle<'_>) -> Option<&'a ProjectWorld> {
-    snapshot.projects.iter().find(|world| world.repo == project.repo)
 }
 
 /// Returns the work of the agent on `branch`, the head of pull request `pr_number` in `project`.
 fn branch_work(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> BranchWork {
-    let issues = world_of(snapshot, project).and_then(|world| world.issues.as_ref()).map_or(&[][..], Vec::as_slice);
+    let issues = snapshot.project(&project.repo).and_then(|world| world.issues.as_ref()).map_or(&[][..], Vec::as_slice);
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number)
 }

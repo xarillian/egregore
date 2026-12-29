@@ -29,7 +29,8 @@ use egregore_factory_rules::ports::{CodeForge, ScanFailure};
 use egregore_factory_rules::secrets::SecretsFile;
 use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_rules::strata::{Readiness, ServerAnswer, StrataModel};
-use egregore_factory_rules::templates::{COMMENT_SIGNATURE, FoundTemplate, PULL_REQUEST, TEMPLATES, Template};
+use egregore_factory_rules::template::name_placeholders;
+use egregore_factory_rules::templates::{COMMENT_SIGNATURE, FoundTemplate, TEMPLATES, Template, TemplateScope};
 use egregore_factory_rules::triage::classifiers::{
     LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers,
 };
@@ -374,22 +375,10 @@ fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_pa
     DoctorFinding::pass("guardrail-coverage", detail)
 }
 
-/// Reports the template in use for each kind of text, from `machine_dir` or the project on `forge`. The pull request
-/// template comes from `checkout`, and the others from `main_checkout`.
+/// Reports the template in use in `scope` for each kind of text.
 #[must_use]
-pub fn check_templates(
-    checkout: &Path,
-    main_checkout: &Path,
-    forge: ForgeKind,
-    machine_dir: &Path,
-) -> Vec<DoctorFinding> {
-    TEMPLATES
-        .iter()
-        .map(|template| {
-            let project = if *template == PULL_REQUEST { checkout } else { main_checkout };
-            check_template(template, template.find(project, forge, Some(machine_dir)))
-        })
-        .collect()
+pub fn check_templates(scope: &TemplateScope) -> Vec<DoctorFinding> {
+    TEMPLATES.iter().map(|template| check_template(template, template.find(scope))).collect()
 }
 
 fn check_template(template: &Template, found: std::result::Result<FoundTemplate, Error>) -> DoctorFinding {
@@ -411,12 +400,6 @@ fn check_template(template: &Template, found: std::result::Result<FoundTemplate,
     } else {
         DoctorFinding::warn(check, format!("egregore does not fill in {} of {source}", name_placeholders(&unfilled)))
     }
-}
-
-/// Lists placeholder `names` as a template writes them, such as `` `{{a}}`, `{{b}}` ``.
-#[must_use]
-pub fn name_placeholders<S: AsRef<str>>(names: &[S]) -> String {
-    names.iter().map(|name| format!("`{{{{{}}}}}`", name.as_ref())).collect::<Vec<_>>().join(", ")
 }
 
 /// Reports where the GitHub token came from, never the token itself, or why there is none.

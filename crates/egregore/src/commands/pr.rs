@@ -10,16 +10,13 @@ use clap::{Args, Subcommand};
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::hooks::BodyRules;
-use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{PullRequestDraft, RepoId, WorktreeManager as _};
-use egregore_factory_rules::templates::{PULL_REQUEST, machine_templates_dir};
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::guarded_merge::{MergeOutcome, merge_default};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-use crate::wiring::{build_forge, build_local_git, lint_fallback, lint_judge, manifest_defaults};
+use crate::wiring::{body_rules, build_forge, build_local_git, lint_fallback, lint_judge, manifest_defaults};
 
 #[derive(Subcommand)]
 pub(crate) enum PrAction {
@@ -117,10 +114,7 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     let connect = lint_judge(None, None);
     let fallback = lint_fallback(None, None);
     let fingerprint = LocalWorktreeManager.read_fingerprint(&args.repo_path)?;
-    let rules = BodyRules {
-        template: PULL_REQUEST.find(&args.repo_path, config.forge.kind, Some(&machine_templates_dir()?))?,
-        attribution: ModelAttribution::from_env(),
-    };
+    let rules = body_rules(&args.repo_path, config.forge.kind)?;
     let opened = create_pr(
         forge.as_ref(),
         &args.repo_path,

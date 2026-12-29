@@ -32,8 +32,6 @@ impl fmt::Debug for SnagDestination<'_> {
 pub struct SnagReportOutcome {
     pub record: SnagRecord,
     pub created_issue: Option<IssueId>,
-    /// The placeholders that the created issue shows as written, because egregore does not fill them in.
-    pub unfilled_placeholders: Vec<String>,
 }
 
 /// Computes a stable 64-bit FNV-1a hex fingerprint normalized over kind, repo, and summary whitespace.
@@ -59,7 +57,6 @@ pub fn report_snag(
     let fingerprint = snag_fingerprint(input.kind, &input.repo, &input.summary);
     let mut record = ledger.upsert_snag(&fingerprint, input)?;
     let mut created_issue = None;
-    let mut unfilled_placeholders = Vec::new();
 
     if record.github_issue_number.is_none()
         && let Some(SnagDestination { tracker, priorities, template }) = destination
@@ -90,10 +87,9 @@ pub fn report_snag(
             record.github_issue_number = Some(num);
         }
         created_issue = Some(issue_id);
-        unfilled_placeholders = template.unfilled_placeholders().into_iter().map(str::to_owned).collect();
     }
 
-    Ok(SnagReportOutcome { record, created_issue, unfilled_placeholders })
+    Ok(SnagReportOutcome { record, created_issue })
 }
 
 fn render_snag_issue_body(template: &str, record: &SnagRecord) -> String {

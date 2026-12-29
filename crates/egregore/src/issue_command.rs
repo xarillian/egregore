@@ -11,7 +11,7 @@ use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSigna
 use egregore_factory_rules::daemon_log::{DaemonLog, LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId};
-use egregore_factory_rules::templates::{COMMENT_SIGNATURE, machine_templates_dir};
+use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 use egregore_factory_workflows::resolve::ResolveDesk;
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_swarm_runtime::daemon_log::{self, StructuredLogWriter};
@@ -22,7 +22,7 @@ use crate::issue_desk::ask_daemon;
 use crate::rpc::agent_socket;
 use crate::wiring::{
     build_tracker_with_machine, manifest_defaults, now_epoch_secs, open_ledger, readable_machine_config,
-    resolve_ledger_path,
+    resolve_ledger_path, template_scope,
 };
 
 /// The checkout an issue command runs against. `root` may be a worktree. `config` comes from the main checkout, which
@@ -101,12 +101,10 @@ impl IssueCommand {
         commit_of(&self.checkout.root, &format!("origin/{}", self.checkout.config.default_branch))
     }
 
-    /// Returns what a comment on the issue ends with when an agent running `model` writes it. The template comes from
-    /// the main checkout, so an unmerged branch cannot change it.
+    /// Returns what a comment on the issue ends with when an agent running `model` writes it.
     fn signature(&self, model: Option<&str>) -> Result<CommentSignature> {
-        let main_checkout = main_checkout_root(&self.checkout.root)?;
         let template =
-            COMMENT_SIGNATURE.find(&main_checkout, self.checkout.config.forge.kind, Some(&machine_templates_dir()?))?;
+            COMMENT_SIGNATURE.find(&template_scope(&self.checkout.root, self.checkout.config.forge.kind)?)?;
         Ok(CommentSignature::new(template.text(), model, AgentMarker::for_issue(&self.issue)))
     }
 

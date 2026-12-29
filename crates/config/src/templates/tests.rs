@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{COMMENT_SIGNATURE, PULL_REQUEST, SNAG, TEMPLATES, Template, TemplateSource};
+use super::{COMMENT_SIGNATURE, PULL_REQUEST, SNAG, TEMPLATES, Template, TemplateScope, TemplateSource};
 use crate::config::ForgeKind;
 
 /// A project checkout and a machine's template directory, deleted when dropped.
@@ -27,6 +27,15 @@ impl Places {
         self.root.join("machine")
     }
 
+    fn scope(&self, forge: ForgeKind) -> TemplateScope {
+        TemplateScope {
+            checkout: self.project(),
+            main_checkout: self.project(),
+            forge,
+            machine_dir: Some(self.machine()),
+        }
+    }
+
     /// Writes `text` to `file` in the project and returns its path.
     fn write(&self, file: &str, text: &str) -> PathBuf {
         let path = self.project().join(file);
@@ -36,7 +45,7 @@ impl Places {
     }
 
     fn find(&self, template: &Template, forge: ForgeKind) -> (String, TemplateSource) {
-        let found = template.find(&self.project(), forge, Some(&self.machine())).expect("template");
+        let found = template.find(&self.scope(forge)).expect("template");
         (found.text().to_owned(), found.source().clone())
     }
 }
@@ -121,6 +130,25 @@ fn a_template_in_an_earlier_directory_wins() {
 }
 
 #[test]
+fn a_worktree_supplies_the_pull_request_template_and_the_main_checkout_supplies_the_others() {
+    // Setup
+    let (main, worktree) = (Places::new("main"), Places::new("worktree"));
+    for (places, text) in [(&main, "main"), (&worktree, "branch")] {
+        for file in ["pull_request_template.md", ".agents/templates/snag.md", ".agents/templates/comment-signature.md"]
+        {
+            places.write(file, text);
+        }
+    }
+    let scope = TemplateScope { main_checkout: main.project(), ..worktree.scope(ForgeKind::GitHub) };
+
+    // Execute
+    let texts = TEMPLATES.map(|template| template.find(&scope).expect("template").text().to_owned());
+
+    // Assert
+    assert_eq!(texts, ["branch", "main", "main"]);
+}
+
+#[test]
 fn a_github_directory_of_named_templates_is_ignored() {
     // Setup
     let places = Places::new("named");
@@ -147,8 +175,8 @@ fn a_dangling_symlink_is_an_error_that_names_the_template_and_never_the_next_pla
     let signature = link(&places.machine().join("comment-signature.md"));
 
     // Execute
-    let failures = [PULL_REQUEST, SNAG, COMMENT_SIGNATURE]
-        .map(|template| template.find(&places.project(), ForgeKind::GitHub, Some(&places.machine())));
+    let failures =
+        [PULL_REQUEST, SNAG, COMMENT_SIGNATURE].map(|template| template.find(&places.scope(ForgeKind::GitHub)));
 
     // Assert
     for (failure, path) in failures.into_iter().zip([pull_request, snag, signature]) {
@@ -163,7 +191,7 @@ fn only_placeholders_that_egregore_does_not_fill_in_are_unfilled() {
     let places = Places::new("unfilled");
     places.write(".agents/templates/snag.md", "{{summary}} for {{nobody}} on {{ kind }}\n");
     places.write(".github/pull_request_template.md", "# {{anything}}\n");
-    let find = |template: Template| template.find(&places.project(), ForgeKind::GitHub, None).expect("template");
+    let find = |template: Template| template.find(&places.scope(ForgeKind::GitHub)).expect("template");
 
     // Execute
     let (snag, pull_request) = (find(SNAG), find(PULL_REQUEST));

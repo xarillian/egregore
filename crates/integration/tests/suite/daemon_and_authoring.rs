@@ -24,7 +24,7 @@ use egregore_factory_rules::ports::{
     AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, KeepAwake, LaunchOutcome, NamedTab,
     PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
-use egregore_factory_rules::templates::PULL_REQUEST;
+use egregore_factory_rules::templates::{PULL_REQUEST, TemplateScope};
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::daemon::{
     DaemonDeps, PassContext, ProjectHandle, WaitOptions, WakeReason, run_once, run_pass, update_sleep_inhibitor,
@@ -108,10 +108,14 @@ fn create_pr_requires_the_headings_of_the_projects_template_and_no_others_before
     let checkout = TempRepo::new("create-pr-template").expect("checkout");
     checkout.write(".github/PULL_REQUEST_TEMPLATE.md", "# Why\n\n# Rollout\n").expect("template");
     let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
-    let rules = BodyRules {
-        template: PULL_REQUEST.find(&checkout.path, config.forge.kind, None).expect("template"),
-        attribution: ModelAttribution::Refused,
+    let scope = TemplateScope {
+        checkout: checkout.path.clone(),
+        main_checkout: checkout.path.clone(),
+        forge: config.forge.kind,
+        machine_dir: None,
     };
+    let rules =
+        BodyRules { template: PULL_REQUEST.find(&scope).expect("template"), attribution: ModelAttribution::Refused };
     let git = LocalGit::default();
     let open = |body: &str| {
         let draft = PullRequestDraft {

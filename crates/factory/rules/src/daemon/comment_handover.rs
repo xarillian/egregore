@@ -428,6 +428,7 @@ mod tests {
         RepoId, TerminalActivity, TerminalInfo, WatchedTargets,
     };
     use crate::ports::{Mergeability, SpecReview};
+    use crate::templates::COMMENT_SIGNATURE;
 
     const ISSUE_86: &str = "egregore/issue-86";
     const ISSUE_86_PATH: &str = "/repo/.agents/worktrees/issue-86";
@@ -637,6 +638,22 @@ mod tests {
         let marker = "<!-- egregore:agent issue-86 -->";
         assert!(messages[0].contains(&format!("```\nopus on issue-86\n\n{marker}\n```")), "{}", messages[0]);
         assert!(messages[1].contains(&format!("```\n{marker}\n```")), "{}", messages[1]);
+    }
+
+    #[test]
+    fn a_signature_fills_in_every_placeholder_that_its_template_declares() {
+        // Setup
+        let template: String = COMMENT_SIGNATURE
+            .placeholders()
+            .iter()
+            .map(|placeholder| format!("{{{{{}}}}} ", placeholder.name))
+            .collect();
+
+        // Execute
+        let signature = CommentSignature::new(&template, Some("opus"), AgentMarker::for_pull_request(47)).to_string();
+
+        // Assert
+        assert_eq!(signature, "opus pr-47\n\n<!-- egregore:agent pr-47 -->");
     }
 
     #[test]

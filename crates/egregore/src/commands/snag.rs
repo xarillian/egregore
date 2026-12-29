@@ -13,14 +13,14 @@ use egregore_factory_rules::config::{
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
-use egregore_factory_rules::templates::{FoundTemplate, SNAG, machine_templates_dir};
-use egregore_factory_workflows::diagnose::name_placeholders;
+use egregore_factory_rules::template::name_placeholders;
+use egregore_factory_rules::templates::{FoundTemplate, SNAG};
 use egregore_factory_workflows::snags::{SnagDestination, SnagReportOutcome, report_snag};
 use egregore_swarm_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
 use crate::wiring::{
     build_linear_tracker, build_tracker, github_adapter, linear_adapter, manifest_defaults, open_ledger,
-    readable_machine_config,
+    readable_machine_config, template_scope,
 };
 
 #[derive(Args)]
@@ -209,7 +209,7 @@ impl SnagFiling {
     /// Files at `destination` through `tracker`, with the priorities and the template of the project whose main checkout
     /// is `root`. A tracker or a template that cannot be used leaves the snag in the ledger.
     fn reach(destination: String, root: &Path, config: &ProjectConfig, tracker: Result<Box<dyn IssueTracker>>) -> Self {
-        let find_template = || SNAG.find(root, config.forge.kind, Some(&machine_templates_dir()?));
+        let find_template = || SNAG.find(&template_scope(root, config.forge.kind)?);
         match tracker.and_then(|tracker| Ok((tracker, find_template()?))) {
             Ok((tracker, template)) => {
                 Self::File { destination, tracker, priorities: config.snags.priorities, template }
@@ -249,18 +249,26 @@ fn write_outcome(outcome: &SnagReportOutcome, filing: &SnagFiling) -> Result<()>
         write!(out, " and filed {destination} {id}")?;
     }
     writeln!(out, ".")?;
-    if let (false, SnagFiling::File { template, .. }) = (outcome.unfilled_placeholders.is_empty(), filing) {
-        let names = name_placeholders(&outcome.unfilled_placeholders);
-        writeln!(
-            out,
-            "Warning: the issue shows {names} as written, because egregore does not fill it in. Edit {}.",
-            template.source()
-        )?;
+    if let (Some(_), SnagFiling::File { template, .. }) = (&outcome.created_issue, filing) {
+        warn_of_unfilled_placeholders(&mut out, template)?;
     }
     if record.github_issue_number.is_none()
         && let Some(note) = filing.unfiled_note()
     {
         writeln!(out, "{note}")?;
+    }
+    Ok(())
+}
+
+fn warn_of_unfilled_placeholders(out: &mut dyn io::Write, template: &FoundTemplate) -> Result<()> {
+    let unfilled = template.unfilled_placeholders();
+    if !unfilled.is_empty() {
+        writeln!(
+            out,
+            "Warning: the issue shows {} as written, because egregore does not fill it in. Edit {}.",
+            name_placeholders(&unfilled),
+            template.source()
+        )?;
     }
     Ok(())
 }

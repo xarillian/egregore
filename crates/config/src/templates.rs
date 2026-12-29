@@ -65,12 +65,26 @@ pub struct Template {
     placeholders: &'static [Placeholder],
 }
 
+/// Where to look for the templates of a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateScope {
+    /// Root of the checkout that a command works on, which can be a worktree.
+    pub checkout: PathBuf,
+    /// Root of the main checkout, which is `checkout` itself outside a worktree.
+    pub main_checkout: PathBuf,
+    pub forge: ForgeKind,
+    /// The machine's templates. `None` leaves them out.
+    pub machine_dir: Option<PathBuf>,
+}
+
 /// Where a project keeps its own version of a template.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProjectFile {
-    /// Where the project's forge reads its pull request template.
+    /// Where the project's forge reads its pull request template, in the checkout that a command works on. A branch
+    /// that changes the template is checked against its own copy.
     ReadByForge,
-    /// This path in the checkout.
+    /// This path in the main checkout. `.agents/` can be untracked, and an unmerged branch must not put text into
+    /// another agent's prompt.
     At(&'static str),
 }
 
@@ -98,20 +112,19 @@ impl Template {
         self.placeholders
     }
 
-    /// Finds the template in use for the project at `checkout` on `forge`: the project's file, then the one in
-    /// `machine_dir`, then the shipped text. A `machine_dir` of `None` leaves the machine's file out.
+    /// Finds the template in use in `scope`: the project's file, then the machine's, then the shipped text.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] naming the path when a file exists and cannot be read, such as a dangling symlink. It
     /// never goes on to the next place, because the person would not learn that egregore ignores their template.
-    pub fn find(&self, checkout: &Path, forge: ForgeKind, machine_dir: Option<&Path>) -> Result<FoundTemplate> {
-        if let Some(path) = self.project_path(checkout, forge)?
+    pub fn find(&self, scope: &TemplateScope) -> Result<FoundTemplate> {
+        if let Some(path) = self.project_path(scope)?
             && let Some(text) = read_if_present(&path)?
         {
             return Ok(self.found(text, TemplateSource::Project(path)));
         }
-        if let Some(path) = machine_dir.map(|dir| dir.join(self.name).with_extension("md"))
+        if let Some(path) = scope.machine_dir.as_ref().map(|dir| dir.join(self.name).with_extension("md"))
             && let Some(text) = read_if_present(&path)?
         {
             return Ok(self.found(text, TemplateSource::Machine(path)));
@@ -129,10 +142,10 @@ impl Template {
         FoundTemplate { template: *self, text, source }
     }
 
-    fn project_path(&self, checkout: &Path, forge: ForgeKind) -> Result<Option<PathBuf>> {
+    fn project_path(&self, scope: &TemplateScope) -> Result<Option<PathBuf>> {
         match self.project_file {
-            ProjectFile::At(path) => Ok(Some(checkout.join(path))),
-            ProjectFile::ReadByForge => first_in(checkout, forge.pull_request_template_places()),
+            ProjectFile::At(path) => Ok(Some(scope.main_checkout.join(path))),
+            ProjectFile::ReadByForge => first_in(&scope.checkout, scope.forge.pull_request_template_places()),
         }
     }
 }

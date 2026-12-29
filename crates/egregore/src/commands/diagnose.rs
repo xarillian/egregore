@@ -16,7 +16,6 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::share::{CpuShare, MemoryShare};
-use egregore_factory_rules::templates::machine_templates_dir;
 use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
     AgentIdentityCheck, AgentLimits, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
@@ -28,14 +27,15 @@ use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe, runs_inside};
 use egregore_swarm_runtime::docker::compose_projects;
-use egregore_swarm_runtime::git::main_checkout_root;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
 
 use super::hook::checks_ci_must_repeat;
 use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
-use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config, manifest_defaults};
+use crate::wiring::{
+    build_forge_with_machine, github_adapter, load_optional_daemon_config, manifest_defaults, template_scope,
+};
 
 #[derive(Args)]
 pub(crate) struct DiagnoseArgs {
@@ -221,9 +221,8 @@ fn diagnose_compose(repo_path: &Path) -> Vec<DoctorFinding> {
 }
 
 fn diagnose_templates(repo_path: &Path, config: &ProjectConfig) -> Vec<DoctorFinding> {
-    let places = main_checkout_root(repo_path).and_then(|main| Ok((main, machine_templates_dir()?)));
-    match places {
-        Ok((main, machine)) => check_templates(repo_path, &main, config.forge.kind, &machine),
+    match template_scope(repo_path, config.forge.kind) {
+        Ok(scope) => check_templates(&scope),
         Err(err) => vec![DoctorFinding {
             check: "templates".to_owned(),
             status: CheckStatus::Skip,
