@@ -13,7 +13,7 @@ pub mod issue;
 pub mod lints;
 pub mod review;
 
-use review::{CommitSource, ReviewTriageInput};
+use review::{CommitSource, ReviewGrounds};
 
 /// Returns `pr`'s merge base and its diff from there to its head, fetching the pull request's refs first when the
 /// checkout may lack them.
@@ -23,14 +23,14 @@ use review::{CommitSource, ReviewTriageInput};
 /// Returns an error when git cannot fetch or compare the commits.
 pub(super) fn pull_request_change(
     git: &dyn GitInspector,
-    input: &ReviewTriageInput,
+    grounds: ReviewGrounds<'_>,
     pr: &PullRequest,
 ) -> Result<(String, ChangeDiff)> {
-    if input.commit_source == CommitSource::FetchOrigin {
-        git.fetch_pr_refs(&input.repo_path, &pr.base_ref, pr.number)?;
+    if grounds.commit_source == CommitSource::FetchOrigin {
+        git.fetch_pr_refs(grounds.repo_path, &pr.base_ref, pr.number)?;
     }
-    let merge_base = git.merge_base(&input.repo_path, &pr.base_sha, &pr.head_sha)?;
-    let diff = git.diff(&input.repo_path, &merge_base, &pr.head_sha)?;
+    let merge_base = git.merge_base(grounds.repo_path, &pr.base_sha, &pr.head_sha)?;
+    let diff = git.diff(grounds.repo_path, &merge_base, &pr.head_sha)?;
     Ok((merge_base, diff))
 }
 

@@ -15,10 +15,9 @@ use egregore_factory_rules::guardrails::{covered_paths, listed_patterns};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
-    CiRun, ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueEvent, IssueId,
-    IssueTracker, LedgerStore, OpenPullRequest, OverrideRecord, PullRequest, RepoId, RuleRunner,
-    STATUS_DESCRIPTION_MAX_CHARS, StatusSource, StatusState, StatusVerdict, StoredReviewVerdict, TriageVerdict,
-    TriageVerdictRecord,
+    ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueId, IssueTracker,
+    LedgerStore, OpenPullRequest, OverrideRecord, PullRequest, PullRequestOrigin, RepoId, RuleRunner,
+    STATUS_DESCRIPTION_MAX_CHARS, StatusVerdict, StoredReviewVerdict, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::classifiers::{
     ClassifierScore, choice_questions, load_review_classifiers, score_review_answers,
@@ -47,7 +46,7 @@ pub enum CommitSource {
 
 /// How review triage knows whether CI passed on the head commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CiEvidence {
+pub(crate) enum CiEvidence {
     /// From the forge's latest CI run on the commit.
     LatestRun,
     /// The caller saw CI pass. On GitHub that covers every workflow, where the latest run is of one named `CI`.
@@ -67,7 +66,28 @@ pub struct ReviewTriageInput {
     pub repo_path: PathBuf,
     pub maintainer: String,
     pub commit_source: CommitSource,
-    pub ci: CiEvidence,
+}
+
+impl ReviewTriageInput {
+    /// Returns what a judgement of the pull request reads, apart from the event and where the result goes.
+    pub(super) fn grounds(&self) -> ReviewGrounds<'_> {
+        ReviewGrounds {
+            repo_path: &self.repo_path,
+            maintainer: &self.maintainer,
+            commit_source: self.commit_source,
+            ci: CiEvidence::LatestRun,
+        }
+    }
+}
+
+/// The checkout, maintainer, and CI evidence that a pull request is judged by.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReviewGrounds<'a> {
+    /// Checkout of the default branch, whose rules judge the pull request.
+    pub(crate) repo_path: &'a Path,
+    pub(crate) maintainer: &'a str,
+    pub(crate) commit_source: CommitSource,
+    pub(crate) ci: CiEvidence,
 }
 
 /// Port dependencies injected into [`run_review_triage`].
@@ -259,39 +279,36 @@ pub fn decide_review(
         Triggering::Stale { head_sha } => return Ok(ReviewDecision::Stale { head_sha: head_sha.to_owned() }),
     };
     let pr = Box::new(deps.forge.get_pull_request(pr_number)?);
-    decide_pull_request(deps, input, config, pr)
+    decide_pull_request(deps, input.grounds(), config, pr)
 }
 
 fn decide_pull_request(
     deps: &ReviewDeps<'_>,
-    input: &ReviewTriageInput,
+    grounds: ReviewGrounds<'_>,
     config: &ProjectConfig,
     pr: Box<PullRequest>,
 ) -> Result<ReviewDecision> {
-    let ci_run = deps.forge.latest_ci_run(&pr.head_sha)?;
     let reviews = deps.forge.list_pr_reviews(pr.number)?;
-    let events = deps.forge.list_issue_events(pr.number)?;
-
-    if let Some(sign_off) = maintainer_sign_off(&input.maintainer, &pr.head_sha, &reviews) {
+    if let Some(sign_off) = maintainer_sign_off(grounds.maintainer, &pr.head_sha, &reviews) {
         let verdict = ReviewVerdict::SignedOff(sign_off);
         return Ok(ReviewDecision::Decided { pr, verdict, allowed_attribution: Vec::new() });
     }
 
-    let (merge_base, diff) = pull_request_change(deps.git, input, &pr)?;
+    let (merge_base, diff) = pull_request_change(deps.git, grounds, &pr)?;
     let change = Change {
-        repo_path: &input.repo_path,
+        repo_path: grounds.repo_path,
         merge_base: &merge_base,
         head: &pr.head_sha,
         diff: &diff,
         description: &pr.body,
         attribution: marked_attribution(&pr),
     };
-    let mut reasons = pull_request_rules(input, &pr, ci_run.as_ref(), &events);
+    let mut reasons = pull_request_rules(deps.forge, grounds, &pr)?;
     let ChangeFindings { holds, allowed_attribution } = change_rules(config, deps.git, deps.rules, &change)?;
     reasons.extend(holds);
     let judged = match FixedRules::judge(reasons, extract_issue_id(&pr.body, &pr.head_ref, &config.tracker)) {
         FixedRules::Held(reasons) => Ok(ReviewVerdict::Held(reasons)),
-        FixedRules::Passed(issue_id) => judge_pull_request(deps, input, config, &pr, &issue_id, &diff),
+        FixedRules::Passed(issue_id) => judge_pull_request(deps, grounds.repo_path, config, &pr, &issue_id, &diff),
     };
     Ok(match judged {
         Ok(verdict) => ReviewDecision::Decided { pr, verdict, allowed_attribution },
@@ -306,7 +323,7 @@ fn decide_pull_request(
 /// Returns the reason they could not judge it.
 fn judge_pull_request(
     deps: &ReviewDeps<'_>,
-    input: &ReviewTriageInput,
+    repo_path: &Path,
     config: &ProjectConfig,
     pr: &PullRequest,
     issue_id: &IssueId,
@@ -317,7 +334,7 @@ fn judge_pull_request(
     };
     let model_diff = diff.for_model();
     let proposal = Proposal { issue_id, title: &pr.title, description: &pr.body, diff: &model_diff };
-    classified_verdict(model, deps.tracker, &input.repo_path, config, &proposal, diff)
+    classified_verdict(model, deps.tracker, repo_path, config, &proposal, diff)
 }
 
 /// A working tree to review as if a pull request carried its change.
@@ -489,21 +506,24 @@ impl FixedRules {
 }
 
 /// Checks the rules only a pull request can break, namely a fork pull request's `egregore:review` label and CI.
-fn pull_request_rules(
-    input: &ReviewTriageInput,
-    pr: &PullRequest,
-    ci_run: Option<&CiRun>,
-    events: &[IssueEvent],
-) -> Vec<HoldReason> {
+///
+/// # Errors
+///
+/// Returns an error if the forge cannot read the CI run or the label events.
+fn pull_request_rules(forge: &dyn CodeForge, grounds: ReviewGrounds<'_>, pr: &PullRequest) -> Result<Vec<HoldReason>> {
     let mut reasons = Vec::new();
-    if awaits_fork_label(&input.maintainer, pr, ci_run, events) {
+    if grounds.ci == CiEvidence::SeenPassed && pr.origin != PullRequestOrigin::Fork {
+        return Ok(reasons);
+    }
+    let ci_run = forge.latest_ci_run(&pr.head_sha)?;
+    let events = forge.list_issue_events(pr.number)?;
+    if awaits_fork_label(grounds.maintainer, pr, ci_run.as_ref(), &events) {
         reasons.push(hold(fork_label_hold()));
     }
-
-    if input.ci == CiEvidence::LatestRun && !ci_passed(ci_run) {
+    if grounds.ci == CiEvidence::LatestRun && !ci_passed(ci_run.as_ref()) {
         reasons.push(hold("CI has not passed"));
     }
-    reasons
+    Ok(reasons)
 }
 
 fn fork_label_hold() -> String {
@@ -611,7 +631,7 @@ fn publish_verdict(
     }
     let conclusion = verdict.conclusion();
     let reasons = verdict.hold_reasons();
-    let publish = || {
+    publish_conclusion(deps.forge, pr, conclusion, || {
         conclude_review(
             deps.forge,
             input,
@@ -624,28 +644,50 @@ fn publish_verdict(
                 notes,
             },
         )
-    };
-    match conclusion {
-        CheckConclusion::Success => publish()?,
-        CheckConclusion::ActionRequired => hold_pull_request(deps.forge, pr, publish).map_err(Error::Forge)?,
-    }
+    })?;
     record_verdict(deps.ledger, &verdict_record(deps.forge.repo_id(), pr, verdict))?;
     Ok(conclusion)
 }
 
+/// Publishes `conclusion` on `pr` with `publish`, turning off auto-merge on a hold.
+fn publish_conclusion(
+    forge: &dyn CodeForge,
+    pr: &PullRequest,
+    conclusion: CheckConclusion,
+    publish: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    match conclusion {
+        CheckConclusion::Success => publish(),
+        CheckConclusion::ActionRequired => hold_pull_request(forge, pr, publish).map_err(Error::Forge),
+    }
+}
+
 /// Returns what the ledger keeps of `verdict` on `pr`'s head.
 fn verdict_record(repo: &RepoId, pr: &PullRequest, verdict: &ReviewVerdict) -> TriageVerdictRecord {
-    let reasons = verdict.hold_reasons();
+    let concluded = (verdict.conclusion(), verdict.headline());
+    TriageVerdictRecord {
+        classifiers: verdict.held_classifiers(),
+        ..conclusion_record(repo, pr, concluded, verdict.hold_reasons())
+    }
+}
+
+/// Returns the ledger record of a conclusion and its headline on `pr`'s head, which no classifier held.
+fn conclusion_record(
+    repo: &RepoId,
+    pr: &PullRequest,
+    (conclusion, headline): (CheckConclusion, &str),
+    reasons: Vec<HoldReason>,
+) -> TriageVerdictRecord {
     TriageVerdictRecord {
         repo: repo.clone(),
         verdict: TriageVerdict::Review {
             number: pr.number,
             head_sha: pr.head_sha.clone(),
-            conclusion: verdict.conclusion(),
-            description: status_description(verdict.headline(), &reasons),
+            conclusion,
+            description: status_description(headline, &reasons),
         },
         reasons: reasons.into_iter().map(|hold| hold.reason).collect(),
-        classifiers: verdict.held_classifiers(),
+        classifiers: Vec::new(),
     }
 }
 
@@ -656,45 +698,40 @@ pub(crate) struct HeadJudgement {
     verdict: ReviewVerdict,
 }
 
-/// Decides review triage's verdict on `head_sha`, or returns `None` when `pr_number` has moved on to another head.
-/// Writes nothing.
+/// Returns pull request `number`, or `None` when it has moved on from `head_sha` to another head.
+///
+/// # Errors
+///
+/// Returns an error if the forge cannot read the pull request.
+pub(crate) fn pull_request_at(forge: &dyn CodeForge, (number, head_sha): (u64, &str)) -> Result<Option<PullRequest>> {
+    Ok(Some(forge.get_pull_request(number)?).filter(|pr| pr.head_sha == head_sha))
+}
+
+/// Decides review triage's verdict on `pr`'s head. Writes nothing.
 ///
 /// # Errors
 ///
 /// Returns an error as [`decide_review`] does, and when the classifiers could not judge the change.
 pub(crate) fn judge_head(
     deps: &ReviewDeps<'_>,
-    input: &ReviewTriageInput,
+    grounds: ReviewGrounds<'_>,
     config: &ProjectConfig,
-    (pr_number, head_sha): (u64, &str),
+    pr: PullRequest,
 ) -> Result<Option<HeadJudgement>> {
-    let pr = deps.forge.get_pull_request(pr_number)?;
-    if pr.head_sha != head_sha {
-        return Ok(None);
-    }
-    match decide_pull_request(deps, input, config, Box::new(pr))? {
+    match decide_pull_request(deps, grounds, config, Box::new(pr))? {
         ReviewDecision::Decided { pr, verdict, .. } => Ok(Some(HeadJudgement { pr: *pr, verdict })),
         ReviewDecision::Unclassified { failure, .. } => Err(failure),
         ReviewDecision::Stale { .. } => Ok(None),
     }
 }
 
-/// Returns the verdict on `head_sha` that the maintainer's approval gives, or `None` when `pr_number` has moved on to
-/// another head or carries no approval of it.
+/// Returns the verdict that the maintainer's approval gives `pr`'s head, or `None` when nothing approves it.
 ///
 /// # Errors
 ///
-/// Returns an error if the forge cannot read the pull request or its reviews.
-pub(crate) fn approved_head(
-    forge: &dyn CodeForge,
-    maintainer: &str,
-    (pr_number, head_sha): (u64, &str),
-) -> Result<Option<HeadJudgement>> {
-    let pr = forge.get_pull_request(pr_number)?;
-    if pr.head_sha != head_sha {
-        return Ok(None);
-    }
-    let sign_off = maintainer_sign_off(maintainer, head_sha, &forge.list_pr_reviews(pr_number)?);
+/// Returns an error if the forge cannot read the reviews.
+pub(crate) fn approved_head(forge: &dyn CodeForge, maintainer: &str, pr: PullRequest) -> Result<Option<HeadJudgement>> {
+    let sign_off = maintainer_sign_off(maintainer, &pr.head_sha, &forge.list_pr_reviews(pr.number)?);
     Ok(sign_off.map(|sign_off| HeadJudgement { pr, verdict: ReviewVerdict::SignedOff(sign_off) }))
 }
 
@@ -738,11 +775,8 @@ pub(crate) fn store_judgement(
         record_override(Some(ledger), repo, pr, *sign_off)?;
     }
     ledger.record_triage_verdict(&verdict_record(repo, pr, verdict))?;
-    Ok(StatusVerdict {
-        state: StatusState::from(verdict.conclusion()).as_str().to_owned(),
-        description: status_description(verdict.headline(), &verdict.hold_reasons()),
-        source: StatusSource::Ledger,
-    })
+    let description = status_description(verdict.headline(), &verdict.hold_reasons());
+    Ok(StatusVerdict::stored(verdict.conclusion(), description))
 }
 
 /// Posts the stored `verdict` as the `Review triage` status on `pr`'s head, turning off auto-merge on a hold.
@@ -752,7 +786,7 @@ pub(crate) fn store_judgement(
 /// Returns an error if the forge refuses the status or keeps auto-merge on.
 pub(crate) fn post_stored_verdict(forge: &dyn CodeForge, pr: &PullRequest, verdict: &StatusVerdict) -> Result<()> {
     let conclusion = if verdict.passed() { CheckConclusion::Success } else { CheckConclusion::ActionRequired };
-    let post = || {
+    publish_conclusion(forge, pr, conclusion, || {
         forge.create_commit_status(&CommitStatusRequest {
             context: REVIEW_TRIAGE.to_owned(),
             sha: pr.head_sha.clone(),
@@ -760,11 +794,7 @@ pub(crate) fn post_stored_verdict(forge: &dyn CodeForge, pr: &PullRequest, verdi
             target_url: String::new(),
             description: verdict.description.clone(),
         })
-    };
-    match conclusion {
-        CheckConclusion::Success => post(),
-        CheckConclusion::ActionRequired => hold_pull_request(forge, pr, post).map_err(Error::Forge),
-    }
+    })
 }
 
 fn record_override(ledger: Option<&dyn LedgerStore>, repo: &RepoId, pr: &PullRequest, sign_off: SignOff) -> Result<()> {
@@ -818,17 +848,8 @@ fn publish_classifier_failure(
     if let Err(hold_err) = held {
         return Error::Forge(format!("{failure}; {hold_err}"));
     }
-    let record = TriageVerdictRecord {
-        repo: deps.forge.repo_id().clone(),
-        verdict: TriageVerdict::Review {
-            number: pr.number,
-            head_sha: pr.head_sha.clone(),
-            conclusion: CheckConclusion::ActionRequired,
-            description: status_description(COULD_NOT_CLASSIFY, std::slice::from_ref(&reason)),
-        },
-        reasons: vec![reason.reason],
-        classifiers: Vec::new(),
-    };
+    let concluded = (CheckConclusion::ActionRequired, COULD_NOT_CLASSIFY);
+    let record = conclusion_record(deps.forge.repo_id(), pr, concluded, vec![reason]);
     match record_verdict(deps.ledger, &record) {
         Ok(()) => failure,
         Err(ledger_err) => {

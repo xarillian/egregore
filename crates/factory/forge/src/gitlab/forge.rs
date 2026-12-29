@@ -239,10 +239,14 @@ impl CodeForge for GitLabAdapter {
                 body: mr.description.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable,
-                unresolved_threads: passed && self.has_unresolved_threads(mr.iid)?,
+                unresolved_threads: passed && self.reads_unresolved_threads(mr.iid)?,
             });
         }
         Ok(out)
+    }
+
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        self.reads_unresolved_threads(pr.number)
     }
 
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {

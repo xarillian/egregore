@@ -9,7 +9,7 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{ClassifierBackend, RepoId};
 use egregore_factory_workflows::lint::ModelConnector;
 use egregore_factory_workflows::triage::lints::{LintTriageDeps, LintTriageOutcome, run_lint_triage};
-use egregore_factory_workflows::triage::review::{CiEvidence, CommitSource, ReviewTriageInput};
+use egregore_factory_workflows::triage::review::{CommitSource, ReviewTriageInput};
 use egregore_swarm_runtime::git::LocalGit;
 
 const NAMES_LINT: &str = "instructions: Do names say what things are?\ncriteria:\n  clear: Names are plain.\n  vague: A name is vague.\nmerges_on: [clear]\n";
@@ -122,7 +122,6 @@ impl PullRequestUnderLint {
             repo_path: self.repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
-            ci: CiEvidence::LatestRun,
         };
         run_lint_triage(&LintTriageDeps { forge: &forge, git: &git, connect }, &input)
     }

@@ -36,6 +36,12 @@ impl RepoId {
         Ok(Self { owner: owner.to_owned(), name: name.to_owned() })
     }
 
+    /// Returns the slug as one folder name, such as `owner__repo`.
+    #[must_use]
+    pub fn folder_name(&self) -> String {
+        self.to_string().replace('/', "__")
+    }
+
     /// Parses the repository slug out of a git remote URL such as `https://host/owner/repo.git` or
     /// `git@host:group/repo.git`.
     ///

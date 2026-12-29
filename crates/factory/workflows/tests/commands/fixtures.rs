@@ -15,7 +15,7 @@ use egregore_factory_rules::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage, CommitMessage,
     GitInspector, RepoId,
 };
-use egregore_factory_workflows::triage::review::{CiEvidence, CommitSource, ReviewTriageInput};
+use egregore_factory_workflows::triage::review::{CommitSource, ReviewTriageInput};
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 
 const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n+++ b/src/lib.rs\n+pub fn ok() -> u8 { 2 }\n";
@@ -257,6 +257,5 @@ pub(crate) fn input(checkout: &Checkout, event: &str) -> ReviewTriageInput {
         repo_path: checkout.0.clone(),
         maintainer: "maintainer".to_owned(),
         commit_source: CommitSource::LocalRepo,
-        ci: CiEvidence::LatestRun,
     }
 }

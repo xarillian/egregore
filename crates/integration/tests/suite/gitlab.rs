@@ -14,7 +14,7 @@ use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::sync::sync_labels;
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use egregore_factory_workflows::triage::review::{
-    CiEvidence, CommitSource, ReviewDeps, ReviewOutcome, ReviewTriageInput, run_review_triage,
+    CommitSource, ReviewDeps, ReviewOutcome, ReviewTriageInput, run_review_triage,
 };
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner};
 
@@ -148,7 +148,6 @@ auto_merge = "squash"
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
-            ci: CiEvidence::LatestRun,
         },
     )
     .expect("review triage succeeds");

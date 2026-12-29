@@ -302,7 +302,7 @@ impl GitLabAdapter {
     }
 
     /// Returns whether a resolvable thread on merge request `iid` is unresolved.
-    fn has_unresolved_threads(&self, iid: u64) -> Result<bool> {
+    fn reads_unresolved_threads(&self, iid: u64) -> Result<bool> {
         let path = format!("/projects/{}/merge_requests/{iid}/discussions", self.encoded_project());
         let threads: Vec<GitLabThread> = self.rest_pages(&path)?;
         Ok(threads.iter().flat_map(|thread| &thread.notes).any(|note| note.resolvable && note.resolved != Some(true)))

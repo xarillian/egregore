@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS triage_verdicts (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS triage_verdicts_head ON triage_verdicts (repo, kind, target_number, head_sha);
+
 CREATE TABLE IF NOT EXISTS overrides (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     repo TEXT NOT NULL,

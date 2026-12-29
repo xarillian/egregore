@@ -24,8 +24,8 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
-    CiEvidence, CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict,
-    decide_review, run_review_triage,
+    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, decide_review,
+    run_review_triage,
 };
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner};
 
@@ -177,7 +177,6 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
-            ci: CiEvidence::LatestRun,
         },
     )
     .expect("review triage succeeds");
@@ -318,7 +317,6 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
-            ci: CiEvidence::LatestRun,
         },
     )
     .expect("cross-system review succeeds");
@@ -409,7 +407,6 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
-            ci: CiEvidence::LatestRun,
         },
     )
     .expect("approval triage");
@@ -508,7 +505,6 @@ fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_j
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
-            ci: CiEvidence::LatestRun,
         },
     )
     .expect("fixed hold completes");
@@ -644,7 +640,6 @@ fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
-            ci: CiEvidence::LatestRun,
         },
     )
     .expect("jev hold");
@@ -816,7 +811,6 @@ fn dispatch_input(repo: &TempRepo) -> ReviewTriageInput {
         repo_path: repo.path.clone(),
         maintainer: "xarillian".to_owned(),
         commit_source: CommitSource::LocalRepo,
-        ci: CiEvidence::LatestRun,
     }
 }
 

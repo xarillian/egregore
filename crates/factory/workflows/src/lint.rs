@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use egregore_factory_rules::config::{LintResult, LintRun, LintThresholds, ProjectConfig};
+use egregore_factory_rules::config::{LintResult, LintRun, LintThresholds, ProjectConfig, ReviewRuns};
 use egregore_factory_rules::diff::ChangeDiff;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::guardrails::covers;
@@ -163,6 +163,16 @@ fn judged_lines(judgement: &LintJudgement, fallback_cause: Option<&str>) -> Vec<
 
 fn verdict_line(verdict: &LintVerdict) -> String {
     badged_line(&verdict.result.as_str().to_uppercase(), &verdict.name, &verdict.detail())
+}
+
+/// Returns whether the project may have a `Lints` job, which is part of the review workflow. A project whose review
+/// triage runs in CI has the job wherever it keeps the workflow.
+///
+/// # Errors
+///
+/// Returns an error if the checkout's CI file cannot be read.
+pub(crate) fn has_lints_job(config: &ProjectConfig, repo_path: &Path) -> Result<bool> {
+    Ok(config.review.runs == ReviewRuns::Ci || config.forge.kind.has_review_workflow(repo_path)?)
 }
 
 /// Judges the diff from the merge base of `base` (the manifest's `default_branch` when `None`) and `HEAD` to the

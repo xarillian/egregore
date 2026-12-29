@@ -1,6 +1,6 @@
 //! Has the daemon judge each pull request head whose CI passed, and post the verdicts it stored.
 
-use crate::config::{ForgeKind, ReviewRuns};
+use crate::config::ForgeKind;
 use crate::daemon::effect::Intent;
 use crate::daemon::world::{HoldRelease, ProjectWorld, WorldView};
 use crate::ports::{HeadCi, OpenPullRequest, StatusVerdict};
@@ -35,9 +35,6 @@ pub enum JudgementCause {
 /// Returns why the daemon has yet to judge `pr`, or `None` when it has judged the head, waits for CI, or leaves review
 /// triage to the project's CI.
 pub(crate) fn judgement_due(project: &ProjectWorld, pr: &OpenPullRequest) -> Option<JudgementCause> {
-    if project.review_runs != ReviewRuns::Daemon {
-        return None;
-    }
     let observed = project.head_reviews.as_ref()?.get(&pr.number)?;
     let ci_passed = pr.ci == HeadCi::Passed;
     match (&pr.review_triage, observed.release) {
@@ -65,7 +62,7 @@ fn next_judgement(project: &ProjectWorld) -> Vec<Intent> {
 }
 
 fn posts(project: &ProjectWorld) -> Vec<Intent> {
-    let Some(reviews) = project.head_reviews.as_ref().filter(|_| project.review_runs == ReviewRuns::Daemon) else {
+    let Some(reviews) = project.head_reviews.as_ref() else {
         return Vec::new();
     };
     let open_prs = project.open_prs.as_ref().map(Vec::as_slice).unwrap_or_default();

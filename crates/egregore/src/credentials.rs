@@ -247,11 +247,7 @@ impl LocalCredentials {
     pub(crate) fn github_auth(&self) -> Result<GitHubAuth> {
         match (self.identity, &self.github_app) {
             (Identity::Servitor, Some(app)) => Ok(GitHubAuth::App(Arc::clone(&app.own))),
-            (Identity::Servitor, None) => Err(Error::Config(
-                "identity = \"servitor\" acts on GitHub as a GitHub App; add [github_app] to \
-                 ~/.config/egregore/config.toml"
-                    .to_owned(),
-            )),
+            (Identity::Servitor, None) => Err(no_github_app()),
             (Identity::Operator, _) => Ok(GitHubAuth::Static(require_github_token()?)),
         }
     }
@@ -271,10 +267,10 @@ impl LocalCredentials {
     /// the GitLab token.
     pub(crate) fn issue(&self, credential: Credential) -> Result<String> {
         match credential {
-            Credential::GitHub => match (&self.github_app, self.github_auth()?) {
-                (Some(app), _) => app.agents.token(),
-                (None, GitHubAuth::App(provider)) => provider.token(),
-                (None, GitHubAuth::Static(token)) => Ok(token),
+            Credential::GitHub => match (self.identity, &self.github_app) {
+                (Identity::Servitor, Some(app)) => app.agents.token(),
+                (Identity::Servitor, None) => Err(no_github_app()),
+                (Identity::Operator, _) => require_github_token(),
             },
             Credential::Linear => {
                 LinearAdapter::new(self.linear_auth()?, LinearStates::default()).authorization_header()
@@ -283,6 +279,13 @@ impl LocalCredentials {
             Credential::Forgejo => require_secret(Secret::ForgejoToken),
         }
     }
+}
+
+fn no_github_app() -> Error {
+    Error::Config(
+        "identity = \"servitor\" acts on GitHub as a GitHub App; add [github_app] to ~/.config/egregore/config.toml"
+            .to_owned(),
+    )
 }
 
 #[cfg(test)]

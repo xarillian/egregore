@@ -251,6 +251,27 @@ fn a_passing_status_from_someone_else_merges_nothing_and_gives_way_to_the_stored
 }
 
 #[test]
+fn an_unresolved_thread_holds_the_merge_when_the_verdict_never_reached_the_forge() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("threads", Answer::Passes)?;
+    factory.app.forge.take_statuses(Err("HTTP 403"));
+    factory.app.forge.open_unlisted_thread(7);
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    bench.pass(&factory, 1_060)?;
+    let while_unresolved = merges_asked(&factory);
+    factory.app.forge.resolve_unlisted_threads();
+    bench.pass(&factory, 1_120)?;
+
+    // Assert
+    assert_eq!(while_unresolved, 0, "{:?}", factory.writes());
+    assert_eq!(merges_asked(&factory), 1, "{:?}", factory.writes());
+    Ok(())
+}
+
+#[test]
 fn a_head_is_judged_once_and_a_new_head_is_judged_again() -> TestResult {
     // Setup
     let factory = open_for_review()?;

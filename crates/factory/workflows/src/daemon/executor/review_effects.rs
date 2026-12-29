@@ -10,8 +10,8 @@ use egregore_factory_rules::ports::{PullRequest, RepoId, StatusVerdict};
 
 use super::{Applied, Executor, Outcome, ProjectHandle, attempt};
 use crate::triage::review::{
-    CiEvidence, CommitSource, HeadJudgement, ReviewDeps, ReviewTriageInput, approved_head, judge_head,
-    post_stored_verdict, store_judgement,
+    CiEvidence, CommitSource, HeadJudgement, ReviewDeps, ReviewGrounds, approved_head, judge_head, post_stored_verdict,
+    pull_request_at, store_judgement,
 };
 
 impl Executor<'_> {
@@ -25,14 +25,16 @@ impl Executor<'_> {
         cause: JudgementCause,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
-        let head = (pr_number, head_sha);
+        let Some(pr) = attempt("read pull request", pull_request_at(project.forge, (pr_number, head_sha)))? else {
+            return Ok(Applied::Deferred);
+        };
         let judged = match cause {
             // An approval passes before any rule, so it needs neither the rules nor the decision model.
             JudgementCause::Released(HoldRelease::Approved) => {
-                approved_head(project.forge, project.config.tracker.effective_maintainer(repo), head)
+                approved_head(project.forge, project.config.tracker.effective_maintainer(repo), pr)
             }
             JudgementCause::CiPassed | JudgementCause::Released(HoldRelease::Labelled) => {
-                self.judge_by_default_branch(project, head)
+                self.judge_by_default_branch(project, pr)
             }
         };
         let Some(judgement) = attempt("judge pull request", judged)? else {
@@ -56,21 +58,20 @@ impl Executor<'_> {
         verdict: &StatusVerdict,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
-        let pr = attempt("read pull request", project.forge.get_pull_request(pr_number))?;
-        if pr.head_sha != head_sha {
+        let Some(pr) = attempt("read pull request", pull_request_at(project.forge, (pr_number, head_sha)))? else {
             return Ok(Applied::Deferred);
-        }
+        };
         self.post(project, &pr, verdict)?;
         Ok(Applied::Done)
     }
 
     /// Judges the head by the rules, classifiers, and settings on the tip of the project's default branch. The
     /// operator's checkout may have another branch checked out, and agents can move its refs.
-    fn judge_by_default_branch(&self, project: &ProjectHandle<'_>, head: (u64, &str)) -> Result<Option<HeadJudgement>> {
+    fn judge_by_default_branch(&self, project: &ProjectHandle<'_>, pr: PullRequest) -> Result<Option<HeadJudgement>> {
         let ProjectHandle { repo, path, config, tracker, forge } = project;
         let tools = self.deps.review.ok_or_else(|| Error::Config("no tools to judge pull requests with".to_owned()))?;
         let git = (tools.git)(config.forge.kind);
-        let clone = tools.clones.join(format!("{}__{}", repo.owner.replace('/', "__"), repo.name));
+        let clone = tools.clones.join(repo.folder_name());
         let tip = forge.branch_head_sha(&config.default_branch)?;
         git.check_out_tip(&clone, path, &config.default_branch, &tip)?;
         let rules = ProjectConfig::load_layered(&clone, &self.config.defaults)?;
@@ -83,18 +84,13 @@ impl Executor<'_> {
             rules: tools.rules,
             ledger: Some(self.deps.ledger),
         };
-        let input = ReviewTriageInput {
-            pr_number: Some(head.0),
-            head_sha: Some(head.1.to_owned()),
-            event_name: "daemon".to_owned(),
-            run_url: String::new(),
-            step_summary: None,
-            repo_path: clone,
-            maintainer: rules.tracker.effective_maintainer(repo).to_owned(),
+        let grounds = ReviewGrounds {
+            repo_path: &clone,
+            maintainer: rules.tracker.effective_maintainer(repo),
             commit_source: CommitSource::FetchOrigin,
             ci: CiEvidence::SeenPassed,
         };
-        judge_head(&deps, &input, &rules, head)
+        judge_head(&deps, grounds, &rules, pr)
     }
 
     /// Posts `verdict` on `pr`'s head, logging a failure once for each head and reason, since every pass tries again.
