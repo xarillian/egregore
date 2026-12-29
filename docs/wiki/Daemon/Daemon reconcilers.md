@@ -25,9 +25,9 @@ A message to an agent goes out only once the agent has a [[Harness slots|slot]].
    Each return and reclaim happens once per close or reopen, across daemon restarts too.
 9. Merge queue merges the oldest passing pull request built on the default branch tip, or brings the tip into the oldest factory pull request behind it, and tells the agent once the updated head shows. See [[Merge queue|Merging, branch updates, and conflicts]].
 10. Triage dispatch starts review triage once for each head whose CI concluded with no verdict, on a forge that cannot start it itself.
-11. CI repair resumes agents on open pull requests whose CI or `Lints` failure has settled. See [[CI repair|Closed-loop CI repair]].
+11. CI repair resumes or launches an agent for each open pull request in the filter whose CI or `Lints` failure has settled. See [[CI repair|Closed-loop CI repair]].
 12. Lint holds puts each change that [[Decision-model lints|lints]] hold on the operator's board, once per head.
-13. Conflict hand-over gives each factory pull request that conflicts with the default branch to its agent. See [[Merge queue|Merging, branch updates, and conflicts]].
+13. Conflict hand-over gives each pull request in the filter that conflicts with the default branch to its agent, or launches one. See [[Merge queue|Merging, branch updates, and conflicts]].
 14. Comment hand-over gives each new comment on a pull request or issue to the agent working on it. See [[Comment hand-over]]. It runs before spec handover so pull request work takes free slots first. It holds back comments on an issue whose spec has no verdict or awaits handover, so they reach the implementing agent that spec handover starts instead of waking the finished spec agent.
 15. Spec handover asks for a verdict on each submitted spec, sends a denied spec back to a spec agent, and starts an implementing agent once the spec is approved. See [[Spec review gate]].
 16. Stage guard reverts a ready move that anyone but the maintainer made on GitLab and Linear. See [[Forge and tracker contract#Stage]]. GitHub has no `Ready` stage, so it never acts there. It acts only on issues the tracker lists, so on Linear it reverts and comments on only issues that pass the `[tracker]` `project` and `assignee` filters.
