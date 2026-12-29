@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 
 pub mod graph;
+pub mod work;
 
 /// Writes `id` into a generated `common_capnp::board_id::Builder`.
 pub fn write_board_id(mut builder: common_capnp::board_id::Builder<'_>, id: &BoardId) {

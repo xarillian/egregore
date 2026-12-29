@@ -173,6 +173,7 @@ CREATE TABLE IF NOT EXISTS questions (
     answered_by TEXT,
     answered_at INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_questions_issue ON questions(repo, issue);
 
 CREATE TABLE IF NOT EXISTS held_answers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

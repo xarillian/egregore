@@ -5,9 +5,9 @@ use std::collections::btree_map::Entry;
 
 use egregore_contracts::board_name;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
-use egregore_factory_rules::daemon::work_state::{Condition, Step, WorkState};
+use egregore_factory_rules::daemon::work_state::{Condition, Step, WorkState, issue_of_pull_request};
 use egregore_factory_rules::daemon::world::{
-    LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, is_busy_status,
+    LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, WorldView, is_busy_status,
 };
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
@@ -15,17 +15,16 @@ use egregore_factory_rules::ports::{
     AgentObservation, Change, ClosedObservation, FinishedTerminal, HeadCi, IssueId, PullRequestEnding,
     PullRequestObservation, RepoId, RunWork, StepObservation, StopProgress, TerminalInfo, WaitObservation,
 };
-use egregore_factory_rules::triage::review_rules::linked_issue_number;
 
-use super::{DaemonDeps, ObservedPass, PassSummary};
+use super::{DaemonDeps, PassSummary};
 
 /// Records the agents and pull requests a pass observed, then logs each change and each label change.
 ///
 /// # Errors
 ///
 /// Returns an error if the ledger or the log cannot be written.
-pub(super) fn record_observations(deps: &DaemonDeps<'_>, observed: &ObservedPass) -> Result<()> {
-    let ObservedPass { snapshot, diff, ledger, .. } = observed;
+pub(super) fn record_observations(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Result<()> {
+    let WorldView { snapshot, diff, ledger, .. } = *view;
     let at = snapshot.now_epoch_secs;
     let agents: Vec<AgentObservation> =
         snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger)).collect();
@@ -35,7 +34,7 @@ pub(super) fn record_observations(deps: &DaemonDeps<'_>, observed: &ObservedPass
     // A closed agent's request has no agent to continue.
     deps.check(None, "drop stop requests", deps.ledger.drop_closed_stop_requests(&snapshot.terminals))?;
     for project in &snapshot.projects {
-        let (open, closed) = observed_pull_requests(project);
+        let (open, closed) = observed_pull_requests(view, project);
         let observed = deps.ledger.observe_pull_requests(&project.repo, &open, &closed, at);
         log_changes(deps.log, &deps.check(Some(&project.repo), "record pull requests", observed)?)?;
     }
@@ -92,7 +91,7 @@ pub(super) fn record_steps(
 
 /// Returns whether the pass read everything an issue's step comes from. Closed pull requests may be skipped, which the
 /// pass does until it has a cursor for them.
-fn is_read_in_full(project: &ProjectWorld) -> bool {
+pub(crate) fn is_read_in_full(project: &ProjectWorld) -> bool {
     project.issues.as_ref().is_some()
         && project.open_prs.as_ref().is_some()
         && project.worktrees.as_ref().is_some()
@@ -207,10 +206,13 @@ fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<Ag
     })
 }
 
-fn observed_pull_requests(project: &ProjectWorld) -> (Vec<PullRequestObservation>, Vec<ClosedObservation>) {
+fn observed_pull_requests(
+    view: &WorldView<'_>,
+    project: &ProjectWorld,
+) -> (Vec<PullRequestObservation>, Vec<ClosedObservation>) {
     let open = project.open_prs.as_ref().into_iter().flatten().map(|pr| PullRequestObservation {
         number: pr.number,
-        issue: linked_issue_number(&pr.body, &pr.head_ref),
+        issue: issue_of_pull_request(view, project, pr),
         head_sha: pr.head_sha.clone(),
         ci: pr.ci.summary().describe().to_owned(),
         ci_run: match &pr.ci {

@@ -1502,14 +1502,21 @@ draws again when a value changes. Only `setPageCount` and the functions that cha
   from the `[defaults]` of this computer's config, or from egregore.
 - `daemon()` (`polling`: "polling", "paused" or "stopped"), `inbox()` (`threads`: the open threads of egregore's Inbox in
   ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
-  text). All three are read every 2 seconds and carry `running` (the daemon answered) and `error` (why the value
-  is not current, else null). Without a daemon they keep their last value and say "The daemon is not running." A
+  text).
+- `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step` and
+  the `conditions` it waits for), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
+  questions and history) and `graph(project)` (`graph`: the dependency graph of one owner/repo). An issue that
+  egregore would act on while the daemon is paused or stopped has the condition `polling_paused`.
+- All these daemon functions are read every 2 seconds and carry `running` (the daemon answered) and `error` (why
+  the value is not current, else null). The daemon is asked for each only while a loaded copy reads
+  it. Right after the daemon starts, `work()` and `workItem()` say in `error` that it has not read its projects yet,
+  and `graph()` gives a null graph. Without a daemon they keep their last value and say "The daemon is not running." A
   copy in a pane of a space on another machine gets an error instead, and so does `handleLink` for a click there.
   A copy outside every tab (a sidebar, header, popup or floating block) reads this computer's daemon.
 - `reply(thread, body)`, `answer(attachment, answer)`, `react(target, reaction)`, `undo(id)`, and `sendAgain(id)`
   change the board as the operator. The daemon holds a reply or an answer for the undo time (`undo_secs` in the
-  machine config) before it applies it, and `waitingAnswers()` lists what it holds. Each function returns a promise
-  that rejects with the reason, so always handle it. Call them from an event such as a click, never from `render`.
+  machine config) before it applies it, and `waitingAnswers()`, which only reads, lists what it holds. Each function
+  that changes the board returns a promise that rejects with the reason, so always handle it. Call them from an event such as a click, never from `render`.
   The shipped `undo` mod draws the bar with the Undo button.
 
 ## herdr-core (`hc`)

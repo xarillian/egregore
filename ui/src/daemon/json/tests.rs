@@ -1,8 +1,10 @@
-use super::{inbox, thread};
+use super::{graph, inbox, thread, work_item};
 use egregore_client::{
-    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, FileChange,
-    Message, MessageId, RankedThread, RequestedFile, Seq, ThreadDetail, ThreadId, ThreadStatus, ThreadSummary, Urgency,
-    VerdictKind,
+    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, EdgeCourse,
+    FileChange, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, Message, MessageId, NodeMembership,
+    NodePlacement, RankedThread, RequestedFile, Seq, Step, ThreadDetail, ThreadId, ThreadStatus, ThreadSummary,
+    Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
+    WorkPullRequest, WorkQuestion, WorkSpec,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -235,4 +237,116 @@ fn a_thread_in_the_inbox_counts_its_replies_and_says_when_it_was_read() {
 
     // Assert
     assert_eq!((&shown[0]["replies"], &shown[0]["read_at"]), (&json!(4), &json!(7000)));
+}
+
+#[test]
+fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds() {
+    // Setup
+    let item = WorkItem {
+        issue: WorkIssue {
+            id: "acme/app#4".into(),
+            project: "acme/app".into(),
+            issue: "#4".into(),
+            title: None,
+            priority: Some("p1".into()),
+            step: Step::SpecReview,
+            conditions: vec![WorkCondition {
+                name: "ci".into(),
+                reason: "CI".into(),
+                waits_on: WaitsOn::Egregore,
+                until: Some(2),
+            }],
+            url: Some("https://example.com/4".into()),
+        },
+        pull_request: Some(WorkPullRequest { number: 7, url: "https://example.com/pull/7".into() }),
+        agents: vec![WorkAgent {
+            name: "scribe".into(),
+            terminal: "t5".into(),
+            stage: Some("spec".into()),
+            harness: "claude".into(),
+            model: None,
+        }],
+        spec: Some(WorkSpec { revision: 2, author: "scribe".into(), text: "# Spec".into(), created_at: 3 }),
+        questions: vec![WorkQuestion {
+            id: "q-1".into(),
+            agent: "scribe".into(),
+            question: "Forks?".into(),
+            why: "Both fit.".into(),
+            thread: None,
+            asked_at: 4,
+            answer: Some(WorkAnswer { by: "operator".into(), text: "Forks.".into(), at: 5 }),
+        }],
+        history: vec![WorkChange {
+            id: 9,
+            at: 6,
+            subject: "#4".into(),
+            field: "wait".into(),
+            old: None,
+            new: Some("CI".into()),
+            reason: None,
+        }],
+    };
+
+    // Execute
+    let shown = work_item(&item);
+
+    // Assert
+    assert_eq!(
+        shown,
+        json!({
+            "id": "acme/app#4", "project": "acme/app", "issue": "#4", "title": null, "priority": "p1",
+            "step": "spec_review", "url": "https://example.com/4",
+            "conditions": [{ "name": "ci", "reason": "CI", "waits_on": "egregore", "until": 2000 }],
+            "pull_request": { "number": 7, "url": "https://example.com/pull/7" },
+            "agents": [{ "name": "scribe", "terminal": "t5", "stage": "spec", "harness": "claude", "model": null }],
+            "spec": { "revision": 2, "author": "scribe", "text": "# Spec", "created_at": 3000 },
+            "questions": [{ "id": "q-1", "agent": "scribe", "question": "Forks?", "why": "Both fit.", "thread": null,
+                "asked_at": 4000, "answer": { "by": "operator", "text": "Forks.", "at": 5000 } }],
+            "history": [{ "id": 9, "at": 6000, "subject": "#4", "field": "wait", "old": null, "new": "CI",
+                "reason": null }],
+        })
+    );
+}
+
+fn node(key: &str, hold: GraphHold) -> GraphNode {
+    GraphNode {
+        key: key.into(),
+        label: key.into(),
+        title: "Title".into(),
+        status: "Ready".into(),
+        progress: GraphProgress::NotStarted,
+        membership: NodeMembership::Outside,
+        column: 1,
+        row: 2,
+        placement: NodePlacement::Loose,
+        hold,
+        holds_up: vec!["#2".into()],
+        url: None,
+    }
+}
+
+#[test]
+fn a_graph_names_the_issues_of_each_edge_and_hold_by_key() {
+    // Setup
+    let snapshot = GraphSnapshot {
+        project: "acme/app".into(),
+        nodes: vec![node("#1", GraphHold::Free), node("#2", GraphHold::WaitsOn(vec!["#1".into()]))],
+        edges: vec![GraphEdge { from_index: 0, to_index: 1, course: EdgeCourse::Cycle }],
+        finished_note: String::new(),
+    };
+
+    // Execute
+    let shown = graph(&snapshot);
+
+    // Assert
+    assert_eq!(shown["edges"], json!([{ "from": "#1", "to": "#2", "cycle": true }]));
+    assert_eq!(shown["issues"][0]["hold"], json!({ "kind": "free", "keys": [] }));
+    assert_eq!(
+        shown["issues"][1],
+        json!({
+            "key": "#2", "title": "Title", "status": "Ready", "progress": "not_started", "outside": true,
+            "hold": { "kind": "waits_on", "keys": ["#1"] }, "holds_up": ["#2"], "url": null,
+            "column": 1, "row": 2, "loose": true,
+        })
+    );
 }

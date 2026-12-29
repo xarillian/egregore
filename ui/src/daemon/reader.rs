@@ -12,8 +12,8 @@ use crate::{
 use capnp::capability::FromClientHook;
 use egregore_client::{
     AttachmentPayload, Error, HeldAnswer, HeldState, Result, ThreadDetail, ThreadFilter, ThreadId,
-    divining_capnp as dc, rpc_get_spec, rpc_get_thread, rpc_polling_state, rpc_ranked_feed, rpc_waiting_answers,
-    swarm_capnp as sc,
+    divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread, rpc_graph_snapshot, rpc_polling_state,
+    rpc_ranked_feed, rpc_waiting_answers, rpc_work, rpc_work_item, swarm_capnp as sc,
 };
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -54,7 +54,8 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
                 let performed = Rc::new(Notify::new());
                 tokio::select! {
                     () = read_state(wants.clone()) => {}
-                    () = read_board(wants, Rc::clone(&performed)) => {}
+                    () = read_board(wants.clone(), Rc::clone(&performed)) => {}
+                    () = read_factory(wants) => {}
                     () = perform_actions(queued, performed) => {}
                 }
             });
@@ -91,7 +92,7 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
         let mut silent = None;
         for key in &keys {
             let read = match (&silent, key) {
-                (_, Key::State) => continue,
+                (_, Key::State | Key::Work | Key::WorkItem(_) | Key::Graph(_)) => continue,
                 (Some(failure), _) => Err(Failure::clone(failure)),
                 (None, Key::Waiting) => {
                     let held = board.call(async |client| rpc_waiting_answers(&client).await).await;
@@ -116,6 +117,46 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
             () = tokio::time::sleep(next_round) => {}
         }
     }
+}
+
+/// Reads what is wanted of the factory, again after [`READ_EVERY`] or when more is wanted. It has a socket of its own,
+/// so a slow factory does not delay the Inbox, and it connects only once something is wanted.
+async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
+    let mut factory = Socket::<fc::factory_service::Client>::new("factory");
+    let mut sent = Sent::default();
+    loop {
+        let keys = wanted.borrow_and_update().clone();
+        let mut silent = None;
+        for key in keys {
+            let read = match (&key, &silent) {
+                (Key::State | Key::Waiting | Key::Inbox | Key::Thread(_), _) => continue,
+                (_, Some(failure)) => Err(Failure::clone(failure)),
+                (Key::Work, None) => factory.call(async |client| work(&client).await).await,
+                (Key::WorkItem(id), None) => factory.call(async |client| work_item(&client, id).await).await,
+                (Key::Graph(project), None) => factory.call(async |client| graph(&client, project).await).await,
+            };
+            silent = unanswered(&read);
+            sent.publish(key, read);
+        }
+        tokio::select! {
+            changed = wanted.changed() => if changed.is_err() {
+                return;
+            },
+            () = tokio::time::sleep(READ_EVERY) => {}
+        }
+    }
+}
+
+async fn work(client: &fc::factory_service::Client) -> Result<Value> {
+    Ok(json::work(&rpc_work(client).await?))
+}
+
+async fn work_item(client: &fc::factory_service::Client, id: &str) -> Result<Value> {
+    Ok(rpc_work_item(client, id).await?.as_ref().map_or(Value::Null, json::work_item))
+}
+
+async fn graph(client: &fc::factory_service::Client, project: &str) -> Result<Value> {
+    Ok(rpc_graph_snapshot(client, project).await?.as_ref().map_or(Value::Null, json::graph))
 }
 
 /// Returns [`READ_EVERY`], or less when the daemon drops something it holds sooner.
