@@ -273,6 +273,7 @@ fn finished_workflow_runs_keeps_the_merge_request_pipelines_that_passed_or_faile
 
     let pipeline = |status: &str, updated_at: Option<&str>| {
         serde_json::json!({
+            "sha": "sha-7",
             "status": status,
             "web_url": "https://gl.example/p/1",
             "created_at": "2026-12-05T16:00:00Z",
@@ -301,20 +302,12 @@ fn finished_workflow_runs_keeps_the_merge_request_pipelines_that_passed_or_faile
     let finished = adapter.finished_workflow_runs(&pr, "CI").expect("pipelines");
 
     // Assert
-    let created_at_epoch_secs = 1_796_486_400;
-    assert_eq!(
-        finished,
-        [
-            FinishedRun {
-                outcome: RunOutcome::Failed,
-                created_at_epoch_secs,
-                finished_at_epoch_secs: created_at_epoch_secs + 60,
-            },
-            FinishedRun {
-                outcome: RunOutcome::Passed,
-                created_at_epoch_secs,
-                finished_at_epoch_secs: created_at_epoch_secs,
-            },
-        ]
-    );
+    let at = 1_796_486_400;
+    let ended = |outcome, finished_at_epoch_secs| FinishedRun {
+        outcome,
+        head_sha: "sha-7".to_owned(),
+        started_at_epoch_secs: at,
+        finished_at_epoch_secs,
+    };
+    assert_eq!(finished, [ended(RunOutcome::Failed, at + 60), ended(RunOutcome::Passed, at)]);
 }

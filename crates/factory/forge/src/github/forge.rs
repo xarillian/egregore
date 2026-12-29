@@ -147,11 +147,18 @@ impl CodeForge for GitHubAdapter {
         let since = crate::http::encode_path_segment(&format!(">={}", opened.created_at));
         let path = format!("{}/actions/runs?branch={branch}&created={since}&per_page=100", self.repo_path());
         let raw: RestBranchRuns = self.rest_get(&path)?;
-        raw.workflow_runs
-            .iter()
-            .filter(|run| run.name.as_deref() == Some(workflow_name) && run.is_from(&self.repo))
-            .filter_map(|run| run.finished_run().transpose())
-            .collect()
+        let own = raw.workflow_runs.into_iter();
+        let own = own.filter(|run| run.name.as_deref() == Some(workflow_name) && run.is_from(&self.repo));
+        let mut finished = Vec::new();
+        for run in own {
+            // A re-run replaces the result and times of the attempts before it, so read those on their own.
+            for attempt in 1..run.run_attempt {
+                let path = format!("{}/actions/runs/{}/attempts/{attempt}", self.repo_path(), run.id);
+                finished.extend(self.rest_get::<RestBranchRun>(&path)?.finished_run()?);
+            }
+            finished.extend(run.finished_run()?);
+        }
+        Ok(finished)
     }
 
     /// Lists the newest hundred failed runs of the `Egregore` workflow. A repository without the workflow has none.

@@ -32,9 +32,9 @@ For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_
 
 | Forge | Request | Runs kept |
 |---|---|---|
-| GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={head}&created=>={opened}&per_page=100`, after `GET /repos/{owner}/{repo}/pulls/{number}` for the opening time | Those of the named workflow whose head repository is this one |
+| GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={head}&created=>={opened}&per_page=100`, after `GET /repos/{owner}/{repo}/pulls/{number}` for the opening time. `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}` for each earlier attempt of a re-run | Those of the named workflow whose head repository is this one |
 | GitLab | `GET /projects/{id}/merge_requests/{iid}/pipelines?per_page=100` | All, since a pipeline counts as the one workflow `CI` |
-| Forgejo | `GET /repos/{owner}/{repo}/actions/runs?event=pull_request&limit=50` | Those whose payload names the pull request, except triage. A run has no end time, so its creation time stands for it |
+| Forgejo | `GET /repos/{owner}/{repo}/actions/runs?event=pull_request&limit=50` | Those whose payload names the pull request and whose workflow file is the one of the head's newest finished run. A run has no start or end time, so its creation time stands for both |
 
 ## Stage
 
