@@ -21,15 +21,16 @@ On GitHub, the launch prompt includes the end of each failed job's log from the 
 
 ## A held head on GitLab
 
-GitLab fails a head's pipeline when a commit status on that head fails, so a hold that the daemon posts turns the pipeline red after its jobs passed. When the newest finished pipeline failed, the daemon lists what failed it with `GET /projects/{id}/repository/commits/{sha}/statuses?pipeline_id={pipeline}`. The list has the pipeline's jobs and the commit statuses posted on it.
+GitLab fails a head's pipeline when a commit status on that head fails, so a hold that the daemon posts turns the pipeline red after its jobs passed. When the newest finished pipeline failed, the daemon lists what failed it with `GET /projects/{id}/repository/commits/{sha}/statuses?pipeline_id={pipeline}`. The list has the pipeline's jobs and the commit statuses posted on it. The daemon reads the same list when the newest finished pipeline passed, because GitLab passes a pipeline whose cancelled job has `allow_failure`.
 
-| What failed the pipeline | State of the head's CI | Repair |
+| What failed or was cancelled in the pipeline | State of the head's CI | Repair |
 |---|---|---|
-| Only `Review triage`, or `Review triage` and jobs with `allow_failure` | Passed. The issue has the condition `held_by_review_triage` | None, and no attempt is used |
+| Only `Review triage`, or `Review triage` and failed jobs with `allow_failure` | Passed. The issue has the condition `held_by_review_triage` | None, and no attempt is used |
+| A cancelled job with `allow_failure`, and no failure other than `Review triage` and jobs with `allow_failure` | `cancelled`. The issue has the condition `ci_inconclusive`, and the merge waits for a pipeline that passes in full | None, because no job failed |
 | A job or another status, with or without `Review triage` | Failed | Yes, by the rules above |
 | Nothing in the list, such as when the CI configuration is not valid | Failed | Yes, by the rules above |
 
-The finished runs that decide [[#When the delay starts|when the delay starts]] follow the same table, so a hold does not start the delay of a later failure. Reading them takes one request for each failed pipeline of the merge request.
+The finished runs that decide [[#When the delay starts|when the delay starts]] follow the same table, so a hold does not start the delay of a later failure. Reading them takes one request for each failed pipeline of the merge request. The search for a cancelled job adds one request per pass for each open merge request whose newest pipeline passed and that has no active pipeline.
 
 ## When the delay starts
 

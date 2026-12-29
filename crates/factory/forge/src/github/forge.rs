@@ -7,7 +7,7 @@ use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadGuarded,
     IssueEvent, JOB_LOG_TAIL_MAX_CHARS, JobLog, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft,
-    RemoteLabel, RepoId, ReportComment, RequiredCheck, WatchedTargets,
+    RemoteLabel, RepoId, ReportComment, RequiredCheck, RunOutcome, WatchedTargets,
 };
 
 use super::types::*;
@@ -134,12 +134,14 @@ impl CodeForge for GitHubAdapter {
         Ok(self.pull_request_runs(sha)?.into_iter().map(|run| run.created_at).min())
     }
 
+    /// Reads a hundred runs, because the page holds every workflow's runs and a failed `CI` run must not fall off it
+    /// behind cancelled ones.
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let encoded = crate::http::encode_path_segment(branch);
-        let path = format!("{}/actions/runs?branch={encoded}&per_page=20", self.repo_path());
+        let path = format!("{}/actions/runs?branch={encoded}&per_page=100", self.repo_path());
         let raw: RestWorkflowRuns = self.rest_get(&path)?;
-        let latest_ci = raw.workflow_runs.into_iter().find(|run| run.name == "CI" && run.conclusion.is_some());
-        Ok(latest_ci.filter(|run| run.conclusion.as_deref() != Some("success")).map(|run| run.html_url))
+        let latest_ci = raw.workflow_runs.into_iter().find(|run| run.name == "CI" && run.outcome().is_some());
+        Ok(latest_ci.filter(|run| run.outcome() == Some(RunOutcome::Failed)).map(|run| run.html_url))
     }
 
     /// Reads the runs on the head branch since the pull request opened, because a branch name can be reused after an
@@ -289,6 +291,7 @@ impl CodeForge for GitHubAdapter {
                               createdAt
                               updatedAt
                               workflowRun { databaseId url workflow { name } }
+                              checkRuns(first: 100, filterBy: { checkType: LATEST }) { nodes { conclusion } }
                             }
                           }
                         }

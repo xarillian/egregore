@@ -332,6 +332,12 @@ fn finished_workflow_runs_keeps_the_pipelines_that_passed_or_failed_and_a_hold_a
 
 /// Returns the CI state of a merge request whose head has one failed pipeline, which GitLab lists with `jobs`.
 fn ci_of_failed_pipeline(jobs: &serde_json::Value) -> HeadCi {
+    ci_of_pipelines(&["failed"], jobs)
+}
+
+/// Returns the CI state of a merge request whose head has a pipeline of each of `statuses`, newest first. GitLab lists
+/// `jobs` for each pipeline.
+fn ci_of_pipelines(statuses: &[&str], jobs: &serde_json::Value) -> HeadCi {
     use egregore_factory_rules::ports::{CodeForge as _, RepoId};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
 
@@ -343,19 +349,25 @@ fn ci_of_failed_pipeline(jobs: &serde_json::Value) -> HeadCi {
         "merge_status": "can_be_merged",
     }])
     .to_string();
-    let pipelines = serde_json::json!([{
-        "id": 31,
-        "status": "failed",
-        "web_url": "https://gl.example/p/31",
-        "created_at": "2026-12-05T16:00:00Z",
-    }])
-    .to_string();
+    let pipelines: Vec<_> = (31..31 + statuses.len())
+        .rev()
+        .zip(statuses)
+        .map(|(id, status)| {
+            serde_json::json!({
+                "id": id,
+                "status": status,
+                "web_url": format!("https://gl.example/p/{id}"),
+                "created_at": "2026-12-05T16:00:00Z",
+            })
+        })
+        .collect();
+    let pipelines = serde_json::Value::from(pipelines).to_string();
     let jobs = jobs.to_string();
     let server = MockHttpServer::with_handler(move |req| {
         let body = match req.path.as_str() {
             path if path.starts_with("/projects/acme%2Fapp/merge_requests?state=opened") => merge_requests.clone(),
             path if path.starts_with("/projects/acme%2Fapp/pipelines?sha=sha-7") => pipelines.clone(),
-            path if path.starts_with("/projects/acme%2Fapp/repository/commits/sha-7/statuses?pipeline_id=31") => {
+            path if path.starts_with("/projects/acme%2Fapp/repository/commits/sha-7/statuses?pipeline_id=") => {
                 jobs.clone()
             }
             _ => "[]".to_owned(),
@@ -368,28 +380,62 @@ fn ci_of_failed_pipeline(jobs: &serde_json::Value) -> HeadCi {
     adapter.list_open_pull_requests().expect("open merge requests").remove(0).ci
 }
 
+fn job(name: &str, status: &str) -> serde_json::Value {
+    serde_json::json!({ "id": 1, "name": name, "status": status, "created_at": "2026-12-05T16:01:00Z" })
+}
+
+/// Returns a job with `allow_failure`, which leaves its pipeline passed however it ends.
+fn tolerated_job(name: &str, status: &str) -> serde_json::Value {
+    let mut job = job(name, status);
+    job["allow_failure"] = true.into();
+    job
+}
+
+#[test]
+fn a_pipeline_that_passed_with_a_cancelled_job_leaves_the_head_cancelled() {
+    // Setup
+    let tolerated = tolerated_job("audit", "canceled");
+    let passed = serde_json::json!([job("test", "success"), tolerated]);
+    let held = serde_json::json!([job("Review triage", "failed"), tolerated]);
+
+    // Execute
+    let passed = ci_of_pipelines(&["success"], &passed);
+    let held = ci_of_pipelines(&["failed"], &held);
+
+    // Assert
+    assert_eq!([passed, held], [(); 2].map(|()| HeadCi::Other("cancelled".to_owned())));
+}
+
+#[test]
+fn an_older_pipeline_that_passed_does_not_hide_a_newer_one_that_was_cancelled_or_still_runs() {
+    // Setup
+    let jobs = serde_json::json!([job("test", "success")]);
+    let active = ["created", "waiting_for_resource", "preparing", "waiting_for_callback", "pending", "running"];
+
+    // Execute
+    let cancelled = ["canceled", "canceling"].map(|status| ci_of_pipelines(&[status, "success"], &jobs));
+    let active = active.map(|status| ci_of_pipelines(&[status, "success"], &jobs));
+    let passed_later = ci_of_pipelines(&["success", "canceled"], &jobs);
+
+    // Assert
+    assert!(cancelled.iter().all(|ci| matches!(ci, HeadCi::Failed(_))), "{cancelled:?}");
+    assert!(active.iter().all(|ci| *ci == HeadCi::Unfinished), "{active:?}");
+    assert_eq!(passed_later, HeadCi::Passed);
+}
+
 #[test]
 fn a_failed_pipeline_passes_ci_only_when_the_review_triage_hold_is_all_that_failed_it() {
     // Setup
-    let job = |name: &str, status: &str, allow_failure: bool| {
-        serde_json::json!({
-            "id": 1,
-            "name": name,
-            "status": status,
-            "allow_failure": allow_failure,
-            "created_at": "2026-12-05T16:01:00Z",
-        })
-    };
-    let hold = job("Review triage", "failed", false);
+    let hold = job("Review triage", "failed");
     let held = [
-        serde_json::json!([job("test", "success", false), hold]),
-        serde_json::json!([job("audit", "failed", true), hold]),
+        serde_json::json!([job("test", "success"), hold]),
+        serde_json::json!([tolerated_job("audit", "failed"), hold]),
     ];
     let failed_by_a_job = [
-        serde_json::json!([job("test", "failed", false)]),
-        serde_json::json!([job("test", "failed", false), hold]),
-        serde_json::json!([job("test", "canceled", false), hold]),
-        serde_json::json!([job("Lints", "failed", false), hold]),
+        serde_json::json!([job("test", "failed")]),
+        serde_json::json!([job("test", "failed"), hold]),
+        serde_json::json!([job("test", "canceled"), hold]),
+        serde_json::json!([job("Lints", "failed"), hold]),
     ];
     let failed_before_any_job_ran = serde_json::json!([]);
 

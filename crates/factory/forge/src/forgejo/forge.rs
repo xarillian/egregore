@@ -12,7 +12,7 @@ use egregore_factory_rules::ports::{
     CiFailure, CiRun, ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
     CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog,
     Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment,
-    RequiredCheck, StatusVerdict, WatchedTargets,
+    RequiredCheck, RunOutcome, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
@@ -136,21 +136,21 @@ impl CodeForge for ForgejoAdapter {
         let latest = runs
             .workflow_runs
             .into_iter()
-            .filter(|run| run.conclusion().is_some() && !run.is_triage_run())
-            .max_by_key(ForgejoActionRun::created_epoch_secs);
-        Ok(latest.filter(|run| run.conclusion() != Some("success")).and_then(|run| run.html_url))
+            .filter(|run| run.outcome().is_some() && !run.is_triage_run())
+            .max_by_key(ForgejoActionRun::creation_order);
+        Ok(latest.filter(|run| run.outcome() == Some(RunOutcome::Failed)).and_then(|run| run.html_url))
     }
 
     /// Reads every pull request's runs, because Forgejo cannot filter them by pull request. A run names its workflow's
-    /// file and not the workflow, so the workflow is the one of the head's newest finished run, which `head_ci` reports.
+    /// file and not the workflow, so the workflow is the one of the run that `head_ci` reports as failed. Returns no runs
+    /// when `head_ci` reports no failure.
     fn finished_workflow_runs(&self, pr: &OpenPullRequest, _workflow_name: &str) -> Result<Vec<FinishedRun>> {
         let runs = self.pull_request_runs()?;
-        let Some(on_head) = newest_finished(runs.iter().filter(|run| run.commit_sha.as_ref() == Some(&pr.head_sha)))
-        else {
+        let Some(failed) = failed_run(&newest_finished_per_workflow(&ci_runs_on(&runs, &pr.head_sha))) else {
             return Ok(Vec::new());
         };
         runs.iter()
-            .filter(|run| run.pull_request_number() == Some(pr.number) && run.workflow_id == on_head.workflow_id)
+            .filter(|run| run.pull_request_number() == Some(pr.number) && run.workflow_id == failed.workflow_id)
             .filter_map(|run| run.finished_run().transpose())
             .collect()
     }
@@ -486,29 +486,25 @@ impl ForgejoAdapter {
     fn head_ci(&self, sha: &str) -> Result<HeadCi> {
         // Forgejo's `head_sha` filter does not match a pull request run's commit, so filter here.
         let runs = self.pull_request_runs()?;
-        let mine: Vec<&ForgejoActionRun> = runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
-        let completed = newest_finished(mine.iter().copied());
-        let unfinished =
-            mine.iter().filter(|run| run.conclusion().is_none()).max_by_key(|run| run.created_epoch_secs()).copied();
-        match completed.and_then(ForgejoActionRun::conclusion) {
-            Some("success") => Ok(HeadCi::Passed),
-            Some("failure" | "cancelled") => {
-                let run = completed.ok_or_else(|| Error::Forge("completed CI run vanished".to_owned()))?;
-                let has_newer_run =
-                    unfinished.is_some_and(|later| later.created_epoch_secs() > run.created_epoch_secs());
-                Ok(HeadCi::Failed(CiFailure {
-                    workflow_name: CI_WORKFLOW.to_owned(),
-                    run_url: run.html_url.clone().unwrap_or_default(),
-                    run_id: None,
-                    failed_at_epoch_secs: run.created_epoch_secs(),
-                    has_newer_run,
-                }))
-            }
-            Some(other) => Ok(HeadCi::Other(other.to_owned())),
-            None if unfinished.is_some() => Ok(HeadCi::Unfinished),
-            None if self.has_ci_workflow()? => Ok(HeadCi::Unfinished),
-            None => Ok(HeadCi::Passed),
+        let on_head = ci_runs_on(&runs, sha);
+        let newest_active = on_head.iter().filter(|run| run.is_active()).map(|run| run.creation_order()).max();
+        let finished = newest_finished_per_workflow(&on_head);
+        if let Some(run) = failed_run(&finished) {
+            return Ok(HeadCi::Failed(CiFailure {
+                workflow_name: CI_WORKFLOW.to_owned(),
+                run_url: run.html_url.clone().unwrap_or_default(),
+                run_id: None,
+                failed_at_epoch_secs: run.created_epoch_secs(),
+                has_newer_run: newest_active > Some(run.creation_order()),
+            }));
         }
+        if newest_active.is_some() {
+            return Ok(HeadCi::Unfinished);
+        }
+        if !finished.is_empty() {
+            return Ok(HeadCi::Passed);
+        }
+        if !on_head.is_empty() || self.has_ci_workflow()? { Ok(HeadCi::Unfinished) } else { Ok(HeadCi::Passed) }
     }
 
     /// Returns whether the maintainer approved `head_sha` on pull request `number`, with the review still standing.
@@ -591,8 +587,29 @@ impl ForgejoAdapter {
     }
 }
 
-fn newest_finished<'a>(runs: impl Iterator<Item = &'a ForgejoActionRun>) -> Option<&'a ForgejoActionRun> {
-    runs.filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs())
+/// Returns the runs on commit `sha`, leaving out review triage, which judges the pull request rather than building it.
+fn ci_runs_on<'a>(runs: &'a [ForgejoActionRun], sha: &str) -> Vec<&'a ForgejoActionRun> {
+    runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha) && !run.is_triage_run()).collect()
+}
+
+/// Returns each workflow's newest run that passed, failed, or was cancelled, so a workflow that passed later cannot hide
+/// another that did not.
+fn newest_finished_per_workflow<'a>(runs: &[&'a ForgejoActionRun]) -> Vec<&'a ForgejoActionRun> {
+    let mut newest: BTreeMap<Option<&str>, &ForgejoActionRun> = BTreeMap::new();
+    for &run in runs.iter().filter(|run| run.conclusion().is_some()) {
+        let seen = newest.entry(run.workflow_id.as_deref()).or_insert(run);
+        if run.creation_order() > seen.creation_order() {
+            *seen = run;
+        }
+    }
+    newest.into_values().collect()
+}
+
+/// Returns the newest of the `finished` runs that failed, or else the newest that was cancelled, so a repair agent gets
+/// the run whose jobs failed.
+fn failed_run<'a>(finished: &[&'a ForgejoActionRun]) -> Option<&'a ForgejoActionRun> {
+    let unsuccessful = finished.iter().copied().filter(|run| run.outcome() != Some(RunOutcome::Passed));
+    unsuccessful.max_by_key(|run| (run.outcome() == Some(RunOutcome::Failed), run.creation_order()))
 }
 
 /// Returns a stable identifier for a branch protection, since Forgejo's protection carries no numeric ID.

@@ -257,14 +257,18 @@ impl GitLabAdapter {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/pipelines?sha={sha}&per_page=20");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        let has_newer_run = pipelines.iter().any(|p| matches!(p.status.as_str(), "running" | "pending" | "created"));
-        let Some(latest) =
-            pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
-        else {
+        let has_newer_run = pipelines.iter().any(GitLabPipeline::is_active);
+        let Some(latest) = pipelines.into_iter().find(GitLabPipeline::has_ended) else {
             return Ok(HeadCi::Unfinished);
         };
         if self.pipeline_outcome(sha, &latest)? == Some(RunOutcome::Passed) {
-            return Ok(HeadCi::Passed);
+            return if has_newer_run {
+                Ok(HeadCi::Unfinished)
+            } else if self.has_cancelled_job(sha, latest.id)? {
+                Ok(HeadCi::Other("cancelled".to_owned()))
+            } else {
+                Ok(HeadCi::Passed)
+            };
         }
         let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
         Ok(HeadCi::Failed(CiFailure {
@@ -290,10 +294,23 @@ impl GitLabAdapter {
     /// Returns whether a `Review triage` status is all that failed pipeline `id` on commit `sha`. GitLab lists the
     /// statuses posted on a pipeline among its jobs, and fails the pipeline on either.
     fn failed_only_on_review_triage(&self, sha: &str, id: u64) -> Result<bool> {
-        let path = format!("/projects/{}/repository/commits/{sha}/statuses?pipeline_id={id}", self.encoded_project());
-        let jobs: Vec<GitLabCommitStatus> = self.rest_pages(&path)?;
+        let jobs = self.pipeline_jobs(sha, id)?;
         let mut failed = jobs.iter().filter(|job| job.fails_its_pipeline()).peekable();
         Ok(failed.peek().is_some() && failed.all(|job| job.name == REVIEW_TRIAGE))
+    }
+
+    /// Returns whether a job of pipeline `id` on commit `sha` was cancelled. GitLab passes a pipeline whose cancelled job
+    /// has `allow_failure`.
+    fn has_cancelled_job(&self, sha: &str, id: u64) -> Result<bool> {
+        Ok(self.pipeline_jobs(sha, id)?.iter().any(|job| job.status == "canceled"))
+    }
+
+    /// Lists the newest attempt of each job of pipeline `id` on commit `sha`, and the statuses posted on the pipeline.
+    fn pipeline_jobs(&self, sha: &str, id: u64) -> Result<Vec<GitLabCommitStatus>> {
+        self.rest_pages(&format!(
+            "/projects/{}/repository/commits/{sha}/statuses?pipeline_id={id}",
+            self.encoded_project()
+        ))
     }
 
     fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {

@@ -314,6 +314,25 @@ impl ForgejoActionRun {
         }
     }
 
+    /// Returns whether the run passed or failed, and `None` when it ended another way or still runs.
+    pub(super) fn outcome(&self) -> Option<RunOutcome> {
+        match self.conclusion()? {
+            "success" => Some(RunOutcome::Passed),
+            "failure" => Some(RunOutcome::Failed),
+            _ => None,
+        }
+    }
+
+    /// Returns whether the run has yet to end. A skipped run has no [`Self::conclusion`] and is not active either.
+    pub(super) fn is_active(&self) -> bool {
+        matches!(self.status.as_str(), "waiting" | "running" | "blocked")
+    }
+
+    /// Returns the key that orders runs from oldest to newest. The ID orders runs created in the same second.
+    pub(super) fn creation_order(&self) -> (u64, u64) {
+        (self.created_epoch_secs(), self.id)
+    }
+
     pub(super) fn created_epoch_secs(&self) -> u64 {
         self.created.as_deref().and_then(crate::http::parse_rfc3339_epoch_secs).unwrap_or(0)
     }
@@ -321,10 +340,8 @@ impl ForgejoActionRun {
     /// Returns the run when it passed or failed, and `None` when it was cancelled or still runs. The run carries no start
     /// or end time, so its creation time stands for both.
     pub(super) fn finished_run(&self) -> Result<Option<FinishedRun>, egregore_factory_rules::error::Error> {
-        let outcome = match self.conclusion() {
-            Some("success") => RunOutcome::Passed,
-            Some("failure") => RunOutcome::Failed,
-            Some(_) | None => return Ok(None),
+        let Some(outcome) = self.outcome() else {
+            return Ok(None);
         };
         let Some(head_sha) = self.commit_sha.clone() else {
             return Err(egregore_factory_rules::error::Error::Forge(format!(
