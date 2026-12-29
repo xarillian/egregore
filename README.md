@@ -19,8 +19,8 @@ See [the specification vault](docs/wiki/egregore.md) for the full spec on labels
 3. **Issue triage.** On GitHub, an issue's status is its stage. While polling, the daemon triages open issues in `Todo` (`egregore triage issue`) when a slot is free, and claims each passing issue by moving it to `In progress`. Failing issues receive `egregore:under-specified`, a comment listing what is missing, and move to `Backlog`. GitLab uses stage labels, and Linear uses workflow states.
 4. **Dispatch.** The daemon polls configured repositories (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore issue resolve` closes the issue with `duplicate` and a comment showing where each criterion is met.
 5. **Hooks.** `egregore hook` blocks edits to guarded files, checks commit messages and pull request descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
-6. **Review and merge.** After CI, `egregore triage review` evaluates the pull request with review classifiers and lints from the default branch. The daemon merges it once it passes on a head built on the tip of the default branch. Approving the head commit skips classifiers and lints.
-7. **CI repair.** On CI failure, the daemon resumes an agent in the pull request's worktree to fix it (up to 2 attempts per head commit by default).
+6. **Review and merge.** After CI, `egregore triage review` judges the pull request with review classifiers, and `egregore triage lints` posts a `Lints` status, both reading the default branch. The daemon merges it once both pass on a head built on the tip of the default branch. Approving the head commit skips classifiers and lints.
+7. **CI repair.** On a CI or lint failure, the daemon resumes an agent in the pull request's worktree to fix it (up to 2 attempts per head commit by default).
 
 Supports GitHub (default), GitLab, and Linear. Triage defaults to Jev, with agent-harness voting and local models via `chorus-decide` as alternatives.
 
@@ -77,7 +77,7 @@ Run `egregore <command> --help` for flags.
 | `egregore pr open` | Validate body and lints, then open a pull request or merge request. |
 | `egregore pr merge-default` | Merge the default branch inside a servitor's sandbox, around the guarded files. |
 | `egregore spec submit`, `review`, `pending` | Submit, approve or deny, or list design specifications. |
-| `egregore triage issue`, `review` | Judge an issue or pull request (`--dry-run` checks local changes without publishing). |
+| `egregore triage issue`, `review`, `lints` | Judge an issue or pull request (`review --dry-run` checks local changes without publishing). |
 | `egregore snag` | Log agent friction and file a snag issue per `[snags]`. |
 | `egregore lint` | Check the working tree diff against `.agents/lints/`. |
 | `egregore sync` | Provision labels, merge rule, and workflow file. |

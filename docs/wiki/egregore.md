@@ -91,7 +91,7 @@ The files that configure a project and a machine.
 How decision models judge issues, diffs, and lints.
 
 - [[Jev]]: What Jev is, how Egregore calls it, and where TypeSafe's documentation and best-use guidance live.
-- [[Decision-model lints]]: Rubrics a decision model judges against an agent's diff; they advise and never hold a pull request.
+- [[Decision-model lints]]: Rubrics a decision model judges against a change's diff, posted on a pull request as the `Lints` status that agents repair.
 - [[Generated files]]: How files marked generated in `.gitattributes` stay out of size counts and model input.
 
 ### Commands
@@ -99,7 +99,7 @@ How decision models judge issues, diffs, and lints.
 One note per `egregore` command.
 
 - [[triage issue]]: Scores an issue against fixed rules and classifiers when the daemon picks it up, then claims it or sends it back to the maintainer.
-- [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
+- [[triage review]]: Judges a pull request against fixed rules and classifiers, and posts the Review triage status.
 - [[run]]: Starts, pauses, and stops the dispatch and cleanup daemon and prints its log (`egregore daemon run`, `pause`, `stop`, and `log`), and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
 - [[graph]]: Writes each project's dependency graph JSON for `Panel::Graph` in the daemon interface.
