@@ -657,7 +657,7 @@
     },
     "review": {
       "additionalProperties": false,
-      "description": "Review triage, merging, and the review passes agents run.",
+      "description": "Review triage, merging, and the self-review of implementing agents.",
       "properties": {
         "auto_merge": {
           "default": "off",
@@ -693,16 +693,62 @@
           ]
         },
         "passes": {
-          "default": [
-            "/simplify",
-            "/code-review medium"
-          ],
-          "description": "Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon.",
-          "items": {
-            "type": "string"
+          "additionalProperties": false,
+          "description": "Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness.",
+          "properties": {
+            "antigravity": {
+              "default": [
+                "Remove duplicated and unneeded code from the change.",
+                "Review the change for bugs."
+              ],
+              "description": "Self-review steps of an agent on Antigravity.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "claude": {
+              "default": [
+                "/simplify",
+                "/code-review medium"
+              ],
+              "description": "Self-review steps of an agent on Claude Code.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "pi": {
+              "default": [
+                "Remove duplicated and unneeded code from the change.",
+                "Review the change for bugs."
+              ],
+              "description": "Self-review steps of an agent on pi.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
           },
           "type": [
-            "array",
+            "object",
+            "null"
+          ]
+        },
+        "self": {
+          "default": true,
+          "description": "Whether an implementing agent reviews its own change before it opens a pull request.",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -727,7 +773,7 @@
           "default": [
             "p0"
           ],
-          "description": "Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.",
+          "description": "Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names.",
           "items": {
             "type": "string"
           },

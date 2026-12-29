@@ -66,7 +66,7 @@ The list is a GPUI view that layouts name `egregore:config`, as they name a mod.
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, seven functions that read egregore's daemon, five that change the board, and `setDaemon`, which plays, pauses, or stops the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, `pages` and `setPageCount` for the pages in the sidebar, seven functions that read egregore's daemon, five that change the board, and `setDaemon`, which plays, pauses, or stops the daemon. These seven read the daemon:
 
 | Function | Value |
 |---|---|

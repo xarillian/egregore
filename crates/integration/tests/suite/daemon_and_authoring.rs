@@ -28,6 +28,7 @@ use egregore_factory_workflows::daemon::{
     wait_for_next_pass,
 };
 use egregore_factory_workflows::lint::LintDeps;
+use egregore_harness_core::HarnessKind;
 use egregore_swarm_runtime::git::LocalGit;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
@@ -136,6 +137,53 @@ fn create_pr_marks_the_body_only_while_model_attribution_is_allowed() {
     assert!(allowed.ends_with(marked), "{allowed}");
     assert!(!refused.contains("model-attribution"), "{refused}");
     assert!(refused.ends_with("\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->"), "{refused}");
+}
+
+#[test]
+fn create_pr_with_self_review_off_opens_the_pull_request_as_given_without_a_notice() {
+    // Setup
+    let github_server =
+        MockServer::github(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+            .expect("mock");
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let checkout = TempRepo::new("create-pr-self-review-off").expect("checkout without lints");
+    let git = LocalGit::default();
+    let config = ProjectConfig::parse("[review]\nself = false\n").expect("manifest");
+    let body = "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert.\n";
+    let draft = PullRequestDraft {
+        title: "Good PR".into(),
+        body: body.to_owned(),
+        head_branch: "egregore/9-feature".into(),
+        base_branch: "main".into(),
+    };
+
+    // Execute
+    let lints = lint_deps_without_model(&git);
+    let opened = create_pr(&forge, &checkout.path, &config, &draft, &lints, None, ModelAttribution::Refused);
+
+    // Assert
+    assert_eq!(opened.expect("opens").notice, None);
+    let requests = github_server.requests();
+    let sent: serde_json::Value = serde_json::from_str(&requests[0].body).expect("json body");
+    assert_eq!(sent["body"], body);
+}
+
+#[test]
+fn every_supported_harness_has_default_self_review_steps() {
+    // Setup
+    let passes = ProjectConfig::parse("").expect("empty manifest").review.passes;
+
+    // Execute
+    let without_steps: Vec<&str> =
+        HarnessKind::ALL.map(HarnessKind::as_str).into_iter().filter(|name| passes.of(name).is_empty()).collect();
+
+    // Assert
+    assert!(without_steps.is_empty(), "{without_steps:?}");
 }
 
 #[test]
@@ -421,6 +469,14 @@ default_effort = "high"
             .contains(&format!("env\nANTIGRAVITY_CONFIG_REL_DIR={}/", environment.join("antigravity").display())),
         "{runs}"
     );
+
+    // Without an aeon, each launch carries the self-review steps of its own harness.
+    assert!(daemon_cfg.aeon.is_none());
+    let in_words = ["- Remove duplicated and unneeded code from the change.", "- Review the change for bugs."];
+    assert!(launches[0].contains("- `/code-review medium`"), "{runs}");
+    assert!(!in_words.iter().any(|step| launches[0].contains(step)), "{runs}");
+    assert!(in_words.iter().all(|step| launches[1].contains(step)), "{runs}");
+    assert!(!launches[1].contains("/code-review"), "{runs}");
 
     // Cooldown persisted in daemon runtime state for claude
     use egregore_contracts::SwarmRuntimeState;

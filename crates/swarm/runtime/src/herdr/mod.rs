@@ -499,7 +499,7 @@ impl HarnessLauncher for HerdrAdapter {
     fn send(&self, address: &str, text: &str) -> Result<()> {
         let output = Command::new(&self.hc_bin).args(["send", address, text]).output()?;
         if !output.status.success() {
-            return Err(classify_send_failure(address, output.status.code(), &output.stderr));
+            return Err(classify_failure("send", address, output.status.code(), &output.stderr));
         }
         Ok(())
     }
@@ -586,11 +586,7 @@ fn hc_run_failed(name: &str, combined: &str) -> Error {
     Error::Config(format!("`hc run` failed for {name}: {}", combined.trim()))
 }
 
-/// Maps an `hc send` failure to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).
-fn classify_send_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
-    classify_failure("send", address, exit_code, stderr_bytes)
-}
-
+/// Maps a failure of `hc <verb>` to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).
 fn classify_failure(verb: &str, address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
     let stderr = String::from_utf8_lossy(stderr_bytes);
     let trimmed = stderr.trim();
@@ -728,9 +724,7 @@ mod tests {
     use egregore_contracts::{HarnessLauncher as _, TerminalActivity, TerminalInfo};
 
     use super::app::AppTab;
-    use super::{
-        HcForeground, HcListResponse, HcStatusField, HcTerminalDetail, classify_send_failure, unnamed_agent_tab,
-    };
+    use super::{HcForeground, HcListResponse, HcStatusField, HcTerminalDetail, classify_failure, unnamed_agent_tab};
 
     fn terminal(labels: &[(&str, &str)], name: Option<&str>) -> TerminalInfo {
         TerminalInfo {
@@ -853,19 +847,19 @@ mod tests {
     }
 
     #[test]
-    fn classify_send_failure_marks_not_found_and_finished_as_terminal_gone() {
+    fn classify_failure_marks_not_found_and_finished_as_terminal_gone() {
         // Execute / Assert
-        assert!(matches!(classify_send_failure("t11", Some(3), b"not found"), Error::TerminalGone(_)));
-        assert!(matches!(classify_send_failure("t11", Some(11), b"finished"), Error::TerminalGone(_)));
+        assert!(matches!(classify_failure("send", "t11", Some(3), b"not found"), Error::TerminalGone(_)));
+        assert!(matches!(classify_failure("send", "t11", Some(11), b"finished"), Error::TerminalGone(_)));
         assert!(matches!(
-            classify_send_failure("t11", Some(1), br#"{"error":{"kind":"not_found","message":"no such"}}"#),
+            classify_failure("send", "t11", Some(1), br#"{"error":{"kind":"not_found","message":"no such"}}"#),
             Error::TerminalGone(_)
         ));
         assert!(matches!(
-            classify_send_failure("t11", Some(1), br#"{"error":{"kind":"finished","message":"done"}}"#),
+            classify_failure("send", "t11", Some(1), br#"{"error":{"kind":"finished","message":"done"}}"#),
             Error::TerminalGone(_)
         ));
-        assert!(matches!(classify_send_failure("t11", Some(9), b"blocked"), Error::Config(_)));
+        assert!(matches!(classify_failure("send", "t11", Some(9), b"blocked"), Error::Config(_)));
     }
 
     #[test]

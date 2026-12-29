@@ -3,14 +3,12 @@ use std::collections::BTreeMap;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
-
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
     JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment,
     RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
 };
-
 use egregore_factory_rules::triage::lints::LINTS;
 
 use super::types::*;

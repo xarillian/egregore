@@ -40,6 +40,7 @@ mod spec_stage;
 mod stacked_pull_requests;
 mod stall_watch;
 mod status;
+mod store_upgrades;
 mod strata;
 mod subsystem_boundaries;
 mod support;

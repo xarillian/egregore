@@ -145,23 +145,21 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair)
 
 #[cfg(test)]
 mod tests {
-    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::{ConflictHandover, ConflictRepair, format_conflict_message};
-    use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::{HoldReason, SlotUse};
-    use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
+    use crate::daemon::world::testing::{branch_fingerprint, empty_project, fingerprint_factory_work, passed_pr};
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorktreeState,
         WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::ports::{
-        Checkout, HeadCi, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
+        Checkout, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
     };
 
     const WORKTREE: &str = "/repo/.agents/worktrees/issue-7";
@@ -172,22 +170,7 @@ mod tests {
     }
 
     fn conflicting() -> OpenPullRequest {
-        OpenPullRequest {
-            lints: None,
-            number: 7,
-            approval: crate::ports::Approval::None,
-            title: "Fix 7".to_owned(),
-            head_sha: "sha-7".to_owned(),
-            head_ref: BRANCH.to_owned(),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci: HeadCi::Passed,
-            review_triage: None,
-            body: String::new(),
-            label_actors: Vec::new(),
-            mergeable: Mergeability::Conflicting,
-            unresolved_threads: false,
-        }
+        OpenPullRequest { mergeable: Mergeability::Conflicting, ..passed_pr(7, BRANCH) }
     }
 
     /// Project whose only worktree is pull request 7's, with `main` at `tip-sha`. Merging is off, which does not
@@ -200,33 +183,15 @@ mod tests {
             fingerprint: None,
         };
         ProjectWorld {
-            lint_reports: Observed::Fresh(Default::default()),
-            lints: LintRequirement::NotRequired,
-            repo: repo(),
-            spec_enabled: false,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
-            auto_merge: AutoMergeMode::Off,
-            default_branch: "main".to_owned(),
-            forge: crate::config::ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            maintainer: "acme".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(vec![pr]),
-            closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(vec![WorktreeState {
                 worktree: checkout.clone(),
                 pull_request: PullRequestBranchState::Open,
                 dirty: false,
             }]),
             checkouts: Observed::Fresh(vec![checkout]),
-            comments: Observed::Fresh(Vec::new()),
-            stacked_prs: Observed::Skipped,
             merge_state: Observed::Fresh(MergeState { default_tip: "tip-sha".to_owned(), current: Default::default() }),
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
+            ..empty_project(repo())
         }
     }
 

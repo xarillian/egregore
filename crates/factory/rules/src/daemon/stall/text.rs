@@ -3,6 +3,7 @@
 use super::{LabelledAgent, Observation, Stall, StallNotice, StallReport, Work};
 use crate::ports::{AgentStage, OpenPullRequest, StatusVerdict};
 use crate::template::fill;
+use crate::text::one_line;
 
 /// Longest command or status, in characters, that a nudge, report, log line, or status line shows.
 const SHOWN_CHARS: usize = 80;
@@ -93,7 +94,7 @@ impl Stall {
 /// Returns `text` on one line, cut to about 80 characters with `…` when it is longer.
 #[must_use]
 pub fn shorten(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = one_line(text);
     if line.chars().count() <= SHOWN_CHARS {
         return line;
     }

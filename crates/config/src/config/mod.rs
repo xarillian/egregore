@@ -6,6 +6,7 @@ mod parse;
 pub use defaults::ManifestDefaults;
 pub(crate) use parse::{defaults_schema, manifest_schema};
 mod review_passes;
+pub use review_passes::{ReviewPasses, is_slash_command};
 
 #[cfg(test)]
 mod tests;
@@ -423,9 +424,11 @@ pub struct ReviewConfig {
     pub size_exclude: Vec<String>,
     pub min_probability: ProbabilityFloor,
     pub auto_merge: AutoMergeMode,
-    /// Slash commands an implementing agent runs before it opens a pull request, when the machine runs an aeon.
-    pub passes: Vec<String>,
-    /// Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.
+    /// Whether an implementing agent reviews its own change before it opens a pull request, from `[review] self`.
+    pub self_review: bool,
+    /// The steps of that review, by harness.
+    pub passes: ReviewPasses,
+    /// Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level its steps name.
     pub thorough_priorities: Vec<String>,
 }
 
@@ -436,7 +439,8 @@ impl Default for ReviewConfig {
             size_exclude: default_size_exclude(),
             min_probability: ProbabilityFloor::default(),
             auto_merge: AutoMergeMode::Off,
-            passes: review_passes::default_passes(),
+            self_review: true,
+            passes: ReviewPasses::default(),
             thorough_priorities: review_passes::default_thorough_priorities(),
         }
     }
