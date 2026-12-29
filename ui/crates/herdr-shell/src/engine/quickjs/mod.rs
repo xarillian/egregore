@@ -1277,6 +1277,12 @@ struct RuntimeGlobal(Weak<ShellRuntime>);
 impl Global for RuntimeGlobal {}
 
 impl ShellRuntime {
+    /// Lets scripts run without a time budget, for tests of the limits that do not depend on time.
+    #[cfg(test)]
+    pub(crate) fn remove_time_budget(&self) {
+        self.js_runtime.set_interrupt_handler(None);
+    }
+
     fn with_jit_suspended<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         if !self.js_runtime.has_jit() {
             return operation();
