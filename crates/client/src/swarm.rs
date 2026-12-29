@@ -3,12 +3,12 @@
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{
-    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogRecord, TerminalInfo,
+    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogRecord, PollingUndo, TerminalInfo,
 };
 use egregore_swarm_core::wire::{
     from_capnp_enqueue_outcome, from_capnp_polling, read_activity_mark, read_agent_counts, read_archon_alarm,
-    read_archon_summary, read_cooldown, read_held_message, read_log_record, read_terminal, to_capnp_closure,
-    to_capnp_polling, write_mailbox_item_request,
+    read_archon_summary, read_cooldown, read_held_message, read_log_record, read_polling_undo, read_terminal,
+    to_capnp_closure, to_capnp_polling, write_mailbox_item_request,
 };
 use egregore_swarm_core::{
     AgentAlarm, ArchonSummary, AttachPreparation, ItemClosure, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
@@ -116,6 +116,47 @@ pub async fn rpc_set_polling_state(
     req.get().set_updated_at(updated_at);
     req.send().promise.await?;
     Ok(())
+}
+
+/// Changes the polling state so that [`rpc_undo_polling`] can take it back, and returns the id that undoes it. Pause and
+/// Stop are in force when this returns, and Play once the undo time ends. Returns `None` when `state` is already in
+/// force.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC failure.
+pub async fn rpc_change_polling(service: &sc::swarm_service::Client, state: DaemonPollingState) -> Result<Option<u64>> {
+    let ctrl = service.daemon_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.change_polling_request();
+    req.get().set_state(to_capnp_polling(state));
+    let resp = req.send().promise.await?;
+    let answer = resp.get()?;
+    Ok(answer.get_changed().then_some(answer.get_id()))
+}
+
+/// Undoes the change of the polling state `id`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] when the change can no longer be undone or the RPC fails.
+pub async fn rpc_undo_polling(service: &sc::swarm_service::Client, id: u64) -> Result<()> {
+    let ctrl = service.daemon_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.undo_polling_request();
+    req.get().set_id(id);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Reads the change of the polling state that can still be undone.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] on RPC or decode failure.
+pub async fn rpc_polling_undo(service: &sc::swarm_service::Client) -> Result<Option<PollingUndo>> {
+    let ctrl = service.daemon_control_request().send().promise.await?.get()?.get_control()?;
+    let resp = ctrl.polling_undo_request().send().promise.await?;
+    let answer = resp.get()?;
+    Ok(answer.get_found().then(|| read_polling_undo(answer.get_undo()?)).transpose()?)
 }
 
 /// Tells the daemon to have `agent`, a terminal address or name, continue after it was asked to stop.

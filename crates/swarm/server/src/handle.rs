@@ -2,8 +2,9 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
-use egregore_contracts::error::Result;
+use egregore_contracts::error::{Error, Result};
 use egregore_contracts::{DaemonPollingState, StopRequest, TerminalInfo};
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::LogHub;
@@ -25,6 +26,10 @@ pub type LaunchStopHook = Arc<dyn Fn(u64) -> Result<Option<u64>> + Send + Sync>;
 pub type StopRequestLister = Arc<dyn Fn() -> Result<Vec<StopRequest>> + Send + Sync>;
 /// Optional callback telling one agent, named by terminal address or name, to continue after a stop request.
 pub type ResumeHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+/// Callback returning how long the operator can undo a change of the polling state.
+pub type UndoTime = Arc<dyn Fn() -> Duration + Send + Sync>;
+/// Callback logging a failure that no caller waits for, after the name of the call that failed.
+pub type FailureLog = Arc<dyn Fn(&str, &Error) + Send + Sync>;
 /// Clock returning the current Unix epoch second.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -41,6 +46,8 @@ pub struct SwarmHandle {
     pub launch_stop: LaunchStopHook,
     pub stop_requests: StopRequestLister,
     pub resume_agent: Option<ResumeHook>,
+    pub undo_time: UndoTime,
+    pub log_failure: FailureLog,
     pub now_epoch_secs: Clock,
     /// Optional archon backend powering `MailboxIngress` and `ArchonControl`.
     pub persistent: Option<Arc<dyn ArchonSwarmBackend>>,
@@ -56,6 +63,11 @@ impl SwarmHandle {
         self.state.request_pass()?;
         self.shutdown.wake();
         Ok(())
+    }
+
+    /// Hands a polling state that just came into force to `on_polling_change`.
+    pub(crate) fn report_polling(&self, state: DaemonPollingState, updated_at: u64) -> Result<()> {
+        self.on_polling_change.as_ref().map_or(Ok(()), |hook| hook(state, updated_at))
     }
 }
 

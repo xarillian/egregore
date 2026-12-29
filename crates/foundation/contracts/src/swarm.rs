@@ -69,6 +69,27 @@ impl DaemonPollingState {
     }
 }
 
+/// The newest change of the polling state that can still be undone. A change to [`DaemonPollingState::Polling`] waits
+/// until the undo time ends, and any other change is already in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PollingUndo {
+    pub id: u64,
+    pub from: DaemonPollingState,
+    pub to: DaemonPollingState,
+    /// When the undo time ends, in milliseconds since the epoch.
+    pub undo_until_ms: u64,
+    /// The full undo time, in milliseconds.
+    pub undo_ms: u64,
+}
+
+impl PollingUndo {
+    /// Returns whether the change is not in force yet.
+    #[must_use]
+    pub const fn waits(&self) -> bool {
+        matches!(self.to, DaemonPollingState::Polling)
+    }
+}
+
 /// A request to the agent in `terminal` to finish its step and end its turn. It is open until the agent is told to
 /// continue.
 #[derive(Debug, Clone, PartialEq, Eq)]
