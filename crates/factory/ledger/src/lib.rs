@@ -140,6 +140,17 @@ impl LedgerStore for SqliteLedger {
     fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
         self.do_fingerprints(repo, tracker)
     }
+    fn record_pull_request_fingerprint(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint> {
+        self.do_record_pull_request_fingerprint(repo, pr_number, fingerprint)
+    }
+    fn pull_request_fingerprints(&self, repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>> {
+        self.do_pull_request_fingerprints(repo)
+    }
     fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
         self.do_ci_repair_attempts(repo, pr_number, head_sha)
     }

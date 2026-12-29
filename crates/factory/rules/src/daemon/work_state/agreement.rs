@@ -15,7 +15,8 @@ use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
 use crate::daemon::world::testing::{ci_verdict, empty_project};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
-    ProjectWorld, REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot,
+    WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
@@ -23,8 +24,8 @@ use crate::labels::Priority;
 use crate::ports::{
     AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus,
     DaemonPollingState, ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest,
-    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StopRequest, TerminalActivity,
-    TerminalInfo,
+    PullRequestBranchState, PullRequestOrigin, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StopRequest,
+    TerminalActivity, TerminalInfo,
 };
 
 const NOW: u64 = 10_000;
@@ -172,6 +173,28 @@ impl Lints {
     }
 }
 
+/// The fingerprint marker in the pull request's body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Own,
+    Missing,
+    Unknown,
+}
+
+/// Whether the issue passes `[pickup]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pickup {
+    Passes,
+    Fails,
+}
+
+/// Whether the tracker said which issues pass `[pickup]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterQuery {
+    Answered,
+    Failed,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Pull {
     ci: Ci,
@@ -184,6 +207,8 @@ struct Pull {
     tip: Tip,
     attempts: Attempts,
     lints: Lints,
+    body: Body,
+    origin: PullRequestOrigin,
 }
 
 impl Default for Pull {
@@ -199,6 +224,8 @@ impl Default for Pull {
             tip: Tip::Contained,
             attempts: Attempts::Left,
             lints: Lints::Passed,
+            body: Body::Own,
+            origin: PullRequestOrigin::SameRepository,
         }
     }
 }
@@ -248,6 +275,7 @@ struct Case {
     waiting: Waiting,
     pull: Option<Pull>,
     stop: Stop,
+    pickup: Pickup,
 }
 
 impl Default for Case {
@@ -262,6 +290,7 @@ impl Default for Case {
             waiting: Waiting::Nothing,
             pull: None,
             stop: Stop::NotAsked,
+            pickup: Pickup::Passes,
         }
     }
 }
@@ -296,6 +325,7 @@ struct Setting {
     slots: usize,
     max_concurrent: usize,
     delay_minutes: u64,
+    filter_query: FilterQuery,
     cases: Vec<Case>,
 }
 
@@ -311,6 +341,7 @@ impl Default for Setting {
             slots: 4,
             max_concurrent: 4,
             delay_minutes: 0,
+            filter_query: FilterQuery::Answered,
             cases: Vec::new(),
         }
     }
@@ -344,10 +375,12 @@ impl Case {
         resting && self.stop == Stop::Asked
     }
 
-    /// Returns whether the pull request was opened by hand for an issue no one has claimed: no fingerprint is stored for
-    /// it, and no worktree holds its branch. Its merge and review triage change no step of the issue.
+    /// Returns whether the pull request was opened by hand for an issue no one has claimed: its body carries no marker
+    /// the ledger stores, and no worktree holds its branch. Its merge and review triage change no step of the issue.
     fn has_hand_opened_pull_request(&self) -> bool {
-        !self.stage.is_claimed() && self.stored != Stored::Fingerprint && self.worktree == Worktree::Gone
+        let carries_stored_marker = self.stored == Stored::Fingerprint
+            && self.pull.is_some_and(|pull| pull.body == Body::Own && pull.origin == PullRequestOrigin::SameRepository);
+        !self.stage.is_claimed() && !carries_stored_marker && self.worktree == Worktree::Gone
     }
 
     fn queued(&self, id: IssueId, number: u64) -> QueuedIssue {
@@ -416,7 +449,12 @@ fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullReque
             Ci::Cancelled => HeadCi::Other("cancelled".to_owned()),
         },
         review_triage: pull.verdict.map(|state| ci_verdict(state, "Classifier held diff")),
-        body: with_marker("", &fingerprint(number)),
+        body: match pull.body {
+            Body::Own => with_marker("", &fingerprint(number)),
+            Body::Missing => String::new(),
+            Body::Unknown => with_marker("", &fingerprint(PULL_REQUEST + number)),
+        },
+        origin: pull.origin,
         label_actors: Vec::new(),
         mergeable: pull.mergeable,
         approval: pull.approval,
@@ -483,9 +521,13 @@ impl Setting {
         let (mut issues, mut open_prs, mut comments) = (Vec::new(), Vec::new(), Vec::new());
         let (mut checkouts, mut worktrees, mut current) = (Vec::new(), Vec::new(), BTreeSet::new());
         let mut reports = BTreeMap::new();
+        let mut passing = BTreeSet::new();
         let numbers: Vec<(u64, IssueId)> = (1..).zip(&self.cases).map(|(n, _)| (n, self.id(n))).collect();
         for ((number, id), case) in numbers.iter().cloned().zip(&self.cases) {
             let key = (repo(), id.clone());
+            if case.pickup == Pickup::Passes {
+                passing.insert(id.clone());
+            }
             let issue = case.queued(id, number);
             let pull = case.pull_request();
             if case.stored == Stored::Fingerprint {
@@ -540,6 +582,10 @@ impl Setting {
         }
         let project = ProjectWorld {
             issues: Observed::Fresh(issues),
+            pickup_issues: match self.filter_query {
+                FilterQuery::Answered => Observed::Fresh(passing),
+                FilterQuery::Failed => Observed::Failed(SourceFailure { call: "pickup", message: String::new() }),
+            },
             open_prs: Observed::Fresh(open_prs),
             lint_reports: Observed::Fresh(reports),
             worktrees: Observed::Fresh(worktrees),
@@ -753,19 +799,25 @@ fn pull() -> impl Strategy<Value = Pull> {
         select(vec![Tip::Contained, Tip::Behind]),
         select(vec![Attempts::Left, Attempts::UsedUp]),
         select(vec![Lints::Unposted, Lints::Passed, Lints::Failed, Lints::Held]),
+        select(vec![Body::Own, Body::Missing, Body::Unknown]),
+        select(vec![PullRequestOrigin::SameRepository, PullRequestOrigin::Fork]),
     )
-        .prop_map(|(ci, failed_at, verdict, approval, threads, mergeable, base, tip, attempts, lints)| Pull {
-            ci,
-            failed_at,
-            verdict,
-            approval,
-            threads,
-            mergeable,
-            base,
-            tip,
-            attempts,
-            lints,
-        })
+        .prop_map(
+            |(ci, failed_at, verdict, approval, threads, mergeable, base, tip, attempts, lints, body, origin)| Pull {
+                ci,
+                failed_at,
+                verdict,
+                approval,
+                threads,
+                mergeable,
+                base,
+                tip,
+                attempts,
+                lints,
+                body,
+                origin,
+            },
+        )
 }
 
 fn case() -> impl Strategy<Value = Case> {
@@ -780,8 +832,9 @@ fn case() -> impl Strategy<Value = Case> {
         select(vec![Waiting::Nothing, Waiting::Comment, Waiting::Question, Waiting::Blocker]),
         proptest::option::of(pull()),
         select(vec![Stop::NotAsked, Stop::Asked]),
+        select(vec![Pickup::Passes, Pickup::Fails]),
     )
-        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop)| Case {
+        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup)| Case {
             stage,
             marker,
             spec,
@@ -791,6 +844,7 @@ fn case() -> impl Strategy<Value = Case> {
             waiting,
             pull,
             stop,
+            pickup,
         })
 }
 
@@ -805,10 +859,23 @@ fn setting() -> impl Strategy<Value = Setting> {
         1..4_usize,
         1..4_usize,
         select(vec![0, 10]),
+        select(vec![FilterQuery::Answered, FilterQuery::Failed]),
         proptest::collection::vec(case(), 1..5),
     )
         .prop_map(
-            |(tracker, forge, auto_merge, branch, spec_stage, aeon, slots, max_concurrent, delay_minutes, cases)| {
+            |(
+                tracker,
+                forge,
+                auto_merge,
+                branch,
+                spec_stage,
+                aeon,
+                slots,
+                max_concurrent,
+                delay_minutes,
+                filter_query,
+                cases,
+            )| {
                 Setting {
                     tracker,
                     forge,
@@ -819,6 +886,7 @@ fn setting() -> impl Strategy<Value = Setting> {
                     slots,
                     max_concurrent,
                     delay_minutes,
+                    filter_query,
                     cases,
                 }
             },
@@ -877,6 +945,18 @@ fn pulled(pull: Pull) -> Setting {
     one(Case { agent: Agent::Implement("idle"), pull: Some(pull), ..Case::default() })
 }
 
+/// Returns a world whose unclaimed issue #1 passes the filter and has a hand-opened pull request like `pull`, checked out
+/// nowhere.
+fn by_hand(pull: Pull) -> Setting {
+    one(Case {
+        stage: Stage::Ready,
+        stored: Stored::Nothing,
+        worktree: Worktree::Gone,
+        pull: Some(Pull { body: Body::Missing, ..pull }),
+        ..Case::default()
+    })
+}
+
 /// Returns a world whose claimed issue #1 has `spec` from a resting spec agent.
 fn specced(spec: Spec) -> Setting {
     let case = Case { spec, agent: Agent::Spec("done"), ..Case::default() };
@@ -902,6 +982,8 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
         (Action::AskReview, Setting { aeon: Aeon::Unconfigured, ..specced(Spec::WithAeon) }),
         (Action::RepairCi, pulled(failed)),
         (Action::RepairCi, pulled(Pull { lints: Lints::Failed, ..Pull::default() })),
+        (Action::RepairCi, by_hand(failed)),
+        (Action::ResolveConflict, by_hand(conflicting)),
         (Action::PutLintHoldOnBoard, pulled(Pull { lints: Lints::Held, ..Pull::default() })),
         (Action::RepairCi, one(Case { pull: Some(failed), ..Case::default() })),
         (Action::ResolveConflict, pulled(conflicting)),

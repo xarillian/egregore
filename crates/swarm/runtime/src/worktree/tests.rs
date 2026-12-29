@@ -1,14 +1,13 @@
-//! A worktree opened for an existing pull request starts at the head its author pushed, and the fingerprint egregore
-//! writes into a worktree's git directory reads back.
+use std::path::PathBuf;
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use egregore_contracts::error::Result;
+use egregore_contracts::fingerprint::Fingerprint;
+use egregore_contracts::{Checkout, WorktreeManager};
+use egregore_test_support::git::{TempRepo, git_in};
 
-use crate::support::TempRepo;
-use crate::support::TestResult;
-use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::WorktreeManager;
-use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use super::{LocalWorktreeManager, parse_worktree_list};
+
+type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// A main checkout whose `origin` holds branch `feature/x` one commit past `main`.
 struct Pushed {
@@ -32,7 +31,7 @@ impl Pushed {
         Ok(Self { _origin: origin, repo, head })
     }
 
-    fn open(&self) -> egregore_factory_rules::error::Result<PathBuf> {
+    fn open(&self) -> Result<PathBuf> {
         LocalWorktreeManager.open_for_pull_request(&self.repo.path, "pr-7", "feature/x")
     }
 }
@@ -43,11 +42,6 @@ fn commit_on(repo: &TempRepo, branch: &str, file: &str, content: &str) -> TestRe
     repo.git(&["add", file])?;
     repo.git(&["commit", "--quiet", "-m", file])?;
     Ok(repo.git(&["rev-parse", "HEAD"])?)
-}
-
-fn git_in(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let out = Command::new("git").args(args).current_dir(dir).output()?;
-    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 
 #[test]
@@ -136,4 +130,117 @@ fn a_worktree_whose_directory_was_deleted_is_not_listed_and_opens_again() -> Tes
     assert_eq!(git_in(&reopened[0], &["rev-parse", "HEAD"])?, pushed.head);
     assert_eq!(LocalWorktreeManager.list_managed(&pushed.repo.path)?.len(), 2);
     Ok(())
+}
+
+#[test]
+fn a_local_branch_ahead_of_the_pushed_head_is_refused_and_keeps_its_commit() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-ahead")?;
+    pushed.repo.git(&["checkout", "--quiet", "feature/x"])?;
+    let unpushed = commit_on(&pushed.repo, "feature/x", "local.txt", "never pushed\n")?;
+    pushed.repo.git(&["checkout", "--quiet", "main"])?;
+
+    // Execute
+    let refused = pushed.open().expect_err("a branch with unpushed commits is refused");
+
+    // Assert
+    assert!(refused.to_string().contains("has unpushed commits"), "{refused}");
+    assert!(!pushed.repo.path.join(".agents/worktrees/pr-7").exists());
+    assert_eq!(pushed.repo.git(&["rev-parse", "feature/x"])?, unpushed);
+    Ok(())
+}
+
+#[test]
+fn a_branch_opens_for_its_pull_request_after_the_directory_of_its_issue_worktree_was_deleted() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-issue-deleted")?;
+    let issue = pushed.repo.path.join(".agents/worktrees/issue-7");
+    pushed.repo.git(&["worktree", "add", "--quiet", &issue.display().to_string(), "feature/x"])?;
+    std::fs::remove_dir_all(&issue)?;
+
+    // Execute
+    let opened = pushed.open()?;
+
+    // Assert
+    assert_eq!(git_in(&opened, &["rev-parse", "HEAD"])?, pushed.head);
+    Ok(())
+}
+
+#[test]
+fn removing_the_worktree_of_a_pull_request_keeps_a_local_branch_a_person_made_and_deletes_any_other() -> TestResult {
+    // Setup
+    let by_hand = Pushed::new("prwt-keep")?;
+    let remote_only = Pushed::new("prwt-drop")?;
+    remote_only.repo.git(&["branch", "--quiet", "-D", "feature/x"])?;
+
+    // Execute
+    for pushed in [&by_hand, &remote_only] {
+        LocalWorktreeManager.remove_worktree(&pushed.repo.path, &pushed.open()?, "feature/x")?;
+    }
+
+    // Assert
+    let branches = |pushed: &Pushed| git_in(&pushed.repo.path, &["branch", "--list", "feature/x"]);
+    assert_eq!((branches(&by_hand)?.as_str(), branches(&remote_only)?.as_str()), ("feature/x", ""));
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_worktree_that_left_its_branch_is_refused() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-detached")?;
+    git_in(&pushed.open()?, &["checkout", "--quiet", "--detach"])?;
+
+    // Execute
+    let refusal = pushed.open();
+
+    // Assert
+    let message = refusal.expect_err("refused").to_string();
+    assert!(message.contains("is on `HEAD`, not on `feature/x`"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn a_missing_worktree_outside_the_managed_directory_keeps_its_record_and_its_branch() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-unmounted")?;
+    let disk = TempRepo::new("prwt-disk")?;
+    let (elsewhere, unmounted) = (disk.path.join("mounted"), disk.path.join("unmounted"));
+    pushed.repo.git(&["worktree", "add", "--quiet", &elsewhere.display().to_string(), "feature/x"])?;
+    std::fs::rename(&elsewhere, &unmounted)?;
+
+    // Execute
+    let opened = pushed.open();
+
+    // Assert
+    assert!(opened.is_err(), "{opened:?}");
+    std::fs::rename(&unmounted, &elsewhere)?;
+    assert_eq!(git_in(&elsewhere, &["rev-parse", "HEAD"])?, pushed.head);
+    Ok(())
+}
+
+#[test]
+fn worktree_list_keeps_every_branch_checkout_and_skips_detached_and_bare_ones() {
+    // Setup
+    let porcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n\
+                     worktree /repo/.agents/worktrees/issue-7\nHEAD bbb\nbranch refs/heads/egregore/issue-7\n\n\
+                     worktree /scratch/bisect\nHEAD ccc\ndetached\n\n\
+                     worktree /mirror.git\nbare\n\n\
+                     worktree /side\nHEAD ddd\nbranch refs/heads/fix/red-ci\n";
+
+    // Execute
+    let checkouts = parse_worktree_list(porcelain);
+
+    // Assert
+    let expected = [
+        ("/repo", "main", "aaa"),
+        ("/repo/.agents/worktrees/issue-7", "egregore/issue-7", "bbb"),
+        ("/side", "fix/red-ci", "ddd"),
+    ]
+    .map(|(path, branch, head)| Checkout {
+        path: PathBuf::from(path),
+        branch: branch.to_owned(),
+        head: head.to_owned(),
+        fingerprint: None,
+    });
+    assert_eq!(checkouts, expected);
 }

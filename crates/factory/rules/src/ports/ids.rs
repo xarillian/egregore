@@ -2,13 +2,10 @@
 
 use std::fmt;
 
-pub use egregore_contracts::ids::{ISSUE_SLUG_PREFIX, RepoId};
+pub use egregore_contracts::ids::{ISSUE_BRANCH_PREFIX, ISSUE_SLUG_PREFIX, RepoId};
 
 use crate::config::TrackerKind;
 use crate::error::{Error, Result};
-
-/// Prefix of the branch the daemon opens for an issue whose tracker suggests none, as in `egregore/issue-12`.
-const ISSUE_BRANCH_PREFIX: &str = "egregore/";
 
 /// Issue identifier across supported trackers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

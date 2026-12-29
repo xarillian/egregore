@@ -104,6 +104,18 @@ pub enum PullRequestOrigin {
     Fork,
 }
 
+impl PullRequestOrigin {
+    /// Compares the IDs of the repositories the head and base branches live in. A missing ID reads as a fork, so a pull
+    /// request from a deleted fork is never taken for the repository's own.
+    #[must_use]
+    pub fn of_repositories(head: Option<u64>, base: Option<u64>) -> Self {
+        match (head, base) {
+            (Some(head), Some(base)) if head == base => Self::SameRepository,
+            _ => Self::Fork,
+        }
+    }
+}
+
 /// Pull request review entry used for maintainer sign-off detection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrReview {
@@ -377,6 +389,7 @@ pub struct OpenPullRequest {
     pub mergeable: Mergeability,
     /// Whether the maintainer approved the head commit.
     pub approval: Approval,
+    pub origin: PullRequestOrigin,
     /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
     /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
     pub unresolved_threads: bool,
@@ -864,8 +877,18 @@ pub trait CodeForge: Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{CiFailure, CiSummary, HeadCi, ReportComment, StatusVerdict};
+    use super::{CiFailure, CiSummary, HeadCi, PullRequestOrigin, ReportComment, StatusVerdict};
     use crate::config::ForgeKind;
+
+    #[test]
+    fn a_pull_request_is_the_repositorys_own_only_when_head_and_base_name_the_same_repository() {
+        let pairs = [(Some(1), Some(1)), (Some(2), Some(1)), (None, Some(1)), (None, None)];
+
+        let origins = pairs.map(|(head, base)| PullRequestOrigin::of_repositories(head, base));
+
+        let fork = PullRequestOrigin::Fork;
+        assert_eq!(origins, [PullRequestOrigin::SameRepository, fork, fork, fork]);
+    }
 
     #[test]
     fn a_ci_state_reads_as_words_and_its_summary_drops_a_failed_runs_url() {

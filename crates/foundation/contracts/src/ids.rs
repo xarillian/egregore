@@ -9,6 +9,9 @@ use crate::error::{Error, Result};
 /// Prefix naming a numbered issue in its branch and worktree slug, as in `issue-12`.
 pub const ISSUE_SLUG_PREFIX: &str = "issue-";
 
+/// Prefix of the branch the daemon opens for an issue whose tracker suggests none, as in `egregore/issue-12`.
+pub const ISSUE_BRANCH_PREFIX: &str = "egregore/";
+
 /// Validated `owner/repo` identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RepoId {

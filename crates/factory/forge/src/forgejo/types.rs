@@ -2,7 +2,9 @@
 
 use serde::Deserialize;
 
-use egregore_factory_rules::ports::{CodeLocation, CommentKind, CommentTarget, CommitStatus, PrReview, StatusVerdict};
+use egregore_factory_rules::ports::{
+    CodeLocation, CommentKind, CommentTarget, CommitStatus, PrReview, PullRequestOrigin, StatusVerdict,
+};
 use egregore_factory_rules::triage::review_rules::TRIAGE_WORKFLOW_NAME;
 
 use crate::http::forge_epoch_secs;
@@ -102,6 +104,10 @@ pub(super) struct ForgejoPullRequest {
 }
 
 impl ForgejoPullRequest {
+    pub(super) fn origin(&self) -> PullRequestOrigin {
+        PullRequestOrigin::of_repositories(self.head.repo_id, self.base.repo_id)
+    }
+
     pub(super) fn label_names(&self) -> Vec<String> {
         self.labels.iter().map(|label| label.name.clone()).collect()
     }
