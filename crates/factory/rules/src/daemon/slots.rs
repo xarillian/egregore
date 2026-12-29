@@ -6,12 +6,12 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::aeon::is_aeon_terminal;
+use crate::config::ForgeKind;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::{ImplementingAgent, innermost_checkout};
-use crate::daemon::lint_gate::maintainer_approved;
 use crate::daemon::roles::{PoolEntry, Role};
 use crate::daemon::world::MODEL_LABEL;
-use crate::daemon::world::{HARNESS_LABEL, LintRequirement, ProjectWorld, REPO_LABEL, STAGE_LABEL, WorldView};
+use crate::daemon::world::{HARNESS_LABEL, ProjectWorld, REPO_LABEL, STAGE_LABEL, WorldView};
 use crate::daemon::{ActiveHarnessState, DaemonConfig, WaitReason, full_project_limit, harness_hold};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{AgentStage, HeadCi, OpenPullRequest, RepoId, TerminalInfo};
@@ -369,14 +369,14 @@ fn classify(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest)
         let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
         if attempts < project.ci.max_repair_attempts { WaitingOn::Ci } else { WaitingOn::Maintainer }
     };
-    match &pr.ci {
-        HeadCi::Unfinished => WaitingOn::Ci,
-        HeadCi::Failed(_) => repair(),
-        HeadCi::Passed | HeadCi::Other(_) => match project.uncleared_lints(pr) {
-            Some(status) if is_lint_failure(&status.verdict) => repair(),
-            Some(_) => WaitingOn::Maintainer,
-            None => after_lints(project, pr),
-        },
+    match (&pr.ci, project.uncleared_lints(pr)) {
+        (HeadCi::Unfinished, _) => WaitingOn::Ci,
+        (_, Some(status)) if is_lint_failure(&status.verdict) => repair(),
+        // CI repair leaves a failed GitLab pipeline alone while the lints hold the change or could not judge it.
+        (HeadCi::Failed(_), Some(_)) if project.forge == ForgeKind::GitLab => WaitingOn::Maintainer,
+        (HeadCi::Failed(_), _) => repair(),
+        (_, Some(_)) => WaitingOn::Maintainer,
+        (_, None) => after_lints(project, pr),
     }
 }
 
@@ -385,14 +385,7 @@ fn after_lints(project: &ProjectWorld, pr: &OpenPullRequest) -> WaitingOn {
     match &pr.review_triage {
         None => WaitingOn::ReviewTriage,
         Some(verdict) if verdict.state == "pending" => WaitingOn::ReviewTriage,
-        Some(verdict)
-            if verdict.passed()
-                && pr.lints.is_none()
-                && project.lints == LintRequirement::Required
-                && !maintainer_approved(pr, project.forge, &project.maintainer) =>
-        {
-            WaitingOn::Lints
-        }
+        Some(verdict) if verdict.passed() && !project.lints_clear(pr) => WaitingOn::Lints,
         Some(_) => WaitingOn::Maintainer,
     }
 }

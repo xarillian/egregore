@@ -266,10 +266,10 @@ fn check_classifiers(repo_path: &Path, backend: Option<ClassifierBackendKind>) -
 /// ran. `config` is `None` when the manifest failed to load.
 fn check_lints(repo_path: &Path, config: Option<&ProjectConfig>) -> DoctorFinding {
     match load_lints(repo_path) {
-        Ok(None) => {
-            DoctorFinding::pass("lints", format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
+        Ok(lints) if lints.is_empty() => {
+            DoctorFinding::pass("lints", format!("no lint in {LINTS_DIR}/, so `egregore lint` has nothing to judge"))
         }
-        Ok(Some(lints)) => match config.and_then(|config| unjudgeable_lints(config, lints.len())) {
+        Ok(lints) => match config.and_then(unjudgeable_lints) {
             Some(problem) => DoctorFinding::fail("lints", problem),
             None => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
         },
@@ -277,11 +277,10 @@ fn check_lints(repo_path: &Path, config: Option<&ProjectConfig>) -> DoctorFindin
     }
 }
 
-/// Returns why the project's model cannot judge its `count` enabled lints where they run, or `None` when it can.
-fn unjudgeable_lints(config: &ProjectConfig, count: usize) -> Option<String> {
+/// Returns why the project's model cannot judge its lints where they run, or `None` when it can.
+fn unjudgeable_lints(config: &ProjectConfig) -> Option<String> {
     let judge = config.lint.judge(&config.classifier);
     match judge.backend {
-        _ if count == 0 => None,
         ClassifierBackendKind::None => Some(lints_need_a_model(config).to_string()),
         ClassifierBackendKind::Local if config.lint.run.runs_in_ci() => Some(format!(
             "lints run in CI, but [{}].backend = \"local\" runs only on this machine: name another in [lint] backend, or \

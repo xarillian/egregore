@@ -1,15 +1,43 @@
 //! Issue and pull request triage workflows.
 
+use egregore_factory_rules::diff::ChangeDiff;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
-    CiRun, CodeForge, IssueEvent, LedgerStore, PullRequest, PullRequestOrigin, TrackerIssue, TriageVerdictRecord,
+    CiRun, CodeForge, GitInspector, IssueEvent, LedgerStore, PullRequest, PullRequestOrigin, TrackerIssue,
+    TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::labelled_after_push;
 
 pub mod issue;
 pub mod lints;
 pub mod review;
+
+use review::{CommitSource, ReviewTriageInput};
+
+/// Returns `pr`'s merge base and its diff from there to its head, fetching the pull request's refs first when the
+/// checkout may lack them.
+///
+/// # Errors
+///
+/// Returns an error when git cannot fetch or compare the commits.
+pub(super) fn pull_request_change(
+    git: &dyn GitInspector,
+    input: &ReviewTriageInput,
+    pr: &PullRequest,
+) -> Result<(String, ChangeDiff)> {
+    if input.commit_source == CommitSource::FetchOrigin {
+        git.fetch_pr_refs(&input.repo_path, &pr.base_ref, pr.number)?;
+    }
+    let merge_base = git.merge_base(&input.repo_path, &pr.base_sha, &pr.head_sha)?;
+    let diff = git.diff(&input.repo_path, &merge_base, &pr.head_sha)?;
+    Ok((merge_base, diff))
+}
+
+/// Returns whether the head's latest CI run concluded with success.
+pub(super) fn ci_passed(ci_run: Option<&CiRun>) -> bool {
+    ci_run.and_then(|run| run.conclusion.as_deref()) == Some("success")
+}
 
 /// What the triggering event points at.
 pub(super) enum Triggering<'a> {

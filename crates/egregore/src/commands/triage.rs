@@ -215,7 +215,7 @@ fn publish_review(args: &ReviewArgs) -> Result<ExitCode> {
     let ports = ReviewPorts::connect(args, &config, &choice)?;
     let ledger = open_optional_ledger(args.ledger.as_deref())?;
     let deps = ports.deps(ledger.as_ref().map(|l| -> &dyn LedgerStore { l }));
-    match run_review_triage(&deps, &ports.input(args, &config))? {
+    match run_review_triage(&deps, &args.triggered.input(&ports.repo_id, &config))? {
         ReviewOutcome::Concluded(conclusion) => {
             writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
             Ok(ExitCode::SUCCESS)
@@ -230,7 +230,7 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
         return dry_run_working_tree(args, &config, &choice);
     }
     let ports = ReviewPorts::connect(args, &config, &choice)?;
-    match decide_review(&ports.deps(None), &ports.input(args, &config), &config)? {
+    match decide_review(&ports.deps(None), &args.triggered.input(&ports.repo_id, &config), &config)? {
         ReviewDecision::Stale { head_sha } => skip_stale(&head_sha),
         ReviewDecision::Decided { verdict, allowed_attribution, .. } => print_verdict(
             "Dry run: nothing was published to the pull request or the ledger.",
@@ -343,10 +343,6 @@ impl ReviewPorts {
             rules: &LocalRuleRunner,
             ledger,
         }
-    }
-
-    fn input(&self, args: &ReviewArgs, config: &ProjectConfig) -> ReviewTriageInput {
-        args.triggered.input(&self.repo_id, config)
     }
 }
 

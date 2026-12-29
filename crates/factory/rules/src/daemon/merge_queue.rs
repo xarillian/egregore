@@ -8,7 +8,7 @@
 use crate::config::ForgeKind;
 use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::lint_gate::{lints_passed, maintainer_approved};
+use crate::daemon::lint_gate::{lints_clear, lints_passed};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
 use crate::daemon::world::{LintRequirement, MergeState, Observed, ProjectWorld, WorldView};
@@ -32,7 +32,7 @@ pub fn is_merge_candidate(
         pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_triage_status(forge, maintainer));
     pr.base_ref == default_branch
         && (triaged || pr.approval.is_maintainer())
-        && (lints_passed(pr, forge, maintainer, lints) || maintainer_approved(pr, forge, maintainer))
+        && lints_clear(pr, forge, maintainer, lints)
         && pr.ci == HeadCi::Passed
         && !pr.unresolved_threads
         && pr.mergeable == Mergeability::Clean

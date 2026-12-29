@@ -3,9 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{LintResult, LintThresholds};
+use crate::config::{ForgeKind, LintResult, LintThresholds};
 use crate::error::{Error, Result};
-use crate::ports::{ClassifierAnswer, StatusState, StatusVerdict};
+use crate::ports::{
+    ClassifierAnswer, CodeForge, ReportComment, STATUS_DESCRIPTION_MAX_CHARS, StatusState, StatusVerdict,
+};
 use crate::triage::classifiers::{Lint, sum_selected_probabilities};
 use crate::triage::review_rules::SignOff;
 
@@ -14,9 +16,6 @@ pub const LINTS: &str = "Lints";
 
 /// Opens the report comment, before the head SHA the report is about.
 pub const LINT_REPORT_MARKER: &str = "<!-- egregore:lints ";
-
-/// Longest commit status description GitHub accepts.
-const DESCRIPTION_MAX_CHARS: usize = 140;
 
 /// Opens the description of a failed lint. CI repair starts for no other description.
 const FAILED: &str = "Lints failed: ";
@@ -100,7 +99,7 @@ impl LintStatus {
     /// Returns the status `verdicts` add up to, naming the lints that got the worst result.
     #[must_use]
     pub fn of(verdicts: &[LintVerdict]) -> Self {
-        let Some(worst) = verdicts.iter().map(|verdict| verdict.result).max() else {
+        let Some(worst) = worst_result(verdicts) else {
             return Self::NothingApplies;
         };
         let names = verdicts.iter().filter(|verdict| verdict.result == worst).map(|v| v.name.clone()).collect();
@@ -136,8 +135,31 @@ impl LintStatus {
             Self::Unanswered(cause) => format!("The decision model could not answer: {}", one_line(cause)),
             Self::TooLarge(size) => format!("Too large for the decision model: {size}"),
         };
-        description.chars().take(DESCRIPTION_MAX_CHARS).collect()
+        description.chars().take(STATUS_DESCRIPTION_MAX_CHARS).collect()
     }
+}
+
+/// Returns the worst result of any verdict, or `None` when there are none.
+#[must_use]
+pub fn worst_result(verdicts: &[LintVerdict]) -> Option<LintResult> {
+    verdicts.iter().map(|verdict| verdict.result).max()
+}
+
+/// Returns the report comments on pull request `number` that a trusted CI actor wrote, newest first.
+///
+/// # Errors
+///
+/// Returns an error when the forge cannot list the comments.
+pub fn trusted_reports(
+    forge: &dyn CodeForge,
+    kind: ForgeKind,
+    maintainer: &str,
+    number: u64,
+) -> Result<Vec<ReportComment>> {
+    let mut comments = forge.report_comments(number, LINT_REPORT_MARKER)?;
+    comments.retain(|comment| comment.is_from_triage(kind, maintainer));
+    comments.reverse();
+    Ok(comments)
 }
 
 fn one_line(text: &str) -> String {
@@ -201,7 +223,7 @@ mod tests {
 
     use super::{LintStatus, LintVerdict, is_lint_failure, is_lint_hold, lint_report, report_on_head};
     use crate::config::LintResult;
-    use crate::ports::{StatusState, StatusVerdict};
+    use crate::ports::StatusVerdict;
 
     fn verdict(name: &str, result: LintResult) -> LintVerdict {
         LintVerdict {
@@ -216,12 +238,8 @@ mod tests {
 
     /// Returns `status` as a forge reads it back.
     fn read_back(status: &LintStatus) -> StatusVerdict {
-        let state = match status.state() {
-            StatusState::Success => "success",
-            StatusState::Failure => "failure",
-            StatusState::Pending => "pending",
-        };
-        StatusVerdict { state: state.to_owned(), description: status.description(), creator: None }
+        let state = status.state().as_str().to_owned();
+        StatusVerdict { state, description: status.description(), creator: None }
     }
 
     #[test]

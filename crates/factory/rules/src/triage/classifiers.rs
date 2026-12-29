@@ -113,16 +113,16 @@ pub fn load_review_classifiers(repo_path: &Path) -> Result<BTreeMap<String, Revi
     })
 }
 
-/// Loads and validates the lints under `<repo_path>/.agents/lints/*.yml` and returns the enabled ones, or `None` when
-/// the directory is absent.
+/// Loads and validates the lints under `<repo_path>/.agents/lints/*.yml` and returns the enabled ones. A repository
+/// without the directory has none.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Classifier`] if the directory exists but is empty or holds invalid YAML/keys.
-pub fn load_lints(repo_path: &Path) -> Result<Option<BTreeMap<String, Lint>>> {
+pub fn load_lints(repo_path: &Path) -> Result<BTreeMap<String, Lint>> {
     let dir = repo_path.join(LINTS_DIR);
     if !dir.is_dir() {
-        return Ok(None);
+        return Ok(BTreeMap::new());
     }
     let mut lints = load_classifiers_from_dir(&dir, |name, raw| {
         let lint: Lint =
@@ -132,7 +132,7 @@ pub fn load_lints(repo_path: &Path) -> Result<Option<BTreeMap<String, Lint>>> {
         Ok(lint)
     })?;
     lints.retain(|_, lint| lint.enabled);
-    Ok(Some(lints))
+    Ok(lints)
 }
 
 /// Builds the choice questions a decision model answers for each issue classifier.
@@ -409,7 +409,7 @@ mod tests {
     fn repository_without_a_lints_directory_has_no_lints() {
         let dir = TempDir::new("no-lints");
 
-        assert_eq!(load_lints(&dir.0).expect("no lints is not an error"), None);
+        assert!(load_lints(&dir.0).expect("no lints is not an error").is_empty());
     }
 
     #[test]
@@ -420,7 +420,7 @@ mod tests {
         fs::write(lints_dir.join("comments.yml"), LINT_YAML).expect("write lint");
         fs::write(lints_dir.join("README.md"), "not a lint").expect("write readme");
 
-        let lints = load_lints(&dir.0).expect("lints load").expect("lints directory exists");
+        let lints = load_lints(&dir.0).expect("lints load");
 
         assert_eq!(lints.keys().collect::<Vec<_>>(), ["comments"]);
         assert_eq!(lints["comments"].rubric.merges_on, ["clean"]);
@@ -437,7 +437,7 @@ mod tests {
         fs::write(lints_dir.join("names.yml"), format!("{LINT_YAML}enabled: false\n")).expect("write lint");
 
         // Execute
-        let lints = load_lints(&dir.0).expect("lints load").expect("lints directory exists");
+        let lints = load_lints(&dir.0).expect("lints load");
 
         // Assert
         assert_eq!(lints.keys().collect::<Vec<_>>(), ["comments"]);

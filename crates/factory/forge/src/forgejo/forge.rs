@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::types::*;
-use super::{ForgejoAdapter, PAGE_SIZE};
+use super::{ForgejoAdapter, PAGE_SIZE, latest_in};
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
@@ -15,6 +15,7 @@ use egregore_factory_rules::ports::{
     WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
+use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 use crate::http::TransportResult as _;
 
@@ -232,7 +233,8 @@ impl CodeForge for ForgejoAdapter {
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let mut open = Vec::new();
         for pull in self.open_pull_requests()? {
-            let review_triage = self.latest_status_verdict(&pull.head.sha)?;
+            let statuses = self.head_statuses(&pull.head.sha)?;
+            let review_triage = latest_in(statuses.clone(), REVIEW_TRIAGE).map(ForgejoCommitStatus::into_verdict);
             let passed = review_triage.as_ref().is_some_and(StatusVerdict::passed);
             let head_sha = pull.head.sha.clone();
             let head_sha_for_ci = pull.head.sha.clone();
@@ -252,7 +254,7 @@ impl CodeForge for ForgejoAdapter {
                 labels,
                 ci: self.head_ci(&head_sha_for_ci)?,
                 review_triage,
-                lints: self.commit_status(&pull.head.sha, LINTS)?,
+                lints: latest_in(statuses, LINTS).map(ForgejoCommitStatus::into_commit_status).transpose()?,
                 body: pull.body.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable: mergeability(pull.mergeable),
@@ -314,7 +316,7 @@ impl CodeForge for ForgejoAdapter {
     }
 
     fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
-        self.latest_status(sha, context)?.map(ForgejoCommitStatus::into_commit_status).transpose()
+        latest_in(self.head_statuses(sha)?, context).map(ForgejoCommitStatus::into_commit_status).transpose()
     }
 
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {

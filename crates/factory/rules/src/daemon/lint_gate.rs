@@ -28,11 +28,29 @@ pub fn lints_passed(pr: &OpenPullRequest, forge: ForgeKind, maintainer: &str, re
         .map_or(requirement == LintRequirement::NotRequired, |status| status.verdict.passed())
 }
 
+/// Returns whether `pr`'s lints let it merge: they passed, or a maintainer approval of the head clears them.
+#[must_use]
+pub fn lints_clear(pr: &OpenPullRequest, forge: ForgeKind, maintainer: &str, requirement: LintRequirement) -> bool {
+    lints_passed(pr, forge, maintainer, requirement) || maintainer_approved(pr, forge, maintainer)
+}
+
+/// Returns `pr`'s trusted `Lints` status when it did not pass and no approval of the head clears it.
+#[must_use]
+pub fn uncleared_lints<'a>(pr: &'a OpenPullRequest, forge: ForgeKind, maintainer: &str) -> Option<&'a CommitStatus> {
+    trusted_lints(pr, forge, maintainer)
+        .filter(|status| !status.verdict.passed() && !maintainer_approved(pr, forge, maintainer))
+}
+
 impl ProjectWorld {
-    /// Returns `pr`'s trusted `Lints` status when it did not pass and no approval of the head clears it.
+    /// Returns [`uncleared_lints`] of `pr` in this project.
     #[must_use]
     pub fn uncleared_lints<'a>(&self, pr: &'a OpenPullRequest) -> Option<&'a CommitStatus> {
-        trusted_lints(pr, self.forge, &self.maintainer)
-            .filter(|status| !status.verdict.passed() && !maintainer_approved(pr, self.forge, &self.maintainer))
+        uncleared_lints(pr, self.forge, &self.maintainer)
+    }
+
+    /// Returns [`lints_clear`] of `pr` in this project.
+    #[must_use]
+    pub fn lints_clear(&self, pr: &OpenPullRequest) -> bool {
+        lints_clear(pr, self.forge, &self.maintainer, self.lints)
     }
 }

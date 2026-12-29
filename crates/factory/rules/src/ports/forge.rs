@@ -328,6 +328,9 @@ fn is_triage_login(login: Option<&str>, forge: ForgeKind, maintainer: &str) -> b
     }
 }
 
+/// Longest commit status description GitHub accepts.
+pub const STATUS_DESCRIPTION_MAX_CHARS: usize = 140;
+
 /// Comment that may carry a report a triage job keeps on a pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportComment {
