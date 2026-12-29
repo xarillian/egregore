@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use egregore_contracts::time::rfc3339_utc;
 use egregore_contracts::{AEON_TERMINAL_NAME, operator_name};
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig};
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work, format_duration};
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::{Error, Result};
@@ -25,7 +25,7 @@ use crate::OutputFormat;
 use crate::divining_adapter::DiviningSpecStore;
 use crate::issue_command::{IssueCommand, IssueRequest, command_log};
 use crate::rpc::agent_socket;
-use crate::wiring::{load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
+use crate::wiring::{load_optional_daemon_config, manifest_defaults, now_epoch_secs, open_ledger, resolve_ledger_path};
 
 #[derive(Subcommand)]
 pub(crate) enum SpecAction {
@@ -121,7 +121,7 @@ fn show(args: &ShowArgs) -> Result<ExitCode> {
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
     let origin = origin_url(&args.repo_path)?;
     let repo = RepoId::from_remote_url(&origin)?;
-    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let config = ProjectConfig::load_layered(&args.repo_path, &manifest_defaults(None)?)?;
     let issue = IssueId::parse_for_tracker(&args.issue, config.tracker.kind)?;
     let specs = DiviningSpecStore::open(&ledger_path)?;
     let spec = specs
@@ -137,7 +137,8 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let Some(config) = config.as_ref() else {
         return print_pending(args.format, &ledger_path, &[]);
     };
-    let projects: Vec<ProjectLinks> = config.projects.iter().filter_map(|p| readable_project(&p.path)).collect();
+    let projects: Vec<ProjectLinks> =
+        config.projects.iter().filter_map(|p| readable_project(&p.path, &config.defaults)).collect();
     let listed: Vec<SpecReviewProject> =
         projects.iter().map(|p| SpecReviewProject { repo: p.repo.clone(), tracker: p.config.tracker.kind }).collect();
     let ledger = open_ledger(Some(&ledger_path))?;
@@ -166,8 +167,8 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
     print_pending(args.format, &ledger_path, &views)
 }
 
-fn readable_project(path: &Path) -> Option<ProjectLinks> {
-    match ProjectLinks::read(path) {
+fn readable_project(path: &Path, defaults: &ManifestDefaults) -> Option<ProjectLinks> {
+    match ProjectLinks::read(path, defaults) {
         Ok(project) => Some(project),
         Err(err) => {
             drop(writeln!(io::stderr().lock(), "warning: spec reviews of {} are not listed: {err}", path.display()));
@@ -222,16 +223,17 @@ fn print_pending(format: OutputFormat, ledger: &Path, views: &[SpecReviewView]) 
     Ok(ExitCode::SUCCESS)
 }
 
-/// A checkout's repository and manifest.
+/// A checkout's repository and config.
 pub(super) struct ProjectLinks {
     pub(super) repo: RepoId,
     pub(super) config: ProjectConfig,
 }
 
 impl ProjectLinks {
-    pub(super) fn read(path: &Path) -> Result<Self> {
+    pub(super) fn read(path: &Path, defaults: &ManifestDefaults) -> Result<Self> {
         let origin = origin_url(path)?;
-        Ok(Self { repo: RepoId::from_remote_url(&origin)?, config: ProjectConfig::load_from_repo(path)? })
+        let config = ProjectConfig::load_layered(path, defaults)?;
+        Ok(Self { repo: RepoId::from_remote_url(&origin)?, config })
     }
 }
 

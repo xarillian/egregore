@@ -66,12 +66,6 @@ impl DiviningStore {
         Ok(Self { conn })
     }
 
-    /// Begins a transaction that holds the write lock from its start. One that reads first and then writes fails as
-    /// busy, without waiting, when another connection writes in between.
-    pub(crate) fn write_transaction(&self) -> Result<Transaction<'_>> {
-        Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).db()
-    }
-
     /// Returns the default XDG path (`$XDG_DATA_HOME/egregore/egregore.db`).
     ///
     /// # Errors
@@ -91,6 +85,12 @@ impl<T> DbResult<T> for rusqlite::Result<T> {
     fn db(self) -> Result<T> {
         self.map_err(|err| Error::Database(err.to_string()))
     }
+}
+
+/// Begins a transaction that holds the write lock from its start. One that reads first and then writes fails as busy,
+/// without waiting, when another connection writes in between.
+pub(crate) fn write_transaction(conn: &Connection) -> Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()
 }
 
 /// Returns the SQL `LIMIT` for `limit`, where 0 asks for every row. `SQLite` reads a negative limit as no limit.
@@ -113,6 +113,7 @@ pub(crate) fn to_u32(value: i64, field: &str) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
     use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
     use egregore_contracts::{SpecReview, SpecRuling, SpecVerdict};
@@ -124,6 +125,13 @@ mod tests {
     use rusqlite::Connection;
 
     use super::{DiviningStore, migrate_from_connection};
+
+    /// Returns the path of a database that does not exist yet.
+    pub(crate) fn new_database(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("egregore-{name}-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        path
+    }
 
     fn sample_thread(store: &DiviningStore, board: &str, title: &str) -> egregore_divining_domain::ThreadDetail {
         store
@@ -155,8 +163,7 @@ mod tests {
     #[test]
     fn rows_written_under_the_maintainer_role_read_back_as_the_operator() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-role-rename-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = new_database("role-rename");
         let thread_id = {
             let store = DiviningStore::open(&path).expect("open");
             let thread = sample_thread(&store, "general", "Bump ureq?");
@@ -177,8 +184,7 @@ mod tests {
     #[test]
     fn an_older_database_loses_the_tables_nothing_uses_now() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-external-links-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = new_database("external-links");
         {
             drop(DiviningStore::open(&path).expect("open"));
             let old = Connection::open(&path).expect("raw connection");
@@ -211,8 +217,7 @@ mod tests {
     #[test]
     fn an_older_database_keeps_its_approved_weights_and_counts_the_events_behind_every_ruling() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-weight-proposals-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = new_database("weight-proposals");
         let approved = RankWeights { urgency_urgent: 99.0, ..RankWeights::default() };
         {
             drop(DiviningStore::open(&path).expect("open"));
@@ -254,8 +259,7 @@ mod tests {
     #[test]
     fn a_database_from_before_thread_posted_events_accepts_them_and_keeps_counting() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-thread-posted-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = new_database("thread-posted");
         let reply_seq = {
             let store = DiviningStore::open(&path).expect("open");
             let thread = sample_thread(&store, "general", "Bump ureq?");
@@ -730,8 +734,7 @@ mod tests {
     #[test]
     fn a_spec_saved_while_another_connection_writes_waits_for_it() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-busy-save-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = new_database("busy-save");
         let store = DiviningStore::open(&path).expect("open");
 
         // Execute
@@ -745,8 +748,7 @@ mod tests {
     #[test]
     fn a_spec_ruled_on_while_another_connection_writes_waits_for_it() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-busy-rule-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = new_database("busy-rule");
         let store = DiviningStore::open(&path).expect("open");
         let spec = save_spec(&store, "# Spec");
         let denial = ruling(SpecVerdict::Denied, "AC2 is missing.");

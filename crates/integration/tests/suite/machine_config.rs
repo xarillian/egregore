@@ -442,6 +442,29 @@ fn the_next_pass_time_follows_an_edited_poll_interval() -> TestResult {
 }
 
 #[test]
+fn an_edited_default_reaches_a_running_project_and_a_refused_one_keeps_the_last() -> TestResult {
+    // Setup
+    let claude = harness("claude", 1, 1, "sonnet");
+    let daemon = Daemon::new(&claude)?;
+    let own_targets = format!("{claude}[defaults.worktree]\nshared_target_dir = false\n");
+    let refused = format!("{claude}[defaults.review]\nmin_probability = 2.0\n");
+
+    // Execute
+    daemon.run(&[
+        &|| daemon.write(&own_targets).expect("edit config"),
+        &|| daemon.write(&refused).expect("edit config"),
+        &|| daemon.write(&own_targets).expect("edit config"),
+    ])?;
+
+    // Assert
+    let shared = daemon.launched(|spec| spec.cargo_target_dir.is_some())?;
+    assert_eq!(shared, [true, false, false, false]);
+    assert_eq!(daemon.logged("Reloaded the manifest of acme/app from ")?.len(), 1);
+    assert_eq!(daemon.logged("Kept the last valid machine config, because ")?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn an_edited_keep_awake_replaces_or_releases_what_is_held_while_an_agent_works() -> TestResult {
     for (edited, expected) in [("screen", Some(KeepAwake::Screen)), ("off", None)] {
         // Setup

@@ -14,7 +14,7 @@ mod pane_size;
 mod titlebar;
 
 use crate::layout::{
-    Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span,
+    Axis, Background as Paint, Content, Divider, Fit, Header, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span,
 };
 use crate::layout_sync;
 use crate::model::{self, Model, Tab};
@@ -180,10 +180,18 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
 }
 
-/// The shipped layouts (defaults/layouts): `main` is egregore's window (spaces
-/// sidebar, tab bar).
+/// Starts the slot name of the copy that counts for a page.
+const COUNT_SLOT: &str = "count:";
+
+/// How far down the window the command palette hangs, as a share of its height.
+const PALETTE_DROP: f32 = 0.1;
+
+/// The shipped layouts (defaults/layouts): `main` is egregore's window (a
+/// sidebar of pages, spaces and agents, and a tab bar), `egregore-classic` the
+/// one before the pages.
 const LAYOUTS: &[(&str, &str)] = &[
     ("main", include_str!("../defaults/layouts/main.json")),
+    ("egregore-classic", include_str!("../defaults/layouts/egregore-classic.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
     ("win98", include_str!("../defaults/layouts/win98.json")),
 ];
@@ -313,9 +321,19 @@ fn missing_mods(name: &str) -> Vec<String> {
     used
 }
 
+/// Selects the person's copy when the start moved their edits to the shown layout.
+fn show_rescued(rescued: &[mods::Rescued]) {
+    let shared = mods::shared("layout");
+    let shown = shared.as_ref().and_then(Value::as_str).unwrap_or("main");
+    if let Some(layout) = rescued.iter().find(|layout| layout.name == shown) {
+        mods::set_shared("layout".into(), json!(layout.clone));
+    }
+}
+
 fn install_layouts() {
-    if let Err(e) = mods::sync_layouts(&mods::app_dir(), LAYOUTS) {
-        tracing::warn!("cannot install layouts: {e}");
+    match mods::sync_layouts(&mods::app_dir(), LAYOUTS) {
+        Ok(rescued) => show_rescued(&rescued),
+        Err(e) => tracing::warn!("cannot install layouts: {e}"),
     }
     for (name, text) in LAYOUT_PREVIEWS {
         let _ = std::fs::write(file(&format!("layouts/{name}")), text);
@@ -461,7 +479,8 @@ struct Overlay {
     focus: FocusHandle,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
-    /// `at: "top"`: centered, this far below the window's top.
+    /// `at: "top"`: centered, this far below the window's top. Up to 1, a share
+    /// of the window's height.
     top: Option<f32>,
     /// As tall as its content (size.height is the most).
     fit: bool,
@@ -619,6 +638,8 @@ pub struct AppWindow {
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
     _place: Option<Subscription>,
+    /// The window's logical width, which limits some pane headers.
+    window_width: f32,
     place_write: Option<Task<()>>,
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
@@ -746,11 +767,13 @@ impl AppWindow {
             _tasks: Vec::new(),
             _focus_lost: None,
             _place: None,
+            window_width: f32::from(window.viewport_size().width),
             place_write: None,
             _visibility: None,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
+            this.resize_pane_headers(window, cx);
             if let Some(t) = crate::place::changed(window, cx) {
                 this.place_write = Some(t);
             }
@@ -1516,6 +1539,16 @@ impl AppWindow {
 
     // ---- making the screen match the model ---------------------------------
 
+    /// Reloads the pane headers only when the window's width crosses a header's limit.
+    fn resize_pane_headers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = f32::from(window.viewport_size().width);
+        let old = std::mem::replace(&mut self.window_width, width);
+        if self.pane_style().is_some_and(|style| style.crosses_header_limit(old, width)) {
+            self.sync(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Visible slots: terminal blocks (id → address) and mod slots (key → instance).
     fn visible(&self) -> (Vec<(String, String)>, Vec<(String, Instance)>) {
         let mut terms = Vec::new();
@@ -1560,15 +1593,10 @@ impl AppWindow {
         if self.shows_tab()
             && let Some(c) = self.model.active_tab()
         {
-            let header = self.pane_frame().and_then(|f| f.style.header.as_ref()).and_then(|h| match &h.content {
-                HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
-                HeaderContent::Builtin(_) => None,
-            });
+            let style = self.pane_frame().map(|f| f.style);
             for n in c.shown().visible_blocks() {
-                if let Some((name, props)) = &header
-                    && n.is_pane()
-                {
-                    mods.push(pane_header_mod(n, name, props));
+                if let Some(style) = style {
+                    mods.extend(self.pane_header_slot(style, n));
                 }
                 visit(n, &mut terms, &mut mods);
                 if let Some(a) = self.swapped.get(&n.id) {
@@ -1586,7 +1614,21 @@ impl AppWindow {
                 }
             }
         }
+        mods.extend(self.count_copies());
         (terms, mods)
+    }
+
+    /// Returns the copy of each counting page's mod, which the window draws at zero size.
+    fn count_copies(&self) -> impl Iterator<Item = (String, Instance)> + '_ {
+        mods::pages(&self.folders).into_iter().filter(|(_, page)| page.count).map(|(id, _)| {
+            (format!("{COUNT_SLOT}{id}"), Instance { name: id.to_owned(), props: json!({ "part": "count" }) })
+        })
+    }
+
+    /// Draws the page counts, so their copies run like any shown one.
+    fn render_counts(&self, cx: &mut Context<Self>) -> Div {
+        let copies = self.count_copies().map(|(slot, _)| self.render_slot(&slot, cx));
+        div().absolute().size_0().overflow_hidden().children(copies)
     }
 
     /// Mod slots whose copy may stay alive: every one in the layout (hidden
@@ -1611,29 +1653,18 @@ impl AppWindow {
                 }
             }
         }
-        // The layout's pane header, shown or not (`pane_frame` says what's drawn now).
-        let header = self
-            .chrome
-            .walk()
-            .into_iter()
-            .find_map(|n| match n.content() {
-                Some(Content::Context { pane: Some(f), .. }) => f.header.as_ref(),
-                _ => None,
-            })
-            .and_then(|h| match &h.content {
-                HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
-                HeaderContent::Builtin(_) => None,
-            });
+        // The layout's pane style, shown or not (`pane_frame` says what's drawn now).
+        let style = self.chrome.walk().into_iter().find_map(|n| match n.content() {
+            Some(Content::Context { pane, .. }) => pane.as_ref(),
+            _ => None,
+        });
         for c in self.model.tabs() {
             for n in c.root.walk() {
                 if let Some(Content::Mod { name, props }) = n.content() {
                     out.insert(n.id.clone(), inst(name, props));
                 }
-                if let Some((name, props)) = &header
-                    && n.is_pane()
-                {
-                    let (slot, i) = pane_header_mod(n, name, props);
-                    out.insert(slot, i);
+                if let Some(style) = style {
+                    out.extend(self.pane_header_slot(style, n));
                 }
             }
         }
@@ -1649,6 +1680,7 @@ impl AppWindow {
                 }
             }
         }
+        out.extend(self.count_copies());
         out
     }
 
@@ -2386,6 +2418,7 @@ impl AppWindow {
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         changed |= mods::publish_panes(Value::Array(panes));
+        changed |= mods::publish_pages(&self.folders);
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
         if changed {
@@ -2784,7 +2817,12 @@ impl AppWindow {
             }
             obj.remove(crate::hc::AGENT_SINCE);
         }
+        let headers = self.labelled_pane_headers();
         self.live = live;
+        // A label that arrives after its terminal changes the pane's header.
+        if self.labelled_pane_headers() != headers {
+            self.sync(window, cx);
+        }
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
@@ -3387,13 +3425,69 @@ impl AppWindow {
         }
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
-        let (ctx, pane) =
-            (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-        self.add_new_tab(
-            &space,
-            Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Mod { name: m, props })),
-            focus,
-        );
+        let (tab, pane) = self.mod_tab(name, m, props, machine.as_deref());
+        let ctx = tab.id.clone();
+        self.add_new_tab(&space, tab, focus);
+        Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
+    }
+
+    /// Returns a tab whose only pane shows mod `m`, and the pane's id.
+    fn mod_tab(&mut self, name: &str, m: String, props: Value, machine: Option<&str>) -> (Tab, String) {
+        let (ctx, pane) = (self.model.fresh_id_on("tb", machine), self.model.fresh_id_on("p", machine));
+        let block = Node::block(pane.clone(), Content::Mod { name: m, props });
+        (Tab::with_pane(&ctx, name.trim(), block), pane)
+    }
+
+    /// Shows the page called `name`, of mod `owner` when two pages share the
+    /// name: the pane of this computer that already shows it, else a new tab in
+    /// a space of this computer.
+    fn open_page(&mut self, name: &str, owner: Option<&str>) -> Result<Value, String> {
+        let id = mods::pages(&self.folders)
+            .into_iter()
+            .find(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
+            .map(|(id, _)| id.to_owned())
+            .ok_or_else(|| format!("no page {name:?}"))?;
+        if let Some((space, tab, pane)) = self.pane_showing_page(&id) {
+            self.model.focus_pane(&pane);
+            self.focused_pane = None;
+            self.focused_block = None;
+            return Ok(json!({ "space": space, "tab": tab, "pane": pane }));
+        }
+        let space = self.local_spaces().next().map(|space| space.id.clone());
+        match space {
+            Some(space) => self.new_mod_tab(Some(space), name, id, Value::Null, true),
+            None => self.new_page_space(name, id),
+        }
+    }
+
+    /// Returns this computer's spaces, the shown one first.
+    fn local_spaces(&self) -> impl Iterator<Item = &model::Space> {
+        let local = |space: &&model::Space| space.machine.is_none();
+        let shown = self.model.active_space().into_iter().filter(local);
+        let others = self.model.spaces.iter().filter(local);
+        shown.chain(others.filter(|space| self.model.active.as_deref() != Some(space.id.as_str())))
+    }
+
+    fn pane_showing_page(&self, id: &str) -> Option<(String, String, String)> {
+        let shows = |pane: &&Node| matches!(pane.content(), Some(Content::Mod { name, .. }) if name == id);
+        self.local_spaces().find_map(|space| {
+            space.tabs.iter().find_map(|tab| {
+                let pane = tab.root.panes().into_iter().find(shows)?;
+                Some((space.id.clone(), tab.id.clone(), pane.id.clone()))
+            })
+        })
+    }
+
+    /// Makes a space for the home folder whose only tab shows a page.
+    fn new_page_space(&mut self, name: &str, m: String) -> Result<Value, String> {
+        self.require_document(None)?;
+        let space = self.model.fresh_id_on("sp", None);
+        let (tab, pane) = self.mod_tab(name, m, Value::Null, None);
+        let (ctx, folder) = (tab.id.clone(), home());
+        self.model.add_space(&space, "", &folder, tab);
+        if let Some(added) = self.model.space_mut(&space) {
+            added.kind = configs::kind(std::path::Path::new(&folder));
+        }
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
@@ -4152,6 +4246,11 @@ impl AppWindow {
                     }
                 }
             }
+            // ---- pages
+            "page.open" => {
+                let r = self.open_page(Self::arg(a, "name").unwrap_or_default(), Self::arg(a, "mod"));
+                self.answer(r);
+            }
             // ---- panes
             "pane.split" => {
                 let axis = match Self::arg(a, "direction") {
@@ -4645,7 +4744,7 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85 });
+                    let spec = json!({ "mod": "frame-palette", "kind": "dialog", "at": "top", "offset": PALETTE_DROP, "width": 620 });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;
@@ -4807,9 +4906,12 @@ impl AppWindow {
                 || self.model.active_tab().is_some_and(|t| t.shown().visible_blocks().iter().any(|n| n.id == id)))
     }
 
-    /// Its mod.json says `"focusable": true` (`go` asks only of visible blocks).
+    /// Its mod.json or its block's props say `"focusable": true` (`go` asks only
+    /// of visible blocks).
     fn focusable(&self, id: &str) -> bool {
-        self.copies.get(id).and_then(|c| self.view_mod(&c.inst.name)).is_some_and(|f| f.hint.focusable)
+        self.copies.get(id).is_some_and(|c| {
+            c.inst.props["focusable"] == true || self.view_mod(&c.inst.name).is_some_and(|f| f.hint.focusable)
+        })
     }
 
     /// Moves the divider nearest a pane along `dir`'s axis, as a mouse drag would.
@@ -5086,8 +5188,10 @@ impl AppWindow {
     /// Which copies are on screen, for `<mod>.<command>` (`mods::send_command`).
     fn publish_shown_copies(&self) {
         let (_, shown) = self.visible();
+        // A counting copy is drawn at no size, so a mod's command does not reach it.
+        let on_screen = shown.iter().filter(|(slot, _)| !slot.starts_with(COUNT_SLOT));
         mods::set_shown_copies(
-            shown.iter().filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect(),
+            on_screen.filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect(),
         );
     }
 
@@ -5491,6 +5595,7 @@ impl AppWindow {
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
         self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
+        let pages_changed = mods::pages(&self.folders) != mods::pages(&found);
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
         self.folders = found;
         if added || removed || view_changed {
@@ -5539,6 +5644,7 @@ impl AppWindow {
             || added
             || removed
             || view_changed
+            || pages_changed
             || layout_changed
             || self.unseen_link_handlers().next().is_some()
         {
@@ -5582,6 +5688,50 @@ impl AppWindow {
         })
     }
 
+    /// Returns whether `pane` shows a page and is its tab's only pane.
+    fn is_lone_page(&self, pane: &Node) -> bool {
+        let Some(Content::Mod { name, .. }) = pane.content() else { return false };
+        self.folders.get(name).is_some_and(|found| found.page.is_some())
+            && self.model.tab_of(&pane.id).is_some_and(|tab| tab.root.panes().len() == 1)
+    }
+
+    /// Returns the header `style` gives a pane: none for a page alone in its tab,
+    /// a labelled one when the pane's terminal matches it in a window this wide,
+    /// else the ordinary one.
+    fn pane_header<'a>(&self, style: &'a PaneFrame, pane: &Node) -> Option<&'a Header> {
+        if self.is_lone_page(pane) {
+            return None;
+        }
+        let record = pane.terminal().and_then(|address| self.live.get(address));
+        let labels = record.map_or(&Value::Null, |record| &record["labels"]);
+        style.header_for(labels, self.window_width)
+    }
+
+    /// Returns `frame` with the header of `pane`, or unchanged without a pane.
+    fn framing<'a>(&self, frame: pane_size::TabFrame<'a>, pane: Option<&Node>) -> pane_size::TabFrame<'a> {
+        match pane {
+            Some(pane) => frame.with_header(self.pane_header(frame.style, pane)),
+            None => frame,
+        }
+    }
+
+    /// Returns the slot and copy of a pane's header mod.
+    fn pane_header_slot(&self, style: &PaneFrame, pane: &Node) -> Option<(String, Instance)> {
+        match &self.pane_header(style, pane).filter(|_| pane.is_pane())?.content {
+            HeaderContent::Mod { name, props } => Some(pane_header_mod(pane, name, props)),
+            HeaderContent::Builtin(_) => None,
+        }
+    }
+
+    /// Returns each pane's header, in the layouts where a terminal's labels choose it.
+    fn labelled_pane_headers(&self) -> Vec<Option<Header>> {
+        let Some(style) = self.pane_style().filter(|style| !style.labelled_headers.is_empty()) else {
+            return Vec::new();
+        };
+        let panes = self.model.tabs().flat_map(|tab| tab.root.panes());
+        panes.map(|pane| self.pane_header(style, pane).cloned()).collect()
+    }
+
     /// The shown tab block's pane frame, if its panes are framed now: when
     /// the tab is split, or always with `lone`.
     fn pane_frame(&self) -> Option<pane_size::TabFrame<'_>> {
@@ -5598,9 +5748,10 @@ impl AppWindow {
         if let Some(tab) = self.model.active_tab().filter(|_| self.shows_tab()) {
             let frame = self.pane_frame();
             let square_frame = frame.is_some_and(|frame| frame.style.radius.unwrap_or(0.) == 0.);
-            let paints_header =
-                frame.and_then(|frame| frame.style.header.as_ref()).is_some_and(|header| header.program_background);
             for pane in tab.shown().visible_blocks().into_iter().filter(|pane| pane.terminal().is_some()) {
+                let paints_header = frame
+                    .and_then(|frame| self.framing(frame, Some(pane)).header)
+                    .is_some_and(|header| header.program_background);
                 if let Some(terminal) = self.pane_term(&pane.id) {
                     let extend = square_frame
                         && pane.radius.unwrap_or(0.) == 0.
@@ -5645,6 +5796,7 @@ impl AppWindow {
         let cover = own_cover.as_ref().or_else(|| scope.active());
         let line = frame.border(on);
         let f = frame.style;
+        let header = self.framing(frame, Some(n)).header;
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
@@ -5660,7 +5812,7 @@ impl AppWindow {
         // program colors the header, that strip takes the program's color too, so nothing
         // shows between the tab, the header and the terminal. Drawn over the border only,
         // and only then: otherwise the frame draws exactly as before.
-        let rim = match (&f.background, &f.border, &f.header, line) {
+        let rim = match (&f.background, &f.border, header, line) {
             (Some(Paint::Color(bg)), Some(border), Some(h), Some(l))
                 if *bg == border.color
                     && l == border
@@ -5735,7 +5887,7 @@ impl AppWindow {
         if let Some(v) = veil {
             body = body.child(veil_layer(v));
         }
-        let Some(h) = &f.header else { return finish(el.child(body)) };
+        let Some(h) = header else { return finish(el.child(body)) };
         let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
         if h.program_background
             && f.radius.unwrap_or(0.) == 0.
@@ -5886,7 +6038,7 @@ impl AppWindow {
             }
         };
         let row = frame
-            .and_then(|f| f.style.header.as_ref())
+            .and_then(|f| self.framing(f, Some(n)).header)
             .filter(|h| !h.bottom() && !h.hover())
             .map(pane_size::header_height);
         let el = el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx));
@@ -6305,6 +6457,7 @@ impl AppWindow {
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            let top = o.top.map(|offset| span(offset, viewport.height));
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
@@ -6356,8 +6509,11 @@ impl AppWindow {
                         .bg(gpui::rgba(0x1a1a_1888))
                         .occlude()
                         .flex()
-                        .items_center()
                         .justify_center()
+                        .map(|d| match top {
+                            Some(top) => d.items_start().pt(top),
+                            None => d.items_center(),
+                        })
                         .when(!o.modal, |d| {
                             d.on_mouse_down(
                                 MouseButton::Left,
@@ -6368,9 +6524,9 @@ impl AppWindow {
                         .into_any_element(),
                 ),
                 OverlayKind::Popup => {
-                    let at = match o.top {
+                    let at = match top {
                         // Centered, hanging from `offset` px below the top (a drop-down from a bar).
-                        Some(off) => point((viewport.width - w) / 2.0, settings::z(off)),
+                        Some(top) => point((viewport.width - w) / 2.0, top),
                         None => o.at,
                     };
                     overlays.push(
@@ -7093,6 +7249,7 @@ impl Render for AppWindow {
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
+        let counts = self.render_counts(cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
         let tracker = self.float_tracker(cx);
@@ -7185,6 +7342,7 @@ impl Render for AppWindow {
                 }),
             )
             .child(tree)
+            .child(counts)
             .children(overlays)
             .children(tracker)
             .children(win_tracker)
@@ -7905,12 +8063,12 @@ mod tests {
             serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         let context = cx.add_empty_window();
         for (macos, titlebar, width, zoom, expected) in [
-            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 46.0),
-            (true, crate::layout::Titlebar::Layout, 5.0, 2.5, 46.0),
+            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 42.0),
+            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 42.0),
+            (true, crate::layout::Titlebar::Layout, 5.0, 2.5, 42.0),
             (true, crate::layout::Titlebar::Layout, 60.0, 1.5, 0.0),
-            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 46.0),
+            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 42.0),
+            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 42.0),
             (true, crate::layout::Titlebar::Layout, 268.0, 1.0, 0.0),
             (false, crate::layout::Titlebar::Layout, 44.0, 1.0, 0.0),
             (true, crate::layout::Titlebar::System, 44.0, 1.0, 0.0),
@@ -10774,6 +10932,7 @@ export default class Probe extends View {
     include!("window/command_tests.rs");
     include!("window/gesture_tests.rs");
     include!("window/config_tests.rs");
+    include!("window/page_tests.rs");
     #[cfg(unix)]
     include!("window/daemon_tests.rs");
 
@@ -11413,9 +11572,11 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn shipped_layouts_parse_and_show_what_they_promise() {
-        let main = super::default_layout("main");
-        assert!(main.find("main").is_some() && main.find("sidebar").is_some());
-        assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
+        for name in ["main", "egregore-classic"] {
+            let layout = super::default_layout(name);
+            assert!(layout.find("main").is_some() && layout.find("sidebar").is_some(), "{name}");
+            assert!(layout.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
+        }
         let terminals = super::default_layout("terminals");
         assert!(terminals.find("tabs").is_some());
         assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));

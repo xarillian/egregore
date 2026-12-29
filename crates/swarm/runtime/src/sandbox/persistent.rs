@@ -7,10 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::xdg::{BOARD_SOCKET_ENV, SWARM_SOCKET_ENV};
+use egregore_contracts::xdg::{BOARD_SOCKET_ENV, MANIFEST_DEFAULTS_ENV, SWARM_SOCKET_ENV};
 use egregore_swarm_core::{NetworkPolicy, SandboxProfile};
 
-use super::{Args, HOME_READ_ONLY, SandboxHost};
+use super::{Args, HOME_READ_ONLY, SandboxHost, manifest_defaults_file};
 
 /// Harness authentication and extension paths mounted read-only into isolated persistent-agent homes.
 const HARNESS_AUTH_READ_ONLY: [&str; 10] = [
@@ -165,6 +165,8 @@ fn apply_env_allowlist(args: &mut Args, host: &SandboxHost, room: &ArchonRoom<'_
         }
     }
     merged.insert("HOME".to_owned(), host.home.display().to_string());
+    let defaults = manifest_defaults_file(&host.state_dir).display().to_string();
+    merged.insert(MANIFEST_DEFAULTS_ENV.to_owned(), defaults);
     if let Some(runtime_dir) = &host.runtime_dir {
         merged.insert("XDG_RUNTIME_DIR".to_owned(), runtime_dir.display().to_string());
     }
@@ -251,6 +253,8 @@ mod tests {
         assert!(args.windows(3).any(|w| w == ["--setenv", "CUSTOM_FLAG", "1"]));
         assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_BOARD_SOCKET", board.to_str().expect("board")]));
         assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_SWARM_SOCKET", swarm.to_str().expect("swarm")]));
+        let defaults = host.state_dir.join("environments/manifest_defaults.toml").display().to_string();
+        assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_MANIFEST_DEFAULTS", defaults.as_str()]));
         let agent_home = host.state_dir.join("archons/herald/home");
         assert!(agent_home.is_dir());
         assert!(workspace.is_dir());

@@ -2,6 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
 import { current } from "./spaces.js";
+import { labelsFor } from "./work.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -9,41 +10,6 @@ const urgency = status => rank[status] ?? 0;
 const textTone = status => status === "working" ? "blue_text" : status;
 const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
 export const groupedBySpace = () => shared("agents.sort") === "grouped";
-
-// Keep the same title rules as the shipped Agents list.
-const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
-
-function labelsFor(list) {
-  const leads = new Map();
-  for (const pane of panes()) {
-    if (!pane.terminal) continue;
-    const lead = leads.get(pane.tab);
-    if (!lead || (!lead.program?.agent && (pane.program?.agent || (!lead.focused && pane.focused)))) leads.set(pane.tab, pane);
-  }
-  const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
-  const counts = new Map();
-  for (const a of list) counts.set(a.tab, (counts.get(a.tab) ?? 0) + 1);
-  const labels = new Map();
-  const seen = new Map();
-  for (const a of list) {
-    const tab = tabs.get(a.tab);
-    const many = counts.get(a.tab) > 1;
-    const lead = many ? a : leads.get(a.tab);
-    const program = lead?.program?.name;
-    const live = clean(lead?.title);
-    const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-    const telling = live && live !== (lead?.terminal ?? lead?.address) && live !== program && !path && !live.includes("@") && live.toLowerCase() !== lead?.program?.key;
-    const label = tab ? ((tab.name === program || !tab.named || many) && telling ? live : tab.name) : a.title || a.program?.name || "";
-    const detail = /^\d+$/.test(label) ? null : label;
-    const key = JSON.stringify([a.space_name, detail]);
-    seen.set(key, (seen.get(key) ?? 0) + 1);
-    labels.set(a.address, { label, detail, key });
-  }
-  for (const entry of labels.values()) {
-    if (entry.detail === null && seen.get(entry.key) > 1) entry.detail = entry.label;
-  }
-  return labels;
-}
 
 function age(ms) {
   const minutes = Math.floor(ms / 60000);
@@ -304,7 +270,7 @@ export class AgentList {
         .child(mark(rt, a.status, true)));
     });
 
-    const titles = labelsFor(ordered.map(({ agent }) => agent));
+    const titles = labelsFor(ordered.map(({ agent }) => agent), panes(), spaces());
     const shown = focused()?.agent;
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
     for (const item of rest) {

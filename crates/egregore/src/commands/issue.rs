@@ -15,7 +15,7 @@ use egregore_factory_rules::triage::issue_rules::IssueType;
 use egregore_factory_workflows::authoring::create_issue;
 
 use crate::issue_command::IssueRequest;
-use crate::wiring::build_tracker;
+use crate::wiring::{build_tracker, manifest_defaults};
 
 #[derive(Subcommand)]
 pub(crate) enum IssueAction {
@@ -78,7 +78,7 @@ pub(crate) fn handle_issue(action: IssueAction) -> Result<ExitCode> {
 
 fn handle_create(args: CreateArgs) -> Result<ExitCode> {
     let repo_id = RepoId::parse(&args.repo)?;
-    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let config = ProjectConfig::load_layered(&args.repo_path, &manifest_defaults(None)?)?;
     let tracker = build_tracker(&repo_id, &config, None)?;
     let body = fs::read_to_string(&args.body_file)?;
     let parsed_priority = match args.priority.as_deref() {

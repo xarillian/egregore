@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 use egregore_contracts::{Cooldown, board_name};
-use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
@@ -376,15 +376,14 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
     }
 }
 
-/// Returns whether the project's merges wait for `Lints`: it has an enabled lint and runs lints in CI. Lints that cannot
-/// load are waited for, since the `Lints` job fails on them.
+/// Returns whether the project's merges wait for `Lints`: it has an enabled lint and runs lints in CI. Reads the manifest
+/// without `[defaults]`, as the `Lints` job does. Lints that cannot load are waited for, since the job fails on them.
 fn lint_requirement(project: &ProjectHandle<'_>, errors: &mut Vec<(&'static str, Error)>) -> LintRequirement {
-    if !project.config.lint.run.runs_in_ci() {
-        return LintRequirement::NotRequired;
-    }
-    match load_lints(&project.path) {
-        Ok(lints) if lints.is_empty() => LintRequirement::NotRequired,
-        Ok(_) => LintRequirement::Required,
+    let posted = ProjectConfig::load_or_default(&project.path)
+        .and_then(|manifest| Ok(manifest.lint.run.runs_in_ci() && !load_lints(&project.path)?.is_empty()));
+    match posted {
+        Ok(false) => LintRequirement::NotRequired,
+        Ok(true) => LintRequirement::Required,
         Err(err) => {
             errors.push(("load lints", err));
             LintRequirement::Required

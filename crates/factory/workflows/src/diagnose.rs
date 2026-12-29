@@ -13,8 +13,8 @@ use egregore_factory_rules::BETTERLEAKS_MISSING;
 use egregore_factory_rules::app_permissions::{AppGrant, shortfalls};
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
-    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, SpecConfig,
-    TrackerConfig, TrackerKind,
+    ClassifierBackendKind, ForgeConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
+    ReviewConfig, SpecConfig, TrackerConfig, TrackerKind,
 };
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
@@ -101,24 +101,28 @@ impl DoctorFinding {
 /// secrets, and the merge rule.
 ///
 /// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
-/// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's.
+/// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's,
+/// and `defaults` its `[defaults]`, which the manifest runs over. The review size limit and the triage secrets come from
+/// the manifest alone, since review triage in CI reads nothing else.
 #[must_use]
 pub fn run_doctor(
     repo_path: &Path,
     forge: std::result::Result<&dyn CodeForge, &str>,
     machine_agents: &AgentsConfig,
+    defaults: &ManifestDefaults,
 ) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
-    let config = ProjectConfig::load_from_repo(repo_path);
-
-    match &config {
-        Ok(cfg) => {
+    let config = ProjectConfig::load_layered(repo_path, defaults);
+    let in_repository = ProjectConfig::load_from_repo(repo_path);
+    match (&config, &in_repository) {
+        (Ok(cfg), Ok(in_repository)) => {
             findings.push(DoctorFinding::pass(
                 "manifest",
                 format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
             ));
-            findings.push(check_size_limit(&cfg.review));
-            findings.push(check_triage_secrets(cfg, forge));
+            findings.push(check_size_limit(&in_repository.review));
+            findings.extend(check_forge(&cfg.forge, &in_repository.forge));
+            findings.push(check_triage_secrets(&cfg.triage.environment, in_repository, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
             findings.push(check_pickup(cfg));
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
@@ -126,7 +130,7 @@ pub fn run_doctor(
             findings.extend(check_tracker_maintainer(&cfg.tracker));
             findings.extend(check_agent_environments(repo_path, machine_agents, &cfg.agents));
         }
-        Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
+        (Err(err), _) | (_, Err(err)) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
 
     let forge_kind = config.as_ref().ok().map(|cfg| cfg.forge.kind);
@@ -134,7 +138,7 @@ pub fn run_doctor(
     findings.push(check_protected(repo_path));
 
     let backend = config.as_ref().ok().map(|cfg| cfg.classifier.backend);
-    findings.push(check_lints(repo_path, config.as_ref().ok()));
+    findings.push(check_lints(repo_path, config.as_ref().ok().zip(in_repository.as_ref().ok())));
     findings.extend(check_classifiers(repo_path, backend));
 
     findings
@@ -178,6 +182,18 @@ fn check_agent_environment(repo_path: &Path, home: &Path, role: &Role, declared:
     } else {
         DoctorFinding::warn(check, format!("{role} agents will not launch on this machine: {}", problems.join("; ")))
     }
+}
+
+/// Fails when `[defaults.forge]` gives the project a forge that review triage, which reads the manifest alone, would not
+/// use.
+fn check_forge(layered: &ForgeConfig, in_repository: &ForgeConfig) -> Option<DoctorFinding> {
+    (layered != in_repository).then(|| {
+        DoctorFinding::fail(
+            "forge",
+            "[defaults.forge] sets this project's forge, but review triage reads the manifest alone: set [forge] in \
+             .agents/egregore.toml",
+        )
+    })
 }
 
 /// Reports how many code lines a change may add or remove before review triage holds it for size. Every setting
@@ -264,12 +280,12 @@ fn check_classifiers(repo_path: &Path, backend: Option<ClassifierBackendKind>) -
 
 /// Validates the lints in `.agents/lints/`. A repository without lints passes because lints are optional and the check
 /// ran. `config` is `None` when the manifest failed to load.
-fn check_lints(repo_path: &Path, config: Option<&ProjectConfig>) -> DoctorFinding {
+fn check_lints(repo_path: &Path, config: Option<(&ProjectConfig, &ProjectConfig)>) -> DoctorFinding {
     match load_lints(repo_path) {
         Ok(lints) if lints.is_empty() => {
             DoctorFinding::pass("lints", format!("no lint in {LINTS_DIR}/, so `egregore lint` has nothing to judge"))
         }
-        Ok(lints) => match config.and_then(unjudgeable_lints) {
+        Ok(lints) => match config.and_then(|(config, in_repository)| unjudgeable_lints(config, in_repository)) {
             Some(problem) => DoctorFinding::fail("lints", problem),
             None => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
         },
@@ -277,18 +293,22 @@ fn check_lints(repo_path: &Path, config: Option<&ProjectConfig>) -> DoctorFindin
     }
 }
 
-/// Returns why the project's model cannot judge its lints where they run, or `None` when it can.
-fn unjudgeable_lints(config: &ProjectConfig) -> Option<String> {
-    let judge = config.lint.judge(&config.classifier);
-    match judge.backend {
-        ClassifierBackendKind::None => Some(lints_need_a_model(config).to_string()),
-        ClassifierBackendKind::Local if config.lint.run.runs_in_ci() => Some(format!(
+/// Returns why a model cannot judge the project's lints where they run, or `None` when each can. `config` judges them on
+/// this machine, and `in_repository`, the manifest without `[defaults]`, judges them in CI.
+fn unjudgeable_lints(config: &ProjectConfig, in_repository: &ProjectConfig) -> Option<String> {
+    let in_ci = in_repository.lint.run.runs_in_ci().then_some(in_repository);
+    let ci_judge = in_ci.map(|manifest| manifest.lint.judge(&manifest.classifier));
+    if let Some(judge) = ci_judge.filter(|judge| judge.backend == ClassifierBackendKind::Local) {
+        return Some(format!(
             "lints run in CI, but [{}].backend = \"local\" runs only on this machine: name another in [lint] backend, or \
              set [lint] run = \"before\"",
             judge.table()
-        )),
-        ClassifierBackendKind::Local | ClassifierBackendKind::Jev | ClassifierBackendKind::Harness => None,
+        ));
     }
+    iter::once(config)
+        .chain(in_ci)
+        .find(|judged| judged.lint.judge(&judged.classifier).backend == ClassifierBackendKind::None)
+        .map(|judged| lints_need_a_model(judged).to_string())
 }
 
 /// Checks that the guardrails cover the protected list, classifiers, manifest, and the forge's CI entry point.
@@ -860,10 +880,14 @@ pub fn check_aeon_config(machine: std::result::Result<Option<&DaemonConfig>, &st
 
 /// Checks that the triage environment named in the manifest holds every secret the classifier backend needs, and the
 /// lints' backend when lints run in CI.
-fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn CodeForge, &str>) -> DoctorFinding {
-    let environment = &config.triage.environment;
-    let lint_judge = config.lint.run.runs_in_ci().then(|| config.lint.judge(&config.classifier));
-    let backends = iter::once(&config.classifier).chain(lint_judge).map(|judge| judge.backend);
+fn check_triage_secrets(
+    environment: &str,
+    in_repository: &ProjectConfig,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+) -> DoctorFinding {
+    let lint = &in_repository.lint;
+    let lint_judge = lint.run.runs_in_ci().then(|| lint.judge(&in_repository.classifier));
+    let backends = iter::once(&in_repository.classifier).chain(lint_judge).map(|judge| judge.backend);
     let required: BTreeSet<&str> =
         backends.flat_map(|backend| backend.required_triage_secrets().iter().copied()).collect();
     if required.is_empty() {
@@ -900,9 +924,12 @@ fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
+    use std::fs;
 
     use egregore_factory_rules::app_permissions::{AppGrant, REQUIRED_APP_PERMISSIONS};
+    use egregore_factory_rules::config::ManifestDefaults;
     use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::environment::AgentsConfig;
     use egregore_factory_rules::strata::{ServerAnswer, StrataModel};
 
     use egregore_factory_rules::BETTERLEAKS_MISSING;
@@ -910,7 +937,7 @@ mod tests {
 
     use super::{
         CheckStatus, check_aeon_config, check_app_permissions, check_compose_networks, check_git_version,
-        check_issue_statuses, check_secret_scanner, check_strata, check_worktree_stacks,
+        check_issue_statuses, check_secret_scanner, check_strata, check_worktree_stacks, run_doctor,
     };
     use egregore_factory_rules::compose::ComposeProject;
 
@@ -1201,5 +1228,25 @@ mod tests {
         assert_eq!(checks, [("aeon", CheckStatus::Pass), ("notify:herdr", CheckStatus::Pass)]);
         assert!(findings[0].detail.contains("antigravity/gemini-pro-orchestrator-neon"), "{}", findings[0].detail);
         assert_eq!(findings[1].detail, "action: agent.focus");
+    }
+
+    #[test]
+    fn a_forge_that_only_the_defaults_name_fails_since_review_triage_would_use_another() {
+        // Setup
+        let repo = std::env::temp_dir().join(format!("egregore-doctor-default-forge-{}", std::process::id()));
+        fs::create_dir_all(repo.join(".agents")).expect("manifest directory");
+        fs::write(repo.join(".agents/egregore.toml"), "default_branch = \"main\"\n").expect("manifest");
+        let machine = DaemonConfig::parse("[defaults.forge]\nkind = \"gitlab\"\n").expect("machine config");
+        let forge_finding = |defaults: &ManifestDefaults| {
+            let findings = run_doctor(&repo, Err("offline"), &AgentsConfig::new(), defaults);
+            findings.into_iter().find(|finding| finding.check == "forge").map(|finding| finding.status)
+        };
+
+        // Execute
+        let found = [forge_finding(&machine.defaults), forge_finding(&ManifestDefaults::default())];
+
+        // Assert
+        drop(fs::remove_dir_all(&repo));
+        assert_eq!(found, [Some(CheckStatus::Fail), None]);
     }
 }

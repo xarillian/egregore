@@ -51,6 +51,14 @@ The `workflow_run` trigger names the commit CI finished on. When that commit is 
 
 Without `--pr` or `--head-sha`, the dry run reviews the working tree as if a pull request carried its change: everything since the merge base of `--base` (the manifest's `default_branch` by default) and `HEAD`, uncommitted edits to tracked files included, read by the same function `egregore lint` uses. It runs the fixed rules that need no pull request (`max_diff_lines`, guardrail and protected paths, model attribution in the commits and the description unless the session's `model_attribution` is on, `review_rules_cmd`, a named issue) and the review classifiers. The issue comes from `--issue`, or from the branch name or `--description <file>`, which stands in for the PR body. The dry run connects to the tracker only when a classifier reads that issue, so a change that names none is held without tracker credentials. Maintainer sign-off, CI, and the external-contributor label need a pull request, so the dry run skips them and says so, and the classifiers see an empty PR title. When the session's `model_attribution` is on, the dry run names each attribution line it let through under ``Model attribution allowed by this session's `model_attribution` setting:``. It chooses the decision model the way published triage does, so a `local` project never reaches Jev.
 
+## Machine defaults do not apply
+
+Review triage in CI reads only the repository. `egregore triage review`, with or without `--dry-run`, reads the manifest the same way, so a run by hand reaches the verdict CI reaches. The machine config's [[Machine config#Defaults for every project|`[defaults]`]] therefore have no effect on review triage:
+
+- `[defaults.review] max_diff_lines` and `size_exclude` change no size hold.
+- `[defaults.classifier] backend` changes no review verdict. A project whose code must not reach Jev names `backend = "local"` in its own manifest.
+- `[defaults.review] min_probability` still applies to [[triage issue]], which the daemon runs on this machine.
+
 ## See also
 
 - [[Jev]]

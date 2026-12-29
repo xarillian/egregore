@@ -154,7 +154,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("props".into(), props),
         ("checking".into(), json!(false)),
         ("machines".into(), json!([{ "name": null, "layout": "ready" }])),
-        ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
+        ("spaces".into(), json!([])), ("agents".into(), json!([])), ("pages".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layoutOptions".into(), json!({})),
         ("layouts".into(), json!(crate::window::shipped_layouts())),
@@ -184,7 +184,17 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     values
 }
 
-fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+/// The `egregore` module of the shipped mods: the fixture's pages, and a daemon that polls.
+fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
+    let pages = values["pages"].clone();
+    let daemon = json!({ "running": true, "error": null, "polling": "polling" });
+    HostModule::new("egregore")
+        .function("pages", move |_| Ok(to_host(&pages)))
+        .function("daemon", move |_| Ok(to_host(&daemon)))
+}
+
+fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+    values.remove("pages");
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
@@ -633,6 +643,7 @@ fn describe_with_values(
     let policy = Policy::new()
         .with_storage_path(staged.0.join(format!("store-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(egregore_module(&values))?
         .with_host_module(module(values, calls.clone()))?;
     let runtime = ShellRuntime::new_isolated()?;
     let root = setup.map(|s| staged.wrapper(entry, s)).unwrap_or_else(|| staged.0.join(entry));
@@ -693,6 +704,34 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
         values.insert("checking".into(), json!(true));
         let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
         assert!(tree.contains(expected), "{tree}");
+    }
+}
+
+#[gpui::test]
+fn sidebar_with_pages_names_each_page_and_folded_draws_only_the_counts(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (width, names_shown) in [(252, true), (54, false)] {
+        // Setup
+        let mut values = fixture(true, json!({"part":"lists","look":"pages"}), updates());
+        values.insert("checking".into(), json!(true));
+        values.insert(
+            "pages".into(),
+            json!([
+                {"mod":"inbox","name":"Inbox","icon":"mods/inbox/inbox.svg","count":11},
+                {"mod":"metrics","name":"Metrics","icon":"mods/metrics/metrics.svg","count":null},
+            ]),
+        );
+        values.get_mut("layout").unwrap()["children"][0]["size"] = json!({ "px": width });
+
+        // Execute
+        let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+
+        // Assert
+        for name in ["Inbox", "Metrics", "Spaces", "Local"] {
+            assert_eq!(tree.contains(&format!("text \"{name}\"")), names_shown, "{name} at {width}px: {tree}");
+        }
+        assert!(tree.contains("text \"11\""), "the count shows at {width}px: {tree}");
     }
 }
 
@@ -1288,10 +1327,17 @@ fn shipped_mods_other_than_win98_describe_no_rounded_corner_and_no_shadow(cx: &m
         json!({"menu":"space","space":"s1"}),
     ];
     let sidebar = parts.into_iter().map(|part| ("mods/sheet-side", part, None));
+    let paged = ["top", "lists", "foot"]
+        .into_iter()
+        .map(|part| ("mods/sheet-side", json!({"part":part,"look":"pages"}), None))
+        .chain([
+            ("mods/sheet-tabs", json!({"look":"pages"}), None),
+            ("mods/sheet-pane", json!({"part":"banner","pane":"p1"}), None),
+        ]);
     let sections =
         ["look", "machines", "alerts"].into_iter().map(|section| ("frame/settings", json!({"section":section}), None));
     let pages = (1..=4).map(|page| ("frame/welcome", json!({}), Some(format!("this.page = {page};"))));
-    for (entry, patch, setup) in shown.chain(sidebar).chain(sections).chain(pages) {
+    for (entry, patch, setup) in shown.chain(sidebar).chain(paged).chain(sections).chain(pages) {
         // Setup
         let mut p = props();
         p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
@@ -1516,6 +1562,8 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
     let policy = Policy::new()
         .with_storage_path(staged.0.join("store-palette.json"))
         .with_capabilities(capabilities_at(home, staged.0.clone(), true))
+        .with_host_module(egregore_module(&values))
+        .unwrap()
         .with_host_module(module(values, calls.clone()))
         .unwrap();
     let root = staged.wrapper("frame/palette", "this.query = 'zebra';");
@@ -1698,7 +1746,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             describe(cx, &staged, "frame/palette", true, props(), updates(), Some(&format!("this.query = {query:?};")))
                 .unwrap();
         // The query sits in a native text field; what the list shows tells it apart.
-        let expected = if query == "settings" { "Settings" } else { "Nothing matches" };
+        let expected = if query == "settings" { "Settings" } else { "No match." };
         assert!(tree.contains(expected), "palette query {query}: {tree}");
     }
     // Reviewed overlay contract table, not extracted from arbitrary JS call sites.

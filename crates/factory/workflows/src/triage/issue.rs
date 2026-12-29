@@ -18,6 +18,14 @@ use egregore_factory_rules::triage::issue_rules::check_issue;
 
 use super::{classified_issue, record_verdict};
 
+/// The project an issue is triaged in: the config in force for it, and the checkout that holds its
+/// `.agents/classifiers/issues/`.
+#[derive(Debug, Clone, Copy)]
+pub struct TriagedProject<'a> {
+    pub config: &'a ProjectConfig,
+    pub path: &'a Path,
+}
+
 /// Runs [`run_issue_triage`] and writes the verdict to the daemon log, the line the daemon writes for the same verdict.
 ///
 /// # Errors
@@ -29,10 +37,10 @@ pub fn run_logged_issue_triage(
     classifier: Option<&dyn ClassifierBackend>,
     repo: &RepoId,
     issue_id: &IssueId,
-    repo_path: &Path,
+    project: TriagedProject<'_>,
     ledger: Option<&dyn LedgerStore>,
 ) -> Result<IssueTriageOutcome> {
-    let judgement = judge_issue(tracker, classifier, issue_id, repo_path)?;
+    let judgement = judge_issue(tracker, classifier, issue_id, project)?;
     let outcome = publish_judgement(tracker, &judgement, repo, ledger)?;
     log.record(&DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outcome, on_fail: judgement.on_fail })?;
     Ok(outcome)
@@ -44,17 +52,17 @@ pub fn run_logged_issue_triage(
 ///
 /// # Errors
 ///
-/// Returns an error if config, classifiers, tracker queries, or classifier backends fail, or
+/// Returns an error if classifiers, tracker queries, or classifier backends fail, or
 /// [`Error::Validation`] when the tracker reports the issue outside the triage stage. Nothing is written then.
 pub fn run_issue_triage(
     tracker: &dyn IssueTracker,
     classifier: Option<&dyn ClassifierBackend>,
     repo: &RepoId,
     issue_id: &IssueId,
-    repo_path: &Path,
+    project: TriagedProject<'_>,
     ledger: Option<&dyn LedgerStore>,
 ) -> Result<IssueTriageOutcome> {
-    let judgement = judge_issue(tracker, classifier, issue_id, repo_path)?;
+    let judgement = judge_issue(tracker, classifier, issue_id, project)?;
     publish_judgement(tracker, &judgement, repo, ledger)
 }
 
@@ -78,9 +86,9 @@ pub(crate) fn judge_issue(
     tracker: &dyn IssueTracker,
     classifier: Option<&dyn ClassifierBackend>,
     issue_id: &IssueId,
-    repo_path: &Path,
+    project: TriagedProject<'_>,
 ) -> Result<Judgement> {
-    let config = ProjectConfig::load_from_repo(repo_path)?;
+    let TriagedProject { config, path } = project;
     let issue = tracker.get_issue(issue_id)?;
     if let IssueReadinessState::OutsideTriageStage(description) = &issue.readiness_state {
         tracker.comment_on_issue(
@@ -98,7 +106,7 @@ pub(crate) fn judge_issue(
     if reasons.is_empty()
         && let Some(backend) = classifier
     {
-        let classifiers = load_issue_classifiers(repo_path)?;
+        let classifiers = load_issue_classifiers(path)?;
         let questions = issue_choice_questions(&classifiers);
 
         let comments: Vec<serde_json::Value> = issue

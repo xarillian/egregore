@@ -13,7 +13,7 @@ const SECTIONS = [
   { id: "alerts", title: "Alerts", icon: "bell" },
 ];
 
-const LOOKS = { main: "egregore", terminals: "Terminals", win98: "Herdr 98" };
+const LOOKS = { main: "egregore", "egregore-classic": "Classic", terminals: "Terminals", win98: "Herdr 98" };
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],
@@ -265,6 +265,14 @@ export default class Settings extends View {
     const lines = (n, c) => col().gap(4).p(5).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
     const frame = (el) => el.size_full().overflow_hidden().border_1().border_color(t.border).bg(t.surface);
     if (name === "main")
+      return frame(row()).bg(t.chrome)
+        .child(col().w(30).child(lines(5)))
+        .child(col().flex_1().min_w(0).bg(t.background)
+          .child(row().h(10).items_end().bg(t.chrome).child(div().w(22).h(10).bg(t.background)))
+          .child(div().h(4).w_full().mt(6).bg(t.yellow))
+          .child(div().h(6).w_full().bg(t.blue))
+          .child(lines(3)));
+    if (name === "egregore-classic")
       return frame(row()).bg(t.chrome)
         .child(col().w(36).child(lines(4)))
         .child(col().flex_1().min_w(0).pr(5).pb(6)
