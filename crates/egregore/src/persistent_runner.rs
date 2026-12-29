@@ -1525,7 +1525,7 @@ sandbox = "read_only"
         use egregore_swarm_runtime::strata::StrataServer;
         use egregore_test_support::write_executable;
 
-        let dir = std::env::temp_dir().join(format!("egregore-runner-limit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("egregore-runner-prompt-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         // Stands in for `systemd-run`, which starts the harness, and keeps the prompt that the harness would get.
         let launcher = dir.join("fake-systemd-run.sh");

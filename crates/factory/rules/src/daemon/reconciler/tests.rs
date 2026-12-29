@@ -19,9 +19,9 @@ use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::Mergeability;
 use crate::ports::{
-    AnswerFrom, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest,
-    DaemonPollingState, HeadCi, HeldMessage, IssueId, Letter, OpenPullRequest, PullRequestBranchState, RepoId,
-    SpecReview, SpecRuling, SpecVerdict, TerminalActivity, TerminalInfo,
+    AnswerFrom, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
+    HeldMessage, IssueId, Letter, OpenPullRequest, PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict,
+    TerminalActivity, TerminalInfo,
 };
 
 use super::{
@@ -806,10 +806,7 @@ fn issue_fingerprint(issue: &str) -> Fingerprint {
 
 /// Returns every condition of every issue `view` shows.
 fn held(view: &WorldView<'_>) -> Vec<Condition> {
-    work_states(view, &forecast_dispatch(view), DaemonPollingState::Polling)
-        .into_values()
-        .flat_map(|state| state.conditions)
-        .collect()
+    work_states(view, &forecast_dispatch(view)).into_values().flat_map(|state| state.conditions).collect()
 }
 
 fn launches(intents: &[Intent]) -> Vec<&LaunchIntent> {
@@ -913,7 +910,7 @@ fn a_spec_waits_for_its_handover_while_its_issue_has_no_fingerprint_or_another_l
     let reasons = |snapshot: &WorldSnapshot, ledger: &LedgerSnapshot| -> Vec<Condition> {
         let view = WorldView { config: &cfg, snapshot, diff: &diff, ledger, overlay: &overlay };
         assert_eq!(SpecHandover.reconcile(&view), []);
-        state_of(&view, &green, &IssueId::GitHub(5), DaemonPollingState::Polling).expect("state").conditions
+        state_of(&view, &green, &IssueId::GitHub(5)).expect("state").conditions
     };
 
     let unfingerprinted = snapshot(vec![spec_agent.clone()]);
@@ -1809,7 +1806,7 @@ fn a_waiting_agent_holds_no_slot_so_a_ready_issue_takes_it() {
     };
     assert_eq!((&plan.issue.issue_id, plan.entry.harness.as_str()), (&IssueId::GitHub(8), "claude"));
     assert_eq!(intents[1], Intent::claim_issue(green.clone(), IssueId::GitHub(8), 0));
-    let state = state_of(&world.view(), &green, &IssueId::GitLab(5), DaemonPollingState::Polling).expect("state");
+    let state = state_of(&world.view(), &green, &IssueId::GitLab(5)).expect("state");
     assert_eq!(state.conditions, [Condition::Ci]);
 }
 
@@ -2052,7 +2049,7 @@ impl SpecReviewScene {
             ledger: &self.ledger,
             overlay: &overlay,
         };
-        state_of(&view, &repo("acme/green"), &IssueId::GitHub(5), DaemonPollingState::Polling)
+        state_of(&view, &repo("acme/green"), &IssueId::GitHub(5))
             .map(|WorkState { conditions, .. }| conditions)
             .expect("state")
     }
