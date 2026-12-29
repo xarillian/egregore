@@ -13,8 +13,9 @@ use crate::daemon::world::{
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
-    ActivityMark, Checkout, CiFailure, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest, OpenRequest, RepoId,
-    RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo, UsageLimit,
+    ActivityMark, Checkout, CiFailure, CommitStatus, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest,
+    OpenRequest, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity,
+    TerminalInfo, UsageLimit,
 };
 
 const NOW: u64 = 1_000_000;
@@ -735,4 +736,31 @@ fn a_spec_agent_told_about_an_earlier_revision_is_not_expected_to_act_on_the_lat
 
     // Assert
     assert_eq!(verdict, Some(Verdict::Waiting));
+}
+
+#[test]
+fn a_stop_report_says_how_the_pull_requests_ci_review_triage_and_lints_stand() {
+    // Setup
+    let lints = CommitStatus {
+        verdict: StatusVerdict {
+            state: "failure".to_owned(),
+            description: "Lints failed: comments".to_owned(),
+            creator: None,
+        },
+        target_url: String::new(),
+        created_at_epoch_secs: 0,
+    };
+    let linted = OpenPullRequest { lints: Some(lints), ..pull_request(failed_ci()) };
+    let scene = || Scene::repair_agent("done").with_open_prs(vec![linted.clone()]);
+    let nudged = scene().intents();
+    let event = nudged[0].key.as_ref().expect("keyed nudge").event.clone();
+
+    // Execute
+    let intents = scene().nudged(&event, 31).intents();
+
+    // Assert
+    let comment = stop(&intents).expect("one stop").issue_comment();
+    let state =
+        format!("#47, CI {}, review triage not posted, Lints failure: Lints failed: comments", failed_ci().describe());
+    assert!(comment.contains(&state), "{comment}");
 }

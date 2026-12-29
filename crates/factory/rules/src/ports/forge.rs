@@ -856,7 +856,8 @@ pub trait CodeForge: Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{CiFailure, CiSummary, HeadCi, StatusVerdict};
+    use super::{CiFailure, CiSummary, HeadCi, ReportComment, StatusVerdict};
+    use crate::config::ForgeKind;
 
     #[test]
     fn a_ci_state_reads_as_words_and_its_summary_drops_a_failed_runs_url() {
@@ -890,5 +891,22 @@ mod tests {
 
         assert_eq!(verdict("Approved by the maintainer").describe(), "success: Approved by the maintainer");
         assert_eq!(verdict("").describe(), "success");
+    }
+
+    #[test]
+    fn each_forge_trusts_a_report_from_the_login_whose_statuses_it_trusts() {
+        // Setup
+        let authors = ["github-actions[bot]", "maintainer", "stranger"];
+
+        // Execute
+        let trusted = [ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Forgejo].map(|forge| {
+            authors.map(|author| {
+                let comment = ReportComment { id: 1, author: author.to_owned(), body: String::new() };
+                comment.is_from_triage(forge, "maintainer")
+            })
+        });
+
+        // Assert
+        assert_eq!(trusted, [[true, false, false], [true, true, true], [false, true, false]]);
     }
 }
