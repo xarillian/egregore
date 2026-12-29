@@ -6,7 +6,7 @@ tags: [egregore/ledger]
 
 Coding agents record snags with `egregore snag`. Each snag carries a `fingerprint`, `kind` (`repair` or `improvement`), `repo`, `model`, `summary`, and optional `hypothesis`. The fingerprint is a hash of the kind, the repository, and the whitespace-normalized summary, so repeat reports increment one record.
 
-The first report of a fingerprint files an issue on the project's snag target, unless the target is `ledger` or the report passes `--no-issue`. A `repair` snag becomes a `[self-repair]` `Bug`, and an `improvement` snag becomes a `[self-improvement]` `Enhancement`. Both carry a `snag:<kind>` label and a [[#Priority|priority]]. The generated issue labels the summary as the reporting agent's observation and the hypothesis as its unverified inference, and it has no acceptance criteria.
+The first report of a fingerprint files an issue on the project's snag target, unless the target is `ledger` or the report passes `--no-issue`. A `repair` snag becomes a `[self-repair]` `Bug`, and an `improvement` snag becomes a `[self-improvement]` `Enhancement`. Both carry a `snag:<kind>` label and a [[#Priority|priority]]. The issue's body comes from the `snag` [[Templates|template]]. The one that egregore ships labels the summary as the reporting agent's observation and the hypothesis as its unverified inference, and it has no acceptance criteria.
 
 A new snag issue is not queued for triage. Where it starts depends on the tracker:
 
@@ -37,3 +37,4 @@ A position past the end of the destination's list gives the lowest priority. The
 - [[Shared skills]]
 - [[SQLite ledger]]
 - [[Project manifest]]
+- [[Templates]]
