@@ -1172,7 +1172,7 @@ mod tests {
                 batch_id: "batch-2".to_owned(),
                 trigger: egregore_swarm_core::TriggerKind::Mailbox,
                 outcome: egregore_swarm_core::BatchOutcome::Failed,
-                error_text: Some("turn stalled: claude reported no events for 60m".to_owned()),
+                error_text: Some("turn stalled: claude reported no events for 3600s".to_owned()),
             },
             103,
         );
@@ -1186,7 +1186,7 @@ mod tests {
         assert_eq!(records[1].tone, LogTone::Quiet);
         assert_eq!(records[2].verb, "agent-wake");
         assert_eq!(records[2].tone, LogTone::Warning);
-        assert!(records[2].text.contains("turn stalled: claude reported no events for 60m"), "{}", records[2].text);
+        assert!(records[2].text.contains("turn stalled: claude reported no events for 3600s"), "{}", records[2].text);
     }
 
     #[test]
