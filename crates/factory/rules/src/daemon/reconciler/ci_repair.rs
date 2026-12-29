@@ -131,9 +131,6 @@ fn failed_run(ci: &HeadCi) -> Option<Result<FailedCheck, Condition>> {
     let HeadCi::Failed(failure) = ci else {
         return None;
     };
-    if failure.workflow_name.eq_ignore_ascii_case("review triage") {
-        return Some(Err(Condition::HeldByReviewTriage { reason: failure.run_url.clone() }));
-    }
     if failure.has_newer_run {
         return Some(Err(Condition::Ci));
     }
