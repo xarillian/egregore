@@ -1,0 +1,1 @@
+When the pull request body has an `egregore:fingerprint` marker, keep it whenever you edit the body, or egregore stops routing work on this pull request to you. Do not add one when the body has none. Keep an `egregore:model-attribution` marker too when the body has one.

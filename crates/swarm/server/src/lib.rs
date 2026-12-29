@@ -95,19 +95,10 @@ mod tests {
         let read = Arc::clone(&clock);
         let handle = SwarmHandle {
             state,
-            log_hub: Arc::new(LogHub::new(1)),
-            shutdown: ShutdownSignal::detached(),
             list_terminals: Arc::new(move || Ok(vec![aeon.clone()])),
-            on_polling_change: None,
-            send_terminal: None,
-            kill_terminal: None,
             launch_stop: Arc::new(|now| Ok((now < 200).then_some(200))),
-            stop_requests: Arc::new(|| Ok(Vec::new())),
-            resume_agent: None,
-            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-            log_failure: Arc::new(|_, _| {}),
             now_epoch_secs: Arc::new(move || read.load(Ordering::Relaxed)),
-            persistent: None,
+            ..SwarmHandle::idle()
         };
 
         // Execute
@@ -169,19 +160,12 @@ mod tests {
             log_hub: Arc::clone(&hub),
             shutdown: shutdown.clone(),
             list_terminals: Arc::new(move || Ok(vec![term.clone()])),
-            on_polling_change: None,
-            send_terminal: None,
-            kill_terminal: None,
-            launch_stop: Arc::new(|_| Ok(None)),
-            stop_requests: Arc::new(|| Ok(Vec::new())),
             resume_agent: Some(Arc::new(move |agent| {
                 told.lock().map_err(|_poisoned| Error::Ipc("resumed poisoned".to_owned()))?.push(agent.to_owned());
                 Ok(())
             })),
-            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-            log_failure: Arc::new(|_, _| {}),
             now_epoch_secs: Arc::new(|| 150),
-            persistent: None,
+            ..SwarmHandle::idle()
         };
         let received = StdRc::new(RefCell::new(Vec::new()));
         let local = LocalSet::new();
@@ -260,22 +244,8 @@ mod tests {
                 .expect("batch"),
         );
         let backend = Arc::new(super::SwarmStoreBackend::new(store));
-        let handle = SwarmHandle {
-            state: InMemorySwarmState::new(),
-            log_hub: Arc::new(LogHub::new(8)),
-            shutdown: ShutdownSignal::detached(),
-            list_terminals: Arc::new(|| Ok(Vec::new())),
-            on_polling_change: None,
-            send_terminal: None,
-            kill_terminal: None,
-            launch_stop: Arc::new(|_| Ok(None)),
-            stop_requests: Arc::new(|| Ok(Vec::new())),
-            resume_agent: None,
-            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-            log_failure: Arc::new(|_, _| {}),
-            now_epoch_secs: Arc::new(|| 100_000),
-            persistent: Some(backend),
-        };
+        let handle =
+            SwarmHandle { now_epoch_secs: Arc::new(|| 100_000), persistent: Some(backend), ..SwarmHandle::idle() };
         let observer_identity = super::AgentSwarmIdentity::archon(
             "delvetown".to_owned(),
             egregore_swarm_core::SwarmGrants::from_capabilities([egregore_swarm_core::SwarmCapability::Observe]),
@@ -480,22 +450,8 @@ mod tests {
                 ));
                 Ok(())
             })));
-        let handle = SwarmHandle {
-            state: InMemorySwarmState::new(),
-            log_hub: Arc::new(LogHub::new(8)),
-            shutdown: ShutdownSignal::detached(),
-            list_terminals: Arc::new(|| Ok(Vec::new())),
-            on_polling_change: None,
-            send_terminal: None,
-            kill_terminal: None,
-            launch_stop: Arc::new(|_| Ok(None)),
-            stop_requests: Arc::new(|| Ok(Vec::new())),
-            resume_agent: None,
-            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-            log_failure: Arc::new(|_, _| {}),
-            now_epoch_secs: Arc::new(|| 100_000),
-            persistent: Some(backend),
-        };
+        let handle =
+            SwarmHandle { now_epoch_secs: Arc::new(|| 100_000), persistent: Some(backend), ..SwarmHandle::idle() };
         let empty_identity =
             super::AgentSwarmIdentity::archon("delvetown".to_owned(), egregore_swarm_core::SwarmGrants::default());
         let aeon_identity = super::AgentSwarmIdentity::aeon();

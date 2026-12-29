@@ -54,6 +54,27 @@ pub struct SwarmHandle {
 }
 
 impl SwarmHandle {
+    /// Creates a handle that runs no agent and has no hook set, for servers in tests.
+    #[must_use]
+    pub fn idle() -> Self {
+        Self {
+            state: InMemorySwarmState::new(),
+            log_hub: Arc::new(LogHub::new(1)),
+            shutdown: ShutdownSignal::detached(),
+            list_terminals: Arc::new(|| Ok(Vec::new())),
+            on_polling_change: None,
+            send_terminal: None,
+            kill_terminal: None,
+            launch_stop: Arc::new(|_| Ok(None)),
+            stop_requests: Arc::new(|| Ok(Vec::new())),
+            resume_agent: None,
+            undo_time: Arc::new(|| Duration::from_secs(8)),
+            log_failure: Arc::new(|_, _| {}),
+            now_epoch_secs: Arc::new(|| 100),
+            persistent: None,
+        }
+    }
+
     /// Asks the daemon for a pass and ends its rest, so the pass starts now instead of at the next interval.
     ///
     /// # Errors

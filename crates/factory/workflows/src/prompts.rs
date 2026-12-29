@@ -23,6 +23,7 @@ const KICKOFF_SPEC_SECTION: &str = include_str!("prompts/kickoff_spec_section.md
 const KICKOFF_REVIEW_PASSES_SECTION: &str = include_str!("prompts/kickoff_review_passes_section.md").trim_ascii_end();
 /// Tells a spec agent where `egregore spec submit` stores its spec.
 const SPEC_LANDING: &str = include_str!("prompts/spec_landing.md").trim_ascii_end();
+const PULL_REQUEST_MARKERS: &str = include_str!("prompts/pull_request_markers.md").trim_ascii_end();
 
 /// Inputs for rendering an implementing or spec agent kickoff prompt.
 pub(crate) struct KickoffContext<'a> {
@@ -108,6 +109,7 @@ pub(crate) fn assemble_ci_repair_prompt(
         CI_REPAIR_PROMPT_TEMPLATE,
         &[
             ("decisions", DECISIONS_SECTION),
+            ("pull_request_markers", PULL_REQUEST_MARKERS),
             ("agent_marker", &marker.to_string()),
             ("pr_number", &candidate.pr_number.to_string()),
             ("repo", &candidate.repo.to_string()),
@@ -178,6 +180,7 @@ pub(crate) fn assemble_conflict_repair_prompt(
     fill(
         CONFLICT_REPAIR_PROMPT_TEMPLATE,
         &[
+            ("pull_request_markers", PULL_REQUEST_MARKERS),
             ("agent_marker", &marker.to_string()),
             ("pr_number", &conflict.pr_number.to_string()),
             ("repo", &conflict.repo.to_string()),
@@ -200,6 +203,7 @@ pub(crate) fn assemble_comment_handover_prompt(batch: &CommentBatch, worktree: &
             ("repo", &batch.repo.to_string()),
             ("worktree", &worktree.display().to_string()),
             ("branch", &batch.branch),
+            ("pull_request_markers", PULL_REQUEST_MARKERS),
             ("agent_marker", &batch.work.marker().to_string()),
             ("comments", &format_comment_entries(&batch.comments)),
         ],

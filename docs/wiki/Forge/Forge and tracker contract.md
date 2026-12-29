@@ -1,10 +1,10 @@
 ---
-summary: How Egregore reads GitHub, GitLab, and Linear, which identity agents use on each, and the issue stage model.
+summary: How Egregore reads GitHub, GitLab, Forgejo, and Linear, which identity agents use on each, and the issue stage model.
 tags: [egregore/forge]
 ---
 # Forge and tracker contract
 
-Egregore reads forge and tracker state directly: GitHub or GitLab for code, and GitHub, GitLab, or Linear for issues.
+Egregore reads forge and tracker state directly: GitHub, GitLab, or Forgejo for code, and GitHub, GitLab, Forgejo, or Linear for issues.
 
 Every command that calls GitHub acts as the machine's `identity` (see [[Secrets]]). As the servitor, it uses the `egregore-servitor` App token from `[github_app]` (see [[token]]). As the operator, it takes the token from `GH_TOKEN`, then `GITHUB_TOKEN`, then the secrets file or keyring, then `gh auth token --hostname github.com`, and runs `gh` at most once per process. GitHub Actions workflows have no `[github_app]` and use the workflow's `GITHUB_TOKEN`.
 

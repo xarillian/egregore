@@ -1111,6 +1111,121 @@ fn migrating_refuses_conflicting_demiurge_and_aeon_tables() {
     assert!(agents_err.contains("both [agents.demiurge] and [agents.aeon]"), "{agents_err}");
 }
 
+const OLDEST_MACHINE: &str = r#"digest_hour = 6
+worktree_base_dir = "/worktrees"
+ci_repair_delay_minutes = 20
+
+[[projects]]
+repo = "acme/app"
+path = "/app"
+
+[[harnesses]]
+name = "claude"
+daytime_slots = 1
+nighttime_slots = 1
+
+[[strata]]
+model = "llama.cpp/q"
+serve = ["strata"]
+
+[[routing]]
+harness = "claude"
+
+[[role_slots]]
+role = "demiurge"
+harness = "claude"
+daytime_slots = 1
+nighttime_slots = 1
+
+[notify.discord]
+user_id = "1"
+
+[demiurge]
+harness = "claude"
+show = "demiurge"
+spec_review_minutes = 30
+review_passes = ["/simplify"]
+thorough_priorities = ["p0", "p1"]
+
+[agents.demiurge]
+no_context = true
+
+[agents.spec]
+exclude_mcp_servers = ["linear"]
+
+[defaults.review]
+passes = ["/simplify"]
+
+[archons.smith]
+memory_max = "2G"
+handoff_max_tokens = 300000
+
+[archons.smith.budget]
+max_wakes_per_day = 9
+max_turn_secs = 60
+"#;
+
+const OLDEST_MANIFEST: &str = r#"[tracker]
+project = "acme/1"
+assignee = "@daemon"
+
+[labels]
+priority_0 = "now"
+priority_1 = "next"
+
+[spec]
+destination = "issue"
+review_minutes = 30
+
+[agents.demiurge]
+no_context = true
+
+[agents.spec]
+skills = ["~/skills/specs"]
+exclude_mcp_servers = ["linear"]
+
+[lint]
+min_probability = 0.6
+
+[review]
+passes = ["Read the diff."]
+"#;
+
+#[test]
+fn a_machine_config_and_a_manifest_that_need_every_removal_at_once_load_after_one_migration() {
+    // Setup
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: OLDEST_MACHINE },
+        ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: OLDEST_MANIFEST },
+    ];
+    let unread: Vec<&str> = files
+        .iter()
+        .flat_map(|config| {
+            let table: toml::Table = toml::from_str(config.text).expect("TOML");
+            super::removals(config.file).filter(move |removal| (removal.found)(&table).is_none())
+        })
+        .map(|removal| removal.replacement)
+        .collect();
+
+    // Execute
+    let migrations = super::migrate(&files, &[]).expect("migrates");
+    let migrated =
+        [ConfigText { text: &migrations[0].text, ..files[0] }, ConfigText { text: &migrations[1].text, ..files[1] }];
+    let second = super::migrate(&migrated, &[]).expect("migrates again");
+
+    // Assert
+    let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
+    let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
+    assert_eq!(unread, ["move `show` and `interface_mode` to `[interface]`"], "it needs [demiurge] renamed first");
+    assert!(second.iter().all(|migration| migration.changes.is_empty()), "{second:?}");
+    assert_eq!(machine.interface.show, crate::aeon::ShownPane::Aeon);
+    assert!(machine.agents[&Role::Aeon].no_context && machine.agents.contains_key(&Role::Spec));
+    assert_eq!(manifest.review.thorough_priorities, ["now", "next"], "the moved names are the manifest's own");
+    assert_eq!(manifest.review.passes.claude, ["Read the diff."], "the manifest's own list stays");
+    assert_eq!(manifest.ci.repair_delay_minutes, 20);
+    assert_eq!(manifest.lint.thresholds.passes_at(), Some(0.6));
+}
+
 mod properties {
     use proptest::prelude::*;
 
@@ -1129,11 +1244,13 @@ mod properties {
                 "[[strata]]\nmodel = \"llama.cpp/q\"\nserve = [\"s\"]\n",
                 "[[routing]]\nharness = \"claude\"\n",
                 "[notify.discord]\nuser_id = \"1\"\n",
-                "[demiurge]\nharness = \"claude\"\n",
+                "[demiurge]\nharness = \"claude\"\nshow = \"demiurge\"\nspec_review_minutes = 30\n",
+                "[agents.demiurge]\nno_context = true\nexclude_mcp_servers = [\"linear\"]\n",
+                "[defaults.review]\npasses = [\"/simplify\"]\n",
                 "[archons.smith]\nmemory_max = \"2G\"\ntasks_max = 8\n",
                 "[archons.scribe]\ncpu_quota = \"50%\"\n",
             ],
-            0..=8,
+            0..=10,
         );
         let harness = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
         let wakes = prop::option::of(0_u32..500);
