@@ -193,3 +193,52 @@ fn lint_thresholds_are_one_list_in_every_place() {
     assert_eq!((&own.value, own.source), (&own_list, ValueSource::File));
     assert!(!places[1].settings.contains_key("lint.thresholds[0].result"));
 }
+
+#[test]
+fn a_template_comes_from_the_project_then_the_machine_then_egregore() {
+    // Setup
+    let dir = scratch("templates");
+    let machine = machine_with_a_project(&dir, "", "");
+    let snag = |place: &Place| place.templates.iter().find(|template| template.name == "snag").cloned().expect("snag");
+    let state = |machine: &MachineFiles| {
+        read(machine).iter().map(|place| (snag(place).source, snag(place).text)).collect::<Vec<_>>()
+    };
+    let shipped = crate::templates::SNAG.shipped().to_owned();
+
+    // Execute
+    let with_none = state(&machine);
+    write(&machine.templates_dir().join("snag.md"), "machine");
+    let with_machine = state(&machine);
+    let root = read(&machine)[1].root.clone().expect("root");
+    write(&root.join(".agents/templates/snag.md"), "project {{nobody}}");
+    let with_project = snag(&read(&machine)[1]);
+
+    // Assert
+    assert_eq!(with_none, [(ValueSource::Egregore, shipped.clone()), (ValueSource::Egregore, shipped)]);
+    assert_eq!(with_machine, [(ValueSource::File, "machine".into()), (ValueSource::Defaults, "machine".into())]);
+    assert_eq!((with_project.source, with_project.inherited.as_str()), (ValueSource::File, "machine"));
+    assert_eq!(with_project.unfilled, ["nobody"]);
+}
+
+#[test]
+fn a_new_pull_request_template_goes_where_the_forge_reads_it() {
+    // Setup
+    let path = |manifest: &str, name: &str| {
+        let machine = machine_with_a_project(&scratch(name), "", manifest);
+        let place = read(&machine).remove(1);
+        let path = place.templates[0].path.clone();
+        path.strip_prefix(place.root.expect("root")).expect("in the project").to_path_buf()
+    };
+
+    // Execute
+    let paths = [
+        path("", "forge-github"),
+        path("[forge]\nkind = \"gitlab\"\nhost = \"https://git.example\"\n", "forge-gitlab"),
+    ];
+
+    // Assert
+    assert_eq!(
+        paths,
+        [Path::new(".github/pull_request_template.md"), Path::new(".gitlab/merge_request_templates/default.md")]
+    );
+}

@@ -98,8 +98,9 @@ fn place_files(machine: &MachineFiles, places: &[Place]) -> Vec<PathBuf> {
         [ProjectConfig::manifest_path(&root)].into_iter().chain(folders).chain(lists).collect::<Vec<_>>()
     };
     let documents = places.iter().flat_map(|place| &place.documents).map(|document| document.path.clone());
+    let templates = places.iter().flat_map(|place| &place.templates).map(|template| template.path.clone());
     let projects = listed_projects(&text).into_iter().flat_map(|(_, root)| of_project(root));
-    [machine.config.clone()].into_iter().chain(projects).chain(documents).collect()
+    [machine.config.clone()].into_iter().chain(projects).chain(documents).chain(templates).collect()
 }
 
 /// What a subscriber gets, and the files it comes from.

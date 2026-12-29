@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::migration::ConfigFile;
 use crate::places::{DOCUMENTS, LISTS, MachineFiles, listed_projects};
 use crate::rules::{RULE_EXTENSION, RuleKind};
+use crate::templates::{TEMPLATES, refuse_link_out_of};
 
 /// What a file is to egregore.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +19,7 @@ pub(super) enum Target {
         name: String,
         root: PathBuf,
     },
-    /// An instruction file or a list of paths. egregore accepts any text in it.
+    /// An instruction file, a list of paths, or a template. egregore accepts any text in it.
     Text,
 }
 
@@ -37,12 +38,14 @@ impl Target {
 #[derive(Debug)]
 pub(super) struct Scope {
     machine: PathBuf,
+    /// The machine's templates.
+    templates: PathBuf,
     roots: Vec<PathBuf>,
 }
 
 impl Scope {
     pub(super) fn of(machine: &MachineFiles, text: Option<&str>) -> Self {
-        let mut scope = Self { machine: machine.config.clone(), roots: Vec::new() };
+        let mut scope = Self { machine: machine.config.clone(), templates: machine.templates_dir(), roots: Vec::new() };
         scope.add_projects(text);
         scope
     }
@@ -60,6 +63,9 @@ impl Scope {
     pub(super) fn target(&self, path: &Path) -> Result<Target> {
         if path == self.machine {
             return Ok(Target::Config(ConfigFile::Machine));
+        }
+        if TEMPLATES.iter().any(|template| path == template.machine_path(&self.templates)) {
+            return Ok(Target::Text);
         }
         // The longest root holds the file when one checkout is inside another.
         let root = self.roots.iter().filter(|root| path.starts_with(root)).max_by_key(|root| root.components().count());
@@ -79,6 +85,10 @@ fn target_in(root: &Path, path: &Path) -> Option<Target> {
     }
     if LISTS.iter().any(|list| relative == Path::new(list)) {
         return Some(Target::Text);
+    }
+    if TEMPLATES.iter().any(|template| template.is_kept_at(relative)) {
+        let stays = is_in_checkout(root, path) && refuse_link_out_of(root, path).is_ok();
+        return stays.then_some(Target::Text);
     }
     let name = path.file_name()?.to_str()?;
     if DOCUMENTS.contains(&name) {

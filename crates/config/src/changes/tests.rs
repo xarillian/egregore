@@ -353,6 +353,40 @@ fn a_file_outside_the_configuration_is_refused() {
 }
 
 #[test]
+fn a_template_is_saved_for_a_project_and_for_the_machine() {
+    // Setup
+    let setup = Setup::new("templates");
+    let project = setup.root.join(".github/pull_request_template.md");
+    let machine = setup.machine.config.with_file_name("templates").join("snag.md");
+    let changes = [text(&project, Some("# Why\n")), text(&machine, Some("{{summary}}\n"))];
+
+    // Execute
+    let plan = setup.plan(&changes);
+    plan.write(&before(&plan)).expect("write");
+
+    // Assert
+    assert_eq!((read(&project), read(&machine)), ("# Why\n".to_owned(), "{{summary}}\n".to_owned()));
+}
+
+#[test]
+fn a_template_that_links_out_of_the_project_is_refused() {
+    // Setup
+    let setup = Setup::new("template-link");
+    let secret = setup.root.with_file_name("secret.md");
+    write(&secret, "secret");
+    let template = setup.root.join(".agents/templates/comment-signature.md");
+    fs::create_dir_all(template.parent().expect("parent")).expect("directory");
+    std::os::unix::fs::symlink(&secret, &template).expect("link");
+
+    // Execute
+    let plan = setup.plan(&[text(&template, Some("By {{model}}"))]);
+
+    // Assert
+    assert_eq!((plan.refusals.len(), plan.files.len()), (1, 0));
+    assert_eq!(read(&secret), "secret");
+}
+
+#[test]
 fn a_new_project_takes_its_manifest_in_the_same_plan() {
     // Setup
     let setup = Setup::new("new-project");
