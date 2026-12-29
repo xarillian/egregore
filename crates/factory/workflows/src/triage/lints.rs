@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use egregore_factory_rules::config::{LintResult, ProjectConfig};
+use egregore_factory_rules::config::{ForgeKind, LintResult, ProjectConfig};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{CodeForge, CommitStatusRequest, GitInspector, PullRequest};
 use egregore_factory_rules::triage::classifiers::{Lint, load_lints};
@@ -86,7 +86,7 @@ pub fn run_lint_triage(deps: &LintTriageDeps<'_>, input: &ReviewTriageInput) -> 
     if maintainer_sign_off(&input.maintainer, &pr.head_sha, &deps.forge.list_pr_reviews(number)?).is_some() {
         return head.post(LintStatus::Approved);
     }
-    if let Some(silence) = silence(deps.forge, &input.maintainer, &pr)? {
+    if let Some(silence) = silence(deps.forge, &config, &input.maintainer, &pr)? {
         return Ok(LintTriageOutcome::Silent(silence));
     }
     match lints {
@@ -95,13 +95,19 @@ pub fn run_lint_triage(deps: &LintTriageDeps<'_>, input: &ReviewTriageInput) -> 
     }
 }
 
-/// Returns why the pull request's lints wait, when they do.
-fn silence(forge: &dyn CodeForge, maintainer: &str, pr: &PullRequest) -> Result<Option<LintSilence>> {
+/// Returns why the pull request's lints wait, when they do. They do not wait for CI on GitLab, where the job is part of
+/// the pipeline it would wait for, and the project's stage order runs it after the tests.
+fn silence(
+    forge: &dyn CodeForge,
+    config: &ProjectConfig,
+    maintainer: &str,
+    pr: &PullRequest,
+) -> Result<Option<LintSilence>> {
     let ci_run = forge.latest_ci_run(&pr.head_sha)?;
     let events = forge.list_issue_events(pr.number)?;
     Ok(if awaits_fork_label(maintainer, pr, ci_run.as_ref(), &events) {
         Some(LintSilence::ForkAwaitsLabel)
-    } else if !ci_passed(ci_run.as_ref()) {
+    } else if config.forge.kind != ForgeKind::GitLab && !ci_passed(ci_run.as_ref()) {
         Some(LintSilence::CiNotPassed)
     } else {
         None
@@ -120,8 +126,7 @@ impl Head<'_> {
         let (_, diff) = pull_request_change(self.deps.git, self.input, self.pr)?;
         let questions = LintQuestions::about(lints, &diff, &config.lint.exclude);
         if questions.is_empty() {
-            self.report(config, &[])?;
-            return self.post(LintStatus::NothingApplies);
+            return self.publish(config, &[], LintStatus::NothingApplies);
         }
         let model = match (self.deps.connect)(config) {
             Ok(Some(model)) => model,
@@ -129,15 +134,26 @@ impl Head<'_> {
             Err(err) => return self.unanswered(err),
         };
         match questions.ask(model.as_ref(), &config.lint.thresholds) {
-            Ok(judgement) => {
-                self.report(config, &judgement.verdicts)?;
-                self.post(LintStatus::of(&judgement.verdicts))
-            }
+            Ok(judgement) => self.publish(config, &judgement.verdicts, LintStatus::of(&judgement.verdicts)),
             Err(Error::TooLargeForModel(_)) => {
                 self.post(LintStatus::TooLarge(changed_lines(diff.size(&config.review.size_exclude))))
             }
             Err(err) => self.unanswered(err),
         }
+    }
+
+    /// Writes the report and then posts `status`, which a report that cannot be written does not stop. The report comes
+    /// first so the daemon never reads a failed status ahead of what it says.
+    fn publish(
+        &self,
+        config: &ProjectConfig,
+        verdicts: &[LintVerdict],
+        status: LintStatus,
+    ) -> Result<LintTriageOutcome> {
+        let reported = self.report(config, verdicts);
+        let posted = self.post(status)?;
+        reported?;
+        Ok(posted)
     }
 
     /// Writes the report on this head into the pull request's report comment. Passing lints update an earlier report but
