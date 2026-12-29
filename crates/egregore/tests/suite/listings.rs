@@ -1,11 +1,17 @@
 //! Runs `egregore hook`, `egregore prompt`, and `egregore verify` as an operator or a harness does.
 
+use crate::board_agent_socket::serve_agent_with_desk;
 use crate::isolated;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+use capnp::capability::Rc;
+use egregore_contracts::factory_capnp::issue_desk;
+use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -130,7 +136,30 @@ impl CountedProject {
 
     /// Runs the `stop` hook as Claude Code does when a session in this project finishes.
     fn finish_session(&self) -> io::Result<Output> {
-        let mut hook = isolated::egregore(&self.home)
+        self.run_stop_hook(isolated::egregore(&self.home), Ending::First)
+    }
+
+    /// Runs the `stop` hook for a session that the hook has already sent back once.
+    fn finish_sent_back_session(&self) -> io::Result<Output> {
+        self.run_stop_hook(isolated::egregore(&self.home), Ending::SentBack)
+    }
+
+    /// Runs the `stop` hook as for a servitor whose daemon answers on a board socket, saying it was asked to stop from
+    /// the `asked_from`th time the hook asks.
+    fn finish_servitor_session(&self, asked_from: usize) -> io::Result<Output> {
+        let socket = self.home.join("board.sock");
+        let desk = move || Some(capnp_rpc::new_client(StopDesk { asked_from, questions: Cell::new(0) }));
+        let (stop, served) = serve_agent_with_desk(&self.home.join("board.db"), &socket, "servitor", desk)?;
+        let mut command = isolated::egregore(&self.home);
+        command.env(BOARD_SOCKET_ENV, &socket);
+        let finished = self.run_stop_hook(command, Ending::First);
+        drop(stop);
+        drop(served.join());
+        finished
+    }
+
+    fn run_stop_hook(&self, mut command: Command, ending: Ending) -> io::Result<Output> {
+        let mut hook = command
             .args(["hook", "claude", "stop"])
             .current_dir(&self.root)
             .stdin(Stdio::piped())
@@ -138,13 +167,38 @@ impl CountedProject {
             .stderr(Stdio::piped())
             .spawn()?;
         let mut stdin = hook.stdin.take().ok_or_else(|| io::Error::other("the hook took no stdin"))?;
-        write!(stdin, r#"{{"cwd":"{}","stop_hook_active":false}}"#, self.root.display())?;
+        write!(stdin, r#"{{"cwd":"{}","stop_hook_active":{}}}"#, self.root.display(), ending == Ending::SentBack)?;
         drop(stdin);
         hook.wait_with_output()
     }
 
     fn runs(&self) -> io::Result<usize> {
         Ok(fs::read_to_string(self.home.join("runs"))?.lines().count())
+    }
+}
+
+/// Which of a session's turn ends the `stop` hook is run for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    First,
+    SentBack,
+}
+
+/// An issue desk that says its servitor was asked to stop from the `asked_from`th question on.
+struct StopDesk {
+    asked_from: usize,
+    questions: Cell<usize>,
+}
+
+impl issue_desk::Server for StopDesk {
+    async fn stop_asked(
+        self: Rc<Self>,
+        _params: issue_desk::StopAskedParams,
+        mut results: issue_desk::StopAskedResults,
+    ) -> capnp::Result<()> {
+        self.questions.set(self.questions.get() + 1);
+        results.get().set_asked(self.questions.get() >= self.asked_from);
+        Ok(())
     }
 }
 
@@ -257,4 +311,59 @@ fn every_memory_command_that_answers_a_hook_is_listed() {
 
     // Assert
     assert_eq!(answering, listed);
+}
+
+#[test]
+fn a_servitor_asked_to_stop_ends_its_turn_without_the_checks() {
+    // Setup
+    let project = CountedProject::new("asked", 1).expect("project");
+    fs::write(project.home.join("runs"), "").expect("log");
+
+    // Execute
+    let finished = project.finish_servitor_session(1).expect("egregore runs");
+
+    // Assert
+    assert!(finished.status.success());
+    assert_eq!(project.runs().expect("log"), 0);
+    assert_eq!(stdout(&finished), "");
+}
+
+#[test]
+fn a_servitor_asked_to_stop_while_its_checks_run_is_not_sent_back() {
+    // Setup
+    let project = CountedProject::new("midway", 1).expect("project");
+
+    // Execute
+    let finished = project.finish_servitor_session(2).expect("egregore runs");
+
+    // Assert
+    assert_eq!(project.runs().expect("log"), 1);
+    let shown = format!("{}{}", stdout(&finished), String::from_utf8_lossy(&finished.stderr));
+    assert!(!shown.contains("Checks failed in"), "{shown}");
+}
+
+#[test]
+fn a_servitor_not_asked_to_stop_is_sent_back_to_a_failed_check() {
+    // Setup
+    let project = CountedProject::new("unasked", 1).expect("project");
+
+    // Execute
+    let finished = project.finish_servitor_session(usize::MAX).expect("egregore runs");
+
+    // Assert
+    let shown = format!("{}{}", stdout(&finished), String::from_utf8_lossy(&finished.stderr));
+    assert!(shown.contains("Checks failed in"), "{shown}");
+}
+
+#[test]
+fn a_session_already_sent_back_ends_without_the_checks_running_again() {
+    // Setup
+    let project = CountedProject::new("sent-back", 1).expect("project");
+
+    // Execute
+    let finished = project.finish_sent_back_session().expect("egregore runs");
+
+    // Assert
+    assert!(finished.status.success(), "{}", stdout(&finished));
+    assert_eq!(project.runs().ok().unwrap_or(0), 0);
 }

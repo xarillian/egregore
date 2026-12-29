@@ -29,7 +29,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StatusVerdict, TriageVerdictRecord,
+    RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest, TerminalInfo,
+    TriageVerdictRecord,
 };
 
 pub use query::{StateReader, Table};
@@ -217,5 +218,20 @@ impl LedgerStore for SqliteLedger {
     }
     fn set_daemon_polling_state(&self, state: DaemonPollingState, updated_at: u64) -> Result<()> {
         self.store_daemon_polling_state(state, updated_at)
+    }
+    fn stop_requests(&self) -> Result<Vec<StopRequest>> {
+        self.do_stop_requests()
+    }
+    fn record_stop_request(&self, request: &StopRequest) -> Result<()> {
+        self.do_record_stop_request(request)
+    }
+    fn clear_stop_request(&self, terminal: &str) -> Result<()> {
+        self.do_clear_stop_request(terminal)
+    }
+    fn mark_stop_request_resumed(&self, terminal: &str, resumed_at: u64) -> Result<()> {
+        self.do_mark_stop_request_resumed(terminal, resumed_at)
+    }
+    fn drop_closed_stop_requests(&self, live: &[TerminalInfo]) -> Result<()> {
+        self.do_drop_closed_stop_requests(live)
     }
 }

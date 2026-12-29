@@ -126,7 +126,7 @@ fn thread_changes_reach_mod(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn the_daemon_function_changes_when_another_client_pauses_and_resumes_the_daemon() {
+fn the_daemon_function_changes_when_another_client_pauses_stops_and_resumes_the_daemon() {
     with_a_runtime_dir("mod_sees_pause");
 }
 
@@ -143,6 +143,8 @@ fn mod_sees_pause(cx: &mut gpui::TestAppContext) {
 
     crate::daemon::fake::set_polling_state(DaemonPollingState::Paused);
     until(cx, "probe.daemon", "/polling", json!("paused"));
+    crate::daemon::fake::set_polling_state(DaemonPollingState::Stopped);
+    until(cx, "probe.daemon", "/polling", json!("stopped"));
     crate::daemon::fake::set_polling_state(DaemonPollingState::Polling);
     until(cx, "probe.daemon", "/polling", json!("polling"));
 }

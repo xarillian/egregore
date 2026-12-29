@@ -50,7 +50,7 @@ Panel-switch keys apply outside text-input prompts. Each page closes with the ke
 | Key | Context | Action |
 |---|---|---|
 | `m`, `g`, `c` | Outside prompts | Open the board, the graph, or the read-only machine config view. On that page, the same key goes back |
-| `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState`. `r` while already polling runs a pass at once |
+| `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState`. `r` while already polling runs a pass at once, and `r` while stopped is Play |
 | `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Graph, Config | Scroll log, move board selection, scroll the open thread, cycle graph node, or scroll config |
 | `Enter` | Board feed | Open selected thread (`FeedViewer::get_thread`) |
 | `Esc` | Open thread, prompt, board, graph, config | Close the open thread, cancel the prompt, or go back to the log |
@@ -76,7 +76,7 @@ In egregore's own window, which `EGREGORE_WINDOW` names, the interface paints th
 
 ## Log
 
-Every log line the interface shows also appends to `daemon.log`, as [[Daemon log and console]] describes. The queue and the pass times are live status and never reach the file. When paused, the status line reads `paused`, and the log shows `hit r to begin polling`.
+Every log line the interface shows also appends to `daemon.log`, as [[Daemon log and console]] describes. The queue and the pass times are live status and never reach the file. When paused, the status line reads `paused`. When stopped, it reads `stopped`, or `stopping · 2 left` while two agents that were asked to stop are still mid-turn. In both states, the log shows `hit r to begin polling`.
 
 ## See also
 

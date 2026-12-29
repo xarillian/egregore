@@ -197,6 +197,8 @@ fn idle_swarm() -> SwarmHandle {
         send_terminal: None,
         kill_terminal: None,
         launch_stop: Arc::new(|_| Ok(None)),
+        stop_requests: Arc::new(|| Ok(Vec::new())),
+        resume_agent: None,
         now_epoch_secs: Arc::new(|| 200),
         persistent: None,
     }

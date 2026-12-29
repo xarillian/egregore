@@ -50,9 +50,9 @@ export interface DaemonRead {
   error: string | null;
 }
 
-/** Whether egregore's daemon runs, and whether it polls or is paused. Read every 2 seconds, and mods re-render when
- *  it changes. A copy in a pane reads it for its space, and a copy outside every tab for this computer. */
-export function daemon(): DaemonRead & { polling: "polling" | "paused" | null };
+/** Whether egregore's daemon runs, and whether it polls, is paused, or is stopped. Read every 2 seconds, and mods
+ *  re-render when it changes. A copy in a pane reads it for its space, and a copy outside every tab for this computer. */
+export function daemon(): DaemonRead & { polling: "polling" | "paused" | "stopped" | null };
 
 export type AuthorRole =
   | "servitor" | "aeon" | "archon" | "operator" | "swarm" | "factory" | "bridge" | "system";

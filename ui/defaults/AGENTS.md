@@ -1496,7 +1496,7 @@ it but `setPageCount` is read-only, and a mod draws again when a value changes.
 - `resolvedConfig(spaceId)`: the egregore config that applies to a space, as every setting in force by its dotted
   key, from the project's manifest and this computer's config, and in `sources` whether each comes from that file,
   from the `[defaults]` of this computer's config, or from egregore.
-- `daemon()` (`polling`: "polling" or "paused"), `inbox()` (`threads`: the open threads of egregore's Inbox in
+- `daemon()` (`polling`: "polling", "paused" or "stopped"), `inbox()` (`threads`: the open threads of egregore's Inbox in
   ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
   text). All three are read every 2 seconds and carry `running` (the daemon answered) and `error` (why the value
   is not current, else null). Without a daemon they keep their last value and say "The daemon is not running." A

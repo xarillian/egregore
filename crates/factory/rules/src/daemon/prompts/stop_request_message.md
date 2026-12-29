@@ -1,0 +1,1 @@
+The operator pressed Stop. Finish the step you are on, such as a command that is running or an edit you are making, then end your turn. Start nothing new: no checks, commit, push, or pull request. Your session and worktree stay as they are, and you will hear when to continue.
