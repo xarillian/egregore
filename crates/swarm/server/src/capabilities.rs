@@ -14,13 +14,14 @@ use egregore_ipc::uds::PrivateUnixListener;
 use egregore_swarm_core::wire::{
     from_capnp_closure, from_capnp_polling, read_mailbox_item_request, to_capnp_enqueue_outcome, to_capnp_polling,
     write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary, write_cooldown,
-    write_held_message, write_log_record, write_terminal,
+    write_held_message, write_log_record, write_polling_undo, write_terminal,
 };
 use egregore_swarm_core::{MuteAction, SwarmCapability, SwarmGrants, WakeSource};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
 use crate::persistent::ArchonSwarmBackend;
+use crate::polling;
 
 /// Identity and attenuated capability grant bound to a per-agent `swarm` socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,8 +313,45 @@ impl sc::daemon_control::Server for DaemonControlServer {
         let state = from_capnp_polling(p.get_state()?);
         let updated_at = p.get_updated_at();
         self.handle.state.set_polling_state(state)?;
-        if let Some(hook) = &self.handle.on_polling_change {
-            hook(state, updated_at)?;
+        self.handle.report_polling(state, updated_at)?;
+        Ok(())
+    }
+
+    async fn change_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::ChangePollingParams,
+        mut results: sc::daemon_control::ChangePollingResults,
+    ) -> capnp::Result<()> {
+        let state = from_capnp_polling(params.get()?.get_state()?);
+        if let Some(id) = polling::change(&self.handle, state)? {
+            results.get().set_changed(true);
+            results.get().set_id(id);
+        }
+        Ok(())
+    }
+
+    async fn undo_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::UndoPollingParams,
+        _results: sc::daemon_control::UndoPollingResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        if let Some(asked_since) = polling::undo(&self.handle, id)? {
+            let handle = self.handle.clone();
+            off_thread(move || polling::resume_agents_asked_since(&handle, asked_since)).await?;
+        }
+        Ok(())
+    }
+
+    async fn polling_undo(
+        self: Rc<Self>,
+        _params: sc::daemon_control::PollingUndoParams,
+        mut results: sc::daemon_control::PollingUndoResults,
+    ) -> capnp::Result<()> {
+        if let Some(undo) = self.handle.state.polling_undo()? {
+            let mut out = results.get();
+            out.set_found(true);
+            write_polling_undo(out.init_undo(), &undo);
         }
         Ok(())
     }
