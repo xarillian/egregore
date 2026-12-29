@@ -86,6 +86,10 @@ The state of a paused daemon's issue has the same step and the same holds. Where
 - a review triage dispatch
 - a comment, a verdict, or board news for a resting agent
 - the revert of a Ready marker from someone other than the maintainer, at every step
+- the return of an issue whose pull request closed unmerged, or the reclaim of one that reopened
+- a new base for a pull request stacked on a merged one, or the news of it for a resting agent
+
+For the comments, the board news, and the last three, the work state asks the reconcilers of the [[Daemon pass]] what they would do, so the two cannot disagree.
 
 An issue that something else holds, or whose agent works, does not have it.
 
