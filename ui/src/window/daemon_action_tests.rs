@@ -52,7 +52,7 @@ fn changes(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<serde_json::Value> {
         .iter()
         .filter_map(|asked| match asked.split_once(' ')? {
             ("hold", action) => Some(serde_json::from_str(action).unwrap()),
-            ("undo" | "send_again" | "change_polling" | "undo_polling", _) => Some(serde_json::json!(asked)),
+            ("undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "engage", _) => Some(serde_json::json!(asked)),
             _ => None,
         })
         .collect()
@@ -122,6 +122,44 @@ fn mod_changes_board(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_pin_is_added_and_removed_and_each_engagement_names_the_board_of_its_thread() {
+    with_a_runtime_dir("mod_pins_and_engages");
+}
+
+#[gpui::test]
+fn mod_pins_and_engages(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_pins_and_engages") {
+        return;
+    }
+    // Setup: a resolved thread is not in the feed.
+    let daemon = daemon_with(&[("thr-1", "Add a dependency?"), ("thr-2", "Done")]);
+    daemon.answers().thread("thr-2").answer("go");
+
+    // Execute
+    let (_view, cx) = open_action_probe(
+        cx,
+        json!([
+            ["react", { "thread": "thr-1" }, "pin"],
+            ["removeReaction", "thr-1", "pin"],
+            ["recordEngagement", [
+                { "thread": "thr-1", "kind": "thread_opened" }, { "thread": "thr-2", "kind": "reply_sent" },
+            ]],
+            ["recordEngagement", [{ "thread": "thr-1", "kind": "stared_at" }]],
+        ]),
+    );
+    let acted = acted(cx, 4);
+
+    // Assert
+    assert_eq!(acted[1..3], [json!({ "value": null }), json!({ "value": null })]);
+    assert!(acted[3]["error"].as_str().unwrap().contains("stared_at"), "{acted:?}");
+    assert_eq!(
+        changes(&daemon)[1..],
+        ["remove_reaction thr-1 Pin", "engage egregore thr-1 ThreadOpened", "engage egregore thr-2 ReplySent"]
+    );
+}
+
+#[test]
 fn a_change_the_daemon_does_not_take_rejects_with_the_reason() {
     with_a_runtime_dir("mod_change_refused");
 }
@@ -178,12 +216,14 @@ fn mod_changes_no_daemon(cx: &mut gpui::TestAppContext) {
             ["react", { "message": "msg-1" }, "upvote"],
             ["undo", "1"],
             ["sendAgain", "1"],
+            ["removeReaction", "thr-1", "pin"],
+            ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
             ["setDaemon", "paused"],
             ["undo", "daemon-1"],
         ]),
     );
 
-    let acted = acted(cx, 7);
+    let acted = acted(cx, 9);
     let waiting = until(cx, "waiting", "/error", json!(NOT_RUNNING));
 
     for acted in &acted {
@@ -207,8 +247,13 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
     let layout = json!({ "id": "main", "type": "block", "content": { "tab": "active" } });
     let (view, cx) = open_window(cx, "action-probe", ACTION_PROBE, layout);
 
-    show_a_pane_on_another_machine(&view, cx, "action-probe", json!({ "calls": [["reply", "thr-1", "Yes"], ["setDaemon", "stopped"]] }));
-    let acted = acted(cx, 2);
+    show_a_pane_on_another_machine(&view, cx, "action-probe", json!({ "calls": [
+        ["reply", "thr-1", "Yes"],
+        ["removeReaction", "thr-1", "pin"],
+        ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
+        ["setDaemon", "stopped"],
+    ] }));
+    let acted = acted(cx, 4);
 
     let away = "This space is on far, and the daemon can only be reached there.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
@@ -222,7 +267,7 @@ fn the_undo_bar_stays_inside_the_window_and_its_button_takes_the_answer_back() {
 
 #[gpui::test]
 fn undo_bar_takes_back(cx: &mut gpui::TestAppContext) {
-    use egregore_client::{HeldAction, HeldState};
+    use egregore_client::HeldAction;
     use gpui::{point, px};
     use serde_json::json;
     if !running_alone("undo_bar_takes_back") {
@@ -232,7 +277,7 @@ fn undo_bar_takes_back(cx: &mut gpui::TestAppContext) {
     let daemon = daemon_with(&[("thr-1", &"Add a dependency? ".repeat(20))]);
     let approve = r#"{"kind":"verdict","attachment_id":"att-1","verdict":"approve","choice":null,"note":""}"#;
     let action = HeldAction::from_json(approve).unwrap();
-    daemon.answers().held.push(crate::daemon::fake::FakeHeld { id: 1, action, state: HeldState::Waiting, reason: String::new() });
+    daemon.answers().held.push(crate::daemon::fake::FakeHeld::waiting(1, action));
     let layout = json!({ "id": "root", "type": "row", "titlebar": "none",
         "children": [ { "id": "main", "type": "block", "content": { "mod": "blank" } } ],
         "floating": [ { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "frame": "none" } ] });
@@ -256,6 +301,63 @@ fn undo_bar_takes_back(cx: &mut gpui::TestAppContext) {
     assert_eq!(changes(&daemon), [json!("undo 1")]);
     // 12 px in from the bottom, and no wider than the window less 12 px on each side.
     assert_eq!((x, width, y + height), (12., 800. - 24., 500. - 12.));
+}
+
+#[test]
+fn the_undo_bar_stands_clear_of_what_a_shown_pane_keeps_free() {
+    with_a_runtime_dir("undo_bar_clearance");
+}
+
+#[gpui::test]
+fn undo_bar_clearance(cx: &mut gpui::TestAppContext) {
+    use egregore_client::HeldAction;
+    use gpui::{Bounds, Pixels, point, px, size};
+    use serde_json::json;
+    if !running_alone("undo_bar_clearance") {
+        return;
+    }
+    // Setup: a sidebar beside the tab, so that the pane is not the whole window. A copy outside a pane keeps nothing free.
+    let daemon = daemon_with(&[("thr-1", "Forks?")]);
+    let approve = r#"{"kind":"verdict","attachment_id":"att-1","verdict":"approve","choice":null,"note":""}"#;
+    daemon.answers().held.push(crate::daemon::fake::FakeHeld::waiting(1, HeldAction::from_json(approve).unwrap()));
+    let clearing = r#"
+        import { View, div } from "gpui-kit";
+        import { setFloatClearance } from "egregore";
+        export default class Clearing extends View {
+          init() { setFloatClearance({ right: 200, bottom: 60 }); }
+          render() { return div(); }
+        }"#;
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none",
+        "children": [
+            { "id": "side", "type": "block", "size": { "px": 100 }, "content": { "mod": "clearing" } },
+            { "id": "main", "type": "block", "content": { "tab": "active" } },
+        ],
+        "floating": [ { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "frame": "none" } ] });
+    let (view, cx) = open_window(cx, "clearing", clearing, layout);
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    view.update_in(cx, |this, window, cx| {
+        this.model.add_space("s1", "one", "", super::Tab::new("a", "a", "pa", "t1"));
+        this.sync(window, cx);
+    });
+    let drawn = view.update(cx, |this, _| this.bounds.clone());
+    let bar = || drawn.borrow().get("float:undo").copied().filter(|bar| bar.size.height == px(62.));
+    let place = |bar: Bounds<Pixels>| point(f32::from(bar.center().x), f32::from(bar.bottom()));
+    let bar_at = |cx: &mut gpui::VisualTestContext, x: f32, bottom: f32| {
+        wait_for(cx, &format!("the bar at {x}, {bottom}"), || bar().filter(|bar| place(*bar) == point(x, bottom)))
+    };
+
+    // Execute and Assert: over the whole window without the pane.
+    bar_at(cx, 500., 588.);
+    view.update_in(cx, |this, window, cx| {
+        let content = super::Content::Mod { name: "clearing".into(), props: json!({}) };
+        this.model.add_space("s2", "two", "", super::Tab::with_pane("b", "", super::Node::block("pb", content)));
+        this.sync(window, cx);
+    });
+    bar_at(cx, 450., 528.);
+    cx.simulate_resize(size(px(900.), px(500.)));
+    bar_at(cx, 400., 428.);
+    script(&view, cx, "space.select", json!({ "id": "s1" }));
+    bar_at(cx, 450., 488.);
 }
 
 #[test]
@@ -314,11 +416,13 @@ fn check_change_rejected(cx: &mut gpui::TestAppContext) {
             ["react", { "thread": "thr-1" }, "dismiss"],
             ["undo", "1"],
             ["sendAgain", "1"],
+            ["removeReaction", "thr-1", "pin"],
+            ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
             ["setDaemon", "paused"],
             ["undo", "daemon-1"],
         ]),
     );
-    let acted = acted(cx, 7);
+    let acted = acted(cx, 9);
 
     // Assert
     for acted in &acted {

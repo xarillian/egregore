@@ -636,6 +636,8 @@ pub enum Request {
     CloseOverlay {
         id: String,
     },
+    /// Draws the window again and leaves the mods as they are.
+    Redraw,
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
@@ -1173,6 +1175,39 @@ fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::K
     }
 }
 
+/// How much of its pane a copy has the frameless floats on the bottom edge keep free, in px at zoom 1.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+pub(crate) struct FloatClearance {
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
+}
+
+thread_local! {
+    static FLOAT_CLEARANCES: RefCell<HashMap<u64, FloatClearance>> = RefCell::new(HashMap::new());
+}
+
+/// Returns the clearance the copy last gave `setFloatClearance`.
+pub(crate) fn float_clearance(copy: u64) -> Option<FloatClearance> {
+    FLOAT_CLEARANCES.with_borrow(|clearances| clearances.get(&copy).copied())
+}
+
+/// The host function of `setFloatClearance(clearance)`.
+fn set_float_clearance(copy: u64, args: &HostArguments) -> HostResult {
+    let clearance: Option<FloatClearance> = serde_json::from_value(from_host(args.value(0)?))
+        .map_err(|error| HostError::new(format!("give `right` and `bottom` in px, or null ({error})")))?;
+    if clearance.is_some_and(|FloatClearance { right, bottom }| right < 0.0 || bottom < 0.0) {
+        return Err(HostError::new("a clearance is 0 px or more"));
+    }
+    let before = FLOAT_CLEARANCES.with_borrow_mut(|clearances| match clearance {
+        Some(clearance) => clearances.insert(copy, clearance),
+        None => clearances.remove(&copy),
+    });
+    if before != clearance {
+        request(Request::Redraw);
+    }
+    Ok(HostValue::Null)
+}
+
 /// Has the daemon read what the loaded copies asked for, and nothing else.
 fn want_what_copies_read() {
     let keys = LIVE_READS.with_borrow(|copies| {
@@ -1181,19 +1216,20 @@ fn want_what_copies_read() {
     daemon::want(keys);
 }
 
-/// Drops what an unloaded copy read.
-pub(crate) fn forget_reads(copy: u64) {
+/// Drops what an unloaded copy read and the clearance it set.
+pub(crate) fn forget_copy(copy: u64) {
+    FLOAT_CLEARANCES.with_borrow_mut(|clearances| clearances.remove(&copy));
     if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
         want_what_copies_read();
     }
 }
 
-/// Forgets what a copy read when dropped, for a copy that lives as long as one call.
-struct ForgetReads(u64);
+/// Forgets a copy when dropped, for a copy that lives as long as one call.
+struct ForgetCopy(u64);
 
-impl Drop for ForgetReads {
+impl Drop for ForgetCopy {
     fn drop(&mut self) {
-        forget_reads(self.0);
+        forget_copy(self.0);
     }
 }
 
@@ -1206,13 +1242,19 @@ fn daemon_reader(
     move |_| Ok(read_daemon(&reads, machine.as_deref(), key.clone()))
 }
 
-/// The host function of `thread(id)`, `workItem(id)`, or `graph(project)`, which make their key from their argument.
+/// The host function of `thread(id)`, `workItem(id)`, `graph(project)`, or `mergedPullRequests(count)`, which make their
+/// key from their argument.
 fn daemon_lookup(
     reads: Rc<RefCell<LiveReads>>,
     machine: Option<String>,
-    key: fn(String) -> daemon::Key,
+    key: fn(&HostArguments) -> Result<daemon::Key, HostError>,
 ) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
-    move |a| Ok(read_daemon(&reads, machine.as_deref(), key(a.string(0)?.to_owned())))
+    move |a| Ok(read_daemon(&reads, machine.as_deref(), key(a)?))
+}
+
+fn merged_key(args: &HostArguments) -> Result<daemon::Key, HostError> {
+    let count = u32::try_from(args.integer(0)?).map_err(|_| HostError::new("count must be 0 or more"))?;
+    Ok(daemon::Key::Merged(count))
 }
 
 /// What an action of the daemon resolves with.
@@ -1761,11 +1803,11 @@ fn mod_modules(inst: Instance, copy: u64, machine: Option<String>) -> (HostModul
         copies.retain(|_, reads| reads.strong_count() > 0);
         copies.insert(copy, Rc::downgrade(&reads));
     });
-    let egregore = egregore_module(inst.name.clone(), reads.clone(), machine);
+    let egregore = egregore_module(inst.name.clone(), copy, reads.clone(), machine);
     (herdr_module(inst, copy, reads), egregore)
 }
 
-fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> HostModule {
+fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> HostModule {
     HostModule::new("egregore")
         .function("resolvedConfig", {
             let reads = reads.clone();
@@ -1778,13 +1820,24 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
             }
             Ok(HostValue::Null)
         })
+        .function("setFloatClearance", move |a| set_float_clearance(copy, a))
         .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
         .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
         .function("waitingAnswers", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Waiting))
-        .function("thread", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Thread))
+        .function(
+            "thread",
+            daemon_lookup(reads.clone(), machine.clone(), |a| Ok(daemon::Key::Thread(a.string(0)?.to_owned()))),
+        )
         .function("work", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Work))
-        .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
-        .function("graph", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Graph))
+        .function(
+            "workItem",
+            daemon_lookup(reads.clone(), machine.clone(), |a| Ok(daemon::Key::WorkItem(a.string(0)?.to_owned()))),
+        )
+        .function(
+            "graph",
+            daemon_lookup(reads.clone(), machine.clone(), |a| Ok(daemon::Key::Graph(a.string(0)?.to_owned()))),
+        )
+        .function("mergedPullRequests", daemon_lookup(reads.clone(), machine.clone(), merged_key))
         .function("usage", daemon_reader(reads, machine.clone(), daemon::Key::Usage))
         .async_function(
             "reply",
@@ -1804,6 +1857,16 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
             daemon_action(machine.clone(), |a| {
                 Ok(daemon::Act::React { target: from_host(a.value(0)?), reaction: a.string(1)?.to_owned() })
             }),
+        )
+        .async_function(
+            "removeReaction",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::RemoveReaction { thread: a.string(0)?.to_owned(), reaction: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "recordEngagement",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::RecordEngagement { events: from_host(a.value(0)?) })),
         )
         .async_function(
             "undo",
@@ -2191,7 +2254,7 @@ pub fn handle_link(
         task::Poll,
     };
     let (copy, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null }, machine);
-    let reads = ForgetReads(copy);
+    let reads = ForgetCopy(copy);
     let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
