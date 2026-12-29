@@ -416,12 +416,12 @@ fn an_older_pipeline_that_passed_does_not_hide_a_newer_one_that_was_cancelled_or
     // Execute
     let cancelled = ["canceled", "canceling"].map(|status| ci_of_pipelines(&[status, "success"], &jobs));
     let active = active.map(|status| ci_of_pipelines(&[status, "success"], &jobs));
-    let passed_later = ci_of_pipelines(&["success", "canceled"], &jobs);
+    let passed_later = ["canceled", "pending"].map(|status| ci_of_pipelines(&["success", status], &jobs));
 
     // Assert
     assert!(cancelled.iter().all(|ci| matches!(ci, HeadCi::Failed(_))), "{cancelled:?}");
     assert!(active.iter().all(|ci| *ci == HeadCi::Unfinished), "{active:?}");
-    assert_eq!(passed_later, HeadCi::Passed);
+    assert_eq!(passed_later, [HeadCi::Passed, HeadCi::Passed]);
 }
 
 #[test]

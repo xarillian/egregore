@@ -140,8 +140,14 @@ impl CodeForge for GitHubAdapter {
         let encoded = crate::http::encode_path_segment(branch);
         let path = format!("{}/actions/runs?branch={encoded}&per_page=100", self.repo_path());
         let raw: RestWorkflowRuns = self.rest_get(&path)?;
-        let latest_ci = raw.workflow_runs.into_iter().find(|run| run.name == "CI" && run.outcome().is_some());
-        Ok(latest_ci.filter(|run| run.outcome() == Some(RunOutcome::Failed)).map(|run| run.html_url))
+        let ci_runs: Vec<_> = raw.workflow_runs.into_iter().filter(|run| run.name == "CI").collect();
+        let judged = ci_runs.iter().position(|run| run.outcome().is_some());
+        let (newer, judged_on) = ci_runs.split_at(judged.unwrap_or(ci_runs.len()));
+        if let Some(timed_out) = self.newest_timed_out(newer)? {
+            return Ok(Some(timed_out.html_url.clone()));
+        }
+        let failed = judged_on.first().filter(|run| run.outcome() == Some(RunOutcome::Failed));
+        Ok(failed.map(|run| run.html_url.clone()))
     }
 
     /// Reads the runs on the head branch since the pull request opened, because a branch name can be reused after an

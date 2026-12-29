@@ -138,10 +138,11 @@ impl CodeForge for GitLabAdapter {
         Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
     }
 
+    /// Reads a hundred pipelines, so that a failed one does not fall off the page behind cancelled ones.
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let project = self.encoded_project();
         let enc_branch = crate::http::encode_path_segment(branch);
-        let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=20");
+        let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=100");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
         let latest = pipelines.into_iter().find(|p| p.outcome().is_some());
         Ok(latest.filter(|p| p.outcome() == Some(RunOutcome::Failed)).map(|p| p.web_url))
