@@ -7,10 +7,11 @@ use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck,
-    StatusVerdict, WatchedTargets,
+    JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment,
+    RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
 };
-use egregore_factory_rules::triage::review_rules::CheckConclusion;
+
+use egregore_factory_rules::triage::lints::LINTS;
 
 use super::types::*;
 /// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
@@ -29,6 +30,24 @@ impl CodeForge for GitLabAdapter {
     fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()> {
         let path = format!("/projects/{}/merge_requests/{number}/notes", self.encoded_project());
         let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({ "body": body }))?;
+        Ok(())
+    }
+
+    fn report_comments(&self, number: u64, opening: &str) -> Result<Vec<ReportComment>> {
+        let mut access = BTreeMap::new();
+        let mut reports = Vec::new();
+        for (author_id, note) in self.discussion_notes(0, Noteable::MergeRequest(number))? {
+            if note.body.starts_with(opening) && crate::http::cached(&mut access, &author_id, |&id| self.can_write(id))?
+            {
+                reports.push(ReportComment { id: note.id, author: note.author, body: note.body });
+            }
+        }
+        Ok(reports)
+    }
+
+    fn edit_pull_request_comment(&self, number: u64, comment_id: u64, body: &str) -> Result<()> {
+        let path = format!("/projects/{}/merge_requests/{number}/notes/{comment_id}", self.encoded_project());
+        let _: serde_json::Value = self.rest_put(&path, Some(&serde_json::json!({ "body": body })))?;
         Ok(())
     }
 
@@ -216,6 +235,7 @@ impl CodeForge for GitLabAdapter {
                 labels: mr.labels,
                 ci: self.head_ci(&mr.sha)?,
                 review_triage,
+                lints: self.commit_status(&mr.sha, LINTS)?,
                 body: mr.description.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable,
@@ -288,9 +308,10 @@ impl CodeForge for GitLabAdapter {
     fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/statuses/{}", request.sha);
-        let state = match request.conclusion {
-            CheckConclusion::Success => "success",
-            CheckConclusion::ActionRequired => "failed",
+        let state = match request.state {
+            StatusState::Success => "success",
+            StatusState::Failure => "failed",
+            StatusState::Pending => "pending",
         };
         let description: String = request.description.chars().take(255).collect();
         let payload = serde_json::json!({

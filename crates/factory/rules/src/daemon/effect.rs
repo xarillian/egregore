@@ -32,6 +32,8 @@ pub enum EffectKind {
     BranchUpdateNotice,
     /// A launch or claim episode on an issue, counted per issue.
     Claim,
+    /// The daemon put a change that lints hold before the operator.
+    LintHold,
     /// A forge comment handed to an agent or skipped.
     Comment,
     /// A conflict hand-over on a pull request's head, counted apart from its CI repairs.
@@ -396,6 +398,14 @@ pub enum Effect {
     RecordPause {
         failed_run_url: String,
     },
+    /// Puts a change that lints hold before the operator on the board.
+    PostLintHold {
+        pr_number: u64,
+        head_sha: String,
+        /// The `Lints` status description, which names the lints.
+        description: String,
+        report: Option<String>,
+    },
     RecordStackedBase {
         pr_number: u64,
         base_ref: String,
@@ -596,6 +606,21 @@ impl Intent {
     pub fn conclude_stack_handover(settlement: &StackSettlement) -> Self {
         let key = stack_handover_key(settlement);
         Self { repo: settlement.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
+    }
+
+    /// Constructs the intent putting the lints' hold on `pr_number` at `head_sha` before the operator, keyed by the
+    /// head so one hold is put once.
+    #[must_use]
+    pub fn post_lint_hold(
+        repo: RepoId,
+        pr_number: u64,
+        head_sha: String,
+        description: String,
+        report: Option<String>,
+    ) -> Self {
+        let key =
+            EffectKey { kind: EffectKind::LintHold, subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
+        Self { repo, key: Some(key), effect: Effect::PostLintHold { pr_number, head_sha, description, report } }
     }
 
     /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still
@@ -822,8 +847,12 @@ pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
     } else {
         format!(" {}", fill(CI_REPAIR_FAILED_RUN, &[("run_url", &candidate.run_url)]))
     };
+    let (template, findings) = match &candidate.lints {
+        Some(lints) => (LINT_REPAIR_MESSAGE, lints.findings()),
+        None => (CI_REPAIR_MESSAGE, String::new()),
+    };
     fill(
-        CI_REPAIR_MESSAGE,
+        template,
         &[
             ("workflow_name", &candidate.workflow_name),
             ("repo", &candidate.repo.to_string()),
@@ -831,11 +860,13 @@ pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
             ("head_sha", &candidate.head_sha),
             ("head_ref", &candidate.head_ref),
             ("failed_run", &failed_run),
+            ("findings", &findings),
         ],
     )
 }
 
 const CI_REPAIR_MESSAGE: &str = include_str!("prompts/ci_repair_message.md").trim_ascii_end();
+const LINT_REPAIR_MESSAGE: &str = include_str!("prompts/lint_repair_message.md").trim_ascii_end();
 const CI_REPAIR_FAILED_RUN: &str = include_str!("prompts/ci_repair_failed_run.md").trim_ascii_end();
 
 /// Formats the single-line message telling a stacked pull request's agent how the pull request underneath ended.
@@ -977,6 +1008,7 @@ mod tests {
 
     fn candidate(run_url: &str) -> CiRepairCandidate {
         CiRepairCandidate {
+            lints: None,
             repo: RepoId::parse("acme/app").expect("repo"),
             pr_number: 47,
             title: "Fix CI".to_owned(),

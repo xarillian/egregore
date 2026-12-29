@@ -98,7 +98,7 @@ fn preflight_allows_a_failing_lint_with_an_advisory_naming_it_and_its_probabilit
     assert!(notice.starts_with("Lints failed. Lints are advisory here"), "{notice}");
     assert!(
         notice.contains(
-            "Review triage names a failing lint in its verdict for you to fix. `egregore lint --base origin/main` judges them again"
+            "A failing lint fails the `Lints` status in CI, and an agent repairs it. `egregore lint --base origin/main` judges them again"
         ),
         "{notice}"
     );
@@ -168,7 +168,7 @@ fn preflight_allows_when_its_lints_cannot_run_saying_why() {
         notice.starts_with("Lints could not run: Configuration error: this test has no decision model"),
         "{notice}"
     );
-    assert!(notice.contains("Review triage in CI will judge the lints"), "{notice}");
+    assert!(notice.contains("The lints run in the `Lints` job"), "{notice}");
 }
 
 #[test]

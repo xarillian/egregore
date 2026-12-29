@@ -38,7 +38,7 @@ passes = ["/simplify"]
 
 - Each value is checked as the manifest checks it. A refused value makes the whole machine config fail to load.
 - A project inherits key by key. A list in the manifest replaces the default list.
-- `forge.kind`, `classifier.backend`, and `snags.target` decide what the other keys of their tables mean. A manifest that names another value than the default has (or than Egregore's, when the defaults name none) inherits nothing of that table.
+- `forge.kind`, `classifier.backend`, `snags.target`, and a `lint.backend` that the defaults name decide what the other keys of their tables mean. A manifest that names another value than the default has (or than Egregore's, when the defaults name none) inherits nothing of that table.
 - The manifest must load without the defaults, so a default never completes an invalid table.
 
 A looping daemon applies an edit to `[defaults]` before its next pass. A sandboxed agent cannot read the machine config, so the daemon writes the `[defaults]` tables alone to `$XDG_STATE_HOME/egregore/environments/manifest_defaults.toml` and names the file in `EGREGORE_MANIFEST_DEFAULTS` (see [[Servitor sandbox]]).
@@ -134,8 +134,16 @@ Review triage does not apply the defaults, whether it runs in CI or by hand. A p
 | `defaults.graph` | table |  | What the dependency graph from `egregore graph` shows. |
 | `defaults.graph.finished` | boolean | `false` | Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come. |
 | `defaults.lint` | table |  | How the decision model judges `.agents/lints/`. |
-| `defaults.lint.fallback` | string | `"none"` | Model that judges the lints when the project's own cannot be built or fails a call. Allowed: `none`, `local`. |
-| `defaults.lint.min_probability` | float | `0.8` | Lowest decision model probability a lint verdict needs. |
+| `defaults.lint.backend` | string |  | Which classifier judges the lints. Without it, `[classifier]` judges them. Allowed: `jev`, `harness`, `none`, `local`. |
+| `defaults.lint.command` | list of strings |  | Harness command the lints' `harness` backend runs. |
+| `defaults.lint.exclude` | list of strings | `[]` | Path patterns, in `.agents/guardrails` syntax, that no lint judges. |
+| `defaults.lint.fallback` | string | `"none"` | Model that judges the lints when their judge cannot be built or fails a call. Allowed: `none`, `local`. |
+| `defaults.lint.model` | string |  | Model the lints' backend runs. |
+| `defaults.lint.run` | string | `"both"` | Where lints run: `before` a pull request opens, in `ci`, or `both`. Allowed: `both`, `before`, `ci`. |
+| `defaults.lint.samples` | integer |  | Votes the lints' `harness` backend takes per question. |
+| `defaults.lint.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"fail"}]` | What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them. |
+| `defaults.lint.thresholds[].at_least` | float |  | Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1. |
+| `defaults.lint.thresholds[].result` | string |  | What a lint does with a change. Later variants are worse. Allowed: `pass`, `warn`, `hold`, `fail`. |
 | `defaults.review` | table |  | Review triage, merging, and the review passes agents run. |
 | `defaults.review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
 | `defaults.review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |

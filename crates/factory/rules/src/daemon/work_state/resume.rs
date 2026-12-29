@@ -72,6 +72,8 @@ impl ResumeWork {
             | Effect::ConcludeHandover
             | Effect::SkipComment { .. }
             | Effect::NotifyReapprovalNeeded { .. }
+            // A lint hold on the board tells the operator of it and moves no step.
+            | Effect::PostLintHold { .. }
             | Effect::HoldMessage(_)
             | Effect::StopAgent(_)
             | Effect::RecordUsageLimit(_) => {}

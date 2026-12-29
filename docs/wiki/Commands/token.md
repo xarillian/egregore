@@ -46,7 +46,7 @@ The App needs these permissions:
 | Workflows | write | Pushing changes to files under `.github/workflows/` |
 | Actions | read | Reading workflow runs and job logs for CI repair |
 | Checks | read | Reading the CI results of pull requests in private repositories |
-| Commit statuses | read | Reading the `Review triage` status |
+| Commit statuses | read | Reading the `Review triage` and `Lints` statuses |
 
 Without **Checks**, `egregore status` and the daemon report `Resource not accessible by integration (reading ...checkSuites.nodes)`.
 

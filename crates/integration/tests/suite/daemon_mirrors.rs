@@ -746,6 +746,7 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
             }])
             .to_string(),
         ),
+        ("GET", p) if p.ends_with("/statuses?name=Lints") => (200, "[]".to_owned()),
         ("GET", "/api/v4/projects/group%2Fapp/repository/commits/sha-8/statuses?name=Review%20triage") => {
             (
                 200,

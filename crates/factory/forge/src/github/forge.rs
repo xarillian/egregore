@@ -7,9 +7,8 @@ use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
     JOB_LOG_TAIL_MAX_CHARS, JobLog, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft,
-    RemoteLabel, RepoId, RequiredCheck, WatchedTargets,
+    RemoteLabel, RepoId, ReportComment, RequiredCheck, WatchedTargets,
 };
-use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
 use super::types::*;
 use super::*;
@@ -41,8 +40,27 @@ impl CodeForge for GitHubAdapter {
         self.post_comment(number, body)
     }
 
+    fn report_comments(&self, number: u64, opening: &str) -> Result<Vec<ReportComment>> {
+        let comments: Vec<RestIssueComment> = self.rest_pages(&format!("{}/comments", self.issue_path(number)))?;
+        Ok(comments
+            .into_iter()
+            .filter(|comment| comment.body.starts_with(opening))
+            .filter_map(|comment| {
+                comment.user.map(|user| ReportComment { id: comment.id, author: user.login, body: comment.body })
+            })
+            .collect())
+    }
+
+    fn edit_pull_request_comment(&self, _number: u64, comment_id: u64, body: &str) -> Result<()> {
+        self.edit_comment(comment_id, body)
+    }
+
     fn pull_request_url(&self, number: u64) -> String {
-        format!("https://github.com/{}/pull/{number}", self.repo)
+        let web = match self.rest_base_url.as_str() {
+            DEFAULT_REST_URL => "https://github.com",
+            enterprise => enterprise.strip_suffix("/api/v3").unwrap_or(enterprise),
+        };
+        format!("{web}/{}/pull/{number}", self.repo)
     }
 
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
@@ -235,7 +253,9 @@ impl CodeForge for GitHubAdapter {
                     commits(last: 1) {
                       nodes {
                         commit {
-                          status { contexts { context state description creator { __typename login } } }
+                          status {
+                            contexts { context state description targetUrl createdAt creator { __typename login } }
+                          }
                           checkSuites(last: 20) {
                             nodes {
                               status
@@ -262,6 +282,7 @@ impl CodeForge for GitHubAdapter {
             let head_commit = pr.commits.nodes.into_iter().next().map(|n| n.commit);
             let ci = parse_graphql_head_ci(head_commit.as_ref())?;
             let review_triage = head_commit.as_ref().and_then(parse_graphql_review_triage);
+            let lints = head_commit.as_ref().map(parse_graphql_lints).transpose()?.flatten();
             let unresolved_threads = pr.review_threads.has_unresolved();
             out.push(OpenPullRequest {
                 number: pr.number,
@@ -273,6 +294,7 @@ impl CodeForge for GitHubAdapter {
                 labels: pr.labels.nodes.into_iter().map(|l| l.name).collect(),
                 ci,
                 review_triage,
+                lints,
                 body: pr.body,
                 label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes)?,
                 mergeable: if pr.is_draft { Mergeability::Blocked } else { parse_mergeable(pr.mergeable.as_deref()) },
@@ -342,12 +364,8 @@ impl CodeForge for GitHubAdapter {
 
     fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
         let path = format!("{}/statuses/{}", self.repo_path(), request.sha);
-        let state = match request.conclusion {
-            CheckConclusion::Success => "success",
-            CheckConclusion::ActionRequired => "failure",
-        };
         let payload = serde_json::json!({
-            "state": state,
+            "state": request.state.as_str(),
             "context": request.context,
             "target_url": Some(&request.target_url).filter(|url| !url.is_empty()),
             "description": request.description,

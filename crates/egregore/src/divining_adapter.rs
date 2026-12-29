@@ -121,7 +121,7 @@ pub(crate) fn spec_thread(spec: &SpecRecord, why: &str, sender: SpecSender, at: 
 }
 
 /// Returns the board a repository's specs go to, named after `owner/repo` as `owner-repo`.
-fn spec_board(repo: &str) -> Result<BoardId> {
+pub(crate) fn spec_board(repo: &str) -> Result<BoardId> {
     BoardId::parse(&repo.replace('/', "-"))
 }
 

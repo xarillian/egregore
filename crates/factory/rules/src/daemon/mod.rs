@@ -24,6 +24,7 @@ pub mod conflict_handover;
 pub mod effect;
 pub mod implementing_agent;
 pub mod issue_triage;
+pub mod lint_gate;
 pub mod merge_queue;
 pub mod reconciler;
 pub mod slots;
@@ -119,6 +120,27 @@ pub struct CiRepairCandidate {
     pub failed_at_epoch_secs: u64,
     pub attempt: u32,
     pub fingerprint: Fingerprint,
+    /// What the lints found, when the failed check is the `Lints` status.
+    pub lints: Option<FailedLints>,
+}
+
+/// What an agent repairing a failed `Lints` status is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedLints {
+    /// The status description, which names the failed lints.
+    pub description: String,
+    /// The lint report on the head, or `None` when there is none to use.
+    pub report: Option<String>,
+}
+
+impl FailedLints {
+    /// Returns the lint report, or else the status description and how to see the findings.
+    #[must_use]
+    pub fn findings(&self) -> String {
+        self.report
+            .clone()
+            .unwrap_or_else(|| format!("{}. Run `egregore lint` to see what each failed lint found.", self.description))
+    }
 }
 
 /// Returns the role a newly claimed issue in `repo` launches for: `spec` when its project runs the spec stage.

@@ -13,6 +13,8 @@ const DECISIONS_SECTION: &str = include_str!("prompts/decisions_prompt.md").trim
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_kickoff_prompt.md");
 const DAEMON_SPEC_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_spec_prompt.md");
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/ci_repair_prompt.md");
+const WORKFLOW_REPAIR_FAILURE: &str = include_str!("prompts/ci_repair_workflow_failure.md").trim_ascii_end();
+const LINT_REPAIR_FAILURE: &str = include_str!("prompts/ci_repair_lint_failure.md").trim_ascii_end();
 const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("prompts/comment_handover_prompt.md");
 const CONFLICT_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/conflict_repair_prompt.md");
 const DENIED_SPEC_SECTION: &str = include_str!("prompts/denied_spec_section.md").trim_ascii_end();
@@ -89,7 +91,13 @@ pub(crate) fn assemble_ci_repair_prompt(
     marker: &AgentMarker,
     logs: &[JobLog],
 ) -> String {
-    let failed_job_logs = if logs.is_empty() { String::new() } else { format!("\n\n{}", render_failed_job_logs(logs)) };
+    let (failure, inspect) = match &candidate.lints {
+        Some(lints) => (
+            fill(LINT_REPAIR_FAILURE, &[("run_url", &candidate.run_url), ("findings", &lints.findings())]),
+            "Read what each failed lint names",
+        ),
+        None => (workflow_failure(candidate, logs), "Inspect the workflow failure and repository checks locally"),
+    };
     fill(
         CI_REPAIR_PROMPT_TEMPLATE,
         &[
@@ -100,6 +108,17 @@ pub(crate) fn assemble_ci_repair_prompt(
             ("worktree", &worktree.display().to_string()),
             ("branch", &candidate.head_ref),
             ("head_sha", &candidate.head_sha),
+            ("failure", &failure),
+            ("inspect", inspect),
+        ],
+    )
+}
+
+fn workflow_failure(candidate: &CiRepairCandidate, logs: &[JobLog]) -> String {
+    let failed_job_logs = if logs.is_empty() { String::new() } else { format!("\n\n{}", render_failed_job_logs(logs)) };
+    fill(
+        WORKFLOW_REPAIR_FAILURE,
+        &[
             ("workflow_name", &candidate.workflow_name),
             ("run_url", &candidate.run_url),
             ("failed_job_logs", &failed_job_logs),
@@ -296,7 +315,7 @@ mod tests {
             "{prompt}"
         );
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
-        assert!(prompt.contains("review triage in CI judges them"), "{prompt}");
+        assert!(prompt.contains("runs them in its `Lints` job"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");
         assert!(
             prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-12 -->`."),

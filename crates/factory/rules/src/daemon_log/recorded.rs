@@ -393,6 +393,7 @@ impl DaemonEvent<'_> {
                     SkipReason::NoWriteAccess => format!("{} lacks write access", comment.author),
                     SkipReason::OwnComment => "the agent's own comment".to_owned(),
                     SkipReason::NotFactoryWork => "not the factory's work".to_owned(),
+                    SkipReason::LintReport => "the lint report".to_owned(),
                 };
                 let subject = match comment.target {
                     CommentTarget::PullRequest(number) => format!("PR {number}"),
@@ -425,6 +426,9 @@ impl DaemonEvent<'_> {
             Self::WorktreeRemoved { repo, branch, reason } => {
                 let why = reason.outcome().to_owned();
                 change(repo, (*branch).to_owned(), "worktree", "removed".to_owned(), Some(why))
+            }
+            Self::LintHoldPosted { repo, pr_number, description } => {
+                pr(repo, *pr_number, "lints", "put on the board".to_owned(), Some((*description).to_owned()))
             }
             Self::ProjectPaused { repo, failed_run_url } => {
                 let why = format!("default branch CI failed in {failed_run_url}");
