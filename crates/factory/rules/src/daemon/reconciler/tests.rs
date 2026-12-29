@@ -180,7 +180,7 @@ fn unmerged_close(number: u64, body: &str, head_ref: &str) -> ClosedPullRequest 
 }
 
 fn reopened(number: u64, body: &str) -> OpenPullRequest {
-    OpenPullRequest { ci: HeadCi::Passed, body: body.to_owned(), ..failed_pr(number, "feature") }
+    OpenPullRequest { body: body.to_owned(), ..open_pr(number, "feature", "main") }
 }
 
 struct ReturnWorld {
@@ -531,7 +531,6 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
         projects: vec![ProjectWorld {
             open_prs: Observed::Fresh(vec![OpenPullRequest {
                 mergeable: Mergeability::Unknown,
-                title: "Fix bug".to_owned(),
                 ci: HeadCi::Failed(CiFailure {
                     workflow_name: "CI".to_owned(),
                     run_url: "https://ci.example/12".to_owned(),
@@ -911,7 +910,6 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
 fn failed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
     OpenPullRequest {
         mergeable: Mergeability::Unknown,
-        title: format!("PR {number}"),
         ci: HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: format!("https://ci.example/{number}"),
@@ -1009,10 +1007,8 @@ fn lint_outcome(arrange: impl FnOnce(&mut ProjectWorld, &mut OpenPullRequest, &m
     let mut ledger = LedgerSnapshot::default();
     let open = OpenPullRequest {
         lints: failed_lints(),
-        ci: HeadCi::Passed,
-        mergeable: Mergeability::Clean,
         review_triage: Some(posted("success", "May merge on its own", CI_LOGIN)),
-        ..failed_pr(12, LINTED_BRANCH)
+        ..passed_pr(12, LINTED_BRANCH)
     };
     let mut pr = without_worktree(&green, open, &mut ledger);
     let checkout = Checkout {
@@ -1424,12 +1420,7 @@ const STACKED_WORKTREE: &str = "/repo/.agents/worktrees/issue-105";
 const RECORDED_BASE: &str = "egregore/issue-87";
 
 fn open_pr(number: u64, head_ref: &str, base_ref: &str) -> OpenPullRequest {
-    OpenPullRequest {
-        mergeable: Mergeability::Unknown,
-        title: format!("PR {number}"),
-        base_ref: base_ref.to_owned(),
-        ..passed_pr(number, head_ref)
-    }
+    OpenPullRequest { mergeable: Mergeability::Unknown, base_ref: base_ref.to_owned(), ..passed_pr(number, head_ref) }
 }
 
 fn managed(path: &str, branch: &str) -> WorktreeState {
@@ -1462,9 +1453,6 @@ fn stacked_world(current_base: &str, underneath: Option<BranchPullRequest>, agen
         agent.map(|status| term("t7", STACKED_WORKTREE, status, Some("claude"), Some(&green))).into_iter().collect();
     WorldSnapshot {
         projects: vec![ProjectWorld {
-            auto_merge: AutoMergeMode::Off,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
             open_prs: Observed::Fresh(vec![open_pr(105, STACKED_BRANCH, current_base)]),
             worktrees: Observed::Fresh(vec![managed(STACKED_WORKTREE, STACKED_BRANCH)]),
             checkouts: Observed::Fresh(vec![Checkout {
@@ -1650,9 +1638,6 @@ fn only_factory_pull_requests_based_on_another_open_factory_pull_request_are_rec
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
-            auto_merge: AutoMergeMode::Off,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
             open_prs: Observed::Fresh(vec![
                 open_pr(87, RECORDED_BASE, "main"),
                 open_pr(105, STACKED_BRANCH, RECORDED_BASE),
@@ -2291,7 +2276,7 @@ fn stage_guard_reverts_ready_moves_by_anyone_but_the_maintainer() {
 }
 
 fn github_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
-    ProjectWorld { tracker: TrackerKind::GitHub, ..plain_project(repo, issues) }
+    ProjectWorld { issues: Observed::Fresh(issues), ..empty_project(repo.clone()) }
 }
 
 fn triaged(intents: &[Intent]) -> Vec<&IssueId> {
@@ -2470,15 +2455,11 @@ fn dispatch_launches_a_github_todo_issue_only_once_it_passed_triage_in_the_pass(
 #[test]
 fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it() {
     // Setup
-    let pr = || OpenPullRequest { title: "Fix bug".to_owned(), ..passed_pr(12, "fix/bug") };
-    let project = |slug: &str, forge: crate::config::ForgeKind| {
-        let repo = repo(slug);
-        ProjectWorld {
-            forge,
-            tracker: TrackerKind::Forgejo,
-            open_prs: Observed::Fresh(vec![pr()]),
-            ..empty_project(repo.clone())
-        }
+    let project = |slug: &str, forge: crate::config::ForgeKind| ProjectWorld {
+        forge,
+        tracker: TrackerKind::Forgejo,
+        open_prs: Observed::Fresh(vec![passed_pr(12, "fix/bug")]),
+        ..empty_project(repo(slug))
     };
     let snapshot = WorldSnapshot {
         projects: vec![

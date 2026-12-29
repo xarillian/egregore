@@ -8,7 +8,7 @@ use crate::daemon::effect::{Effect, Intent, spec_review_request_key};
 use crate::daemon::reconciler::{Dispatch, Reconciler, SpecHandover, forecast_dispatch};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
-use crate::daemon::world::testing::{empty_project, passed_pr};
+use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, Observed, PassOverlay,
     ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
@@ -132,11 +132,7 @@ fn failure() -> CiFailure {
 }
 
 fn verdict(state: &str) -> StatusVerdict {
-    StatusVerdict {
-        state: state.to_owned(),
-        description: "Classifier held diff".to_owned(),
-        creator: Some("github-actions[bot]".to_owned()),
-    }
+    ci_verdict(state, "Classifier held diff")
 }
 
 /// Issue #5's pull request, which passed CI and review triage and merges cleanly.
@@ -1427,11 +1423,7 @@ fn a_review_triage_due_on_a_head_that_failed_ci_waits_for_a_resume_beside_what_h
 fn a_pull_request_that_lints_hold_waits_for_the_operator_and_not_for_a_resume() {
     // Setup
     let mut scene = Scene::with_pull_request(|pr| {
-        let held = StatusVerdict {
-            state: "pending".to_owned(),
-            description: "Held for the operator: comments".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
-        };
+        let held = ci_verdict("pending", "Held for the operator: comments");
         pr.lints = Some(CommitStatus { verdict: held, target_url: String::new(), created_at_epoch_secs: 900 });
     });
     scene.project.lints = LintRequirement::Required;

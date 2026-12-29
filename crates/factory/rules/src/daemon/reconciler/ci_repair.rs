@@ -86,8 +86,7 @@ fn repair_starts_at(ci: &CiConfig, failed: &FailedCheck) -> u64 {
 /// its head that a repair takes.
 ///
 /// A repair is due once the failure outlived the project's repair delay with no newer run, no agent works on the
-/// branch, and the head has attempts left, which failed lints and failed CI share. A failed review triage run is never
-/// repaired.
+/// branch, and the head has attempts left, which failed lints and failed CI share.
 pub(crate) fn ci_repair(
     world: &WorldView<'_>,
     project: &ProjectWorld,

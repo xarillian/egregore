@@ -6,7 +6,7 @@ use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFai
 use crate::daemon::comment_handover::branch_issue;
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::fingerprint::{Fingerprint, with_marker};
-use crate::ports::{Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId};
+use crate::ports::{Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
 /// Returns a GitHub project with a green default branch, no work, no merges, and no lints.
 pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
@@ -54,6 +54,15 @@ pub(crate) fn passed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         mergeable: Mergeability::Clean,
         approval: Approval::None,
         unresolved_threads: false,
+    }
+}
+
+/// Returns a verdict that GitHub Actions posted, which a GitHub project trusts.
+pub(crate) fn ci_verdict(state: &str, description: &str) -> StatusVerdict {
+    StatusVerdict {
+        state: state.to_owned(),
+        description: description.to_owned(),
+        creator: Some("github-actions[bot]".to_owned()),
     }
 }
 

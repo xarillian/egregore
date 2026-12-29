@@ -368,7 +368,9 @@ mod tests {
     use crate::config::TrackerKind;
     use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
-    use crate::daemon::world::testing::{branch_fingerprint, empty_project, fingerprint_factory_work, passed_pr};
+    use crate::daemon::world::testing::{
+        branch_fingerprint, ci_verdict, empty_project, fingerprint_factory_work, passed_pr,
+    };
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldDiff,
         WorldSnapshot, WorldView,
@@ -378,7 +380,7 @@ mod tests {
     use crate::labels::Priority;
     use crate::ports::{
         Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeldMessage, IssueId, OpenPullRequest,
-        RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
+        RepoId, TerminalActivity, TerminalInfo, WatchedTargets,
     };
     use crate::ports::{Mergeability, SpecReview};
 
@@ -400,11 +402,7 @@ mod tests {
     fn passing_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         OpenPullRequest {
             mergeable: Mergeability::Unknown,
-            review_triage: Some(StatusVerdict {
-                state: "success".to_owned(),
-                description: "Pass".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
-            }),
+            review_triage: Some(ci_verdict("success", "Pass")),
             ..passed_pr(number, head_ref)
         }
     }
