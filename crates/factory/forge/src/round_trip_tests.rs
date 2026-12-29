@@ -175,8 +175,8 @@ fn gitlab_keeps_only_reports_by_members_who_may_write_and_writes_statuses_in_its
 }
 
 /// Stages kept in memory, standing in for the ledger.
-#[derive(Default)]
-struct Stages(Mutex<BTreeMap<IssueId, Stage>>);
+#[derive(Debug, Default)]
+pub(crate) struct Stages(Mutex<BTreeMap<IssueId, Stage>>);
 
 impl StageStore for Stages {
     fn stages(&self, _: &RepoId, _: TrackerKind) -> Result<BTreeMap<IssueId, Stage>> {
