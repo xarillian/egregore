@@ -546,6 +546,12 @@ fn tracked_pull_request(pass_two_srv: Arc<AtomicBool>) -> std::io::Result<MockSe
     MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
+        ("GET", "/repos/acme/app/pulls/7") => {
+            (200, serde_json::json!({ "created_at": "2026-12-07T00:00:00Z" }).to_string())
+        }
+        ("GET", p) if p.starts_with("/repos/acme/app/actions/runs?branch=feat%2F7&") => {
+            (200, serde_json::json!({ "workflow_runs": [] }).to_string())
+        }
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             let is_two = pass_two_srv.load(Ordering::Relaxed);

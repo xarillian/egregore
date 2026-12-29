@@ -29,7 +29,8 @@ use crate::ports::{
 
 use super::{
     BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, LintHolds, Reconciler,
-    ResumeStopped, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
+    ResumeStopped, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WaitingRepair, WorktreeCleanup,
+    forecast_dispatch, waiting_repairs,
 };
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
@@ -2615,4 +2616,62 @@ fn each_agent_with_an_open_stop_request_is_told_to_continue_and_no_other() {
         })
         .collect();
     assert_eq!(told, [("t-asked", CONTINUE_MESSAGE.to_owned())]);
+}
+
+/// Returns a world at 1000 whose pull request failed CI at 900, so the delay after that failure ends at 1500.
+fn young_failure(change: impl FnOnce(&mut CiFailure, &mut ProjectWorld)) -> SlotWorld {
+    let mut project = slot_project(HeadCi::Unfinished, Vec::new());
+    let mut failure = CiFailure {
+        workflow_name: "CI".to_owned(),
+        run_url: "https://ci.example/50".to_owned(),
+        run_id: None,
+        failed_at_epoch_secs: 900,
+        has_newer_run: false,
+    };
+    change(&mut failure, &mut project);
+    if let Observed::Fresh(open_prs) = &mut project.open_prs {
+        open_prs[0].ci = HeadCi::Failed(failure);
+    }
+    SlotWorld::new(claude_slots(1), project, Vec::new())
+}
+
+#[test]
+fn a_young_failure_is_repaired_once_the_failures_in_a_row_outlived_the_delay() {
+    // Setup
+    let first_failure = young_failure(|_, _| {});
+    let second_failure = young_failure(|_, project| {
+        project.failing_since = Observed::Fresh(BTreeMap::from([(50, 400)]));
+    });
+
+    // Execute
+    let after_one = (first_failure.run(&CiRepair).len(), waiting_repairs(&first_failure.view()));
+    let after_two = (second_failure.run(&CiRepair).len(), waiting_repairs(&second_failure.view()));
+
+    // Assert
+    let waiting = WaitingRepair {
+        repo: repo("acme/green"),
+        pr_number: 50,
+        head_sha: "sha-50".to_owned(),
+        workflow_name: "CI".to_owned(),
+        failing_since_epoch_secs: 900,
+        starts_at: 1_500,
+    };
+    assert_eq!(after_one, (0, vec![waiting]));
+    assert_eq!(after_two, (1, Vec::new()));
+}
+
+#[test]
+fn an_unfinished_run_holds_the_repair_however_long_the_workflow_has_been_failing() {
+    // Setup
+    let world = young_failure(|failure, project| {
+        failure.has_newer_run = true;
+        project.failing_since = Observed::Fresh(BTreeMap::from([(50, 100)]));
+    });
+
+    // Execute
+    let intents = world.run(&CiRepair);
+
+    // Assert
+    assert_eq!(intents, []);
+    assert_eq!(waiting_repairs(&world.view()), []);
 }

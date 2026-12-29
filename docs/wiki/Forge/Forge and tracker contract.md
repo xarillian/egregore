@@ -28,6 +28,14 @@ GitHub links a pull request only to `pull_request_review` runs. `workflow_run` a
 
 GitLab runs triage in `.gitlab-ci.yml` pipelines, and Egregore does not read their jobs yet, so the GitLab adapter lists no failed triage runs.
 
+For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_runs` lists the runs of one workflow that passed or failed on a pull request, on any head:
+
+| Forge | Request | Runs kept |
+|---|---|---|
+| GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={head}&created=>={opened}&per_page=100`, after `GET /repos/{owner}/{repo}/pulls/{number}` for the opening time | Those of the named workflow whose head repository is this one |
+| GitLab | `GET /projects/{id}/merge_requests/{iid}/pipelines?per_page=100` | All, since a pipeline counts as the one workflow `CI` |
+| Forgejo | `GET /repos/{owner}/{repo}/actions/runs?event=pull_request&limit=50` | Those whose payload names the pull request, except triage. A run has no end time, so its creation time stands for it |
+
 ## Stage
 
 Each issue has exactly one stage: `Triage`, `UnderSpecified`, `Ready`, `InProgress`, `InReview`, or `Closed`.

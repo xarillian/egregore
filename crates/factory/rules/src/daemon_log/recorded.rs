@@ -5,6 +5,7 @@ use egregore_contracts::{AEON_TERMINAL_NAME, LogTone};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
+use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, Work};
 use crate::daemon::world::LabelSubject;
@@ -357,6 +358,12 @@ impl DaemonEvent<'_> {
             Self::RepairMessaged { repo, pr_number, terminal, workflow_name, failed_run_url } => {
                 let run = if failed_run_url.is_empty() { String::new() } else { format!(" in {failed_run_url}") };
                 told(repo, *pr_number, format!("{workflow_name} failed{run}"), terminal)
+            }
+            Self::RepairWaiting { repair } => {
+                let WaitingRepair { workflow_name, failing_since_epoch_secs, starts_at, .. } = repair;
+                let until = format!("waits until {}", local_time(*starts_at));
+                let why = format!("{workflow_name} failing since {}", local_time(*failing_since_epoch_secs));
+                pr(&repair.repo, repair.pr_number, "CI repair", until, Some(why))
             }
             Self::VerdictHandedOver { repo, pr_number, terminal, verdict } => {
                 told(repo, *pr_number, format!("review triage is {}", verdict.describe()), terminal)

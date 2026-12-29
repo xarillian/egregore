@@ -6,7 +6,8 @@ use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     BranchRuleset, Bypasser, CiFailure, CodeLocation, CommentKind, CommentTarget, CommitStatus, FailedTriageRun,
-    ForgeComment, HeadCi, LabelActor, LabelChangeKind, Mergeability, PullRequestOrigin, RequiredCheck, StatusVerdict,
+    FinishedRun, ForgeComment, HeadCi, LabelActor, LabelChangeKind, Mergeability, PullRequestOrigin, RepoId,
+    RequiredCheck, RunOutcome, StatusVerdict,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::{REVIEW_TRIAGE, TRIAGE_WORKFLOW_NAME};
@@ -499,6 +500,54 @@ pub(super) struct RestWorkflowRun {
     pub(super) html_url: String,
     pub(super) conclusion: Option<String>,
     pub(super) created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestCreatedAt {
+    pub(super) created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestBranchRuns {
+    pub(super) workflow_runs: Vec<RestBranchRun>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestBranchRun {
+    pub(super) name: Option<String>,
+    pub(super) html_url: String,
+    pub(super) conclusion: Option<String>,
+    pub(super) created_at: String,
+    pub(super) updated_at: String,
+    /// `null` when the fork behind the run was deleted.
+    pub(super) head_repository: Option<RestRepoName>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestRepoName {
+    pub(super) full_name: String,
+}
+
+impl RestBranchRun {
+    /// Returns whether the run's branch lives in `repo`, since a fork can use the same branch name.
+    pub(super) fn is_from(&self, repo: &RepoId) -> bool {
+        self.head_repository.as_ref().is_some_and(|head| head.full_name.eq_ignore_ascii_case(&repo.to_string()))
+    }
+
+    /// Returns the run when it passed or failed, and `None` when it ended another way or still runs.
+    pub(super) fn finished_run(&self) -> Result<Option<FinishedRun>> {
+        let outcome = match self.conclusion.as_deref() {
+            Some("success") => RunOutcome::Passed,
+            Some("failure") => RunOutcome::Failed,
+            Some(_) | None => return Ok(None),
+        };
+        let run = format!("workflow run {}", self.html_url);
+        Ok(Some(FinishedRun {
+            outcome,
+            created_at_epoch_secs: crate::http::forge_epoch_secs(&run, &self.created_at)?,
+            finished_at_epoch_secs: crate::http::forge_epoch_secs(&run, &self.updated_at)?,
+        }))
+    }
 }
 
 #[derive(Debug, Deserialize)]

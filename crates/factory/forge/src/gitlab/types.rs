@@ -6,7 +6,8 @@ use egregore_factory_rules::labels::EgregoreLabel;
 
 use crate::http::encode_path_segment;
 use egregore_factory_rules::ports::{
-    CodeLocation, CommentKind, CommentTarget, CommitStatus, Mergeability, PrReview, PullRequestOrigin, StatusVerdict,
+    CodeLocation, CommentKind, CommentTarget, CommitStatus, FinishedRun, Mergeability, PrReview, PullRequestOrigin,
+    RunOutcome, StatusVerdict,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
@@ -444,6 +445,31 @@ pub(super) struct GitLabPipeline {
     pub(super) web_url: String,
     pub(super) created_at: String,
     pub(super) updated_at: Option<String>,
+}
+
+impl GitLabPipeline {
+    /// Returns when the pipeline last changed, which is when it ended for one that ended.
+    pub(super) fn finished_at_epoch_secs(&self) -> Result<u64> {
+        self.epoch_secs(self.updated_at.as_deref().unwrap_or(&self.created_at))
+    }
+
+    /// Returns the pipeline when it passed or failed, and `None` when it ended another way or still runs.
+    pub(super) fn finished_run(&self) -> Result<Option<FinishedRun>> {
+        let outcome = match self.status.as_str() {
+            "success" => RunOutcome::Passed,
+            "failed" => RunOutcome::Failed,
+            _ => return Ok(None),
+        };
+        Ok(Some(FinishedRun {
+            outcome,
+            created_at_epoch_secs: self.epoch_secs(&self.created_at)?,
+            finished_at_epoch_secs: self.finished_at_epoch_secs()?,
+        }))
+    }
+
+    fn epoch_secs(&self, at: &str) -> Result<u64> {
+        crate::http::forge_epoch_secs(&format_args!("pipeline {}", self.web_url), at)
+    }
 }
 
 #[derive(Debug, Deserialize)]

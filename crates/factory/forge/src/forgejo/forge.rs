@@ -10,8 +10,9 @@ use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
     ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
-    FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest, PrReview,
-    PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment, RequiredCheck, StatusVerdict, WatchedTargets,
+    FailedTriageRun, FinishedRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest,
+    PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment, RequiredCheck, StatusVerdict,
+    WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
@@ -137,6 +138,16 @@ impl CodeForge for ForgejoAdapter {
             .filter(|run| run.conclusion().is_some() && !run.is_triage_run())
             .max_by_key(ForgejoActionRun::created_epoch_secs);
         Ok(latest.filter(|run| run.conclusion() != Some("success")).and_then(|run| run.html_url))
+    }
+
+    /// Reads every pull request's runs, because Forgejo cannot filter them by pull request. A run does not carry its
+    /// workflow's name, so every run other than triage counts as the one workflow that `head_ci` names.
+    fn finished_workflow_runs(&self, pr: &OpenPullRequest, _workflow_name: &str) -> Result<Vec<FinishedRun>> {
+        self.pull_request_runs()?
+            .iter()
+            .filter(|run| run.pull_request_number() == Some(pr.number) && !run.is_triage_run())
+            .filter_map(|run| run.finished_run().transpose())
+            .collect()
     }
 
     fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
@@ -463,14 +474,8 @@ impl ForgejoAdapter {
 
     fn head_ci(&self, sha: &str) -> Result<HeadCi> {
         // Forgejo's `head_sha` filter does not match a pull request run's commit, so filter here.
-        let runs = self
-            .rest_get_optional::<ForgejoActionRuns>(&format!(
-                "{}/actions/runs?event=pull_request&limit={PAGE_SIZE}",
-                self.encoded_repo()
-            ))?
-            .unwrap_or_default();
-        let mine: Vec<&ForgejoActionRun> =
-            runs.workflow_runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
+        let runs = self.pull_request_runs()?;
+        let mine: Vec<&ForgejoActionRun> = runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
         let completed =
             mine.iter().filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs()).copied();
         let unfinished =

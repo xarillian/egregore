@@ -574,6 +574,22 @@ fn a_red_head_gives_when_its_repair_starts_and_is_fixing_ci_from_then_on() {
 }
 
 #[test]
+fn a_red_head_whose_earlier_head_failed_too_counts_the_repair_delay_from_the_first_failure() {
+    // Setup
+    let mut scene = Scene::red();
+    scene.project.ci.repair_delay_minutes = 10;
+    scene.project.failing_since = Observed::Fresh(BTreeMap::from([(50, 40)]));
+
+    // Execute
+    let before = scene.state_at(639).expect("state");
+    let after = scene.state_at(640).expect("state");
+
+    // Assert
+    assert_eq!(before, at(Step::PullRequest, [Condition::CiRepairDelay { starts_at: 640 }]));
+    assert_eq!(after, at(Step::PullRequest, [Condition::FixingCi]));
+}
+
+#[test]
 fn a_red_head_with_no_attempts_left_waits_on_the_operator() {
     let mut scene = Scene::red();
     let attempts = scene.project.ci.max_repair_attempts;

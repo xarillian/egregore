@@ -3,7 +3,8 @@
 use serde::Deserialize;
 
 use egregore_factory_rules::ports::{
-    CodeLocation, CommentKind, CommentTarget, CommitStatus, PrReview, PullRequestOrigin, StatusVerdict,
+    CodeLocation, CommentKind, CommentTarget, CommitStatus, FinishedRun, PrReview, PullRequestOrigin, RunOutcome,
+    StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::TRIAGE_WORKFLOW_NAME;
 
@@ -315,6 +316,19 @@ impl ForgejoActionRun {
 
     pub(super) fn created_epoch_secs(&self) -> u64 {
         self.created.as_deref().and_then(crate::http::parse_rfc3339_epoch_secs).unwrap_or(0)
+    }
+
+    /// Returns the run when it passed or failed, and `None` when it was cancelled or still runs. The run carries no end
+    /// time, so its creation time stands for both.
+    pub(super) fn finished_run(&self) -> Result<Option<FinishedRun>, egregore_factory_rules::error::Error> {
+        let outcome = match self.conclusion() {
+            Some("success") => RunOutcome::Passed,
+            Some("failure") => RunOutcome::Failed,
+            Some(_) | None => return Ok(None),
+        };
+        let created = self.created.as_deref().unwrap_or_default();
+        let created_at_epoch_secs = forge_epoch_secs(&format_args!("workflow run {}", self.id), created)?;
+        Ok(Some(FinishedRun { outcome, created_at_epoch_secs, finished_at_epoch_secs: created_at_epoch_secs }))
     }
 
     pub(super) fn is_triage_run(&self) -> bool {

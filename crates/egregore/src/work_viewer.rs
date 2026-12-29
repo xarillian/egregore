@@ -220,6 +220,7 @@ mod tests {
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
             triage_statuses: Observed::Skipped,
+            failing_since: Observed::Skipped,
             lints: LintRequirement::NotRequired,
             lint_reports: Observed::Skipped,
         }
