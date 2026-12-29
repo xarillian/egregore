@@ -320,6 +320,18 @@ fn claude_full() -> HoldReason {
 const ONE_SLOT: &str = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"sonnet\"\n";
 
 #[test]
+fn each_step_is_named_by_the_words_status_shows_and_the_ledger_stores() {
+    // Setup
+    let steps = [Step::Queued, Step::Spec, Step::SpecReview, Step::Implementation, Step::PullRequest, Step::Merged];
+
+    // Execute
+    let words = steps.map(Step::as_str);
+
+    // Assert
+    assert_eq!(words, ["queued", "spec", "spec review", "implementation", "pull request", "merged"]);
+}
+
+#[test]
 fn a_queued_issue_that_nothing_holds_has_no_conditions() {
     assert_eq!(Scene::queued().state(), at(Step::Queued, []));
 }

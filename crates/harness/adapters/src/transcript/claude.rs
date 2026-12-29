@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource};
+use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsage, ToolOutcome, TranscriptSource};
 
 use super::{last_title, str_at, text_event, text_of_value, tokens_at};
 
@@ -126,6 +126,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                     call_id: id,
                     content: input,
                     at: at.to_owned(),
+                    outcome: None,
                 });
             }
             "tool_result" => {
@@ -137,12 +138,19 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
                     call_id,
                     content: text,
                     at: at.to_owned(),
+                    outcome: Some(outcome(block)),
                 });
             }
             _ => {}
         }
     }
     out
+}
+
+/// Returns how the call of a `tool_result` block ended. Claude Code leaves `is_error` out of a result that succeeded.
+fn outcome(block: &serde_json::Value) -> ToolOutcome {
+    let failed = block.get("is_error").and_then(serde_json::Value::as_bool) == Some(true);
+    if failed { ToolOutcome::Failed } else { ToolOutcome::Succeeded }
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +172,7 @@ fn spoken_text(role: &str, origin: MessageOrigin, text: &str, at: &str) -> Vec<N
             call_id: None,
             content: text.to_owned(),
             at: at.to_owned(),
+            outcome: None,
         }];
     }
     text_event("harness", text, at)
@@ -338,5 +347,26 @@ mod tests {
 
         // Assert
         assert_eq!(found, (true, true, true, false));
+    }
+
+    #[test]
+    fn a_tool_result_failed_only_when_claude_code_marks_it_as_an_error() {
+        // Setup
+        let record = serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-12-17T10:00:00Z",
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "8", "content": "ran" },
+                { "type": "tool_result", "tool_use_id": "9", "content": "ran", "is_error": false },
+                { "type": "tool_result", "tool_use_id": "10", "content": "exit 1", "is_error": true }
+            ] }
+        });
+
+        // Execute
+        let outcomes: Vec<Option<ToolOutcome>> = events(&record).iter().map(|event| event.outcome).collect();
+
+        // Assert
+        let (succeeded, failed) = (Some(ToolOutcome::Succeeded), Some(ToolOutcome::Failed));
+        assert_eq!(outcomes, [succeeded, succeeded, failed]);
     }
 }
