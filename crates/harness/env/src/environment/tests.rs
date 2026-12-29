@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use egregore_contracts::model_attribution::ModelAttribution;
 use egregore_harness_core::environment::{
-    ClaudeEnvironment, CodeIntelligence, DeclaredEnvironment as RoleEnvironment, EmbeddedSkill, EmbeddedSkillFile,
-    EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
+    ClaudeEnvironment, CodeIntelligence, Compaction, DeclaredEnvironment as RoleEnvironment, EmbeddedSkill,
+    EmbeddedSkillFile, EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
 };
 use egregore_harness_core::{HarnessKind as Harness, HookEvent};
 
@@ -90,6 +90,7 @@ fn environment_spec(role: Role, repo_root: Option<PathBuf>, declared: RoleEnviro
         },
         code_intelligence: if role == Role::Aeon { CodeIntelligence::Disabled } else { CodeIntelligence::Enabled },
         subagents: Subagents::Herdr,
+        compaction: Compaction::At(400_000),
         limits: None,
     }
 }
@@ -500,6 +501,25 @@ fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
     assert!(!instructions.contains("Crate boundaries"), "{instructions}");
     assert_eq!(json(&dir.join("config/mcp_config.json")), serde_json::json!({ "mcpServers": {} }));
     assert!(fs::symlink_metadata(dir.join("antigravity-cli")).expect("state").file_type().is_symlink());
+}
+
+#[test]
+fn antigravity_is_told_to_compact_at_the_agents_limit_or_at_the_models_window() {
+    // Setup
+    let fixture = Fixture::new();
+    let cases = [(Compaction::At(250_000), "250000"), (Compaction::AtModelWindow, "100%")];
+
+    for (compaction, expected) in cases {
+        let mut spec = fixture.restricted();
+        spec.compaction = compaction;
+
+        // Execute
+        let (launch, _) = fixture.build(&spec, Harness::Antigravity);
+
+        // Assert
+        let setting = format!("AGY_CLI_AUTO_COMPACT_OVERRIDE={expected}");
+        assert!(launch.prefix.contains(&setting), "{:?}", launch.prefix);
+    }
 }
 
 #[test]

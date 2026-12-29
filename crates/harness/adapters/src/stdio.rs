@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use egregore_contracts::error::Result;
+use egregore_harness_core::HarnessKind;
 use egregore_harness_core::stdio::{StdioCodec, StdioLaunchSpec, TurnOutcome, TurnUsage, WorkerEvent};
-use egregore_harness_core::{COMPACT_AT_TOKENS, HarnessKind};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
 use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, wrap_with_identity};
 
@@ -70,7 +70,7 @@ fn claude_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment) -> V
         "--permission-mode".to_owned(),
         mode.to_owned(),
         "--autocompact".to_owned(),
-        COMPACT_AT_TOKENS.to_string(),
+        spec.environment.compaction.claude_autocompact(),
     ]);
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
@@ -188,11 +188,14 @@ fn decode_claude_system(doc: &Value) -> Vec<WorkerEvent> {
     let Some(session_id) = non_empty_str(doc.get("session_id")) else {
         return Vec::new();
     };
-    if subtype == "init" || subtype.is_empty() {
-        vec![WorkerEvent::SessionStarted { session_id: session_id.to_owned() }]
-    } else {
-        Vec::new()
+    if subtype != "init" && !subtype.is_empty() {
+        return Vec::new();
     }
+    let mut events = vec![WorkerEvent::SessionStarted { session_id: session_id.to_owned() }];
+    if let Some(model) = non_empty_str(doc.get("model")) {
+        events.push(WorkerEvent::ModelStarted { model: model.to_owned() });
+    }
+    events
 }
 
 fn decode_claude_assistant(doc: &Value) -> Vec<WorkerEvent> {
@@ -217,7 +220,10 @@ fn decode_claude_assistant(doc: &Value) -> Vec<WorkerEvent> {
             }
         }
     }
+    // A subagent's usage says nothing about the session's own context.
+    let own = doc.get("parent_tool_use_id").is_none_or(Value::is_null);
     if let Some(usage) = message.get("usage").map(parse_claude_usage)
+        && own
         && !usage.is_empty()
     {
         events.push(WorkerEvent::Usage { usage });
@@ -261,7 +267,17 @@ fn decode_claude_result(doc: &Value) -> Vec<WorkerEvent> {
     } else {
         TurnOutcome::Success
     };
-    vec![WorkerEvent::TurnCompleted { session_id, final_text, usage, cost_microusd, outcome, error_text }]
+    let mut events: Vec<WorkerEvent> = claude_context_windows(doc).collect();
+    events.push(WorkerEvent::TurnCompleted { session_id, final_text, usage, cost_microusd, outcome, error_text });
+    events
+}
+
+/// Returns the context window of each model that the turn ran, from the `result` frame's `modelUsage`.
+fn claude_context_windows(doc: &Value) -> impl Iterator<Item = WorkerEvent> + '_ {
+    doc.get("modelUsage").and_then(Value::as_object).into_iter().flatten().filter_map(|(model, usage)| {
+        let tokens = usage.get("contextWindow").and_then(Value::as_u64)?;
+        Some(WorkerEvent::ContextWindow { model: model.clone(), tokens })
+    })
 }
 
 fn parse_claude_usage(val: &Value) -> TurnUsage {
@@ -357,7 +373,9 @@ fn decode_agy_result(doc: &Value) -> Vec<WorkerEvent> {
     };
     let error_text = match outcome {
         TurnOutcome::Success => None,
-        TurnOutcome::Error | TurnOutcome::RateLimited => Some(error.unwrap_or_else(|| status.to_owned())),
+        TurnOutcome::Error | TurnOutcome::RateLimited | TurnOutcome::Refused => {
+            Some(error.unwrap_or_else(|| status.to_owned()))
+        }
     };
     vec![WorkerEvent::TurnCompleted { session_id, final_text, usage, cost_microusd: 0, outcome, error_text }]
 }
@@ -434,9 +452,23 @@ fn decode_pi_response(doc: &Value) -> Vec<WorkerEvent> {
     if command == "get_state"
         && let Some(session_id) = non_empty_str(doc.pointer("/data/sessionId"))
     {
-        return vec![WorkerEvent::SessionStarted { session_id: session_id.to_owned() }];
+        let mut events = vec![WorkerEvent::SessionStarted { session_id: session_id.to_owned() }];
+        events.extend(pi_model_events(doc));
+        return events;
     }
     Vec::new()
+}
+
+/// Returns the session's model and its context window, from a `get_state` response.
+fn pi_model_events(doc: &Value) -> Vec<WorkerEvent> {
+    let Some(model) = non_empty_str(doc.pointer("/data/model/id")) else {
+        return Vec::new();
+    };
+    let mut events = vec![WorkerEvent::ModelStarted { model: model.to_owned() }];
+    if let Some(tokens) = doc.pointer("/data/model/contextWindow").and_then(Value::as_u64) {
+        events.push(WorkerEvent::ContextWindow { model: model.to_owned(), tokens });
+    }
+    events
 }
 
 fn decode_pi_message_update(doc: &Value) -> Vec<WorkerEvent> {
@@ -554,7 +586,7 @@ mod tests {
 
     use egregore_contracts::model_attribution::ModelAttribution;
     use egregore_harness_core::environment::{
-        CodeIntelligence, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
+        CodeIntelligence, Compaction, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
     use egregore_harness_core::stdio::{
         StdioCodec, StdioConfinement, StdioLaunchSpec, TurnOutcome, TurnUsage, WorkerEvent,
@@ -586,6 +618,7 @@ mod tests {
                 removed_tools: ToolRestrictions::default(),
                 code_intelligence: CodeIntelligence::Disabled,
                 subagents: Subagents::Unavailable,
+                compaction: Compaction::At(400_000),
                 limits: None,
             },
             resume_session_id: Some("sess-42".to_owned()),
@@ -676,6 +709,74 @@ mod tests {
         assert!(cmd.windows(2).any(|w| w == ["--session", "sess-42"]));
         assert!(cmd.iter().any(|w| w == "--offline"));
         assert!(cmd.windows(2).any(|w| w == ["--tools", "read,grep,find,ls,bash"]));
+    }
+
+    #[test]
+    fn claude_stdio_command_says_where_claude_compacts() {
+        // Setup
+        let spec = |compaction| {
+            let mut spec = sample_spec(HarnessKind::Claude);
+            spec.environment.compaction = compaction;
+            spec
+        };
+        let cases = [(Compaction::At(250_000), "250000"), (Compaction::AtModelWindow, "1000000")];
+
+        for (compaction, expected) in cases {
+            // Execute
+            let claude = claude_stdio_command(&spec(compaction), &LaunchEnvironment::default());
+
+            // Assert
+            assert!(claude.windows(2).any(|w| w == ["--autocompact", expected]), "{claude:?}");
+        }
+    }
+
+    #[test]
+    fn claude_codec_reports_the_sessions_model_and_each_models_window_but_not_a_subagents_usage() {
+        // Setup
+        let codec = ClaudeStdioCodec;
+        let init = r#"{"type":"system","subtype":"init","session_id":"c-1","model":"claude-sonnet-5-6"}"#;
+        let subagent = r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[],"usage":{"input_tokens":900000,"output_tokens":5}}}"#;
+        let result = r#"{"type":"result","subtype":"success","session_id":"c-1","result":"Done","modelUsage":{"claude-haiku-5-5":{"inputTokens":2,"contextWindow":200000},"claude-sonnet-5-6":{"inputTokens":4,"contextWindow":1000000}}}"#;
+
+        let notice = r#"{"type":"system","subtype":"compact_boundary","session_id":"c-1","model":"claude-sonnet-5-6"}"#;
+
+        // Execute
+        let init_events = codec.decode_line(init);
+        let notice_events = codec.decode_line(notice);
+        let subagent_events = codec.decode_line(subagent);
+        let result_events = codec.decode_line(result);
+
+        // Assert
+        assert_eq!(init_events[1], WorkerEvent::ModelStarted { model: "claude-sonnet-5-6".to_owned() });
+        assert!(notice_events.is_empty(), "only an init frame starts a session: {notice_events:?}");
+        assert!(subagent_events.is_empty(), "{subagent_events:?}");
+        assert_eq!(
+            result_events[..2],
+            [
+                WorkerEvent::ContextWindow { model: "claude-haiku-5-5".to_owned(), tokens: 200_000 },
+                WorkerEvent::ContextWindow { model: "claude-sonnet-5-6".to_owned(), tokens: 1_000_000 },
+            ]
+        );
+        assert!(matches!(result_events[2], WorkerEvent::TurnCompleted { .. }), "{result_events:?}");
+    }
+
+    #[test]
+    fn pi_codec_reports_the_sessions_model_and_window_from_its_state() {
+        // Setup
+        let state = r#"{"id":"init","type":"response","command":"get_state","success":true,"data":{"sessionId":"pi-78","model":{"id":"gpt-6-sol","provider":"openai-codex","contextWindow":272000}}}"#;
+
+        // Execute
+        let events = PiStdioCodec.decode_line(state);
+
+        // Assert
+        assert_eq!(
+            events,
+            [
+                WorkerEvent::SessionStarted { session_id: "pi-78".to_owned() },
+                WorkerEvent::ModelStarted { model: "gpt-6-sol".to_owned() },
+                WorkerEvent::ContextWindow { model: "gpt-6-sol".to_owned(), tokens: 272_000 },
+            ]
+        );
     }
 
     #[test]

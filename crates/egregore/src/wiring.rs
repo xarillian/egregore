@@ -8,6 +8,7 @@ use std::slice;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use egregore_contracts::ContextLimit;
 use egregore_factory_classify::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
 use egregore_factory_classify::jev::JevAdapter;
@@ -30,6 +31,7 @@ use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::daemon::OwnedProject;
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_harness_adapters::launch::build_command;
+use egregore_harness_core::HarnessKind;
 use egregore_harness_core::launch::LaunchSpec;
 use egregore_harness_env::environment::Machine;
 use egregore_harness_env::identity::{
@@ -40,6 +42,7 @@ use egregore_harness_env::usage_limit::{looks_rate_limited, usage_limit_on_scree
 use egregore_swarm_runtime::email::ResendEmailAdapter;
 use egregore_swarm_runtime::git::LocalGit;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
+use egregore_swarm_runtime::pi_catalog::require_model_window;
 use jiff::tz::TimeZone;
 
 use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_secret, secret};
@@ -225,13 +228,24 @@ fn require_linear_maintainers(loaded: &[LoadedProject]) -> Result<()> {
 pub(crate) struct StandardHarnessBuilder {
     identity: AgentIdentityConfig,
     zone: TimeZone,
+    /// The `pi` that lists each model's context window.
+    pi_bin: String,
     /// What each agent and aeon it launches is told about its limits.
     limits: Option<String>,
 }
 
 impl StandardHarnessBuilder {
     pub(crate) fn new(identity: AgentIdentityConfig) -> Self {
-        Self { identity, zone: TimeZone::system(), limits: None }
+        Self { identity, zone: TimeZone::system(), pi_bin: "pi".to_owned(), limits: None }
+    }
+
+    /// Refuses a pi launch whose written limit is above its model's window. The Strata launcher runs first, so pi
+    /// already lists a Strata model here.
+    fn require_pi_window(&self, harness: &str, model: &str, limit: &ContextLimit) -> Result<()> {
+        match HarnessKind::named(harness) {
+            Some(HarnessKind::Pi) => require_model_window(&self.pi_bin, limit, model),
+            Some(HarnessKind::Claude | HarnessKind::Antigravity) | None => Ok(()),
+        }
     }
 
     fn with_limits(mut self, limits: Option<String>) -> Self {
@@ -261,10 +275,12 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
     fn build_agent_command(&self, spec: &egregore_factory_rules::ports::AgentLaunchSpec) -> Result<Vec<String>> {
         // Point git at the repository's hooks from here, since the agent's sandbox sees `.git/config` read-only.
         egregore_harness_env::guardrails::run_start(&spec.worktree)?;
+        self.require_pi_window(&spec.harness, &spec.model, &spec.context_limit)?;
         build_command(&self.agent_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
     }
 
     fn build_aeon_command(&self, spec: &egregore_factory_rules::ports::AeonLaunchSpec) -> Result<Vec<String>> {
+        self.require_pi_window(&spec.harness, &spec.model, &spec.context_limit)?;
         build_command(&self.aeon_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
     }
 
@@ -554,17 +570,85 @@ pub(crate) fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDeliver
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
 
+    use egregore_contracts::ContextLimit;
+    use egregore_contracts::fingerprint::Fingerprint;
     use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::daemon::DaemonConfig;
-    use egregore_factory_rules::ports::RepoId;
+    use egregore_factory_rules::environment::AgentEnvironment;
+    use egregore_factory_rules::ports::{
+        AeonLaunchSpec, AgentLaunchSpec, AgentWork, HarnessCommandBuilder as _, IssueId, RepoId,
+    };
+    use egregore_harness_env::identity::AgentIdentityConfig;
+    use egregore_test_support::write_executable;
 
-    use super::reconnect_project;
+    use super::{StandardHarnessBuilder, reconnect_project};
+
+    #[test]
+    fn a_pi_agent_and_a_pi_aeon_with_a_limit_above_their_models_window_get_no_command() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-wiring-pi-window-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let pi = dir.join("pi");
+        write_executable(
+            &pi,
+            "#!/bin/sh\nread -r request\nprintf '%s\\n' '{\"command\":\"get_available_models\",\"data\":{\"models\":[\
+             {\"provider\":\"local\",\"id\":\"qwen\",\"contextWindow\":200000}]}}'\n",
+        )
+        .expect("write fake pi");
+        let builder = StandardHarnessBuilder {
+            pi_bin: pi.display().to_string(),
+            ..StandardHarnessBuilder::new(AgentIdentityConfig::Untouched)
+        };
+        let context_limit = ContextLimit::Set { tokens: 300_000, key: "harnesses.pi.context_limit".to_owned() };
+        let environment = AgentEnvironment::aeon_outside_projects(&BTreeMap::new()).to_environment_bundle();
+        let agent = AgentLaunchSpec {
+            name: "sigil".to_owned(),
+            title: "#9: Work".to_owned(),
+            heading: "(#9) Work".to_owned(),
+            repo: RepoId::parse("acme/widgets").expect("repo"),
+            harness: "pi".to_owned(),
+            model: "local/qwen".to_owned(),
+            effort: String::new(),
+            context_limit: context_limit.clone(),
+            work: AgentWork::Implement(IssueId::GitHub(9)).to_work_ref(),
+            worktree: dir.clone(),
+            branch: "egregore/issue-9".to_owned(),
+            prompt: "go".to_owned(),
+            cargo_target_dir: None,
+            environment: environment.clone(),
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+        };
+        let aeon = AeonLaunchSpec {
+            name: "aeon".to_owned(),
+            heading: "aeon".to_owned(),
+            harness: "pi".to_owned(),
+            model: "local/qwen".to_owned(),
+            mode: None,
+            effort: String::new(),
+            context_limit,
+            cwd: dir.clone(),
+            prompt: "watch".to_owned(),
+            environment,
+        };
+
+        // Execute
+        let refusals = [builder.build_agent_command(&agent), builder.build_aeon_command(&aeon)];
+
+        // Assert
+        for refusal in refusals {
+            let refusal = refusal.expect_err("limit above the window").to_string();
+            assert!(refusal.contains("harnesses.pi.context_limit is 300000"), "{refusal}");
+        }
+        drop(std::fs::remove_dir_all(&dir));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn a_spec_agent_an_implementing_agent_and_the_aeon_are_each_told_the_limits_they_share() {
+        use egregore_contracts::ContextLimit;
         use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
         use egregore_factory_rules::fingerprint::Fingerprint;
         use egregore_factory_rules::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, IssueId};
@@ -603,6 +687,7 @@ mod tests {
             prompt: "Do #605".to_owned(),
             cargo_target_dir: None,
             environment: environment(role),
+            context_limit: ContextLimit::Default,
             fingerprint: Fingerprint::parse("servitor-abc123").expect("fingerprint"),
         };
         let aeon = AeonLaunchSpec {
@@ -615,6 +700,7 @@ mod tests {
             cwd: "/work".into(),
             prompt: "Run the factory".to_owned(),
             environment: environment("aeon"),
+            context_limit: ContextLimit::Default,
         };
         let issue = IssueId::GitHub(605);
 
