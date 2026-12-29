@@ -381,9 +381,9 @@ mod tests {
 
     use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_domain::{
-        AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, HeldAction, HeldState, MessageId, NewAttachment,
-        NewEngagementEvent, NewReply, NewSpec, NewThread, NewVerdict, ReactionKind, ReactionTarget, RequestedFile,
-        ThreadDetail, ThreadStatus, Urgency, VerdictKind,
+        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, MessageId, NewAttachment, NewReply,
+        NewSpec, NewThread, NewVerdict, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadStatus,
+        Urgency, VerdictKind,
     };
     use proptest::prelude::*;
     use proptest::sample::Index;
@@ -391,7 +391,7 @@ mod tests {
 
     use super::{Application, UndoPeriod};
     use crate::DiviningStore;
-    use crate::tests::new_database;
+    use crate::tests::{new_database, thread_opened};
 
     const PERIOD: UndoPeriod = UndoPeriod { now_ms: 10_000_000, undo_ms: 8_000 };
 
@@ -516,15 +516,7 @@ mod tests {
         let thread = post(&store, file_request()).summary.id;
         let held = store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
         let opened_at = PERIOD.now_ms / 1000 + 3;
-        let opened = NewEngagementEvent {
-            kind: EngagementKind::ThreadOpened,
-            thread_id: Some(thread.clone()),
-            board_id: None,
-            dwell_ms: 0,
-            metadata_json: "{}".to_owned(),
-            created_at: opened_at,
-        };
-        store.record_engagement(&[opened]).expect("open");
+        store.record_engagement(&[thread_opened(&thread, opened_at)]).expect("open");
 
         // Execute
         store.apply_held(held, PERIOD.now_ms + PERIOD.undo_ms).expect("apply");
