@@ -74,7 +74,7 @@ The name of one issue's work, such as `dmstplch-3f9a2c`, minted at its first lau
 
 ## Floor
 
-The least probability that the passing choices of a classifier or lint must sum to. `[review] min_probability` and `[lint] min_probability` set it, and a classifier file may set its own. See [[Project manifest]].
+The least probability that the passing choices of a classifier must sum to. `[review] min_probability` sets it, and a classifier file may set its own. A lint has `thresholds` in its place, which give each summed probability a result. See [[Project manifest]].
 
 ## Guardrails
 
@@ -106,7 +106,7 @@ The factory tables stored in `$XDG_DATA_HOME/egregore/egregore.db` alongside `di
 
 ## Lint
 
-A rubric a decision model judges against an agent's diff. Lints advise and never hold a pull request. See [[Decision-model lints]].
+A rubric a decision model judges against a change's diff. Lints advise before a pull request opens and post the `Lints` status in CI. See [[Decision-model lints]].
 
 ## Maintainer
 
