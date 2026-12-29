@@ -60,12 +60,29 @@ impl Action {
             .filter(|condition| !matches!(condition, Condition::Question { .. } | Condition::FileRequest { .. }));
         match self {
             Self::Claim => state.step == Step::Queued && held.next().is_none(),
-            Self::HandOver => state.step == Step::SpecReview && held.next().is_none(),
-            Self::ReturnDenied => {
-                state.step == Step::Spec && held.all(|condition| condition.waits_on() != WaitsOn::Operator)
-            }
+            Self::HandOver => match state.step {
+                Step::SpecReview => held.next().is_none(),
+                // The pull request can have `AgentErrored` or `NoFingerprint` of its own while the hand-over goes ahead.
+                Step::PullRequest => !held.any(|condition| {
+                    matches!(
+                        condition,
+                        Condition::SpecWithAeon
+                            | Condition::SpecWithOperator
+                            | Condition::NoLiveAeon
+                            | Condition::WritingSpec
+                            | Condition::FingerprintLive { .. }
+                            | Condition::NoFreeSlot { .. }
+                    )
+                }),
+                Step::Queued | Step::Spec | Step::Implementation | Step::Merged => false,
+            },
+            Self::ReturnDenied => match state.step {
+                Step::Spec => held.all(|condition| condition.waits_on() != WaitsOn::Operator),
+                Step::PullRequest => !held.any(|condition| matches!(condition, Condition::FingerprintLive { .. })),
+                Step::Queued | Step::SpecReview | Step::Implementation | Step::Merged => false,
+            },
             Self::AskReview => {
-                state.step == Step::SpecReview
+                matches!(state.step, Step::SpecReview | Step::PullRequest)
                     && (holds(&Condition::SpecWithAeon) || holds(&Condition::SpecWithOperator))
             }
             // While CI goes again, the issue waits for it and not yet for the lints.
@@ -374,10 +391,9 @@ fn worktree_path(number: u64) -> PathBuf {
 }
 
 impl Case {
-    /// Returns the pull request, which only an issue with no spec to hand over has.
-    fn pull_request(&self) -> Option<Pull> {
-        let handing_over = !matches!(self.spec, Spec::Absent | Spec::Unwritten);
-        self.pull.filter(|_| !handing_over)
+    /// Returns whether the issue is claimed and has a spec that no implementing agent has taken over.
+    fn has_submitted_spec(&self) -> bool {
+        self.stage.is_claimed() && !matches!(self.spec, Spec::Absent | Spec::Unwritten)
     }
 
     /// Returns whether the issue has an agent that was asked to stop and has ended its turn.
@@ -536,7 +552,7 @@ impl Setting {
 
     /// Returns what the forge shows of each pull request, where the daemon has posted no verdict.
     fn head_reviews(&self) -> BTreeMap<u64, HeadReview> {
-        let pulls = (1..).zip(&self.cases).filter_map(|(number, case)| Some((number, case.pull_request()?)));
+        let pulls = (1..).zip(&self.cases).filter_map(|(number, case)| Some((number, case.pull?)));
         pulls
             .map(|(number, pull)| (PULL_REQUEST + number, HeadReview { posted: None, release: pull.release }))
             .collect()
@@ -557,7 +573,7 @@ impl Setting {
                 passing.insert(id.clone());
             }
             let issue = case.queued(id, number);
-            let pull = case.pull_request();
+            let pull = case.pull;
             if case.stored == Stored::Fingerprint {
                 ledger.fingerprints.insert(key.clone(), fingerprint(number));
             }
@@ -961,6 +977,39 @@ proptest! {
     }
 
     #[test]
+    fn a_pull_request_hides_nothing_that_a_submitted_spec_waits_for(setting in setting()) {
+        let without_pulls = setting.cases.iter().map(|case| Case { pull: None, ..*case }).collect();
+        let without_pulls = Setting { cases: without_pulls, ..setting.clone() };
+        let states = setting.build().states().into_iter().zip(without_pulls.build().states());
+        for (((number, beside), (_, alone)), case) in states.zip(&setting.cases) {
+            if !case.has_submitted_spec() {
+                continue;
+            }
+            let beside = beside.expect("a claimed issue has a state").conditions;
+            for condition in alone.expect("a claimed issue has a state").conditions {
+                prop_assert!(beside.contains(&condition), "#{number}: no {condition:?} in {beside:?} for {case:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_spec_beside_a_pull_request_shows_who_rules_on_it_whatever_the_agents_do(setting in setting()) {
+        for ((number, state), case) in setting.build().states().into_iter().zip(&setting.cases) {
+            if case.pull.is_none() || !case.has_submitted_spec() {
+                continue;
+            }
+            let ruling = match (case.spec, setting.aeon) {
+                (Spec::WithOperator, _) | (Spec::WithAeon, Aeon::Unconfigured) => Condition::SpecWithOperator,
+                (Spec::WithAeon, Aeon::Absent) => Condition::NoLiveAeon,
+                (Spec::WithAeon, Aeon::Live) => Condition::SpecWithAeon,
+                (Spec::Absent | Spec::Unwritten | Spec::Approved | Spec::Denied, _) => continue,
+            };
+            let conditions = state.expect("a claimed issue has a state").conditions;
+            prop_assert!(conditions.contains(&ruling), "#{number}: no {ruling:?} in {conditions:?} for {case:?}");
+        }
+    }
+
+    #[test]
     fn standing_by_adds_only_the_wait_for_a_resume(
         setting in setting(),
         standby in select(vec![DaemonPollingState::Paused, DaemonPollingState::Stopped]),
@@ -1018,6 +1067,13 @@ fn specced(spec: Spec) -> Setting {
     Setting { spec_stage: SpecStage::On, aeon: Aeon::Live, ..one(case) }
 }
 
+/// Returns the world of [`specced`] with an open pull request for issue #1, whose CI is unfinished.
+fn specced_beside_a_pull_request(spec: Spec) -> Setting {
+    let mut setting = specced(spec);
+    setting.cases[0].pull = Some(Pull { ci: Ci::Unfinished, ..Pull::default() });
+    setting
+}
+
 #[test]
 fn every_action_the_property_judges_is_planned_in_some_world() {
     // Setup
@@ -1035,6 +1091,9 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
         ),
         (Action::AskReview, specced(Spec::WithAeon)),
         (Action::AskReview, Setting { aeon: Aeon::Unconfigured, ..specced(Spec::WithAeon) }),
+        (Action::HandOver, specced_beside_a_pull_request(Spec::Approved)),
+        (Action::ReturnDenied, specced_beside_a_pull_request(Spec::Denied)),
+        (Action::AskReview, specced_beside_a_pull_request(Spec::WithAeon)),
         (Action::RepairCi, pulled(failed)),
         (Action::RepairCi, pulled(Pull { lints: Lints::Failed, ..Pull::default() })),
         (Action::RepairCi, by_hand(failed)),

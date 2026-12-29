@@ -1,6 +1,7 @@
 //! What one pass launches, records, and tells the agents.
 
 use egregore_factory_ledger::{SqliteLedger, StateReader};
+use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{Letter, OpenRequest, StateStore as _, WaitObservation};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
@@ -308,6 +309,23 @@ fn a_repair_that_waits_is_kept_when_only_the_fingerprint_ties_its_pull_request_t
     assert_eq!(factory.waits(&factory.app)?, ["#42"]);
     let lines = factory.log.with("wait: agent");
     assert!(lines.iter().any(|line| line.starts_with("#42 ") && line.contains("stopped on an error")), "{lines:?}");
+    Ok(())
+}
+
+#[test]
+fn a_queued_issue_whose_fingerprint_an_errored_agent_carries_is_kept_among_the_waits() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    factory.herdr.turn(&agent, "error");
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::Ready);
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    let waits = factory.ledger.waits(&factory.app.repo)?;
+    let waits: Vec<_> = waits.iter().map(|wait| (wait.work.as_str(), wait.condition.as_str(), wait.waits_on)).collect();
+    assert_eq!(waits, [("#42", "agent_errored", WaitsOn::Operator)]);
     Ok(())
 }
 
