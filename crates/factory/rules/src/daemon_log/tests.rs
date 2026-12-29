@@ -22,6 +22,7 @@ use crate::ports::{
     PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict, StepObservation,
     UsageLimit, UsageLimitObservation, WaitObservation,
 };
+use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
 
 const ISSUE: IssueId = IssueId::GitHub(11);
@@ -32,8 +33,7 @@ fn app() -> RepoId {
 
 /// Words `event` with the runs of spaces that align its subject collapsed.
 fn line(event: &DaemonEvent<'_>) -> String {
-    let line = event.notice(&|secs| format!("<{secs}>")).line;
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
+    one_line(&event.notice(&|secs| format!("<{secs}>")).line)
 }
 
 fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
@@ -726,8 +726,7 @@ impl StructuredLog for Records {
 
 impl Records {
     fn lines(&self) -> Vec<(String, String)> {
-        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.0.borrow().iter().map(|record| (record.verb.clone(), words(&record.text))).collect()
+        self.0.borrow().iter().map(|record| (record.verb.clone(), one_line(&record.text))).collect()
     }
 }
 
