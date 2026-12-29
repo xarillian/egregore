@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::support::shipped_body_rules;
 use crate::support::{
     ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time,
     lint_deps_without_model, linted_repo_with_change, logged_messages, no_fallback, stamped_lines,
@@ -17,11 +18,13 @@ use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
+use egregore_factory_rules::hooks::BodyRules;
 use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
     AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, KeepAwake, LaunchOutcome, NamedTab,
     PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
+use egregore_factory_rules::templates::PULL_REQUEST;
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::daemon::{
     DaemonDeps, PassContext, ProjectHandle, WaitOptions, WakeReason, run_once, run_pass, update_sleep_inhibitor,
@@ -62,7 +65,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
         },
         &lints,
         None,
-        ModelAttribution::Refused,
+        &shipped_body_rules(ModelAttribution::Refused),
     );
     assert!(bad.is_err());
     assert!(github_server.requests().is_empty());
@@ -70,13 +73,13 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     let fingerprint = Fingerprint::parse("fxbg-3f9a2c").expect("fingerprint");
     let ok = create_pr(&forge, &checkout.path, &config, &PullRequestDraft {
             title: "Good PR".into(),
-            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         },
         &lints,
         Some(&fingerprint),
-        ModelAttribution::Refused,
+        &shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("opens valid PR");
     assert_eq!(ok.pull_request.number, 9);
@@ -88,6 +91,48 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     assert!(body.starts_with("Closes #9\n"), "{body}");
     assert!(body.ends_with("\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->"), "{body}");
     assert_eq!(Fingerprint::in_body(body), Some(fingerprint));
+}
+
+#[test]
+fn create_pr_requires_the_headings_of_the_projects_template_and_no_others_before_it_calls_the_forge() {
+    // Setup
+    let github_server =
+        MockServer::start(|_| (201, r#"{"number":9,"html_url":"https://github.com/acme/app/pull/9"}"#.to_owned()))
+            .expect("mock");
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("acme/app").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let checkout = TempRepo::new("create-pr-template").expect("checkout");
+    checkout.write(".github/PULL_REQUEST_TEMPLATE.md", "# Why\n\n# Rollout\n").expect("template");
+    let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
+    let rules = BodyRules {
+        template: PULL_REQUEST.find(&checkout.path, config.forge.kind, None).expect("template"),
+        attribution: ModelAttribution::Refused,
+    };
+    let git = LocalGit::default();
+    let open = |body: &str| {
+        let draft = PullRequestDraft {
+            title: "Add a feature".into(),
+            body: body.into(),
+            head_branch: "egregore/9-feature".into(),
+            base_branch: "main".into(),
+        };
+        create_pr(&forge, &checkout.path, &config, &draft, &lint_deps_without_model(&git), None, &rules)
+    };
+
+    // Execute
+    let refused = open("Closes #9\n\n# Why\nIt was slow.\n");
+    let calls_when_refused = github_server.requests().len();
+    let opened = open("Closes #9\n\n# Rollout\nAt once.\n\n# Why\nIt was slow.\n");
+
+    // Assert
+    let reason = refused.expect_err("no Rollout heading").to_string();
+    assert!(reason.contains("`Rollout`") && reason.contains(".github/PULL_REQUEST_TEMPLATE.md"), "{reason}");
+    assert_eq!(calls_when_refused, 0);
+    assert_eq!(opened.expect("opens without a Reversion heading").pull_request.number, 9);
 }
 
 #[test]
@@ -107,7 +152,7 @@ fn create_pr_marks_the_body_only_while_model_attribution_is_allowed() {
     let lints = lint_deps_without_model(&git);
     let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
     let fingerprint = Fingerprint::parse("fxbg-3f9a2c").expect("fingerprint");
-    let body = "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert.\n";
+    let body = "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n";
     let typed = format!("{body}\n<!-- egregore:model-attribution allowed -->\n");
     let open = |body: &str, attribution| {
         let draft = PullRequestDraft {
@@ -116,7 +161,8 @@ fn create_pr_marks_the_body_only_while_model_attribution_is_allowed() {
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         };
-        create_pr(&forge, &checkout.path, &config, &draft, &lints, Some(&fingerprint), attribution).expect("opens")
+        create_pr(&forge, &checkout.path, &config, &draft, &lints, Some(&fingerprint), &shipped_body_rules(attribution))
+            .expect("opens")
     };
 
     // Execute
@@ -154,7 +200,7 @@ fn create_pr_with_self_review_off_opens_the_pull_request_as_given_without_a_noti
     let checkout = TempRepo::new("create-pr-self-review-off").expect("checkout without lints");
     let git = LocalGit::default();
     let config = ProjectConfig::parse("[review]\nself = false\n").expect("manifest");
-    let body = "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert.\n";
+    let body = "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n";
     let draft = PullRequestDraft {
         title: "Good PR".into(),
         body: body.to_owned(),
@@ -164,7 +210,15 @@ fn create_pr_with_self_review_off_opens_the_pull_request_as_given_without_a_noti
 
     // Execute
     let lints = lint_deps_without_model(&git);
-    let opened = create_pr(&forge, &checkout.path, &config, &draft, &lints, None, ModelAttribution::Refused);
+    let opened = create_pr(
+        &forge,
+        &checkout.path,
+        &config,
+        &draft,
+        &lints,
+        None,
+        &shipped_body_rules(ModelAttribution::Refused),
+    );
 
     // Assert
     assert_eq!(opened.expect("opens").notice, None);
@@ -205,13 +259,13 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
 
     let opened = create_pr(&forge, &checkout.path, &config, &PullRequestDraft {
             title: "Good PR".into(),
-            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         },
         &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback },
         None,
-        ModelAttribution::Refused,
+        &shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("lints never refuse");
 
@@ -430,6 +484,7 @@ default_effort = "high"
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let mut clock = [1_700_000_000, 1_700_000_004].into_iter();
@@ -740,6 +795,7 @@ fn linear_pass(
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?;
@@ -906,6 +962,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let error = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())

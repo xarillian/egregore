@@ -166,6 +166,7 @@ fn write_hc(root: &Path) -> io::Result<()> {
         "egregore.stage": "spec",
         "egregore.issue": "#7",
         "egregore.worktree": root.join("wt"),
+        "egregore.model": "opus",
     });
     let listing =
         serde_json::json!({ "terminals": [{ "address": "t1", "name": AGENT, "cwd": "/", "status": "working" }] });
@@ -268,6 +269,11 @@ fn a_paused_daemon_records_the_agents_it_observes() -> TestResult {
 fn a_blocked_spec_sends_the_issue_back_with_the_signed_reason() -> TestResult {
     // Setup
     let factory = Factory::start("block")?;
+    for (checkout, text) in [("app", "{{model}} on {{work}}"), ("wt", "From an unmerged branch.")] {
+        let templates = factory.root.join(checkout).join(".agents/templates");
+        fs::create_dir_all(&templates)?;
+        fs::write(templates.join("comment-signature.md"), text)?;
+    }
 
     // Execute
     let blocked = factory.servitor("wt", &["spec", "submit", "7", "--blocked", "The flag has no name."])?;
@@ -280,7 +286,8 @@ fn a_blocked_spec_sends_the_issue_back_with_the_signed_reason() -> TestResult {
     assert!(writes[0].body.contains("egregore:under-specified"), "{writes:?}");
     assert!(writes[1].path.ends_with("/issues/7/notes"), "{writes:?}");
     assert!(writes[1].body.contains("The flag has no name."), "{writes:?}");
-    assert!(writes[1].body.contains("<!-- egregore:agent issue-7 -->"), "{writes:?}");
+    let signed = r"opus on issue-7\n\n<!-- egregore:agent issue-7 -->";
+    assert!(writes[1].body.contains(signed), "{writes:?}");
     assert!(factory.latest_spec("#7")?.is_none());
     Ok(())
 }

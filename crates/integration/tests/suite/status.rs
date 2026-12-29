@@ -230,6 +230,7 @@ esac
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
@@ -354,6 +355,7 @@ esac
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
@@ -529,6 +531,7 @@ esac
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
@@ -607,6 +610,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        machine_templates: None,
     };
 
     Ok(collect_status(&config, &projects, &deps, 14, NOW)?.lines())

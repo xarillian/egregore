@@ -25,6 +25,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, GitInspector, HarnessLauncher as _, LedgerStore as _, RepoId};
+use egregore_factory_rules::templates::machine_templates_dir;
 use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
@@ -523,6 +524,7 @@ fn run_foreground(
     keeper.tend(Occasion::Startup)?;
     startup.finish("strata", "checked for idle Strata servers")?;
     let judge = |project: &ProjectConfig| live.decision_model(project);
+    let machine_templates = machine_templates_dir()?;
     let clones = review_rules_dir()?;
     let git = |forge| -> Box<dyn GitInspector> { Box::new(build_local_git(forge, config_path)) };
     let rules = TimedRuleRunner { time_limit: REVIEW_RULES_TIME_LIMIT, output_dir: clones.clone() };
@@ -537,6 +539,7 @@ fn run_foreground(
         log,
         decision_model: &judge,
         review: Some(ReviewTools { clones: &clones, git: &git, rules: &rules }),
+        machine_templates: Some(&machine_templates),
     };
     let aeon_store = SwarmStore::open(&db_path)?;
     // Recover any turns interrupted by a previous daemon crash before evaluating persistent agents.

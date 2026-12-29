@@ -16,17 +16,19 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::share::{CpuShare, MemoryShare};
+use egregore_factory_rules::templates::machine_templates_dir;
 use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
     AgentIdentityCheck, AgentLimits, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
     check_agent_identity, check_agent_limits, check_app_permissions, check_compose_networks, check_decision_models,
     check_git_version, check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata,
-    check_worktree_stacks, run_doctor,
+    check_templates, check_worktree_stacks, run_doctor,
 };
 use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe, runs_inside};
 use egregore_swarm_runtime::docker::compose_projects;
+use egregore_swarm_runtime::git::main_checkout_root;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
 
@@ -94,6 +96,9 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     findings.push(check_git_version(git.as_deref().map_err(String::as_str)));
     findings.push(diagnose_agent_limits(machine_cfg));
     findings.extend(diagnose_compose(&args.repo_path));
+    if let Some(cfg) = project_config.as_ref() {
+        findings.extend(diagnose_templates(&args.repo_path, cfg));
+    }
     if let Some(cfg) = project_config.as_ref() {
         let check =
             AgentIdentityCheck { identity, github_app: github_app_check, linear_auth: linear_identity_mode(identity)? };
@@ -213,6 +218,18 @@ fn diagnose_compose(repo_path: &Path) -> Vec<DoctorFinding> {
         findings.push(check_worktree_stacks(&worktrees, projects));
     }
     findings
+}
+
+fn diagnose_templates(repo_path: &Path, config: &ProjectConfig) -> Vec<DoctorFinding> {
+    let places = main_checkout_root(repo_path).and_then(|main| Ok((main, machine_templates_dir()?)));
+    match places {
+        Ok((main, machine)) => check_templates(repo_path, &main, config.forge.kind, &machine),
+        Err(err) => vec![DoctorFinding {
+            check: "templates".to_owned(),
+            status: CheckStatus::Skip,
+            detail: format!("cannot tell where the templates are: {err}"),
+        }],
+    }
 }
 
 fn diagnose_strata(machine: Option<&DaemonConfig>, search_path: Option<&std::ffi::OsStr>) -> Vec<DoctorFinding> {

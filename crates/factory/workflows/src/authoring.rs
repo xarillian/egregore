@@ -5,8 +5,7 @@ use std::path::Path;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
-use egregore_factory_rules::hooks::HookVerdict;
-use egregore_factory_rules::model_attribution::ModelAttribution;
+use egregore_factory_rules::hooks::{BodyRules, HookVerdict};
 use egregore_factory_rules::ports::{
     CodeForge, CreatedPullRequest, IssueDraft, IssueId, IssueTracker, PullRequestDraft,
 };
@@ -34,12 +33,12 @@ pub struct OpenedPullRequest {
 }
 
 /// Opens the pull request via `forge` once the `preflight` checks on the checkout at `repo_path` pass. The body
-/// carries the model attribution marker only when `attribution` allows attribution. When the checkout carries a
+/// carries the model attribution marker only when `rules` allow attribution. When the checkout carries a
 /// `fingerprint`, the body ends with its marker. Both markers are added after preflight, so no body check reads them.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if `pr-authoring` or `humanize` checks fail, or a forge error. Lints never refuse.
+/// Returns [`Error::Validation`] if the body breaks `rules` or a `humanize` check, or a forge error. Lints never refuse.
 pub fn create_pr(
     forge: &dyn CodeForge,
     repo_path: &Path,
@@ -47,19 +46,19 @@ pub fn create_pr(
     draft: &PullRequestDraft,
     lints: &LintDeps<'_>,
     fingerprint: Option<&Fingerprint>,
-    attribution: ModelAttribution,
+    rules: &BodyRules,
 ) -> Result<OpenedPullRequest> {
     if draft.title.trim().is_empty() {
         return Err(Error::Validation("pull request title must not be empty".to_owned()));
     }
     let preflight =
-        run_preflight(repo_path, config, &draft.body, &draft.head_branch, Some(&draft.base_branch), attribution, lints);
+        run_preflight(repo_path, config, &draft.body, &draft.head_branch, Some(&draft.base_branch), rules, lints);
     let notice = match preflight {
         HookVerdict::Refuse(reason) => return Err(Error::Validation(reason)),
         HookVerdict::AllowWithNotice(notice) => Some(notice),
         HookVerdict::Allow => None,
     };
-    let marked = attribution.mark_body(&draft.body);
+    let marked = rules.attribution.mark_body(&draft.body);
     let body = match fingerprint {
         Some(fingerprint) => with_marker(&marked, fingerprint),
         None => marked,

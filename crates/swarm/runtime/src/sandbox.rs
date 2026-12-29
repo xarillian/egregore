@@ -9,9 +9,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use egregore_config::DaemonConfig;
+use egregore_config::templates::machine_templates_dir;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
 use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
@@ -116,7 +118,7 @@ impl SandboxHost {
             state_dir: state_dir.components().collect(),
             memory_dir,
             broker_socket: crate::secrets::broker::socket_path()?,
-            read_only: linked_targets(&home),
+            read_only: [linked_targets(&home), with_linked_files(machine_templates_dir()?)].concat(),
             writable: Vec::new(),
             locked: Vec::new(),
             // Mask the file itself, since bubblewrap cannot mount over a symlink such as `~/.local/bin/hc`.
@@ -232,6 +234,14 @@ fn linked_targets(home: &Path) -> Vec<PathBuf> {
     targets.sort();
     targets.dedup();
     targets
+}
+
+/// Returns `dir` and the targets of the symlinks in it. The directory above holds `secrets.env`, so it is never mounted.
+fn with_linked_files(dir: PathBuf) -> Vec<PathBuf> {
+    // Read through a link to the directory itself, which `entries` skips.
+    let files = fs::canonicalize(&dir).map_or_else(|_| Vec::new(), |real| entries(&real));
+    let targets = files.into_iter().filter(|path| path.is_symlink()).filter_map(|link| fs::canonicalize(link).ok());
+    iter::once(dir).chain(targets).collect()
 }
 
 /// Returns the paths in `dir`, or none when it is not a readable directory or is itself a link.

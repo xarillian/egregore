@@ -12,8 +12,9 @@ use egregore_contracts::{CiCheck, HookKind, HookProfile};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::hooks::{validate_commit_attribution, validate_commit_message};
+use egregore_factory_rules::hooks::{BodyRules, validate_commit_attribution, validate_commit_message};
 use egregore_factory_rules::model_attribution::ModelAttribution;
+use egregore_factory_rules::templates::{PULL_REQUEST, machine_templates_dir};
 use egregore_factory_workflows::ci_parity::git_hooks;
 use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
@@ -436,7 +437,11 @@ fn hook_verdict(
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
             let config = ProjectConfig::load_layered_or_default(&directory, &manifest_defaults(None)?)?;
-            run_preflight(&directory, &config, &body, branch, None, ModelAttribution::from_env(), &lints)
+            let rules = BodyRules {
+                template: PULL_REQUEST.find(project, config.forge.kind, Some(&machine_templates_dir()?))?,
+                attribution: ModelAttribution::from_env(),
+            };
+            run_preflight(&directory, &config, &body, branch, None, &rules, &lints)
         }
         HookEvent::Stop => match root {
             Some(root) if !extract_already_sent_back(harness, &payload) => stop_verdict(root)?,

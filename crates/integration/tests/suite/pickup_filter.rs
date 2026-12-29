@@ -518,6 +518,7 @@ esac
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         Ok(run_pass(&config, &[project.handle()], &deps, 14, 1_796_602_200, &PassContext::default())?)
     }
@@ -555,6 +556,7 @@ esac
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         let mut stderr = Vec::new();
         let context = PassContext::default();

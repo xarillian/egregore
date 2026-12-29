@@ -192,6 +192,8 @@ pub struct ProjectWorld {
     pub triage_on_fail: TriageOnFail,
     /// Maintainer login/name for this project (`[tracker].maintainer` or `repo.owner`).
     pub maintainer: String,
+    /// The text of the `comment-signature` template in use for the project.
+    pub comment_signature: String,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
     /// The issues that pass `[pickup]` among those of

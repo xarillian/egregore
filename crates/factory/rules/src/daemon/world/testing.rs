@@ -10,12 +10,14 @@ use crate::ports::{
     Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, StatusSource,
     StatusVerdict,
 };
+use crate::templates::COMMENT_SIGNATURE;
 
 /// Returns a GitHub project with a green default branch, no work, no merges, and no lints.
 pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
     ProjectWorld {
         maintainer: repo.owner.clone(),
         repo,
+        comment_signature: COMMENT_SIGNATURE.shipped().to_owned(),
         spec_enabled: false,
         ci: CiConfig::default(),
         auto_merge: AutoMergeMode::Off,
