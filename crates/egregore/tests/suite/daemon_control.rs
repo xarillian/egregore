@@ -68,7 +68,6 @@ impl Daemon {
     }
 }
 
-/// Returns the handle of a daemon that runs no agent.
 fn idle_swarm() -> SwarmHandle {
     SwarmHandle {
         state: InMemorySwarmState::new(),
