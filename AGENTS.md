@@ -61,6 +61,7 @@
 - Tests should stand on their own. Share a fixture only when several test files or crates need it: in `tests/suite/support` within one crate, or in `crates/foundation/test-support` across crates.
 - An integration test file in `crates/egregore` or `crates/integration` goes in `tests/suite/`, with a `mod` line in `main.rs`. The compiler ignores a file without one.
 - When a rule must hold for every input to a function, add a property test with `proptest`. For example, a parser must accept everything its writer produces, and a ranking must not depend on input order.
+- When the input of a property test combines several states, generate them independently, so that every combination occurs. Exclude a combination only when the types or the code under test make it impossible, and name that code in a comment. For example, an issue can have an open pull request while its spec waits for review.
 - Unit tests take the "Setup / Execute / Assert" form. Update any test you encounter that does not.
 - If a test is flaky and it is not related to your work, it is still your responsibility to fix it as the one who noticed.
 

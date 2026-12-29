@@ -1,6 +1,7 @@
 //! Runs a servitor's issue commands in the daemon. A servitor's sandbox hides `egregore.db`, so `spec submit` and `issue
 //! resolve` go through its board socket to an `IssueDesk`, which takes them only for the issue the daemon launched the
-//! servitor for.
+//! servitor for. The sandbox hides the database from the `stop` hook too, so the hook asks the desk whether the daemon
+//! asked its servitor to stop.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,11 +10,12 @@ use std::time::Duration;
 use capnp::capability::Rc;
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{TerminalInfo, WORKTREE_LABEL, divining_capnp as dc, factory_capnp::issue_desk};
+use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{IssueId, RepoId, WorktreeManager as _};
+use egregore_factory_rules::ports::{IssueId, LedgerStore as _, RepoId, WorktreeManager as _};
 use egregore_swarm_runtime::git::origin_url;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::TerminalLister;
@@ -25,6 +27,8 @@ use crate::rpc::call_if_live;
 
 /// How long a command waits for the daemon, which calls git and the tracker before it answers.
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
+/// How long the `stop` hook waits to hear whether its servitor was asked to stop.
+const STOP_ASKED_WITHIN: Duration = Duration::from_secs(5);
 
 /// What every servitor's desk works with: the daemon's database, config, terminals, and log.
 pub(crate) struct IssueDesks {
@@ -47,6 +51,12 @@ impl IssueDesks {
     /// Returns the desk of the servitor in terminal `agent`.
     pub(crate) fn desk_for(self: &Arc<Self>, agent: &str) -> issue_desk::Client {
         capnp_rpc::new_client(IssueDeskServer { agent: agent.to_owned(), desks: Arc::clone(self) })
+    }
+
+    /// Returns whether the servitor in terminal `agent` has an open stop request.
+    fn stop_asked(&self, agent: &str) -> Result<bool> {
+        let requests = SqliteLedger::open(&self.db_path)?.stop_requests()?;
+        Ok(requests.iter().any(|request| request.is_open() && request.names(agent)))
     }
 
     /// Runs `request` on `asked` for the servitor `assignment` describes, and returns the issue as its tracker writes
@@ -154,6 +164,17 @@ impl IssueDeskServer {
 }
 
 impl issue_desk::Server for IssueDeskServer {
+    async fn stop_asked(
+        self: Rc<Self>,
+        _params: issue_desk::StopAskedParams,
+        mut results: issue_desk::StopAskedResults,
+    ) -> capnp::Result<()> {
+        let (desks, agent) = (Arc::clone(&self.desks), self.agent.clone());
+        let asked = tokio::task::spawn_blocking(move || desks.stop_asked(&agent)).await;
+        results.get().set_asked(asked.map_err(|err| Error::Config(err.to_string()))??);
+        Ok(())
+    }
+
     async fn submit_spec(
         self: Rc<Self>,
         params: issue_desk::SubmitSpecParams,
@@ -189,6 +210,31 @@ impl issue_desk::Server for IssueDeskServer {
         results.get().set_issue(issue);
         Ok(())
     }
+}
+
+/// Asks the daemon at `socket` whether it asked the agent the socket belongs to to stop. Without a daemon, it did not.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when the daemon gives no answer in time, and the daemon's own error when it fails.
+pub(crate) fn ask_stop_asked(socket: &Path) -> Result<bool> {
+    let answered = call_if_live(socket, async |service: dc::divining_service::Client| {
+        match tokio::time::timeout(STOP_ASKED_WITHIN, stop_asked(&service)).await {
+            Ok(answer) => Ok(answer?),
+            Err(_elapsed) => Err(Error::Config(format!("the daemon at {} gave no answer", socket.display()))),
+        }
+    })?;
+    Ok(answered == Some(true))
+}
+
+async fn stop_asked(service: &dc::divining_service::Client) -> capnp::Result<bool> {
+    let desk = match service.issue_desk_request().send().promise.await {
+        Ok(response) => response.get()?.get_desk()?,
+        // Only a servitor has a desk, so the daemon asks no other agent to stop.
+        Err(refused) if refused.kind == capnp::ErrorKind::Failed => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    Ok(desk.stop_asked_request().send().promise.await?.get()?.get_asked())
 }
 
 /// Asks the daemon at `socket` to run `request` on `issue` of the checkout at `repo_path`, and returns the issue as its

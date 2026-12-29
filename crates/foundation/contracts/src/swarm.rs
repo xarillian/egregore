@@ -52,12 +52,90 @@ pub const DAEMON_ROLE_VALUE: &str = "daemon";
 /// slot and the aeon holds none.
 pub const AEON_HARNESS_LABEL: &str = "egregore.aeon-harness";
 
-/// Whether the daemon is actively polling or paused in standby.
+/// Whether the daemon works, stands by, or stands by and has asked the servitors to stop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DaemonPollingState {
     #[default]
     Polling,
     Paused,
+    Stopped,
+}
+
+impl DaemonPollingState {
+    /// Returns whether the daemon stands by, as it does while paused or stopped.
+    #[must_use]
+    pub const fn stands_by(self) -> bool {
+        matches!(self, Self::Paused | Self::Stopped)
+    }
+}
+
+/// A request to the agent in `terminal` to finish its step and end its turn. It is open until the agent is told to
+/// continue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopRequest {
+    pub terminal: String,
+    /// The agent's terminal name, or its address when the terminal has none.
+    pub agent: String,
+    /// Unix epoch seconds.
+    pub asked_at: u64,
+    /// When the operator resumed this agent alone (Unix epoch seconds). The ledger keeps a resumed request until the
+    /// polling state is next set, so the daemon does not ask that agent again.
+    pub resumed_at: Option<u64>,
+}
+
+impl StopRequest {
+    /// Returns an open request to the agent in `terminal`, asked at `asked_at`.
+    #[must_use]
+    pub fn of(terminal: &TerminalInfo, asked_at: u64) -> Self {
+        let agent = terminal.name_or_address().to_owned();
+        Self { terminal: terminal.address.clone(), agent, asked_at, resumed_at: None }
+    }
+
+    /// Returns whether the agent has yet to be told to continue.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.resumed_at.is_none()
+    }
+
+    /// Returns whether this request was made to the agent in `terminal`. Herdr may give a closed terminal's address to
+    /// a new agent, so the agent name has to match too.
+    #[must_use]
+    pub fn is_for(&self, terminal: &TerminalInfo) -> bool {
+        self.terminal == terminal.address && self.agent == terminal.name_or_address()
+    }
+
+    /// Returns whether `agent` is this request's terminal address or agent name.
+    #[must_use]
+    pub fn names(&self, agent: &str) -> bool {
+        self.terminal == agent || self.agent == agent
+    }
+}
+
+/// How far an agent that was asked to stop has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopProgress {
+    /// The agent is still on its step.
+    Stopping,
+    Stopped,
+}
+
+impl StopProgress {
+    /// Returns how far the agent in `terminal` has got, or `None` when no open request in `requests` is for it.
+    #[must_use]
+    pub fn of(requests: &[StopRequest], terminal: &TerminalInfo) -> Option<Self> {
+        let asked = requests.iter().any(|request| request.is_open() && request.is_for(terminal));
+        let busy = is_busy_status(&terminal.status_state);
+        asked.then_some(if busy { Self::Stopping } else { Self::Stopped })
+    }
+
+    /// Returns the word `status` and the ledger's `runs` rows show in place of the agent's state.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stopping => "stopping",
+            Self::Stopped => "stopped",
+        }
+    }
 }
 
 /// Opaque reference tying a `swarm` agent launch to higher-level work (such as a factory issue or pull request).
@@ -119,35 +197,51 @@ pub struct TerminalInfo {
     pub activity: TerminalActivity,
 }
 
+impl TerminalInfo {
+    /// Returns the terminal's name, or its address when it has none.
+    #[must_use]
+    pub fn name_or_address(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.address)
+    }
+}
+
 /// Summary counts of active swarm agents reported over `SwarmObserver`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentCounts {
     pub working: usize,
     pub waiting: usize,
     pub aeon: String,
+    /// The `working` agents that were asked to stop.
+    pub stopping: usize,
+    /// The `waiting` agents that were asked to stop.
+    pub stopped: usize,
 }
 
 impl AgentCounts {
-    /// Counts working and waiting agent terminals (those carrying [`HARNESS_LABEL`]) and identifies the aeon address.
+    /// Counts working and waiting agent terminals (those carrying [`HARNESS_LABEL`]), counts those among them that
+    /// `requests` asks to stop, and identifies the aeon address.
     #[must_use]
-    pub fn from_terminals(terminals: &[TerminalInfo]) -> Self {
-        let mut working = 0;
-        let mut waiting = 0;
-        let mut aeon = String::new();
+    pub fn from_terminals(terminals: &[TerminalInfo], requests: &[StopRequest]) -> Self {
+        let mut counts = Self::default();
         for terminal in terminals {
-            if is_aeon_terminal(terminal) && aeon.is_empty() {
-                aeon.clone_from(&terminal.address);
+            if is_aeon_terminal(terminal) && counts.aeon.is_empty() {
+                counts.aeon.clone_from(&terminal.address);
             }
             if !terminal.labels.contains_key(HARNESS_LABEL) {
                 continue;
             }
             if is_busy_status(&terminal.status_state) {
-                working += 1;
+                counts.working += 1;
             } else {
-                waiting += 1;
+                counts.waiting += 1;
+            }
+            match StopProgress::of(requests, terminal) {
+                Some(StopProgress::Stopping) => counts.stopping += 1,
+                Some(StopProgress::Stopped) => counts.stopped += 1,
+                None => {}
             }
         }
-        Self { working, waiting, aeon }
+        counts
     }
 }
 
@@ -600,7 +694,7 @@ pub trait SleepInhibitor {
 pub enum Slept {
     /// The whole duration passed.
     Through,
-    /// The operator paused or resumed polling first, so the rest should end now.
+    /// The operator paused, stopped, or resumed polling first, so the rest should end now.
     Interrupted,
 }
 
@@ -627,12 +721,14 @@ pub trait Controller {
         sleep: &mut dyn FnMut(std::time::Duration) -> Slept,
     ) -> Rested;
 
-    /// Reacts to the maintainer pausing or resuming polling. A paused controller should let the machine sleep.
+    /// Reacts to the maintainer pausing, stopping, or resuming polling. A paused or stopped controller should let the
+    /// machine sleep.
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor);
 
-    /// Reads and records what the work sees when a read is due, and changes nothing outside egregore's own records.
-    /// The loop calls it at each standby step while polling is paused.
-    fn observe_when_due(&mut self);
+    /// Does what is due while the work stands by. It reads and records what the work sees, and while polling is
+    /// stopped it asks working agents to stop. It changes nothing else outside egregore's own records. The loop calls
+    /// it at each standby step while polling is paused or stopped.
+    fn stand_by(&mut self);
 }
 
 /// Pure-RAM swarm runtime state served by the daemon over Cap'n Proto RPC (never stored in SQLite).
@@ -728,7 +824,23 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::{HARNESS_LABEL, TerminalActivity, TerminalInfo, board_name, is_busy_status, is_known_status};
+    use proptest::prelude::*;
+
+    use super::{
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AgentCounts, DaemonPollingState, HARNESS_LABEL, StopProgress, StopRequest,
+        TerminalActivity, TerminalInfo, board_name, is_busy_status, is_known_status,
+    };
+
+    fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
+        TerminalInfo {
+            address: address.to_owned(),
+            name: name.map(str::to_owned),
+            cwd: PathBuf::from("/work"),
+            status_state: status.to_owned(),
+            labels: BTreeMap::new(),
+            activity: TerminalActivity::default(),
+        }
+    }
 
     #[test]
     fn only_a_terminal_that_runs_an_agent_has_a_board_name() {
@@ -767,5 +879,108 @@ mod tests {
 
         assert_eq!(thinking, ("thinking", false, false));
         assert_eq!(blocked, ("blocked", true, true));
+    }
+
+    proptest! {
+        #[test]
+        fn stopping_agents_are_among_the_working_and_stopped_ones_among_the_waiting(
+            agents in prop::collection::vec(
+                (prop::sample::select(vec!["working", "blocked", "idle", "done", ""]), any::<Option<Option<u64>>>()),
+                0..8,
+            ),
+        ) {
+            let mut requests = Vec::new();
+            let terminals: Vec<TerminalInfo> = agents
+                .iter()
+                .enumerate()
+                .map(|(number, (state, request))| {
+                    let terminal = TerminalInfo {
+                        address: format!("t{number}"),
+                        name: None,
+                        cwd: PathBuf::from("/work"),
+                        status_state: (*state).to_owned(),
+                        labels: BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]),
+                        activity: TerminalActivity::default(),
+                    };
+                    if let Some(resumed_at) = *request {
+                        requests.push(StopRequest { resumed_at, ..StopRequest::of(&terminal, 100) });
+                    }
+                    terminal
+                })
+                .collect();
+
+            let counts = AgentCounts::from_terminals(&terminals, &requests);
+
+            prop_assert!(counts.stopping <= counts.working);
+            prop_assert!(counts.stopped <= counts.waiting);
+            prop_assert_eq!(counts.stopping + counts.stopped, requests.iter().filter(|r| r.is_open()).count());
+        }
+    }
+
+    #[test]
+    fn only_a_paused_or_stopped_daemon_stands_by() {
+        // Setup
+        let states = [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
+
+        // Execute
+        let standing_by = states.map(DaemonPollingState::stands_by);
+
+        // Assert
+        assert_eq!(standing_by, [false, true, true]);
+    }
+
+    #[test]
+    fn a_stop_request_is_for_the_agent_it_asked_at_its_address_and_is_named_by_either() {
+        // Setup
+        let asked = terminal("t1", Some("herald"), "working");
+        let unnamed = terminal("t1", None, "working");
+
+        // Execute
+        let request = StopRequest::of(&asked, 100);
+        let resumed = StopRequest { resumed_at: Some(120), ..request.clone() };
+
+        // Assert
+        let others =
+            [terminal("t1", Some("scout"), "working"), terminal("t2", Some("herald"), "working"), unnamed.clone()];
+        assert!(request.is_for(&asked));
+        assert_eq!(others.map(|other| request.is_for(&other)), [false; 3]);
+        assert_eq!(["t1", "herald", "scout"].map(|agent| request.names(agent)), [true, true, false]);
+        assert_eq!([request.is_open(), resumed.is_open()], [true, false]);
+        assert_eq!([asked.name_or_address(), unnamed.name_or_address()], ["herald", "t1"]);
+    }
+
+    #[test]
+    fn an_asked_agent_shows_as_stopping_while_mid_turn_and_as_stopped_once_it_rests() {
+        // Setup
+        let asked = [StopRequest::of(&terminal("t1", None, "idle"), 100)];
+        let resumed = [StopRequest { resumed_at: Some(120), ..asked[0].clone() }];
+        let shown = |requests: &[StopRequest], address: &str, status: &str| {
+            StopProgress::of(requests, &terminal(address, None, status)).map(StopProgress::as_str)
+        };
+
+        // Execute
+        let states = [
+            shown(&asked, "t1", "working"),
+            shown(&asked, "t1", "idle"),
+            shown(&asked, "t2", "working"),
+            shown(&resumed, "t1", "working"),
+        ];
+
+        // Assert
+        assert_eq!(states, [Some("stopping"), Some("stopped"), None, None]);
+    }
+
+    #[test]
+    fn agent_counts_name_the_aeon_by_its_terminal_and_no_other() {
+        // Setup
+        let mut aeon = terminal("t2", None, "idle");
+        aeon.labels.insert(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned());
+        let terminals = [terminal("t1", None, "working"), aeon, terminal("t3", None, "working")];
+
+        // Execute
+        let counts = AgentCounts::from_terminals(&terminals, &[]);
+
+        // Assert
+        assert_eq!(counts.aeon, "t2");
     }
 }

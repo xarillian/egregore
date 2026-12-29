@@ -27,6 +27,7 @@ pub mod share;
 pub mod stage;
 pub mod strata;
 pub mod subscription;
+pub mod undo;
 
 pub use aeon::InterfaceConfig;
 pub use egregore_contracts::error::{self, Error, Result};

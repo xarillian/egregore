@@ -20,7 +20,7 @@ use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{PullRequestEvent, SpecDenial};
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::roles::Role;
-use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
+use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::world::LabelChange;
 use crate::error::Error;
 use crate::ports::Change;
@@ -84,6 +84,14 @@ pub enum DaemonEvent<'a> {
     },
     AgentStopped {
         report: &'a StallReport,
+    },
+    /// The daemon or the operator's `daemon stop` asked a working agent to finish its step and end its turn.
+    AgentAskedToStop {
+        agent: &'a LabelledAgent,
+    },
+    /// An agent that was asked to stop was told to continue.
+    AgentToldToContinue {
+        agent: &'a LabelledAgent,
     },
     AgentPausedAtUsageLimit {
         pause: &'a UsageLimitPause,
@@ -216,6 +224,11 @@ pub enum DaemonEvent<'a> {
         terminal: &'a str,
         letter: &'a Letter,
     },
+    /// A reply or an answer the daemon held is not on the board, and nothing adds it unless the operator sends it again.
+    AnswerNotApplied {
+        thread: &'a str,
+        reason: &'a str,
+    },
     CallFailed {
         repo: Option<&'a RepoId>,
         call: &'a str,
@@ -344,7 +357,9 @@ pub enum DaemonEvent<'a> {
     },
     /// Daemon entered standby/paused mode and will not poll until resumed.
     DaemonPaused,
-    /// Daemon resumed polling after being paused.
+    /// The operator set the daemon to Stop: it does not poll, and asks working agents to stop.
+    DaemonSetToStop,
+    /// Daemon resumed polling after being paused or stopped.
     DaemonResumed,
     /// Every harness with slots is cooling down, so the daemon runs no pass until one can start an agent.
     PollingStopped {

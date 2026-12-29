@@ -381,6 +381,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("daemon", json!({ "running": true, "error": null, "polling": "polling" })),
         ("inbox", json!({ "running": true, "error": null, "threads": [] })),
         ("thread", json!({ "running": true, "error": null, "thread": null })),
+        ("waitingAnswers", json!({ "running": true, "error": null, "answers": [] })),
     ];
     let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));
     let counts = state.clone();
@@ -393,6 +394,13 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         module = module.function(name, move |_| {
             state.borrow_mut().called.insert(name.to_owned());
             Ok(to_host(&value))
+        });
+    }
+    for name in ["reply", "answer", "react", "undo", "sendAgain"] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!({ "id": "1" })))))
         });
     }
     module

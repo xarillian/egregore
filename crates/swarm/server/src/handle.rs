@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use egregore_contracts::error::Result;
-use egregore_contracts::{DaemonPollingState, TerminalInfo};
+use egregore_contracts::{DaemonPollingState, StopRequest, TerminalInfo};
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
@@ -21,6 +21,10 @@ pub type SendHook = Arc<dyn Fn(&str, &str) -> Result<()> + Send + Sync>;
 pub type KillHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 /// Callback returning when an agent can next start if none can at the given Unix epoch second. The factory decides it.
 pub type LaunchStopHook = Arc<dyn Fn(u64) -> Result<Option<u64>> + Send + Sync>;
+/// Callback listing the stop requests, which `SwarmObserver::snapshot` counts. The factory records them.
+pub type StopRequestLister = Arc<dyn Fn() -> Result<Vec<StopRequest>> + Send + Sync>;
+/// Optional callback telling one agent, named by terminal address or name, to continue after a stop request.
+pub type ResumeHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 /// Clock returning the current Unix epoch second.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -35,6 +39,8 @@ pub struct SwarmHandle {
     pub send_terminal: Option<SendHook>,
     pub kill_terminal: Option<KillHook>,
     pub launch_stop: LaunchStopHook,
+    pub stop_requests: StopRequestLister,
+    pub resume_agent: Option<ResumeHook>,
     pub now_epoch_secs: Clock,
     /// Optional archon backend powering `MailboxIngress` and `ArchonControl`.
     pub persistent: Option<Arc<dyn ArchonSwarmBackend>>,

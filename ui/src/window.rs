@@ -8159,6 +8159,8 @@ mod tests {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("window::tests::{name}"), "--nocapture", "--test-threads=1"])
             .env("EGREGORE_UI_HOME", &home)
+            // A shipped layout floats the undo bar, which reads the daemon: never the one this machine runs.
+            .env("XDG_RUNTIME_DIR", &home)
             .env("HERDR_TEST_WINDOW", name)
             .envs(env.iter().copied())
             .output()
@@ -8208,6 +8210,8 @@ mod tests {
         layout: serde_json::Value,
     ) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
         use serde_json::json;
+        // The daemon's reader, which a shipped layout starts, calls from its own thread while the window opens.
+        cx.executor().allow_parking();
         let home = crate::mods::app_dir();
         crate::mods::write_workspace().unwrap();
         let folder = home.join("mods").join(mod_name);
@@ -10935,6 +10939,8 @@ export default class Probe extends View {
     include!("window/page_tests.rs");
     #[cfg(unix)]
     include!("window/daemon_tests.rs");
+    #[cfg(unix)]
+    include!("window/daemon_action_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one
