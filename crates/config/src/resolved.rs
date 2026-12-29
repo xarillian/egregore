@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::config::ProjectConfig;
+use crate::config::{ManifestDefaults, ProjectConfig};
 use crate::error::Result;
 use crate::machine::{DaemonConfig, ProjectEntry};
 
@@ -53,8 +53,10 @@ impl ResolvedConfig {
         let machine = DaemonConfig::load_if_present(machine_path)?
             .map(|config| Loaded { path: machine_path.to_path_buf(), config });
         let listed = machine.as_ref().map_or(&[][..], |machine| &machine.config.projects);
+        let no_defaults = ManifestDefaults::default();
+        let defaults = machine.as_ref().map_or(&no_defaults, |machine| &machine.config.defaults);
         let project = match main_checkout(folder)? {
-            Some(root) => ResolvedProject::at(root, listed)?,
+            Some(root) => ResolvedProject::at(root, listed, defaults)?,
             None => None,
         };
         Ok(Self { machine, project })
@@ -62,11 +64,14 @@ impl ResolvedConfig {
 }
 
 impl ResolvedProject {
-    fn at(root: PathBuf, listed: &[ProjectEntry]) -> Result<Option<Self>> {
+    fn at(root: PathBuf, listed: &[ProjectEntry], defaults: &ManifestDefaults) -> Result<Option<Self>> {
         let entry = listed.iter().find(|entry| fs::canonicalize(&entry.path).is_ok_and(|path| path == root)).cloned();
         let path = ProjectConfig::manifest_path(&root);
-        let manifest =
-            if path.is_file() { Some(Loaded { config: ProjectConfig::load_from_repo(&root)?, path }) } else { None };
+        let manifest = if path.is_file() {
+            Some(Loaded { config: ProjectConfig::load_layered(&root, defaults)?, path })
+        } else {
+            None
+        };
         Ok((entry.is_some() || manifest.is_some()).then_some(Self { root, entry, manifest }))
     }
 }

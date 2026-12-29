@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::support::{ClassifierSet, MockServer, RecordedRequest, TempRepo, write_standard_classifiers};
 use egregore_factory_forge::github::GitHubAdapter;
+use egregore_factory_rules::config::ManifestDefaults;
 use egregore_factory_rules::environment::AgentsConfig;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_workflows::diagnose::{CheckStatus, DoctorFinding, run_doctor};
@@ -195,7 +196,9 @@ fn sync_leaves_a_ruleset_that_already_blocks_merges_alone() {
 fn merge_rule_finding(forge: Result<&dyn CodeForge, &str>) -> Option<DoctorFinding> {
     let repo = TempRepo::new("doctor-merge-rule").ok()?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).ok()?;
-    run_doctor(&repo.path, forge, &AgentsConfig::new()).into_iter().find(|f| f.check == "merge-rule")
+    run_doctor(&repo.path, forge, &AgentsConfig::new(), &ManifestDefaults::default())
+        .into_iter()
+        .find(|f| f.check == "merge-rule")
 }
 
 fn diagnose(rulesets: Vec<Value>) -> Option<DoctorFinding> {

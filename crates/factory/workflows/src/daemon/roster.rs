@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
@@ -106,9 +106,9 @@ impl<'a> ManifestRoster<'a> {
 }
 
 impl ManifestRoster<'_> {
-    fn reload(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
+    fn reload(&mut self, defaults: &ManifestDefaults, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
         for watched in &mut self.projects {
-            watched.reload(self.connect, record);
+            watched.reload(defaults, self.connect, record);
         }
     }
 
@@ -232,7 +232,7 @@ fn wait_until_saved(path: &Path) -> Result<()> {
 impl ProjectRoster for MachineRoster<'_> {
     fn reload(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
         self.reload_machine(record);
-        self.projects.reload(record);
+        self.projects.reload(&self.config.defaults, record);
     }
 
     fn config(&self) -> &DaemonConfig {
@@ -280,9 +280,14 @@ impl Watched {
         Self { project, refusal: Refusal::default() }
     }
 
-    fn reload(&mut self, connect: ConnectProject<'_>, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
+    fn reload(
+        &mut self,
+        defaults: &ManifestDefaults,
+        connect: ConnectProject<'_>,
+        record: &mut dyn FnMut(&DaemonEvent<'_>),
+    ) {
         let manifest = ProjectConfig::manifest_path(&self.project.path);
-        let reread = self.reread(connect);
+        let reread = self.reread(defaults, connect);
         let repo = &self.project.repo;
         let refused = |error: &Error| record(&DaemonEvent::ManifestRefused { repo, manifest: &manifest, error });
         if let Some(project) = self.refusal.settle(reread, refused) {
@@ -291,9 +296,10 @@ impl Watched {
         }
     }
 
-    /// Returns the project rebuilt from its manifest, or `None` while the manifest still reads as the running one.
-    fn reread(&self, connect: ConnectProject<'_>) -> Result<Option<OwnedProject>> {
-        let config = ProjectConfig::load_from_repo(&self.project.path)?;
+    /// Returns the project rebuilt from its manifest over `defaults`, or `None` while the two still read as the running
+    /// config.
+    fn reread(&self, defaults: &ManifestDefaults, connect: ConnectProject<'_>) -> Result<Option<OwnedProject>> {
+        let config = ProjectConfig::load_layered(&self.project.path, defaults)?;
         if config == self.project.config {
             return Ok(None);
         }

@@ -19,7 +19,7 @@ use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_rules::triage::summary::{
     ALLOWED_BY_MARKER, ALLOWED_BY_SETTING, SIZE_LIMIT_OFF, attribution_note,
 };
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_logged_issue_triage};
+use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_logged_issue_triage};
 use egregore_factory_workflows::triage::review::{
     CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDecision,
     WorkingTreeDeps, WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
@@ -28,8 +28,8 @@ use egregore_swarm_runtime::daemon_log::{self, StructuredLogWriter};
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner, current_branch};
 
 use crate::wiring::{
-    build_classifier, build_forge, build_local_git, build_tracker, could_not_run, now_epoch_secs, open_optional_ledger,
-    triage_decision,
+    build_classifier, build_forge, build_local_git, build_tracker, could_not_run, manifest_defaults, now_epoch_secs,
+    open_optional_ledger, triage_decision,
 };
 
 #[derive(Subcommand)]
@@ -115,7 +115,7 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
     match target {
         TriageTarget::Issue { repo, issue_id, repo_path, ledger, decision_model, config: machine_config } => {
             let repo_id = RepoId::parse(&repo)?;
-            let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let config = ProjectConfig::load_layered(&repo_path, &manifest_defaults(machine_config.as_deref())?)?;
             let parsed_id = IssueId::parse_for_tracker(&issue_id, config.tracker.kind)?;
             let choice = triage_decision(decision_model.as_deref(), machine_config.as_deref(), &config)?;
             let classifier = build_classifier(&choice)?;
@@ -137,7 +137,7 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 classifier.as_deref(),
                 &repo_id,
                 &parsed_id,
-                &repo_path,
+                TriagedProject { config: &config, path: &repo_path },
                 ledger_ref,
             )?;
             let mut out = io::stdout().lock();
@@ -241,6 +241,7 @@ fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &Deci
     )
 }
 
+/// Reads the manifest without `[defaults]`, so a dry run reaches the verdict CI reaches.
 fn load_project(args: &ReviewArgs) -> Result<(ProjectConfig, DecisionChoice)> {
     let config = ProjectConfig::load_from_repo(&args.repo_path)?;
     let choice = triage_decision(args.decision_model.as_deref(), args.config.as_deref(), &config)?;

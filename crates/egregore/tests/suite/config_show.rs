@@ -1,4 +1,5 @@
 use crate::isolated;
+use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -13,6 +14,15 @@ impl ScratchHome {
         drop(fs::remove_dir_all(&path));
         fs::create_dir_all(path.join(".config/egregore"))?;
         Ok(Self(path))
+    }
+
+    fn explain(&self, key: &str) -> io::Result<Output> {
+        let manifest = self.0.join("egregore.toml");
+        isolated::egregore(&self.0)
+            .args(["config", "explain", key, "--manifest"])
+            .arg(manifest)
+            .current_dir(&self.0)
+            .output()
     }
 
     fn show(&self, args: &[&str]) -> io::Result<Output> {
@@ -109,4 +119,126 @@ fn show_prints_machine_keys_without_pools_when_the_machine_config_does_not_load(
     assert!(out.contains("\nmachine."), "{out}");
     assert!(out.contains("# resolved pools: none, because the machine config does not load"), "{out}");
     assert!(!out.contains("resolved."), "{out}");
+}
+
+#[test]
+fn show_and_explain_name_the_machine_configs_line_for_an_inherited_key() {
+    // Setup
+    let home = ScratchHome::new("config-show-inherited").expect("scratch home");
+    let machine = format!("{MACHINE}\n[defaults.review]\nmax_diff_lines = 900\n");
+    fs::write(home.0.join(".config/egregore/config.toml"), machine).expect("machine config");
+    fs::write(home.0.join("egregore.toml"), "[spec]\nenabled = true\n").expect("manifest");
+
+    // Execute
+    let show = home.show(&["manifest"]).expect("show");
+    let explain = home.explain("review.max_diff_lines").expect("explain");
+
+    // Assert
+    let show = String::from_utf8_lossy(&show.stdout);
+    let line = |key: &str| show.lines().find(|line| line.starts_with(key)).unwrap_or_default();
+    let inherited = line("manifest.review.max_diff_lines = 900");
+    assert!(inherited.ends_with("# ~/.config/egregore/config.toml:17"), "{show}");
+    assert!(line("manifest.spec.enabled = true").ends_with("egregore.toml:2"), "{show}");
+    assert!(line("manifest.spec.dir = ").ends_with("# default"), "{show}");
+    assert!(!show.contains("# [defaults]: "), "{show}");
+    let explain = String::from_utf8_lossy(&explain.stdout);
+    let in_force = "In force: review.max_diff_lines = 900  # ~/.config/egregore/config.toml:17";
+    assert!(explain.contains(in_force), "{explain}");
+}
+
+#[test]
+fn show_and_explain_in_a_sandbox_name_the_line_of_the_defaults_the_daemon_handed_over() {
+    // Setup
+    let home = ScratchHome::new("config-handed-over").expect("scratch home");
+    let handed_over = home.0.join("manifest_defaults.toml");
+    fs::write(&handed_over, "[defaults.review]\nmax_diff_lines = 900\n").expect("handed-over defaults");
+    fs::write(home.0.join("egregore.toml"), "").expect("manifest");
+    let run = |args: &[&str]| {
+        isolated::egregore(&home.0)
+            .args(args)
+            .arg("--manifest")
+            .arg(home.0.join("egregore.toml"))
+            .env(MANIFEST_DEFAULTS_ENV, &handed_over)
+            .output()
+    };
+
+    // Execute
+    let show = run(&["config", "show", "manifest.review.max_diff_lines"]).expect("show");
+    let explain = run(&["config", "explain", "review.max_diff_lines"]).expect("explain");
+
+    // Assert
+    let named = format!("# [defaults]: {}", handed_over.display());
+    assert!(String::from_utf8_lossy(&show.stdout).contains(&named));
+    for output in [show, explain] {
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(out.contains("review.max_diff_lines = 900"), "{out}");
+        assert!(out.contains("# ~/manifest_defaults.toml:2"), "{out}");
+    }
+}
+
+#[test]
+fn show_leaves_out_the_defaults_of_a_manifest_that_does_not_load_on_its_own() {
+    // Setup
+    let home = ScratchHome::new("config-show-refused-manifest").expect("scratch home");
+    let defaults = "[defaults.snags]\ntarget = \"github\"\nrepo = \"acme/snags\"\n";
+    fs::write(home.0.join(".config/egregore/config.toml"), defaults).expect("machine config");
+    fs::write(home.0.join("egregore.toml"), "[snags]\nrepo = \"acme/other\"\n").expect("manifest");
+
+    // Execute
+    let show = home.show(&["manifest.snags"]).expect("show");
+
+    // Assert
+    let out = String::from_utf8_lossy(&show.stdout);
+    assert!(out.contains("# [defaults]: not shown, because the project manifest does not load: "), "{out}");
+    assert!(!out.contains("acme/snags"), "{out}");
+}
+
+#[test]
+fn explain_prints_the_documentation_and_why_there_is_no_value_when_a_file_does_not_load() {
+    // Setup
+    let home = ScratchHome::new("config-explain-broken").expect("scratch home");
+    fs::write(home.0.join(".config/egregore/config.toml"), "poll_interval_secs = 0\n").expect("machine config");
+    fs::write(home.0.join("egregore.toml"), "").expect("manifest");
+
+    // Execute
+    let explain = home.explain("review.max_diff_lines").expect("explain");
+
+    // Assert
+    let out = String::from_utf8_lossy(&explain.stdout);
+    assert!(explain.status.success(), "{out}");
+    assert!(out.contains("review.max_diff_lines (project manifest, integer)"), "{out}");
+    assert!(out.contains("No value, because the machine config does not load: "), "{out}");
+}
+
+#[test]
+fn explain_prints_the_value_of_the_named_entry_alone() {
+    // Setup
+    let home = ScratchHome::new("config-explain-entry").expect("scratch home");
+    let projects = "[projects.\"acme/app\"]\npath = \"/srv/app\"\n[projects.\"acme/other\"]\npath = \"/srv/other\"\n";
+    fs::write(home.0.join(".config/egregore/config.toml"), projects).expect("machine config");
+    fs::write(home.0.join("egregore.toml"), "").expect("manifest");
+
+    // Execute
+    let explain = home.explain("projects.\"acme/app\".path").expect("explain");
+
+    // Assert
+    let out = String::from_utf8_lossy(&explain.stdout);
+    assert!(out.contains("= \"/srv/app\""), "{out}");
+    assert!(!out.contains("/srv/other"), "{out}");
+}
+
+#[test]
+fn explain_prints_no_value_for_a_table_itself() {
+    // Setup
+    let home = ScratchHome::new("config-explain-table").expect("scratch home");
+    fs::write(home.0.join("egregore.toml"), "").expect("manifest");
+
+    // Execute
+    let explain = home.explain("review").expect("explain");
+
+    // Assert
+    let out = String::from_utf8_lossy(&explain.stdout);
+    let table = out.split("\n\n").next().unwrap_or_default();
+    assert!(table.starts_with("review (project manifest, table)"), "{out}");
+    assert!(!table.contains("No value") && !table.contains("In force"), "{out}");
 }

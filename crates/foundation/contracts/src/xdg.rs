@@ -52,6 +52,10 @@ pub fn runtime_socket_path(service: &str) -> Result<PathBuf> {
 /// The environment variable that hands a launched agent the path of its own `divining` socket.
 pub const BOARD_SOCKET_ENV: &str = "EGREGORE_BOARD_SOCKET";
 
+/// The environment variable that hands a sandboxed agent the path of the machine config's `[defaults]`, since its
+/// sandbox hides that config.
+pub const MANIFEST_DEFAULTS_ENV: &str = "EGREGORE_MANIFEST_DEFAULTS";
+
 /// The environment variable that hands an authorized agent the path of its own attenuated `swarm` socket.
 pub const SWARM_SOCKET_ENV: &str = "EGREGORE_SWARM_SOCKET";
 

@@ -19,7 +19,7 @@ use egregore_interface::Update;
 use egregore_swarm_runtime::agent_limits::agent_limits_context;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_unit};
 use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
-use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost, manifest_defaults_file};
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
 
 use crate::commands::daemon::unset_optional_secrets;
@@ -243,6 +243,7 @@ impl LiveMachine {
         let credentials = LocalCredentials::for_machine(Some(config))?;
         let machine = self.builder.build(config)?;
         let outgoing = self.strata.left_out_by(&config.strata)?;
+        config.defaults.write(&manifest_defaults_file(&self.builder.sandbox.state_dir))?;
 
         // Replace only from here on, where nothing can fail. Set the outgoing servers before the config that drops
         // them, so the keeper never misses one.
