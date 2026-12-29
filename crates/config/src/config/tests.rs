@@ -641,3 +641,34 @@ fn the_graph_lists_finished_issues_only_where_they_block_unless_the_manifest_ask
     assert_eq!(all.graph.finished, FinishedIssues::All);
     assert!(ProjectConfig::parse("[graph]\nfinished = \"yes\"").is_err());
 }
+
+#[test]
+fn lint_results_are_reported_as_the_manifest_spells_them() {
+    let results = [LintResult::Pass, LintResult::Warn, LintResult::Hold, LintResult::Fail];
+
+    assert_eq!(results.map(LintResult::as_str), ["pass", "warn", "hold", "fail"]);
+}
+
+#[test]
+fn run_says_whether_lints_run_before_a_pull_request_in_ci_or_both() {
+    let runs = [LintRun::Before, LintRun::Ci, LintRun::Both];
+
+    let before_and_ci = runs.map(|run| (run.runs_before(), run.runs_in_ci()));
+
+    assert_eq!(before_and_ci, [(true, false), (false, true), (true, true)]);
+}
+
+#[test]
+fn lint_judge_is_named_by_the_table_that_chose_it_and_takes_no_empty_model() {
+    // Setup
+    let own = ProjectConfig::parse("[lint]\nbackend = \"jev\"").expect("lint backend");
+    let shared = ProjectConfig::parse("").expect("empty manifest");
+
+    // Execute
+    let tables = [&own, &shared].map(|config| config.lint.judge(&config.classifier).table());
+    let refused = ProjectConfig::parse("[lint]\nbackend = \"jev\"\nmodel = \" \"").expect_err("empty model");
+
+    // Assert
+    assert_eq!(tables, ["lint", "classifier"]);
+    assert!(refused.to_string().contains("lint.model must not be empty"), "{refused}");
+}
