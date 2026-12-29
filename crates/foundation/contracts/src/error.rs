@@ -134,6 +134,21 @@ mod tests {
     }
 
     #[test]
+    fn a_validation_reason_loses_what_an_rpc_put_around_it_and_any_other_message_stays_whole() {
+        // Setup
+        let sent = Error::Validation("the answer is empty".to_owned());
+        let over_rpc = Error::from(capnp::Error::from(sent)).to_string();
+        let other = Error::Database("locked".to_owned()).to_string();
+
+        // Execute
+        let reasons = [&over_rpc, &other].map(|message| Error::validation_reason(message));
+
+        // Assert
+        assert!(over_rpc.starts_with("IPC error: "), "{over_rpc}");
+        assert_eq!(reasons, ["the answer is empty", "SQLite error: locked"]);
+    }
+
+    #[test]
     fn display_formats_every_error_variant() {
         // Setup
         let cases = [
