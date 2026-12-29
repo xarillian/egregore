@@ -38,6 +38,13 @@ impl SubmittedSpec {
     }
 }
 
+/// When the daemon failed to judge a pull request's head (Unix epoch seconds), and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedJudgement {
+    pub failed_at: u64,
+    pub reason: String,
+}
+
 /// Preloaded ledger state read once during observation so reconcilers stay pure and synchronous.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LedgerSnapshot {
@@ -56,8 +63,8 @@ pub struct LedgerSnapshot {
     pub handled_comments: BTreeSet<EffectKey>,
     /// Conflict hand-overs per conflicting open pull request's head, counted apart from `ci_repair_attempts`.
     pub conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
-    /// When the daemon last failed to judge an open pull request's head (Unix epoch seconds).
-    pub failed_judgements: BTreeMap<(RepoId, u64, String), u64>,
+    /// The daemon's last failure to judge an open pull request's head.
+    pub failed_judgements: BTreeMap<(RepoId, u64, String), FailedJudgement>,
     /// Latest branch update of each open pull request whose agent has yet to hear of it.
     pub pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
     /// Closes of each open pull request that returned its issue to implementation, by repository and number.
@@ -533,10 +540,10 @@ impl<'a> WorldView<'a> {
         self.ledger.conflict_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
     }
 
-    /// Returns when the daemon last failed to judge `pr`'s head (Unix epoch seconds), or `None` when it never did.
+    /// Returns the daemon's last failure to judge `pr`'s head, or `None` when it never failed.
     #[must_use]
-    pub fn failed_judgement_at(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<u64> {
-        self.ledger.failed_judgements.get(&(repo.clone(), pr.number, pr.head_sha.clone())).copied()
+    pub fn failed_judgement(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a FailedJudgement> {
+        self.ledger.failed_judgements.get(&(repo.clone(), pr.number, pr.head_sha.clone()))
     }
 
     /// Returns the branch updates in `repo` whose agent has yet to hear of them.

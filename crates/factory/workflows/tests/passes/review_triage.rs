@@ -12,6 +12,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::*;
 use egregore_factory_rules::triage::review_rules::HoldReason;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ReviewTools, run_pass};
+use egregore_factory_workflows::status::collect_status;
 
 use crate::world::{AutoMerge, Factory, TestResult, red};
 
@@ -20,6 +21,7 @@ const HEAD: &str = "abc1234";
 const MAINTAINER: &str = "acme";
 const SERVITOR: &str = "egregore-servitor[bot]";
 const PASSED: &str = "May merge on its own";
+const MISSING_KEY: &str = "TYPESAFE_API_KEY is not set: add it to secrets.env";
 const HELD: &str = "Requires maintainer review: Classifier held diff";
 
 /// What the decision model answers about a change.
@@ -28,6 +30,8 @@ enum Answer {
     Passes,
     Holds,
     Fails,
+    /// The daemon cannot make the model.
+    LacksItsKey,
 }
 
 /// The daemon's tools for review triage: a clone of the default branch's rules, git, and a model that counts what it is
@@ -62,6 +66,9 @@ impl Bench {
     fn pass(&self, factory: &Factory, now: u64) -> Result<()> {
         let answer = *self.answer.lock().unwrap_or_else(PoisonError::into_inner);
         let model = |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> {
+            if matches!(answer, Answer::LacksItsKey) {
+                return Err(Error::Config(MISSING_KEY.to_owned()));
+            }
             Ok(Some(Box::new(CountingModel { answer, asked: Arc::clone(&self.asked) })))
         };
         let git = |_: ForgeKind| -> Box<dyn GitInspector> { Box::new(OneChange) };
@@ -93,7 +100,7 @@ impl ClassifierBackend for CountingModel {
         let choice = match self.answer {
             Answer::Passes => "same",
             Answer::Holds => "other",
-            Answer::Fails => return Err(Error::Classifier("the model is down".to_owned())),
+            Answer::Fails | Answer::LacksItsKey => return Err(Error::Classifier("the model is down".to_owned())),
         };
         let answer =
             ClassifierAnswer { choice: choice.to_owned(), probabilities: BTreeMap::from([(choice.to_owned(), 1.0)]) };
@@ -404,6 +411,36 @@ fn a_model_that_cannot_answer_stores_and_posts_nothing_and_is_asked_again() -> T
     assert_eq!(while_down, (None, 0));
     assert_eq!(factory.log.with("the model is down").len(), 1);
     assert_eq!(stored(&factory, HEAD)?, Some((true, PASSED.to_owned())));
+    Ok(())
+}
+
+/// Returns what `egregore status` says of the review triage that failed in `acme/app`.
+fn failures_in_status(factory: &Factory, now: u64) -> Result<Vec<String>> {
+    let lines = collect_status(&factory.config, &factory.projects(), &factory.deps(), 14, now)?.lines();
+    let project = lines.into_iter().skip_while(|line| !line.starts_with("acme/app (")).skip(1);
+    Ok(project.take_while(|line| line.starts_with(' ')).filter(|line| line.contains("Review triage failed")).collect())
+}
+
+#[test]
+fn a_missing_key_is_named_in_the_log_and_in_status_until_the_head_is_judged() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("missing-key", Answer::Fails)?;
+    bench.pass(&factory, 1_000)?;
+
+    // Execute
+    bench.answer_with(Answer::LacksItsKey);
+    bench.pass(&factory, 1_060)?;
+    let without_the_key = failures_in_status(&factory, 1_090)?;
+    bench.answer_with(Answer::Passes);
+    bench.pass(&factory, 1_120)?;
+    let with_the_key = failures_in_status(&factory, 1_150)?;
+
+    // Assert
+    let logged = factory.log.with(MISSING_KEY);
+    assert!(matches!(logged.as_slice(), [line] if line.contains("[app]")), "{logged:?}");
+    assert_eq!(without_the_key, [format!("  Review triage failed on #7: Configuration error: {MISSING_KEY}")]);
+    assert_eq!(with_the_key, Vec::<String>::new());
     Ok(())
 }
 

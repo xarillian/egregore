@@ -872,14 +872,20 @@ pub fn repair_wait_key(repo: &RepoId, number: u64, head_sha: &str) -> EffectKey 
     EffectKey { kind: EffectKind::RepairWait, subject: pr_subject(repo, number), event: head_sha.to_owned() }
 }
 
-/// Returns the key recording when the daemon last failed to judge `head_sha`.
+/// Returns the key recording when the daemon last failed to judge `head_sha` for `reason`.
 #[must_use]
-pub fn failed_judgement_key(repo: &RepoId, pr_number: u64, head_sha: &str) -> EffectKey {
+pub fn failed_judgement_key(repo: &RepoId, pr_number: u64, head_sha: &str, reason: &str) -> EffectKey {
     EffectKey {
         kind: EffectKind::ReviewJudgement,
         subject: pr_subject(repo, pr_number),
-        event: format!("{head_sha} failed"),
+        event: format!("{head_sha} failed: {reason}"),
     }
+}
+
+/// Reads why the daemon failed to judge `head_sha` back from the event of an [`EffectKind::ReviewJudgement`] key.
+#[must_use]
+pub fn failed_judgement_reason<'e>(event: &'e str, head_sha: &str) -> Option<&'e str> {
+    event.strip_prefix(head_sha)?.strip_prefix(" failed: ")
 }
 
 /// Returns the key recording that the daemon logged `reason`, why it could not post the review verdict on `head_sha`.

@@ -13,9 +13,9 @@ use crate::daemon::repair_fingerprint::RepairFingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::work_state::{Condition, Repair as WaitRepair, WorkState, state_of, work_states};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
-    ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
-    WorldSnapshot, WorldView,
+    FINGERPRINT_LABEL, FailedJudgement, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState,
+    Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec,
+    WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::world::{HeadReview, HoldRelease};
 use crate::daemon::{DaemonConfig, FailedLints, QueuedIssue, Stage, select_next_dispatch};
@@ -2624,7 +2624,10 @@ fn a_head_the_daemon_failed_to_judge_goes_behind_the_others_and_the_oldest_failu
     let snapshot =
         WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
     let judged_after = |failures: &[(usize, u64)]| {
-        let failed = |&(index, at): &(usize, u64)| ((app.clone(), prs[index].number, prs[index].head_sha.clone()), at);
+        let failed = |&(index, failed_at): &(usize, u64)| {
+            let failure = FailedJudgement { failed_at, reason: "the model is down".to_owned() };
+            ((app.clone(), prs[index].number, prs[index].head_sha.clone()), failure)
+        };
         let ledger =
             LedgerSnapshot { failed_judgements: failures.iter().map(failed).collect(), ..LedgerSnapshot::default() };
         let (config, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
