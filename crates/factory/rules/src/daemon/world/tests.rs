@@ -1,4 +1,3 @@
-use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -9,15 +8,15 @@ use super::{
     PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL, Resource, ResourceSet, STAGE_LABEL, SourceFailure,
     WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
 };
-use crate::config::{AutoMergeMode, TrackerKind};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::work_state::Condition;
+use crate::daemon::world::testing::{empty_project, passed_pr};
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
 use crate::ports::{
-    AgentLaunchSpec, AgentWork, Checkout, HeadCi, IssueId, LabelActor, LabelChangeKind, Mergeability, OpenPullRequest,
+    AgentLaunchSpec, AgentWork, Checkout, IssueId, LabelActor, LabelChangeKind, Mergeability, OpenPullRequest,
     ProjectMirrorState, PullRequestBranchState, RepoId, StopRequest, TerminalActivity, TerminalInfo, WatchedState,
 };
 
@@ -49,49 +48,16 @@ fn queued(number: u64, labels: &[&str], label_actors: Vec<LabelActor>) -> Queued
 
 fn open_pr(number: u64, labels: &[&str]) -> OpenPullRequest {
     OpenPullRequest {
-        lints: None,
-        number,
-        approval: crate::ports::Approval::None,
         title: "Work".to_owned(),
         head_sha: "sha".to_owned(),
-        head_ref: format!("egregore/issue-{number}"),
-        base_ref: "main".to_owned(),
         labels: strings(labels),
-        ci: HeadCi::Passed,
-        review_triage: None,
-        body: String::new(),
-        label_actors: Vec::new(),
         mergeable: Mergeability::Unknown,
-        unresolved_threads: false,
+        ..passed_pr(number, &format!("egregore/issue-{number}"))
     }
 }
 
 fn green_world(issues: Observed<Vec<QueuedIssue>>, open_prs: Vec<OpenPullRequest>) -> ProjectWorld {
-    ProjectWorld {
-        lint_reports: Observed::Fresh(Default::default()),
-        lints: LintRequirement::NotRequired,
-        repo: repo("acme/green"),
-        spec_enabled: false,
-        ci: crate::config::CiConfig::default(),
-        triage_on_fail: crate::config::TriageOnFail::default(),
-        default_branch: "main".to_owned(),
-        forge: crate::config::ForgeKind::GitHub,
-        tracker: TrackerKind::GitHub,
-        maintainer: "acme".to_owned(),
-        default_branch_failure: Observed::Fresh(None),
-        issues,
-        closed_issues: Observed::Fresh(Vec::new()),
-        open_prs: Observed::Fresh(open_prs),
-        closed_prs: Observed::Fresh(Vec::new()),
-        worktrees: Observed::Fresh(Vec::new()),
-        checkouts: Observed::Fresh(Vec::new()),
-        comments: Observed::Fresh(Vec::new()),
-        stacked_prs: Observed::Skipped,
-        auto_merge: AutoMergeMode::Off,
-        merge_state: Observed::Skipped,
-        failed_runs: Observed::Skipped,
-        triage_statuses: Observed::Skipped,
-    }
+    ProjectWorld { issues, open_prs: Observed::Fresh(open_prs), ..empty_project(repo("acme/green")) }
 }
 
 fn diff_since(watched: Option<WatchedState>, project: ProjectWorld) -> super::ProjectDiff {
@@ -203,26 +169,6 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
     let wt_path = PathBuf::from("/work/wt-1");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
-            lint_reports: Observed::Fresh(Default::default()),
-            lints: LintRequirement::NotRequired,
-            auto_merge: AutoMergeMode::Off,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
-            repo: green.clone(),
-            maintainer: green.owner.clone(),
-            spec_enabled: false,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
-            default_branch: "main".to_owned(),
-            stacked_prs: Observed::Skipped,
-            forge: crate::config::ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
-            open_prs: Observed::Fresh(Vec::new()),
-            closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(vec![WorktreeState {
                 worktree: Checkout {
                     path: wt_path.clone(),
@@ -233,13 +179,13 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
                 pull_request: PullRequestBranchState::Open,
                 dirty: false,
             }]),
-            comments: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(vec![Checkout {
                 path: wt_path.clone(),
                 branch: "egregore/1".to_owned(),
                 head: "abc".to_owned(),
                 fingerprint: None,
             }]),
+            ..empty_project(green.clone())
         }],
         terminals: vec![TerminalInfo {
             address: "t1".to_owned(),
@@ -377,29 +323,8 @@ fn fingerprinted_world(agent_status: &str) -> WorldSnapshot {
     };
     WorldSnapshot {
         projects: vec![ProjectWorld {
-            lint_reports: Observed::Fresh(Default::default()),
-            lints: LintRequirement::NotRequired,
-            auto_merge: AutoMergeMode::Off,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
-            repo: repo("acme/green"),
-            maintainer: "acme".to_owned(),
-            spec_enabled: false,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
-            default_branch: "main".to_owned(),
-            stacked_prs: Observed::Skipped,
-            forge: crate::config::ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
-            open_prs: Observed::Fresh(Vec::new()),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
-            comments: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(vec![main, worktree]),
+            ..empty_project(repo("acme/green"))
         }],
         terminals: vec![
             terminal("t-shell", &wt_path, "", Some("wrk-aaaaaa")),
@@ -418,20 +343,10 @@ fn ledger_with(issue: u64, raw: &str) -> LedgerSnapshot {
 
 fn marked(body: &str) -> OpenPullRequest {
     OpenPullRequest {
-        lints: None,
-        number: 3,
-        approval: crate::ports::Approval::None,
         title: "Fix".to_owned(),
         head_sha: "sha".to_owned(),
-        head_ref: "egregore/7".to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci: crate::ports::HeadCi::Passed,
-        review_triage: None,
         body: body.to_owned(),
-        label_actors: Vec::new(),
-        mergeable: crate::ports::Mergeability::Clean,
-        unresolved_threads: false,
+        ..passed_pr(3, "egregore/7")
     }
 }
 
@@ -543,29 +458,9 @@ fn world_view_returns_none_checkouts_when_checkouts_not_fresh() {
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
-            lint_reports: Observed::Fresh(Default::default()),
-            lints: LintRequirement::NotRequired,
-            auto_merge: AutoMergeMode::Off,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
-            repo: green.clone(),
-            maintainer: green.owner.clone(),
-            spec_enabled: false,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
-            default_branch: "main".to_owned(),
-            stacked_prs: Observed::Skipped,
-            forge: crate::config::ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
-            open_prs: Observed::Fresh(Vec::new()),
-            closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Skipped,
-            comments: Observed::Fresh(Vec::new()),
             checkouts: Observed::Failed(SourceFailure { call: "list checkouts", message: "git failed".to_owned() }),
+            ..empty_project(green.clone())
         }],
         terminals: Vec::new(),
         current_hour: 14,
@@ -598,6 +493,7 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
         Resource::FailedRuns,
         Resource::TriageStatuses,
         Resource::LintReports,
+        Resource::PickupIssues,
     ];
 
     // Execute
@@ -607,7 +503,14 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
     assert_eq!(read(ResourceSet::DAEMON_PASS), all);
     assert_eq!(
         read(ResourceSet::STATUS),
-        [Resource::BranchCi, Resource::OpenIssues, Resource::OpenPrs, Resource::Worktrees, Resource::FailedRuns]
+        [
+            Resource::BranchCi,
+            Resource::OpenIssues,
+            Resource::OpenPrs,
+            Resource::Worktrees,
+            Resource::FailedRuns,
+            Resource::PickupIssues
+        ]
     );
 }
 

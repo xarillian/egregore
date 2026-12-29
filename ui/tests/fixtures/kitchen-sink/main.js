@@ -138,7 +138,7 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, usage, pages, setPageCount, waitingAnswers, reply, answer,
-  react, undo, sendAgain,
+  react, undo, sendAgain, setDaemon,
 } from "egregore";
 
 class ChildCard extends View {
@@ -496,6 +496,7 @@ export default class KitchenSink extends View {
       await react({ thread: "thr-1" }, "dismiss");
       await undo("1");
       await sendAgain("1");
+      await setDaemon("paused");
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

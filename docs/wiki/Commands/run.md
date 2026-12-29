@@ -20,13 +20,22 @@ The operator sets one of three states, which the ledger keeps across restarts:
 
 | State | Set by | What the daemon does |
 |---|---|---|
-| Play (`Polling`) | `egregore daemon run`, or `r` in the [[Daemon interface]] | Works. It tells each agent that was asked to stop to continue. |
-| Pause (`Paused`) | `egregore daemon pause`, or `p` in the interface | Starts no agent, wakes no archon, merges nothing, repairs no CI, and sends agents no message. Running agents finish their work. |
-| Stop (`Stopped`) | `egregore daemon stop` | Does everything Pause does, and asks each working servitor to finish its step and end its turn. |
+| Play (`Polling`) | `egregore daemon run`, `r` in the [[Daemon interface]], or **Play** in the [[Desktop window]] | Works. It tells each agent that was asked to stop to continue. |
+| Pause (`Paused`) | `egregore daemon pause`, `p` in the interface, or **Pause** in the window | Starts no agent, wakes no archon, merges nothing, repairs no CI, and sends agents no message. Running agents finish their work. |
+| Stop (`Stopped`) | `egregore daemon stop`, or **Stop** in the window | Does everything Pause does, and asks each working servitor to finish its step and end its turn. |
 
 While paused or stopped, the daemon still [[Daemon pass#While polling is paused|observes its projects]]. A running daemon reads the state before each step of a pass and applies nothing more once it leaves Play. An issue triage verdict that arrives after that is dropped before the tracker, the ledger, or the daemon log hears it. The decision model's cost is spent, and the next pass in Play judges the issue again.
 
 Pause after Stop leaves stopped agents stopped. Only Play or `egregore daemon resume` continues them.
+
+### Play, Pause, and Stop from the window
+
+The operator can undo a change from the window for `undo_secs` ([[Machine config]]). The command line and the terminal interface apply every change at once, and offer no undo.
+
+- **Pause and Stop** apply at once. Undo puts the state before them back in force. After a Stop from Pause, undo also tells the agents that this Stop asked to continue. Agents asked earlier stay stopped.
+- **Play** waits until the undo time ends, and undo drops it.
+
+The daemon holds one change, in memory (`crates/swarm/server/src/polling.rs`). A new change replaces it, and a change from the command line or the terminal interface drops it. A daemon that ends drops a Play that waits.
 
 ## How Stop asks agents to stop
 

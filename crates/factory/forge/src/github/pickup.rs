@@ -14,7 +14,7 @@ pub(super) fn searches(
     assignees: &[AssigneeTerm<'_>],
     names: &LabelNames,
 ) -> Vec<String> {
-    let base = format!("repo:{repo} is:issue is:open");
+    let base = open_issues(repo);
     let claimed = format!(
         "{base} -status:{} -status:{}",
         qualified(IssueStatus::Backlog.name()),
@@ -35,7 +35,27 @@ pub(super) fn searches(
     std::iter::once(claimed).chain(unclaimed).collect()
 }
 
-/// Returns the qualifiers every unclaimed search carries, with the raw filter last.
+/// Returns the searches that together list `repo`'s open issues passing `filter`, one per assignee. They name no status,
+/// so an issue at any stage is found. `assignees` are those of [`searches`].
+pub(super) fn passing_searches(
+    filter: &PickupFilter,
+    repo: &RepoId,
+    assignees: &[AssigneeTerm<'_>],
+    names: &LabelNames,
+) -> Vec<String> {
+    let narrowing = narrowing_terms(filter, names);
+    let search = |assignee: &AssigneeTerm<'_>| {
+        let terms = [open_issues(repo), assignee_term(*assignee)];
+        terms.into_iter().chain(narrowing.iter().cloned()).collect::<Vec<_>>().join(" ")
+    };
+    assignees.iter().map(search).collect()
+}
+
+fn open_issues(repo: &RepoId) -> String {
+    format!("repo:{repo} is:issue is:open")
+}
+
+/// Returns the qualifiers every filtered search carries, with the raw filter last.
 fn narrowing_terms(filter: &PickupFilter, names: &LabelNames) -> Vec<String> {
     let labels = filter.labels().iter().map(|label| format!("label:{}", qualified(label)));
     let excluded = filter.excluded_labels().iter().map(|label| format!("-label:{}", qualified(label)));

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use egregore_contracts::{
-    HarnessLauncher, LogBlock, LogRecord, LogTone, StructuredLog, TerminalInfo, is_aeon_terminal, is_busy_status,
+    HarnessLauncher, LogRecord, LogTone, StructuredLog, TerminalInfo, is_aeon_terminal, is_busy_status,
 };
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
@@ -193,17 +193,7 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
     }
 
     fn log_told(&self, sentence: String) -> Result<()> {
-        let record = LogRecord {
-            seq: 0,
-            timestamp: String::new(),
-            verb: "memory-stop".to_owned(),
-            text: sentence.clone(),
-            sentences: vec![sentence],
-            tone: LogTone::Warning,
-            block: LogBlock::None,
-            next_pass: None,
-        };
-        self.log.emit(&record)
+        self.log.emit(&LogRecord::sentence(LogTone::Warning, "memory-stop", sentence))
     }
 }
 

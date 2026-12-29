@@ -258,20 +258,19 @@ fn landed_notice(project: &ProjectWorld, pr: &OpenPullRequest, update: &BranchUp
 
 #[cfg(test)]
 mod tests {
-    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::{BranchUpdateNotice, MergeQueue, format_branch_update_message, notice_key};
-    use crate::config::{AutoMergeMode, ForgeKind, MergeMethod, TrackerKind};
+    use crate::config::{AutoMergeMode, ForgeKind, MergeMethod};
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Effect, EffectKind, Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::{HoldReason, SlotUse};
-    use crate::daemon::world::testing::fingerprint_factory_work;
+    use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
     use crate::daemon::world::{
-        HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure,
-        WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+        HARNESS_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
+        SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::ports::{
         Approval, BranchUpdate, Checkout, CiFailure, HeadCi, MergeBasis, Mergeability, OpenPullRequest,
@@ -292,24 +291,8 @@ mod tests {
     /// Factory pull request that passed review triage, targets `main`, and merges cleanly.
     fn candidate(number: u64) -> OpenPullRequest {
         OpenPullRequest {
-            lints: None,
-            number,
-            approval: crate::ports::Approval::None,
-            title: format!("Fix {number}"),
-            head_sha: format!("sha-{number}"),
-            head_ref: format!("egregore/issue-{number}"),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci: HeadCi::Passed,
-            review_triage: Some(StatusVerdict {
-                state: "success".to_owned(),
-                description: "Pass".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
-            }),
-            body: String::new(),
-            label_actors: Vec::new(),
-            mergeable: Mergeability::Clean,
-            unresolved_threads: false,
+            review_triage: Some(ci_verdict("success", "Pass")),
+            ..passed_pr(number, &format!("egregore/issue-{number}"))
         }
     }
 
@@ -338,32 +321,15 @@ mod tests {
             open_prs.iter().filter(|pr| pr.head_ref.starts_with("egregore/")).map(worktree).collect();
         let checkouts = worktrees.iter().map(|state| state.worktree.clone()).collect();
         ProjectWorld {
-            lint_reports: Observed::Fresh(Default::default()),
-            lints: LintRequirement::NotRequired,
-            repo: repo(),
-            spec_enabled: false,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
             auto_merge: AutoMergeMode::Squash,
-            default_branch: "main".to_owned(),
-            forge: crate::config::ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            maintainer: "acme".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(open_prs),
-            closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(worktrees),
             checkouts: Observed::Fresh(checkouts),
-            comments: Observed::Fresh(Vec::new()),
-            stacked_prs: Observed::Skipped,
             merge_state: Observed::Fresh(MergeState {
                 default_tip: TIP.to_owned(),
                 current: current.iter().copied().collect(),
             }),
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
+            ..empty_project(repo())
         }
     }
 
@@ -513,11 +479,7 @@ mod tests {
 
     #[test]
     fn an_approved_pull_request_whose_head_ci_failed_or_is_unfinished_neither_merges_nor_updates() {
-        let approved = StatusVerdict {
-            state: "success".to_owned(),
-            description: "Approved by the maintainer".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
-        };
+        let approved = ci_verdict("success", "Approved by the maintainer");
         let failed = HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/7".to_owned(),
@@ -559,11 +521,7 @@ mod tests {
     #[test]
     fn updating_an_approved_branch_records_its_approval_and_requests_reapproval_when_new_head_lands() {
         let approved = OpenPullRequest {
-            review_triage: Some(StatusVerdict {
-                state: "success".to_owned(),
-                description: "Approved by the maintainer".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
-            }),
+            review_triage: Some(ci_verdict("success", "Approved by the maintainer")),
             ..candidate(7)
         };
         let intents = step(project(vec![approved], &[]));
@@ -595,13 +553,7 @@ mod tests {
 
     #[test]
     fn held_pending_unchecked_blocked_conflicting_and_discussed_pull_requests_are_skipped_for_the_next_oldest() {
-        let verdict = |state: &str| {
-            Some(StatusVerdict {
-                state: state.to_owned(),
-                description: String::new(),
-                creator: Some("github-actions[bot]".to_owned()),
-            })
-        };
+        let verdict = |state: &str| Some(ci_verdict(state, ""));
         let skipped = [
             OpenPullRequest { review_triage: verdict("failure"), ..candidate(5) },
             OpenPullRequest { review_triage: verdict("pending"), ..candidate(5) },

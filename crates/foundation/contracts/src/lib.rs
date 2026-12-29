@@ -19,7 +19,6 @@ pub mod identity;
 pub mod ids;
 pub mod log;
 pub mod model_attribution;
-pub mod rank_weights;
 pub mod session;
 pub mod sigil;
 pub mod spec_review;
@@ -47,8 +46,8 @@ pub use swarm::{
     AgentCounts, AgentLaunchSpec, Checkout, Controller, Cooldown, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME,
     DaemonPollingState, EnvironmentBundle, FINGERPRINT_LABEL, GuardedFiles, HARNESS_LABEL, HarnessCommandBuilder,
     HarnessLauncher, HeldMessage, HookProfile, KeepAwake, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_ROLE_VALUE,
-    LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, NamedTab, PaneManager, PromptSection, REPO_LABEL,
-    RefusalCause, Rested, STAGE_LABEL, SleepInhibitor, Slept, StopProgress, StopRequest, SubagentAccess,
+    LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, NamedTab, PaneManager, PollingUndo, PromptSection,
+    REPO_LABEL, RefusalCause, Rested, STAGE_LABEL, SleepInhibitor, Slept, StopProgress, StopRequest, SubagentAccess,
     SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo, WORKTREE_LABEL, WorkRef, WorktreeManager,
     advance_activity, board_name, is_aeon_name, is_aeon_terminal, is_busy_status, is_daemon_terminal, is_known_status,
 };

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{
-    ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, Result, SwarmRuntimeState,
+    ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo, RepoId, Result, SwarmRuntimeState,
 };
 
 use crate::mailbox::Mailbox;
@@ -27,6 +27,9 @@ struct AeonLimit {
 #[derive(Debug, Default)]
 struct Inner {
     polling: PollingMark,
+    /// The one change that can be undone.
+    polling_undo: Option<PollingUndo>,
+    last_polling_undo_id: u64,
     /// Whether something asked for a pass that has not started yet.
     pass_requested: bool,
     activity: Vec<ActivityMark>,
@@ -40,6 +43,20 @@ struct Inner {
     aeon_limit: Option<AeonLimit>,
     /// When polling starts again after every harness reached its usage limit, in epoch seconds.
     launch_stop: Option<u64>,
+}
+
+impl Inner {
+    /// Sets the polling state, counting each resume.
+    fn poll(&mut self, state: DaemonPollingState) {
+        self.polling.state = state;
+        if state == DaemonPollingState::Polling {
+            self.polling.resumes += 1;
+        }
+    }
+
+    fn take_polling_undo(&mut self, id: u64) -> Option<PollingUndo> {
+        self.polling_undo.take_if(|undo| undo.id == id)
+    }
 }
 
 /// Thread-safe in-memory store holding ephemeral swarm state served over Cap'n Proto RPC.
@@ -77,17 +94,92 @@ impl InMemorySwarmState {
         Ok(self.lock()?.polling)
     }
 
-    /// Updates the current polling state, counting each resume.
+    /// Updates the current polling state, counting each resume. The last change can no longer be undone, and one that
+    /// waits never applies.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
     pub fn set_polling_state(&self, state: DaemonPollingState) -> Result<()> {
         let mut inner = self.lock()?;
-        inner.polling.state = state;
-        if state == DaemonPollingState::Polling {
-            inner.polling.resumes += 1;
+        inner.polling_undo = None;
+        inner.poll(state);
+        drop(inner);
+        Ok(())
+    }
+
+    /// Changes the polling state to `to` so that the change can be undone, and returns what to undo. Pause and Stop
+    /// apply at once, and Play waits for [`Self::end_polling_undo`]. The change before it can no longer be undone.
+    ///
+    /// Returns `None` when `to` is already in force, and drops a Play that waits. Returns `None` too when a Play already
+    /// waits and `to` is Play, whose undo time goes on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn change_polling(
+        &self,
+        to: DaemonPollingState,
+        undo_until_ms: u64,
+        undo_ms: u64,
+    ) -> Result<Option<PollingUndo>> {
+        let mut inner = self.lock()?;
+        let from = inner.polling.state;
+        if from == to {
+            inner.polling_undo.take_if(|undo| undo.waits());
+            return Ok(None);
         }
+        if inner.polling_undo.is_some_and(|undo| undo.to == to) {
+            return Ok(None);
+        }
+        inner.last_polling_undo_id += 1;
+        let undo = PollingUndo { id: inner.last_polling_undo_id, from, to, undo_until_ms, undo_ms };
+        inner.polling_undo = Some(undo);
+        if !undo.waits() {
+            inner.poll(to);
+        }
+        drop(inner);
+        Ok(Some(undo))
+    }
+
+    /// Returns the polling state in force, with the change that can still be undone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn polling_undo(&self) -> Result<(DaemonPollingState, Option<PollingUndo>)> {
+        let inner = self.lock()?;
+        Ok((inner.polling.state, inner.polling_undo))
+    }
+
+    /// Undoes the change `id` and returns it. A Play that waited never applies, and after any other change the state
+    /// before it is in force again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] when the change can no longer be undone, and [`Error::Ipc`] if the mutex is
+    /// poisoned.
+    pub fn undo_polling(&self, id: u64) -> Result<PollingUndo> {
+        let mut inner = self.lock()?;
+        let undo =
+            inner.take_polling_undo(id).ok_or_else(|| Error::Validation("This can no longer be undone.".to_owned()))?;
+        inner.poll(undo.from);
+        drop(inner);
+        Ok(undo)
+    }
+
+    /// Ends the undo time of the change `id`. A Play that waited is in force from now on. Nothing ends when a later
+    /// change replaced `id`, or it was undone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn end_polling_undo(&self, id: u64) -> Result<()> {
+        let mut inner = self.lock()?;
+        if inner.take_polling_undo(id).is_some_and(|undo| undo.waits()) {
+            inner.poll(DaemonPollingState::Polling);
+        }
+        drop(inner);
         Ok(())
     }
 
@@ -241,11 +333,138 @@ impl SwarmRuntimeState for InMemorySwarmState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
-    use egregore_contracts::{ActivityMark, Cooldown, DaemonPollingState, HeldMessage, RepoId, SwarmRuntimeState};
+    use egregore_contracts::{
+        ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, SwarmRuntimeState,
+    };
+
+    use proptest::prelude::*;
+    use proptest::sample::select;
 
     use super::{InMemorySwarmState, PollingMark};
+
+    pub(crate) const POLLING_STATES: [DaemonPollingState; 3] =
+        [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Set(DaemonPollingState),
+        Change(DaemonPollingState),
+        /// Undoes the change with this id, which may be an old one or none.
+        Undo(u64),
+        /// Ends the undo time of the change with this id.
+        End(u64),
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            select(&POLLING_STATES[..]).prop_map(Step::Set),
+            select(&POLLING_STATES[..]).prop_map(Step::Change),
+            (0_u64..8).prop_map(Step::Undo),
+            (0_u64..8).prop_map(Step::End),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn polling_starts_only_by_a_set_a_play_whose_time_ended_or_an_undo_back_to_it(
+            start in select(&POLLING_STATES[..]),
+            steps in prop::collection::vec(step(), 0..24),
+        ) {
+            // Setup
+            let state = InMemorySwarmState::new();
+            state.set_polling_state(start).expect("start");
+
+            for step in steps {
+                let (before, undo) = state.polling_undo().expect("before");
+
+                // Execute
+                match step {
+                    Step::Set(to) => state.set_polling_state(to).expect("set"),
+                    Step::Change(to) => drop(state.change_polling(to, 10, 10).expect("change")),
+                    Step::Undo(id) => drop(state.undo_polling(id)),
+                    Step::End(id) => state.end_polling_undo(id).expect("end"),
+                }
+
+                // Assert
+                let after = state.polling_state().expect("after");
+                let may_start = match step {
+                    Step::Set(to) => to == DaemonPollingState::Polling,
+                    Step::Change(_) => false,
+                    Step::Undo(id) => undo.is_some_and(|undo| undo.id == id && undo.from == DaemonPollingState::Polling),
+                    Step::End(id) => undo.is_some_and(|undo| undo.id == id && undo.to == DaemonPollingState::Polling),
+                };
+                let started = before != DaemonPollingState::Polling && after == DaemonPollingState::Polling;
+                prop_assert_eq!(started, may_start && before != DaemonPollingState::Polling, "{:?}", step);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_replaces_a_waiting_play_and_applies_at_once() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        state.change_polling(DaemonPollingState::Polling, 10, 10).expect("play").expect("changed");
+
+        // Execute
+        let stop = state.change_polling(DaemonPollingState::Stopped, 20, 10).expect("stop");
+
+        // Assert
+        assert!(stop.is_some());
+        assert_eq!(state.polling_undo().expect("stopped"), (DaemonPollingState::Stopped, stop));
+    }
+
+    #[test]
+    fn the_id_of_a_replaced_change_undoes_nothing() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let pause = state.change_polling(DaemonPollingState::Paused, 10, 10).expect("pause").expect("changed");
+        let stop = state.change_polling(DaemonPollingState::Stopped, 10, 10).expect("stop");
+
+        // Execute
+        let undone = state.undo_polling(pause.id);
+
+        // Assert
+        assert!(matches!(undone, Err(Error::Validation(_))), "{undone:?}");
+        assert_eq!(state.polling_undo().expect("stopped"), (DaemonPollingState::Stopped, stop));
+    }
+
+    #[test]
+    fn a_second_play_neither_replaces_nor_extends_the_one_that_waits() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        let play = state.change_polling(DaemonPollingState::Polling, 10, 10).expect("play");
+
+        // Execute
+        let again = state.change_polling(DaemonPollingState::Polling, 20, 10).expect("play again");
+
+        // Assert
+        assert_eq!(again, None);
+        assert_eq!(state.polling_undo().expect("waiting"), (DaemonPollingState::Paused, play));
+    }
+
+    #[test]
+    fn a_change_to_the_state_in_force_drops_a_waiting_play_and_keeps_a_change_that_applied() {
+        // Setup
+        let (waiting, applied) = (InMemorySwarmState::new(), InMemorySwarmState::new());
+        waiting.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        waiting.change_polling(DaemonPollingState::Polling, 10, 10).expect("play").expect("changed");
+        let stop = applied.change_polling(DaemonPollingState::Stopped, 10, 10).expect("stop");
+
+        // Execute
+        let answers = [
+            waiting.change_polling(DaemonPollingState::Paused, 20, 10).expect("pause again"),
+            applied.change_polling(DaemonPollingState::Stopped, 20, 10).expect("stop again"),
+        ];
+
+        // Assert
+        assert_eq!(answers, [None, None]);
+        assert_eq!(waiting.polling_undo().expect("waiting"), (DaemonPollingState::Paused, None));
+        assert_eq!(applied.polling_undo().expect("applied"), (DaemonPollingState::Stopped, stop));
+    }
 
     #[test]
     fn running_cooldowns_list_harnesses_before_models_and_leave_out_ended_ones() {

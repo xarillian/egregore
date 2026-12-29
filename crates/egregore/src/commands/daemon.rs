@@ -16,7 +16,7 @@ use clap::{Args, Subcommand};
 use egregore_client::{rpc_polling_state, rpc_resume_agent, rpc_set_polling_state};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::resolve_swarm_socket_path;
-use egregore_contracts::{Controller, LogBlock, LogRecord, LogTone, Rested, SleepInhibitor, Slept};
+use egregore_contracts::{Controller, LogRecord, LogTone, Rested, SleepInhibitor, Slept};
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::aeon::{is_aeon_terminal, is_daemon_terminal};
@@ -411,6 +411,8 @@ fn run_foreground(
     );
     let shown_requests = Mutex::new(open_ledger(Some(&db_path))?);
     let (db_for_resume, resume_log) = (db_path.clone(), Arc::clone(&shared_log));
+    let issue_config = Live::new(daemon_cfg.clone());
+    let (undo_config, polling_log) = (issue_config.clone(), Arc::clone(&shared_log));
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub: Arc::clone(&log_hub),
@@ -425,6 +427,11 @@ fn run_foreground(
         send_terminal: Some(Arc::new(|terminal, text| HerdrAdapter::default().send(terminal, text))),
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         launch_stop: Arc::new(move |now| launch_stop(&stop_slots.current(), &stop_state, now)),
+        undo_time: Arc::new(move || undo_config.current().undo_secs.as_duration()),
+        log_failure: Arc::new(move |call, error| {
+            // A log that cannot record has nowhere left to report to.
+            drop(polling_log.record(&DaemonEvent::CallFailed { repo: None, call, error }));
+        }),
         now_epoch_secs: Arc::new(now_epoch_secs),
         persistent: Some(persistent_backend),
         stop_requests: Arc::new(move || {
@@ -433,7 +440,6 @@ fn run_foreground(
         }),
         resume_agent: Some(Arc::new(move |agent| resume_in_terminal(Some(&db_for_resume), &*resume_log, agent))),
     };
-    let issue_config = Live::new(daemon_cfg.clone());
     let rpc_host = DaemonRpcHost::start(
         &db_path,
         issue_config.clone(),
@@ -816,16 +822,8 @@ fn emit_persistent_outcome(log: &FaceLog, agent_name: &str, outcome: &RouteOutco
             )
         }
     };
-    drop(log.structured().emit(&LogRecord {
-        seq: 0,
-        timestamp: log.structured().local_time(now),
-        verb: verb.to_owned(),
-        sentences: vec![text.clone()],
-        text,
-        tone,
-        block: LogBlock::None,
-        next_pass: None,
-    }));
+    let timestamp = log.structured().local_time(now);
+    drop(log.structured().emit(&LogRecord { timestamp, ..LogRecord::sentence(tone, verb, text) }));
 }
 
 /// Ensures the `aeon` terminal is running and delivers any due scheduled watch prompt via `swarm/daemon`. While

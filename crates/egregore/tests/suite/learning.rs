@@ -4,8 +4,7 @@ use std::error::Error;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::processes::{Daemon, PATIENCE, wait_until};
-use egregore_contracts::rank_weights::RankWeights;
-use egregore_divining_domain::{EngagementKind, NewEngagementEvent};
+use egregore_divining_domain::{EngagementKind, NewEngagementEvent, RankWeights};
 use egregore_divining_store::DiviningStore;
 
 /// Records enough opened threads for one learning step.

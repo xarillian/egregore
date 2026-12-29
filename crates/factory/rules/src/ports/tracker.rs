@@ -1,5 +1,7 @@
 //! Issue tracker port and normalized issue/comment snapshots.
 
+use std::collections::BTreeSet;
+
 use crate::config::TriageOnFail;
 use crate::daemon::QueuedIssue;
 use crate::error::Result;
@@ -116,6 +118,15 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] on query failure.
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>>;
+
+    /// Returns those of `issues` that are open and pass `[pickup]`, whatever stage they are at. The filter's `status`
+    /// does not count, since it narrows pickup within stages. An empty set asks the tracker nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] on query failure, or for an ID of another
+    /// tracker.
+    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
 
     /// Lists closed issues that still carry a factory stage marker the tracker does not clear on close.
     ///

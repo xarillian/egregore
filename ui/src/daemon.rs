@@ -1,5 +1,6 @@
 //! What mods read of the daemon, with `daemon()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`, `workItem(id)`,
-//! `graph(project)`, and `usage()`, and what they have it do, with `reply`, `answer`, `react`, `undo`, and `sendAgain`.
+//! `graph(project)`, and `usage()`, and what they have it do, with `reply`, `answer`, `react`, `undo`, `sendAgain`, and
+//! `setDaemon`.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
@@ -27,6 +28,7 @@ pub(crate) enum Act {
     React { target: Value, reaction: String },
     Undo { id: String },
     SendAgain { id: String },
+    SetDaemon { state: String },
 }
 
 /// Gets what the function of an [`Act`] resolves with, or why it rejects.
@@ -71,25 +73,27 @@ impl Key {
         }
     }
 
-    /// Returns the field that holds what the daemon answered.
-    fn field(&self) -> &'static str {
+    /// Returns the field that holds what the daemon answered, or `None` when the answer is an object whose fields stand
+    /// beside `running` and `error`.
+    fn field(&self) -> Option<&'static str> {
         match self {
-            Self::State => "polling",
-            Self::Inbox => "threads",
-            Self::Thread(_) => "thread",
-            Self::Waiting => "answers",
-            Self::Work => "issues",
-            Self::WorkItem(_) => "item",
-            Self::Graph(_) => "graph",
-            Self::Usage => "harnesses",
+            Self::State => None,
+            Self::Inbox => Some("threads"),
+            Self::Thread(_) => Some("thread"),
+            Self::Waiting => Some("answers"),
+            Self::Work => Some("issues"),
+            Self::WorkItem(_) => Some("item"),
+            Self::Graph(_) => Some("graph"),
+            Self::Usage => Some("harnesses"),
         }
     }
 
-    /// Returns the value of [`Key::field`] before the daemon has answered.
+    /// Returns the answer before the daemon has given one.
     fn empty(&self) -> Value {
         match self {
+            Self::State => json!({ "polling": null, "stopping": 0, "stopped": 0, "change": null }),
             Self::Inbox | Self::Waiting | Self::Work | Self::Usage => json!([]),
-            Self::State | Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,
+            Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,
         }
     }
 }
@@ -102,5 +106,12 @@ pub(crate) fn unavailable(key: &Key, error: Option<&str>) -> HostValue {
 /// Returns what `key`'s function gives a mod.
 fn answer(key: &Key, running: HostValue, error: Option<&str>, value: HostValue) -> HostValue {
     let error = error.map_or(HostValue::Null, |error| HostValue::Str(error.to_owned()));
-    HostValue::Object(vec![("running".into(), running), ("error".into(), error), (key.field().into(), value)])
+    let mut fields = vec![("running".into(), running), ("error".into(), error)];
+    match (key.field(), value) {
+        (Some(field), value) => fields.push((field.into(), value)),
+        (None, HostValue::Object(answered)) => fields.extend(answered),
+        // The reader answers a key without a field with an object.
+        (None, _) => {}
+    }
+    HostValue::Object(fields)
 }

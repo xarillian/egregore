@@ -9,6 +9,7 @@ pub use egregore_config::machine::{
 pub use egregore_config::roles;
 pub use egregore_config::stage::Stage;
 
+use crate::daemon::repair_fingerprint::RepairFingerprint;
 use crate::daemon::slots::{HoldReason, SlotCount, Slots};
 use crate::daemon::work_state::Condition;
 use crate::fingerprint::Fingerprint;
@@ -27,6 +28,7 @@ pub mod issue_triage;
 pub mod lint_gate;
 pub mod merge_queue;
 pub mod reconciler;
+pub mod repair_fingerprint;
 pub mod slots;
 pub mod stall;
 pub mod triage_runs;
@@ -119,7 +121,9 @@ pub struct CiRepairCandidate {
     pub run_id: Option<u64>,
     pub failed_at_epoch_secs: u64,
     pub attempt: u32,
-    pub fingerprint: Fingerprint,
+    pub fingerprint: RepairFingerprint,
+    /// The issue the pull request belongs to.
+    pub issue: Option<IssueId>,
     /// What the lints found, when the failed check is the `Lints` status.
     pub lints: Option<FailedLints>,
 }
