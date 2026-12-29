@@ -5,6 +5,8 @@ use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::graph::GraphSnapshot;
 use egregore_contracts::wire::graph::read_snapshot;
 use egregore_contracts::wire::read_texts;
+use egregore_contracts::wire::work::{read_issue, read_item};
+use egregore_contracts::work::{WorkIssue, WorkItem};
 
 /// Lists project keys available from `GraphViewer`.
 ///
@@ -43,6 +45,36 @@ pub async fn rpc_all_graph_snapshots(service: &fc::factory_service::Client) -> R
     let viewer = service.graph_viewer_request().send().promise.await?.get()?.get_viewer()?;
     let resp = viewer.all_snapshots_request().send().promise.await?;
     resp.get()?.get_snapshots()?.iter().map(read_snapshot).collect()
+}
+
+/// Returns every issue in the queue or in progress, in dispatch order, from `WorkViewer`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure, and before the daemon has read its
+/// projects.
+pub async fn rpc_work(service: &fc::factory_service::Client) -> Result<Vec<WorkIssue>> {
+    let viewer = service.work_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.work_request().send().promise.await?;
+    resp.get()?.get_issues()?.iter().map(read_issue).collect()
+}
+
+/// Returns the work item of the issue with `id` from `WorkViewer`, or `None` when the daemon knows no such issue.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure, and before the daemon has read its
+/// projects.
+pub async fn rpc_work_item(service: &fc::factory_service::Client, id: &str) -> Result<Option<WorkItem>> {
+    let viewer = service.work_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.item_request();
+    req.get().set_id(id);
+    let resp = req.send().promise.await?;
+    let body = resp.get()?;
+    if !body.get_found() {
+        return Ok(None);
+    }
+    Ok(Some(read_item(body.get_item()?)?))
 }
 
 #[cfg(test)]

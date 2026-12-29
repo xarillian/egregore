@@ -1,7 +1,8 @@
-/// Reads all three functions, and writes what each one gave under its own `at` prop.
+/// Reads each daemon function, and writes what each one gave under its own `at` prop. It reads the factory only for the
+/// `work`, `items`, and `projects` its props name.
 const DAEMON_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
-    import { daemon, inbox, thread } from "egregore";
+    import { daemon, graph, inbox, thread, work, workItem } from "egregore";
     import { props, setShared } from "herdr";
     export default class Probe extends View {
       render() {
@@ -14,6 +15,9 @@ const DAEMON_PROBE: &str = r#"
         setShared(`${at}.daemon`, daemon());
         setShared(`${at}.inbox`, inbox());
         for (const id of props()?.threads ?? ["thr-1", "thr-2"]) setShared(`${at}.${id}`, thread(id));
+        if (props()?.work) setShared(`${at}.work`, work());
+        for (const id of props()?.items ?? []) setShared(`${at}.item.${id}`, workItem(id));
+        for (const project of props()?.projects ?? []) setShared(`${at}.graph.${project}`, graph(project));
         return div();
       }
     }"#;
@@ -159,7 +163,9 @@ fn mod_keeps_last_values(cx: &mut gpui::TestAppContext) {
         return;
     }
     let mut daemon = daemon_with(&[("thr-1", "Kept")]);
-    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": ["thr-1"] })));
+    daemon.answers().issues = Some(vec![issue("Kept")]);
+    let (_view, cx) = open_probe(cx, probe_block(factory_probe("probe")));
+    until(cx, "probe.work", "/issues/0/title", json!("Kept"));
     until(cx, "probe.daemon", "/polling", json!("polling"));
     until(cx, "probe.inbox", "/threads/0/title", json!("Kept"));
     until(cx, "probe.thr-1", "/thread/title", json!("Kept"));
@@ -168,6 +174,8 @@ fn mod_keeps_last_values(cx: &mut gpui::TestAppContext) {
     let state = until(cx, "probe.daemon", "/error", json!(NOT_RUNNING));
     let inbox = until(cx, "probe.inbox", "/error", json!(NOT_RUNNING));
     let thread = until(cx, "probe.thr-1", "/error", json!(NOT_RUNNING));
+    let work = until(cx, "probe.work", "/error", json!(NOT_RUNNING));
+    assert_eq!((&work["running"], &work["issues"][0]["title"]), (&json!(false), &json!("Kept")));
     daemon.answers().threads[0].title = "Changed".into();
     daemon.start();
     let again = until(cx, "probe.thr-1", "/thread/title", json!("Changed"));
@@ -191,15 +199,21 @@ fn mod_reads_no_daemon(cx: &mut gpui::TestAppContext) {
     if !running_alone("mod_reads_no_daemon") {
         return;
     }
-    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": ["thr-1"] })));
+    let (_view, cx) = open_probe(cx, probe_block(factory_probe("probe")));
 
     let state = until(cx, "probe.daemon", "/error", json!(NOT_RUNNING));
     let inbox = until(cx, "probe.inbox", "/error", json!(NOT_RUNNING));
     let thread = until(cx, "probe.thr-1", "/error", json!(NOT_RUNNING));
+    let work = until(cx, "probe.work", "/error", json!(NOT_RUNNING));
+    let item = until(cx, "probe.item.acme/app#4", "/error", json!(NOT_RUNNING));
+    let graph = until(cx, "probe.graph.acme/app", "/error", json!(NOT_RUNNING));
 
     assert_eq!(state, json!({ "running": false, "error": NOT_RUNNING, "polling": null }));
     assert_eq!(inbox, json!({ "running": false, "error": NOT_RUNNING, "threads": [] }));
     assert_eq!(thread, json!({ "running": false, "error": NOT_RUNNING, "thread": null }));
+    assert_eq!(work, json!({ "running": false, "error": NOT_RUNNING, "issues": [] }));
+    assert_eq!(item, json!({ "running": false, "error": NOT_RUNNING, "item": null }));
+    assert_eq!(graph, json!({ "running": false, "error": NOT_RUNNING, "graph": null }));
 }
 
 /// Shows a space on the machine `far`, whose one pane holds the mod `name` with `props`.
@@ -265,7 +279,7 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
         return;
     }
     let _daemon = daemon_with(&[("thr-1", "Here")]);
-    let probe = |at: &str| json!({ "mod": "daemon-probe", "props": { "at": at, "threads": ["thr-1"] } });
+    let probe = |at: &str| json!({ "mod": "daemon-probe", "props": factory_probe(at) });
     let layout = json!({ "id": "main", "type": "row", "children": [
         { "id": "side", "type": "block", "size": { "px": 200 }, "content": probe("side") },
         { "id": "context", "type": "block",
@@ -273,7 +287,7 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
     ] });
     let (view, cx) = open_probe(cx, layout);
 
-    show_a_pane_on_another_machine(&view, cx, "daemon-probe", json!({ "at": "pane" }));
+    show_a_pane_on_another_machine(&view, cx, "daemon-probe", factory_probe("pane"));
 
     let away = "This space is on far, and the daemon can only be read there.";
     for at in ["pane", "header"] {
@@ -281,7 +295,11 @@ fn mod_on_another_machine(cx: &mut gpui::TestAppContext) {
         let inbox = until(cx, &format!("{at}.inbox"), "/error", json!(away));
         assert_eq!(state, json!({ "running": false, "error": away, "polling": null }));
         assert_eq!(inbox, json!({ "running": false, "error": away, "threads": [] }));
+        let work = until(cx, &format!("{at}.work"), "/error", json!(away));
+        assert_eq!(work, json!({ "running": false, "error": away, "issues": [] }));
     }
+    until(cx, "pane.item.acme/app#4", "/error", json!(away));
+    until(cx, "pane.graph.acme/app", "/error", json!(away));
     until(cx, "pane.thr-1", "/error", json!(away));
     until(cx, "side.daemon", "/polling", json!("polling"));
     until(cx, "side.inbox", "/threads/0/title", json!("Here"));
@@ -451,6 +469,155 @@ fn spec_fetched_once(cx: &mut gpui::TestAppContext) {
 
     let asked = daemon.answers().asked.clone();
     assert_eq!(asked.iter().filter(|asked| *asked == "get_spec spec-1").count(), 1, "{asked:?}");
+}
+
+/// Returns the props that have the probe at `at` read every factory function, beside one thread.
+fn factory_probe(at: &str) -> serde_json::Value {
+    serde_json::json!({
+        "at": at, "threads": ["thr-1"], "work": true, "items": ["acme/app#4"], "projects": ["acme/app"],
+    })
+}
+
+fn issue(title: &str) -> egregore_client::WorkIssue {
+    egregore_client::WorkIssue {
+        id: "acme/app#4".into(),
+        project: "acme/app".into(),
+        issue: "#4".into(),
+        title: Some(title.into()),
+        priority: Some("p1".into()),
+        step: egregore_client::Step::PullRequest,
+        conditions: vec![egregore_client::WorkCondition {
+            name: "polling_paused".into(),
+            reason: "the daemon is not polling".into(),
+            waits_on: egregore_client::WaitsOn::Operator,
+            until: None,
+        }],
+        url: None,
+    }
+}
+
+fn graph_of(project: &str) -> egregore_client::GraphSnapshot {
+    egregore_client::GraphSnapshot {
+        project: project.into(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        finished_note: String::new(),
+    }
+}
+
+#[test]
+fn a_mod_reads_the_work_a_work_item_and_a_graph() {
+    with_a_runtime_dir("mod_reads_factory");
+}
+
+#[gpui::test]
+fn mod_reads_factory(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_reads_factory") {
+        return;
+    }
+    let daemon = daemon_with(&[]);
+    daemon.answers().issues = Some(vec![issue("Load the manifest")]);
+    daemon.answers().graphs = vec![graph_of("acme/app")];
+    let props = json!({
+        "threads": [], "work": true,
+        "items": ["acme/app#4", "acme/app#9"], "projects": ["acme/app", "acme/gone"],
+    });
+    let (_view, cx) = open_probe(cx, probe_block(props));
+
+    let work = until(cx, "probe.work", "/issues/0/step", json!("pull_request"));
+    let item = until(cx, "probe.item.acme/app#4", "/item/title", json!("Load the manifest"));
+    let unknown = until(cx, "probe.item.acme/app#9", "/running", json!(true));
+    let graph = until(cx, "probe.graph.acme/app", "/graph/project", json!("acme/app"));
+    let unpolled = until(cx, "probe.graph.acme/gone", "/running", json!(true));
+
+    assert_eq!(work["issues"][0]["conditions"][0]["waits_on"], "operator");
+    assert_eq!((&item["item"]["history"], &item["item"]["spec"]), (&json!([]), &json!(null)));
+    assert_eq!(unknown, json!({ "running": true, "error": null, "item": null }));
+    assert_eq!(graph["graph"]["issues"], json!([]));
+    assert_eq!(unpolled, json!({ "running": true, "error": null, "graph": null }));
+}
+
+#[test]
+fn a_new_state_reaches_a_mod_without_a_refresh_while_the_daemon_polls_and_while_it_is_paused() {
+    with_a_runtime_dir("work_changes_reach_mod");
+}
+
+#[gpui::test]
+fn work_changes_reach_mod(cx: &mut gpui::TestAppContext) {
+    use egregore_client::DaemonPollingState;
+    use serde_json::json;
+    if !running_alone("work_changes_reach_mod") {
+        return;
+    }
+    let daemon = daemon_with(&[]);
+    daemon.answers().issues = Some(Vec::new());
+    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": [], "work": true })));
+    until(cx, "probe.work", "/running", json!(true));
+
+    for (polling, title) in [(DaemonPollingState::Polling, "First"), (DaemonPollingState::Paused, "Second")] {
+        daemon.answers().polling = polling;
+        daemon.answers().issues = Some(vec![issue(title)]);
+        until(cx, "probe.work", "/issues/0/title", json!(title));
+    }
+}
+
+#[test]
+fn a_daemon_that_has_not_read_its_projects_is_running_and_says_so() {
+    with_a_runtime_dir("factory_not_read_yet");
+}
+
+#[gpui::test]
+fn factory_not_read_yet(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("factory_not_read_yet") {
+        return;
+    }
+    let _daemon = daemon_with(&[]);
+    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": [], "work": true })));
+
+    let work = until(cx, "probe.work", "/running", json!(true));
+
+    assert!(work["error"].as_str().unwrap().contains("has not read its projects yet"), "{work}");
+    assert_eq!(work["issues"], json!([]));
+}
+
+#[test]
+fn a_work_item_and_a_graph_are_read_only_while_a_loaded_copy_asks_for_them() {
+    with_a_runtime_dir("closed_copy_stops_reading_factory");
+}
+
+#[gpui::test]
+fn closed_copy_stops_reading_factory(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("closed_copy_stops_reading_factory") {
+        return;
+    }
+    let daemon = daemon_with(&[]);
+    daemon.answers().issues = Some(vec![issue("Read")]);
+    let (view, cx) = open_probe(cx, probe_block(json!({ "threads": [] })));
+    until(cx, "probe.inbox", "/running", json!(true));
+    after_reads(cx, &daemon, 1);
+    let factory_reads = |daemon: &crate::daemon::fake::FakeDaemon| {
+        let asked = daemon.answers().asked.clone();
+        asked.into_iter().filter(|read| read.starts_with("item ") || read.starts_with("graph ")).collect::<Vec<_>>()
+    };
+    let before_any_asked = factory_reads(&daemon);
+    view.update_in(cx, |this, window, cx| {
+        let props = json!({ "at": "popup", "threads": [], "items": ["acme/app#4"], "projects": ["acme/app"] });
+        this.open_overlay("popup".into(), json!({ "mod": "daemon-probe", "props": props }), window, cx);
+    });
+    until(cx, "popup.item.acme/app#4", "/item/title", json!("Read"));
+
+    view.update_in(cx, |this, window, cx| this.close_overlay("popup", window, cx));
+    // A read that began before the popup closed may still ask for its keys.
+    after_reads(cx, &daemon, 2);
+    daemon.answers().asked.clear();
+    after_reads(cx, &daemon, 2);
+
+    assert!(before_any_asked.is_empty(), "{before_any_asked:?}");
+    let after_it_closed = factory_reads(&daemon);
+    assert!(after_it_closed.is_empty(), "{after_it_closed:?}");
 }
 
 /// Listens on a socket of the daemon and answers nothing. The receiver hears when the first client closes.

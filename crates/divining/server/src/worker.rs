@@ -85,6 +85,15 @@ impl StoreHandle {
         self.run(DiviningStore::questions).await
     }
 
+    /// Returns the questions asked about `issue` of `repo`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn questions_about(&self, repo: String, issue: String) -> Result<Vec<Question>> {
+        self.run(move |store| store.questions_about(&repo, &issue)).await
+    }
+
     /// Subscribes to live [`ThreadEvent`] notifications before replaying missed rows.
     #[must_use]
     pub fn subscribe_events(&self) -> broadcast::Receiver<ThreadEvent> {

@@ -5,12 +5,14 @@ use capnp::capability::Rc;
 use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::graph::GraphSnapshot;
 use egregore_contracts::wire::graph::write_snapshot;
+use egregore_contracts::wire::work::{write_issue, write_item};
 use egregore_contracts::wire::{list_len, text_str, write_list, write_texts};
+use egregore_contracts::work::{Step, WorkIssue, WorkItem};
 use tokio::task::LocalSet;
 
-use super::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects};
+use super::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_work, rpc_work_item};
 
-/// Answers `factory.sock` with two projects, and records which project each snapshot request names.
+/// Answers `factory.sock` with two projects and one issue, and records which project each snapshot request names.
 #[derive(Clone, Default)]
 struct FakeFactory {
     asked: StdRc<RefCell<Vec<String>>>,
@@ -36,6 +38,87 @@ impl fc::factory_service::Server for FakeFactory {
         results.get().set_viewer(capnp_rpc::new_client(self.as_ref().clone()));
         Ok(())
     }
+
+    async fn work_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::WorkViewerParams,
+        mut results: fc::factory_service::WorkViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(capnp_rpc::new_client(self.as_ref().clone()));
+        Ok(())
+    }
+}
+
+const WORK: &str = "acme/app#4";
+
+fn work_issue() -> WorkIssue {
+    WorkIssue {
+        id: WORK.to_owned(),
+        project: "acme/app".to_owned(),
+        issue: "#4".to_owned(),
+        title: Some("Load the manifest".to_owned()),
+        priority: None,
+        step: Step::Queued,
+        conditions: Vec::new(),
+        url: None,
+    }
+}
+
+fn work_item() -> WorkItem {
+    WorkItem {
+        issue: work_issue(),
+        pull_request: None,
+        agents: Vec::new(),
+        spec: None,
+        questions: Vec::new(),
+        history: Vec::new(),
+    }
+}
+
+impl fc::work_viewer::Server for FakeFactory {
+    async fn work(
+        self: Rc<Self>,
+        _params: fc::work_viewer::WorkParams,
+        mut results: fc::work_viewer::WorkResults,
+    ) -> capnp::Result<()> {
+        write_list(results.get().init_issues(1), &[work_issue()], write_issue);
+        Ok(())
+    }
+
+    async fn item(
+        self: Rc<Self>,
+        params: fc::work_viewer::ItemParams,
+        mut results: fc::work_viewer::ItemResults,
+    ) -> capnp::Result<()> {
+        if text_str(params.get()?.get_id()?)? == WORK {
+            let mut found = results.get();
+            found.set_found(true);
+            write_item(found.init_item(), &work_item());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_work_calls_name_their_issue_and_return_what_the_daemon_answers() {
+    // Setup
+    let service: fc::factory_service::Client = capnp_rpc::new_client(FakeFactory::default());
+
+    // Execute
+    let (issues, found, missing) = LocalSet::new()
+        .run_until(async {
+            (
+                rpc_work(&service).await.expect("work"),
+                rpc_work_item(&service, WORK).await.expect("found"),
+                rpc_work_item(&service, "acme/app#9").await.expect("missing"),
+            )
+        })
+        .await;
+
+    // Assert
+    assert_eq!(issues, [work_issue()]);
+    assert_eq!(found, Some(work_item()));
+    assert_eq!(missing, None);
 }
 
 impl fc::graph_viewer::Server for FakeFactory {

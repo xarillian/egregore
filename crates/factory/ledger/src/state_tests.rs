@@ -1,6 +1,6 @@
 use egregore_factory_rules::daemon::work_state::{Step, WaitsOn};
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, PullRequestEnding,
+    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, PullRequestEnding,
     PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, UsageLimitObservation, WaitObservation,
 };
 use rusqlite::Connection;
@@ -35,7 +35,7 @@ fn agent(terminal: &str, state: &str) -> AgentObservation {
 fn pull_request(head_sha: &str, ci: &str) -> PullRequestObservation {
     PullRequestObservation {
         number: 51,
-        issue: Some(42),
+        issue: Some(IssueId::GitHub(42)),
         head_sha: head_sha.to_owned(),
         ci: ci.to_owned(),
         ci_run: None,

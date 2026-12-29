@@ -72,6 +72,18 @@ impl DiviningStore {
         rows.into_iter().collect()
     }
 
+    /// Returns the questions asked about `issue` of `repo`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] when the questions cannot be read.
+    pub fn questions_about(&self, repo: &str, issue: &str) -> Result<Vec<Question>> {
+        let sql = format!("{QUESTION_SELECT} WHERE repo = ?1 AND issue = ?2 ORDER BY rowid");
+        let mut stmt = self.conn.prepare(&sql).db()?;
+        let rows = stmt.query_map(params![repo, issue], read_question).db()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().db()?.into_iter().collect()
+    }
+
     fn expect_question(&self, id: &str) -> Result<Question> {
         self.conn
             .query_row(&format!("{QUESTION_SELECT} WHERE id = ?1"), params![id], read_question)
@@ -163,6 +175,22 @@ mod tests {
         assert!(again.is_err(), "an answer stands");
         assert_eq!(store.questions().expect("questions"), [answered]);
         assert!(store.list_threads(None, egregore_divining_domain::ThreadFilter::All).expect("threads").is_empty());
+    }
+
+    #[test]
+    fn the_questions_about_an_issue_leave_out_those_of_other_issues_and_repositories() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let first = store.ask(&asked()).expect("ask");
+        store.ask(&NewQuestion { issue: "#7".to_owned(), ..asked() }).expect("ask about another issue");
+        store.ask(&NewQuestion { repo: "acme/web".to_owned(), ..asked() }).expect("ask in another repository");
+        let second = store.ask(&NewQuestion { at: 120, ..asked() }).expect("ask again");
+
+        // Execute
+        let about = store.questions_about("acme/app", "#42").expect("questions");
+
+        // Assert
+        assert_eq!(about, [first, second]);
     }
 
     #[test]

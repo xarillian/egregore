@@ -15,7 +15,7 @@ pub use divining::{
     rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_send_again, rpc_set_reaction, rpc_set_tags,
     rpc_submit_verdict, rpc_subscribe_since, rpc_undo, rpc_waiting_answers,
 };
-pub use factory::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects};
+pub use factory::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_work, rpc_work_item};
 pub use swarm::{
     SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item,
     rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages, rpc_is_harness_in_cooldown,
@@ -26,6 +26,10 @@ pub use swarm::{
 
 pub use egregore_contracts::graph::{
     EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, NodeMembership, NodePlacement,
+};
+pub use egregore_contracts::work::{
+    Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkPullRequest,
+    WorkQuestion, WorkSpec,
 };
 pub use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone, Result,
