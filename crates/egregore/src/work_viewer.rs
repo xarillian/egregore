@@ -7,7 +7,7 @@ use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::wire::work::{write_issue, write_item};
 use egregore_contracts::wire::{list_len, write_list};
 use egregore_contracts::work::{WorkAnswer, WorkChange, WorkItem, WorkQuestion, WorkSpec};
-use egregore_contracts::{DaemonPollingState, Error, Result};
+use egregore_contracts::{Error, Result};
 use egregore_divining_domain::{Question, SpecRecord};
 use egregore_divining_server::StoreHandle;
 use egregore_factory_ledger::StateReader;
@@ -56,7 +56,7 @@ impl fc::work_viewer::Server for WorkViewerServer {
     ) -> capnp::Result<()> {
         let id = params.get()?.get_id()?.to_str()?;
         let polling = self.sources.state.polling_state()?;
-        match self.sources.find(id, polling)? {
+        match self.sources.registry.find(id, polling).ok_or_else(not_read)? {
             Some(found) => {
                 let item = self.sources.complete(found).await?;
                 let mut result = results.get();
@@ -69,15 +69,11 @@ impl fc::work_viewer::Server for WorkViewerServer {
     }
 }
 
-fn not_read() -> Error {
-    Error::Config("the daemon has not read its projects yet".to_owned())
+fn not_read() -> capnp::Error {
+    capnp::Error::failed("the daemon has not read its projects yet".to_owned())
 }
 
 impl WorkSources {
-    fn find(&self, id: &str, polling: DaemonPollingState) -> Result<Option<FoundWork>> {
-        self.registry.find(id, polling).ok_or_else(not_read)
-    }
-
     /// Returns the item of `found` with what the registry does not hold.
     async fn complete(&self, found: FoundWork) -> Result<WorkItem> {
         let FoundWork { repo, issue_id, item } = found;
