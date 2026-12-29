@@ -1,7 +1,7 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
     Attachment, AttachmentPayload, AttachmentVerdict, DaemonPollingState, EdgeCourse, GraphHold, GraphNode,
-    GraphProgress, GraphSnapshot, Message, NodeMembership, NodePlacement, RankedThread, RequestedFile, Result, Step,
+    GraphProgress, GraphSnapshot, Message, NodeMembership, NodePlacement, RankedThread, RequestedFile, Result,
     ThreadDetail, ThreadSummary, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkQuestion, WorkSpec,
 };
 use serde_json::{Value, json};
@@ -131,21 +131,10 @@ fn work_issue(issue: &WorkIssue) -> Value {
         "issue": issue.issue,
         "title": issue.title,
         "priority": issue.priority,
-        "step": step(issue.step),
+        "step": issue.step.as_str().replace(' ', "_"),
         "conditions": issue.conditions.iter().map(condition).collect::<Value>(),
         "url": issue.url,
     })
-}
-
-fn step(step: Step) -> &'static str {
-    match step {
-        Step::Queued => "queued",
-        Step::Spec => "spec",
-        Step::SpecReview => "spec_review",
-        Step::Implementation => "implementation",
-        Step::PullRequest => "pull_request",
-        Step::Merged => "merged",
-    }
 }
 
 fn condition(condition: &WorkCondition) -> Value {
