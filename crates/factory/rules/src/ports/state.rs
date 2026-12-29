@@ -1,5 +1,6 @@
 //! Factory state the daemon observes and the changes to it, which the daemon log prints and the aeon queries.
 
+use crate::daemon::work_state::WaitsOn;
 use crate::error::Result;
 
 use super::{AgentStage, RepoId};
@@ -78,11 +79,16 @@ pub enum PullRequestEnding {
     Closed,
 }
 
-/// Work that cannot start or go on yet, and why.
+/// Work that cannot start or go on yet, and one thing it waits for. A repository holds one per `work` and `condition`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitObservation {
     pub work: String,
+    /// Stable name of what `work` waits for, such as `spec_with_aeon`.
+    pub condition: String,
+    pub waits_on: WaitsOn,
     pub reason: String,
+    /// When the wait ends (Unix epoch seconds), where that time is known.
+    pub until: Option<u64>,
 }
 
 /// Stores the factory's state. Each method compares what the daemon saw with the stored rows, writes the difference

@@ -32,7 +32,7 @@ fn a_spec_waits_for_the_aeon_with_no_time_limit() -> TestResult {
     // Assert
     assert!(asked.len() == 1 && asked[0].contains("#42"), "{asked:?}");
     assert!(factory.herdr.take_sent("aeon").is_empty(), "asked once");
-    assert_eq!(factory.waits(&factory.app)?, ["spec hand-over for #42"]);
+    assert_eq!(factory.waits(&factory.app)?, ["#42"]);
     assert_eq!(factory.herdr.agent("implement"), None);
     Ok(())
 }

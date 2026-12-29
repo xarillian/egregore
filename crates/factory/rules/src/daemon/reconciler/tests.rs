@@ -9,25 +9,26 @@ use crate::daemon::effect::{
 };
 use crate::daemon::issue_triage::IssueTriage;
 use crate::daemon::roles::Role;
+use crate::daemon::work_state::{Condition, WorkState, state_of, work_states};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
     STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
-use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
+use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::Mergeability;
 use crate::ports::{
-    BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
+    AnswerFrom, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
     HeldMessage, IssueId, Letter, OpenPullRequest, PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict,
     StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::{
     BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, SpecHandover,
-    StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch, handover_issue,
+    StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
 };
-use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, WaitingOn, waiting_on};
+use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::testing::fingerprint_factory_work;
 use crate::fingerprint::Fingerprint;
 
@@ -616,7 +617,7 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
     ledger.fingerprints.insert((green.clone(), IssueId::GitHub(11)), fingerprint("fxbg-aaaaaa"));
     ledger.ci_repair_attempts.insert((green, 12, "sha-12".to_owned()), 1);
     let mut overlay = PassOverlay::default();
-    overlay.cool_down("claude");
+    overlay.cool_down("claude", 5_000);
     let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
 
     let intents = CiRepair.reconcile(&view);
@@ -803,6 +804,11 @@ fn issue_fingerprint(issue: &str) -> Fingerprint {
     fingerprint(&format!("i{}-aaaaaa", issue.trim_start_matches('#')))
 }
 
+/// Returns every condition of every issue `view` shows.
+fn held(view: &WorldView<'_>) -> Vec<Condition> {
+    work_states(view, &forecast_dispatch(view)).into_values().flat_map(|state| state.conditions).collect()
+}
+
 fn launches(intents: &[Intent]) -> Vec<&LaunchIntent> {
     intents
         .iter()
@@ -901,26 +907,18 @@ fn a_spec_waits_for_its_handover_while_its_issue_has_no_fingerprint_or_another_l
     ledger
         .awaiting_handover
         .insert((green.clone(), IssueId::GitHub(5)), submitted_spec(1, ruled(SpecVerdict::Approved)));
-    let reasons = |snapshot: &WorldSnapshot, ledger: &LedgerSnapshot| -> Vec<WaitReason> {
+    let reasons = |snapshot: &WorldSnapshot, ledger: &LedgerSnapshot| -> Vec<Condition> {
         let view = WorldView { config: &cfg, snapshot, diff: &diff, ledger, overlay: &overlay };
-        SpecHandover
-            .reconcile(&view)
-            .into_iter()
-            .map(|intent| {
-                let Effect::LaunchWaiting { reason, .. } = intent.effect else {
-                    panic!("expected a wait, got {intent:?}");
-                };
-                reason
-            })
-            .collect()
+        assert_eq!(SpecHandover.reconcile(&view), []);
+        state_of(&view, &green, &IssueId::GitHub(5)).expect("state").conditions
     };
 
     let unfingerprinted = snapshot(vec![spec_agent.clone()]);
-    assert_eq!(reasons(&unfingerprinted, &ledger), [WaitReason::NoFingerprint]);
+    assert_eq!(reasons(&unfingerprinted, &ledger), [Condition::NoFingerprint]);
 
     ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
     let beside_another = snapshot(vec![spec_agent, other]);
-    assert_eq!(reasons(&beside_another, &ledger), [WaitReason::FingerprintLive { terminal: "t-other".to_owned() }]);
+    assert_eq!(reasons(&beside_another, &ledger), [Condition::FingerprintLive { terminal: "t-other".to_owned() }]);
 }
 
 #[test]
@@ -1058,8 +1056,8 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
     let forecast = forecast_dispatch(&view);
     assert!(forecast.dispatched.is_empty());
     assert_eq!(forecast.waiting.len(), 2);
-    assert_eq!(forecast.waiting[0].reason, WaitReason::DefaultBranchRed);
-    assert_eq!(forecast.waiting[1].reason, WaitReason::OpenBlockers(vec!["#2".to_owned()]));
+    assert_eq!(forecast.waiting[0].conditions, [Condition::DefaultBranchRed]);
+    assert_eq!(forecast.waiting[1].conditions, [Condition::OpenBlockers(vec!["#2".to_owned()])]);
     assert_eq!(green, forecast.waiting[1].issue.repo);
 }
 
@@ -1242,16 +1240,11 @@ fn ci_repair_waits_on_a_busy_or_errored_agent_launches_beside_a_shell_and_leaves
     let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
     let intents = CiRepair.reconcile(&view);
 
-    assert_eq!(intents.len(), 2, "{intents:?}");
-    assert_eq!(
-        intents[0].effect,
-        Effect::LaunchWaiting {
-            work: "CI repair for pull request #3".to_owned(),
-            reason: WaitReason::AgentErrored { terminal: "t-err".to_owned() },
-        }
-    );
-    let Effect::LaunchAgent(launch) = &intents[1].effect else {
-        panic!("expected a launch, got {:?}", intents[1].effect);
+    assert_eq!(intents.len(), 1, "{intents:?}");
+    let errored = Condition::AgentErrored { terminal: "t-err".to_owned(), with: AnswerFrom::Operator };
+    assert!(held(&view).contains(&errored), "{:?}", held(&view));
+    let Effect::LaunchAgent(launch) = &intents[0].effect else {
+        panic!("expected a launch, got {:?}", intents[0].effect);
     };
     let LaunchIntent::CiRepair { candidate, checkout, .. } = launch.as_ref() else {
         panic!("unexpected launch {launch:?}");
@@ -1282,10 +1275,9 @@ fn ci_repair_waits_while_its_branch_is_checked_out_without_its_fingerprint() {
 
     let intents = CiRepair.reconcile(&view);
 
-    let effects: Vec<&Effect> = intents.iter().map(|intent| &intent.effect).collect();
-    let reason =
-        WaitReason::CheckedOutElsewhere { branch: "feature/reviewed".to_owned(), path: PathBuf::from("/repo") };
-    assert_eq!(effects, [&Effect::LaunchWaiting { work: "CI repair for pull request #5".to_owned(), reason }]);
+    assert_eq!(intents, []);
+    let reason = Condition::CheckedOutElsewhere { branch: "feature/reviewed".to_owned(), path: PathBuf::from("/repo") };
+    assert_eq!(held(&view), [reason]);
 }
 
 #[test]
@@ -1365,19 +1357,14 @@ fn ci_repair_skips_when_checkouts_not_fresh_and_prioritizes_messages_over_launch
     let intents = CiRepair.reconcile(&view);
 
     // full-ready is messaged first and claims acme/full's 1 slot, so full-cold waits without blocking open-cold.
-    assert_eq!(intents.len(), 3);
-    assert!(matches!(
-        &intents[1].effect,
-        Effect::LaunchWaiting { work, reason: WaitReason::ProjectFull { limit: 1 } }
-            if work == "CI repair for pull request #10"
-    ));
+    assert_eq!(intents.len(), 2, "{intents:?}");
     assert!(matches!(
         &intents[0].effect,
         Effect::MessageAgent { terminal, purpose: MessagePurpose::CiRepair(c), .. }
             if terminal == "t-ready" && c.pr_number == 11
     ));
     assert!(matches!(
-        &intents[2].effect,
+        &intents[1].effect,
         Effect::LaunchAgent(launch)
             if matches!(launch.as_ref(), LaunchIntent::CiRepair { candidate, checkout: None, .. } if candidate.pr_number == 20)
     ));
@@ -1818,8 +1805,9 @@ fn a_waiting_agent_holds_no_slot_so_a_ready_issue_takes_it() {
         panic!("expected one implementing agent, got {intents:?}");
     };
     assert_eq!((&plan.issue.issue_id, plan.entry.harness.as_str()), (&IssueId::GitHub(8), "claude"));
-    assert_eq!(intents[1], Intent::claim_issue(green, IssueId::GitHub(8), 0));
-    assert_eq!(waiting_on(&world.view(), &world.snapshot.terminals[0]), Some(WaitingOn::Ci));
+    assert_eq!(intents[1], Intent::claim_issue(green.clone(), IssueId::GitHub(8), 0));
+    let state = state_of(&world.view(), &green, &IssueId::GitLab(5)).expect("state");
+    assert_eq!(state.conditions, [Condition::Ci]);
 }
 
 #[test]
@@ -1840,9 +1828,9 @@ fn a_second_agent_is_refused_for_an_issue_while_an_agent_carrying_its_fingerprin
     let closed = forecast_dispatch(&world("").view());
 
     assert!(live.dispatched.is_empty(), "{live:?}");
-    let waiting: Vec<(IssueId, WaitReason)> =
-        live.waiting.into_iter().map(|waiting| (waiting.issue.issue_id, waiting.reason)).collect();
-    assert_eq!(waiting, [(IssueId::GitHub(8), WaitReason::FingerprintLive { terminal: "t8".to_owned() })]);
+    let waiting: Vec<(IssueId, Vec<Condition>)> =
+        live.waiting.into_iter().map(|waiting| (waiting.issue.issue_id, waiting.conditions)).collect();
+    assert_eq!(waiting, [(IssueId::GitHub(8), vec![Condition::FingerprintLive { terminal: "t8".to_owned() }])]);
     let dispatched: Vec<(&IssueId, &Fingerprint)> =
         closed.dispatched.iter().map(|plan| (&plan.issue.issue_id, &plan.fingerprint)).collect();
     assert_eq!(dispatched, [(&IssueId::GitHub(8), &issue_fingerprint("#8"))], "a shell left behind holds nothing");
@@ -1884,8 +1872,8 @@ fn dispatch_takes_the_fingerprint_its_worktree_carries_and_waits_when_the_ledger
     let fingerprints: Vec<&Fingerprint> = adopted.dispatched.iter().map(|plan| &plan.fingerprint).collect();
     assert_eq!(fingerprints, [&issue_fingerprint("#8")]);
     assert!(refused.dispatched.is_empty(), "{refused:?}");
-    let reasons: Vec<&WaitReason> = refused.waiting.iter().map(|waiting| &waiting.reason).collect();
-    let carries = WaitReason::WorktreeCarriesOther {
+    let reasons: Vec<&Condition> = refused.waiting.iter().flat_map(|waiting| &waiting.conditions).collect();
+    let carries = Condition::WorktreeCarriesOther {
         path: PathBuf::from("/repo/.agents/worktrees/issue-8"),
         fingerprint: issue_fingerprint("#8"),
     };
@@ -1913,12 +1901,12 @@ fn a_due_ci_repair_takes_the_slot_back_and_the_ready_issue_waits_for_one() {
         "{intents:?}"
     );
     assert!(forecast.dispatched.is_empty(), "{forecast:?}");
-    let waiting: Vec<(IssueId, WaitReason)> =
-        forecast.waiting.into_iter().map(|waiting| (waiting.issue.issue_id, waiting.reason)).collect();
+    let waiting: Vec<(IssueId, Vec<Condition>)> =
+        forecast.waiting.into_iter().map(|waiting| (waiting.issue.issue_id, waiting.conditions)).collect();
     let full =
         HoldReason::HarnessFull { harness: "claude".to_owned(), slots: SlotUse { held: 1, planned: 0, limit: 1 } };
     let skipped = vec![SkippedEntry { entry: "claude/sonnet".to_owned(), reason: full }];
-    assert_eq!(waiting, [(IssueId::GitHub(8), WaitReason::NoFreeSlot { role: Role::Implementation, skipped })]);
+    assert_eq!(waiting, [(IssueId::GitHub(8), vec![Condition::NoFreeSlot { role: Role::Implementation, skipped }])]);
 }
 
 #[test]
@@ -2045,8 +2033,25 @@ impl SpecReviewScene {
         }
     }
 
-    fn waits(reason: WaitReason) -> Intent {
-        Intent::launch_waiting(repo("acme/green"), "spec hand-over for #5".to_owned(), reason)
+    /// Returns what issue #5 waits for.
+    fn conditions(&self) -> Vec<Condition> {
+        let snapshot = WorldSnapshot {
+            projects: vec![self.project.clone()],
+            terminals: self.terminals.clone(),
+            current_hour: 14,
+            now_epoch_secs: self.now,
+        };
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = WorldView {
+            config: &self.config,
+            snapshot: &snapshot,
+            diff: &diff,
+            ledger: &self.ledger,
+            overlay: &overlay,
+        };
+        state_of(&view, &repo("acme/green"), &IssueId::GitHub(5))
+            .map(|WorkState { conditions, .. }| conditions)
+            .expect("state")
     }
 }
 
@@ -2093,7 +2098,8 @@ fn a_spec_without_a_fingerprint_waits_before_the_aeon_is_asked_to_review_it() {
     let intents = scene.pass();
 
     // Assert
-    assert_eq!(intents, [SpecReviewScene::waits(WaitReason::NoFingerprint)]);
+    assert_eq!(intents, []);
+    assert_eq!(scene.conditions(), [Condition::NoFingerprint]);
 }
 
 #[test]
@@ -2112,8 +2118,8 @@ fn a_spec_waits_for_the_aeon_however_long_the_review_takes() {
     assert_eq!(asked.len(), 1, "{first:?}");
     assert_eq!(asked[0].0, "t-aeon");
     assert!(asked[0].1.contains("egregore spec review 5 --deny"), "{}", asked[0].1);
-    assert_eq!(first[1], SpecReviewScene::waits(WaitReason::SpecWithAeon));
-    assert_eq!(a_day_later, [SpecReviewScene::waits(WaitReason::SpecWithAeon)], "asked once, and no hand-over");
+    assert_eq!(a_day_later, [], "asked once, and no hand-over");
+    assert_eq!(scene.conditions(), [Condition::SpecWithAeon]);
 }
 
 #[test]
@@ -2125,12 +2131,12 @@ fn an_aeon_that_starts_later_is_asked_about_a_spec_the_last_one_left() {
     scene.terminals.pop();
 
     // Execute
-    let between_aeons = scene.pass();
+    let between_aeons = (scene.pass(), scene.conditions());
     scene.terminals.push(aeon_at("t-next"));
     let with_the_next = scene.pass();
 
     // Assert
-    assert_eq!(between_aeons, [SpecReviewScene::waits(WaitReason::NoLiveAeon)]);
+    assert_eq!(between_aeons, (Vec::new(), vec![Condition::NoLiveAeon]));
     assert_eq!(messages(&with_the_next)[0].0, "t-next");
 }
 
@@ -2148,7 +2154,7 @@ fn a_spec_goes_to_the_operator_when_no_aeon_is_configured_and_waits_there() {
 
     // Assert
     assert_eq!(sent, [Intent::send_spec_to_operator(repo("acme/green"), IssueId::GitHub(5))]);
-    assert_eq!(waiting, [SpecReviewScene::waits(WaitReason::SpecWithOperator)]);
+    assert_eq!((waiting, held.conditions()), (Vec::new(), vec![Condition::SpecWithOperator]));
 }
 
 #[test]
@@ -2200,20 +2206,8 @@ fn a_denied_spec_waits_while_its_agent_is_in_an_error_state() {
     let intents = scene.pass();
 
     // Assert
-    assert_eq!(intents, [SpecReviewScene::waits(WaitReason::AgentErrored { terminal: "t-spec".to_owned() })]);
-}
-
-#[test]
-fn a_waiting_handover_names_its_issue_and_other_work_names_none() {
-    // Setup
-    let work = "spec hand-over for #5";
-
-    // Execute
-    let handover = handover_issue(work, TrackerKind::GitHub);
-    let other = handover_issue("issue #5", TrackerKind::GitHub);
-
-    // Assert
-    assert_eq!((handover, other), (Some(IssueId::GitHub(5)), None));
+    let errored = Condition::AgentErrored { terminal: "t-spec".to_owned(), with: AnswerFrom::Aeon };
+    assert_eq!((intents, scene.conditions()), (Vec::new(), vec![errored]));
 }
 
 #[test]

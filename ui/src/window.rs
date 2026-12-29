@@ -407,6 +407,9 @@ struct PendingTerminalChange {
 /// The slot of a terminal shown in a pane in place of its own (`<pane>#swap`).
 const SWAP: &str = "#swap";
 
+/// The slot of the header the layout puts on a pane (`<pane>#frame`).
+const PANE_HEADER: &str = "#frame";
+
 /// The share of the script VM's heap ceiling past which a mod edit starts a
 /// new VM instead of reloading into the old one (`files_changed`).
 const RESTART_MODS_AT: f64 = 0.75;
@@ -1670,9 +1673,9 @@ impl AppWindow {
     }
 
     fn remove_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(copy) = self.copies.remove(slot)
-            && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
-        {
+        let Some(copy) = self.copies.remove(slot) else { return };
+        mods::forget_reads(copy.id);
+        if let (Some(runtime), Some(root)) = (&self.runtime, copy.root) {
             runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
         }
     }
@@ -1932,7 +1935,7 @@ impl AppWindow {
         let want: HashMap<String, Instance> = mods_visible.into_iter().collect();
         for (slot, inst) in want {
             if !self.copies.contains_key(&slot) {
-                let copy = self.load(inst, window, cx);
+                let copy = self.load(&slot, inst, window, cx);
                 if slot.starts_with("float:")
                     && let Some(root) = &copy.root
                 {
@@ -2198,7 +2201,8 @@ impl AppWindow {
         }
     }
 
-    fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
+    /// Loads `inst` into `slot`.
+    fn load(&self, slot: &str, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, panel: None, _watch: None, error: None };
         copy.panel = panels::open(&copy.inst.name, || self.panel_subject(&copy.inst.props), window, cx);
         if copy.panel.is_some() {
@@ -2208,7 +2212,9 @@ impl AppWindow {
             copy.error = Some(format!("no mod folder ~/.config/egregore-ui/mods/{}", copy.inst.name));
             return copy;
         };
-        copy.id = mods::prepare_load(&copy.inst);
+        // A pane header is in the space of its pane.
+        let node = slot.strip_suffix(PANE_HEADER).unwrap_or(slot);
+        copy.id = mods::prepare_load(&copy.inst, self.model.space_of(node).and_then(|space| space.machine.clone()));
         self.mod_stamps
             .borrow_mut()
             .entry(copy.inst.name.clone())
@@ -2690,6 +2696,9 @@ impl AppWindow {
         let pane = block.strip_suffix(SWAP).unwrap_or(block);
         let tab = self.model.tab_of(pane);
         let space = self.model.space_of(pane).or_else(|| self.model.active_space());
+        // As for a mod drawn there: a handler reads for the space of the clicked pane, and outside every space reads
+        // this computer's daemon.
+        let machine = self.model.space_of(pane).and_then(|space| space.machine.clone());
         let source = json!({
             "terminal": address,
             "machine": address.split_once('/').map(|(machine, _)| machine),
@@ -2712,7 +2721,7 @@ impl AppWindow {
                     this.link_errors.remove(name);
                     let dir = dir.ok_or_else(|| anyhow::anyhow!("no mod folder {name:?}"))?;
                     let payload = json!({ "link": link, "source": source });
-                    Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, window, cx))
+                    Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, machine.clone(), window, cx))
                 });
                 async move {
                     let call = call.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
@@ -5004,7 +5013,7 @@ impl AppWindow {
             focus.focus(window, cx);
         }
         if layout.is_none() {
-            let copy = self.load(Instance { name, props }, window, cx);
+            let copy = self.load(&slot, Instance { name, props }, window, cx);
             // Popups (menus) are as tall as what's in them; `height` is the most.
             if fit && let Some(root) = &copy.root {
                 root.update(cx, |r, cx| r.set_fit_content(true, cx));
@@ -5152,6 +5161,11 @@ impl AppWindow {
                     mods::config_changed();
                     self.refresh_snapshot_mods(cx);
                 }
+            }
+            #[cfg(unix)]
+            Request::DaemonRead(update) => {
+                mods::store_daemon_read(update);
+                self.refresh_snapshot_mods(cx);
             }
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
@@ -5338,7 +5352,13 @@ impl AppWindow {
         // saved code: reloading them too would start them twice.
         let loaded: BTreeSet<u64> = self.copies.values().filter(|c| c.root.is_some()).map(|c| c.id).collect();
         let count = self.copies.len();
-        self.copies.retain(|_, c| c.root.is_some() || !edited.contains(&c.inst.name));
+        self.copies.retain(|_, c| {
+            let keep = c.root.is_some() || !edited.contains(&c.inst.name);
+            if !keep {
+                mods::forget_reads(c.id);
+            }
+            keep
+        });
         let retry = self.copies.len() != count;
         self.sync_folders(window, cx);
         if retry {
@@ -5438,7 +5458,7 @@ impl AppWindow {
             focus.focus(window, cx);
         }
         for (slot, inst, fit) in reopen {
-            let copy = self.load(inst, window, cx);
+            let copy = self.load(&slot, inst, window, cx);
             if fit && let Some(root) = &copy.root {
                 root.update(cx, |r, cx| r.set_fit_content(true, cx));
             }
@@ -5485,7 +5505,9 @@ impl AppWindow {
             .map(|(s, _)| s.clone())
             .collect();
         for slot in &retry {
-            self.copies.remove(slot);
+            if let Some(copy) = self.copies.remove(slot) {
+                mods::forget_reads(copy.id);
+            }
         }
         // A mod seen for the first time goes where it asked (unless the layout already shows it).
         let seen_before = self.seen.len();
@@ -6780,7 +6802,7 @@ fn pane_header_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
     let mut props = if props.is_object() { props.clone() } else { json!({}) };
     props["pane"] = json!(n.id);
     props["terminal"] = json!(n.terminal());
-    (format!("{}#frame", n.id), Instance { name: name.to_owned(), props })
+    (format!("{}{PANE_HEADER}", n.id), Instance { name: name.to_owned(), props })
 }
 
 /// Every node shown on screen (hidden ones and inactive stack children skipped).
@@ -8051,6 +8073,19 @@ mod tests {
         });
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    /// Waits until `done` returns a value that another thread brings about.
+    fn wait_for<T>(cx: &mut gpui::VisualTestContext, wanted: &str, mut done: impl FnMut() -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            if let Some(found) = done() {
+                return found;
+            }
+            assert!(std::time::Instant::now() < deadline, "still waiting for {wanted}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]
@@ -10739,6 +10774,8 @@ export default class Probe extends View {
     include!("window/command_tests.rs");
     include!("window/gesture_tests.rs");
     include!("window/config_tests.rs");
+    #[cfg(unix)]
+    include!("window/daemon_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one
@@ -10927,7 +10964,7 @@ export default class Fixture extends View {
         let completed = Rc::new(RefCell::new(Vec::new()));
         let start = |key, delay, cx: &mut gpui::VisualTestContext| {
             let call = view.update_in(cx, |_, window, cx| {
-                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), window, cx)
+                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), None, window, cx)
             });
             let completed = completed.clone();
             cx.spawn(move |_| async move {

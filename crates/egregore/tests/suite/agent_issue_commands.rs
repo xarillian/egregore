@@ -21,6 +21,7 @@ use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{IssueId, LedgerStore as _, RepoId, Resolution, StateStore as _, WaitObservation};
 use egregore_ipc::rpc::connect_uds;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
@@ -218,7 +219,13 @@ const RESOLVE: [&str; 5] = ["issue", "resolve", "7", "--file", "../sandbox/text.
 fn a_submitted_spec_reaches_the_daemons_database_and_the_pending_list() -> TestResult {
     // Setup
     let factory = Factory::start("submit")?;
-    let wait = WaitObservation { work: "spec hand-over for #7".to_owned(), reason: "it waits for review".to_owned() };
+    let wait = WaitObservation {
+        work: "#7".to_owned(),
+        condition: "spec_with_aeon".to_owned(),
+        waits_on: WaitsOn::Aeon,
+        reason: "it waits for review".to_owned(),
+        until: None,
+    };
     SqliteLedger::open(&factory.db())?.observe_waits(&RepoId::parse("acme/app")?, &[wait], 10)?;
     let origin_main = git(&factory.root.join("app"), &["rev-parse", "origin/main"])?;
 

@@ -1,4 +1,5 @@
-//! `egregore daemon pause`, `stop`, `resume`, `quit`, and `log`, with and without a daemon that serves `swarm.sock`.
+//! `egregore daemon pause`, `stop`, `resume`, `quit`, and `log`, with and without a daemon that serves `swarm.sock`,
+//! and `egregore status` against one.
 
 use crate::isolated;
 use crate::support::write_stand_in;
@@ -12,13 +13,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use egregore_contracts::xdg::SWARM_SOCKET_ENV;
-use egregore_contracts::{DaemonPollingState, LogBlock, LogRecord, LogTone};
+use egregore_contracts::{DaemonPollingState, LogBlock, LogRecord, LogTone, SwarmRuntimeState as _};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::ports::LedgerStore as _;
 use egregore_swarm_core::{InMemorySwarmState, SwarmCapability, SwarmGrants};
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server, spawn_swarm_uds_server};
+use egregore_test_support::write_executable;
 use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
@@ -138,6 +140,38 @@ fn daemon_pause_reaches_the_live_daemon_at_once() -> io::Result<()> {
     // Assert
     assert!(paused.status.success(), "{}", String::from_utf8_lossy(&paused.stderr));
     assert!(daemon_paused, "the daemon's own state is paused");
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
+fn status_shows_a_cooldown_only_the_running_daemon_holds() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("cooldown")?;
+    let daemon = Daemon::new();
+    daemon.state.set_harness_cooldown("claude", 200).map_err(io::Error::other)?;
+    let (stop, join) = serve_swarm(&home, daemon)?;
+    let config = home.join("config.toml");
+    fs::write(&config, "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n")?;
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin)?;
+    write_executable(&bin.join("hc"), "#!/bin/sh\necho '{\"terminals\":[]}'\n")?;
+
+    // Execute
+    let status = isolated::egregore(&home)
+        .args(["status".as_ref(), "--config".as_ref(), config.as_path()])
+        .current_dir(&home)
+        .args(["--ledger".as_ref(), home.join("egregore.db").as_path()])
+        .env("GH_TOKEN", "token")
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .output()?;
+
+    // Assert
+    let stdout = String::from_utf8_lossy(&status.stdout);
+    assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+    assert!(stdout.contains("claude: 0 of 1 held, cooling down"), "{stdout}");
     stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
     join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
     drop(fs::remove_dir_all(&home));

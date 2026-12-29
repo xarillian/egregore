@@ -1,14 +1,15 @@
 //! Read-only factory status derived from the central resource mirrors without recording a pass.
 
+use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::reconciler::forecast_dispatch;
-use egregore_factory_rules::daemon::slots::{
-    HarnessSlots, RoleSlots, WaitingOn, harness_slots, role_slots, waiting_on,
-};
+use egregore_factory_rules::daemon::slots::{HarnessSlots, RoleSlots, harness_slots, role_slots};
 use egregore_factory_rules::daemon::stall::{assess, format_duration, pull_request_state};
 use egregore_factory_rules::daemon::triage_runs::failed_review_runs;
+use egregore_factory_rules::daemon::work_state::{Condition, Step, WaitsOn, WorkState, issue_of_agent, work_states};
 use egregore_factory_rules::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, ResourceSet,
     STAGE_LABEL, WorldView, fingerprint_of, is_agent_of, work_label,
@@ -16,8 +17,8 @@ use egregore_factory_rules::daemon::world::{
 use egregore_factory_rules::daemon::{DaemonConfig, DispatchForecast, QueuedIssue};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AgentStage, CommitMessage, DaemonPollingState, FailedTriageRun, HeldMessage, OpenPullRequest, RepoId, Stage,
-    StopProgress, StopRequest, TerminalInfo,
+    AgentStage, CommitMessage, DaemonPollingState, FailedTriageRun, HeldMessage, IssueId, OpenPullRequest, RepoId,
+    Stage, StopProgress, StopRequest, TerminalInfo,
 };
 
 /// Order of agents in the pass summary; agents without a stage come after these.
@@ -36,10 +37,12 @@ pub struct FactoryStatus {
     pub projects: Vec<ProjectStatus>,
 }
 
-/// One repository's default branch state, stalled claims, and messages held for a slot, beside its outlook.
+/// One repository's default branch state, issues past the queue, stalled claims, and messages held for a slot, beside
+/// its outlook.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectStatus {
     pub default_branch_green: bool,
+    pub in_progress: Vec<IssueProgress>,
     pub stalled: Vec<StalledIssue>,
     pub held: Vec<WaitingMessage>,
     /// The repository's failed Egregore workflow runs, newest first.
@@ -47,6 +50,24 @@ pub struct ProjectStatus {
     /// `None` when the issues could not be read, so nothing can be counted.
     pub pickup: Option<PickupLine>,
     pub outlook: ProjectOutlook,
+}
+
+/// An issue past the queue, its step, and what it waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueProgress {
+    pub issue: IssueId,
+    /// `None` for an issue the tracker no longer lists.
+    pub title: Option<String>,
+    pub step: Step,
+    pub waits: Vec<IssueWait>,
+}
+
+/// One thing an issue waits for, read as `the delay before a CI repair, in 12m`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueWait {
+    pub condition: Condition,
+    /// How long until the wait ends, where that is known.
+    pub ends_in_secs: Option<u64>,
 }
 
 /// How many open issues pass a project's `[pickup]` filter, or that the project has no such section.
@@ -70,6 +91,8 @@ pub struct ProjectOutlook {
     pub agents: Vec<RunningAgent>,
     pub queue: DispatchForecast,
     pub pull_requests: Vec<OpenPullRequest>,
+    /// When the outlook was read (Unix epoch seconds), from which the queue's waits count down.
+    pub now_epoch_secs: u64,
 }
 
 /// Live agent terminal started by the daemon.
@@ -94,11 +117,12 @@ pub struct RunningAgent {
     pub fingerprint: Option<String>,
 }
 
-/// Whether an agent holds a slot on its harness, and what it waits on when it holds none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Whether an agent holds a slot on its harness, and what its issue waits for when it holds none.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSlot {
     Holds,
-    Waiting(WaitingOn),
+    /// Never empty, and none of the waits is on an agent.
+    Waiting(Vec<IssueWait>),
     Free,
 }
 
@@ -140,6 +164,7 @@ pub fn collect_status(
         overlay: &overlay,
     };
     let forecast = forecast_dispatch(&view);
+    let states = work_states(&view, &forecast);
     let daemon_polling = deps.check(None, "read daemon polling state", deps.ledger.daemon_polling_state())?;
     let projects = observed
         .snapshot
@@ -147,7 +172,7 @@ pub fn collect_status(
         .iter()
         .map(|project| {
             let config = projects.iter().find(|handle| handle.repo == project.repo).map(|handle| &handle.config);
-            project_status(project, config, &view, &forecast, deps)
+            project_status(project, config, &view, (&forecast, &states), deps)
         })
         .collect::<Result<_>>()?;
     Ok(FactoryStatus {
@@ -163,18 +188,39 @@ fn project_status(
     project: &ProjectWorld,
     config: Option<&ProjectConfig>,
     view: &WorldView<'_>,
-    forecast: &DispatchForecast,
+    (forecast, states): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>),
     deps: &DaemonDeps<'_>,
 ) -> Result<ProjectStatus> {
     let agents: Vec<&TerminalInfo> = view.snapshot.terminals.iter().filter(|t| is_agent_of(t, &project.repo)).collect();
     Ok(ProjectStatus {
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
+        in_progress: in_progress(project, states, view.snapshot.now_epoch_secs),
         stalled: stalled_issues(project, &agents, deps)?,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
         pickup: config.and_then(|config| pickup_line(project, config)),
-        outlook: ProjectOutlook::new(project, agents.into_iter(), view, forecast),
+        outlook: ProjectOutlook::new(project, agents.into_iter(), view, (forecast, states)),
     })
+}
+
+fn in_progress(
+    project: &ProjectWorld,
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+    now_epoch_secs: u64,
+) -> Vec<IssueProgress> {
+    let title = |issue: &IssueId| {
+        let listed = project.issues.as_ref()?.iter().find(|listed| &listed.issue_id == issue)?;
+        Some(listed.title.clone())
+    };
+    let past_queue = states.iter().filter(|((repo, _), state)| *repo == project.repo && state.step != Step::Queued);
+    past_queue
+        .map(|((_, issue), state)| IssueProgress {
+            issue: issue.clone(),
+            title: title(issue),
+            step: state.step,
+            waits: state.conditions.iter().map(|condition| IssueWait::new(condition, now_epoch_secs)).collect(),
+        })
+        .collect()
 }
 
 /// Counts the listed issues that are not claimed: the tracker lists those only because they passed the filter, while it
@@ -198,24 +244,28 @@ fn held_messages(project: &ProjectWorld, now_epoch_secs: u64, deps: &DaemonDeps<
 }
 
 impl ProjectOutlook {
-    /// Builds `project`'s outlook from the live `terminals` and the dispatch `forecast` across all projects, judging
-    /// each agent against `view` for the stall watch.
+    /// Builds `project`'s outlook from the live `terminals`, the dispatch `forecast` across all projects, and the
+    /// `states` of their issues, judging each agent against `view` for the stall watch.
     #[must_use]
     pub(crate) fn new<'a>(
         project: &ProjectWorld,
         terminals: impl Iterator<Item = &'a TerminalInfo>,
         view: &WorldView<'_>,
-        forecast: &DispatchForecast,
+        (forecast, states): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>),
     ) -> Self {
         let in_repo = |issue: &QueuedIssue| issue.repo == project.repo;
         Self {
             repo: project.repo.clone(),
-            agents: terminals.filter(|t| is_agent_of(t, &project.repo)).map(|t| running_agent(t, view)).collect(),
+            agents: terminals
+                .filter(|t| is_agent_of(t, &project.repo))
+                .map(|t| running_agent(t, view, states))
+                .collect(),
             queue: DispatchForecast {
                 dispatched: forecast.dispatched.iter().filter(|plan| in_repo(&plan.issue)).cloned().collect(),
                 waiting: forecast.waiting.iter().filter(|waiting| in_repo(&waiting.issue)).cloned().collect(),
             },
             pull_requests: project.factory_pull_requests().into_iter().cloned().collect(),
+            now_epoch_secs: view.snapshot.now_epoch_secs,
         }
     }
 
@@ -249,7 +299,12 @@ impl ProjectOutlook {
             .dispatched
             .iter()
             .map(|plan| queue_line(&plan.issue, &format!("dispatches next pass on {}", plan.entry.label())));
-        let waiting = self.queue.waiting.iter().map(|w| queue_line(&w.issue, &w.reason.to_string()));
+        let waiting = self.queue.waiting.iter().map(|waiting| {
+            let waits = waiting.conditions.iter();
+            let waits: Vec<String> =
+                waits.map(|condition| IssueWait::new(condition, self.now_epoch_secs).to_string()).collect();
+            queue_line(&waiting.issue, &waits.join("; "))
+        });
         dispatched.chain(waiting).collect()
     }
 }
@@ -264,14 +319,14 @@ fn list_sentence(heading: &str, entries: &[String]) -> Option<String> {
     Some(format!("{heading}: {list}{end}"))
 }
 
-fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent {
+fn running_agent(
+    terminal: &TerminalInfo,
+    view: &WorldView<'_>,
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+) -> RunningAgent {
     let label = |key: &str| terminal.labels.get(key).cloned();
     let since = |at: Option<u64>| at.map(|at| view.snapshot.now_epoch_secs.saturating_sub(at));
-    let slot = if view.holds_slot(terminal) {
-        AgentSlot::Holds
-    } else {
-        waiting_on(view, terminal).map_or(AgentSlot::Free, AgentSlot::Waiting)
-    };
+    let slot = if view.holds_slot(terminal) { AgentSlot::Holds } else { resting_slot(terminal, view, states) };
     RunningAgent {
         issue: label(ISSUE_LABEL),
         pull_request: label(PULL_REQUEST_LABEL),
@@ -287,6 +342,24 @@ fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent 
         stall: assess(view, terminal).and_then(|assessment| assessment.stall_note(view)),
         fingerprint: fingerprint_of(terminal).map(|fingerprint| fingerprint.to_string()),
     }
+}
+
+/// Returns what the issue of the resting agent in `terminal` waits for that no agent ends.
+fn resting_slot(
+    terminal: &TerminalInfo,
+    view: &WorldView<'_>,
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+) -> AgentSlot {
+    let Some(state) = issue_of_agent(view, terminal).and_then(|issue| states.get(&issue)) else {
+        return AgentSlot::Free;
+    };
+    let waits: Vec<IssueWait> = state
+        .conditions
+        .iter()
+        .filter(|condition| condition.waits_on() != WaitsOn::Agent)
+        .map(|condition| IssueWait::new(condition, view.snapshot.now_epoch_secs))
+        .collect();
+    if waits.is_empty() { AgentSlot::Free } else { AgentSlot::Waiting(waits) }
 }
 
 /// Returns `stopping` or `stopped` for an agent that was asked to stop, `paused at usage limit` while its screen shows
@@ -397,6 +470,7 @@ impl ProjectStatus {
         let mut lines = vec![format!("{repo} (default branch {branch})")];
         lines.extend(self.pickup.map(|pickup| format!("  {}", pickup.line(repo))));
         section(&mut lines, "Agents", agents.iter().map(|agent| vec![agent.line()]));
+        section(&mut lines, "In progress", self.in_progress.iter().map(|progress| vec![progress.line()]));
         section(&mut lines, "Held messages", self.held.iter().map(|held| vec![held.line()]));
         section(&mut lines, "Stalled", self.stalled.iter().map(StalledIssue::lines));
         section(&mut lines, "Queue", self.outlook.queue_lines().into_iter().map(|line| vec![line]));
@@ -455,9 +529,9 @@ impl RunningAgent {
             None => self.state.clone(),
         };
         let message = self.message.as_deref().map(|msg| format!(": {msg}")).unwrap_or_default();
-        let slot = match self.slot {
+        let slot = match &self.slot {
             AgentSlot::Holds => format!("holds a {} slot", self.harness),
-            AgentSlot::Waiting(on) => format!("waiting on {on}, holds no slot"),
+            AgentSlot::Waiting(waits) => format!("{}; holds no slot", waits_phrase(waits)),
             AgentSlot::Free => "holds no slot".to_owned(),
         };
         let stall = self.stall.as_deref().map(|note| format!("; {note}")).unwrap_or_default();
@@ -467,6 +541,35 @@ impl RunningAgent {
             self.harness
         )
     }
+}
+
+impl IssueProgress {
+    fn line(&self) -> String {
+        let title = self.title.as_ref().map_or_else(String::new, |title| format!(" {title}"));
+        let waits = if self.waits.is_empty() { String::new() } else { format!("; {}", waits_phrase(&self.waits)) };
+        format!("{}{title}: {}{waits}", self.issue, self.step)
+    }
+}
+
+impl IssueWait {
+    fn new(condition: &Condition, now_epoch_secs: u64) -> Self {
+        let ends_in_secs = condition.until().map(|until| until.saturating_sub(now_epoch_secs));
+        Self { condition: condition.clone(), ends_in_secs }
+    }
+}
+
+impl fmt::Display for IssueWait {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.condition.fmt(f)?;
+        self.ends_in_secs.map_or(Ok(()), |secs| write!(f, ", in {}", format_duration(secs)))
+    }
+}
+
+/// Returns `waits` with who each one is on, as `waits on egregore: review triage`.
+fn waits_phrase(waits: &[IssueWait]) -> String {
+    let phrases: Vec<String> =
+        waits.iter().map(|wait| format!("waits on {}: {wait}", wait.condition.waits_on())).collect();
+    phrases.join("; ")
 }
 
 impl PickupLine {
@@ -514,9 +617,8 @@ mod tests {
     use egregore_contracts::ContextLimit;
     use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
     use egregore_factory_rules::daemon::slots::{HarnessSlots, RoleSlots};
-    use egregore_factory_rules::daemon::{
-        DispatchForecast, DispatchPlan, QueuedIssue, Stage, WaitReason, WaitingIssue,
-    };
+    use egregore_factory_rules::daemon::work_state::Condition;
+    use egregore_factory_rules::daemon::{DispatchForecast, DispatchPlan, QueuedIssue, Stage, WaitingIssue};
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::labels::Priority;
     use egregore_factory_rules::ports::{
@@ -647,7 +749,25 @@ mod tests {
             agents: Vec::new(),
             queue: DispatchForecast::default(),
             pull_requests: Vec::new(),
+            now_epoch_secs: 1_000,
         }
+    }
+
+    #[test]
+    fn a_queued_line_says_how_long_until_a_wait_of_known_length_ends() {
+        // Setup
+        let mut outlook = outlook();
+        let waiting = WaitingIssue {
+            issue: issue(5, "Use it"),
+            conditions: vec![Condition::CiRepairDelay { starts_at: 1_720 }, Condition::DefaultBranchRed],
+        };
+        outlook.queue = DispatchForecast { dispatched: Vec::new(), waiting: vec![waiting] };
+
+        // Execute
+        let lines = outlook.queue_lines();
+
+        // Assert
+        assert_eq!(lines, ["#5 Use it: the delay before a CI repair, in 12m; default branch CI is red"]);
     }
 
     #[test]
@@ -671,7 +791,7 @@ mod tests {
             }],
             waiting: vec![WaitingIssue {
                 issue: issue(5, "Use it"),
-                reason: WaitReason::OpenBlockers(vec!["#4".to_owned()]),
+                conditions: vec![Condition::OpenBlockers(vec!["#4".to_owned()])],
             }],
         };
         full.agents = vec![
