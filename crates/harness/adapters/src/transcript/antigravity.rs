@@ -345,4 +345,27 @@ mod tests {
         // Assert
         assert_eq!(usage, None);
     }
+
+    #[test]
+    fn a_tool_result_has_an_outcome_only_once_its_step_has_ended() {
+        // Setup
+        let steps = [("DONE", 0), ("DONE", 1), ("ERROR", 0), ("INVALID", 0), ("CANCELLED", 0)];
+        let records = steps.map(|(status, exit_code)| {
+            serde_json::json!({
+                "step_index": 9,
+                "source": "MODEL",
+                "type": "RUN_COMMAND",
+                "status": status,
+                "exit_code": exit_code,
+                "content": "ran"
+            })
+        });
+
+        // Execute
+        let outcomes: Vec<Option<ToolOutcome>> = records.iter().flat_map(events).map(|event| event.outcome).collect();
+
+        // Assert
+        let (succeeded, failed) = (Some(ToolOutcome::Succeeded), Some(ToolOutcome::Failed));
+        assert_eq!(outcomes, [succeeded, failed, failed, failed, None]);
+    }
 }

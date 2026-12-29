@@ -1,7 +1,7 @@
 use egregore_factory_rules::daemon::work_state::{Step, WaitsOn};
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, PullRequestEnding,
-    PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, WaitObservation,
+    PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, UsageLimitObservation, WaitObservation,
 };
 use rusqlite::Connection;
 
@@ -160,6 +160,50 @@ fn a_step_change_names_who_the_issue_waited_on_last_in_the_step_it_left() {
         ]
     );
     assert_eq!(column(&ledger, "SELECT since FROM issue_steps"), [Some("2026-12-22T20:04:00Z".to_owned())]);
+}
+
+#[test]
+fn only_the_terminals_of_runs_that_have_not_ended_are_listed() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.record_run_start(&agent("t1", "working"), T0).expect("first");
+    ledger.record_run_start(&agent("t2", "working"), T0).expect("second");
+    ledger.end_run("t1", "stopped", T0 + 60).expect("end");
+
+    // Execute
+    let open = ledger.open_run_terminals().expect("open runs");
+
+    // Assert
+    assert_eq!(open, ["t2"]);
+}
+
+#[test]
+fn a_usage_limit_is_stored_once_for_each_reset_time_and_each_time_none_is_named() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let record = |harness: &str, resets_at, at| {
+        let limit = UsageLimitObservation { harness: harness.to_owned(), resets_at };
+        ledger.record_usage_limit(&limit, at).expect("record");
+    };
+
+    // Execute
+    record("claude", Some(T0 + 3_600), T0);
+    record("claude", Some(T0 + 3_600), T0 + 60);
+    record("pi", Some(T0 + 3_600), T0 + 120);
+    record("claude", None, T0 + 180);
+    record("claude", None, T0 + 240);
+
+    // Assert
+    let rows = "SELECT at || ' ' || harness || ' ' || COALESCE(resets_at, '-') FROM usage_limits ORDER BY id";
+    assert_eq!(
+        column(&ledger, rows).into_iter().flatten().collect::<Vec<_>>(),
+        [
+            "2026-12-22T20:00:00Z claude 2026-12-22T21:00:00Z",
+            "2026-12-22T20:02:00Z pi 2026-12-22T21:00:00Z",
+            "2026-12-22T20:03:00Z claude -",
+            "2026-12-22T20:04:00Z claude -",
+        ]
+    );
 }
 
 #[test]

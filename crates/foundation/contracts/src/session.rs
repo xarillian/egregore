@@ -72,10 +72,10 @@ mod tests {
         ];
 
         // Execute
-        let origins = cases.map(origin);
+        let origins = cases.map(|case| origin(case).map(SessionOrigin::as_str));
 
         // Assert
-        let (inside, outside) = (Some(SessionOrigin::Egregore), Some(SessionOrigin::Outside));
+        let (inside, outside) = (Some("egregore"), Some("outside"));
         assert_eq!(origins, [inside, inside, inside, None, outside, outside]);
     }
 }

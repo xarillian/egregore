@@ -120,6 +120,68 @@ fn a_merge_first_seen_by_a_pass_that_cannot_list_issues_is_still_recorded() -> T
 }
 
 #[test]
+fn a_pass_that_cannot_list_closed_pull_requests_keeps_the_step_of_an_issue_whose_pull_request_left() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    let state = readable_ledger(&mut factory, "closed-unread")?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    factory.app.open_pull_request(7, 42);
+    factory.pass(1_060)?;
+    let before = step_changes(&state)?;
+
+    // Execute
+    factory.app.abandon_all(1_100);
+    factory.app.forge.fail_closed_listing_with("HTTP 502");
+    factory.pass_with(1_120, &PassContext { policy: ReadPolicy::BestEffort, ..PassContext::default() })?;
+
+    // Assert
+    assert_eq!(before.len(), 2, "{before:?}");
+    assert_eq!(step_changes(&state)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_run_ends_at_the_time_its_agent_finished() -> TestResult {
+    // Setup
+    let mut factory = Factory::new("", MANIFEST)?;
+    let state = readable_ledger(&mut factory, "finished")?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    // A terminal the pass still lists, beside the one that is gone.
+    factory.herdr.seed_aeon();
+
+    // Execute
+    factory.herdr.finish(&agent, 1_030);
+    factory.pass(1_060)?;
+
+    // Assert
+    let first_end = state.query("SELECT ended_at FROM runs ORDER BY id LIMIT 1")?;
+    assert_eq!(first_end.rows, [["1970-01-01T00:17:10Z"]]);
+    Ok(())
+}
+
+#[test]
+fn a_repair_agent_is_launched_for_the_issue_of_the_branch_it_repairs() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.rewrite_all("egregore/issue-42", &fingerprint.marker());
+    factory.app.forge.finish_ci(&red());
+    factory.herdr.close(&agent);
+
+    // Execute
+    factory.pass(10_000)?;
+
+    // Assert
+    let issue = Some("#42".to_owned());
+    assert_eq!(factory.herdr.launched_issues(), [issue.clone(), issue]);
+    Ok(())
+}
+
+#[test]
 fn a_ready_issue_gets_one_agent_whose_run_the_ledger_follows_to_its_end() -> TestResult {
     // Setup
     let factory = Factory::new("", MANIFEST)?;
