@@ -1,0 +1,1123 @@
+use crate::daemon::fake::{FakeDaemon, FakeHeld, FakeThread};
+use egregore_client::divining_capnp as dc;
+use egregore_client::{AttachmentPayload, FileChange, HeldAction, HeldState, MergedPullRequest, RequestedFile};
+
+/// Opens the shipped Inbox page over a daemon that serves `threads`.
+fn open_inbox<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    threads: Vec<FakeThread>,
+) -> (gpui::Entity<super::AppWindow>, FakeDaemon, &'a mut gpui::VisualTestContext) {
+    let daemon = inbox_daemon(threads);
+    let (view, cx) = open_inbox_page(cx, "Inbox");
+    (view, daemon, cx)
+}
+
+fn inbox_daemon(threads: Vec<FakeThread>) -> FakeDaemon {
+    let mut daemon = FakeDaemon::default();
+    daemon.answers().threads = threads;
+    daemon.start();
+    daemon
+}
+
+fn open_inbox_page<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    name: &str,
+) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
+    let (view, cx) = open_inbox_window(cx);
+    script(&view, cx, "page.open", serde_json::json!({ "name": name }));
+    (view, cx)
+}
+
+/// Opens a window for the page at 1400 x 1000 px, with a mod that shares what `pages()` lists.
+fn open_inbox_window(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<super::AppWindow>, &mut gpui::VisualTestContext) {
+    let pages = r#"
+        import { View, div } from "gpui-kit";
+        import { pages } from "egregore";
+        import { props, setShared } from "herdr";
+        export default class Pages extends View {
+          init() { if (props()?.title) setShared("notice", props()); }
+          render() {
+            if (!props()?.title) setShared("pages", pages());
+            return div();
+          }
+        }"#;
+    let layout = serde_json::json!({ "id": "root", "type": "row", "titlebar": "none", "toast": "pages-probe",
+        "children": [
+            { "id": "side", "type": "block", "size": { "px": 252 }, "content": { "mod": "pages-probe" } },
+            { "id": "main", "type": "block", "content": { "tab": "active" } },
+        ],
+        "floating": [ { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "frame": "none" } ] });
+    let (view, cx) = open_window(cx, "pages-probe", pages, layout);
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(1000.)));
+    view.update_in(cx, |this, window, cx| {
+        this.documents.entry(String::new()).or_default().available = true;
+        this.sync(window, cx);
+    });
+    (view, cx)
+}
+
+/// Lets the page's timer run and draws the window, and fails if the page showed a notice.
+fn tick(cx: &mut gpui::VisualTestContext) {
+    assert_eq!(crate::mods::shared("notice"), None);
+    cx.executor().advance_clock(std::time::Duration::from_millis(260));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn once<T>(
+    cx: &mut gpui::VisualTestContext,
+    wanted: &str,
+    mut done: impl FnMut(&mut gpui::VisualTestContext) -> Option<T>,
+) -> T {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        tick(cx);
+        if let Some(found) = done(cx) {
+            return found;
+        }
+        assert!(std::time::Instant::now() < deadline, "still waiting for {wanted}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Returns where the element with this id is drawn.
+fn drawn(cx: &mut gpui::VisualTestContext, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds(Box::leak(id.to_owned().into_boxed_str()))
+}
+
+fn once_drawn(cx: &mut gpui::VisualTestContext, id: &str) -> gpui::Bounds<gpui::Pixels> {
+    once(cx, &format!("{id} to be drawn"), |cx| drawn(cx, id))
+}
+
+fn once_gone(cx: &mut gpui::VisualTestContext, id: &str) {
+    once(cx, &format!("{id} to go"), |cx| drawn(cx, id).is_none().then_some(()));
+}
+
+/// Clicks the element with this id once it is drawn.
+fn click(cx: &mut gpui::VisualTestContext, id: &str) {
+    let at = once_drawn(cx, id).center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+}
+
+/// Waits until the pause that follows a change of the list is over.
+fn wait_out_the_pause(cx: &mut gpui::VisualTestContext) {
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    tick(cx);
+}
+
+/// Waits until the daemon got `count` changes other than engagements, and returns them.
+fn once_changed(cx: &mut gpui::VisualTestContext, daemon: &FakeDaemon, count: usize) -> Vec<serde_json::Value> {
+    once(cx, &format!("{count} changes"), |_| Some(board_changes(daemon)).filter(|changes| changes.len() >= count))
+}
+
+fn board_changes(daemon: &FakeDaemon) -> Vec<serde_json::Value> {
+    let is_engagement = |change: &serde_json::Value| change.as_str().is_some_and(|asked| asked.starts_with("engage"));
+    changes(daemon).into_iter().filter(|change| !is_engagement(change)).collect()
+}
+
+/// Returns the engagements the daemon got, such as `thr-1 ThreadOpened`.
+fn engagements(daemon: &FakeDaemon) -> Vec<String> {
+    let asked = daemon.answers().asked.clone();
+    asked.iter().filter_map(|asked| asked.strip_prefix("engage egregore ")).map(str::to_owned).collect()
+}
+
+fn verdict_on(attachment: &str, verdict: &str, choice: Option<&str>, note: &str) -> serde_json::Value {
+    serde_json::json!({ "kind": "verdict", "attachment_id": attachment, "verdict": verdict, "choice": choice, "note": note })
+}
+
+fn reply_to(thread: &str, body: &str) -> serde_json::Value {
+    serde_json::json!({ "kind": "reply", "thread_id": thread, "parent_message_id": null, "body": body })
+}
+
+fn note() -> AttachmentPayload {
+    AttachmentPayload::Note { text: "Fuzzing found nothing.".into(), context: String::new() }
+}
+
+fn file_request() -> AttachmentPayload {
+    let change = FileChange { before: Some("a\nb\n".into()), after: "a\nc\n".into() };
+    AttachmentPayload::FileRequest {
+        files: vec![RequestedFile { path: "AGENTS.md".into(), reason: "a rule".into(), change: Some(change) }],
+    }
+}
+
+fn poll() -> AttachmentPayload {
+    AttachmentPayload::Poll {
+        question: "Forks or clones?".into(),
+        why_now: String::new(),
+        options: vec!["Forks".into(), "Clones".into()],
+        recommendation: "Clones".into(),
+    }
+}
+
+fn note_thread(id: &str) -> FakeThread {
+    FakeThread::attaching(id, id, vec![(&format!("att-{id}"), note())])
+}
+
+/// Three threads, `thr-1` to `thr-3`, each with a note to acknowledge.
+fn three_notes() -> Vec<FakeThread> {
+    ["thr-1", "thr-2", "thr-3"].map(note_thread).into()
+}
+
+/// Waits until `id` is the item in the feed.
+fn once_current(cx: &mut gpui::VisualTestContext, id: &str) {
+    once_drawn(cx, &format!("pin-{id}"));
+}
+
+#[test]
+fn each_kind_of_attachment_is_answered_from_the_page_and_from_the_list() {
+    with_a_runtime_dir("inbox_answers_kinds");
+}
+
+#[gpui::test]
+fn inbox_answers_kinds(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_answers_kinds") {
+        return;
+    }
+    // Setup
+    let thread = |id: &str, attachment: &str, payload| FakeThread::attaching(id, id, vec![(attachment, payload)]);
+    let mut spec = FakeThread::new("spec", "A spec");
+    spec.attachments[0].id = "att-spec".into();
+    let (_view, daemon, cx) = open_inbox(
+        cx,
+        vec![
+            thread("file", "att-file", file_request()),
+            spec,
+            thread("poll", "att-poll", poll()),
+            thread("note", "att-note", note()),
+            thread("file-2", "att-file-2", file_request()),
+            thread("poll-2", "att-poll-2", poll()),
+        ],
+    );
+
+    // Execute: four from the page, then two from the list.
+    for (count, button) in (1..).zip([
+        "bar-att-file-1", "bar-att-spec-0", "card-att-poll-0", "bar-att-note-0", "row-att-file-2-0", "row-att-poll-2-1",
+    ]) {
+        click(cx, button);
+        once_changed(cx, &daemon, count);
+        once_gone(cx, button);
+        wait_out_the_pause(cx);
+    }
+
+    // Assert
+    assert_eq!(
+        board_changes(&daemon),
+        [
+            verdict_on("att-file", "refuse", None, ""),
+            verdict_on("att-spec", "approve", None, ""),
+            verdict_on("att-poll", "choice", Some("Forks"), ""),
+            verdict_on("att-note", "ack", None, ""),
+            verdict_on("att-file-2", "approve", None, ""),
+            verdict_on("att-poll-2", "choice", Some("Clones"), ""),
+        ]
+    );
+}
+
+#[test]
+fn refusing_a_spec_asks_for_the_reason_first() {
+    with_a_runtime_dir("inbox_refuses_spec");
+}
+
+#[gpui::test]
+fn inbox_refuses_spec(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_refuses_spec") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, vec![note_thread("thr-1"), FakeThread::new("spec", "A spec")]);
+
+    // Execute: Refuse in the row of another item, Escape, a reply, and Refuse again in the bar.
+    click(cx, "row-att-1-1");
+    once_current(cx, "spec");
+    cx.simulate_keystrokes("enter escape");
+    tick(cx);
+    let after_escape = board_changes(&daemon);
+    click(cx, "bar-att-1-1");
+    tick(cx);
+    cx.simulate_input("No tests");
+    cx.simulate_keystrokes("enter");
+
+    // Assert
+    assert_eq!(after_escape, Vec::<serde_json::Value>::new());
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-1", "refuse", None, "No tests")]);
+}
+
+#[test]
+fn a_reply_shows_in_the_thread_while_it_waits() {
+    with_a_runtime_dir("inbox_reply_waits");
+}
+
+#[gpui::test]
+fn inbox_reply_waits(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_reply_waits") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+
+    // Execute
+    cx.simulate_keystrokes("t");
+    cx.simulate_input("Yes");
+    cx.simulate_keystrokes("enter");
+
+    // Assert: the item stays, because its note is still open.
+    once_drawn(cx, "undo-1");
+    assert_eq!(board_changes(&daemon), [reply_to("thr-1", "Yes")]);
+    assert!(drawn(cx, "pin-thr-1").is_some());
+}
+
+#[test]
+fn an_undone_reply_is_gone_from_the_thread() {
+    with_a_runtime_dir("inbox_reply_undone");
+}
+
+#[gpui::test]
+fn inbox_reply_undone(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_reply_undone") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+    cx.simulate_keystrokes("t");
+    cx.simulate_input("oops");
+    cx.simulate_keystrokes("enter");
+
+    // Execute
+    click(cx, "undo-1");
+
+    // Assert
+    once_gone(cx, "undo-1");
+    assert_eq!(board_changes(&daemon), [reply_to("thr-1", "oops"), serde_json::json!("undo 1")]);
+    assert!(daemon.answers().thread("thr-1").replies.is_empty());
+}
+
+#[test]
+fn a_double_click_answers_one_item() {
+    with_a_runtime_dir("inbox_double_click");
+}
+
+#[gpui::test]
+fn inbox_double_click(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    if !running_alone("inbox_double_click") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    let position = once_drawn(cx, "row-att-thr-1-0").center();
+    let click = |cx: &mut gpui::VisualTestContext, click_count| {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        cx.simulate_event(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false });
+        cx.simulate_event(MouseUpEvent { button, position, modifiers, click_count });
+    };
+
+    // Execute: the second click comes after the pause, on the row that took the first one's place.
+    click(cx, 1);
+    once_gone(cx, "row-att-thr-1-0");
+    wait_out_the_pause(cx);
+    let next = once_drawn(cx, "row-att-thr-2-0");
+    click(cx, 2);
+    tick(cx);
+
+    // Assert
+    assert!(next.contains(&position), "the next row is not under the pointer: {next:?}");
+    assert_eq!(board_changes(&daemon), [verdict_on("att-thr-1", "ack", None, "")]);
+}
+
+#[test]
+fn a_second_click_or_a_held_key_does_not_answer_the_next_item() {
+    with_a_runtime_dir("inbox_second_click");
+}
+
+#[gpui::test]
+fn inbox_second_click(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_second_click") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    click(cx, "bar-att-thr-1-0");
+    let next = once_drawn(cx, "bar-att-thr-2-0").center();
+
+    // Execute: presses that go on for longer than the pause, each within it.
+    for _ in 0..4 {
+        cx.simulate_click(next, gpui::Modifiers::default());
+        cx.simulate_keystrokes("y");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        tick(cx);
+    }
+
+    // Assert
+    assert_eq!(board_changes(&daemon), [verdict_on("att-thr-1", "ack", None, "")]);
+}
+
+#[test]
+fn after_the_pause_the_next_item_can_be_answered() {
+    with_a_runtime_dir("inbox_after_pause");
+}
+
+#[gpui::test]
+fn inbox_after_pause(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_after_pause") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    click(cx, "bar-att-thr-1-0");
+    once_drawn(cx, "bar-att-thr-2-0");
+
+    // Execute
+    wait_out_the_pause(cx);
+    click(cx, "bar-att-thr-2-0");
+
+    // Assert
+    let wanted = ["att-thr-1", "att-thr-2"].map(|id| verdict_on(id, "ack", None, ""));
+    assert_eq!(once_changed(cx, &daemon, 2), wanted);
+}
+
+#[test]
+fn an_answered_item_leaves_and_undo_brings_it_back() {
+    with_a_runtime_dir("inbox_undo_returns");
+}
+
+#[gpui::test]
+fn inbox_undo_returns(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_undo_returns") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+
+    // Execute
+    click(cx, "bar-att-thr-1-0");
+    once_gone(cx, "row-thr-1");
+    cx.simulate_keystrokes("z");
+
+    // Assert: the page stays on the item that took its place.
+    once_drawn(cx, "row-thr-1");
+    assert_eq!(board_changes(&daemon)[1..], [serde_json::json!("undo 1")]);
+    assert!(drawn(cx, "pin-thr-2").is_some());
+}
+
+#[test]
+fn an_applied_answer_does_not_bring_its_item_back() {
+    with_a_runtime_dir("inbox_answer_applied");
+}
+
+#[gpui::test]
+fn inbox_answer_applied(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_answer_applied") {
+        return;
+    }
+    // Setup: an answer past its undo time.
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    click(cx, "bar-att-thr-1-0");
+    once_gone(cx, "row-thr-1");
+    daemon.answers().held[0].undo_until_ms = 1;
+    after_reads(cx, &daemon, 2);
+    tick(cx);
+
+    // Execute: the answer ends one read before the board shows its verdict.
+    let applied = daemon.answers().held.remove(0);
+    let mut shown = Vec::new();
+    for _ in 0..2 {
+        after_reads(cx, &daemon, 1);
+        tick(cx);
+        shown.push(drawn(cx, "row-thr-1").is_some());
+    }
+    daemon.answers().held.push(applied);
+    daemon.answers().apply(1);
+    after_reads(cx, &daemon, 2);
+    tick(cx);
+
+    // Assert
+    assert_eq!((shown, drawn(cx, "row-thr-1")), (vec![false, false], None));
+}
+
+#[test]
+fn a_thread_with_a_second_question_stays_and_offers_undo_in_place() {
+    with_a_runtime_dir("inbox_two_questions");
+}
+
+#[gpui::test]
+fn inbox_two_questions(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_two_questions") {
+        return;
+    }
+    // Setup
+    let both = FakeThread::attaching("both", "Two questions", vec![("att-a", file_request()), ("att-b", note())]);
+    let (_view, daemon, cx) = open_inbox(cx, vec![both, note_thread("thr-2")]);
+
+    // Execute
+    click(cx, "here-att-a-0");
+    once_drawn(cx, "undo-1");
+    let stays = drawn(cx, "pin-both").is_some();
+    click(cx, "bar-att-b-0");
+    once_current(cx, "thr-2");
+
+    // Assert
+    assert!(stays);
+    assert_eq!(
+        board_changes(&daemon),
+        [verdict_on("att-a", "approve", None, ""), verdict_on("att-b", "ack", None, "")]
+    );
+}
+
+#[test]
+fn an_answer_that_was_not_applied_brings_its_item_back() {
+    with_a_runtime_dir("inbox_not_applied");
+}
+
+#[gpui::test]
+fn inbox_not_applied(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_not_applied") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    click(cx, "bar-att-thr-1-0");
+    once_gone(cx, "row-thr-1");
+
+    // Execute
+    daemon.answers().held[0].state = HeldState::NotApplied;
+
+    // Assert
+    once_drawn(cx, "row-thr-1");
+}
+
+/// Waits until `pages()` gives the Inbox this count.
+fn once_counted(cx: &mut gpui::VisualTestContext, mod_name: &str, count: serde_json::Value) {
+    once(cx, &format!("a count of {count}"), |_| {
+        let pages = crate::mods::shared("pages")?;
+        let page = pages.as_array()?.iter().find(|page| page["mod"] == mod_name)?;
+        (page["count"] == count).then_some(())
+    });
+}
+
+#[test]
+fn the_count_leaves_out_answered_and_read_only_threads_and_is_none_at_zero() {
+    with_a_runtime_dir("inbox_counts");
+}
+
+#[gpui::test]
+fn inbox_counts(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("inbox_counts") {
+        return;
+    }
+    // Setup: the page itself stays closed.
+    let daemon = inbox_daemon(vec![note_thread("thr-1"), note_thread("thr-2"), FakeThread::attaching("read", "Read", vec![])]);
+    let (_view, cx) = open_inbox_window(cx);
+    let acknowledge = |attachment: &str| HeldAction::from_json(&verdict_on(attachment, "ack", None, "").to_string()).unwrap();
+
+    // Execute and Assert
+    once_counted(cx, "inbox", json!(2));
+    daemon.answers().held.push(FakeHeld::waiting(1, acknowledge("att-thr-1")));
+    once_counted(cx, "inbox", json!(1));
+    daemon.answers().held.push(FakeHeld::waiting(2, acknowledge("att-thr-2")));
+    once_counted(cx, "inbox", json!(null));
+    daemon.answers().held.clear();
+    once_counted(cx, "inbox", json!(2));
+    let asked = daemon.answers().asked.clone();
+    assert!(!asked.iter().any(|asked| asked.starts_with("engage") || asked.starts_with("get_thread")), "{asked:?}");
+}
+
+#[test]
+fn without_a_daemon_the_page_says_so_keeps_its_items_and_disables_its_buttons() {
+    with_a_runtime_dir("inbox_no_daemon");
+}
+
+#[gpui::test]
+fn inbox_no_daemon(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_no_daemon") {
+        return;
+    }
+    // Setup
+    let (_view, mut daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+    assert!(drawn(cx, "inbox-error").is_none());
+
+    // Execute
+    daemon.stop();
+    once_drawn(cx, "inbox-error");
+    click(cx, "bar-att-thr-1-0");
+    click(cx, "dismiss-thr-1");
+    cx.simulate_keystrokes("y d p");
+    tick(cx);
+
+    // Assert
+    assert!(drawn(cx, "row-thr-3").is_some());
+    assert_eq!(board_changes(&daemon), Vec::<serde_json::Value>::new());
+    daemon.start();
+    once_gone(cx, "inbox-error");
+}
+
+#[test]
+fn every_action_works_from_the_keyboard() {
+    with_a_runtime_dir("inbox_keyboard");
+}
+
+#[gpui::test]
+fn inbox_keyboard(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("inbox_keyboard") {
+        return;
+    }
+    // Setup
+    let threads = vec![
+        FakeThread::attaching("file", "A file", vec![("att-file", file_request())]),
+        FakeThread::attaching("poll", "A poll", vec![("att-poll", poll())]),
+        FakeThread::new("spec", "A spec"),
+        note_thread("thr-1"),
+    ];
+    let (_view, daemon, cx) = open_inbox(cx, threads);
+    let then = |cx: &mut gpui::VisualTestContext, current: &str| {
+        once_current(cx, current);
+        wait_out_the_pause(cx);
+    };
+    once_current(cx, "file");
+
+    // Execute
+    cx.simulate_keystrokes("j k down up pagedown pageup");
+    once_current(cx, "file");
+    cx.simulate_keystrokes("t");
+    cx.simulate_input("Hm");
+    cx.simulate_keystrokes("enter escape p");
+    once_changed(cx, &daemon, 2);
+    once(cx, "the pin", |_| daemon.answers().thread("file").pinned.is_present().then_some(()));
+    after_reads(cx, &daemon, 1);
+    tick(cx);
+    cx.simulate_keystrokes("p n");
+    then(cx, "poll");
+    cx.simulate_keystrokes("2");
+    then(cx, "spec");
+    cx.simulate_keystrokes("n");
+    tick(cx);
+    cx.simulate_input("Too big");
+    cx.simulate_keystrokes("enter");
+    then(cx, "thr-1");
+    cx.simulate_keystrokes("d");
+    once_gone(cx, "row-thr-1");
+    cx.simulate_keystrokes("z");
+    once_drawn(cx, "row-thr-1");
+
+    // Assert
+    let reaction = |kind: &str, id: &str| json!({ "kind": "reaction", "target": { "thread": id }, "reaction": kind });
+    assert_eq!(
+        board_changes(&daemon),
+        [
+            reply_to("file", "Hm"),
+            reaction("pin", "file"),
+            json!("remove_reaction file Pin"),
+            verdict_on("att-file", "refuse", None, ""),
+            verdict_on("att-poll", "choice", Some("Clones"), ""),
+            verdict_on("att-1", "refuse", None, "Too big"),
+            reaction("dismiss", "thr-1"),
+            json!("undo 5"),
+        ]
+    );
+}
+
+#[test]
+fn a_letter_typed_in_a_reply_does_not_answer() {
+    with_a_runtime_dir("inbox_typed_letters");
+}
+
+#[gpui::test]
+fn inbox_typed_letters(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_typed_letters") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+
+    // Execute
+    cx.simulate_keystrokes("t");
+    cx.simulate_keystrokes("y n d p j z 1");
+    tick(cx);
+    cx.simulate_keystrokes("enter");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [reply_to("thr-1", "yndpjz1")]);
+    assert!(drawn(cx, "pin-thr-1").is_some());
+}
+
+#[test]
+fn the_page_records_what_is_opened_and_what_is_skipped() {
+    with_a_runtime_dir("inbox_engagement");
+}
+
+#[gpui::test]
+fn inbox_engagement(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_engagement") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+
+    // Execute: pass the first, open the last from the list, and stay on it.
+    cx.simulate_keystrokes("j");
+    once_current(cx, "thr-2");
+    click(cx, "row-title-thr-3");
+    let sent = once(cx, "the skips", |_| {
+        Some(engagements(&daemon)).filter(|sent| sent.contains(&"thr-2 ScrollSkip".to_owned()))
+    });
+
+    // Assert
+    for (event, count) in [
+        ("thr-1 FeedImpression", 1), ("thr-2 FeedImpression", 1), ("thr-3 FeedImpression", 1),
+        ("thr-1 ScrollSkip", 1), ("thr-2 ScrollSkip", 1), ("thr-3 ThreadOpened", 1),
+        ("thr-1 ThreadOpened", 0), ("thr-2 ThreadOpened", 0),
+    ] {
+        assert_eq!(sent.iter().filter(|sent| *sent == event).count(), count, "{event} in {sent:?}");
+    }
+}
+
+#[test]
+fn an_item_the_page_moves_past_itself_is_not_a_skip() {
+    with_a_runtime_dir("inbox_no_skip");
+}
+
+#[gpui::test]
+fn inbox_no_skip(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_no_skip") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+
+    // Execute: the first item is answered elsewhere, and the second stays current for 2 seconds.
+    daemon.answers().thread("thr-1").answer("done");
+    once_current(cx, "thr-2");
+    let sent = once(cx, "the second item to open", |_| {
+        Some(engagements(&daemon)).filter(|sent| sent.contains(&"thr-2 ThreadOpened".to_owned()))
+    });
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    tick(cx);
+
+    // Assert
+    assert!(!sent.iter().chain(&engagements(&daemon)).any(|sent| sent.ends_with("ScrollSkip")), "{sent:?}");
+}
+
+#[test]
+fn a_mod_of_the_operator_can_be_the_inbox_page() {
+    with_a_runtime_dir("inbox_replaced");
+}
+
+#[gpui::test]
+fn inbox_replaced(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("inbox_replaced") {
+        return;
+    }
+    // Setup: a clone with a page name of its own.
+    let daemon = inbox_daemon(three_notes());
+    let (view, cx) = open_inbox_window(cx);
+    script(&view, cx, "mod.clone", json!({ "name": "inbox", "as": "my-inbox" }));
+    let manifest = crate::mods::app_dir().join("mods/my-inbox/mod.json");
+    let page = json!({ "name": "Mine", "icon": "mods/my-inbox/inbox.svg", "order": 21, "count": true });
+    std::fs::write(manifest, json!({ "place": "none", "focusable": true, "page": page }).to_string()).unwrap();
+    view.update_in(cx, |this, window, cx| this.sync_folders(window, cx));
+
+    // Execute
+    script(&view, cx, "page.open", json!({ "name": "Mine" }));
+    once_counted(cx, "my-inbox", json!(3));
+    click(cx, "bar-att-thr-1-0");
+
+    // Assert
+    once_counted(cx, "my-inbox", json!(2));
+    assert_eq!(board_changes(&daemon), [verdict_on("att-thr-1", "ack", None, "")]);
+    once(cx, "an impression", |_| engagements(&daemon).contains(&"thr-2 FeedImpression".to_owned()).then_some(()));
+}
+
+#[test]
+fn the_page_shows_the_first_item_and_marks_it_in_the_list() {
+    with_a_runtime_dir("inbox_first_item");
+}
+
+#[gpui::test]
+fn inbox_first_item(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    if !running_alone("inbox_first_item") {
+        return;
+    }
+    // Setup
+    let (view, _daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+    let pane = view.update(cx, |this, _| this.bounds.borrow()["main"]);
+
+    // Execute
+    let wide = ["inbox-item", "inbox-answer", "inbox-list", "current-thr-1"].map(|id| once_drawn(cx, id));
+    cx.simulate_resize(size(px(860.), px(700.)));
+    let [item, answer, list, _] = once(cx, "the list below the feed", |cx| {
+        let found = ["inbox-item", "inbox-answer", "inbox-list", "current-thr-1"].map(|id| drawn(cx, id));
+        let [Some(item), Some(answer), Some(list), Some(current)] = found else { return None };
+        (list.top() >= answer.bottom()).then_some([item, answer, list, current])
+    });
+
+    // Assert: 1.7 to 1 beside each other, and 230 px of list under a narrow feed.
+    let [feed, bar, beside, mark] = wide;
+    assert_eq!((beside.right(), beside.size.height), (pane.right(), pane.size.height));
+    assert!((f32::from(feed.size.width) / f32::from(beside.size.width) - 1.7).abs() < 0.02, "{feed:?} {beside:?}");
+    assert_eq!((bar.bottom(), mark.size.width), (pane.bottom(), px(5.)));
+    assert_eq!((list.size.height, list.bottom()), (px(230.), px(700.)));
+    assert_eq!((item.size.width, answer.size.width), (list.size.width, list.size.width));
+    assert_eq!([2, 3].map(|other| drawn(cx, &format!("current-thr-{other}"))), [None, None]);
+}
+
+#[test]
+fn stepping_marks_the_item_and_keeps_its_row_in_view() {
+    with_a_runtime_dir("inbox_steps");
+}
+
+#[gpui::test]
+fn inbox_steps(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_steps") {
+        return;
+    }
+    // Setup
+    let threads = (1..=30).map(|number| note_thread(&format!("thr-{number}"))).collect();
+    let (_view, _daemon, cx) = open_inbox(cx, threads);
+    once_current(cx, "thr-1");
+
+    // Execute
+    for _ in 1..25 {
+        cx.simulate_keystrokes("j");
+        tick(cx);
+    }
+
+    // Assert
+    once_drawn(cx, "current-thr-25");
+    let list = once_drawn(cx, "inbox-list");
+    once(cx, "the row in view", |cx| {
+        let row = drawn(cx, "row-thr-25")?;
+        (row.top() >= list.top() && row.bottom() <= list.bottom()).then_some(())
+    });
+}
+
+#[test]
+fn the_wheel_steps_once_and_only_when_the_item_stood_at_its_end() {
+    with_a_runtime_dir("inbox_wheel");
+}
+
+#[gpui::test]
+fn inbox_wheel(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    if !running_alone("inbox_wheel") {
+        return;
+    }
+    // Setup: a first item longer than the page.
+    let mut threads = three_notes();
+    threads[0].body = "A line.\n\n".repeat(100);
+    let (_view, _daemon, cx) = open_inbox(cx, threads);
+    once_current(cx, "thr-1");
+    let position = once_drawn(cx, "inbox-item").center();
+    let gesture = |cx: &mut gpui::VisualTestContext, delta: f32| {
+        for _ in 0..3 {
+            let delta = ScrollDelta::Pixels(point(px(0.), px(delta)));
+            cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+            tick(cx);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+
+    // Execute and Assert: a gesture that reaches the end stays there.
+    gesture(cx, -5000.);
+    assert!(drawn(cx, "pin-thr-1").is_some());
+    gesture(cx, -5000.);
+    assert!(drawn(cx, "pin-thr-2").is_some(), "one gesture steps once");
+    gesture(cx, 5000.);
+    assert!(drawn(cx, "pin-thr-1").is_some());
+    gesture(cx, 5000.);
+    assert!(drawn(cx, "pin-thr-1").is_some(), "there is no item before the first");
+}
+
+#[test]
+fn an_answer_from_the_list_and_a_new_ranking_keep_the_item_and_the_typed_text() {
+    with_a_runtime_dir("inbox_keeps_item");
+}
+
+#[gpui::test]
+fn inbox_keeps_item(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_keeps_item") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    once_current(cx, "thr-1");
+    cx.simulate_keystrokes("j");
+    once_current(cx, "thr-2");
+    tick(cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_input("Half");
+
+    // Execute
+    click(cx, "row-att-thr-1-0");
+    once_gone(cx, "row-thr-1");
+    daemon.answers().threads.reverse();
+    once(cx, "the new order", |cx| {
+        (drawn(cx, "row-thr-3")?.top() < drawn(cx, "row-thr-2")?.top()).then_some(())
+    });
+    let current = drawn(cx, "pin-thr-2").is_some();
+    click(cx, "send-thr-2");
+
+    // Assert
+    assert!(current);
+    let wanted = [verdict_on("att-thr-1", "ack", None, ""), reply_to("thr-2", "Half")];
+    assert_eq!(once_changed(cx, &daemon, 2), wanted);
+}
+
+#[test]
+fn the_undo_bar_does_not_cover_the_answer_bar() {
+    with_a_runtime_dir("inbox_undo_bar");
+}
+
+#[gpui::test]
+fn inbox_undo_bar(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_undo_bar") {
+        return;
+    }
+    // Setup
+    let (view, _daemon, cx) = open_inbox(cx, three_notes());
+
+    // Execute
+    click(cx, "bar-att-thr-1-0");
+    let bounds = view.update(cx, |this, _| this.bounds.clone());
+    let bar = once(cx, "the undo bar", |_| {
+        bounds.borrow().get("float:undo").copied().filter(|bar| bar.size.height == gpui::px(62.))
+    });
+    tick(cx);
+    let [feed, answer] = ["inbox-item", "inbox-answer"].map(|id| once_drawn(cx, id));
+
+    // Assert: 10 px of the float are under the bar itself.
+    assert!(bar.bottom() - gpui::px(10.) <= answer.top(), "{bar:?} over {answer:?}");
+    assert!((bar.center().x - feed.center().x).abs() < gpui::px(1.), "{bar:?} off {feed:?}");
+}
+
+#[test]
+fn a_pin_reaches_the_board_and_a_second_press_removes_it() {
+    with_a_runtime_dir("inbox_pins");
+}
+
+#[gpui::test]
+fn inbox_pins(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("inbox_pins") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+
+    // Execute
+    click(cx, "pin-thr-1");
+    once_drawn(cx, "pinned-thr-1");
+    click(cx, "pin-thr-1");
+    once_gone(cx, "pinned-thr-1");
+
+    // Assert
+    let pin = json!({ "kind": "reaction", "target": { "thread": "thr-1" }, "reaction": "pin" });
+    assert_eq!(board_changes(&daemon), [pin, json!("remove_reaction thr-1 Pin")]);
+}
+
+fn merged(count: u64) -> Vec<MergedPullRequest> {
+    let merge = |number| MergedPullRequest {
+        project: "acme/app".into(),
+        number,
+        title: format!("Change {number}"),
+        url: format!("https://github.com/acme/app/pull/{number}"),
+        merged_at: number,
+    };
+    (1..=count).rev().map(merge).collect()
+}
+
+#[test]
+fn the_history_grows_as_it_is_scrolled() {
+    with_a_runtime_dir("inbox_history");
+}
+
+#[gpui::test]
+fn inbox_history(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    if !running_alone("inbox_history") {
+        return;
+    }
+    // Setup
+    let daemon = inbox_daemon(vec![note_thread("thr-1")]);
+    daemon.answers().merged = merged(100);
+    let (_view, cx) = open_inbox_page(cx, "Inbox");
+    cx.simulate_resize(gpui::size(px(1400.), px(400.)));
+    once_current(cx, "thr-1");
+
+    // Execute: step past the last item, then scroll.
+    cx.simulate_keystrokes("j");
+    once_drawn(cx, "merged-acme/app-100");
+    let hidden = drawn(cx, "merged-acme/app-70").is_none();
+    let position = once_drawn(cx, "inbox-item").center();
+    once(cx, "older rows", |cx| {
+        cx.simulate_event(ScrollEvent {
+            position, delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))), ..Default::default()
+        });
+        // The rows read so far stay while more are read.
+        assert!(drawn(cx, "merged-acme/app-100").is_some());
+        drawn(cx, "merged-acme/app-70")
+    });
+
+    // Assert
+    assert!(hidden);
+    let asked = daemon.answers().asked.clone();
+    assert!(["merged 14", "merged 28", "merged 42"].iter().all(|read| asked.iter().any(|asked| asked == read)), "{asked:?}");
+}
+
+#[test]
+fn an_empty_inbox_says_so_above_the_history_and_has_no_count() {
+    with_a_runtime_dir("inbox_empty");
+}
+
+#[gpui::test]
+fn inbox_empty(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("inbox_empty") {
+        return;
+    }
+    // Setup
+    let daemon = inbox_daemon(vec![note_thread("thr-1")]);
+    daemon.answers().merged = merged(3);
+    let (_view, cx) = open_inbox_page(cx, "Inbox");
+    once_counted(cx, "inbox", json!(1));
+
+    // Execute
+    click(cx, "bar-att-thr-1-0");
+
+    // Assert
+    let row = once_drawn(cx, "merged-acme/app-3");
+    let empty = once_drawn(cx, "inbox-empty");
+    assert!(empty.bottom() <= row.top());
+    once_counted(cx, "inbox", json!(null));
+}
+
+/// Serves the items of the page's prototype until it is stopped, for a window started with the same `XDG_RUNTIME_DIR`,
+/// so that a screenshot can be compared with the prototype's.
+#[test]
+#[ignore = "runs until it is stopped"]
+fn serve_the_items_of_the_prototype() {
+    let now = crate::model::now_ms() / 1000;
+    let thread = |id: &str, issue: &str, minutes: u64, title: &str, body: &str, attachments: Vec<(&str, AttachmentPayload)>| {
+        let mut thread = FakeThread::attaching(id, title, attachments);
+        thread.body = body.into();
+        thread.last_activity_at = now - minutes * 60;
+        thread.parent_ref = if issue.is_empty() { String::new() } else { format!("acme/egregore{issue}") };
+        thread
+    };
+    let workflow = |head: &str, matrix: &str| {
+        let before = "jobs:\n  diff:\n";
+        format!("{before}    name: Diff ({head})\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n{matrix}")
+    };
+    let shards: String =
+        (0..4).map(|shard| format!("          - {{ workspace: ui, shard: {shard}, shards: 4 }}\n")).collect();
+    let change = FileChange {
+        before: Some(workflow("${{ matrix.workspace }}", "        workspace: [egregore, ui]\n")),
+        after: workflow(
+            "${{ matrix.workspace }} ${{ matrix.shard }}",
+            &format!("        include:\n          - {{ workspace: egregore, shard: 0, shards: 1 }}\n{shards}"),
+        ),
+    };
+    let files = vec![RequestedFile {
+        path: ".github/workflows/mutants-pr.yml".into(),
+        reason: "Run the `ui/` mutation tests of a pull request on 4 runners and reuse compiled dependencies through \
+                 sccache, then score all shards in one job. The floors and the 150-mutant budget stay the same."
+            .into(),
+        change: Some(change),
+    }];
+    let poll = |options: [&str; 2], recommendation: &str| AttachmentPayload::Poll {
+        question: "Which one?".into(),
+        why_now: String::new(),
+        options: options.map(str::to_owned).into(),
+        recommendation: recommendation.into(),
+    };
+    let mut spec = FakeThread::new("spec", "Spec: update oneironautics together with egregore");
+    spec.last_activity_at = now - 70 * 60;
+    if let AttachmentPayload::SpecDraft { repo, issue, .. } = &mut spec.attachments[0].payload {
+        (*repo, *issue) = ("acme/egregore".into(), "#547".into());
+    }
+    let mut guarded = thread(
+        "poll",
+        "#528",
+        180,
+        "May an agent recreate a guarded file that main deleted?",
+        "This only happens when main deletes a guarded file that `.agents/guardrails` lists by name.\n\nThe sandbox locks \
+         a file by mounting over it. Once the file is gone, there is nothing left to mount over.",
+        vec![("att-poll", poll(["Accept the gap", "Close the gap"], "Accept the gap"))],
+    );
+    guarded.author_role = dc::AuthorRole::Aeon;
+    guarded.replies = vec!["considerations?".into()];
+    let mut keep = thread(
+        "keep",
+        "",
+        120,
+        "Should the inbox keep resolved threads?",
+        "Resolved threads stay in the database either way.",
+        vec![("att-keep", poll(["Keep them", "Hide them"], ""))],
+    );
+    keep.author_role = dc::AuthorRole::Aeon;
+    let mut fuzz =
+        thread("fuzz", "", 185, "Fuzzing ran an hour on 15 targets and found nothing", "No crashes.", vec![]);
+    fuzz.author_role = dc::AuthorRole::Archon;
+    let threads = vec![
+        thread(
+            "file",
+            "#585",
+            12,
+            "Change mutants-pr.yml to run the window's mutation tests on 4 runners",
+            "",
+            vec![("att-file", AttachmentPayload::FileRequest { files })],
+        ),
+        guarded,
+        spec,
+        thread(
+            "push",
+            "#528",
+            300,
+            "The GitHub App cannot push workflow files",
+            "The work is committed and the checks pass. Only the push is blocked.",
+            vec![("att-push", note())],
+        ),
+        keep,
+        fuzz,
+    ];
+    let daemon = inbox_daemon(threads);
+    let spec_text = "# Update both programs\n\n`egregore update` works on a list of packages, for #547.\n\n## Build\n\n\
+                     1. Run `cargo install` for each outdated package.\n2. If a build fails, stop there.\n\n\
+                     | Part | Time |\n|---|---|\n| Build | 65 s |\n| Install | 0.3 s |\n\n```sh\negregore update\n```\n";
+    {
+        let mut answers = daemon.answers();
+        answers.specs.insert("spec-1".into(), spec_text.into());
+        answers.merged = merged(40);
+        for merged in &mut answers.merged {
+            merged.merged_at = now - (41 - merged.number) * 5400;
+        }
+        answers.issues = Some(
+            ["#585", "#528", "#547"]
+                .map(|number| egregore_client::WorkIssue {
+                    id: format!("acme/egregore{number}"),
+                    project: "acme/egregore".into(),
+                    issue: number.into(),
+                    url: Some(format!("https://github.com/acme/egregore/issues/{}", &number[1..])),
+                    ..issue("An issue")
+                })
+                .into(),
+        );
+    }
+    loop {
+        std::thread::park();
+    }
+}

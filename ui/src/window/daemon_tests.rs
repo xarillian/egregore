@@ -1,8 +1,8 @@
 /// Reads each daemon function, and writes what each one gave under its own `at` prop. It reads the factory only for the
-/// `work`, `usage`, `items`, and `projects` its props name.
+/// `work`, `usage`, `items`, `projects`, and `merged` counts its props name.
 const DAEMON_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
-    import { daemon, graph, inbox, thread, usage, work, workItem } from "egregore";
+    import { daemon, graph, inbox, mergedPullRequests, thread, usage, work, workItem } from "egregore";
     import { props, setShared } from "herdr";
     export default class Probe extends View {
       render() {
@@ -19,6 +19,7 @@ const DAEMON_PROBE: &str = r#"
         if (props()?.usage) setShared(`${at}.usage`, usage());
         for (const id of props()?.items ?? []) setShared(`${at}.item.${id}`, workItem(id));
         for (const project of props()?.projects ?? []) setShared(`${at}.graph.${project}`, graph(project));
+        for (const count of props()?.merged ?? []) setShared(`${at}.merged.${count}`, mergedPullRequests(count));
         return div();
       }
     }"#;
@@ -93,6 +94,44 @@ fn mod_reads_daemon(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_mod_reads_as_many_merged_pull_requests_as_it_asks_for_each_time() {
+    with_a_runtime_dir("mod_reads_merged");
+}
+
+#[gpui::test]
+fn mod_reads_merged(cx: &mut gpui::TestAppContext) {
+    use egregore_client::MergedPullRequest;
+    use serde_json::json;
+    if !running_alone("mod_reads_merged") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    daemon.answers().merged = [7, 6, 5]
+        .map(|number| MergedPullRequest {
+            project: "acme/app".into(),
+            number,
+            title: format!("Change {number}"),
+            url: format!("https://github.com/acme/app/pull/{number}"),
+            merged_at: number,
+        })
+        .into();
+
+    // Execute
+    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": [], "merged": [1, 14] })));
+    let one = until(cx, "probe.merged.1", "/pull_requests/0/number", json!(7));
+    let all = until(cx, "probe.merged.14", "/pull_requests/2/number", json!(5));
+
+    // Assert
+    assert_eq!(all["pull_requests"].as_array().map(Vec::len), Some(3));
+    assert_eq!(
+        one,
+        json!({ "running": true, "error": null, "pull_requests": [{ "project": "acme/app", "number": 7,
+            "title": "Change 7", "url": "https://github.com/acme/app/pull/7", "merged_at": 7000 }] })
+    );
+}
+
+#[test]
 fn a_new_thread_a_reply_and_an_answer_reach_a_mod_while_the_daemon_polls_and_while_it_is_paused() {
     with_a_runtime_dir("thread_changes_reach_mod");
 }
@@ -123,7 +162,7 @@ fn thread_changes_reach_mod(cx: &mut gpui::TestAppContext) {
         until(cx, "probe.inbox", "/threads/0/replies", json!(1));
         until(cx, &key, "/thread/messages/0/body", json!("Forks."));
 
-        daemon.answers().threads.last_mut().unwrap().answer = Some("go".into());
+        daemon.answers().threads.last_mut().unwrap().answer("go");
         until(cx, "probe.inbox", "/threads", json!([]));
         until(cx, &key, "/thread/attachments/0/verdict/note", json!("go"));
     }
@@ -300,8 +339,8 @@ fn remote_copy_is_not_redrawn(cx: &mut gpui::TestAppContext) {
     daemon.answers().threads[0].title = "After".into();
     after_reads(cx, &daemon, 2);
 
-    // The copy in the sidebar alone.
-    assert_eq!(renders(&view, cx), settled + 1);
+    // The copy in the sidebar, and the one that counts for the Inbox page.
+    assert_eq!(renders(&view, cx), settled + 2);
 }
 
 #[test]
