@@ -6,6 +6,7 @@ mod daemon_loop;
 mod daemon_pass;
 mod factory_status;
 mod lints;
+mod review_triage;
 mod spec_reviews_pending;
 mod spec_stage;
 mod spec_store;

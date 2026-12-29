@@ -122,6 +122,7 @@ fn work_change(Change { id, at, entry }: Change) -> WorkChange {
 
 #[cfg(test)]
 mod tests {
+    use egregore_factory_rules::config::ReviewRuns;
     use std::path::{Path, PathBuf};
 
     use egregore_client::{rpc_work, rpc_work_item};
@@ -132,7 +133,7 @@ mod tests {
     use egregore_divining_server::StoreHandle;
     use egregore_divining_store::DiviningStore;
     use egregore_factory_forge::github::GitHubAdapter;
-    use egregore_factory_graph::{GraphRegistry, spawn_factory_uds_server};
+    use egregore_factory_graph::{CallerViewers, GraphRegistry, spawn_factory_uds_server};
     use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::daemon::DaemonConfig;
@@ -152,6 +153,8 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::{WorkSources, work_viewer_client};
+    use crate::live_machine::Live;
+    use crate::usage_viewer::{UsageSources, usage_viewer_client};
 
     /// Publishes `acme/app` with the one queued issue `#4`.
     fn publish(registry: &WorkRegistry, repo: &RepoId) {
@@ -219,6 +222,8 @@ mod tests {
             stacked_prs: Observed::Skipped,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             failing_since: Observed::Skipped,
             lints: LintRequirement::NotRequired,
@@ -284,8 +289,13 @@ mod tests {
                     divining: StoreHandle::spawn(DiviningStore::open(&db_path).expect("board")),
                     db_path: db_path.clone(),
                 };
-                let viewer = work_viewer_client(sources);
-                let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewer).expect("server");
+                let usage = usage_viewer_client(UsageSources {
+                    config: Live::new(DaemonConfig::parse("").expect("machine config")),
+                    state: state.clone(),
+                    output: Live::new(Vec::new()),
+                });
+                let viewers = CallerViewers { work: work_viewer_client(sources), usage };
+                let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
                 let unread = rpc_work(&service).await;
                 publish(&registry, &repo);

@@ -87,7 +87,7 @@ The state of a paused or stopped daemon's issue has the same step and the same h
 - a launch, a claim, or a hand-over of an approved or denied spec
 - a CI repair, a conflict repair, a branch update, or a merge
 - a request for the aeon to review a spec that it has not been asked about
-- a review triage dispatch, which starts the [[Decision-model lints|lints]] too
+- a review triage judgement by the daemon, or a review triage dispatch, which starts the [[Decision-model lints|lints]] too
 - a comment, a verdict, or board news for a resting agent
 - the revert of a Ready marker from someone other than the maintainer, at every step
 - the return of an issue whose pull request closed unmerged, or the reclaim of one that reopened

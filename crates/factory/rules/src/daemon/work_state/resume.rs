@@ -67,6 +67,8 @@ impl ResumeWork {
             | Effect::MergePullRequest { .. }
             | Effect::UpdatePullRequestBranch { .. }
             | Effect::DispatchTriage { .. }
+            | Effect::JudgeReview { .. }
+            | Effect::PostReviewVerdict { .. }
             | Effect::RecordPause { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ConcludeHandover

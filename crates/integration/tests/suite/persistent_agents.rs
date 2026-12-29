@@ -78,6 +78,7 @@ impl WakeTurnExecutor for PeerEchoExecutor<'_> {
             outcome: TurnOutcome::Success,
             error_text: None,
             rate_limit_resets_at: None,
+            allowance: Vec::new(),
             handoff_captured: None,
         })
     }
@@ -268,6 +269,7 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
             outcome: out.outcome,
             error_text: out.error_text,
             rate_limit_resets_at: out.rate_limit_resets_at,
+            allowance: out.allowance,
             handoff_captured: out.handoff_captured,
         })
     }
@@ -546,7 +548,7 @@ fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_pat
 async fn persistent_agent_board_socket_cannot_list_or_answer_servitor_questions() {
     // Setup
     use egregore_contracts::divining_capnp as dc;
-    use egregore_divining_server::{BoardIdentity, StoreHandle, VerdictPermission, spawn_agent_uds_server};
+    use egregore_divining_server::{AgentDesks, BoardIdentity, StoreHandle, VerdictPermission, spawn_agent_uds_server};
     use egregore_divining_store::DiviningStore;
     use tokio::task::LocalSet;
 
@@ -559,18 +561,27 @@ async fn persistent_agent_board_socket_cannot_list_or_answer_servitor_questions(
     // Execute
     let (persistent_list_err, persistent_answer_err, aeon_list_count, aeon_answer_ok) = LocalSet::new()
         .run_until(async {
-            let s_srv =
-                spawn_agent_uds_server(&servitor_sock, store.clone(), BoardIdentity::servitor("s1".to_owned()), None)
-                    .expect("s_srv");
+            let s_srv = spawn_agent_uds_server(
+                &servitor_sock,
+                store.clone(),
+                BoardIdentity::servitor("s1".to_owned()),
+                AgentDesks::default(),
+            )
+            .expect("s_srv");
             let p_srv = spawn_agent_uds_server(
                 &persistent_sock,
                 store.clone(),
                 BoardIdentity::archon("herald".to_owned(), VerdictPermission::Denied),
-                None,
+                AgentDesks::default(),
             )
             .expect("p_srv");
-            let a_srv = spawn_agent_uds_server(&aeon_sock, store.clone(), BoardIdentity::aeon("aeon".to_owned()), None)
-                .expect("a_srv");
+            let a_srv = spawn_agent_uds_server(
+                &aeon_sock,
+                store.clone(),
+                BoardIdentity::aeon("aeon".to_owned()),
+                AgentDesks::default(),
+            )
+            .expect("a_srv");
 
             let (s_svc, s_task) = connect_uds::<dc::divining_service::Client>(&servitor_sock).await.expect("s");
             let (p_svc, p_task) = connect_uds::<dc::divining_service::Client>(&persistent_sock).await.expect("p");

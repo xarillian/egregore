@@ -45,7 +45,9 @@ claude = ["/simplify"]
 
 A looping daemon applies an edit to `[defaults]` before its next pass. A sandboxed agent cannot read the machine config, so the daemon writes the `[defaults]` tables alone to `$XDG_STATE_HOME/egregore/environments/manifest_defaults.toml` and names the file in `EGREGORE_MANIFEST_DEFAULTS` (see [[Servitor sandbox]]).
 
-Review triage does not apply the defaults, whether it runs in CI or by hand. A project whose forge is not GitHub must therefore name `[forge]` in its own manifest, and one whose code must not reach Jev must name `backend = "local"` there. See [[triage review]].
+Review triage applies the defaults only when the daemon runs it. In CI and by hand, it reads the manifest alone. A project whose review triage runs in CI must therefore name `[forge]` in its own manifest when its forge is not GitHub, and `backend = "local"` when its code must not reach Jev. See [[triage review#Machine defaults]].
+
+`[defaults.review] runs` chooses where this machine runs review triage for projects that do not choose. A project that has the review workflow stays on `"ci"` whatever the default says, until its manifest names `runs`. See [[triage review#Where it runs]].
 
 ## Keeping the computer awake
 
@@ -117,7 +119,7 @@ Review triage does not apply the defaults, whether it runs in CI or by hand. A p
 | `decision.models.<name>.command` | list of strings | `["chorus-decide"]` | Command that runs the model, with the model path appended as its last argument. |
 | `decision.models.<name>.path` | string |  | Absolute path to the model file, passed to `command` as its last argument. |
 | `default_cooldown_minutes` | integer | `30` | Minutes the daemon avoids a harness after a rate limit that names no reset time. |
-| `defaults` | table |  | Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage never reads them. |
+| `defaults` | table |  | Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage in CI never reads them. |
 | `defaults.ci` | table |  | When and how often the daemon repairs failed CI. |
 | `defaults.ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
 | `defaults.ci.repair_delay_minutes` | integer | `10` | Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon hands it to an agent to repair. |
@@ -150,6 +152,7 @@ Review triage does not apply the defaults, whether it runs in CI or by hand. A p
 | `defaults.review.passes.antigravity` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on Antigravity. |
 | `defaults.review.passes.claude` | list of strings | `["/simplify","/code-review medium"]` | Self-review steps of an agent on Claude Code. |
 | `defaults.review.passes.pi` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on pi. |
+| `defaults.review.runs` | string | `"daemon"` | Where review triage runs: in the `daemon` on this machine, or in a `ci` workflow of the repository. A project that has the review workflow and does not set this key uses `ci`, whatever the machine's default is. Allowed: `daemon`, `ci`. |
 | `defaults.review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `defaults.review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
 | `defaults.review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. |

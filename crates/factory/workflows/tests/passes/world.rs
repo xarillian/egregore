@@ -34,6 +34,15 @@ fn unused<T>() -> Result<T> {
     Err(Error::Config("no test expects this call".to_owned()))
 }
 
+/// Whether the forge merges a pull request by itself once its checks pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoMerge {
+    Off,
+    On,
+    /// On, and the forge fails to turn it off.
+    Stuck,
+}
+
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -126,6 +135,7 @@ impl Factory {
             board: &self.specs,
             log: &self.log,
             decision_model: &|_| Ok(None),
+            review: None,
         }
     }
 
@@ -198,6 +208,12 @@ impl Project {
                 closed_down: Mutex::default(),
                 runs: Mutex::default(),
                 runs_down: Mutex::default(),
+                reviews: Mutex::default(),
+                label_events: Mutex::default(),
+                unlisted_threads: Mutex::default(),
+                origin: Mutex::new(PullRequestOrigin::SameRepository),
+                auto_merge: Mutex::new(AutoMerge::Off),
+                status_poster: Mutex::new(Err("no test expects this status".to_owned())),
             },
             repo,
         })
@@ -427,6 +443,14 @@ pub(crate) struct Forge {
     runs: Mutex<Vec<FinishedRun>>,
     /// The error every listing of finished CI runs answers with, while set.
     runs_down: Mutex<Option<String>>,
+    reviews: Mutex<Vec<PrReview>>,
+    label_events: Mutex<Vec<IssueEvent>>,
+    /// Pull requests with an unresolved thread that the listing does not show.
+    unlisted_threads: Mutex<BTreeSet<u64>>,
+    origin: Mutex<PullRequestOrigin>,
+    auto_merge: Mutex<AutoMerge>,
+    /// The login that posts commit statuses, or the error every post answers with.
+    status_poster: Mutex<std::result::Result<String, String>>,
 }
 
 impl Forge {
@@ -435,9 +459,71 @@ impl Forge {
         let verdict = StatusVerdict {
             state: "success".to_owned(),
             description: "May merge on its own".to_owned(),
-            creator: Some(creator.to_owned()),
+            source: StatusSource::Forge(Some(creator.to_owned())),
         };
         lock(&self.open).iter_mut().for_each(|pr| pr.review_triage = Some(verdict.clone()));
+    }
+
+    /// Posts `verdict` as the `Review triage` status on every open pull request, or takes the status away.
+    pub(crate) fn show_review_triage(&self, verdict: Option<&StatusVerdict>) {
+        lock(&self.open).iter_mut().for_each(|pr| pr.review_triage = verdict.cloned());
+    }
+
+    /// Returns the state, description, and login of the `Review triage` status on pull request `number`.
+    pub(crate) fn shown_review_triage(&self, number: u64) -> Option<(String, String, StatusSource)> {
+        let open = lock(&self.open);
+        let shown = open.iter().find(|pr| pr.number == number)?.review_triage.clone()?;
+        Some((shown.state, shown.description, shown.source))
+    }
+
+    /// Sets auto-merge on every open pull request.
+    pub(crate) fn set_auto_merge(&self, auto_merge: AutoMerge) {
+        *lock(&self.auto_merge) = auto_merge;
+    }
+
+    /// Accepts commit statuses as `poster`'s, or refuses each with the error.
+    pub(crate) fn take_statuses(&self, poster: std::result::Result<&str, &str>) {
+        *lock(&self.status_poster) = poster.map(str::to_owned).map_err(str::to_owned);
+    }
+
+    /// Pushes `head_sha` to every open pull request, whose CI and statuses start over.
+    pub(crate) fn push(&self, head_sha: &str) {
+        for pr in lock(&self.open).iter_mut() {
+            pr.head_sha = head_sha.to_owned();
+            pr.ci = HeadCi::Unfinished;
+            pr.review_triage = None;
+        }
+    }
+
+    /// Opens a thread on pull request `number` that only reading its threads shows, as on GitLab and Forgejo.
+    pub(crate) fn open_unlisted_thread(&self, number: u64) {
+        lock(&self.unlisted_threads).insert(number);
+    }
+
+    pub(crate) fn resolve_unlisted_threads(&self) {
+        lock(&self.unlisted_threads).clear();
+    }
+
+    /// Has `author` approve `head_sha` in a review.
+    pub(crate) fn review_as(&self, author: &str, head_sha: &str) {
+        let (author, commit_id) = (author.to_owned(), head_sha.to_owned());
+        lock(&self.reviews).push(PrReview { author, state: "APPROVED".to_owned(), commit_id });
+    }
+
+    /// Makes every open pull request one from a fork.
+    pub(crate) fn open_from_fork(&self) {
+        *lock(&self.origin) = PullRequestOrigin::Fork;
+    }
+
+    /// Has `actor` add `label` to every open pull request, after its CI ran.
+    pub(crate) fn label_all(&self, label: &str, actor: &str) {
+        lock(&self.open).iter_mut().for_each(|pr| pr.labels.push(label.to_owned()));
+        lock(&self.label_events).push(IssueEvent {
+            event: "labeled".to_owned(),
+            label: Some(label.to_owned()),
+            actor: Some(actor.to_owned()),
+            created_at: "2026-12-08T00:00:00Z".to_owned(),
+        });
     }
 
     /// Has the maintainer approve every open pull request's head.
@@ -457,7 +543,7 @@ impl Forge {
         let verdict = StatusVerdict {
             state: state.to_owned(),
             description: description.to_owned(),
-            creator: Some(creator.to_owned()),
+            source: StatusSource::Forge(Some(creator.to_owned())),
         };
         let status =
             CommitStatus { verdict, target_url: "https://ci.example/lints".to_owned(), created_at_epoch_secs: at };
@@ -512,6 +598,9 @@ impl Forge {
 }
 
 impl CodeForge for Forge {
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        Ok(pr.unresolved_threads || lock(&self.unlisted_threads).contains(&pr.number))
+    }
     fn repo_id(&self) -> &RepoId {
         &self.repo
     }
@@ -530,8 +619,24 @@ impl CodeForge for Forge {
     fn pull_request_url(&self, number: u64) -> String {
         format!("https://forge.example/{}/pull/{number}", self.repo)
     }
-    fn get_pull_request(&self, _: u64) -> Result<PullRequest> {
-        unused()
+    fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
+        let open = lock(&self.open);
+        let pr = open.iter().find(|pr| pr.number == number);
+        let pr = pr.ok_or_else(|| Error::Forge(format!("no open pull request {number}")))?;
+        Ok(PullRequest {
+            node_id: format!("node-{number}"),
+            number,
+            title: pr.title.clone(),
+            body: pr.body.clone(),
+            head_sha: pr.head_sha.clone(),
+            head_ref: pr.head_ref.clone(),
+            base_ref: pr.base_ref.clone(),
+            base_sha: "base123".to_owned(),
+            author: "egregore-servitor[bot]".to_owned(),
+            origin: *lock(&self.origin),
+            labels: pr.labels.clone(),
+            auto_merge_enabled: *lock(&self.auto_merge) != AutoMerge::Off,
+        })
     }
     fn find_open_pr_for_commit(&self, _: &str) -> Result<Option<u64>> {
         unused()
@@ -540,13 +645,16 @@ impl CodeForge for Forge {
         unused_write(&self.writes, "dispatch_review_triage")
     }
     fn list_pr_reviews(&self, _: u64) -> Result<Vec<PrReview>> {
-        unused()
+        Ok(lock(&self.reviews).clone())
     }
     fn list_issue_events(&self, _: u64) -> Result<Vec<IssueEvent>> {
-        unused()
+        Ok(lock(&self.label_events).clone())
     }
     fn latest_ci_run(&self, _: &str) -> Result<Option<CiRun>> {
-        Ok(None)
+        Ok(Some(CiRun { conclusion: Some("success".to_owned()), created_at: "2026-12-07T00:00:00Z".to_owned() }))
+    }
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
     }
     fn default_branch_failure(&self, _: &str) -> Result<Option<String>> {
         Ok(None)
@@ -605,8 +713,17 @@ impl CodeForge for Forge {
     fn create_pull_request(&self, _: &PullRequestDraft) -> Result<CreatedPullRequest> {
         unused_write(&self.writes, "create_pull_request")
     }
-    fn create_commit_status(&self, _: &CommitStatusRequest) -> Result<()> {
-        unused_write(&self.writes, "create_commit_status")
+    fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
+        wrote(&self.writes, "create_commit_status");
+        let login = lock(&self.status_poster).clone().map_err(Error::Forge)?;
+        for pr in lock(&self.open).iter_mut().filter(|pr| pr.head_sha == request.sha) {
+            pr.review_triage = Some(StatusVerdict {
+                state: request.state.as_str().to_owned(),
+                description: request.description.clone(),
+                source: StatusSource::Forge(Some(login.clone())),
+            });
+        }
+        Ok(())
     }
     fn branch_rulesets(&self, _: &str) -> Result<Vec<BranchRuleset>> {
         unused()
@@ -621,7 +738,15 @@ impl CodeForge for Forge {
         unused()
     }
     fn disable_auto_merge(&self, _: &str) -> Result<()> {
-        unused_write(&self.writes, "disable_auto_merge")
+        wrote(&self.writes, "disable_auto_merge");
+        let mut auto_merge = lock(&self.auto_merge);
+        match *auto_merge {
+            AutoMerge::Stuck => Err(Error::Forge("502 Bad Gateway".to_owned())),
+            AutoMerge::On | AutoMerge::Off => {
+                *auto_merge = AutoMerge::Off;
+                Ok(())
+            }
+        }
     }
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
         unused()

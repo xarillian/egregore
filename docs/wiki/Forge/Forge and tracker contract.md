@@ -26,7 +26,25 @@ The daemon and `egregore status` read the failed runs of the `Egregore` workflow
 
 GitHub links a pull request only to `pull_request_review` runs. `workflow_run` and `pull_request_target` runs carry the pull request's head in `head_sha`. `issues` runs carry no issue number, only the issue's title as `display_title`.
 
-GitLab runs triage in `.gitlab-ci.yml` pipelines, and Egregore does not read their jobs yet, so the GitLab adapter lists no failed triage runs.
+A project whose review triage runs in the daemon gets no line for a failed run.
+
+On a GitLab project with `[review] runs = "ci"`, triage runs in `.gitlab-ci.yml` pipelines, and Egregore does not read their jobs yet, so the GitLab adapter lists no failed triage runs.
+
+## Review triage on each forge
+
+`[review] runs` decides who judges a pull request (see [[triage review#Where it runs]]). The forges differ in what they can enforce:
+
+| | GitHub | GitLab | Forgejo |
+|---|---|---|---|
+| Review workflow that means `"ci"` | `.github/workflows/egregore.yml` | A `.gitlab-ci.yml` that calls `egregore triage review` | `.forgejo/workflows/egregore.yml` |
+| Who posts `Review triage` on `"daemon"` | The App, or the operator's token without an App | The owner of `GITLAB_TOKEN` | The owner of the daemon's Forgejo token |
+| Verdict the merge queue reads on `"daemon"` | The one in `egregore.db` | The one in `egregore.db` | The one in `egregore.db` |
+| The merge rule can name who posts the status | Yes, by app | Egregore sets no merge rule | No. Any account that can write statuses satisfies it |
+| The token of an agent cannot post a status | With `identity = "servitor"` | No | No |
+
+- A token that Egregore cannot narrow lets an agent post any status. The daemon still merges only on the verdict it stored. A person who merges by hand should read the verdict with `egregore status`.
+- GitLab counts a failed commit status as a failed pipeline. A hold therefore fails the merge request's pipeline until the verdict changes.
+- Egregore reads only the project's own `.gitlab-ci.yml`. A project whose `include:` file runs review triage must set `[review] runs = "ci"`.
 
 For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_runs` lists the runs of one workflow that passed or failed on a pull request, on any head:
 

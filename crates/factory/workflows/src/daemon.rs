@@ -9,7 +9,7 @@ use std::time::Duration;
 use egregore_contracts::{Slept, is_aeon_terminal, is_known_status};
 
 use egregore_factory_rules::aeon_pause::aeon_harness;
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ForgeKind, ProjectConfig};
 use egregore_factory_rules::daemon::effect::EffectKey;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_factory_rules::daemon::work_state::{WorkState, work_states};
@@ -20,9 +20,9 @@ use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingI
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, ClassifierBackend, CodeForge, DaemonPollingState, HarnessLauncher, HeldMessage, IssueId, IssueTracker,
-    KeepAwake, LedgerStore, MirrorStore, RepoId, SleepInhibitor, SpecStore, SwarmRuntimeState, TerminalInfo,
-    WaitObservation, WorktreeManager,
+    BoardStore, ClassifierBackend, CodeForge, DaemonPollingState, GitInspector, HarnessLauncher, HeldMessage, IssueId,
+    IssueTracker, KeepAwake, LedgerStore, MirrorStore, RepoId, RuleRunner, SleepInhibitor, SpecStore,
+    SwarmRuntimeState, TerminalInfo, WaitObservation, WorktreeManager,
 };
 
 use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
@@ -69,6 +69,21 @@ impl fmt::Debug for ProjectHandle<'_> {
 /// Builds the decision model a project's manifest names, or `None` for rule-only triage.
 pub type DecisionModel<'a> = &'a dyn Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>>;
 
+/// What the daemon judges pull requests with on this machine.
+#[derive(Clone, Copy)]
+pub struct ReviewTools<'a> {
+    /// Folder of the private clones, one for each project, that hold the default branch's rules. No agent can write it.
+    pub clones: &'a Path,
+    pub git: &'a dyn Fn(ForgeKind) -> Box<dyn GitInspector>,
+    pub rules: &'a dyn RuleRunner,
+}
+
+impl fmt::Debug for ReviewTools<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReviewTools").field("clones", &self.clones).finish_non_exhaustive()
+    }
+}
+
 /// Runtime port implementations injected into [`run_pass`].
 pub struct DaemonDeps<'a> {
     pub worktrees: &'a dyn WorktreeManager,
@@ -80,8 +95,10 @@ pub struct DaemonDeps<'a> {
     /// What agents and the operator say to each other.
     pub board: &'a dyn BoardStore,
     pub log: &'a dyn DaemonLog,
-    /// Judges the issues the daemon triages at pickup.
+    /// Judges the issues the daemon triages at pickup, and the pull requests it reviews.
     pub decision_model: DecisionModel<'a>,
+    /// `None` for a caller that applies no effects, such as `egregore status`.
+    pub review: Option<ReviewTools<'a>>,
 }
 
 impl fmt::Debug for DaemonDeps<'_> {

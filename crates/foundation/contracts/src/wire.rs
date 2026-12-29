@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 
 pub mod graph;
+pub mod usage;
 pub mod work;
 
 /// Writes `id` into a generated `common_capnp::board_id::Builder`.
@@ -84,6 +85,16 @@ pub fn read_cursor(reader: common_capnp::cursor::Reader<'_>) -> Cursor {
 /// Returns [`Error::Ipc`] if the field is not valid UTF-8.
 pub fn text_str(reader: capnp::text::Reader<'_>) -> Result<&str> {
     reader.to_str().map_err(|err| Error::Ipc(err.to_string()))
+}
+
+/// Reads a Cap'n Proto text field into an owned string.
+fn read_text(text: capnp::Result<capnp::text::Reader<'_>>) -> Result<String> {
+    Ok(text_str(text?)?.to_owned())
+}
+
+/// Reads a text that the writer set only when its `has` flag says so.
+fn read_optional(text: Option<capnp::Result<capnp::text::Reader<'_>>>) -> Result<Option<String>> {
+    text.map(read_text).transpose()
 }
 
 /// Returns `len` as the length of a Cap'n Proto list, capped at `u32::MAX`.

@@ -1,17 +1,20 @@
+use std::fs;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{
     AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_LINEAR_CLAIMED_STATE, DEFAULT_LINEAR_CLOSED_STATE,
     DEFAULT_LINEAR_NOT_READY_STATE, DEFAULT_LINEAR_READY_STATE, DEFAULT_LINEAR_TRIAGE_STATE, DEFAULT_SIZE_EXCLUDE,
-    DEFAULT_SPEC_DIR, ForgeKind, LintFallback, LintResult, LintRun, LintThreshold, LintThresholds, MergeMethod,
-    ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
+    DEFAULT_SPEC_DIR, ForgeKind, LintFallback, LintResult, LintRun, LintThreshold, LintThresholds, ManifestDefaults,
+    MergeMethod, ProbabilityFloor, ProjectConfig, ReviewRuns, SnagTarget, SpecConfig, TrackerKind,
 };
 use crate::error::Error;
 use crate::labels::Priority;
+use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
 use crate::pickup::PickupFilter;
-use crate::schema::explain;
+use crate::schema::{Source, checkout_fields, explain};
 use crate::stage::{FinishedIssues, Stage};
 use egregore_contracts::RepoId;
 
@@ -467,7 +470,6 @@ fn snags_linear_target_needs_a_team_and_takes_only_linear_fields() {
 
 #[test]
 fn load_or_default_reads_present_manifest_returns_defaults_when_absent_and_errors_when_invalid() {
-    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
@@ -687,4 +689,115 @@ fn lint_judge_is_named_by_the_table_that_chose_it_and_takes_no_empty_model() {
     // Assert
     assert_eq!(tables, ["lint", "classifier"]);
     assert!(refused.to_string().contains("lint.model must not be empty"), "{refused}");
+}
+
+/// A checkout that holds `files`, removed when the test ends.
+struct Checkout(PathBuf);
+
+impl Checkout {
+    fn holding(files: &[(&str, &str)]) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("egregore-config-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(name);
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("directories");
+            fs::write(path, text).expect("file");
+        }
+        Self(root)
+    }
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
+#[test]
+fn review_runs_is_the_manifests_own_then_ci_beside_a_workflow_then_the_machines_then_daemon() {
+    // Setup
+    let github = ".github/workflows/egregore.yml";
+    let machine = |runs: &str| {
+        DaemonConfig::parse(&format!("[defaults.review]\nruns = \"{runs}\"\n")).expect("machine config").defaults
+    };
+    let none = ManifestDefaults::default;
+    let gitlab = "[forge]\nkind = \"gitlab\"\n";
+    let pipeline = ".gitlab-ci.yml";
+    let cases = [
+        ("[review]\nruns = \"daemon\"\n", Some((github, "")), machine("ci"), ReviewRuns::Daemon),
+        ("[review]\nruns = \"ci\"\n", None, machine("daemon"), ReviewRuns::Ci),
+        ("", Some((github, "")), machine("daemon"), ReviewRuns::Ci),
+        ("", None, machine("ci"), ReviewRuns::Ci),
+        ("", None, none(), ReviewRuns::Daemon),
+        (gitlab, Some((pipeline, "script: egregore triage review \"$CI_PROJECT_PATH\"")), none(), ReviewRuns::Ci),
+        (gitlab, Some((pipeline, "script: make test")), none(), ReviewRuns::Daemon),
+        (gitlab, Some((github, "")), none(), ReviewRuns::Daemon),
+    ];
+
+    for (manifest, ci_file, defaults, expected) in cases {
+        let manifest_file = Some((".agents/egregore.toml", manifest));
+        let files: Vec<_> = manifest_file.into_iter().chain(ci_file).collect();
+        let checkout = Checkout::holding(&files);
+
+        // Execute
+        let config = ProjectConfig::load_layered(&checkout.0, &defaults).expect("loads");
+
+        // Assert
+        assert_eq!(config.review.runs, expected, "{manifest:?} with {ci_file:?} over {defaults:?}");
+    }
+}
+
+#[test]
+fn the_shown_review_runs_is_the_one_the_checkout_runs_by() {
+    // Setup
+    let github = (".github/workflows/egregore.yml", "");
+    let manifest = ".agents/egregore.toml";
+    let machine = "[defaults.review]\nruns = \"daemon\"\n";
+    let shown = |text: &str, files: &[(&str, &str)]| {
+        let checkout = Checkout::holding(files);
+        let fields = checkout_fields(&checkout.0.join(manifest), text, Some(machine)).expect("fields");
+        let runs = fields.into_iter().find(|field| field.setting.key == "review.runs").expect("review.runs");
+        (runs.text(), runs.setting.source)
+    };
+
+    // Execute
+    let beside_workflow = shown("", &[github]);
+    let own = shown("[review]\nruns = \"daemon\"\n", &[github]);
+    let inherited = shown("", &[(manifest, "")]);
+
+    // Assert
+    assert_eq!(beside_workflow, ("ci".to_owned(), Source::ReviewWorkflow));
+    assert_eq!(own, ("daemon".to_owned(), Source::Line(2)));
+    assert_eq!(inherited, ("daemon".to_owned(), Source::Defaults(2)));
+}
+
+#[test]
+fn a_ci_file_that_cannot_be_read_is_an_error_and_not_a_missing_workflow() {
+    // Setup
+    let checkout = Checkout::holding(&[(".gitlab-ci.yml/a_folder_in_its_place", "")]);
+
+    // Execute
+    let read = ForgeKind::GitLab.has_review_workflow(&checkout.0);
+
+    // Assert
+    assert!(read.is_err(), "{read:?}");
+}
+
+#[test]
+fn the_shown_review_runs_follows_the_ci_file_of_the_forge_the_manifest_names() {
+    // Setup
+    let checkout = Checkout::holding(&[(".github/workflows/egregore.yml", "")]);
+    let manifest = checkout.0.join(".agents/egregore.toml");
+    let shown = |forge: &str| {
+        let text = format!("[forge]\nkind = \"{forge}\"\n");
+        let fields = checkout_fields(&manifest, &text, None).expect("fields");
+        fields.into_iter().find(|field| field.setting.key == "review.runs").expect("review.runs").text()
+    };
+
+    // Execute
+    let runs = [shown("github"), shown("gitlab")];
+
+    // Assert
+    assert_eq!(runs, ["ci", "daemon"]);
 }

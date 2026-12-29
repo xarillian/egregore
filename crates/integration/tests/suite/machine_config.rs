@@ -198,6 +198,7 @@ impl Daemon {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         let graph_dir = self.work.path.join("graphs");
         let context =

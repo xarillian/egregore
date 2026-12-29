@@ -105,7 +105,8 @@ fn silence(
 ) -> Result<Option<LintSilence>> {
     let ci_run = forge.latest_ci_run(&pr.head_sha)?;
     let events = forge.list_issue_events(pr.number)?;
-    Ok(if awaits_fork_label(maintainer, pr, ci_run.as_ref(), &events) {
+    let pushed_by = ci_run.as_ref().map(|run| run.created_at.as_str());
+    Ok(if awaits_fork_label(maintainer, pr, pushed_by, &events) {
         Some(LintSilence::ForkAwaitsLabel)
     } else if config.forge.kind != ForgeKind::GitLab && !ci_passed(ci_run.as_ref()) {
         Some(LintSilence::CiNotPassed)
@@ -123,7 +124,7 @@ struct Head<'a> {
 
 impl Head<'_> {
     fn judge(&self, config: &ProjectConfig, lints: &BTreeMap<String, Lint>) -> Result<LintTriageOutcome> {
-        let (_, diff) = pull_request_change(self.deps.git, self.input, self.pr)?;
+        let (_, diff) = pull_request_change(self.deps.git, self.input.grounds(), self.pr)?;
         let questions = LintQuestions::about(lints, &diff, &config.lint.exclude);
         if questions.is_empty() {
             return self.publish(config, &[], LintStatus::NothingApplies);

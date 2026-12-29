@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use egregore_factory_rules::ports::{
     CodeLocation, CommentKind, CommentTarget, CommitStatus, FinishedRun, PrReview, PullRequestOrigin, RunOutcome,
-    StatusVerdict,
+    StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::TRIAGE_WORKFLOW_NAME;
 
@@ -250,7 +250,7 @@ impl ForgejoCommitStatus {
         StatusVerdict {
             state: self.status,
             description: self.description.unwrap_or_default(),
-            creator: self.creator.map(|user| user.login),
+            source: StatusSource::Forge(self.creator.map(|user| user.login)),
         }
     }
 
