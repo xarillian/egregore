@@ -1,12 +1,13 @@
-//! A worktree opened for an existing pull request starts at the head its author pushed, and the fingerprint egregore
-//! writes into a worktree's git directory reads back.
-
 use std::path::PathBuf;
 
-use crate::support::{TempRepo, TestResult, git_in};
-use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::WorktreeManager;
-use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use egregore_contracts::error::Result;
+use egregore_contracts::fingerprint::Fingerprint;
+use egregore_contracts::{Checkout, WorktreeManager};
+use egregore_test_support::git::{TempRepo, git_in};
+
+use super::{LocalWorktreeManager, parse_worktree_list};
+
+type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// A main checkout whose `origin` holds branch `feature/x` one commit past `main`.
 struct Pushed {
@@ -30,7 +31,7 @@ impl Pushed {
         Ok(Self { _origin: origin, repo, head })
     }
 
-    fn open(&self) -> egregore_factory_rules::error::Result<PathBuf> {
+    fn open(&self) -> Result<PathBuf> {
         LocalWorktreeManager.open_for_pull_request(&self.repo.path, "pr-7", "feature/x")
     }
 }
@@ -215,4 +216,31 @@ fn a_missing_worktree_outside_the_managed_directory_keeps_its_record_and_its_bra
     std::fs::rename(&unmounted, &elsewhere)?;
     assert_eq!(git_in(&elsewhere, &["rev-parse", "HEAD"])?, pushed.head);
     Ok(())
+}
+
+#[test]
+fn worktree_list_keeps_every_branch_checkout_and_skips_detached_and_bare_ones() {
+    // Setup
+    let porcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n\
+                     worktree /repo/.agents/worktrees/issue-7\nHEAD bbb\nbranch refs/heads/egregore/issue-7\n\n\
+                     worktree /scratch/bisect\nHEAD ccc\ndetached\n\n\
+                     worktree /mirror.git\nbare\n\n\
+                     worktree /side\nHEAD ddd\nbranch refs/heads/fix/red-ci\n";
+
+    // Execute
+    let checkouts = parse_worktree_list(porcelain);
+
+    // Assert
+    let expected = [
+        ("/repo", "main", "aaa"),
+        ("/repo/.agents/worktrees/issue-7", "egregore/issue-7", "bbb"),
+        ("/side", "fix/red-ci", "ddd"),
+    ]
+    .map(|(path, branch, head)| Checkout {
+        path: PathBuf::from(path),
+        branch: branch.to_owned(),
+        head: head.to_owned(),
+        fingerprint: None,
+    });
+    assert_eq!(checkouts, expected);
 }

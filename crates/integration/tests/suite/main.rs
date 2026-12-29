@@ -32,7 +32,6 @@ mod persistent_agents;
 mod phase3;
 mod pickup_filter;
 mod pull_request_repair;
-mod pull_request_worktree;
 mod resolve;
 mod review_working_tree;
 mod servitor_sandbox;
