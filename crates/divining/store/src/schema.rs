@@ -173,6 +173,7 @@ CREATE TABLE IF NOT EXISTS questions (
     answered_by TEXT,
     answered_at INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_questions_issue ON questions(repo, issue);
 
 CREATE VIEW IF NOT EXISTS open_approvals AS
 SELECT t.id AS thread_id, t.created_at AS at, t.author_id AS agent, t.title AS title, a.payload_json AS files
