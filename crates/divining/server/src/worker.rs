@@ -365,7 +365,7 @@ impl StoreHandle {
         self.run(move |store| store.latest_spec(&repo, &issue, episode)).await
     }
 
-    /// Holds `action` for `undo_time` and returns its id and state. See [`DiviningStore::hold`].
+    /// Holds `action` for `undo_time` and returns its id. See [`DiviningStore::hold`].
     ///
     /// # Errors
     ///
