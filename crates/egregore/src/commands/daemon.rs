@@ -780,7 +780,7 @@ fn emit_persistent_outcome(log: &FaceLog, agent_name: &str, outcome: &RouteOutco
             format!("archon `{agent_name}` wake held ({reason:?}, retry at {retry_at})"),
         ),
         RouteOutcome::Held { .. } => return,
-        RouteOutcome::Dispatched { batch_id, trigger, outcome } => {
+        RouteOutcome::Dispatched { batch_id, trigger, outcome, error_text } => {
             let tone = match outcome {
                 egregore_swarm_core::BatchOutcome::Failed | egregore_swarm_core::BatchOutcome::RateLimited => {
                     LogTone::Warning
@@ -789,10 +789,14 @@ fn emit_persistent_outcome(log: &FaceLog, agent_name: &str, outcome: &RouteOutco
                 | egregore_swarm_core::BatchOutcome::Completed
                 | egregore_swarm_core::BatchOutcome::Silent => LogTone::Quiet,
             };
+            let detail = match (outcome, error_text.as_deref().filter(|text| !text.trim().is_empty())) {
+                (egregore_swarm_core::BatchOutcome::Failed, Some(err)) => format!(": {err}"),
+                _ => String::new(),
+            };
             (
                 "agent-wake",
                 tone,
-                format!("archon `{agent_name}` {trigger} batch {batch_id} finished: {}", outcome.as_str()),
+                format!("archon `{agent_name}` {trigger} batch {batch_id} finished: {}{detail}", outcome.as_str()),
             )
         }
     };
@@ -1161,17 +1165,32 @@ mod tests {
                 batch_id: "batch-1".to_owned(),
                 trigger: egregore_swarm_core::TriggerKind::Mailbox,
                 outcome: egregore_swarm_core::BatchOutcome::Completed,
+                error_text: None,
             },
             102,
+        );
+        super::emit_persistent_outcome(
+            &log,
+            "herald",
+            &RouteOutcome::Dispatched {
+                batch_id: "batch-2".to_owned(),
+                trigger: egregore_swarm_core::TriggerKind::Mailbox,
+                outcome: egregore_swarm_core::BatchOutcome::Failed,
+                error_text: Some("turn stalled: claude reported no events for 3600s".to_owned()),
+            },
+            103,
         );
         let records = hub.recent_after(0, 10);
 
         // Assert
-        assert_eq!(records.len(), 2);
+        assert_eq!(records.len(), 3);
         assert_eq!(records[0].verb, "agent-held");
         assert_eq!(records[0].tone, LogTone::Warning);
         assert_eq!(records[1].verb, "agent-wake");
         assert_eq!(records[1].tone, LogTone::Quiet);
+        assert_eq!(records[2].verb, "agent-wake");
+        assert_eq!(records[2].tone, LogTone::Warning);
+        assert!(records[2].text.contains("turn stalled: claude reported no events for 3600s"), "{}", records[2].text);
     }
 
     #[test]

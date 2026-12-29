@@ -11,10 +11,10 @@ use egregore_config::roles::ArchonModelCandidate;
 use egregore_contracts::{DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_swarm_core::{
-    AgentBudget, AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome,
-    BudgetUsage, CooldownState, HoldReason, MailboxStatus, ManualWakeRequest, NetworkPolicy, PairwisePacer, PeerRole,
-    SandboxProfile, ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants, TriggerKind, WakeDecision,
-    WakeEnvelope, WakeEvaluator, WakePlan, WakePolicy,
+    AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome, CooldownState,
+    HoldReason, LocalDay, MailboxStatus, ManualWakeRequest, NetworkPolicy, PairwisePacer, PeerRole, SandboxProfile,
+    ScheduleSpec, SlotAvailability, SlotMode, SwarmCapability, SwarmGrants, TriggerKind, WakeDecision, WakeEnvelope,
+    WakeEvaluator, WakePlan, WakePolicy, WakeUsage,
 };
 use egregore_swarm_runtime::worker_pool::HandoffCapture;
 use egregore_swarm_store::{
@@ -24,7 +24,6 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 const SECONDS_PER_DAY: u64 = 86_400;
-const SECONDS_PER_HOUR: u64 = 3_600;
 /// Pending mailbox items older than 14 days expire cleanly so dead queues do not accumulate forever.
 const MAILBOX_RETENTION_SECS: u64 = 14 * SECONDS_PER_DAY;
 const BASE_RETRY_DELAY_SECS: u64 = 300;
@@ -72,12 +71,7 @@ pub fn spec_from_config(cfg: &ArchonConfig) -> ArchonSpec {
             reoffer_window_secs: cfg.wake.reoffer_window_secs,
             max_reoffers_per_day: cfg.wake.max_reoffers_per_day,
         },
-        budget: AgentBudget {
-            max_wakes_per_day: cfg.budget.max_wakes_per_day,
-            max_writes_per_hour: cfg.budget.max_writes_per_hour,
-            max_turn_secs: cfg.budget.max_turn_secs,
-            max_budget_usd: cfg.budget.max_budget_usd,
-        },
+        agent_wakes_per_day: cfg.agent_wakes_per_day,
     }
 }
 
@@ -202,13 +196,12 @@ pub trait WakeTurnExecutor {
 pub enum RouteOutcome {
     Slept { next_check_at: Option<u64> },
     Held { reason: HoldReason, retry_at: u64 },
-    Dispatched { batch_id: String, trigger: TriggerKind, outcome: BatchOutcome },
+    Dispatched { batch_id: String, trigger: TriggerKind, outcome: BatchOutcome, error_text: Option<String> },
 }
 
 /// Coordinates durable wake evaluation, refusal deduplication, envelope rendering, and batch settlement.
 #[derive(Debug, Clone)]
 pub struct WakeRouter {
-    timezone_name: String,
     tz: TimeZone,
     /// Tracks the last recorded refusal window `(reason, retry_at)` per agent so one cooldown/cap window
     /// increments `refused_wakes_today` once rather than on every polling tick.
@@ -221,18 +214,16 @@ struct DispatchContext<'a> {
     spec: &'a ArchonSpec,
     agent: &'a egregore_swarm_core::ArchonRecord,
     plan: &'a WakePlan,
-    budget_usage: BudgetUsage,
+    wake_usage: WakeUsage,
     schedule: Option<&'a AgentScheduleState>,
     now_secs: u64,
 }
 
 impl WakeRouter {
-    /// Creates a wake router formatting envelopes in `timezone_name` (falling back to UTC if unknown).
+    /// Creates a wake router that counts agent wakes by calendar day and formats envelopes in `tz`.
     #[must_use]
-    pub fn new(timezone_name: impl Into<String>) -> Self {
-        let name = timezone_name.into();
-        let tz = TimeZone::get(&name).unwrap_or(TimeZone::UTC);
-        Self { timezone_name: name, tz, last_refusal: BTreeMap::new() }
+    pub const fn new(tz: TimeZone) -> Self {
+        Self { tz, last_refusal: BTreeMap::new() }
     }
 
     /// Expires stale pending mailbox items older than 14 days.
@@ -279,7 +270,8 @@ impl WakeRouter {
         let recent_batches = store.recent_batches(&spec.name, 1)?;
         let latest_batch = recent_batches.first();
         let (slot_availability, cooldown_state) = availability;
-        let budget_usage = load_budget_usage(store, &agent.name, agent.refused_wakes_today, now_secs)?;
+        let local_day = LocalDay::containing(now_secs, &self.tz)?;
+        let wake_usage = load_wake_usage(store, &agent.name, now_secs, &local_day)?;
 
         let ctx = AgentWakeContext {
             spec,
@@ -292,9 +284,10 @@ impl WakeRouter {
             latest_batch,
             slot_availability,
             cooldown_state,
-            budget_usage,
+            wake_usage,
             manual_wake,
             now_epoch_secs: now_secs,
+            next_local_day_start: local_day.next_start,
         };
 
         match WakeEvaluator::evaluate(&ctx) {
@@ -321,7 +314,7 @@ impl WakeRouter {
                         spec,
                         agent: &agent,
                         plan: &plan,
-                        budget_usage,
+                        wake_usage,
                         schedule: schedule.as_ref(),
                         now_secs,
                     },
@@ -352,6 +345,7 @@ impl WakeRouter {
             batch_id: prepared.batch_id.clone(),
             trigger: prepared.plan.trigger,
             outcome: batch_outcome,
+            error_text: delivery.error_text.clone(),
         })
     }
 
@@ -409,10 +403,11 @@ impl WakeRouter {
     }
 
     fn claim_plan(&self, ctx: DispatchContext<'_>, chosen: Option<&ArchonModelCandidate>) -> Result<PreparedWake> {
-        let DispatchContext { store, spec, agent, plan, budget_usage, schedule, now_secs } = ctx;
+        let DispatchContext { store, spec, agent, plan, wake_usage, schedule, now_secs } = ctx;
         let batch = store.start_batch(&NewWakeBatch {
             agent_name: spec.name.clone(),
             trigger_kind: plan.trigger,
+            source: plan.source,
             fired_at: now_secs,
             attempt: plan.retry_attempt,
         })?;
@@ -453,10 +448,10 @@ impl WakeRouter {
         let envelope = WakeEnvelope {
             agent_name: &spec.name,
             now_epoch_secs: now_secs,
-            timezone_name: &self.timezone_name,
+            tz: &self.tz,
             plan,
-            budget: &spec.budget,
-            budget_usage,
+            agent_wakes_per_day: spec.agent_wakes_per_day,
+            wake_usage,
             briefings: &briefings,
             handoff_note,
             last_context_tokens: if starting_fresh { 0 } else { agent.last_context_tokens },
@@ -643,19 +638,11 @@ fn record_reply_pacing(
     store.upsert_pacing(&updated)
 }
 
-fn load_budget_usage(
-    store: &SwarmStore,
-    agent_name: &str,
-    refused_wakes_today: u32,
-    now_secs: u64,
-) -> Result<BudgetUsage> {
-    let day_start = (now_secs / SECONDS_PER_DAY).saturating_mul(SECONDS_PER_DAY);
-    let hour_start = now_secs.saturating_sub(SECONDS_PER_HOUR);
-    Ok(BudgetUsage {
-        wakes_today: store.count_wakes_since(agent_name, day_start)?,
-        writes_this_hour: store.count_writes_since(agent_name, hour_start)?,
-        reoffers_today: store.count_reoffers_since(agent_name, day_start)?,
-        refused_wakes_today,
+fn load_wake_usage(store: &SwarmStore, agent_name: &str, now_secs: u64, local_day: &LocalDay) -> Result<WakeUsage> {
+    let utc_day_start = (now_secs / SECONDS_PER_DAY).saturating_mul(SECONDS_PER_DAY);
+    Ok(WakeUsage {
+        agent_wakes_today: store.count_agent_wakes_since(agent_name, local_day.start)?,
+        reoffers_today: store.count_reoffers_since(agent_name, utc_day_start)?,
     })
 }
 
@@ -681,11 +668,11 @@ mod tests {
     use egregore_contracts::{ContextLimit, DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
     use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
     use egregore_swarm_core::{
-        ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure,
-        MailboxPriority, ManualWakeRequest, PeerRole, SlotAvailability, TriggerKind,
+        AgentLifecycle, ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState,
+        ItemClosure, LocalDay, MailboxPriority, ManualWakeRequest, PeerRole, SlotAvailability, TriggerKind, WakeSource,
     };
     use egregore_swarm_runtime::worker_pool::HandoffCapture;
-    use egregore_swarm_store::{NewMailboxItem, SessionBinding, SwarmStore};
+    use egregore_swarm_store::{NewMailboxItem, NewWakeBatch, SessionBinding, SwarmStore};
     use jiff::tz::TimeZone;
 
     use super::{
@@ -808,7 +795,7 @@ nighttime_slots = 1
                 })
                 .expect("enqueue"),
         );
-        let mut router = WakeRouter::new("UTC");
+        let mut router = WakeRouter::new(TimeZone::UTC);
         let mut exec = ScriptedExecutor {
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::HarnessCooling { until: 2_000 }),
@@ -863,7 +850,7 @@ nighttime_slots = 1
                 })
                 .expect("enqueue"),
         );
-        let mut router = WakeRouter::new("UTC");
+        let mut router = WakeRouter::new(TimeZone::UTC);
         let mut exec = ScriptedExecutor {
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::Ready),
@@ -920,7 +907,7 @@ nighttime_slots = 1
                     .expect("enqueue"),
             );
         }
-        let mut router = WakeRouter::new("UTC");
+        let mut router = WakeRouter::new(TimeZone::UTC);
         let mut exec = ScriptedExecutor {
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::Ready),
@@ -1003,7 +990,7 @@ nighttime_slots = 1
                 })
                 .expect("enqueue"),
         );
-        let mut router = WakeRouter::new("UTC");
+        let mut router = WakeRouter::new(TimeZone::UTC);
         let mut exec = ScriptedExecutor {
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::Ready),
@@ -1102,8 +1089,168 @@ nighttime_slots = 1
         );
         drop(router.route_agent(&store, &warm_spec, &state, &mut exec, None, day_two + 60).expect("warm 2"));
         assert_eq!(exec.seen_sessions.last().and_then(|s| s.as_deref()), Some("sess-1"));
-        let usage = super::load_budget_usage(&store, "herald", 0, day_two + 120).expect("budget usage");
-        assert_eq!(usage.wakes_today, 2, "only wakes since UTC midnight count toward wakes_today");
+        let usage = super::load_wake_usage(
+            &store,
+            "herald",
+            day_two + 120,
+            &egregore_swarm_core::LocalDay::containing(day_two + 120, &TimeZone::UTC).expect("day"),
+        )
+        .expect("budget usage");
+        assert_eq!(usage.agent_wakes_today, 0, "operator wakes do not count toward agent_wakes_today");
+        assert_eq!(
+            store.count_wakes_since("herald", day_two - 3_600).expect("total wakes"),
+            2,
+            "only wakes since UTC midnight count toward total wakes"
+        );
+    }
+
+    #[test]
+    fn a_reoffer_counts_toward_the_daily_limit_only_on_the_utc_day_it_fired() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let utc_midnight = 1_797_638_400_u64;
+        drop(store.ensure_agent("herald", AgentLifecycle::OnDemand, utc_midnight - 3_600).expect("register"));
+        for fired_at in [utc_midnight - 1, utc_midnight, utc_midnight + 3_600] {
+            let reoffer = NewWakeBatch {
+                agent_name: "herald".to_owned(),
+                trigger_kind: TriggerKind::Reoffer,
+                source: WakeSource::Exempt,
+                fired_at,
+                attempt: 1,
+            };
+            drop(store.start_batch(&reoffer).expect("reoffer batch"));
+        }
+        let now = utc_midnight + 43_200;
+        let local_day = LocalDay::containing(now, &TimeZone::UTC).expect("day");
+
+        // Execute
+        let usage = super::load_wake_usage(&store, "herald", now, &local_day).expect("wake usage");
+
+        // Assert
+        assert_eq!(usage.reoffers_today, 2);
+    }
+
+    #[test]
+    fn router_enforces_local_day_agent_wake_limit_and_exempts_operator_events_and_schedule() {
+        // Setup: Asia/Tokyo (UTC+9). At 2026-12-19T14:59:00Z it is 2026-12-19T23:59:00+09:00;
+        // 2 minutes later (15:01:00Z) it is 2026-12-20T00:01:00+09:00 (still the same UTC day).
+        let tokyo = TimeZone::get("Asia/Tokyo").expect("Asia/Tokyo");
+        let cfg = DaemonConfig::parse(
+            r#"
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+
+[archons.herald]
+lifecycle = "on_demand"
+sandbox = "workspace"
+idle_ttl_secs = 0
+agent_wakes_per_day = 2
+
+[archons.herald.wake]
+settle_secs = 0
+max_wait_secs = 0
+pairwise_base_secs = 0
+pairwise_reset_secs = 0
+
+[archons.herald.schedule]
+every_minutes = 60
+
+[[role_slots]]
+role = "herald"
+harness = "claude"
+model = "sonnet"
+daytime_slots = 1
+nighttime_slots = 1
+"#,
+        )
+        .expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let base_t = 1_797_692_340_u64; // 2026-12-19T14:59:00Z
+        // Schedule every 60m starting at base_t - 3_597 puts next_due_at at base_t + 3 (after the hold check at base_t).
+        let specs = sync_archon_registry(&store, &cfg, base_t - 3_597, &tokyo).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        let mut router = WakeRouter::new(tokyo.clone());
+        let mut exec = ScriptedExecutor {
+            store: &store,
+            availability: (SlotAvailability::Open, CooldownState::Ready),
+            close_items: true,
+            handoff: None,
+            seen_envelopes: Vec::new(),
+            seen_sessions: Vec::new(),
+        };
+        let enqueue = |key: &str, role: PeerRole, at: u64| {
+            drop(
+                store
+                    .enqueue_item(&NewMailboxItem {
+                        agent_name: "herald".to_owned(),
+                        source: "divining".to_owned(),
+                        dedupe_key: key.to_owned(),
+                        priority: MailboxPriority::Waking,
+                        peer_id: Some(format!("peer-{key}")),
+                        peer_role: Some(role),
+                        thread_id: Some(format!("thr-{key}")),
+                        reply_channel: None,
+                        title: key.to_owned(),
+                        body: "msg".to_owned(),
+                        payload_json: "{}".to_owned(),
+                        arrived_at: at,
+                        next_eligible_at: at,
+                    })
+                    .expect("enqueue"),
+            );
+        };
+
+        // Execute 1: two agent wakes hit the limit.
+        enqueue("a1", PeerRole::Archon, base_t - 100);
+        let w1 = router.route_agent(&store, spec, &state, &mut exec, None, base_t - 100).expect("w1");
+        enqueue("a2", PeerRole::Servitor, base_t - 50);
+        let w2 = router.route_agent(&store, spec, &state, &mut exec, None, base_t - 50).expect("w2");
+        enqueue("a3", PeerRole::Aeon, base_t);
+        let held = router.route_agent(&store, spec, &state, &mut exec, None, base_t).expect("held");
+
+        // Execute 2: operator, event, and schedule still wake without incrementing agent_wakes_today.
+        enqueue("op", PeerRole::Operator, base_t + 1);
+        let op_wake = router.route_agent(&store, spec, &state, &mut exec, None, base_t + 1).expect("op");
+        enqueue("evt", PeerRole::System, base_t + 2);
+        let evt_wake = router.route_agent(&store, spec, &state, &mut exec, None, base_t + 2).expect("evt");
+        let sched_wake = router.route_agent(&store, spec, &state, &mut exec, None, base_t + 3).expect("sched");
+        let count_before_midnight = store
+            .count_agent_wakes_since(
+                "herald",
+                egregore_swarm_core::LocalDay::containing(base_t, &tokyo).expect("d").start,
+            )
+            .expect("count");
+
+        // Execute 3: after local midnight (still same UTC day), held message `a3` wakes.
+        let after_local_midnight = base_t + 120; // 2026-12-19T15:01:00Z = 2026-12-20T00:01:00+09:00
+        let woken_next_day =
+            router.route_agent(&store, spec, &state, &mut exec, None, after_local_midnight).expect("next day");
+
+        // Execute 4: mixed batch of event + agent does not count.
+        enqueue("mix-evt", PeerRole::System, after_local_midnight + 10);
+        enqueue("mix-agent", PeerRole::Archon, after_local_midnight + 10);
+        let _mixed =
+            router.route_agent(&store, spec, &state, &mut exec, None, after_local_midnight + 10).expect("mixed");
+        let count_after_mixed = store
+            .count_agent_wakes_since(
+                "herald",
+                egregore_swarm_core::LocalDay::containing(after_local_midnight, &tokyo).expect("d2").start,
+            )
+            .expect("count2");
+
+        // Assert
+        assert!(matches!(w1, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
+        assert!(matches!(w2, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
+        let expected_midnight = base_t + 60; // 2026-12-19T15:00:00Z
+        assert_eq!(held, RouteOutcome::Held { reason: HoldReason::AgentWakeLimit, retry_at: expected_midnight });
+        assert!(matches!(op_wake, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
+        assert!(matches!(evt_wake, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
+        assert!(matches!(sched_wake, RouteOutcome::Dispatched { trigger: TriggerKind::Schedule, .. }));
+        assert_eq!(count_before_midnight, 2, "operator, event, and schedule leave agent count unchanged");
+        assert!(matches!(woken_next_day, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
+        assert_eq!(count_after_mixed, 1, "only a3 counts on the new local day; mixed batch is exempt");
     }
 
     #[test]
@@ -1136,7 +1283,7 @@ nighttime_slots = 1
         let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
         let spec = &specs[0];
         let state = InMemorySwarmState::new();
-        let mut router = WakeRouter::new("UTC");
+        let mut router = WakeRouter::new(TimeZone::UTC);
 
         // Execute 1: prepare a scheduled wake (at 1000 + 3600 = 4600), simulate crash before settlement, recover.
         let prep = router
@@ -1212,8 +1359,8 @@ nighttime_slots = 1
             updated_at: 1_000,
         };
         store.update_session("herald", &binding).expect("bind session");
-        let mut router = WakeRouter::new("UTC");
-        let manual = ManualWakeRequest { reason: "manual".to_owned() };
+        let mut router = WakeRouter::new(TimeZone::UTC);
+        let manual = ManualWakeRequest { reason: "manual".to_owned(), source: egregore_swarm_core::WakeSource::Exempt };
         let availability = (SlotAvailability::Open, CooldownState::Ready);
         let PrepareOutcome::Ready(prepared) = router
             .prepare_agent(store, &specs[0], availability, Some(&candidate(harness)), Some(&manual), 1_100)
@@ -1282,7 +1429,7 @@ nighttime_slots = 1
         let spec = &specs[0];
         let state = InMemorySwarmState::new();
         let alarm = store.schedule_alarm("herald", 2_000, "check factory PR #99", "herald", 1_000).expect("alarm");
-        let mut router = WakeRouter::new("UTC");
+        let mut router = WakeRouter::new(TimeZone::UTC);
         let mut exec = ScriptedExecutor {
             store: &store,
             availability: (SlotAvailability::Open, CooldownState::Ready),
@@ -1317,7 +1464,7 @@ nighttime_slots = 1
         let specs = sync_archon_registry(&store, &cfg, 1_000, &TimeZone::UTC).expect("sync");
         let spec = &specs[0];
         let state = InMemorySwarmState::new();
-        let mut router = WakeRouter::new("UTC");
+        let mut router = WakeRouter::new(TimeZone::UTC);
 
         // Enqueue one 2-day-old item (retained) and one 15-day-old item (expired).
         let now = 20 * 86_400;

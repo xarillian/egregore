@@ -3,6 +3,7 @@
 
 mod aeon;
 mod agents;
+mod archon_budget;
 mod archon_limits;
 mod handoff_tokens;
 mod machine;
@@ -62,7 +63,7 @@ struct Carried {
 /// `[harnesses.<name>]`, and the handoff keys come last, because their rewrite loads the whole file. Legacy
 /// `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and `[agents.demiurge]` renames before
 /// machine-path extraction so moved paths carry role `aeon`.
-const REMOVALS: [Removal; 26] = [
+const REMOVALS: [Removal; 28] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
@@ -87,6 +88,8 @@ const REMOVALS: [Removal; 26] = [
     mcp::EXCLUDE_MCP_SERVERS_MACHINE,
     mcp::EXCLUDE_MCP_SERVERS_MANIFEST,
     archon_limits::ARCHON_LIMITS,
+    archon_budget::ARCHON_WAKES,
+    archon_budget::ARCHON_BUDGET,
     manifest::LINT_MIN_PROBABILITY,
     handoff_tokens::HANDOFF_TOKENS,
 ];

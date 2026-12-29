@@ -78,12 +78,6 @@ fn claude_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment) -> V
         // Keep Bash available so the agent can run `egregore` CLI commands; `bwrap` enforces read-only mounts.
         cmd.extend(["--disallowedTools".to_owned(), "Edit,Write,NotebookEdit".to_owned()]);
     }
-    if let Some(usd) = spec.max_budget_usd
-        && usd.is_finite()
-        && usd > 0.0
-    {
-        cmd.extend(["--max-budget-usd".to_owned(), format!("{usd}")]);
-    }
     if let Some(session_id) = spec.resume_session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         cmd.extend(["--resume".to_owned(), session_id.to_owned()]);
     }
@@ -113,11 +107,6 @@ fn antigravity_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment)
     push_flag_if_set(&mut cmd, "--model", &cli_model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--settings".to_owned(), settings]);
-    if let Some(secs) = spec.max_turn_secs
-        && secs > 0
-    {
-        cmd.extend(["--print-timeout".to_owned(), format!("{secs}s")]);
-    }
     if let Some(session_id) = spec.resume_session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         cmd.extend(["--resume".to_owned(), session_id.to_owned()]);
     }
@@ -623,8 +612,6 @@ mod tests {
             },
             resume_session_id: Some("sess-42".to_owned()),
             session_dir: Some(PathBuf::from("/state/egregore/archons/herald/sessions")),
-            max_budget_usd: Some(1.5),
-            max_turn_secs: Some(300),
             confinement: StdioConfinement::ReadOnlyOffline,
         }
     }
@@ -670,7 +657,7 @@ mod tests {
         assert!(cmd.windows(2).any(|w| w == ["--system-prompt-snapshot", "on"]));
         assert!(cmd.windows(2).any(|w| w == ["--disallowedTools", "Edit,Write,NotebookEdit"]));
         assert!(!cmd.iter().any(|w| w == "--restricted"));
-        assert!(cmd.windows(2).any(|w| w == ["--max-budget-usd", "1.5"]));
+        assert!(!cmd.iter().any(|w| w == "--max-budget-usd"));
         assert!(cmd.windows(2).any(|w| w == ["--resume", "sess-42"]));
         assert!(cmd.windows(2).any(|w| w == ["--append-system-prompt", "You are the herald."]));
     }
@@ -690,7 +677,7 @@ mod tests {
         assert!(input_idx < print_idx && output_idx < print_idx, "flags must precede --print: {cmd:?}");
         assert_eq!(cmd.get(print_idx + 1).map(String::as_str), Some(""));
         assert!(cmd.iter().any(|w| w == "--no-server"));
-        assert!(cmd.windows(2).any(|w| w == ["--print-timeout", "300s"]));
+        assert!(!cmd.iter().any(|w| w == "--print-timeout"));
         assert!(cmd.windows(2).any(|w| w == ["--resume", "sess-42"]));
     }
 

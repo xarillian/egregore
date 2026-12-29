@@ -176,36 +176,6 @@ impl Default for ArchonWakeConfig {
     }
 }
 
-/// Per-archon wake, write, turn duration, and spend limits under `[archons.<name>.budget]`.
-#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ArchonBudgetConfig {
-    /// Maximum wakes permitted per UTC day before holding further wakes.
-    #[serde(default = "default_max_wakes_per_day")]
-    pub max_wakes_per_day: u32,
-    /// Maximum outbound writes permitted per hour (0 disables the write cap).
-    #[serde(default = "default_max_writes_per_hour")]
-    pub max_writes_per_hour: u32,
-    /// Maximum duration in seconds allowed for a single turn.
-    #[serde(default = "default_max_turn_secs")]
-    pub max_turn_secs: u64,
-    /// Optional per-turn spend cap in US dollars forwarded to harnesses that support it.
-    pub max_budget_usd: Option<f64>,
-}
-
-impl Eq for ArchonBudgetConfig {}
-
-impl Default for ArchonBudgetConfig {
-    fn default() -> Self {
-        Self {
-            max_wakes_per_day: default_max_wakes_per_day(),
-            max_writes_per_hour: default_max_writes_per_hour(),
-            max_turn_secs: default_max_turn_secs(),
-            max_budget_usd: None,
-        }
-    }
-}
-
 /// Fields under one `[archons.<name>]` table in `~/.config/egregore/config.toml`.
 ///
 /// An archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).
@@ -254,9 +224,11 @@ pub(crate) struct ArchonFields {
     /// Coalescing, pairwise pacing, retry, and silent-run reoffer rules.
     #[serde(default)]
     wake: ArchonWakeConfig,
-    /// Wake, outbound write, turn duration, and optional spend caps.
-    #[serde(default)]
-    budget: ArchonBudgetConfig,
+    /// Maximum wakes by other agents (servitors, the aeon, or other archons) in one day in the system time zone
+    /// (`0` means no limit). At the limit, their messages wait until the next local midnight. The operator, events,
+    /// the schedule, alarms, retries, and reoffers still wake the archon.
+    #[serde(default = "default_agent_wakes_per_day")]
+    agent_wakes_per_day: u32,
 }
 
 /// Configured archon (long-lived persistent agent) parsed from `[archons.<name>]`.
@@ -277,7 +249,7 @@ pub struct ArchonConfig {
     pub memory_share: Option<MemoryShare>,
     pub schedule: Option<ArchonScheduleConfig>,
     pub wake: ArchonWakeConfig,
-    pub budget: ArchonBudgetConfig,
+    pub agent_wakes_per_day: u32,
 }
 
 impl Keyed for ArchonConfig {
@@ -300,13 +272,13 @@ impl Keyed for ArchonConfig {
             memory_share: fields.memory_share,
             schedule: fields.schedule,
             wake: fields.wake,
-            budget: fields.budget,
+            agent_wakes_per_day: fields.agent_wakes_per_day,
         }
     }
 }
 
 impl ArchonConfig {
-    /// Validates archon naming, schedules, wake windows, and budget bounds.
+    /// Validates archon naming, schedules, and wake windows.
     ///
     /// # Errors
     ///
@@ -350,20 +322,6 @@ impl ArchonConfig {
                     self.name
                 )));
             }
-        }
-        if self.budget.max_turn_secs == 0 {
-            return Err(Error::Config(format!(
-                "[archons.{}.budget] max_turn_secs must be greater than zero",
-                self.name
-            )));
-        }
-        if let Some(usd) = self.budget.max_budget_usd
-            && (!usd.is_finite() || usd <= 0.0)
-        {
-            return Err(Error::Config(format!(
-                "[archons.{}.budget] max_budget_usd must be a finite positive number",
-                self.name
-            )));
         }
         for path in &self.read_only_paths {
             let raw = path.to_string_lossy();
@@ -467,16 +425,8 @@ const fn default_max_reoffers_per_day() -> u32 {
     12
 }
 
-const fn default_max_wakes_per_day() -> u32 {
-    48
-}
-
-const fn default_max_writes_per_hour() -> u32 {
-    16
-}
-
-const fn default_max_turn_secs() -> u64 {
-    600
+const fn default_agent_wakes_per_day() -> u32 {
+    20
 }
 
 #[cfg(test)]
@@ -503,6 +453,7 @@ network = "host"
 effort = "medium"
 read_only_paths = ["~/dev/projects/egregore"]
 swarm_grants = ["observe", "mailbox_ingress"]
+agent_wakes_per_day = 24
 
 [archons.herald.watch.factory]
 repos = ["xarillian/egregore"]
@@ -514,10 +465,6 @@ daily_hours = [8, 20]
 [archons.herald.wake]
 settle_secs = 120
 max_wait_secs = 600
-
-[archons.herald.budget]
-max_wakes_per_day = 24
-max_budget_usd = 2.5
 
 [[role_slots]]
 role = "herald"
@@ -546,7 +493,7 @@ no_context = true
         assert_eq!(watch.repos, ["xarillian/egregore"]);
         assert_eq!(watch.events, [FactoryWatchEventConfig::PrMerged, FactoryWatchEventConfig::PrClosed]);
         assert_eq!(watch.priority, FactoryWatchPriorityConfig::Waking);
-        assert_eq!(herald.budget.max_wakes_per_day, 24);
+        assert_eq!(herald.agent_wakes_per_day, 24);
     }
 
     #[test]
@@ -562,6 +509,7 @@ no_context = true
         assert!(DaemonConfig::parse(aeon_grants).expect_err("aeon grants").to_string().contains("fixed in code"));
         let default_net = DaemonConfig::parse("[archons.herald]\n").expect("default net");
         assert_eq!(default_net.archons[0].network, NetworkPolicyConfig::Host);
+        assert_eq!(default_net.archons[0].agent_wakes_per_day, 20);
     }
 
     #[test]
@@ -578,9 +526,6 @@ settle_secs = 600
 max_wait_secs = 600
 reoffer_after_secs = 3600
 reoffer_window_secs = 3600
-[archons.herald.budget]
-max_turn_secs = 60
-max_budget_usd = 1.0
 
 [[role_slots]]
 role = "herald"
@@ -601,8 +546,6 @@ nighttime_slots = 1
         let bad_sched_empty = "[archons.h]\n[archons.h.schedule]\n";
         let bad_sched_zero = "[archons.h]\n[archons.h.schedule]\nevery_minutes = 0\n";
         let bad_sched_hour = "[archons.h]\n[archons.h.schedule]\ndaily_hours = [24]\n";
-        let bad_turn = "[archons.h]\n[archons.h.budget]\nmax_turn_secs = 0\n";
-        let bad_budget = "[archons.h]\n[archons.h.budget]\nmax_budget_usd = 0.0\n";
         let bad_ro_rel = "[archons.h]\nread_only_paths = [\"relative/path\"]\n";
         let bad_watch_events = "[archons.h]\n[archons.h.watch.factory]\nevents = []\n";
         let bad_watch_repo = "[archons.h]\n[archons.h.watch.factory]\nrepos = [\"no-slash\"]\n";
@@ -634,8 +577,6 @@ nighttime_slots = 1
             bad_sched_empty,
             bad_sched_zero,
             bad_sched_hour,
-            bad_turn,
-            bad_budget,
             bad_ro_rel,
             bad_watch_events,
             bad_watch_repo,

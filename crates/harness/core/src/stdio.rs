@@ -47,8 +47,6 @@ pub struct StdioLaunchSpec {
     pub environment: EnvironmentSpec,
     pub resume_session_id: Option<String>,
     pub session_dir: Option<PathBuf>,
-    pub max_budget_usd: Option<f64>,
-    pub max_turn_secs: Option<u64>,
     pub confinement: StdioConfinement,
 }
 

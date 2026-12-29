@@ -6,12 +6,10 @@ use std::fmt;
 use egregore_contracts::{Error, Result};
 
 use crate::pacing::{PacingRecord, PairwisePacer};
-use crate::persistent::{AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, SlotMode};
+use crate::persistent::{AgentLifecycle, ArchonSpec, ArchonState, SlotMode, WakeUsage};
 
 const BUSY_RETRY_SECS: u64 = 30;
-const WRITE_CAP_RETRY_SECS: u64 = 300;
 const BASE_RETRY_DELAY_SECS: u64 = 300;
-const SECONDS_PER_DAY: u64 = 86_400;
 
 /// Priority class of a queued mailbox item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -168,6 +166,51 @@ impl PeerRole {
     #[must_use]
     pub const fn is_operator(self) -> bool {
         matches!(self, Self::Operator)
+    }
+
+    /// Returns whether the role represents another agent whose wakes count against `agent_wakes_per_day`.
+    #[must_use]
+    pub const fn is_other_agent(self) -> bool {
+        matches!(self, Self::Servitor | Self::Aeon | Self::Archon)
+    }
+}
+
+/// Whether a wake counts against `agent_wakes_per_day`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WakeSource {
+    /// Initiated solely by a servitor, the aeon, or another archon.
+    OtherAgent,
+    /// Initiated by the operator, an event, a schedule, an alarm, a retry, a reoffer, or a mixed batch.
+    Exempt,
+}
+
+impl WakeSource {
+    /// Returns the canonical SQLite and wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OtherAgent => "other_agent",
+            Self::Exempt => "exempt",
+        }
+    }
+
+    /// Parses a wake source string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `raw` is not `other_agent` or `exempt`.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "other_agent" => Ok(Self::OtherAgent),
+            "exempt" => Ok(Self::Exempt),
+            other => Err(Error::Validation(format!("unknown wake source `{other}`"))),
+        }
+    }
+}
+
+impl fmt::Display for WakeSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -386,6 +429,7 @@ pub struct WakeBatchRecord {
     pub batch_id: String,
     pub agent_name: String,
     pub trigger_kind: TriggerKind,
+    pub source: WakeSource,
     pub fired_at: u64,
     pub finished_at: Option<u64>,
     pub outcome: BatchOutcome,
@@ -479,10 +523,11 @@ pub enum CooldownState {
     ModelCooling { until: u64 },
 }
 
-/// Explicit operator-triggered manual wake request.
+/// Explicit manual wake request from the operator or another archon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManualWakeRequest {
     pub reason: String,
+    pub source: WakeSource,
 }
 
 /// Whether the wake envelope should instruct the archon to inspect `archon_action_ledger` before writing.
@@ -501,20 +546,15 @@ pub enum HoldReason {
     SlotUnavailable,
     HarnessCooling,
     ModelCooling,
-    DailyWakeCap,
-    WriteCapFull,
+    AgentWakeLimit,
 }
 
 impl HoldReason {
-    /// Returns whether this hold counts as an infrastructure or budget refusal for daily observability.
+    /// Returns whether this hold counts as an infrastructure or limit refusal for daily observability.
     #[must_use]
     pub const fn is_refusal(self) -> bool {
         match self {
-            Self::SlotUnavailable
-            | Self::HarnessCooling
-            | Self::ModelCooling
-            | Self::DailyWakeCap
-            | Self::WriteCapFull => true,
+            Self::SlotUnavailable | Self::HarnessCooling | Self::ModelCooling | Self::AgentWakeLimit => true,
             Self::AgentBusy | Self::Settling | Self::Paced => false,
         }
     }
@@ -524,6 +564,7 @@ impl HoldReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakePlan {
     pub trigger: TriggerKind,
+    pub source: WakeSource,
     pub waking_items: Vec<MailboxItem>,
     pub passive_items: Vec<MailboxItem>,
     pub muted_count: usize,
@@ -560,9 +601,11 @@ pub struct AgentWakeContext<'a> {
     pub latest_batch: Option<&'a WakeBatchRecord>,
     pub slot_availability: SlotAvailability,
     pub cooldown_state: CooldownState,
-    pub budget_usage: BudgetUsage,
+    pub wake_usage: WakeUsage,
     pub manual_wake: Option<&'a ManualWakeRequest>,
     pub now_epoch_secs: u64,
+    /// Epoch second of the next midnight in the system time zone.
+    pub next_local_day_start: u64,
 }
 
 /// Pure, zero-I/O wake policy evaluator for persistent agents.
@@ -585,28 +628,40 @@ impl WakeEvaluator {
         // 2 & 3. Quiet list filtering + pairwise pacing classification.
         let classified = classify_pending_items(ctx);
         let mut next_check_at = classified.earliest_deferred_at;
+        let limit_reached = agent_wake_limit_reached(ctx);
 
         // 4 & 5. Select highest-priority ready trigger.
         let mut candidate_plan: Option<WakePlan> = None;
+        let mut held_agent_manual = false;
 
         if let Some(manual) = ctx.manual_wake {
-            let mut waking = classified.operator_items.clone();
-            waking.extend(classified.fresh_non_operator.iter().cloned());
-            waking.extend(classified.reoffered_or_retried.iter().cloned());
-            candidate_plan = Some(build_plan(
-                ctx,
-                &classified,
-                PlanSeed {
-                    trigger: TriggerKind::Manual,
-                    waking_items: waking,
-                    retry_attempt: 1,
-                    reoffer_batch_id: None,
-                    alarm_ids: Vec::new(),
-                    alarm_reasons: Vec::new(),
-                    manual_reason: Some(manual.reason.clone()),
-                    ledger_check: LedgerCheckHint::NotNeeded,
-                },
-            ));
+            if manual.source == WakeSource::OtherAgent && limit_reached {
+                held_agent_manual = true;
+            } else {
+                let mut waking = classified.operator_items.clone();
+                waking.extend(classified.fresh_non_operator.iter().cloned());
+                waking.extend(classified.reoffered_or_retried.iter().cloned());
+                let source = if manual.source == WakeSource::OtherAgent && all_other_agents(&waking) {
+                    WakeSource::OtherAgent
+                } else {
+                    WakeSource::Exempt
+                };
+                candidate_plan = Some(build_plan(
+                    ctx,
+                    &classified,
+                    PlanSeed {
+                        trigger: TriggerKind::Manual,
+                        source,
+                        waking_items: waking,
+                        retry_attempt: 1,
+                        reoffer_batch_id: None,
+                        alarm_ids: Vec::new(),
+                        alarm_reasons: Vec::new(),
+                        manual_reason: Some(manual.reason.clone()),
+                        ledger_check: LedgerCheckHint::NotNeeded,
+                    },
+                ));
+            }
         }
 
         if candidate_plan.is_none()
@@ -627,6 +682,7 @@ impl WakeEvaluator {
                     &classified,
                     PlanSeed {
                         trigger: TriggerKind::Retry,
+                        source: WakeSource::Exempt,
                         waking_items: waking,
                         retry_attempt: batch.attempt.saturating_add(1),
                         reoffer_batch_id: None,
@@ -655,6 +711,7 @@ impl WakeEvaluator {
                 &classified,
                 PlanSeed {
                     trigger: TriggerKind::Mailbox,
+                    source: WakeSource::Exempt,
                     waking_items: waking,
                     retry_attempt: 1,
                     reoffer_batch_id: None,
@@ -673,6 +730,11 @@ impl WakeEvaluator {
         {
             let mut waking = classified.fresh_non_operator.clone();
             waking.extend(classified.reoffered_or_retried.iter().cloned());
+            let source = if !waking.is_empty() && all_other_agents(&waking) {
+                WakeSource::OtherAgent
+            } else {
+                WakeSource::Exempt
+            };
             let ledger_check = if waking.iter().any(|item| item.batch_id.is_some()) {
                 LedgerCheckHint::CheckBeforeWriting
             } else {
@@ -683,6 +745,7 @@ impl WakeEvaluator {
                 &classified,
                 PlanSeed {
                     trigger: TriggerKind::Mailbox,
+                    source,
                     waking_items: waking,
                     retry_attempt: 1,
                     reoffer_batch_id: None,
@@ -697,7 +760,7 @@ impl WakeEvaluator {
         if candidate_plan.is_none()
             && let Some(batch) = ctx.latest_batch
             && batch.is_silent_untouched()
-            && ctx.budget_usage.reoffers_today < ctx.spec.wake.max_reoffers_per_day
+            && ctx.wake_usage.reoffers_today < ctx.spec.wake.max_reoffers_per_day
         {
             let reoffer_items: Vec<MailboxItem> = classified
                 .reoffered_or_retried
@@ -714,6 +777,7 @@ impl WakeEvaluator {
                         &classified,
                         PlanSeed {
                             trigger: TriggerKind::Reoffer,
+                            source: WakeSource::Exempt,
                             waking_items: reoffer_items,
                             retry_attempt: 1,
                             reoffer_batch_id: Some(batch.batch_id.clone()),
@@ -749,6 +813,7 @@ impl WakeEvaluator {
                     &classified,
                     PlanSeed {
                         trigger: TriggerKind::Alarm,
+                        source: WakeSource::Exempt,
                         waking_items: Vec::new(),
                         retry_attempt: 1,
                         reoffer_batch_id: None,
@@ -777,6 +842,7 @@ impl WakeEvaluator {
                     &classified,
                     PlanSeed {
                         trigger: TriggerKind::Schedule,
+                        source: WakeSource::Exempt,
                         waking_items: waking,
                         retry_attempt: 1,
                         reoffer_batch_id: None,
@@ -798,6 +864,9 @@ impl WakeEvaluator {
             if let Some(paced_at) = classified.next_paced_at {
                 return WakeDecision::Hold { reason: HoldReason::Paced, retry_at: paced_at };
             }
+            if classified.held_agent_items > 0 || held_agent_manual {
+                return WakeDecision::Hold { reason: HoldReason::AgentWakeLimit, retry_at: ctx.next_local_day_start };
+            }
             return WakeDecision::Sleep { next_check_at };
         };
 
@@ -817,8 +886,17 @@ struct ClassifiedItems {
     passive_items: Vec<MailboxItem>,
     muted_count: usize,
     paced_count: usize,
+    held_agent_items: usize,
     next_paced_at: Option<u64>,
     earliest_deferred_at: Option<u64>,
+}
+
+const fn agent_wake_limit_reached(ctx: &AgentWakeContext<'_>) -> bool {
+    ctx.spec.agent_wakes_per_day > 0 && ctx.wake_usage.agent_wakes_today >= ctx.spec.agent_wakes_per_day
+}
+
+fn all_other_agents(items: &[MailboxItem]) -> bool {
+    items.iter().all(|item| item.peer_role.is_some_and(PeerRole::is_other_agent))
 }
 
 fn classify_pending_items(ctx: &AgentWakeContext<'_>) -> ClassifiedItems {
@@ -829,9 +907,11 @@ fn classify_pending_items(ctx: &AgentWakeContext<'_>) -> ClassifiedItems {
         passive_items: Vec::new(),
         muted_count: 0,
         paced_count: 0,
+        held_agent_items: 0,
         next_paced_at: None,
         earliest_deferred_at: None,
     };
+    let limit_reached = agent_wake_limit_reached(ctx);
 
     for item in ctx.pending_items {
         if item.status != MailboxStatus::Pending {
@@ -878,6 +958,12 @@ fn classify_pending_items(ctx: &AgentWakeContext<'_>) -> ClassifiedItems {
             out.next_paced_at = min_opt(out.next_paced_at, Some(until));
             continue;
         }
+        // Hold fresh messages from other agents at the daily limit so they neither move an event's settle deadline nor
+        // ride along on exempt wakes.
+        if limit_reached && item.peer_role.is_some_and(PeerRole::is_other_agent) {
+            out.held_agent_items = out.held_agent_items.saturating_add(1);
+            continue;
+        }
         out.fresh_non_operator.push(item.clone());
     }
     out
@@ -902,6 +988,7 @@ fn settle_deadline(items: &[MailboxItem], policy: &crate::persistent::WakePolicy
 
 struct PlanSeed {
     trigger: TriggerKind,
+    source: WakeSource,
     waking_items: Vec<MailboxItem>,
     retry_attempt: u32,
     reoffer_batch_id: Option<String>,
@@ -914,6 +1001,7 @@ struct PlanSeed {
 fn build_plan(ctx: &AgentWakeContext<'_>, classified: &ClassifiedItems, seed: PlanSeed) -> WakePlan {
     WakePlan {
         trigger: seed.trigger,
+        source: seed.source,
         waking_items: seed.waking_items,
         passive_items: classified.passive_items.clone(),
         muted_count: classified.muted_count,
@@ -930,18 +1018,6 @@ fn build_plan(ctx: &AgentWakeContext<'_>, classified: &ClassifiedItems, seed: Pl
 }
 
 fn check_backpressure(ctx: &AgentWakeContext<'_>) -> Option<WakeDecision> {
-    if ctx.spec.budget.max_wakes_per_day > 0 && ctx.budget_usage.wakes_today >= ctx.spec.budget.max_wakes_per_day {
-        let next_day = ((ctx.now_epoch_secs / SECONDS_PER_DAY).saturating_add(1)).saturating_mul(SECONDS_PER_DAY);
-        return Some(WakeDecision::Hold { reason: HoldReason::DailyWakeCap, retry_at: next_day });
-    }
-    if ctx.spec.budget.max_writes_per_hour > 0
-        && ctx.budget_usage.writes_this_hour >= ctx.spec.budget.max_writes_per_hour
-    {
-        return Some(WakeDecision::Hold {
-            reason: HoldReason::WriteCapFull,
-            retry_at: ctx.now_epoch_secs.saturating_add(WRITE_CAP_RETRY_SECS),
-        });
-    }
     let jitter = PairwisePacer::deterministic_jitter_secs(&ctx.spec.name);
     match ctx.cooldown_state {
         CooldownState::Ready => {}
@@ -988,16 +1064,20 @@ const fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use proptest::prelude::*;
+
     use super::{
         ActionStatus, AgentAlarm, AgentWakeContext, AlarmStatus, BatchOutcome, CooldownState, HoldReason, ItemClosure,
         LedgerCheckHint, MailboxItem, MailboxPriority, MailboxStatus, ManualWakeRequest, PeerRole, SlotAvailability,
-        TriggerKind, WakeBatchRecord, WakeDecision, WakeEvaluator,
+        TriggerKind, WakeBatchRecord, WakeDecision, WakeEvaluator, WakeSource,
     };
     use crate::pacing::{PacingRecord, PairwisePacer};
     use crate::persistent::{
-        AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, NetworkPolicy, SandboxProfile, ScheduleSpec,
-        SlotMode, SwarmGrants, WakePolicy,
+        AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, SandboxProfile, ScheduleSpec, SlotMode, SwarmGrants,
+        WakePolicy, WakeUsage,
     };
+
+    const NEXT_DAY: u64 = 86_400;
 
     fn test_spec() -> ArchonSpec {
         ArchonSpec {
@@ -1010,7 +1090,7 @@ mod tests {
             grants: SwarmGrants::empty(),
             schedule: Some(ScheduleSpec { every_minutes: Some(120), daily_hours: Vec::new() }),
             wake: WakePolicy::default(),
-            budget: AgentBudget::default(),
+            agent_wakes_per_day: 20,
         }
     }
 
@@ -1055,9 +1135,10 @@ mod tests {
             latest_batch: None,
             slot_availability: SlotAvailability::Open,
             cooldown_state: CooldownState::Ready,
-            budget_usage: BudgetUsage::default(),
+            wake_usage: WakeUsage::default(),
             manual_wake: None,
             now_epoch_secs: now,
+            next_local_day_start: NEXT_DAY,
         }
     }
 
@@ -1195,6 +1276,7 @@ mod tests {
             batch_id: "batch-1".to_owned(),
             agent_name: "delvetown".to_owned(),
             trigger_kind: TriggerKind::Mailbox,
+            source: WakeSource::OtherAgent,
             fired_at: 2_000,
             finished_at: Some(2_010),
             outcome: BatchOutcome::RateLimited,
@@ -1239,6 +1321,7 @@ mod tests {
             batch_id: "batch-1".to_owned(),
             agent_name: "delvetown".to_owned(),
             trigger_kind: TriggerKind::Mailbox,
+            source: WakeSource::OtherAgent,
             fired_at: 2_000,
             finished_at: Some(2_050),
             outcome: BatchOutcome::Silent,
@@ -1265,7 +1348,7 @@ mod tests {
         let past_window = WakeEvaluator::evaluate(&ctx);
 
         ctx.now_epoch_secs = 4_700;
-        ctx.budget_usage.reoffers_today = spec.wake.max_reoffers_per_day;
+        ctx.wake_usage.reoffers_today = spec.wake.max_reoffers_per_day;
         let cap_hit = WakeEvaluator::evaluate(&ctx);
 
         // Assert
@@ -1313,49 +1396,56 @@ mod tests {
     }
 
     #[test]
-    fn backpressure_holds_on_caps_cooldowns_and_full_slots_with_jitter() {
+    fn backpressure_holds_on_agent_wake_limit_cooldowns_and_full_slots_with_jitter() {
         // Setup
         let spec = test_spec();
-        let items = [waking_item("mbx-1", "xarillian", PeerRole::Operator, "thr-1", 10_000)];
+        let agent_items = [waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 10_000)];
+        let op_items = [waking_item("mbx-op", "xarillian", PeerRole::Operator, "thr-1", 10_000)];
         let quiet = BTreeSet::new();
         let jitter = PairwisePacer::deterministic_jitter_secs(&spec.name);
 
         // Execute
-        let mut cap_ctx = base_ctx(&spec, &items, &quiet, 10_000);
-        cap_ctx.budget_usage.wakes_today = spec.budget.max_wakes_per_day;
-        let daily_cap = WakeEvaluator::evaluate(&cap_ctx);
+        let mut under_limit = base_ctx(&spec, &agent_items, &quiet, 10_600);
+        under_limit.wake_usage.agent_wakes_today = 19;
+        let allowed_19 = WakeEvaluator::evaluate(&under_limit);
 
-        let mut write_ctx = base_ctx(&spec, &items, &quiet, 10_000);
-        write_ctx.budget_usage.writes_this_hour = spec.budget.max_writes_per_hour;
-        let write_cap = WakeEvaluator::evaluate(&write_ctx);
+        let mut at_limit = base_ctx(&spec, &agent_items, &quiet, 10_600);
+        at_limit.wake_usage.agent_wakes_today = 20;
+        let held_20 = WakeEvaluator::evaluate(&at_limit);
 
-        let mut harness_ctx = base_ctx(&spec, &items, &quiet, 10_000);
+        let mut unlimited_spec = spec.clone();
+        unlimited_spec.agent_wakes_per_day = 0;
+        let mut unlimited_ctx = base_ctx(&unlimited_spec, &agent_items, &quiet, 10_600);
+        unlimited_ctx.wake_usage.agent_wakes_today = 500;
+        let allowed_unlimited = WakeEvaluator::evaluate(&unlimited_ctx);
+
+        let mut harness_ctx = base_ctx(&spec, &op_items, &quiet, 10_000);
         harness_ctx.cooldown_state = CooldownState::HarnessCooling { until: 10_500 };
         let harness_cool = WakeEvaluator::evaluate(&harness_ctx);
 
-        let mut model_ctx = base_ctx(&spec, &items, &quiet, 10_000);
+        let mut model_ctx = base_ctx(&spec, &op_items, &quiet, 10_000);
         model_ctx.cooldown_state = CooldownState::ModelCooling { until: 10_600 };
         let model_cool = WakeEvaluator::evaluate(&model_ctx);
 
-        let mut slot_ctx = base_ctx(&spec, &items, &quiet, 10_000);
+        let mut slot_ctx = base_ctx(&spec, &op_items, &quiet, 10_000);
         slot_ctx.slot_availability = SlotAvailability::Full { retry_at: 10_200 };
         let slot_full = WakeEvaluator::evaluate(&slot_ctx);
 
         let mut slotless_spec = spec.clone();
         slotless_spec.slot_mode = SlotMode::Slotless;
-        let mut slotless_ctx = base_ctx(&slotless_spec, &items, &quiet, 10_000);
+        let mut slotless_ctx = base_ctx(&slotless_spec, &op_items, &quiet, 10_000);
         slotless_ctx.slot_availability = SlotAvailability::Full { retry_at: 10_200 };
         let slotless_wake = WakeEvaluator::evaluate(&slotless_ctx);
 
         // Assert
-        assert_eq!(daily_cap, WakeDecision::Hold { reason: HoldReason::DailyWakeCap, retry_at: 86_400 });
-        assert_eq!(write_cap, WakeDecision::Hold { reason: HoldReason::WriteCapFull, retry_at: 10_300 });
+        assert!(matches!(allowed_19, WakeDecision::Wake(plan) if plan.source == WakeSource::OtherAgent));
+        assert_eq!(held_20, WakeDecision::Hold { reason: HoldReason::AgentWakeLimit, retry_at: NEXT_DAY });
+        assert!(matches!(allowed_unlimited, WakeDecision::Wake(plan) if plan.source == WakeSource::OtherAgent));
         assert_eq!(harness_cool, WakeDecision::Hold { reason: HoldReason::HarnessCooling, retry_at: 10_500 + jitter });
         assert_eq!(model_cool, WakeDecision::Hold { reason: HoldReason::ModelCooling, retry_at: 10_600 + jitter });
         assert_eq!(slot_full, WakeDecision::Hold { reason: HoldReason::SlotUnavailable, retry_at: 10_200 + jitter });
-        assert!(matches!(slotless_wake, WakeDecision::Wake(_)));
-        assert!(HoldReason::DailyWakeCap.is_refusal());
-        assert!(HoldReason::WriteCapFull.is_refusal());
+        assert!(matches!(slotless_wake, WakeDecision::Wake(plan) if plan.source == WakeSource::Exempt));
+        assert!(HoldReason::AgentWakeLimit.is_refusal());
         assert!(HoldReason::HarnessCooling.is_refusal());
         assert!(HoldReason::ModelCooling.is_refusal());
         assert!(HoldReason::SlotUnavailable.is_refusal());
@@ -1365,12 +1455,161 @@ mod tests {
     }
 
     #[test]
+    fn operator_event_and_schedule_wake_at_limit_without_carrying_held_agent_messages() {
+        // Setup
+        let spec = test_spec();
+        let quiet = BTreeSet::new();
+        let held_agent = waking_item("mbx-agent", "peer-a", PeerRole::Archon, "thr-a", 1_000);
+        let op = waking_item("mbx-op", "xarillian", PeerRole::Operator, "thr-op", 1_200);
+        let event = waking_item("mbx-evt", "memory", PeerRole::System, "thr-evt", 1_200);
+        let full = WakeUsage { agent_wakes_today: 20, reoffers_today: 0 };
+
+        // Execute
+        let op_items = [held_agent.clone(), op];
+        let mut op_ctx = base_ctx(&spec, &op_items, &quiet, 1_200);
+        op_ctx.wake_usage = full;
+        let op_decision = WakeEvaluator::evaluate(&op_ctx);
+
+        let evt_items = [held_agent.clone(), event];
+        let mut evt_ctx = base_ctx(&spec, &evt_items, &quiet, 1_800);
+        evt_ctx.wake_usage = full;
+        let evt_decision = WakeEvaluator::evaluate(&evt_ctx);
+
+        let sched_items = [held_agent];
+        let mut sched_ctx = base_ctx(&spec, &sched_items, &quiet, 2_000);
+        sched_ctx.wake_usage = full;
+        sched_ctx.schedule_next_due_at = Some(2_000);
+        let sched_decision = WakeEvaluator::evaluate(&sched_ctx);
+
+        // Assert
+        let WakeDecision::Wake(op_plan) = op_decision else { panic!("expected operator wake: {op_decision:?}") };
+        assert_eq!(op_plan.source, WakeSource::Exempt);
+        assert_eq!(op_plan.waking_items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["mbx-op"]);
+
+        let WakeDecision::Wake(evt_plan) = evt_decision else { panic!("expected event wake: {evt_decision:?}") };
+        assert_eq!(evt_plan.source, WakeSource::Exempt);
+        assert_eq!(evt_plan.waking_items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["mbx-evt"]);
+
+        let WakeDecision::Wake(sched_plan) = sched_decision else {
+            panic!("expected schedule wake: {sched_decision:?}");
+        };
+        assert_eq!(sched_plan.trigger, TriggerKind::Schedule);
+        assert_eq!(sched_plan.source, WakeSource::Exempt);
+        assert!(sched_plan.waking_items.is_empty());
+    }
+
+    #[test]
+    fn retry_reoffer_alarm_and_operator_manual_still_wake_at_limit_while_agent_manual_holds() {
+        // Setup
+        let spec = test_spec();
+        let quiet = BTreeSet::new();
+        let full = WakeUsage { agent_wakes_today: 20, reoffers_today: 0 };
+
+        let mut failed_item = waking_item("mbx-fail", "peer-a", PeerRole::Archon, "thr-1", 1_000);
+        failed_item.batch_id = Some("b-fail".to_owned());
+        let failed_batch = WakeBatchRecord {
+            batch_id: "b-fail".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            trigger_kind: TriggerKind::Mailbox,
+            source: WakeSource::OtherAgent,
+            fired_at: 1_000,
+            finished_at: Some(1_010),
+            outcome: BatchOutcome::Failed,
+            attempt: 1,
+            answered_count: 0,
+            dismissed_count: 0,
+            untouched_count: 1,
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            output_tokens: 0,
+            cost_microusd: 0,
+            error_text: Some("stalled".to_owned()),
+        };
+
+        let mut silent_item = waking_item("mbx-silent", "peer-a", PeerRole::Archon, "thr-2", 1_000);
+        silent_item.batch_id = Some("b-silent".to_owned());
+        let silent_batch = WakeBatchRecord {
+            batch_id: "b-silent".to_owned(),
+            outcome: BatchOutcome::Silent,
+            error_text: None,
+            ..failed_batch.clone()
+        };
+
+        let alarm = AgentAlarm {
+            id: "alm-1".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            fire_at: 2_000,
+            reason: "check".to_owned(),
+            created_by: "delvetown".to_owned(),
+            status: AlarmStatus::Pending,
+            created_at: 1_000,
+        };
+        let agent_manual = ManualWakeRequest { reason: "from archon".to_owned(), source: WakeSource::OtherAgent };
+        let op_manual = ManualWakeRequest { reason: "from operator".to_owned(), source: WakeSource::Exempt };
+
+        // Execute
+        let retry_items = [failed_item];
+        let mut retry_ctx = base_ctx(&spec, &retry_items, &quiet, 1_310);
+        retry_ctx.latest_batch = Some(&failed_batch);
+        retry_ctx.wake_usage = full;
+        let retry_decision = WakeEvaluator::evaluate(&retry_ctx);
+
+        let reoffer_items = [silent_item];
+        let mut reoffer_ctx = base_ctx(&spec, &reoffer_items, &quiet, 3_700);
+        reoffer_ctx.latest_batch = Some(&silent_batch);
+        reoffer_ctx.wake_usage = full;
+        let reoffer_decision = WakeEvaluator::evaluate(&reoffer_ctx);
+
+        let alarms = [alarm];
+        let mut alarm_ctx = base_ctx(&spec, &[], &quiet, 2_000);
+        alarm_ctx.pending_alarms = &alarms;
+        alarm_ctx.wake_usage = full;
+        let alarm_decision = WakeEvaluator::evaluate(&alarm_ctx);
+
+        let mut agent_manual_ctx = base_ctx(&spec, &[], &quiet, 2_000);
+        agent_manual_ctx.manual_wake = Some(&agent_manual);
+        agent_manual_ctx.wake_usage = full;
+        let agent_manual_decision = WakeEvaluator::evaluate(&agent_manual_ctx);
+
+        let mut op_manual_ctx = base_ctx(&spec, &[], &quiet, 2_000);
+        op_manual_ctx.manual_wake = Some(&op_manual);
+        op_manual_ctx.wake_usage = full;
+        let op_manual_decision = WakeEvaluator::evaluate(&op_manual_ctx);
+
+        // Assert
+        assert!(matches!(
+            retry_decision,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Retry
+                && plan.source == WakeSource::Exempt
+                && plan.waking_items.len() == 1
+        ));
+        assert!(matches!(
+            reoffer_decision,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Reoffer
+                && plan.source == WakeSource::Exempt
+                && plan.waking_items.len() == 1
+        ));
+        assert!(matches!(
+            alarm_decision,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Alarm && plan.source == WakeSource::Exempt
+        ));
+        assert_eq!(
+            agent_manual_decision,
+            WakeDecision::Hold { reason: HoldReason::AgentWakeLimit, retry_at: NEXT_DAY }
+        );
+        assert!(matches!(
+            op_manual_decision,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Manual && plan.source == WakeSource::Exempt
+        ));
+    }
+
+    #[test]
     fn manual_wake_bypasses_settle_and_carries_reason() {
         // Setup
         let spec = test_spec();
         let items = [waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 10_000)];
         let quiet = BTreeSet::new();
-        let manual = ManualWakeRequest { reason: "operator requested check".to_owned() };
+        let manual = ManualWakeRequest { reason: "operator requested check".to_owned(), source: WakeSource::Exempt };
         let mut ctx = base_ctx(&spec, &items, &quiet, 10_005);
         ctx.manual_wake = Some(&manual);
 
@@ -1382,8 +1621,176 @@ mod tests {
             panic!("expected manual wake, got {decision:?}");
         };
         assert_eq!(plan.trigger, TriggerKind::Manual);
+        assert_eq!(plan.source, WakeSource::Exempt);
         assert_eq!(plan.manual_reason.as_deref(), Some("operator requested check"));
         assert_eq!(plan.waking_items.len(), 1);
+    }
+
+    #[test]
+    fn manual_wake_from_other_agent_is_exempt_when_carrying_operator_or_event_item() {
+        // Setup
+        let spec = test_spec();
+        let quiet = BTreeSet::new();
+        let agent_manual = ManualWakeRequest { reason: "from archon".to_owned(), source: WakeSource::OtherAgent };
+
+        // Execute
+        let mut empty_ctx = base_ctx(&spec, &[], &quiet, 10_000);
+        empty_ctx.manual_wake = Some(&agent_manual);
+        let empty = WakeEvaluator::evaluate(&empty_ctx);
+
+        let agent_items = [waking_item("m-agent", "peer-a", PeerRole::Archon, "t-1", 10_000)];
+        let mut agent_ctx = base_ctx(&spec, &agent_items, &quiet, 10_000);
+        agent_ctx.manual_wake = Some(&agent_manual);
+        let only_agent = WakeEvaluator::evaluate(&agent_ctx);
+
+        let op_items = [waking_item("m-op", "xarillian", PeerRole::Operator, "t-2", 10_000)];
+        let mut op_ctx = base_ctx(&spec, &op_items, &quiet, 10_000);
+        op_ctx.manual_wake = Some(&agent_manual);
+        let with_operator = WakeEvaluator::evaluate(&op_ctx);
+
+        let evt_items = [
+            waking_item("m-agent", "peer-a", PeerRole::Archon, "t-1", 10_000),
+            waking_item("m-evt", "memory", PeerRole::System, "t-3", 10_000),
+        ];
+        let mut evt_ctx = base_ctx(&spec, &evt_items, &quiet, 10_000);
+        evt_ctx.manual_wake = Some(&agent_manual);
+        let with_event = WakeEvaluator::evaluate(&evt_ctx);
+
+        // Assert
+        assert!(matches!(
+            empty,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Manual && plan.source == WakeSource::OtherAgent
+        ));
+        assert!(matches!(
+            only_agent,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Manual && plan.source == WakeSource::OtherAgent
+        ));
+        assert!(matches!(
+            with_operator,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Manual && plan.source == WakeSource::Exempt
+        ));
+        assert!(matches!(
+            with_event,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Manual && plan.source == WakeSource::Exempt
+        ));
+    }
+
+    fn peer_role_strategy() -> impl Strategy<Value = PeerRole> {
+        prop::sample::select(vec![
+            PeerRole::Operator,
+            PeerRole::Servitor,
+            PeerRole::Aeon,
+            PeerRole::Archon,
+            PeerRole::Bridge,
+            PeerRole::System,
+            PeerRole::Unknown,
+        ])
+    }
+
+    proptest! {
+        #[test]
+        fn combined_wake_states_never_carry_fresh_agent_mail_at_limit_and_count_only_pure_agent_wakes(
+            roles in prop::collection::vec(peer_role_strategy(), 0..=10),
+            failed_roles in prop::collection::vec(peer_role_strategy(), 0..=4),
+            limit in prop_oneof![Just(0_u32), 1_u32..=25],
+            offset in -5_i32..=5,
+            manual_choice in prop::sample::select(vec![None, Some(WakeSource::Exempt), Some(WakeSource::OtherAgent)]),
+            schedule_due in any::<bool>(),
+            alarm_due in any::<bool>(),
+        ) {
+            // Setup
+            let mut spec = test_spec();
+            spec.agent_wakes_per_day = limit;
+            let agent_wakes_today = if limit == 0 {
+                offset.unsigned_abs()
+            } else {
+                u32::try_from((i64::from(limit) + i64::from(offset)).max(0)).expect("non-negative")
+            };
+            let limit_reached = limit > 0 && agent_wakes_today >= limit;
+            let quiet = BTreeSet::new();
+            let now = 10_000_u64;
+
+            let mut items: Vec<MailboxItem> = roles
+                .iter()
+                .enumerate()
+                .map(|(i, &role)| waking_item(&format!("m-{i}"), &format!("peer-{i}"), role, &format!("t-{i}"), 1_000))
+                .collect();
+            let has_failed_items = !failed_roles.is_empty();
+            for (i, &role) in failed_roles.iter().enumerate() {
+                let mut item =
+                    waking_item(&format!("f-{i}"), &format!("fpeer-{i}"), role, &format!("ft-{i}"), 1_000);
+                item.batch_id = Some("b-fail".to_owned());
+                items.push(item);
+            }
+            let failed_batch = WakeBatchRecord {
+                batch_id: "b-fail".to_owned(),
+                agent_name: "delvetown".to_owned(),
+                trigger_kind: TriggerKind::Mailbox,
+                source: WakeSource::OtherAgent,
+                fired_at: 1_000,
+                finished_at: Some(1_010),
+                outcome: BatchOutcome::Failed,
+                attempt: 1,
+                answered_count: 0,
+                dismissed_count: 0,
+                untouched_count: u32::try_from(failed_roles.len()).expect("len"),
+                input_tokens: 0,
+                cache_read_tokens: 0,
+                output_tokens: 0,
+                cost_microusd: 0,
+                error_text: Some("failed".to_owned()),
+            };
+            let alarm = AgentAlarm {
+                id: "alm-1".to_owned(),
+                agent_name: "delvetown".to_owned(),
+                fire_at: now,
+                reason: "check".to_owned(),
+                created_by: "delvetown".to_owned(),
+                status: AlarmStatus::Pending,
+                created_at: 1_000,
+            };
+            let alarms: Vec<AgentAlarm> = if alarm_due { vec![alarm] } else { Vec::new() };
+            let manual = manual_choice.map(|source| ManualWakeRequest { reason: "req".to_owned(), source });
+            let has_exempt_fresh = roles.iter().any(|role| !role.is_other_agent());
+            let must_wake = has_exempt_fresh
+                || schedule_due
+                || alarm_due
+                || has_failed_items
+                || manual_choice == Some(WakeSource::Exempt);
+
+            let mut ctx = base_ctx(&spec, &items, &quiet, now);
+            ctx.wake_usage = WakeUsage { agent_wakes_today, reoffers_today: 0 };
+            ctx.manual_wake = manual.as_ref();
+            ctx.schedule_next_due_at = schedule_due.then_some(now);
+            ctx.pending_alarms = &alarms;
+            ctx.latest_batch = has_failed_items.then_some(&failed_batch);
+
+            // Execute
+            let decision = WakeEvaluator::evaluate(&ctx);
+
+            // Assert
+            if must_wake {
+                prop_assert!(matches!(decision, WakeDecision::Wake(_)), "expected wake, got {decision:?}");
+            }
+            if let WakeDecision::Wake(plan) = decision {
+                if limit_reached {
+                    prop_assert!(
+                        plan.waking_items
+                            .iter()
+                            .filter(|item| item.batch_id.is_none())
+                            .all(|item| !item.peer_role.is_some_and(PeerRole::is_other_agent)),
+                        "fresh agent message leaked at limit: {plan:?}"
+                    );
+                }
+                if plan.source == WakeSource::OtherAgent {
+                    prop_assert!(matches!(plan.trigger, TriggerKind::Mailbox | TriggerKind::Manual));
+                    prop_assert!(
+                        plan.waking_items.iter().all(|item| item.peer_role.is_some_and(PeerRole::is_other_agent)),
+                        "non-agent item counted as OtherAgent: {plan:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1448,10 +1855,17 @@ mod tests {
         assert_eq!(PeerRole::parse_lossy("bridge"), PeerRole::Bridge);
         assert_eq!(PeerRole::parse_lossy("unknown"), PeerRole::Unknown);
 
+        for source in [WakeSource::OtherAgent, WakeSource::Exempt] {
+            assert_eq!(WakeSource::parse(source.as_str()).expect("parse"), source);
+            assert_eq!(source.to_string(), source.as_str());
+        }
+        assert!(WakeSource::parse("system").is_err());
+
         let clean_batch = WakeBatchRecord {
             batch_id: "b-0".to_owned(),
             agent_name: "a".to_owned(),
             trigger_kind: TriggerKind::Mailbox,
+            source: WakeSource::Exempt,
             fired_at: 100,
             finished_at: Some(110),
             outcome: BatchOutcome::Completed,
@@ -1467,28 +1881,8 @@ mod tests {
         };
         assert!(!clean_batch.is_silent_untouched());
 
-        // Write cap 0 disables write-cap backpressure even when writes_this_hour > 0.
-        let mut unlimited_spec = test_spec();
-        unlimited_spec.budget.max_writes_per_hour = 0;
-        let op_item = waking_item("m-op", "xarillian", PeerRole::Operator, "thr-1", 100);
-        let ctx_unlimited = AgentWakeContext {
-            spec: &unlimited_spec,
-            agent_state: ArchonState::Sleeping,
-            pending_items: &[op_item],
-            schedule_next_due_at: None,
-            pending_alarms: &[],
-            pacing_records: &[],
-            muted_peers: &BTreeSet::new(),
-            latest_batch: None,
-            slot_availability: SlotAvailability::Open,
-            cooldown_state: CooldownState::Ready,
-            budget_usage: BudgetUsage { writes_this_hour: 50, ..BudgetUsage::default() },
-            manual_wake: None,
-            now_epoch_secs: 100,
-        };
-        assert!(matches!(WakeEvaluator::evaluate(&ctx_unlimited), WakeDecision::Wake(_)));
-
         // Retried operator item is not blocked by pairwise pacing, whereas a retried peer item is.
+        let unlimited_spec = ArchonSpec { agent_wakes_per_day: 0, ..test_spec() };
         let mut retried_op = waking_item("m-rop", "xarillian", PeerRole::Operator, "thr-1", 100);
         retried_op.batch_id = Some("b-fail".to_owned());
         let failed_batch = WakeBatchRecord {
@@ -1507,11 +1901,20 @@ mod tests {
             next_wake_at: 9_999,
         };
         let ctx_retry_op = AgentWakeContext {
+            spec: &unlimited_spec,
+            agent_state: ArchonState::Sleeping,
             pending_items: &[retried_op],
+            schedule_next_due_at: None,
+            pending_alarms: &[],
             pacing_records: &[pacing],
+            muted_peers: &BTreeSet::new(),
             latest_batch: Some(&failed_batch),
+            slot_availability: SlotAvailability::Open,
+            cooldown_state: CooldownState::Ready,
+            wake_usage: WakeUsage::default(),
+            manual_wake: None,
             now_epoch_secs: 500,
-            ..ctx_unlimited
+            next_local_day_start: NEXT_DAY,
         };
         assert!(matches!(WakeEvaluator::evaluate(&ctx_retry_op), WakeDecision::Wake(_)));
         assert!(ActionStatus::parse("queued").is_err());
@@ -1525,11 +1928,12 @@ mod tests {
     fn reoffer_filters_already_reoffered_items_unlimited_wakes_never_hold_and_min_opt_picks_earliest() {
         // Setup: silent batch with one item at reoffer_count = 0 and one already reoffered (reoffer_count = 1).
         let mut spec = test_spec();
-        spec.budget.max_wakes_per_day = 0;
+        spec.agent_wakes_per_day = 0;
         let silent_batch = WakeBatchRecord {
             batch_id: "b-silent".to_owned(),
             agent_name: "delvetown".to_owned(),
             trigger_kind: TriggerKind::Mailbox,
+            source: WakeSource::OtherAgent,
             fired_at: 1_000,
             finished_at: Some(1_020),
             outcome: BatchOutcome::Silent,
@@ -1570,9 +1974,10 @@ mod tests {
             latest_batch: Some(&silent_batch),
             slot_availability: SlotAvailability::Open,
             cooldown_state: CooldownState::Ready,
-            budget_usage: BudgetUsage { wakes_today: 50, ..BudgetUsage::default() },
+            wake_usage: WakeUsage { agent_wakes_today: 50, reoffers_today: 0 },
             manual_wake: None,
             now_epoch_secs: due_at - 10,
+            next_local_day_start: NEXT_DAY,
         });
         let at_reoffer = WakeEvaluator::evaluate(&AgentWakeContext {
             spec: &spec,
@@ -1585,9 +1990,10 @@ mod tests {
             latest_batch: Some(&silent_batch),
             slot_availability: SlotAvailability::Open,
             cooldown_state: CooldownState::Ready,
-            budget_usage: BudgetUsage { wakes_today: 50, ..BudgetUsage::default() },
+            wake_usage: WakeUsage { agent_wakes_today: 50, reoffers_today: 0 },
             manual_wake: None,
             now_epoch_secs: due_at,
+            next_local_day_start: NEXT_DAY,
         });
         let after_window = WakeEvaluator::evaluate(&AgentWakeContext {
             spec: &spec,
@@ -1600,9 +2006,10 @@ mod tests {
             latest_batch: Some(&silent_batch),
             slot_availability: SlotAvailability::Open,
             cooldown_state: CooldownState::Ready,
-            budget_usage: BudgetUsage::default(),
+            wake_usage: WakeUsage::default(),
             manual_wake: None,
             now_epoch_secs: 1_000 + spec.wake.reoffer_window_secs + 1,
+            next_local_day_start: NEXT_DAY,
         });
 
         // Execute 2: item with reoffer_count = 2 from an older batch stays gated out of fresh mailbox wakes.
@@ -1617,9 +2024,10 @@ mod tests {
             latest_batch: Some(&silent_batch),
             slot_availability: SlotAvailability::Open,
             cooldown_state: CooldownState::Ready,
-            budget_usage: BudgetUsage::default(),
+            wake_usage: WakeUsage::default(),
             manual_wake: None,
             now_epoch_secs: 50_000,
+            next_local_day_start: NEXT_DAY,
         });
 
         // Execute 3: two future wake times (alarm at 5_300, schedule at 5_100) pick the earlier one (5_100).
@@ -1643,15 +2051,16 @@ mod tests {
             latest_batch: None,
             slot_availability: SlotAvailability::Open,
             cooldown_state: CooldownState::Ready,
-            budget_usage: BudgetUsage::default(),
+            wake_usage: WakeUsage::default(),
             manual_wake: None,
             now_epoch_secs: 5_000,
+            next_local_day_start: NEXT_DAY,
         });
 
         // Assert
         assert_eq!(before_reoffer, WakeDecision::Sleep { next_check_at: Some(due_at) });
         let WakeDecision::Wake(plan) = at_reoffer else {
-            panic!("expected reoffer wake even when max_wakes_per_day = 0, got {at_reoffer:?}");
+            panic!("expected reoffer wake even when agent_wakes_per_day = 0, got {at_reoffer:?}");
         };
         assert_eq!(plan.trigger, TriggerKind::Reoffer);
         assert_eq!(plan.waking_items.len(), 1, "already-reoffered item must not be reoffered again");
