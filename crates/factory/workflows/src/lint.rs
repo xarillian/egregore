@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use egregore_factory_rules::config::{LintResult, LintRun, LintThresholds, ProjectConfig};
+use egregore_factory_rules::config::{LintResult, LintRun, LintThresholds, ProjectConfig, ReviewRuns};
 use egregore_factory_rules::diff::ChangeDiff;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::guardrails::covers;
@@ -163,6 +163,18 @@ fn judged_lines(judgement: &LintJudgement, fallback_cause: Option<&str>) -> Vec<
 
 fn verdict_line(verdict: &LintVerdict) -> String {
     badged_line(&verdict.result.as_str().to_uppercase(), &verdict.name, &verdict.detail())
+}
+
+/// Returns whether something starts the project's `Lints` job, which is part of the review workflow. A project whose
+/// review triage runs in CI has the job wherever it keeps the workflow. Where the daemon must start the workflow, it
+/// does so only for review triage in CI.
+///
+/// # Errors
+///
+/// Returns an error if the checkout's CI file cannot be read.
+pub(crate) fn has_lints_job(config: &ProjectConfig, repo_path: &Path) -> Result<bool> {
+    let forge = config.forge.kind;
+    Ok(config.review.runs == ReviewRuns::Ci || (!forge.dispatches_triage() && forge.has_review_workflow(repo_path)?))
 }
 
 /// Judges the diff from the merge base of `base` (the manifest's `default_branch` when `None`) and `HEAD` to the
@@ -340,6 +352,10 @@ mod tests {
     }
 
     impl GitInspector for FakeGit {
+        fn check_out_tip(&self, _: &Path, _: &Path, _: &str, _: &str) -> Result<()> {
+            Err(Error::Git("lints never check out the default branch".to_owned()))
+        }
+
         fn fetch_pr_refs(&self, _: &Path, _: &str, _: u64) -> Result<()> {
             Err(Error::Git("lints never fetch pull request refs".to_owned()))
         }

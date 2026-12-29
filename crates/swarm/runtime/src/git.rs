@@ -1,14 +1,21 @@
 //! Local git CLI and project rule-command adapters implementing [`GitInspector`] and [`RuleRunner`].
 
+use std::fs::{self, File};
 use std::io::Write as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use egregore_config::config::ForgeKind;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::git::ChangeDiff;
 use egregore_contracts::git::{CommitMessage, GitInspector, RuleRunner};
 use egregore_contracts::git::{HoldReason, parse_rule_command_output};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group};
+
+use crate::logged_command::exit_by;
 
 /// Executes `git` commands against a local checkout.
 #[derive(Debug, Clone, Default)]
@@ -30,35 +37,47 @@ impl LocalGit {
         self.credential_helper = Some(helper.into());
         self
     }
+
+    /// Fetches `refspecs` from `origin` without storing credentials.
+    fn fetch(&self, repo_path: &Path, refspecs: &[&str]) -> Result<()> {
+        let helper = self.credential_helper.as_deref().unwrap_or("!gh auth git-credential");
+        let helper = format!("credential.helper={helper}");
+        let credentials: &[&str] = match self.forge {
+            ForgeKind::GitHub => &["-c", "credential.helper=", "-c", &helper],
+            ForgeKind::GitLab | ForgeKind::Forgejo => &[],
+        };
+        let fetch = ["fetch", "--quiet", "--no-tags", "origin"];
+        run_git(repo_path, &[credentials, &fetch, refspecs].concat()).map(drop)
+    }
 }
 
 impl GitInspector for LocalGit {
+    fn check_out_tip(&self, clone: &Path, repo_path: &Path, branch: &str, tip: &str) -> Result<()> {
+        if !clone.join(".git").exists() {
+            fs::create_dir_all(clone)?;
+            run_git(clone, &["init", "--quiet", "--template="])?;
+        }
+        let git_dir = clone.join(".git");
+        remove_stale_locks(&git_dir)?;
+        remove_stale_ref_locks(&git_dir.join("refs"))?;
+        run_git(clone, &["config", "core.hooksPath", "/dev/null"])?;
+        run_git(clone, &["config", "remote.origin.url", &origin_url(repo_path)?])?;
+        copy_transport_settings(repo_path, clone)?;
+        self.fetch(clone, &[&format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")])?;
+        if !run_git(clone, &["branch", "--remotes", "--contains", tip])?.contains(&format!("origin/{branch}")) {
+            return Err(Error::Git(format!("`{branch}` on origin does not hold {tip}")));
+        }
+        run_git(clone, &["checkout", "--quiet", "--force", "--detach", tip])?;
+        run_git(clone, &["clean", "--quiet", "-ffd"]).map(drop)
+    }
+
     fn fetch_pr_refs(&self, repo_path: &Path, base_ref: &str, pr_number: u64) -> Result<()> {
         let base_refspec = format!("+refs/heads/{base_ref}:refs/triage/base");
         let head_refspec = match self.forge {
             ForgeKind::GitHub | ForgeKind::Forgejo => format!("+refs/pull/{pr_number}/head:refs/triage/head"),
             ForgeKind::GitLab => format!("+refs/merge-requests/{pr_number}/head:refs/triage/head"),
         };
-        let helper_arg =
-            format!("credential.helper={}", self.credential_helper.as_deref().unwrap_or("!gh auth git-credential"));
-        let args: Vec<&str> = match self.forge {
-            ForgeKind::GitHub => vec![
-                "-c",
-                "credential.helper=",
-                "-c",
-                &helper_arg,
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "origin",
-                &base_refspec,
-                &head_refspec,
-            ],
-            ForgeKind::GitLab | ForgeKind::Forgejo => {
-                vec!["fetch", "--quiet", "--no-tags", "origin", &base_refspec, &head_refspec]
-            }
-        };
-        run_git(repo_path, &args).map(drop)
+        self.fetch(repo_path, &[&base_refspec, &head_refspec])
     }
 
     fn merge_base(&self, repo_path: &Path, base_sha: &str, head_sha: &str) -> Result<String> {
@@ -119,6 +138,54 @@ impl GitInspector for LocalGit {
     }
 }
 
+/// Names the settings by which a checkout reaches its remote.
+const TRANSPORT_SETTINGS: &str = r"^(credential|http)\.|^core\.(sshcommand|askpass)$|^ssh\.variant$";
+
+/// Gives `clone` the transport settings of the checkout at `repo_path`, and drops those the checkout no longer has. They
+/// go in an included file of their own, so the clone takes no other setting, such as a hook.
+fn copy_transport_settings(repo_path: &Path, clone: &Path) -> Result<()> {
+    let query = ["config", "--local", "--includes", "--null", "--get-regexp", TRANSPORT_SETTINGS];
+    let found = git_output(repo_path, &query)?;
+    // Git exits with 1 when no setting matches.
+    if !found.status.success() && found.status.code() != Some(1) {
+        return Err(Error::Git(format!("read transport settings: {}", String::from_utf8_lossy(&found.stderr).trim())));
+    }
+    let copied = clone.join(".git/transport");
+    fs::write(&copied, "")?;
+    let copied = copied.to_string_lossy();
+    for setting in String::from_utf8_lossy(&found.stdout).split_terminator('\0') {
+        // Git prints a setting without a value, which means true, as the key alone.
+        let (key, value) = setting.split_once('\n').unwrap_or((setting, "true"));
+        run_git(clone, &["config", "--file", &copied, "--add", key, value])?;
+    }
+    run_git(clone, &["config", "include.path", "transport"]).map(drop)
+}
+
+/// Removes the locks directly in `dir` that a git process killed in a private clone leaves behind, since no other
+/// process uses the clone.
+fn remove_stale_locks(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "lock") {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes stale locks as [`remove_stale_locks`] does, from `refs` and every folder in it. Git forbids a ref whose name
+/// ends in `.lock`, so no ref is lost.
+fn remove_stale_ref_locks(refs: &Path) -> Result<()> {
+    remove_stale_locks(refs)?;
+    for entry in fs::read_dir(refs)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_stale_ref_locks(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// `git log` arguments printing each commit as abbreviated SHA, newline, and body, NUL-separated.
 pub(crate) const COMMIT_LOG_FORMAT: [&str; 2] = ["-z", "--format=%h%n%B"];
 
@@ -159,31 +226,90 @@ fn split_generated(repo_path: &Path, attr_source: &str, revisions: &[&str]) -> R
     Ok(ChangeDiff { authored, generated })
 }
 
+/// Returns the program that `cmd` names and the command that judges the change from `base` to `head`, or `None` when
+/// the project has no rule command.
+fn rule_command<'a>(repo_path: &Path, cmd: &'a [String], base: &str, head: &str) -> Option<(&'a str, Command)> {
+    let (program, args) = cmd.split_first()?;
+    let mut command = Command::new(program);
+    command.args(args).arg(base).arg(head).current_dir(repo_path);
+    Some((program, command))
+}
+
+fn not_executed(program: &str, err: &std::io::Error) -> Error {
+    Error::RuleCommand(format!("failed to execute `{program}`: {err}"))
+}
+
 /// Executes project-defined deterministic review rule commands.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalRuleRunner;
 
 impl RuleRunner for LocalRuleRunner {
     fn run_review_rules(&self, repo_path: &Path, cmd: &[String], base: &str, head: &str) -> Result<Vec<HoldReason>> {
-        let Some((program, args)) = cmd.split_first() else {
+        let Some((program, mut command)) = rule_command(repo_path, cmd, base, head) else {
             return Ok(Vec::new());
         };
-        let output = Command::new(program)
-            .args(args)
-            .arg(base)
-            .arg(head)
-            .current_dir(repo_path)
-            .output()
-            .map_err(|err| Error::RuleCommand(format!("failed to execute `{program}`: {err}")))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::RuleCommand(format!("`{program}` exited with {}: {}", output.status, stderr.trim())));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        parse_rule_command_output(&stdout)
+        let output = command.output().map_err(|err| not_executed(program, &err))?;
+        rule_holds(program, output.status, &output.stdout, &output.stderr)
     }
+}
+
+/// Executes project-defined review rule commands as [`LocalRuleRunner`] does, stopping one, with every process it
+/// started, that runs past `time_limit`.
+#[derive(Debug, Clone)]
+pub struct TimedRuleRunner {
+    pub time_limit: Duration,
+    /// Folder the command's output is written to while it runs. A pipe would stay open as long as any process that the
+    /// command left behind.
+    pub output_dir: PathBuf,
+}
+
+const RULE_POLL: Duration = Duration::from_millis(50);
+
+impl RuleRunner for TimedRuleRunner {
+    fn run_review_rules(&self, repo_path: &Path, cmd: &[String], base: &str, head: &str) -> Result<Vec<HoldReason>> {
+        let Some((program, mut command)) = rule_command(repo_path, cmd, base, head) else {
+            return Ok(Vec::new());
+        };
+        fs::create_dir_all(&self.output_dir)?;
+        let [stdout, stderr] = ["stdout", "stderr"].map(|stream| self.output_dir.join(format!("rules-{stream}.log")));
+        let mut child = command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(File::create(&stdout)?)
+            .stderr(File::create(&stderr)?)
+            .spawn()
+            .map_err(|err| not_executed(program, &err))?;
+        let exit = exit_by(&mut child, Instant::now() + self.time_limit, RULE_POLL);
+        let stopped = stop_group(&child);
+        let status = child.wait()?;
+        stopped?;
+        if exit?.is_none() {
+            let limit = self.time_limit.as_secs();
+            return Err(Error::RuleCommand(format!("`{program}` did not finish in {limit} seconds and was stopped")));
+        }
+        rule_holds(program, status, &fs::read(&stdout)?, &fs::read(&stderr)?)
+    }
+}
+
+/// Kills every process left in the group that `leader` started, which is none when the command cleaned up after itself.
+fn stop_group(leader: &Child) -> Result<()> {
+    let id = i32::try_from(leader.id()).map_err(|err| Error::RuleCommand(format!("process id: {err}")))?;
+    let Some(group) = Pid::from_raw(id) else {
+        return Ok(());
+    };
+    match kill_process_group(group, Signal::KILL) {
+        Ok(()) | Err(Errno::SRCH) => Ok(()),
+        Err(err) => Err(Error::RuleCommand(format!("cannot stop process group {id}: {err}"))),
+    }
+}
+
+/// Reads the holds a review rule command printed, or why it failed.
+fn rule_holds(program: &str, status: ExitStatus, stdout: &[u8], stderr: &[u8]) -> Result<Vec<HoldReason>> {
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(stderr);
+        return Err(Error::RuleCommand(format!("`{program}` exited with {status}: {}", stderr.trim())));
+    }
+    parse_rule_command_output(&String::from_utf8_lossy(stdout))
 }
 
 /// Returns the top-level directory of the git checkout that contains `path`.

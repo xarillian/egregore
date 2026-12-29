@@ -512,6 +512,12 @@ impl GitHubAdapter {
         read(crate::http::require_success("GET", path, response)?.body_mut()).map(Some)
     }
 
+    /// Lists the workflow runs that a pull request event started on `sha`, newest first.
+    fn pull_request_runs(&self, sha: &str) -> Result<Vec<types::RestWorkflowRun>> {
+        let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request&per_page=50", self.repo_path());
+        Ok(self.rest_get::<types::RestWorkflowRuns>(&path)?.workflow_runs)
+    }
+
     fn repo_path(&self) -> String {
         format!("/repos/{}/{}", self.repo.owner, self.repo.name)
     }

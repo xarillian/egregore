@@ -53,7 +53,7 @@ Egregore gives Claude Code agents the code intelligence plugin of each language 
 To onboard a repository:
 
 1. Add `.agents/egregore.toml`, `.agents/guardrails`, `.agents/protected`, and classifiers under `.agents/classifiers/issues/` and `.agents/classifiers/review/`. See [`.agents/`](.agents/) for an example. `.agents/lints/` is optional.
-2. Run `egregore sync --repo <owner>/<repo>` to create labels, the merge rule that blocks merging while review triage holds a pull request, and `.github/workflows/egregore.yml`.
+2. Run `egregore sync --repo <owner>/<repo>` to create labels, the merge rule that blocks merging while review triage holds a pull request, and, for a project that runs review triage in CI, `.github/workflows/egregore.yml`.
 3. Add `TYPESAFE_API_KEY` to the repository's `Triage` GitHub Actions environment (or `[triage].environment`) if using Jev.
 4. Verify with `egregore diagnose --repo <owner>/<repo>`.
 5. Add the repository as a `[projects."<owner>/<repo>"]` table with its `path` in `~/.config/egregore/config.toml`.
@@ -83,7 +83,7 @@ Run `egregore <command> --help` for flags.
 | `egregore triage issue`, `review`, `lints` | Judge an issue or pull request (`review --dry-run` checks local changes without publishing). |
 | `egregore snag` | Log agent friction and file a snag issue per `[snags]`. |
 | `egregore lint` | Check the working tree diff against `.agents/lints/`. |
-| `egregore sync` | Provision labels, merge rule, and workflow file. |
+| `egregore sync` | Provision labels, merge rule, and CI workflow file. |
 | `egregore diagnose` | Verify tools, credentials, config, merge rule, and local models. |
 | `egregore tally`, `brief` | Print override and hold rates, or print or `--send` the morning digest. |
 | `egregore update` | Install the head of `main` over the running binary, and over `oneironautics` and `egregore-ui` where they are installed beside it. |

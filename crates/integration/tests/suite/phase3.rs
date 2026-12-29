@@ -217,6 +217,7 @@ default_effort = "high"
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     // Pass 1 repairs PR #22 and leaves PR #21/#23/#24 alone.
@@ -398,6 +399,7 @@ fn digest_renders_tuning_and_snag_sections_sends_via_resend_and_advances_cursor(
                 number: 290,
                 head_sha: "abc".into(),
                 conclusion: CheckConclusion::ActionRequired,
+                description: "held diff".into(),
             },
             reasons: vec!["held diff".into()],
             classifiers: vec!["diff".into()],

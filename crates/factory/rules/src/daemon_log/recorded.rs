@@ -307,6 +307,10 @@ impl DaemonEvent<'_> {
                     change(repo, issue_id.to_string(), "issue triage", ending.to_owned(), Some(reasons.join("; ")))
                 }
             },
+            Self::ReviewJudged { repo, pr_number, verdict } => {
+                let outcome = if verdict.passed() { "passed" } else { "held" };
+                pr(repo, *pr_number, "review triage", outcome.to_owned(), Some(verdict.description.clone()))
+            }
             Self::IssueUnlisted { repo, issue } => {
                 change(repo, (*issue).to_owned(), "listing", "no longer listed".to_owned(), None)
             }

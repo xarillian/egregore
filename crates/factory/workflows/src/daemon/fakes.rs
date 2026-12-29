@@ -58,6 +58,7 @@ impl Fakes {
             board: &TestSpecStore,
             log: &self.log,
             decision_model: &|_| Ok(None),
+            review: None,
         }
     }
 }

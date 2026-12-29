@@ -96,7 +96,7 @@ impl Factory {
             ".agents/egregore.toml",
             &format!(
                 "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[forge]\nkind = \"{forge_kind}\"\n\n\
-                 [tracker]\nkind = \"{forge_kind}\"\n\n[review]\nauto_merge = \"squash\"\n"
+                 [tracker]\nkind = \"{forge_kind}\"\n\n[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n"
             ),
         )?;
         repo.write("README.md", "ok\n")?;
@@ -175,6 +175,7 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?;
         Ok(())

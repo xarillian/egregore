@@ -5,7 +5,7 @@ mod effective;
 #[cfg(test)]
 mod tests;
 
-pub use effective::{Fallback, Field, Setting, Source, effective, fields, layered_fields, pools};
+pub use effective::{Fallback, Field, Setting, Source, checkout_fields, effective, fields, layered_fields, pools};
 
 use std::fs;
 use std::path::{Path, PathBuf};
