@@ -68,6 +68,26 @@ impl Daemon {
     }
 }
 
+/// Returns the handle of a daemon that runs no agent.
+fn idle_swarm() -> SwarmHandle {
+    SwarmHandle {
+        state: InMemorySwarmState::new(),
+        log_hub: Arc::new(LogHub::new(1)),
+        shutdown: ShutdownSignal::detached(),
+        list_terminals: Arc::new(|| Ok(Vec::new())),
+        on_polling_change: None,
+        send_terminal: None,
+        kill_terminal: None,
+        launch_stop: Arc::new(|_| Ok(None)),
+        stop_requests: Arc::new(|| Ok(Vec::new())),
+        resume_agent: None,
+        undo_time: Arc::new(|| Duration::from_secs(8)),
+        log_failure: Arc::new(|_, _| {}),
+        now_epoch_secs: Arc::new(|| 100),
+        persistent: None,
+    }
+}
+
 /// Serves `swarm.sock` under `home` for `daemon` until the returned sender is dropped or fired.
 fn serve_swarm(home: &Path, daemon: Daemon) -> io::Result<(oneshot::Sender<()>, thread::JoinHandle<()>)> {
     let socket = home.join(".run/egregore/swarm.sock");
@@ -84,22 +104,13 @@ fn serve_swarm(home: &Path, daemon: Daemon) -> io::Result<(oneshot::Sender<()>, 
                 state: daemon.state,
                 log_hub: daemon.log_hub,
                 shutdown: daemon.shutdown,
-                list_terminals: Arc::new(|| Ok(Vec::new())),
-                on_polling_change: None,
-                send_terminal: None,
-                kill_terminal: None,
-                launch_stop: Arc::new(|_| Ok(None)),
-                stop_requests: Arc::new(|| Ok(Vec::new())),
                 resume_agent: Some(Arc::new(move |agent| {
                     let mut resumed =
                         resumed.lock().map_err(|err| egregore_contracts::Error::Ipc(format!("poisoned: {err}")))?;
                     resumed.push(agent.to_owned());
                     Ok(())
                 })),
-                undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-                log_failure: Arc::new(|_, _| {}),
-                now_epoch_secs: Arc::new(|| 100),
-                persistent: None,
+                ..idle_swarm()
             };
             let server = match spawn_swarm_uds_server(&socket, handle) {
                 Ok(server) => server,
@@ -403,22 +414,8 @@ fn daemon_cli_uses_agent_swarm_socket_env_and_respects_grants() -> io::Result<()
             Err(err) => return drop(ready.send(Err(err.to_string()))),
         };
         LocalSet::new().block_on(&runtime, async move {
-            let handle = SwarmHandle {
-                state: daemon.state,
-                log_hub: daemon.log_hub,
-                shutdown: daemon.shutdown,
-                list_terminals: Arc::new(|| Ok(Vec::new())),
-                on_polling_change: None,
-                send_terminal: None,
-                kill_terminal: None,
-                launch_stop: Arc::new(|_| Ok(None)),
-                stop_requests: Arc::new(|| Ok(Vec::new())),
-                resume_agent: None,
-                undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-                log_failure: Arc::new(|_, _| {}),
-                now_epoch_secs: Arc::new(|| 100),
-                persistent: None,
-            };
+            let handle =
+                SwarmHandle { state: daemon.state, log_hub: daemon.log_hub, shutdown: daemon.shutdown, ..idle_swarm() };
             let identity = AgentSwarmIdentity::archon(
                 "watcher".to_owned(),
                 SwarmGrants::from_capabilities([SwarmCapability::Logs]),
@@ -480,17 +477,9 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
                 state: daemon.state,
                 log_hub: daemon.log_hub,
                 shutdown: daemon.shutdown,
-                list_terminals: Arc::new(|| Ok(Vec::new())),
-                on_polling_change: None,
-                send_terminal: None,
-                kill_terminal: None,
-                launch_stop: Arc::new(|_| Ok(None)),
-                stop_requests: Arc::new(|| Ok(Vec::new())),
-                resume_agent: None,
-                undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
-                log_failure: Arc::new(|_, _| {}),
                 now_epoch_secs: Arc::new(|| 500),
                 persistent: Some(backend),
+                ..idle_swarm()
             };
             let server = match spawn_swarm_uds_server(&socket_for_thread, handle) {
                 Ok(server) => server,
