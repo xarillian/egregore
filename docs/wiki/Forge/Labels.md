@@ -15,7 +15,7 @@ The names `duplicate` and `p0` to `p3` below are defaults. A project names its o
 | `duplicate` | Issue | An implementing agent found the issue already solved on the default branch and closed it without new work. See [[Already-solved issues]] |
 | `p0`, `p1`, `p2`, `p3` | Issue | The issue's priority, from the highest (`p0`) to the lowest (`p3`). See [[#Priorities]] |
 
-GitLab repositories also sync `egregore:triage`, `egregore:implementation`, and `egregore:in-progress`, the stage labels GitLab stores. Forgejo syncs only `duplicate` and the priorities, because its stages live in the ledger. No tracker syncs `egregore:awaiting-decision`, because pending polls and file requests live on the `divining` board in `egregore.db`.
+GitLab repositories and projects on Linear also sync the stage labels `egregore:triage`, `egregore:implementation`, and `egregore:in-progress`. A project on Linear syncs no priority label, because it uses Linear's own priorities. Forgejo syncs only `duplicate` and the priorities, because its stages live in the ledger. No tracker syncs `egregore:awaiting-decision`, because pending polls and file requests live on the `divining` board in `egregore.db`.
 
 ## Priorities
 

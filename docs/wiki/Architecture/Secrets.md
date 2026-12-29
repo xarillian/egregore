@@ -4,7 +4,7 @@ tags: [egregore/architecture]
 ---
 # Secrets
 
-Egregore uses these secrets: a GitHub token or a GitHub App key, Linear credentials, a GitLab token, and API keys for [[Jev]] and Resend. A machine sets only the secrets for the features it uses. A missing secret fails only the command or feature that needs it.
+Egregore uses these secrets: a GitHub token or a GitHub App key, Linear credentials, a GitLab token, a Forgejo token, and API keys for [[Jev]] and Resend. A machine sets only the secrets for the features it uses. A missing secret fails only the command or feature that needs it.
 
 ## The secrets file
 
