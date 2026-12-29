@@ -14,7 +14,8 @@ use egregore_factory_workflows::snags::{SnagReportOutcome, report_snag};
 use egregore_swarm_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
 use crate::wiring::{
-    build_linear_tracker, build_tracker, github_adapter, linear_adapter, open_ledger, readable_machine_config,
+    build_linear_tracker, build_tracker, github_adapter, linear_adapter, manifest_defaults, open_ledger,
+    readable_machine_config,
 };
 
 #[derive(Args)]
@@ -105,10 +106,11 @@ impl SnagProject {
         if !ProjectConfig::manifest_path(root).is_file() {
             return Ok(SnagFiling::LedgerOnly(format!("{} has no .agents/egregore.toml", root.display())));
         }
-        let config = ProjectConfig::load_from_repo(root)?;
+        let config = ProjectConfig::load_layered(root, &manifest_defaults(None)?)?;
         Ok(match &config.snags {
             SnagTarget::Ledger => SnagFiling::LedgerOnly(format!(
-                "{} sets snags.target = \"ledger\" in .agents/egregore.toml",
+                "snags.target = \"ledger\" for {}, set in its .agents/egregore.toml or in the machine config's \
+                 [defaults.snags]",
                 root.display()
             )),
             SnagTarget::GitHub(repo) => {

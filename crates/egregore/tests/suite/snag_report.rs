@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
 
+use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::Stage;
@@ -160,7 +161,7 @@ fn report_from_a_ledger_project_files_nothing() {
 
     assert!(output.status.success(), "{output:?}");
     let stdout = stdout(&output);
-    assert!(stdout.contains("sets snags.target = \"ledger\""), "{stdout}");
+    assert!(stdout.contains("snags.target = \"ledger\""), "{stdout}");
     assert!(!stdout.contains(" and filed "), "{stdout}");
 }
 
@@ -330,4 +331,40 @@ fn report_help_asks_for_observations_and_labels_the_hypothesis_as_inference() {
     let help = stdout(&output);
     assert!(help.contains("What you observed"), "{help}");
     assert!(help.contains("unverified inference"), "{help}");
+}
+
+#[test]
+fn report_follows_the_machine_configs_default_snag_target() {
+    // Setup
+    let project = ScratchProject::new("snag-default", Some("")).expect("project");
+    let machine = project.path.join(".config/egregore");
+    fs::create_dir_all(&machine).expect("config directory");
+    fs::write(machine.join("config.toml"), "[defaults.snags]\ntarget = \"ledger\"\n").expect("machine config");
+
+    // Execute
+    let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("snags.target = \"ledger\""), "{stdout}");
+}
+
+#[test]
+fn report_in_a_sandbox_follows_the_defaults_the_daemon_handed_over() {
+    // Setup
+    let project = ScratchProject::new("snag-handed-over", Some("")).expect("project");
+    let handed_over = project.path.join("manifest_defaults.toml");
+    fs::write(&handed_over, "[defaults.snags]\ntarget = \"ledger\"\n").expect("handed-over defaults");
+    let handed_over = handed_over.display().to_string();
+
+    // Execute
+    let output = project
+        .report(&project.path, &[], &[("GH_TOKEN", "token"), (MANIFEST_DEFAULTS_ENV, &handed_over)])
+        .expect("run egregore");
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("snags.target = \"ledger\""), "{stdout}");
 }

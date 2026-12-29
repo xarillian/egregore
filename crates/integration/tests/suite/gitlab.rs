@@ -2,7 +2,7 @@ use crate::support::{ClassifierSet, MockServer, TempRepo, lint_deps_without_mode
 use egregore_factory_classify::jev::JevAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
-use egregore_factory_rules::config::ForgeKind;
+use egregore_factory_rules::config::{ForgeKind, ProjectConfig};
 use egregore_factory_rules::config::{LinearStates, TrackerKind};
 use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
@@ -11,7 +11,7 @@ use egregore_factory_rules::ports::{
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::sync::sync_labels;
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use egregore_factory_workflows::triage::review::{
     CommitSource, ReviewDeps, ReviewOutcome, ReviewTriageInput, run_review_triage,
 };
@@ -239,17 +239,15 @@ backend = "none"
         None,
         &RepoId::parse("xarillian/gl-app").expect("repo"),
         &IssueId::GitLab(5),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     )
     .expect("issue triage");
     assert_eq!(outcome, IssueTriageOutcome::Ready);
 
     let git = LocalGit::default();
-    let mr = create_pr(
-        &adapter,
-        &repo.path,
-        &PullRequestDraft {
+    let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
+    let mr = create_pr(&adapter, &repo.path, &config, &PullRequestDraft {
             title: "Add GitLab sync".into(),
             body: "Closes #5\n\n# Description\nAdd GitLab adapter.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/issue-5".into(),

@@ -14,7 +14,7 @@ use egregore_factory_rules::ports::{
 };
 
 use super::{Applied, Executor, Outcome, PassSummary, attempt};
-use crate::triage::issue::{IssueTriageOutcome, judge_issue, publish_judgement};
+use crate::triage::issue::{IssueTriageOutcome, TriagedProject, judge_issue, publish_judgement};
 
 impl Executor<'_> {
     pub(super) fn merge_pull_request(
@@ -257,8 +257,8 @@ impl Executor<'_> {
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
         let backend = attempt("triage issue", (self.deps.decision_model)(&project.config))?;
-        let judgement =
-            attempt("triage issue", judge_issue(project.tracker, backend.as_deref(), issue_id, &project.path))?;
+        let triaged = TriagedProject { config: &project.config, path: &project.path };
+        let judgement = attempt("triage issue", judge_issue(project.tracker, backend.as_deref(), issue_id, triaged))?;
         // A pause drops the verdict unposted. The classifier's cost is spent, and the next pass judges the issue again.
         if attempt("read daemon polling state", self.paused())? {
             return Ok(Applied::Paused);

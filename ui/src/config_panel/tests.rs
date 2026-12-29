@@ -131,3 +131,37 @@ fn a_space_on_another_machine_says_where_its_config_is(cx: &mut TestAppContext) 
     let files = panel.read_with(cx, |panel, _| panel.files.clone());
     assert!(matches!(files, Some(Err(error)) if error.contains("vps")));
 }
+
+#[gpui::test]
+fn a_setting_inherited_from_global_is_marked_and_a_reset_returns_to_it(cx: &mut TestAppContext) {
+    // Setup
+    // The panel finds a manifest under its canonical path, and macOS links `/var` to `/private/var`.
+    let dir = std::fs::canonicalize(scratch("inherited")).unwrap();
+    let machine = dir.join("config.toml");
+    std::fs::write(&machine, format!("{MACHINE}\n[defaults.spec]\nenabled = true\n")).unwrap();
+    let manifest = dir.join("app/.agents/egregore.toml");
+    std::fs::create_dir_all(dir.join("app/.git")).unwrap();
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    std::fs::write(&manifest, "default_branch = \"trunk\"\n").unwrap();
+    let (panel, cx) = open(cx, &dir.join("app"), machine);
+    let state = |panel: &ConfigPanel| {
+        let (_, field) = panel.field(&manifest, "spec.enabled").unwrap();
+        (field.text(), field.is_set(), field.is_inherited(), super::reset_label(field))
+    };
+
+    // Execute
+    let inherited = panel.read_with(cx, |panel, _| state(panel));
+    click(&panel, cx, &manifest, "spec.enabled");
+    panel.update(cx, |panel, cx| panel.save(Some("false"), cx));
+    until(&panel, cx, |panel| shown(panel, &manifest, "spec.enabled").as_deref() == Some("false"));
+    let set = panel.read_with(cx, |panel, _| state(panel));
+    click(&panel, cx, &manifest, "spec.enabled");
+    panel.update(cx, |panel, cx| panel.save(None, cx));
+    until(&panel, cx, |panel| shown(panel, &manifest, "spec.enabled").as_deref() == Some("true"));
+    let reset = panel.read_with(cx, |panel, _| state(panel));
+
+    // Assert
+    assert_eq!(inherited, ("true".to_owned(), false, true, "Use Global's"));
+    assert_eq!(set, ("false".to_owned(), true, false, "Use Global's"));
+    assert_eq!(reset, inherited);
+}

@@ -30,7 +30,7 @@ async function harness() {
   return {
     data, labels, actions, cx, release: delay.resolve,
     agents: () => new AgentList(cx, true),
-    tabs() { const view = new Tabs(); view.init(); return view; },
+    tabs() { const view = new Tabs(); view.init(null, { spawn() {} }); return view; },
     expire(ms: number) { const callbacks = after.get(ms) ?? []; after.delete(ms); for (const call of callbacks) call(cx); },
     async settled() { await Promise.all(tasks.splice(0)); },
   };

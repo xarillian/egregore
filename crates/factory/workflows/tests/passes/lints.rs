@@ -33,7 +33,12 @@ fn two_failed_lints() -> String {
 
 /// Opens a factory whose agent on #42 has opened pull request 7 with passing CI, and returns the agent's name.
 fn open_for_review() -> TestResult<(Factory, String)> {
-    let factory = Factory::new("", MANIFEST)?;
+    open_for_review_under(MANIFEST)
+}
+
+/// Opens as [`open_for_review`] does, with the daemon holding `manifest` for `acme/app`.
+fn open_for_review_under(manifest: &str) -> TestResult<(Factory, String)> {
+    let factory = Factory::new("", manifest)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
@@ -262,6 +267,22 @@ fn project_with_lints_waits_for_their_status_before_merging() -> TestResult {
     // Assert
     assert!(!merged_without_a_status);
     assert!(asked_to_merge(&factory), "{:?}", factory.writes());
+    Ok(())
+}
+
+#[test]
+fn lints_the_manifest_runs_in_ci_are_waited_for_whatever_this_machine_defaults_to() -> TestResult {
+    // Setup
+    let checkout = LintedCheckout::new("defaults")?;
+    let (mut factory, _agent) = open_for_review_under(&format!("{MANIFEST}[lint]\nrun = \"before\"\n"))?;
+    factory.app.path = checkout.0.clone();
+    triage_passed(&factory);
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    assert!(!asked_to_merge(&factory), "{:?}", factory.writes());
     Ok(())
 }
 

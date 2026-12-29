@@ -15,6 +15,8 @@ pub(super) fn padding(n: &Node) -> (f32, f32) {
 #[derive(Clone, Copy)]
 pub(super) struct TabFrame<'a> {
     pub(super) style: &'a PaneFrame,
+    /// The header of the pane being framed: the style's, unless a labelled one replaces it.
+    pub(super) header: Option<&'a Header>,
     show_focus: bool,
 }
 
@@ -25,8 +27,15 @@ impl<'a> TabFrame<'a> {
 
     pub(super) fn new(style: &'a PaneFrame, panes: usize, shown: &Node) -> Option<Self> {
         let split = panes > 1;
-        (style.lone || split)
-            .then_some(Self { style, show_focus: style.focus_lone.unwrap_or(true) || (split && !shown.is_pane()) })
+        (style.lone || split).then_some(Self {
+            style,
+            header: style.header.as_ref(),
+            show_focus: style.focus_lone.unwrap_or(true) || (split && !shown.is_pane()),
+        })
+    }
+
+    pub(super) fn with_header(self, header: Option<&'a Header>) -> Self {
+        Self { header, ..self }
     }
 
     pub(super) fn border(self, focused: bool) -> Option<&'a Line> {
@@ -175,7 +184,7 @@ fn pane_size(
     let mut size = inset(bounds.size, 2.0 * x * zoom, 2.0 * y * zoom);
     if let Some(frame) = frame.filter(|_| n.is_pane()) {
         let border = frame.border(focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
-        let header = frame.style.header.as_ref().filter(|h| !h.hover()).map_or(0.0, header_height) * zoom;
+        let header = frame.header.filter(|h| !h.hover()).map_or(0.0, header_height) * zoom;
         size = inset(size, 2.0 * border, 2.0 * border + header);
     }
     Some(size)
@@ -329,6 +338,7 @@ impl AppWindow {
             Some(Content::Context { pane: Some(frame), .. }) => TabFrame::new(frame, panes, shown),
             _ => None,
         };
+        let frame = frame.map(|f| self.framing(f, shown.find(pane)));
         let zoom = settings::zoom();
         // The absolute bounds canvas already excludes the context border (padding box).
         let (y, x) = padding(context);

@@ -10,7 +10,7 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_workflows::lint::{LintDeps, run_lints, unrun_lints_note};
 
-use crate::wiring::{build_local_git, lint_fallback, lint_judge, report_could_not_run};
+use crate::wiring::{build_local_git, lint_fallback, lint_judge, manifest_defaults, report_could_not_run};
 
 #[derive(Args)]
 pub(crate) struct LintArgs {
@@ -30,7 +30,9 @@ pub(crate) struct LintArgs {
 }
 
 pub(crate) fn handle_lint(args: &LintArgs) -> ExitCode {
-    let config = match ProjectConfig::load_from_repo(&args.repo_path) {
+    let layered = manifest_defaults(args.config.as_deref())
+        .and_then(|defaults| ProjectConfig::load_layered(&args.repo_path, &defaults));
+    let config = match layered {
         Ok(config) => config,
         Err(err) => return report_could_not_run(&format!("Error: {err}")),
     };
