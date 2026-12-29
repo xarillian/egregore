@@ -329,6 +329,38 @@ fn a_kept_clone_follows_the_default_branch_and_drops_what_a_rule_command_left() 
 }
 
 #[test]
+fn a_kept_clone_reaches_origin_with_the_checkouts_own_settings_and_takes_no_others() -> TestResult {
+    // Setup
+    let project = Project::new("daemon-review-transport", &[("lib.rs", "one\n")], &[("lib.rs", "two\n")])?;
+    let git = LocalGit::for_forge(ForgeKind::GitLab);
+    let clone = project.state.path.join("clone");
+    let tip = project.origin.git(&["rev-parse", "main"])?;
+    let settings = || std::fs::read_to_string(clone.join(".git/transport"));
+    project.work.git(&["config", "--add", "credential.helper", ""])?;
+    project.work.git(&["config", "--add", "credential.helper", "!echo password=local"])?;
+    project.work.git(&["config", "core.sshCommand", "ssh -i deploy_key"])?;
+    project.work.git(&["config", "core.fsmonitor", "./watch.sh"])?;
+
+    // Execute
+    git.check_out_tip(&clone, &project.work.path, "main", &tip)?;
+    let copied = settings()?;
+    let in_force = std::process::Command::new("git")
+        .args(["config", "--local", "--includes", "core.sshCommand"])
+        .current_dir(&clone)
+        .output()?;
+    project.work.git(&["config", "--unset", "core.sshCommand"])?;
+    git.check_out_tip(&clone, &project.work.path, "main", &tip)?;
+    let after_removal = settings()?;
+
+    // Assert
+    assert_eq!(String::from_utf8(in_force.stdout)?.trim(), "ssh -i deploy_key");
+    assert_eq!(copied.matches("helper = ").count(), 2, "{copied}");
+    assert!(copied.contains("password=local") && !copied.contains("watch.sh"), "{copied}");
+    assert!(after_removal.contains("password=local") && !after_removal.contains("deploy_key"), "{after_removal}");
+    Ok(())
+}
+
+#[test]
 fn a_rule_command_past_its_time_limit_fails_and_leaves_no_process() -> TestResult {
     // Setup
     let dir = TempRepo::new("daemon-review-slow-rules")?;
