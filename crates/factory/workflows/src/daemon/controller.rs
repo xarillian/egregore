@@ -156,11 +156,12 @@ where
     /// Observes the projects as of `now`. It leaves the machine config and manifests as the last pass read them, since
     /// reloading them changes running agents.
     fn observe(&mut self, now: u64) {
-        let Self { projects, deps, options, .. } = self;
+        let Self { projects, deps, context, options, .. } = self;
         let log = LedgerLog::new(deps.ledger, deps.log, now);
         let pass_log = PassLog::new(&log);
         let deps = DaemonDeps { log: &pass_log, ..**deps };
-        if let Err(err) = run_observation(projects.config(), &projects.handles(), &deps, regina_hour(now), now) {
+        let handles = projects.handles();
+        if let Err(err) = run_observation(projects.config(), &handles, &deps, regina_hour(now), now, context) {
             pass_log.report_failure(&mut options.stderr, "observe projects", &err);
         }
     }

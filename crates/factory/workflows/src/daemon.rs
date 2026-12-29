@@ -28,6 +28,7 @@ use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
 use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
+use crate::work_registry::WorkRegistry;
 
 mod controller;
 mod executor;
@@ -205,6 +206,8 @@ pub struct PassContext<'a> {
     pub graph_dir: Option<&'a Path>,
     /// Optional in-memory graph registry served by `GraphViewer` RPC.
     pub graph_registry: Option<&'a egregore_factory_graph::GraphRegistry>,
+    /// Optional in-memory work registry served by `WorkViewer` RPC.
+    pub work_registry: Option<&'a WorkRegistry>,
 }
 
 impl Default for PassContext<'_> {
@@ -216,6 +219,7 @@ impl Default for PassContext<'_> {
             cli_help: None,
             graph_dir: None,
             graph_registry: None,
+            work_registry: None,
         }
     }
 }
@@ -304,9 +308,7 @@ fn run_recorded_pass(
         .collect();
     observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
-    if let Some(dir) = context.graph_dir {
-        dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;
-    }
+    publish_graphs_and_work(projects, &view, context, deps.log)?;
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
     Ok(summary)
@@ -327,17 +329,39 @@ fn observe_projects(
     Ok(observed)
 }
 
-/// Observes `projects` without acting on what it reads. `deps.log` already records in the ledger.
+/// Observes `projects` without acting on what it reads, and publishes the graphs and work `context` keeps. `deps.log`
+/// already records in the ledger.
 fn run_observation(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     current_hour: u8,
     now_epoch_secs: u64,
+    context: &PassContext<'_>,
 ) -> Result<()> {
     let policy = ReadPolicy::BestEffort;
     let observed = observe_projects(config, projects, deps, policy, current_hour, now_epoch_secs)?;
-    mirror::commit_observed_state(deps, &observed.snapshot, &observed.previous)
+    mirror::commit_observed_state(deps, &observed.snapshot, &observed.previous)?;
+    let overlay = PassOverlay::default();
+    let ObservedPass { snapshot, diff, ledger, .. } = &observed;
+    let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
+    publish_graphs_and_work(projects, &view, context, deps.log)
+}
+
+/// Rebuilds the dependency graphs and then publishes the work `view` shows, which takes titles and links from them.
+fn publish_graphs_and_work(
+    projects: &[ProjectHandle<'_>],
+    view: &WorldView<'_>,
+    context: &PassContext<'_>,
+    log: &dyn DaemonLog,
+) -> Result<()> {
+    if let Some(dir) = context.graph_dir {
+        dependency_graph::refresh_graphs(projects, dir, context.graph_registry, log)?;
+    }
+    if let Some(work) = context.work_registry {
+        work.publish(view, projects, context.graph_registry);
+    }
+    Ok(())
 }
 
 /// Returns the live aeon terminal, counting one this pass launched.
