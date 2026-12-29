@@ -7,8 +7,8 @@ mod held;
 mod worker;
 
 pub use capabilities::{
-    BoardIdentity, ThreadScope, VerdictPermission, board_poster_client, board_reader_client, feed_viewer_client,
-    service_client, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
+    AgentDesks, BoardIdentity, ThreadScope, VerdictPermission, board_poster_client, board_reader_client,
+    feed_viewer_client, service_client, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
 };
 pub use held::{HeldAnswers, HeldFailure};
 pub use worker::{StoreHandle, compute_ranked_feed};
@@ -41,8 +41,8 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::{
-        BoardIdentity, HeldAnswers, StoreHandle, ThreadScope, VerdictPermission, board_poster_client, service_client,
-        spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
+        AgentDesks, BoardIdentity, HeldAnswers, StoreHandle, ThreadScope, VerdictPermission, board_poster_client,
+        service_client, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
     };
 
     /// Holds nothing: a test of what the board does never opens it.
@@ -93,10 +93,10 @@ mod tests {
         let (granted, refused) = LocalSet::new()
             .run_until(async {
                 let servitor = BoardIdentity::servitor("ldthmrgp".to_owned());
-                let desk = Some(capnp_rpc::new_client(FixedDesk));
-                let desked = spawn_agent_uds_server(&with, handle.clone(), servitor, desk).expect("serve");
+                let desks = AgentDesks { issue: Some(capnp_rpc::new_client(FixedDesk)), usage: None };
+                let desked = spawn_agent_uds_server(&with, handle.clone(), servitor, desks).expect("serve");
                 let aeon = BoardIdentity::aeon("aeon".to_owned());
-                let deskless = spawn_agent_uds_server(&without, handle, aeon, None).expect("serve");
+                let deskless = spawn_agent_uds_server(&without, handle, aeon, AgentDesks::default()).expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&with).await.expect("connect");
                 let granted = block_through(&service).await;
                 let (other, other_task) = connect_uds::<dc::divining_service::Client>(&without).await.expect("connect");
@@ -127,7 +127,8 @@ mod tests {
         let (refused, saved) = LocalSet::new()
             .run_until(async {
                 let servitor = BoardIdentity::servitor("ldthmrgp".to_owned());
-                let server = spawn_agent_uds_server(&sock, handle.clone(), servitor, None).expect("serve");
+                let server =
+                    spawn_agent_uds_server(&sock, handle.clone(), servitor, AgentDesks::default()).expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 let refused = rpc_save_spec(&service, &new_spec()).await;
                 let saved = rpc_save_spec(&service_client(handle.clone(), unopened(&handle)), &new_spec()).await;
@@ -244,7 +245,7 @@ mod tests {
                     &sock,
                     handle.clone(),
                     BoardIdentity::servitor("421-ldthmrgp".to_owned()),
-                    None,
+                    AgentDesks::default(),
                 )
                 .expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
@@ -323,7 +324,9 @@ mod tests {
                     BoardIdentity::aeon("aeon".to_owned()),
                 ] {
                     let sock = dir.join(format!("{}.sock", servers.len()));
-                    servers.push(spawn_agent_uds_server(&sock, handle.clone(), identity, None).expect("serve"));
+                    servers.push(
+                        spawn_agent_uds_server(&sock, handle.clone(), identity, AgentDesks::default()).expect("serve"),
+                    );
                     clients.push(connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect"));
                 }
                 let [(asker, _), (other, _), (aeon, _)] = clients.as_slice() else { panic!("three sockets") };
@@ -388,9 +391,13 @@ mod tests {
         // Execute
         let refused = local
             .run_until(async {
-                let server =
-                    spawn_agent_uds_server(&sock, handle.clone(), BoardIdentity::aeon("aeon".to_owned()), None)
-                        .expect("serve");
+                let server = spawn_agent_uds_server(
+                    &sock,
+                    handle.clone(),
+                    BoardIdentity::aeon("aeon".to_owned()),
+                    AgentDesks::default(),
+                )
+                .expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 let verdict = NewVerdict {
                     attachment_id: asked.attachments[0].id.clone(),
@@ -432,7 +439,8 @@ mod tests {
         let (retagged, refused) = local
             .run_until(async {
                 let identity = BoardIdentity::servitor("421-ldthmrgp".to_owned());
-                let server = spawn_agent_uds_server(&sock, handle.clone(), identity, None).expect("serve");
+                let server =
+                    spawn_agent_uds_server(&sock, handle.clone(), identity, AgentDesks::default()).expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 let tags = ["ci".to_owned()];
                 let retagged = rpc_set_tags(&service, &mine.summary.id, "anyone", &tags).await;
@@ -851,7 +859,7 @@ mod tests {
                     &agent_sock,
                     handle,
                     BoardIdentity::archon("delvetown".to_owned(), VerdictPermission::Denied),
-                    None,
+                    AgentDesks::default(),
                 )
                 .expect("agent server");
                 let (op_svc, op_task) = connect_uds::<dc::divining_service::Client>(&op_sock).await.expect("op conn");

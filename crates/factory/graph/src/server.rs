@@ -1,7 +1,8 @@
 //! In-memory [`GraphRegistry`] and Cap'n Proto `FactoryService` / `GraphViewer` RPC server. `FactoryService` also hands
-//! out the `WorkViewer` its caller builds.
+//! out the `WorkViewer` and the `UsageViewer` its caller builds.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -62,7 +63,20 @@ impl GraphRegistry {
 
 struct FactoryServiceServer {
     registry: GraphRegistry,
-    work: fc::work_viewer::Client,
+    viewers: CallerViewers,
+}
+
+/// The viewers that `FactoryService` hands out and its caller builds.
+#[derive(Clone)]
+pub struct CallerViewers {
+    pub work: fc::work_viewer::Client,
+    pub usage: fc::usage_viewer::Client,
+}
+
+impl fmt::Debug for CallerViewers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CallerViewers")
+    }
 }
 
 impl fc::factory_service::Server for FactoryServiceServer {
@@ -80,7 +94,16 @@ impl fc::factory_service::Server for FactoryServiceServer {
         _params: fc::factory_service::WorkViewerParams,
         mut results: fc::factory_service::WorkViewerResults,
     ) -> capnp::Result<()> {
-        results.get().set_viewer(self.work.clone());
+        results.get().set_viewer(self.viewers.work.clone());
+        Ok(())
+    }
+
+    async fn usage_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::UsageViewerParams,
+        mut results: fc::factory_service::UsageViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.viewers.usage.clone());
         Ok(())
     }
 }
@@ -126,10 +149,10 @@ impl fc::graph_viewer::Server for GraphViewerServer {
     }
 }
 
-/// Returns a [`fc::factory_service::Client`] that serves the graphs of `registry` and hands out `work`.
+/// Returns a [`fc::factory_service::Client`] that serves the graphs of `registry` and hands out `viewers`.
 #[must_use]
-pub fn service_client(registry: GraphRegistry, work: fc::work_viewer::Client) -> fc::factory_service::Client {
-    capnp_rpc::new_client(FactoryServiceServer { registry, work })
+pub fn service_client(registry: GraphRegistry, viewers: CallerViewers) -> fc::factory_service::Client {
+    capnp_rpc::new_client(FactoryServiceServer { registry, viewers })
 }
 
 /// Returns a [`fc::graph_viewer::Client`] backed by `registry`.
@@ -147,10 +170,10 @@ pub fn graph_viewer_client(registry: GraphRegistry) -> fc::graph_viewer::Client 
 pub fn spawn_factory_uds_server(
     socket_path: &Path,
     registry: GraphRegistry,
-    work: fc::work_viewer::Client,
+    viewers: CallerViewers,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| service_client(registry.clone(), work.clone()).client))
+    Ok(spawn_uds_server(listener, move |_peer| service_client(registry.clone(), viewers.clone()).client))
 }
 
 #[cfg(test)]

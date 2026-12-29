@@ -183,7 +183,7 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::{HeldAnswers, HeldFailure};
-    use crate::{BoardIdentity, StoreHandle, service_client, spawn_agent_uds_server};
+    use crate::{AgentDesks, BoardIdentity, StoreHandle, service_client, spawn_agent_uds_server};
 
     /// Long enough to check the board and undo before it ends, however busy the machine is.
     const UNDO_TIME: Duration = Duration::from_millis(700);
@@ -417,9 +417,13 @@ mod tests {
                 let sock = dir.join("aeon.sock");
                 let board = board(UNDO_TIME).await;
                 let thread = post(&board, file_request()).await;
-                let agent =
-                    spawn_agent_uds_server(&sock, board.handle.clone(), BoardIdentity::aeon("aeon".to_owned()), None)
-                        .expect("serve");
+                let agent = spawn_agent_uds_server(
+                    &sock,
+                    board.handle.clone(),
+                    BoardIdentity::aeon("aeon".to_owned()),
+                    AgentDesks::default(),
+                )
+                .expect("serve");
                 let (agent_service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 board.handle.news().await;
                 let before = seen(&board, &thread.summary.id).await;

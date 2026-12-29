@@ -6,6 +6,9 @@ pub const OTHER: &str = "other";
 /// Role of the factory aeon.
 pub const AEON: &str = "aeon";
 
+/// What precedes the archon's name in the role of an archon's session.
+const ARCHON_PREFIX: &str = "archon:";
+
 /// Wrapper Antigravity puts around user input.
 const USER_REQUEST_TAG: &str = "<USER_REQUEST>";
 
@@ -23,6 +26,18 @@ const KICKOFF_ROLES: [(&str, &str); 5] = [
     ("# Resolve Conflicts", "conflict-repair"),
     ("# Answer comments on", "comment-handover"),
 ];
+
+/// Returns the role of a session that belongs to the archon `name`.
+#[must_use]
+pub fn archon_role(name: &str) -> String {
+    format!("{ARCHON_PREFIX}{name}")
+}
+
+/// Returns the archon that `role` names, or `None` for any other role.
+#[must_use]
+pub fn archon_of(role: &str) -> Option<&str> {
+    role.strip_prefix(ARCHON_PREFIX)
+}
 
 /// Returns the role named by a session's first user message, after a leading `<USER_REQUEST>` wrapper.
 ///

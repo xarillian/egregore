@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{
     ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, Result, SwarmRuntimeState,
 };
@@ -34,6 +35,8 @@ struct Inner {
     harness_cooldowns: BTreeMap<String, u64>,
     /// When each `(harness, model)` leaves cooldown, in epoch seconds.
     model_cooldowns: BTreeMap<(String, String), u64>,
+    /// The limits that each harness last reported.
+    allowances: BTreeMap<String, Vec<AllowanceLimit>>,
     aeon_limit: Option<AeonLimit>,
     /// When polling starts again after every harness reached its usage limit, in epoch seconds.
     launch_stop: Option<u64>,
@@ -98,6 +101,28 @@ impl InMemorySwarmState {
         let inner = self.lock()?;
         let limit = inner.aeon_limit.as_ref().filter(|limit| limit.terminal == terminal);
         Ok(limit.map(|limit| limit.until).filter(|until| *until > now_epoch_secs))
+    }
+
+    /// Replaces the limits of `harness` with the ones it last reported.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn set_allowance(&self, harness: &str, limits: Vec<AllowanceLimit>) -> Result<()> {
+        self.lock()?.allowances.insert(harness.to_owned(), limits);
+        Ok(())
+    }
+
+    /// Returns the limits that `harness` last reported, without the ones that have reset by `now_epoch_secs`. No
+    /// dispatch decision may read them, because any agent can report limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn allowance(&self, harness: &str, now_epoch_secs: u64) -> Result<Vec<AllowanceLimit>> {
+        let inner = self.lock()?;
+        let limits = inner.allowances.get(harness).into_iter().flatten();
+        Ok(limits.filter(|limit| !limit.has_reset(now_epoch_secs)).cloned().collect())
     }
 
     /// Asks for a pass as soon as the loop can start one.
@@ -207,6 +232,7 @@ impl SwarmRuntimeState for InMemorySwarmState {
 
 #[cfg(test)]
 mod tests {
+    use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
     use egregore_contracts::{ActivityMark, Cooldown, DaemonPollingState, HeldMessage, RepoId, SwarmRuntimeState};
 
     use super::{InMemorySwarmState, PollingMark};
@@ -232,6 +258,24 @@ mod tests {
         let (pi, fable) = (cooldown("pi", None, 300), cooldown("claude", Some("fable"), 250));
         assert_eq!(before, [cooldown("claude", None, 200), pi.clone(), fable.clone()]);
         assert_eq!(at_the_end, [pi, fable]);
+    }
+
+    #[test]
+    fn an_allowance_leaves_out_a_limit_that_has_reset_and_keeps_one_without_a_reset_time() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let limit = |window, resets_at| AllowanceLimit { window, group: None, used_percent: 40, resets_at };
+        let (hours, week) = (limit(LimitWindow::FiveHour, Some(200)), limit(LimitWindow::Week, None));
+        state.set_allowance("claude", vec![hours.clone(), week.clone()]).expect("set");
+
+        // Execute
+        let [before, at_the_reset] = [199, 200].map(|now| state.allowance("claude", now).expect("read"));
+        let other = state.allowance("pi", 199).expect("read");
+
+        // Assert
+        assert_eq!(before, [hours, week.clone()]);
+        assert_eq!(at_the_reset, [week]);
+        assert_eq!(other, []);
     }
 
     #[test]

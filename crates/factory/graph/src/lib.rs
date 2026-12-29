@@ -18,7 +18,7 @@ use egregore_contracts::graph::{
     EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, NodeMembership, NodePlacement,
 };
 use egregore_factory_rules::ports::{Membership, Progress, RelatedIssue};
-pub use server::{GraphRegistry, graph_viewer_client, service_client, spawn_factory_uds_server};
+pub use server::{CallerViewers, GraphRegistry, graph_viewer_client, service_client, spawn_factory_uds_server};
 
 /// Issues joined by blocking relations, each placed in a column to the right of every issue that blocks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,14 +276,20 @@ mod rpc_tests {
     use egregore_ipc::rpc::connect_uds;
     use tokio::task::LocalSet;
 
-    use super::{DependencyGraph, GraphRegistry, service_client, spawn_factory_uds_server};
+    use super::{CallerViewers, DependencyGraph, GraphRegistry, service_client, spawn_factory_uds_server};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    /// A `WorkViewer` that answers no call, for a server that only its graphs are asked of.
-    struct NoWork;
+    /// Viewers that answer no call, for a server that only its graphs are asked of.
+    struct NoViewer;
 
-    impl fc::work_viewer::Server for NoWork {}
+    impl fc::work_viewer::Server for NoViewer {}
+
+    impl fc::usage_viewer::Server for NoViewer {}
+
+    fn no_viewers() -> CallerViewers {
+        CallerViewers { work: capnp_rpc::new_client(NoViewer), usage: capnp_rpc::new_client(NoViewer) }
+    }
 
     /// A `WorkViewer` of a factory with no issues.
     struct EmptyWork;
@@ -301,7 +307,10 @@ mod rpc_tests {
     #[tokio::test]
     async fn the_factory_service_hands_out_the_work_viewer_it_was_given() {
         // Setup
-        let service = service_client(GraphRegistry::new(), capnp_rpc::new_client(EmptyWork));
+        let service = service_client(
+            GraphRegistry::new(),
+            CallerViewers { work: capnp_rpc::new_client(EmptyWork), ..no_viewers() },
+        );
 
         // Execute
         let work = rpc_work(&service).await;
@@ -347,7 +356,7 @@ mod rpc_tests {
         // Execute
         let (projects, fetched, all) = local
             .run_until(async {
-                let server = spawn_factory_uds_server(&sock, registry, capnp_rpc::new_client(NoWork)).expect("server");
+                let server = spawn_factory_uds_server(&sock, registry, no_viewers()).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&sock).await.expect("connect");
                 let projects = rpc_list_graph_projects(&service).await.expect("projects");
                 let fetched = rpc_graph_snapshot(&service, "acme/app").await.expect("get");
