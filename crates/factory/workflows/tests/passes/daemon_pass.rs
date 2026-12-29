@@ -1,5 +1,7 @@
 //! What one pass launches, records, and tells the agents.
 
+use std::iter;
+
 use egregore_factory_ledger::{SqliteLedger, StateReader};
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{Letter, OpenRequest, StateStore as _, WaitObservation};
@@ -388,20 +390,24 @@ fn a_pass_at_the_memory_limit_starts_and_tells_no_agent_and_the_next_one_below_i
 }
 
 #[test]
-fn a_memory_limit_reached_during_a_pass_holds_the_reconcilers_that_follow() -> TestResult {
-    // Setup: the read of the mirrors and those before the first reconcilers find memory free, and dispatch runs last.
-    let factory = Factory::new("", MANIFEST)?;
-    factory.app.file(42, "Load the manifest");
-    factory.runtime.read_memory_limit([None, None, None, Some(1_000)]);
+fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_at_whichever_point_that_is() -> TestResult {
+    // Setup
+    let pass_with_free_reads = |free_reads: usize| -> TestResult<(usize, usize)> {
+        let factory = Factory::new("", MANIFEST)?;
+        factory.app.file(42, "Load the manifest");
+        factory.app.file(43, "Watch the manifest");
+        factory.runtime.read_memory_limit(iter::repeat_n(None, free_reads).chain([Some(1_000)]));
+        let launched = factory.pass(1_000)?.launched.len();
+        let waits = factory.ledger.waits(&factory.app.repo)?;
+        Ok((launched, waits.iter().filter(|wait| wait.condition == "at_memory_limit").count()))
+    };
 
     // Execute
-    let summary = factory.pass(1_000)?;
+    let mut passes = (0..40).map(pass_with_free_reads).collect::<TestResult<Vec<_>>>()?;
 
     // Assert
-    assert!(summary.launched.is_empty(), "{summary:?}");
-    let waits = factory.ledger.waits(&factory.app.repo)?;
-    let conditions: Vec<&str> = waits.iter().map(|wait| wait.condition.as_str()).collect();
-    assert_eq!(conditions, ["at_memory_limit"]);
+    passes.dedup();
+    assert_eq!(passes, [(0, 2), (1, 1), (2, 0)]);
     Ok(())
 }
 

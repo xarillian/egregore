@@ -111,6 +111,10 @@ impl Executor<'_> {
             if self.paused()? {
                 return Ok(Round::Paused);
             }
+            if reaches_an_agent(&intent.effect) && self.reached_memory_limit(overlay)? {
+                // Drop the round's remaining intents, since some follow from this one. A later pass plans them again.
+                return Ok(Round::Settled);
+            }
             match self.apply_intent(intent, snapshot, overlay, summary) {
                 Ok(Applied::RateLimited) => return Ok(Round::Replan),
                 // Drop the round's remaining intents: triage runs in dispatch order, so planning again here keeps the
@@ -130,6 +134,15 @@ impl Executor<'_> {
     /// Returns whether the maintainer has paused or stopped the daemon since the pass began.
     fn paused(&self) -> Result<bool> {
         Ok(self.deps.ledger.daemon_polling_state()?.stands_by())
+    }
+
+    /// Returns whether agents reached their shared memory limit since `overlay` last recorded it, and records it there.
+    fn reached_memory_limit(&self, overlay: &mut PassOverlay) -> Result<bool> {
+        if overlay.memory_limit_since.is_some() {
+            return Ok(false);
+        }
+        overlay.hold_at_memory_limit(self.deps.runtime_state.memory_limit_since()?);
+        Ok(overlay.memory_limit_since.is_some())
     }
 
     fn skip(&self, reconciler: &str, repo: &RepoId, failure: &Failure) -> Result<()> {
@@ -241,6 +254,11 @@ impl Executor<'_> {
     fn log(&self, event: &DaemonEvent<'_>) -> Outcome<()> {
         attempt("write daemon log", self.deps.log.record(event))
     }
+}
+
+/// Returns whether `effect` starts an agent, messages one, or claims an issue for one about to start.
+const fn reaches_an_agent(effect: &Effect) -> bool {
+    matches!(effect, Effect::LaunchAgent(_) | Effect::MessageAgent { .. } | Effect::ClaimIssue { .. })
 }
 
 #[cfg(test)]
