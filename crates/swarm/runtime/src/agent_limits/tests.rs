@@ -103,7 +103,7 @@ fn the_session_section_names_the_agent_wake_limit_and_none_of_the_removed_ones()
     assert_eq!(
         uncapped,
         "Your limits as an archon:\n\n- Wakes by other agents: no limit (in the system time zone). At the limit, \
-         their messages wait until the next day; the operator, events, and the schedule still wake you.\n\
+         their messages wait until the next day. The operator, events, and the schedule still wake you.\n\
          - Context: a fresh session starts once this one reaches 1234 tokens, or 80% of the model's context window \
          if that is lower"
     );

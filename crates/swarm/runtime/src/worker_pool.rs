@@ -31,6 +31,7 @@ Context budget reached. Write a compact, state-only handoff note for your next f
 Output only the handoff note text.";
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const ABORT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(500);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 /// Share of a model's context window at which a session hands off when that comes before its limit, so that the harness
@@ -411,8 +412,8 @@ impl WarmWorker {
             Ok(Some(result)) => Ok(result),
             Ok(None) => {
                 if let Some(abort) = self.codec.encode_abort() {
-                    // Bound the abort write because a full unread pipe blocks it the same way as the prompt write.
-                    drop(timeout(stall_after, self.write_line(&abort)).await);
+                    // Use a short bound so a full unread pipe cannot stall shutdown for another full stall window.
+                    drop(timeout(stall_after.min(ABORT_WRITE_TIMEOUT), self.write_line(&abort)).await);
                 }
                 Ok(self.stalled_turn_result(stall_after))
             }
@@ -460,7 +461,7 @@ impl WarmWorker {
                 Err(_) => return Ok(None),
             };
             let events = self.codec.decode_line(&line);
-            // Only decodable events reset the stall window; non-protocol lines do not prove tool progress.
+            // Only decodable events reset the stall window. Non-protocol lines do not prove tool progress.
             if !events.is_empty() {
                 deadline = time::Instant::now() + stall_after;
             }

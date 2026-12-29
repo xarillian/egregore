@@ -1081,7 +1081,7 @@ mod properties {
     use super::{ConfigFile, DaemonConfig, migrate};
 
     /// Any combination of retired top-level keys and tables, each in the form an old machine config wrote it.
-    fn old_machine_config() -> impl Strategy<Value = String> {
+    fn old_machine_config() -> impl Strategy<Value = (String, Option<u32>, Option<u32>)> {
         let keys = prop::sample::subsequence(
             vec!["poll_interval_secs = 300\n", "digest_hour = 7\n", "worktree_base_dir = \"/w\"\n"],
             0..=3,
@@ -1100,33 +1100,72 @@ mod properties {
             0..=8,
         );
         let harness = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
-        let budget = prop::option::of((0_u32..500, 0_u32..200, 1_u64..3600));
+        let wakes = prop::option::of(0_u32..500);
+        let writes = prop::option::of(0_u32..200);
+        let turn = prop::option::of(1_u64..3600);
+        let usd = prop::option::of(1_u32..500);
+        let empty_budget = any::<bool>();
+        let existing_wakes = prop::option::of(0_u32..500);
         let handoff = prop::option::of((1_u64..2_000_000, 1_u64..2_000_000));
-        (keys, tables, budget, handoff).prop_map(move |(keys, tables, budget, handoff)| {
-            let budget = budget.map_or_else(String::new, |(wakes, writes, turn)| {
-                format!(
-                    "[archons.herald.budget]\nmax_wakes_per_day = {wakes}\nmax_writes_per_hour = {writes}\n\
-                     max_turn_secs = {turn}\n"
+        (keys, tables, wakes, writes, turn, usd, empty_budget, existing_wakes, handoff).prop_map(
+            move |(keys, tables, wakes, writes, turn, usd, empty_budget, existing_wakes, handoff)| {
+                let mut archon_lines = Vec::new();
+                if let Some(value) = existing_wakes {
+                    archon_lines.push(format!("agent_wakes_per_day = {value}\n"));
+                }
+                if let Some((warn, max)) = handoff {
+                    archon_lines.push(format!("handoff_warn_tokens = {warn}\nhandoff_max_tokens = {max}\n"));
+                }
+                let archon_section = if archon_lines.is_empty() {
+                    String::new()
+                } else {
+                    format!("[archons.herald]\n{}", archon_lines.concat())
+                };
+                let mut budget_lines = Vec::new();
+                if let Some(value) = wakes {
+                    budget_lines.push(format!("max_wakes_per_day = {value}\n"));
+                }
+                if let Some(value) = writes {
+                    budget_lines.push(format!("max_writes_per_hour = {value}\n"));
+                }
+                if let Some(value) = turn {
+                    budget_lines.push(format!("max_turn_secs = {value}\n"));
+                }
+                if let Some(cents) = usd {
+                    budget_lines.push(format!("max_budget_usd = {cents}.5\n"));
+                }
+                let budget_section = if !budget_lines.is_empty() || empty_budget {
+                    format!("[archons.herald.budget]\n{}", budget_lines.concat())
+                } else {
+                    String::new()
+                };
+                (
+                    format!("{}{harness}{}{archon_section}{budget_section}", keys.concat(), tables.concat()),
+                    existing_wakes,
+                    wakes,
                 )
-            });
-            let handoff = handoff.map_or_else(String::new, |(warn, max)| {
-                format!("[archons.herald]\nhandoff_warn_tokens = {warn}\nhandoff_max_tokens = {max}\n")
-            });
-            format!("{}{harness}{}{handoff}{budget}", keys.concat(), tables.concat())
-        })
+            },
+        )
     }
 
     proptest! {
         #[test]
-        fn any_mix_of_retired_settings_migrates_once_to_a_config_that_loads(old in old_machine_config()) {
+        fn any_mix_of_retired_settings_migrates_once_to_a_config_that_loads(
+            (old, existing_wakes, old_wakes) in old_machine_config()
+        ) {
             // Execute
             let first = migrate(ConfigFile::Machine, &old).expect("first migration");
             let second = migrate(ConfigFile::Machine, &first.text).expect("second migration");
 
             // Assert
-            prop_assert!(DaemonConfig::parse(&first.text).is_ok(), "{}", first.text);
+            let parsed = DaemonConfig::parse(&first.text).expect("migrated config loads");
+            prop_assert!(!first.text.contains("budget"), "{}", first.text);
             prop_assert_eq!(&second.text, &first.text);
             prop_assert!(second.changes.is_empty(), "{:?}", second.changes);
+            if let Some(expected) = existing_wakes.or(old_wakes) {
+                let herald = parsed.archons.iter().find(|a| a.name == "herald").expect("herald");
+                prop_assert_eq!(herald.agent_wakes_per_day, expected);
+            }
         }
     }
 }

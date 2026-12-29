@@ -271,7 +271,7 @@ impl WakeRouter {
         let latest_batch = recent_batches.first();
         let (slot_availability, cooldown_state) = availability;
         let local_day = LocalDay::containing(now_secs, &self.tz)?;
-        let wake_usage = load_budget_usage(store, &agent.name, now_secs, &local_day)?;
+        let wake_usage = load_wake_usage(store, &agent.name, now_secs, &local_day)?;
 
         let ctx = AgentWakeContext {
             spec,
@@ -638,7 +638,7 @@ fn record_reply_pacing(
     store.upsert_pacing(&updated)
 }
 
-fn load_budget_usage(store: &SwarmStore, agent_name: &str, now_secs: u64, local_day: &LocalDay) -> Result<WakeUsage> {
+fn load_wake_usage(store: &SwarmStore, agent_name: &str, now_secs: u64, local_day: &LocalDay) -> Result<WakeUsage> {
     let utc_day_start = (now_secs / SECONDS_PER_DAY).saturating_mul(SECONDS_PER_DAY);
     Ok(WakeUsage {
         agent_wakes_today: store.count_agent_wakes_since(agent_name, local_day.start)?,
@@ -1089,7 +1089,7 @@ nighttime_slots = 1
         );
         drop(router.route_agent(&store, &warm_spec, &state, &mut exec, None, day_two + 60).expect("warm 2"));
         assert_eq!(exec.seen_sessions.last().and_then(|s| s.as_deref()), Some("sess-1"));
-        let usage = super::load_budget_usage(
+        let usage = super::load_wake_usage(
             &store,
             "herald",
             day_two + 120,

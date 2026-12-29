@@ -225,7 +225,7 @@ pub(crate) struct ArchonFields {
     #[serde(default)]
     wake: ArchonWakeConfig,
     /// Maximum wakes by other agents (servitors, the aeon, or other archons) in one day in the system time zone
-    /// (`0` means no limit). At the limit, their messages wait until the next local midnight; the operator, events,
+    /// (`0` means no limit). At the limit, their messages wait until the next local midnight. The operator, events,
     /// the schedule, alarms, retries, and reoffers still wake the archon.
     #[serde(default = "default_agent_wakes_per_day")]
     agent_wakes_per_day: u32,
