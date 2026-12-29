@@ -47,6 +47,23 @@ pub struct LogRecord {
     pub next_pass: Option<String>,
 }
 
+impl LogRecord {
+    /// Returns a record of one sentence, which is also its summary. The log stamps it with the time of the write.
+    #[must_use]
+    pub fn sentence(tone: LogTone, verb: &str, sentence: String) -> Self {
+        Self {
+            seq: 0,
+            timestamp: String::new(),
+            verb: verb.to_owned(),
+            text: sentence.clone(),
+            sentences: vec![sentence],
+            tone,
+            block: LogBlock::None,
+            next_pass: None,
+        }
+    }
+}
+
 /// Generic sink for structured daemon log records.
 pub trait StructuredLog {
     /// Records `record` to the underlying log outputs.

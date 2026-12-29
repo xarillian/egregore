@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::ports::{
     ClassifierAnswer, CodeForge, ReportComment, STATUS_DESCRIPTION_MAX_CHARS, StatusState, StatusVerdict,
 };
+use crate::text::one_line;
 use crate::triage::classifiers::{Lint, sum_selected_probabilities};
 use crate::triage::review_rules::SignOff;
 
@@ -160,10 +161,6 @@ pub fn trusted_reports(
     comments.retain(|comment| comment.is_from_triage(kind, maintainer));
     comments.reverse();
     Ok(comments)
-}
-
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Returns whether `status`, read from a `Lints` status, says a lint failed, which CI repair hands to an agent.

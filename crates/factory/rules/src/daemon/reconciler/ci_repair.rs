@@ -86,8 +86,7 @@ fn repair_starts_at(ci: &CiConfig, failed: &FailedCheck) -> u64 {
 /// its head that a repair takes.
 ///
 /// A repair is due once the failure outlived the project's repair delay with no newer run, no agent works on the
-/// branch, and the head has attempts left, which failed lints and failed CI share. A failed review triage run is never
-/// repaired.
+/// branch, and the head has attempts left, which failed lints and failed CI share.
 pub(crate) fn ci_repair(
     world: &WorldView<'_>,
     project: &ProjectWorld,
@@ -131,9 +130,6 @@ fn failed_run(ci: &HeadCi) -> Option<Result<FailedCheck, Condition>> {
     let HeadCi::Failed(failure) = ci else {
         return None;
     };
-    if failure.workflow_name.eq_ignore_ascii_case("review triage") {
-        return Some(Err(Condition::HeldByReviewTriage { reason: failure.run_url.clone() }));
-    }
     if failure.has_newer_run {
         return Some(Err(Condition::Ci));
     }

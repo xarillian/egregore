@@ -358,8 +358,6 @@ pub(crate) fn branch_issue(branch: &str, issues: &[QueuedIssue], tracker: Tracke
 
 #[cfg(test)]
 mod tests {
-    use crate::config::ReviewRuns;
-    use crate::daemon::world::LintRequirement;
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
@@ -367,10 +365,12 @@ mod tests {
         AgentMarker, BranchWork, CommentBatch, CommentHandover, SkipReason, comment_key, format_comment_message,
         watched_targets,
     };
-    use crate::config::{AutoMergeMode, TrackerKind};
+    use crate::config::TrackerKind;
     use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
-    use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
+    use crate::daemon::world::testing::{
+        branch_fingerprint, ci_verdict, empty_project, fingerprint_factory_work, passed_pr,
+    };
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldDiff,
         WorldSnapshot, WorldView,
@@ -379,8 +379,8 @@ mod tests {
     use crate::fingerprint::Fingerprint;
     use crate::labels::Priority;
     use crate::ports::{
-        Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadCi, HeldMessage, IssueId,
-        OpenPullRequest, RepoId, StatusSource, StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
+        Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeldMessage, IssueId, OpenPullRequest,
+        RepoId, TerminalActivity, TerminalInfo, WatchedTargets,
     };
     use crate::ports::{Mergeability, SpecReview};
 
@@ -401,24 +401,9 @@ mod tests {
 
     fn passing_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         OpenPullRequest {
-            lints: None,
             mergeable: Mergeability::Unknown,
-            unresolved_threads: false,
-            number,
-            approval: crate::ports::Approval::None,
-            title: format!("Fix {number}"),
-            head_sha: format!("sha-{number}"),
-            head_ref: head_ref.to_owned(),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci: HeadCi::Passed,
-            review_triage: Some(StatusVerdict {
-                state: "success".to_owned(),
-                description: "Pass".to_owned(),
-                source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
-            }),
-            body: String::new(),
-            label_actors: Vec::new(),
+            review_triage: Some(ci_verdict("success", "Pass")),
+            ..passed_pr(number, head_ref)
         }
     }
 
@@ -456,31 +441,10 @@ mod tests {
 
     fn project(open_prs: Vec<OpenPullRequest>, checkouts: Vec<Checkout>, comments: Vec<ForgeComment>) -> ProjectWorld {
         ProjectWorld {
-            lint_reports: Observed::Fresh(Default::default()),
-            lints: LintRequirement::NotRequired,
-            auto_merge: AutoMergeMode::Off,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            review_runs: ReviewRuns::Ci,
-            head_reviews: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
-            repo: repo(),
-            spec_enabled: false,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
-            forge: crate::config::ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            maintainer: "acme".to_owned(),
-            default_branch: "main".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(open_prs),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(checkouts),
             comments: Observed::Fresh(comments),
-            stacked_prs: Observed::Skipped,
+            ..empty_project(repo())
         }
     }
 

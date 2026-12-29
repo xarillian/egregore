@@ -518,17 +518,16 @@ fn entry_holders<'w, 'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::config::ReviewRuns;
-    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::{HarnessSlots, HoldReason, RoleSlots, SkippedEntry, SlotUse, Slots, harness_slots, role_slots};
     use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE};
-    use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
+    use crate::config::TrackerKind;
     use crate::daemon::reconciler::forecast_dispatch;
     use crate::daemon::roles::Role;
     use crate::daemon::work_state::Condition;
+    use crate::daemon::world::testing::empty_project;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
         WorldDiff, WorldSnapshot, WorldView,
@@ -588,36 +587,14 @@ mod tests {
     impl World {
         fn new(config: DaemonConfig, open_prs: Vec<OpenPullRequest>, terminals: Vec<TerminalInfo>) -> Self {
             let project = ProjectWorld {
-                lint_reports: Observed::Fresh(Default::default()),
-                lints: LintRequirement::NotRequired,
-                repo: green(),
-                spec_enabled: false,
-                ci: crate::config::CiConfig::default(),
-                triage_on_fail: crate::config::TriageOnFail::default(),
-                auto_merge: AutoMergeMode::Off,
-                default_branch: "main".to_owned(),
-                forge: ForgeKind::GitHub,
-                tracker: TrackerKind::GitHub,
-                maintainer: "acme".to_owned(),
-                default_branch_failure: Observed::Fresh(None),
-                issues: Observed::Fresh(Vec::new()),
-                closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(open_prs),
-                closed_prs: Observed::Fresh(Vec::new()),
-                worktrees: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(vec![Checkout {
                     path: PathBuf::from(WORKTREE),
                     branch: BRANCH.to_owned(),
                     head: "h".to_owned(),
                     fingerprint: None,
                 }]),
-                comments: Observed::Fresh(Vec::new()),
-                stacked_prs: Observed::Skipped,
-                merge_state: Observed::Skipped,
-                failed_runs: Observed::Skipped,
-                review_runs: ReviewRuns::Ci,
-                head_reviews: Observed::Skipped,
-                triage_statuses: Observed::Skipped,
+                ..empty_project(green())
             };
             Self {
                 config,

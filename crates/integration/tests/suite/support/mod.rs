@@ -20,6 +20,7 @@ use egregore_factory_rules::model_attribution::MODEL_ATTRIBUTION_ENV;
 use egregore_factory_rules::ports::{
     AeonLaunchSpec, ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
 };
+use egregore_factory_rules::text::one_line;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::git::LocalGit;
@@ -410,8 +411,7 @@ pub(crate) fn logged_messages(dir: &Path) -> std::io::Result<Vec<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         read => read?,
     };
-    let one_spaced = |message: String| message.split_whitespace().collect::<Vec<_>>().join(" ");
-    Ok(stamped_lines(&text).into_iter().map(|(_, message)| one_spaced(message)).collect())
+    Ok(stamped_lines(&text).into_iter().map(|(_, message)| one_line(&message)).collect())
 }
 
 /// Splits each line of `text` into its leading local time and the message after it.

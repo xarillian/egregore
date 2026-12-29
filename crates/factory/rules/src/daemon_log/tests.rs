@@ -12,15 +12,18 @@ use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, UsageLimitPause, Work};
+use crate::daemon::world::testing::passed_pr;
 use crate::daemon::world::{LabelChange, LabelSubject};
 use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
+use crate::ports::StatusSource;
 use crate::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
-    FinishedTerminal, ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
-    Mergeability, OpenPullRequest, PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StateStore,
-    StatusSource, StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation, WaitObservation,
+    FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, OpenPullRequest,
+    PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict, StepObservation,
+    UsageLimit, UsageLimitObservation, WaitObservation,
 };
+use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
 
 const ISSUE: IssueId = IssueId::GitHub(11);
@@ -31,8 +34,7 @@ fn app() -> RepoId {
 
 /// Words `event` with the runs of spaces that align its subject collapsed.
 fn line(event: &DaemonEvent<'_>) -> String {
-    let line = event.notice(&|secs| format!("<{secs}>")).line;
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
+    one_line(&event.notice(&|secs| format!("<{secs}>")).line)
 }
 
 fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
@@ -327,22 +329,7 @@ fn a_pull_request_event_names_what_the_daemon_did_to_it_and_why() {
 fn a_failed_triage_run_names_its_error_its_link_and_the_status_it_left() {
     // Setup
     let app = app();
-    let pr = OpenPullRequest {
-        lints: None,
-        number: 151,
-        approval: crate::ports::Approval::None,
-        title: String::new(),
-        head_sha: "sha-151".to_owned(),
-        head_ref: "egregore/issue-150".to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci: HeadCi::Passed,
-        review_triage: None,
-        body: String::new(),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Clean,
-        unresolved_threads: false,
-    };
+    let pr = OpenPullRequest { title: String::new(), ..passed_pr(151, "egregore/issue-150") };
     let run = FailedTriageRun {
         id: 5,
         url: "https://ci.example/5".to_owned(),
@@ -744,8 +731,7 @@ impl StructuredLog for Records {
 
 impl Records {
     fn lines(&self) -> Vec<(String, String)> {
-        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.0.borrow().iter().map(|record| (record.verb.clone(), words(&record.text))).collect()
+        self.0.borrow().iter().map(|record| (record.verb.clone(), one_line(&record.text))).collect()
     }
 }
 
