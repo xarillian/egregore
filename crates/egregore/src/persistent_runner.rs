@@ -689,10 +689,14 @@ fn select_persistent_candidate(
     runtime_state: &dyn SwarmRuntimeState,
     now_secs: u64,
 ) -> Result<CandidateSelection> {
-    let retry_at = now_secs.saturating_add(BLOCKED_RETRY_SECS);
-    if runtime_state.memory_limit_since()?.is_some() {
+    if let Some(since) = runtime_state.memory_limit_since()? {
+        // Count from the start of the limit, so that every check in one interval names the same time. The router counts
+        // a refused wake again whenever the time changes.
+        let elapsed = now_secs.saturating_sub(since);
+        let retry_at = now_secs.saturating_add(BLOCKED_RETRY_SECS - elapsed % BLOCKED_RETRY_SECS);
         return Ok(CandidateSelection::Blocked((SlotAvailability::AtMemoryLimit { retry_at }, CooldownState::Ready)));
     }
+    let retry_at = now_secs.saturating_add(BLOCKED_RETRY_SECS);
     let candidates = config.archon_candidates(agent_name, current_hour);
     if candidates.is_empty() {
         return Ok(CandidateSelection::Blocked((SlotAvailability::Full { retry_at }, CooldownState::Ready)));
@@ -1193,17 +1197,21 @@ nighttime_slots = 1
         let cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n[archons.herald]\n")
             .expect("cfg");
         let state = InMemorySwarmState::new();
-        let select = || select_persistent_candidate(&cfg, "herald", 12, &state, 100).expect("select");
+        let select = |now| select_persistent_candidate(&cfg, "herald", 12, &state, now).expect("select");
 
         // Execute
         state.set_memory_limit_since(Some(90)).expect("limit");
-        let at_limit = select();
+        let at_limit = [90, 389, 390].map(select);
         state.set_memory_limit_since(None).expect("below");
-        let below = select();
+        let below = select(391);
 
         // Assert
-        let CandidateSelection::Blocked(blocked) = at_limit else { panic!("expected no candidate at the limit") };
-        assert_eq!(blocked, (SlotAvailability::AtMemoryLimit { retry_at: 400 }, CooldownState::Ready));
+        let blocked = at_limit.map(|selection| match selection {
+            CandidateSelection::Blocked(blocked) => blocked,
+            CandidateSelection::Ready(_) => panic!("expected no candidate at the limit"),
+        });
+        let until = |retry_at| (SlotAvailability::AtMemoryLimit { retry_at }, CooldownState::Ready);
+        assert_eq!(blocked, [until(390), until(390), until(690)]);
         assert!(matches!(below, CandidateSelection::Ready(_)));
     }
 

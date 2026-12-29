@@ -9,6 +9,7 @@ use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_runtime::agent_slice::SliceMemory;
 
 use crate::repeated_failure::log_new_failure;
+use crate::rounds::run_rounds;
 
 /// How often the running daemon reads the memory of the slice.
 const ROUND_INTERVAL: Duration = Duration::from_secs(5);
@@ -43,13 +44,7 @@ impl<'a, G: StructuredLog> MemoryLimitWatcher<'a, G> {
         keep_running: impl Fn() -> bool,
         now: impl Fn() -> u64,
     ) {
-        loop {
-            sleep(ROUND_INTERVAL);
-            if !keep_running() {
-                return;
-            }
-            self.round(read(), now());
-        }
+        run_rounds(ROUND_INTERVAL, sleep, keep_running, || self.round(read(), now()));
     }
 
     /// Updates the state from one reading of the slice, which is `None` when no agent runs. A failed reading leaves the
@@ -60,26 +55,27 @@ impl<'a, G: StructuredLog> MemoryLimitWatcher<'a, G> {
     }
 
     fn update(&mut self, memory: Option<SliceMemory>, now: u64) -> Result<()> {
-        let at_limit = memory.is_some_and(|memory| memory.is_at_limit(self.previous.as_ref()));
+        let at_limit = memory.filter(|memory| memory.is_at_limit(self.previous.as_ref()));
         self.previous = memory;
-        if at_limit {
+        if at_limit.is_some() {
             self.last_at_limit = now;
         }
-        match (self.state.memory_limit_since()?, memory.filter(|_| at_limit)) {
-            (None, Some(memory)) => self.start(memory, now),
+        match (self.state.memory_limit_since()?, at_limit) {
+            (None, Some(SliceMemory { unreclaimable, limit: Some(limit), .. })) => {
+                self.start(unreclaimable, limit, now)
+            }
             (Some(since), None) if now.saturating_sub(self.last_at_limit) >= BELOW_LIMIT_SECS => self.end(since, now),
-            (None, None) | (Some(_), _) => Ok(()),
+            (None | Some(_), _) => Ok(()),
         }
     }
 
     // `start` and `end` set the state before they log, so that a failed write loses no hold.
 
-    fn start(&self, memory: SliceMemory, now: u64) -> Result<()> {
+    fn start(&self, unreclaimable: u64, limit: u64, now: u64) -> Result<()> {
         self.state.set_memory_limit_since(Some(now))?;
-        let limit = memory.limit.map_or_else(String::new, |limit| format!(" of {}", gib(limit)));
-        let used = gib(memory.unreclaimable);
+        let (limit, used) = (gib(limit), gib(unreclaimable));
         let sentence = format!(
-            "Agents are at their shared memory limit{limit}, with {used} in use. No agent starts until memory is free."
+            "Agents are at their shared memory limit of {limit}, with {used} in use. No agent starts until memory is free."
         );
         self.log.emit(&LogRecord::sentence(LogTone::Warning, LOG_VERB, sentence))
     }
