@@ -432,7 +432,7 @@ mod tests {
 
         // Assert
         for expected in [
-            "decide what done means, together with the additions that the spec names",
+            "The issue is done when it meets its acceptance criteria and has the additions that this spec names.",
             "Build each addition, or list it under `## Divergences` in the pull request with the reason",
             "that the spec names as an addition, or that the change cannot do without",
         ] {
