@@ -1232,7 +1232,8 @@ export default class extends View {
             window.remove_window();
         })
         .unwrap();
-    assert!(start.elapsed() < Duration::from_millis(200));
+    // `wait` never finishes, so any bound tells the deadline from a hang. A loaded machine took over 200ms.
+    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 #[gpui::test]

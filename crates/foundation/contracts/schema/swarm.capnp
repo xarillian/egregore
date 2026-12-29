@@ -103,6 +103,9 @@ struct SwarmSnapshot {
   # When the live aeon's usage limit ends. Absent while it is at none.
   hasAeonLimitUntil @7 :Bool;
   aeonLimitUntil @8 :UInt64;
+  # Since when agents are at their shared memory limit. Absent while they are below it.
+  hasMemoryLimitSince @9 :Bool;
+  memoryLimitSince @10 :UInt64;
 }
 
 interface LogSink {

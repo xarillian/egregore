@@ -1,6 +1,7 @@
 //! A spec from its submission to the agent that acts on its verdict.
 
 use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
 use egregore_factory_rules::ports::{IssueId, SpecReview, SpecStore as _, SpecVerdict, StateStore as _};
 use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
 
@@ -36,6 +37,27 @@ fn a_spec_waits_for_the_aeon_with_no_time_limit() -> TestResult {
     assert!(factory.herdr.take_sent("aeon").is_empty(), "asked once");
     assert_eq!(factory.waits(&factory.app)?, ["#42"]);
     assert_eq!(factory.herdr.agent("implement"), None);
+    Ok(())
+}
+
+#[test]
+fn a_blocked_issue_goes_back_with_the_signed_reason_and_a_blank_reason_changes_nothing() -> TestResult {
+    // Setup
+    let factory = Factory::new("", SPECCED)?;
+    let signature = CommentSignature::new("Written by {{model}}.", Some("opus"), AgentMarker::for_issue(&ISSUE));
+    let block = |reason: &str| factory.desk().block(&factory.app.repo, &ISSUE, reason, &signature);
+
+    // Execute
+    let refused = block(" \n");
+    let writes_when_refused = factory.writes();
+    block("The flag has no name.\n")?;
+
+    // Assert
+    assert!(refused.is_err());
+    assert!(writes_when_refused.is_empty(), "{writes_when_refused:?}");
+    let sent = "The flag has no name.\n\nWritten by opus.\n\n<!-- egregore:agent issue-42 -->";
+    assert_eq!(factory.writes(), [format!("mark_not_ready #42: {sent}")]);
+    assert!(!factory.log.with("The flag has no name.").is_empty(), "the log keeps the reason");
     Ok(())
 }
 

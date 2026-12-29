@@ -3,6 +3,7 @@
 use crate::attribution::attribution_lines;
 use crate::config::TrackerConfig;
 use crate::model_attribution::ModelAttribution;
+use crate::templates::FoundTemplate;
 use crate::triage::issue_rules::parse_markdown_heading;
 use crate::triage::review_rules::extract_issue_id;
 
@@ -129,46 +130,53 @@ pub fn validate_commit_message(message: &str, attribution: ModelAttribution) -> 
     HookVerdict::Allow
 }
 
-/// Validates a pull request body against `pr-authoring` structure and mechanical `humanize` rules, and refuses model
-/// attribution unless `attribution` allows it.
+/// What a pull request body is checked against, beside the rules that hold for every project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyRules {
+    /// The pull request template in use. The body needs each of its headings.
+    pub template: FoundTemplate,
+    /// Whether the body may carry model attribution.
+    pub attribution: ModelAttribution,
+}
+
+/// Validates a pull request body against the headings and attribution that `rules` asks for and mechanical `humanize`
+/// rules.
 #[must_use]
-pub fn validate_pr_body(
-    body: &str,
-    head_ref: &str,
-    tracker: &TrackerConfig,
-    attribution: ModelAttribution,
-) -> HookVerdict {
+pub fn validate_pr_body(body: &str, head_ref: &str, tracker: &TrackerConfig, rules: &BodyRules) -> HookVerdict {
     let mut violations = Vec::new();
 
     if extract_issue_id(body, head_ref, tracker).is_none() {
         violations.push("PR body or branch must reference a tracked issue (for example `Closes #12`)".to_owned());
     }
 
-    for required in ["description", "divergences", "reversion"] {
-        if !has_markdown_heading(body, required) {
-            violations.push(format!("PR body is missing required `{required}` section heading"));
-        }
+    let missing = missing_headings(body, rules.template.text());
+    let source = rules.template.source();
+    violations.extend(missing.iter().map(|heading| format!("PR body is missing the heading `{heading}` of {source}")));
+    if !missing.is_empty() {
+        violations
+            .push("Run `egregore template show pull-request` to read the template, and keep its headings".to_owned());
     }
 
-    if body.contains('\u{2014}') {
+    let written = without_headings_of(body, rules.template.text());
+    if written.contains('\u{2014}') {
         violations.push("PR body contains an em dash; use a period or comma instead".to_owned());
     }
-    if body.contains(['\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}']) {
+    if written.contains(['\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}']) {
         violations.push("PR body contains curly quotes; use straight quotes only".to_owned());
     }
 
-    let prose = strip_code_spans_and_blocks(body);
+    let prose = strip_code_spans_and_blocks(&written);
     for word in BANNED_AI_WORDS {
         if contains_word_case_insensitive(&prose, word) {
             violations.push(format!("PR body contains banned AI phrase `{word}`"));
         }
     }
     for breadcrumb in DEAD_BREADCRUMBS {
-        if body.contains(breadcrumb) {
+        if written.contains(breadcrumb) {
             violations.push(format!("PR body references ephemeral breadcrumb `{breadcrumb}`"));
         }
     }
-    if attribution == ModelAttribution::Refused {
+    if rules.attribution == ModelAttribution::Refused {
         for line in attribution_lines(body) {
             violations.push(format!("PR body carries model attribution: `{line}`"));
         }
@@ -181,8 +189,98 @@ pub fn validate_pr_body(
     }
 }
 
-fn has_markdown_heading(body: &str, expected: &str) -> bool {
-    body.lines().any(|line| parse_markdown_heading(line.trim()).is_some_and(|text| text.eq_ignore_ascii_case(expected)))
+/// Returns the headings of `template` that `body` lacks, once each, comparing names without regard to case or level.
+fn missing_headings<'a>(body: &str, template: &'a str) -> Vec<&'a str> {
+    let mut present = markdown_headings(body);
+    let mut missing = Vec::new();
+    for heading in markdown_headings(template) {
+        if !present.iter().any(|name| name.eq_ignore_ascii_case(heading)) {
+            present.push(heading);
+            missing.push(heading);
+        }
+    }
+    missing
+}
+
+/// Returns `body` without the headings that `template` has. The body must keep those as the project wrote them, so the
+/// `humanize` rules do not apply to them.
+fn without_headings_of(body: &str, template: &str) -> String {
+    let kept = markdown_headings(template);
+    let is_kept = |line: &str| {
+        heading_in(line.trim()).is_some_and(|heading| kept.iter().any(|name| name.eq_ignore_ascii_case(heading)))
+    };
+    body.lines().filter(|line| !is_kept(line)).collect::<Vec<_>>().join("\n")
+}
+
+/// Text in which `#` starts no heading.
+enum Unrendered<'a> {
+    /// A code block, which a line of at least as many of the same characters closes.
+    Fence(&'a str),
+    /// An HTML comment that starts a line, which the line holding `-->` closes.
+    Comment,
+}
+
+impl Unrendered<'_> {
+    fn opened_by(line: &str) -> Option<Unrendered<'_>> {
+        let line = without_list_markers(line);
+        if line.starts_with("<!--") {
+            return (!line.contains("-->")).then_some(Unrendered::Comment);
+        }
+        fence_of(line)
+            .filter(|fence| fence.starts_with('~') || !line.trim_start_matches('`').contains('`'))
+            .map(Unrendered::Fence)
+    }
+
+    fn is_closed_by(&self, line: &str) -> bool {
+        match self {
+            Self::Fence(opening) => fence_of(line).is_some_and(|fence| fence.starts_with(opening) && fence == line),
+            Self::Comment => line.contains("-->"),
+        }
+    }
+}
+
+/// Returns `line` without the list markers it starts with, such as `- ` or `2. `, behind which a code block can open.
+fn without_list_markers(line: &str) -> &str {
+    let mut rest = line;
+    while let Some(item) = rest
+        .strip_prefix(['-', '*', '+'])
+        .or_else(|| rest.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')']))
+        .filter(|item| item.starts_with([' ', '\t']))
+    {
+        rest = item.trim_start();
+    }
+    rest
+}
+
+/// Returns the run of at least three backticks or tildes that `line` starts with.
+fn fence_of(line: &str) -> Option<&str> {
+    ['`', '~']
+        .into_iter()
+        .filter_map(|mark| line.strip_suffix(line.trim_start_matches(mark)))
+        .find(|run| run.len() >= 3)
+}
+
+/// Returns the text of each `#` heading in `markdown`, in order, without the comments that end a heading. Skips code
+/// blocks and HTML comments.
+fn markdown_headings(markdown: &str) -> Vec<&str> {
+    let mut headings = Vec::new();
+    let mut unrendered: Option<Unrendered<'_>> = None;
+    for line in markdown.lines().map(str::trim) {
+        if let Some(block) = &unrendered {
+            if block.is_closed_by(line) {
+                unrendered = None;
+            }
+            continue;
+        }
+        unrendered = Unrendered::opened_by(line);
+        headings.extend(heading_in(line));
+    }
+    headings
+}
+
+/// Returns the text of the `#` heading that `line` is, without a comment that ends it.
+fn heading_in(line: &str) -> Option<&str> {
+    parse_markdown_heading(line.split_once("<!--").map_or(line, |(before, _)| before.trim_end()))
 }
 
 fn strip_code_spans_and_blocks(text: &str) -> String {
@@ -218,9 +316,39 @@ fn contains_word_case_insensitive(text: &str, target_lower: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{HookVerdict, validate_commit_attribution, validate_commit_message, validate_pr_body};
-    use crate::config::TrackerConfig;
+    use std::fs;
+
+    use proptest::prelude::*;
+
+    use super::{
+        BodyRules, HookVerdict, missing_headings, validate_commit_attribution, validate_commit_message,
+        validate_pr_body,
+    };
+    use crate::config::{ForgeKind, TrackerConfig};
     use crate::model_attribution::ModelAttribution;
+    use crate::templates::{FoundTemplate, PULL_REQUEST, TemplateScope};
+
+    const TEMPLATE: &str = "# Description\n## Divergences\n# Reversion\n";
+
+    /// Returns `text` as the pull request template of a GitHub project.
+    fn project_template(label: &str, text: &str) -> FoundTemplate {
+        let checkout = std::env::temp_dir().join(format!("egregore-body-{label}-{}", std::process::id()));
+        fs::create_dir_all(&checkout).expect("checkout");
+        fs::write(checkout.join("pull_request_template.md"), text).expect("template");
+        let scope = TemplateScope {
+            checkout: checkout.clone(),
+            main_checkout: checkout.clone(),
+            forge: ForgeKind::GitHub,
+            machine_dir: None,
+        };
+        let found = PULL_REQUEST.find(&scope).expect("template");
+        drop(fs::remove_dir_all(&checkout));
+        found
+    }
+
+    fn rules(label: &str, attribution: ModelAttribution) -> BodyRules {
+        BodyRules { template: project_template(label, TEMPLATE), attribution }
+    }
 
     fn refusing_attribution(message: &str) -> HookVerdict {
         validate_commit_message(message, ModelAttribution::Refused)
@@ -242,6 +370,7 @@ mod tests {
     fn pr_validation_checks_issue_headings_and_humanize_rules() {
         // Setup
         let tracker = TrackerConfig::default();
+        let rules = rules("structure", ModelAttribution::Refused);
         let good = "\
 Closes #42
 
@@ -262,9 +391,8 @@ Revert the merge commit.
         ];
 
         // Execute
-        let accepted = validate_pr_body(good, "egregore/42-cleanup", &tracker, ModelAttribution::Refused);
-        let refused =
-            bad_bodies.map(|body| validate_pr_body(&body, "egregore/42-cleanup", &tracker, ModelAttribution::Refused));
+        let accepted = validate_pr_body(good, "egregore/42-cleanup", &tracker, &rules);
+        let refused = bad_bodies.map(|body| validate_pr_body(&body, "egregore/42-cleanup", &tracker, &rules));
 
         // Assert
         assert_eq!(accepted, HookVerdict::Allow);
@@ -297,12 +425,13 @@ Revert the merge commit.
     fn pr_body_with_claude_code_footer_is_refused_naming_the_line() {
         // Setup
         let tracker = TrackerConfig::default();
+        let rules = rules("footer", ModelAttribution::Refused);
         let clean = "Closes #42\n\n# Description\nAdd cleanup.\n\n## Divergences\nNone.\n\n# Reversion\nRevert.\n";
         let signed = format!("{clean}\n_Generated by [Claude Code](https://claude.ai/code)_\n");
 
         // Execute
-        let accepted = validate_pr_body(clean, "egregore/42-cleanup", &tracker, ModelAttribution::Refused);
-        let refused = validate_pr_body(&signed, "egregore/42-cleanup", &tracker, ModelAttribution::Refused);
+        let accepted = validate_pr_body(clean, "egregore/42-cleanup", &tracker, &rules);
+        let refused = validate_pr_body(&signed, "egregore/42-cleanup", &tracker, &rules);
 
         // Assert
         assert_eq!(accepted, HookVerdict::Allow);
@@ -319,6 +448,7 @@ Revert the merge commit.
     fn allowed_attribution_passes_commits_and_descriptions_that_still_answer_every_other_rule() {
         // Setup
         let tracker = TrackerConfig::default();
+        let rules = rules("allowed", ModelAttribution::Allowed);
         let trailer = "Co-Authored-By: Claude <noreply@anthropic.com>";
         let body = format!(
             "Closes #42\n\n# Description\nAdd cleanup.\n\n## Divergences\nNone.\n\n# Reversion\nRevert.\n\n{trailer}\n"
@@ -329,9 +459,9 @@ Revert the merge commit.
 
         // Execute
         let commit = validate_commit_message(&message, ModelAttribution::Allowed);
-        let description = validate_pr_body(&body, "egregore/42-cleanup", &tracker, ModelAttribution::Allowed);
+        let description = validate_pr_body(&body, "egregore/42-cleanup", &tracker, &rules);
         let bad_header = validate_commit_message(&unconventional, ModelAttribution::Allowed);
-        let bad_body = validate_pr_body(&unstructured, "egregore/42-cleanup", &tracker, ModelAttribution::Allowed);
+        let bad_body = validate_pr_body(&unstructured, "egregore/42-cleanup", &tracker, &rules);
 
         // Assert
         assert_eq!((commit, description), (HookVerdict::Allow, HookVerdict::Allow));
@@ -360,6 +490,92 @@ Revert the merge commit.
         assert!(matches!(above, HookVerdict::Refuse(reason) if reason.contains(trailer)));
         for verdict in kept_by_git {
             assert!(matches!(&verdict, HookVerdict::Refuse(reason) if reason.contains(trailer)), "{verdict:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_each_missing_heading_its_template_and_how_to_read_it() {
+        // Setup
+        let shipped = BodyRules { template: PULL_REQUEST.as_shipped(), attribution: ModelAttribution::Refused };
+        let template = project_template("missing", "# Why\n# Risks\n# Risks\n");
+        let own = BodyRules { template: template.clone(), attribution: ModelAttribution::Refused };
+        let body = "Closes #42\n\n## why\nIt was slow.\n";
+
+        // Execute
+        let refused =
+            [&shipped, &own].map(|rules| match validate_pr_body(body, "", &TrackerConfig::default(), rules) {
+                HookVerdict::Refuse(reason) => reason,
+                HookVerdict::Allow | HookVerdict::AllowWithNotice(_) => String::new(),
+            });
+
+        // Assert
+        assert!(refused[0].contains("the heading `Description` of the template that egregore ships"), "{}", refused[0]);
+        assert_eq!(
+            refused[1],
+            format!(
+                "PR validation failed:\n- PR body is missing the heading `Risks` of {}\n- Run `egregore template show \
+                 pull-request` to read the template, and keep its headings",
+                template.source()
+            )
+        );
+    }
+
+    #[test]
+    fn a_heading_of_the_template_may_hold_what_the_humanize_rules_refuse_elsewhere() {
+        // Setup
+        let template = "# What\u{2019}s changed \u{2014} and why\n";
+        let rules =
+            BodyRules { template: project_template("typography", template), attribution: ModelAttribution::Refused };
+        let bodies = ["It was slow.", "It\u{2019}s fast \u{2014} now.", "# What\u{2019}s next"]
+            .map(|text| format!("Closes #42\n\n{template}\n{text}\n"));
+
+        // Execute
+        let verdicts = bodies.map(|body| validate_pr_body(&body, "", &TrackerConfig::default(), &rules));
+
+        // Assert
+        assert_eq!(verdicts[0], HookVerdict::Allow);
+        assert!(verdicts[1..].iter().all(|verdict| matches!(verdict, HookVerdict::Refuse(_))), "{verdicts:?}");
+    }
+
+    #[test]
+    fn headings_in_code_blocks_and_html_comments_are_neither_required_nor_counted() {
+        // Setup
+        let unrendered = [
+            "```sh\n# Install\n```",
+            "````\n```\n# Install\n````",
+            "~~~\n```\n# Install\n~~~",
+            "<!-- # Install -->",
+            "- ```sh\n  # Install\n  ```",
+            "2. - ~~~\n     # Install\n     ~~~",
+            "<!--\n# Install\n-->",
+        ];
+        let rendered = ["# Install <!-- how -->", "```inline``` code\n# Install", "`<!--` opens nothing\n# Install"];
+
+        // Execute
+        let required = unrendered.map(|text| missing_headings("", &format!("{text}\n# Why\n")).join(", "));
+        let counted = unrendered.map(|text| missing_headings(text, "# Install").len());
+        let present = rendered.map(|text| missing_headings(text, "# Install").len());
+
+        // Assert
+        assert_eq!(required, ["Why"; 7]);
+        assert_eq!((counted, present), ([1; 7], [0; 3]));
+    }
+
+    proptest! {
+        #[test]
+        fn a_body_with_the_headings_of_a_template_in_any_order_lacks_none(
+            headings in proptest::collection::vec("#{1,6} [A-Za-z0-9`<&-][A-Za-z0-9 `<!&#-]{0,12}", 0..6)
+                .prop_shuffle()
+                .prop_flat_map(|headings| (Just(headings.clone()), Just(headings).prop_shuffle())),
+        ) {
+            // Setup
+            let (template, body) = (headings.0.join("\ntext\n"), headings.1.join("\n\n"));
+
+            // Execute
+            let missing = missing_headings(&body, &template);
+
+            // Assert
+            prop_assert_eq!(missing, Vec::<&str>::new());
         }
     }
 }

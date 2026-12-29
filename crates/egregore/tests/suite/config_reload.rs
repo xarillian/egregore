@@ -99,7 +99,8 @@ fn cpu_quota(share: f64) -> io::Result<String> {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_running_daemon_puts_edited_limits_on_the_slice_and_on_the_running_scope_of_an_archon() -> io::Result<()> {
+fn a_daemon_puts_its_limits_at_startup_and_after_an_edit_on_the_slice_and_on_the_running_scope_of_an_archon()
+-> io::Result<()> {
     // Setup
     let mut daemon = Daemon::new("reload")?;
     let calls = daemon.home.join("systemctl.calls");
@@ -114,7 +115,7 @@ fn a_running_daemon_puts_edited_limits_on_the_slice_and_on_the_running_scope_of_
     };
     daemon.start("[archons.smith]\ncpu_share = 0.5\n")?;
     // The daemon may list terminals before it has set the limits.
-    if !wait_until(PATIENCE, || limits_set().is_ok_and(|set| !set.is_empty())) {
+    if !wait_until(PATIENCE, || limits_set().is_ok_and(|set| set.len() >= 2)) {
         return Err(io::Error::other("the daemon set no limit at startup"));
     }
     let at_start = limits_set()?;
@@ -126,16 +127,21 @@ fn a_running_daemon_puts_edited_limits_on_the_slice_and_on_the_running_scope_of_
 
     // Assert
     let slice = "--user set-property --runtime egregore-agents.slice";
+    let scope = "--user set-property --runtime egregore-archon.smith.1.scope";
     let swap = "MemorySwapMax=0";
-    assert_eq!(at_start, [format!("{slice} MemoryMax=50.00% MemoryHigh=45.00% {swap} {}", cpu_quota(0.75)?)]);
     assert_eq!(
-        after_edit[1..],
+        at_start,
         [
-            format!("{slice} MemoryMax=25.00% MemoryHigh=22.50% {swap} {}", cpu_quota(0.75)?),
+            format!("{slice} MemoryMax=50.00% MemoryHigh=100% {swap} {}", cpu_quota(0.75)?),
+            format!("{scope} {} MemoryMax=100% MemoryHigh=100% MemorySwapMax=infinity", cpu_quota(0.5)?),
+        ]
+    );
+    assert_eq!(
+        after_edit[2..],
+        [
+            format!("{slice} MemoryMax=25.00% MemoryHigh=100% {swap} {}", cpu_quota(0.75)?),
             // The archon no longer sets `cpu_share`, so its scope's quota is lifted.
-            format!(
-                "--user set-property --runtime egregore-archon.smith.1.scope MemoryMax=20.00% MemoryHigh=18.00% {swap} CPUQuota="
-            ),
+            format!("{scope} MemoryMax=20.00% MemoryHigh=100% {swap} CPUQuota="),
         ]
     );
     assert!(daemon.terminate()?, "the daemon that applied the limits is the one that started");

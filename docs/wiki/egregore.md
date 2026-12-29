@@ -32,6 +32,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | The local runtime behind local models | [[Chorus]], [[chorus-llm]], [[chorus-rust]] |
 | What a term means | [[Glossary]] |
 | Which model judges a classifier, and its docs | [[Jev]], [[Local decision models]] |
+| The pull request template, the snag template, or the comment signature | [[Templates]] |
 | A command's flags or exit codes | [[CLI reference]] |
 
 ## Map
@@ -80,6 +81,7 @@ The files that configure a project and a machine.
 
 - [[Machine config]]: Every key of `~/.config/egregore/config.toml`, generated from the types that parse it.
 - [[Project manifest]]: Every key of `.agents/egregore.toml`, with defaults and allowed values.
+- [[Templates]]: The pull request, snag, and comment signature templates a person can edit, where each is read from, and their placeholders.
 - [[Agent environments]]: What each agent role receives, the baseline every agent gets, and how each harness is given its environment.
 - [[Pickup filter]]: The `[pickup]` manifest section that says which unclaimed issues the daemon may list, and how each tracker receives it.
 - [[Local decision models]]: Running triage on a machine-local decision model instead of Jev, and how a classifier is chosen.

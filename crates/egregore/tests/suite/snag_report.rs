@@ -195,6 +195,52 @@ fn report_files_on_the_projects_own_gitlab_tracker() {
 }
 
 #[test]
+fn report_files_the_projects_snag_template_and_warns_about_the_placeholder_it_leaves() {
+    // Setup
+    let gitlab = ScriptedServer::start(&[r#"{"iid": 5}"#]).expect("gitlab");
+    let manifest =
+        format!("[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n", gitlab.base_url);
+    let project = ScratchProject::new("snag-template", Some(&manifest)).expect("project");
+    let template = project.path.join(".agents/templates/snag.md");
+    fs::create_dir_all(template.parent().expect("parent")).expect("templates");
+    fs::write(&template, "Seen: {{summary}}. Cause: {{hypothesis}}. Owner: {{nobody}}\n").expect("template");
+
+    // Execute
+    let output = project
+        .report(&project.path, &["--hypothesis", "{{quoted}} is unset"], &[("GITLAB_TOKEN", "token")])
+        .expect("run egregore");
+
+    // Assert
+    let stdout = stdout(&output);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("filed acme/widgets #5"), "{stdout}");
+    let warning = stdout.lines().find(|line| line.starts_with("Warning: ")).expect("warning");
+    assert!(warning.contains("`{{nobody}}`") && warning.contains(".agents/templates/snag.md"), "{warning}");
+    assert!(!warning.contains("quoted"), "{warning}");
+    let request = gitlab.requests();
+    assert!(request.contains(&format!("Seen: {SUMMARY}.")) && request.contains("Owner: {{nobody}}"), "{request}");
+}
+
+#[test]
+fn a_snag_template_that_cannot_be_read_keeps_the_snag_in_the_ledger_and_names_the_file() {
+    // Setup
+    let project = ScratchProject::new("snag-dangling", Some("[tracker]\nkind = \"github\"\n")).expect("project");
+    let template = project.path.join(".agents/templates/snag.md");
+    fs::create_dir_all(template.parent().expect("parent")).expect("templates");
+    std::os::unix::fs::symlink("/nonexistent/snag.md", &template).expect("link");
+
+    // Execute
+    let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
+
+    // Assert
+    let stdout = stdout(&output);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("No issue filed on acme/widgets") && stdout.contains("templates/snag.md"), "{stdout}");
+    let recorded = SqliteLedger::open(&project.ledger()).expect("ledger").list_recent_snags(1).expect("snags");
+    assert_eq!(recorded.len(), 1);
+}
+
+#[test]
 fn report_on_a_forgejo_project_keeps_the_issues_stage_in_the_named_ledger() {
     // Setup
     let forgejo =

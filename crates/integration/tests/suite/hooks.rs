@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::support::{
     ClassifierSet, FixedModel, TempRepo, create_executable_script, lint_deps_without_model, linted_repo_with_change,
-    no_fallback, write_standard_classifiers,
+    no_fallback, shipped_body_rules, write_standard_classifiers,
 };
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
@@ -47,8 +47,20 @@ Add commit message validation to the hooks command.
 ## Divergences
 None.
 
+# Testing
+## Suite
+Ran.
+## Benchmarks
+Not applicable.
+
 # Reversion
 Revert the merge commit.
+
+# Detail Log
+# Detail
+More.
+# Changelog
+- A file.
 ";
     let git = LocalGit::default();
     let lints = lint_deps_without_model(&git);
@@ -60,7 +72,7 @@ Revert the merge commit.
             valid_pr,
             "egregore/19-commit-hook",
             None,
-            ModelAttribution::Refused,
+            &shipped_body_rules(ModelAttribution::Refused),
             &lints
         ),
         HookVerdict::Allow
@@ -68,13 +80,12 @@ Revert the merge commit.
 
     let ai_slop_pr = valid_pr.replace("Add", "Delve into and leverage");
     assert!(matches!(
-        run_preflight(&repo.path, &config, &ai_slop_pr, "egregore/19-commit-hook", None, ModelAttribution::Refused, &lints),
+        run_preflight(&repo.path, &config, &ai_slop_pr, "egregore/19-commit-hook", None, &shipped_body_rules(ModelAttribution::Refused), &lints),
         HookVerdict::Refuse(msg) if msg.contains("delve") && msg.contains("leverage")
     ));
 }
 
-const VALID_PR: &str =
-    "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert the merge commit.\n";
+const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert the merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n";
 
 /// Runs `preflight` on `body` in `repo` with `model` judging its lints.
 fn preflight_judged_by(repo: &TempRepo, model: &FixedModel, body: &str) -> Result<HookVerdict> {
@@ -82,7 +93,15 @@ fn preflight_judged_by(repo: &TempRepo, model: &FixedModel, body: &str) -> Resul
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
     let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback };
     let config = ProjectConfig::load_or_default(&repo.path)?;
-    Ok(run_preflight(&repo.path, &config, body, "egregore/9-feature", None, ModelAttribution::Refused, &lints))
+    Ok(run_preflight(
+        &repo.path,
+        &config,
+        body,
+        "egregore/9-feature",
+        None,
+        &shipped_body_rules(ModelAttribution::Refused),
+        &lints,
+    ))
 }
 
 #[test]
@@ -114,7 +133,7 @@ fn preflight_still_refuses_a_bad_body_before_judging_lints() {
         preflight_judged_by(&repo, &model, &VALID_PR.replace("# Reversion", "# Rollback")).expect("preflight");
 
     let HookVerdict::Refuse(reason) = verdict else { panic!("a bad body must refuse, got {verdict:?}") };
-    assert!(reason.contains("missing required `reversion` section heading"), "{reason}");
+    assert!(reason.contains("missing the heading `Reversion` of the template that egregore ships"), "{reason}");
     assert!(model.diffs_seen().is_empty());
 }
 
@@ -141,7 +160,7 @@ fn preflight_without_lints_never_reaches_a_decision_model() {
         VALID_PR,
         "egregore/9-feature",
         None,
-        ModelAttribution::Refused,
+        &shipped_body_rules(ModelAttribution::Refused),
         &lint_deps_without_model(&LocalGit::default()),
     );
 
@@ -159,7 +178,7 @@ fn preflight_allows_when_its_lints_cannot_run_saying_why() {
         VALID_PR,
         "egregore/9-feature",
         None,
-        ModelAttribution::Refused,
+        &shipped_body_rules(ModelAttribution::Refused),
         &lint_deps_without_model(&LocalGit::default()),
     );
 

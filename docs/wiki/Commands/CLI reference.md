@@ -25,4 +25,5 @@ tags: [egregore/commands]
 | `egregore update` | [[update]] |
 | `egregore hook list`, `egregore hook <harness> <event>` | [[hook]], [[Secret guard]] |
 | `egregore prompt list`, `egregore prompt show` | [[prompt]] |
+| `egregore template show` | [[Templates]] |
 | `egregore token` (hidden) | [[token]] |

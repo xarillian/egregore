@@ -8,6 +8,8 @@ You are in `{{worktree}}` on branch `{{branch}}`. The pull request's pushed head
 - {{pull_request_markers}}
 - Review triage holds (classifier holds and size limits `max_diff_lines` and decision-model context) are hold reasons for the maintainer, not targets. Never split, trim, compress, restack, or revert in-scope work to clear them. Fix code only when a verdict names a fixed-rule failure. A failed `Lints` status is yours to fix.
 - End your turn once you push. Egregore messages you if CI fails again or a new comment arrives.
-- End every comment you post on the git forge with `{{agent_marker}}`.
+- End every comment you post on the git forge with this text:
+
+{{agent_marker}}
 
 {{decisions}}

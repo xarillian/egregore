@@ -84,7 +84,7 @@ impl ResumeWork {
 
     fn add_message(&mut self, world: &WorldView<'_>, terminal: &str, purpose: MessagePurpose) {
         match purpose {
-            MessagePurpose::Comments(batch) => self.add_comments(*batch),
+            MessagePurpose::Comments { batch, .. } => self.add_comments(*batch),
             MessagePurpose::StackSettled(settlement) => {
                 self.pull_requests.insert((settlement.repo, settlement.pr_number));
             }

@@ -1,11 +1,14 @@
 //! What one pass launches, records, and tells the agents.
 
+use std::iter;
+
 use egregore_factory_ledger::{SqliteLedger, StateReader};
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{Letter, OpenRequest, StateStore as _, WaitObservation};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
+use egregore_test_support::git::TempRepo;
 
 use crate::world::{Factory, TestResult, question, red};
 
@@ -91,6 +94,36 @@ fn a_pass_that_cannot_read_pull_requests_records_no_change_of_step() -> TestResu
     // Assert
     assert_eq!(before.len(), 2, "{before:?}");
     assert_eq!(step_changes(&state)?, before);
+    Ok(())
+}
+
+#[test]
+fn an_agent_is_told_to_sign_with_the_projects_text_or_the_shipped_one_when_that_cannot_be_read() -> TestResult {
+    // Setup
+    let prompt_in = |checkout: &TempRepo| -> TestResult<(String, bool)> {
+        let mut factory = Factory::new("", MANIFEST)?;
+        factory.app.path.clone_from(&checkout.path);
+        factory.app.file(42, "Load the manifest");
+        factory.pass_with(1_000, &PassContext { policy: ReadPolicy::BestEffort, ..PassContext::default() })?;
+        let prompt = factory.herdr.prompts().pop().ok_or("no agent launched")?;
+        Ok((prompt, factory.log.with("comment-signature.md").is_empty()))
+    };
+    let (own, unreadable) = (TempRepo::new("signature-own")?, TempRepo::new("signature-unreadable")?);
+    own.write(".agents/templates/comment-signature.md", "Our agent on {{work}}\n")?;
+    unreadable.write(".agents/templates/comment-signature.md/inside", "")?;
+
+    // Execute
+    let (own_prompt, own_log_is_quiet) = prompt_in(&own)?;
+    let (shipped_prompt, shipped_log_is_quiet) = prompt_in(&unreadable)?;
+
+    // Assert
+    let marker = "<!-- egregore:agent issue-42 -->";
+    assert!(own_prompt.contains(&format!("Our agent on issue-42\n\n{marker}")), "{own_prompt}");
+    assert!(
+        shipped_prompt.contains("Written by ") && shipped_prompt.contains(&format!(".\n\n{marker}")),
+        "{shipped_prompt}"
+    );
+    assert!(own_log_is_quiet && !shipped_log_is_quiet, "only the unreadable file is logged");
     Ok(())
 }
 
@@ -369,6 +402,61 @@ fn a_message_held_for_a_slot_is_recorded_for_its_own_project() -> TestResult {
         "{held:?}"
     );
     assert_eq!(factory.ledger.waits(&factory.other().repo)?, []);
+    Ok(())
+}
+
+#[test]
+fn a_pass_at_the_memory_limit_starts_and_tells_no_agent_and_the_next_one_below_it_does_both() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.rewrite_all("egregore/issue-42", &fingerprint.marker());
+    factory.herdr.turn(&agent, "idle");
+    factory.pass(1_060)?;
+    factory.app.forge.finish_ci(&red());
+    factory.app.file(43, "Watch the manifest");
+    let launched_before = factory.herdr.launched_issues().len();
+    drop(factory.herdr.take_sent(&agent));
+
+    // Execute
+    factory.runtime.read_memory_limit([Some(2_300)]);
+    let writes_before = factory.writes();
+    factory.pass(2_400)?;
+    let at_limit = (factory.herdr.launched_issues().len(), factory.herdr.take_sent(&agent), factory.writes());
+    let waits = factory.ledger.waits(&factory.app.repo)?;
+    factory.runtime.read_memory_limit([None]);
+    factory.pass(2_460)?;
+
+    // Assert
+    assert_eq!(at_limit, (launched_before, Vec::new(), writes_before));
+    let has = |work: &str, condition: &str| waits.iter().any(|wait| wait.work == work && wait.condition == condition);
+    assert!(has("#43", "at_memory_limit"), "{waits:?}");
+    assert!(has("CI repair for pull request #7", "message_held"), "{waits:?}");
+    assert_eq!(factory.herdr.launched_issues().len(), launched_before + 1);
+    assert_eq!(factory.herdr.take_sent(&agent).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_at_whichever_point_that_is() -> TestResult {
+    // Setup
+    let pass_with_free_reads = |free_reads: usize| -> TestResult<(usize, usize)> {
+        let factory = Factory::new("", MANIFEST)?;
+        factory.app.file(42, "Load the manifest");
+        factory.app.file(43, "Watch the manifest");
+        factory.runtime.read_memory_limit(iter::repeat_n(None, free_reads).chain([Some(1_000)]));
+        let launched = factory.pass(1_000)?.launched.len();
+        let waits = factory.ledger.waits(&factory.app.repo)?;
+        Ok((launched, waits.iter().filter(|wait| wait.condition == "at_memory_limit").count()))
+    };
+
+    // Execute
+    let mut passes = (0..40).map(pass_with_free_reads).collect::<TestResult<Vec<_>>>()?;
+
+    // Assert
+    passes.dedup();
+    assert_eq!(passes, [(0, 2), (1, 1), (2, 0)]);
     Ok(())
 }
 

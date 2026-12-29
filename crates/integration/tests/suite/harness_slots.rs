@@ -155,6 +155,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         Ok(act(&config, &projects, &deps)?)
     }
