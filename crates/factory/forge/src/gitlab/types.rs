@@ -10,6 +10,7 @@ use egregore_factory_rules::ports::{
     RunOutcome, StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
+use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 /// Merge request or issue that GitLab notes sit on, by IID.
 #[derive(Debug, Clone, Copy)]
@@ -456,6 +457,23 @@ pub(super) struct GitLabPipeline {
 }
 
 impl GitLabPipeline {
+    /// Returns whether the pipeline passed or failed, and `None` when it ended another way or still runs.
+    pub(super) fn outcome(&self) -> Option<RunOutcome> {
+        match self.status.as_str() {
+            "success" => Some(RunOutcome::Passed),
+            "failed" => Some(RunOutcome::Failed),
+            _ => None,
+        }
+    }
+
+    /// Returns the pipeline's [`Self::outcome`], counting it as passed when a `Review triage` status is all that failed
+    /// it. `jobs` are the pipeline's own, among which GitLab lists the statuses posted on the pipeline.
+    pub(super) fn outcome_without_hold(&self, jobs: &[GitLabCommitStatus]) -> Option<RunOutcome> {
+        let mut failed = jobs.iter().filter(|job| job.fails_its_pipeline()).peekable();
+        let only_the_hold_failed = failed.peek().is_some() && failed.all(|job| job.name == REVIEW_TRIAGE);
+        if only_the_hold_failed { self.outcome().map(|_| RunOutcome::Passed) } else { self.outcome() }
+    }
+
     /// Returns whether the pipeline passed, failed, or was cancelled. One in `canceling` counts, since it can only end
     /// cancelled.
     pub(super) fn has_ended(&self) -> bool {

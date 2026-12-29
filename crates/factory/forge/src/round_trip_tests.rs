@@ -487,22 +487,13 @@ fn every_forge_lists_a_pull_request_as_a_fork_unless_it_names_this_repository_as
 /// Returns a forge whose default branch had one run of each of `outcomes`, newest first. Each outcome is the word that
 /// GitHub and Forgejo use for it, then the word that GitLab uses.
 fn serving_default_branch_runs(outcomes: &[(&str, &str)]) -> MockHttpServer {
-    let newest_first = || (1..=outcomes.len()).rev().zip(outcomes);
-    let at = |id: usize| format!("2026-12-07T{id:02}:00:00Z");
-    let url = |id: usize| format!("https://ci.example/{id}");
-    let github = newest_first()
-        .map(|(id, (word, _))| {
-            serde_json::json!({ "name": "CI", "html_url": url(id), "conclusion": word, "created_at": at(id) })
-        })
-        .collect::<Vec<_>>();
-    let gitlab = newest_first()
-        .map(
-            |(id, (_, word))| serde_json::json!({ "id": id, "status": word, "web_url": url(id), "created_at": at(id) }),
-        )
-        .collect::<Vec<_>>();
-    let forgejo = newest_first()
-        .map(|(id, (word, _))| serde_json::json!({ "id": id, "status": word, "html_url": url(id), "created": at(id) }))
-        .collect::<Vec<_>>();
+    let (mut github, mut gitlab, mut forgejo) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, (word, gitlab_word)) in (1..=outcomes.len()).rev().zip(outcomes) {
+        let (at, url) = (format!("2026-12-07T{id:02}:00:00Z"), format!("https://ci.example/{id}"));
+        github.push(serde_json::json!({ "name": "CI", "html_url": url, "conclusion": word, "created_at": at }));
+        gitlab.push(serde_json::json!({ "id": id, "status": gitlab_word, "web_url": url, "created_at": at }));
+        forgejo.push(serde_json::json!({ "id": id, "status": word, "html_url": url, "created": at }));
+    }
     let github = serde_json::json!({ "workflow_runs": github }).to_string();
     let gitlab = serde_json::Value::from(gitlab).to_string();
     let forgejo = serde_json::json!({ "workflow_runs": forgejo }).to_string();
@@ -537,16 +528,17 @@ const CANCELLED: (&str, &str) = ("cancelled", "canceled");
 #[test]
 fn every_forge_judges_the_default_branch_by_its_newest_run_that_passed_or_failed() {
     // Setup
-    let oldest_run = Some("https://ci.example/1".to_owned());
+    let cancelled_after_a_pass = [CANCELLED, PASSED, FAILED];
+    let cancelled_after_a_failure = [CANCELLED, CANCELLED, FAILED];
 
     // Execute
-    let cancelled_after_a_pass = default_branch_failures(&[CANCELLED, PASSED, FAILED]);
-    let cancelled_after_a_failure = default_branch_failures(&[CANCELLED, CANCELLED, FAILED]);
+    let cancelled_after_a_pass = default_branch_failures(&cancelled_after_a_pass);
+    let cancelled_after_a_failure = default_branch_failures(&cancelled_after_a_failure);
     let only_cancelled = default_branch_failures(&[CANCELLED]);
 
     // Assert
     assert_eq!(cancelled_after_a_pass, [None, None, None]);
-    assert_eq!(cancelled_after_a_failure, [oldest_run.clone(), oldest_run.clone(), oldest_run]);
+    assert_eq!(cancelled_after_a_failure.each_ref().map(Option::as_deref), [Some("https://ci.example/1"); 3]);
     assert_eq!(only_cancelled, [None, None, None]);
 }
 
@@ -562,5 +554,5 @@ fn github_reports_a_default_branch_run_that_timed_out_or_could_not_start_as_fail
     });
 
     // Assert
-    assert_eq!(failures, [Some("https://ci.example/2".to_owned()), Some("https://ci.example/2".to_owned())]);
+    assert_eq!(failures.each_ref().map(Option::as_deref), [Some("https://ci.example/2"); 2]);
 }

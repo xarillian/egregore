@@ -4,19 +4,27 @@ use super::{GraphQlLabelEvent, GraphQlPrHeadCommit, latest_label_actors, parse_g
 
 /// Builds a head commit from `(workflow, status, conclusion, updated_at)` suites.
 fn head(suites: &[(&str, &str, Option<&str>, &str)]) -> GraphQlPrHeadCommit {
-    let nodes: Vec<serde_json::Value> = suites
-        .iter()
-        .map(|(workflow, status, conclusion, at)| {
-            serde_json::json!({
-                "status": status,
-                "conclusion": conclusion,
-                "createdAt": "2026-12-08T10:00:00Z",
-                "updatedAt": at,
-                "workflowRun": { "url": format!("https://ci.example/{workflow}"), "workflow": { "name": workflow } },
-            })
-        })
-        .collect();
-    serde_json::from_value(serde_json::json!({ "checkSuites": { "nodes": nodes } })).expect("head commit")
+    head_of(&suites.iter().map(|suite| check_suite(*suite, &[])).collect::<Vec<_>>())
+}
+
+/// Builds a `(workflow, status, conclusion, updated_at)` suite whose jobs ended with the conclusions `jobs`.
+fn check_suite(
+    (workflow, status, conclusion, at): (&str, &str, Option<&str>, &str),
+    jobs: &[&str],
+) -> serde_json::Value {
+    let jobs: Vec<_> = jobs.iter().map(|job| serde_json::json!({ "conclusion": job })).collect();
+    serde_json::json!({
+        "status": status,
+        "conclusion": conclusion,
+        "createdAt": "2026-12-08T10:00:00Z",
+        "updatedAt": at,
+        "workflowRun": { "url": format!("https://ci.example/{workflow}"), "workflow": { "name": workflow } },
+        "checkRuns": { "nodes": jobs },
+    })
+}
+
+fn head_of(suites: &[serde_json::Value]) -> GraphQlPrHeadCommit {
+    serde_json::from_value(serde_json::json!({ "checkSuites": { "nodes": suites } })).expect("head commit")
 }
 
 fn ci(suites: &[(&str, &str, Option<&str>, &str)]) -> HeadCi {
@@ -298,27 +306,6 @@ fn finished_workflow_runs_counts_each_attempt_of_a_re_run_with_its_own_times() {
     );
 }
 
-/// Returns the CI state of a head with the completed runs `(workflow, conclusion, job conclusions, updated_at)`.
-fn ci_with_jobs(runs: &[(&str, &str, &[&str], &str)]) -> HeadCi {
-    let nodes: Vec<serde_json::Value> = runs
-        .iter()
-        .map(|(workflow, conclusion, jobs, at)| {
-            let jobs: Vec<_> = jobs.iter().map(|job| serde_json::json!({ "conclusion": job })).collect();
-            serde_json::json!({
-                "status": "COMPLETED",
-                "conclusion": conclusion,
-                "createdAt": "2026-12-08T10:00:00Z",
-                "updatedAt": at,
-                "workflowRun": { "url": format!("https://ci.example/{workflow}"), "workflow": { "name": workflow } },
-                "checkRuns": { "nodes": jobs },
-            })
-        })
-        .collect();
-    let commit: GraphQlPrHeadCommit =
-        serde_json::from_value(serde_json::json!({ "checkSuites": { "nodes": nodes } })).expect("head commit");
-    parse_graphql_head_ci(Some(&commit)).expect("head CI")
-}
-
 #[test]
 fn a_cancelled_run_newer_than_a_passed_one_of_its_workflow_leaves_the_head_cancelled() {
     // Setup
@@ -338,12 +325,15 @@ fn a_cancelled_run_newer_than_a_passed_one_of_its_workflow_leaves_the_head_cance
 #[test]
 fn a_run_that_succeeded_with_a_cancelled_job_leaves_the_head_cancelled_until_a_later_run_passes() {
     // Setup
-    let tolerated: (&str, &str, &[&str], &str) = ("CI", "SUCCESS", &["SUCCESS", "CANCELLED"], "2026-12-08T11:00:00Z");
-    let passed: (&str, &str, &[&str], &str) = ("CI", "SUCCESS", &["SUCCESS", "SKIPPED"], "2026-12-08T11:10:00Z");
+    let tolerated =
+        check_suite(("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:00:00Z"), &["SUCCESS", "CANCELLED"]);
+    let passed = check_suite(("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:10:00Z"), &["SUCCESS", "SKIPPED"]);
+    let runs = [tolerated, passed];
+    let (cancelled, passed_later) = (head_of(&runs[..1]), head_of(&runs));
 
     // Execute
-    let cancelled = ci_with_jobs(&[tolerated]);
-    let passed_later = ci_with_jobs(&[tolerated, passed]);
+    let cancelled = parse_graphql_head_ci(Some(&cancelled)).expect("head CI");
+    let passed_later = parse_graphql_head_ci(Some(&passed_later)).expect("head CI");
 
     // Assert
     assert_eq!(cancelled, HeadCi::Other("cancelled".to_owned()));
@@ -353,13 +343,13 @@ fn a_run_that_succeeded_with_a_cancelled_job_leaves_the_head_cancelled_until_a_l
 #[test]
 fn a_failed_workflow_is_reported_over_one_with_a_cancelled_job() {
     // Setup
-    let runs: [(&str, &str, &[&str], &str); 2] = [
-        ("CI", "FAILURE", &["FAILURE", "CANCELLED"], "2026-12-08T11:00:00Z"),
-        ("Docs", "SUCCESS", &["CANCELLED"], "2026-12-08T11:05:00Z"),
-    ];
+    let head = head_of(&[
+        check_suite(("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"), &["FAILURE", "CANCELLED"]),
+        check_suite(("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"), &["CANCELLED"]),
+    ]);
 
     // Execute
-    let head_ci = ci_with_jobs(&runs);
+    let head_ci = parse_graphql_head_ci(Some(&head)).expect("head CI");
 
     // Assert
     let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };

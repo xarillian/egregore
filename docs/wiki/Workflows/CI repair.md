@@ -30,7 +30,7 @@ GitLab fails a head's pipeline when a commit status on that head fails, so a hol
 | A job or another status, with or without `Review triage` | Failed | Yes, by the rules above |
 | Nothing in the list, such as when the CI configuration is not valid | Failed | Yes, by the rules above |
 
-The finished runs that decide [[#When the delay starts|when the delay starts]] follow the same table, so a hold does not start the delay of a later failure. Reading them takes one request for each failed pipeline of the merge request. The search for a cancelled job adds one request per pass for each open merge request whose newest pipeline passed and that has no active pipeline.
+The finished runs that decide [[#When the delay starts|when the delay starts]] follow the same table, so a hold does not start the delay of a later failure. Reading them takes one request for each failed pipeline of the merge request. The search for a cancelled job adds one request per pass for each open merge request whose newest finished pipeline passed.
 
 ## When the delay starts
 
