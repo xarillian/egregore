@@ -120,7 +120,7 @@ pub async fn rpc_set_polling_state(
 
 /// Changes the polling state so that [`rpc_undo_polling`] can take it back, and returns the id that undoes it. Pause and
 /// Stop are in force when this returns, and Play once the undo time ends. Returns `None` when `state` is already in
-/// force.
+/// force, or a Play already waits.
 ///
 /// # Errors
 ///

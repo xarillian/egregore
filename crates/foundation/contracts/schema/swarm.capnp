@@ -141,7 +141,7 @@ interface DaemonControl {
   # Tells one agent that was asked to stop to continue. `agent` is its terminal address or its name.
   resumeAgent @3 (agent :Text) -> ();
   # Pauses or stops at once, and polls when the undo time ends. `changed` is false, and `id` is unset, when `state` is
-  # already in force. A Play that waits is dropped then.
+  # already in force, which drops a Play that waits, or when a Play already waits for `polling`.
   changePolling @4 (state :PollingState) -> (changed :Bool, id :UInt64);
   undoPolling @5 (id :UInt64) -> ();
   # The state in force, with the change that can be undone, read together.
