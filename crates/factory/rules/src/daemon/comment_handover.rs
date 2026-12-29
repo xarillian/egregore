@@ -759,6 +759,36 @@ mod tests {
     }
 
     #[test]
+    fn comments_whose_branch_is_checked_out_nowhere_wait_and_leave_the_last_slot_to_others() {
+        // Setup
+        let (gone, open) = ("egregore/issue-85", ISSUE_86);
+        let mut world = World::new(
+            project(
+                Vec::new(),
+                vec![checkout(gone, "/repo/.agents/worktrees/issue-85"), checkout(open, ISSUE_86_PATH)],
+                vec![comment(1, CommentTarget::Issue(85), 400), comment(2, CommentTarget::Issue(86), 500)],
+            ),
+            Vec::new(),
+        );
+        let Observed::Fresh(checkouts) = &mut world.snapshot.projects[0].checkouts else {
+            panic!("checkouts");
+        };
+        checkouts.retain(|checkout| checkout.branch != gone);
+
+        // Execute
+        let intents = world.hand_over();
+
+        // Assert
+        let [Intent { effect: Effect::LaunchAgent(launch), .. }] = intents.as_slice() else {
+            panic!("expected one launch: {intents:?}");
+        };
+        let LaunchIntent::Comments { batch, .. } = launch.as_ref() else {
+            panic!("expected a launch for comments: {launch:?}");
+        };
+        assert_eq!(batch.branch, open);
+    }
+
+    #[test]
     fn a_ready_agent_hears_nothing_of_a_pull_request_carrying_another_fingerprint_on_its_branch() {
         let mut world = World::new(
             project(

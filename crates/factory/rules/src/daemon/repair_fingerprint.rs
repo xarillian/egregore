@@ -266,6 +266,49 @@ mod tests {
         assert_eq!(repairs[&51], Err(Condition::NoFingerprint));
     }
 
+    /// A red pull request on the own branch of `issue`, whose body carries no marker.
+    fn on_issue_branch(number: u64, issue: u64) -> OpenPullRequest {
+        OpenPullRequest { head_ref: format!("egregore/issue-{issue}"), ..hand_opened(number, issue) }
+    }
+
+    #[test]
+    fn a_pull_request_that_lost_its_marker_uses_its_issues_fingerprint_unless_another_one_carries_the_marker() {
+        // Setup
+        let marked = OpenPullRequest { body: of_issue(1).marker(), ..hand_opened(51, 1) };
+        let world_of = |open_prs| {
+            let mut world = World::new(open_prs, []);
+            world.ledger.fingerprints.insert((repo(), IssueId::GitHub(1)), of_issue(1));
+            world
+        };
+
+        // Execute
+        let alone = world_of(vec![on_issue_branch(50, 1)]).repairs();
+        let beside_marked = world_of(vec![on_issue_branch(50, 1), marked]).repairs();
+
+        // Assert
+        assert_eq!(alone[&50], Ok(RepairFingerprint::Stored(of_issue(1))));
+        assert_eq!(beside_marked[&50], Err(Condition::NoFingerprint));
+    }
+
+    #[test]
+    fn a_pull_request_with_its_own_fingerprint_skips_the_filter_only_on_its_issues_branch_without_a_marker() {
+        // Setup
+        let unknown = Fingerprint::parse("copied-cccccc").expect("fingerprint");
+        let marked = OpenPullRequest { body: with_marker("Closes #2", &unknown), ..on_issue_branch(51, 2) };
+        let mut world = World::new(vec![on_issue_branch(50, 1), marked], []);
+        for (issue, number) in [(1, 50), (2, 51)] {
+            world.ledger.fingerprints.insert((repo(), IssueId::GitHub(issue)), of_issue(issue));
+            world.ledger.pull_request_fingerprints.insert((repo(), number), of_pull_request(number));
+        }
+
+        // Execute
+        let repairs = world.repairs();
+
+        // Assert
+        let expected = [(50, Ok(RepairFingerprint::Stored(of_pull_request(50)))), (51, Err(Condition::OutsideFilter))];
+        assert_eq!(repairs, BTreeMap::from(expected));
+    }
+
     #[test]
     fn the_tracker_is_asked_only_about_issues_whose_pull_request_needs_a_repair_that_the_filter_decides() {
         // Setup
