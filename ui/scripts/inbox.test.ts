@@ -1,0 +1,186 @@
+import { expect, test } from "bun:test";
+import { Engagement } from "../defaults/mods/inbox/engagement.js";
+import {
+  ageOf, choicesOf, countOf, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
+  openAttachments, openCount, replacementOf, subjectOf,
+} from "../defaults/mods/inbox/items.js";
+
+const thread = (id: string, more = {}) => ({
+  id, unresolved_attachments: 1, dismissed_at: null, updated_at: 5, last_activity_at: 5, parent_ref: null, ...more,
+});
+const waiting = (thread: string, attachment: string | null, more = {}) => ({
+  id: "1", thread, attachment, action: "approve", state: "waiting", undo_until: 100, ...more,
+});
+const held = (...rows: ReturnType<typeof waiting>[]) => holdAnswers(new Map(), rows, 0, () => false);
+const never = () => false;
+
+test("a thread leaves the list once each of its open attachments has an answer that waits", () => {
+  const threads = [thread("one"), thread("two", { unresolved_attachments: 2 }), thread("read", { unresolved_attachments: 0 })];
+  const listed = (...rows: ReturnType<typeof waiting>[]) => listedThreads(threads, held(...rows)).map(({ id }) => id);
+
+  expect(listed()).toEqual(["one", "two", "read"]);
+  expect(listed(waiting("one", "a"), waiting("two", "b"))).toEqual(["two", "read"]);
+  expect(listed(waiting("two", "b"), waiting("two", "c"))).toEqual(["one", "read"]);
+  expect(listed(waiting("one", "a", { state: "not_applied" }), waiting("one", null, { action: "reply" }))).toEqual(["one", "two", "read"]);
+});
+
+test("a dismissed thread stays hidden until it has new activity", () => {
+  const dismissed = (dismissed_at: number) => listedThreads([thread("one", { dismissed_at })], new Map()).length;
+
+  expect([dismissed(4), dismissed(5), dismissed(6)]).toEqual([1, 0, 0]);
+});
+
+test("the count takes the listed threads with an open attachment, and no thread that is only read", () => {
+  const threads = [thread("one"), thread("two", { unresolved_attachments: 2 }), thread("read", { unresolved_attachments: 0 }),
+    thread("gone", { dismissed_at: 9 })];
+
+  expect(countOf(threads, held())).toBe(2);
+  expect(countOf(threads, held(waiting("one", "a"), waiting("two", "b")))).toBe(1);
+  expect(openCount(threads[1], held(waiting("two", "b")))).toBe(1);
+});
+
+test("an answer past its undo time is held until the board shows its verdict, and one undone before it is not", () => {
+  const before = held(waiting("one", "a"));
+
+  expect([...holdAnswers(before, [], 99, never).keys()]).toEqual([]);
+  expect([...holdAnswers(before, [], 100, never).keys()]).toEqual(["a"]);
+  expect([...holdAnswers(before, [], 100, () => true).keys()]).toEqual([]);
+  expect([...holdAnswers(before, [waiting("one", "a", { state: "not_applied" })], 100, never).keys()]).toEqual([]);
+});
+
+test("a thread has changed when a later read lists other attachments or activity, or no longer lists it", () => {
+  const before = thread("one");
+
+  expect(hasChanged(before, [thread("one")])).toBe(false);
+  expect(hasChanged(before, [thread("one", { unresolved_attachments: 0 })])).toBe(true);
+  expect(hasChanged(before, [])).toBe(true);
+});
+
+test("the next item replaces one that leaves, or the one ahead when it was last", () => {
+  const before = ["a", "b", "c", "d"];
+
+  expect(replacementOf("b", before, ["a", "c", "d"])).toBe("c");
+  expect(replacementOf("b", before, ["a", "d"])).toBe("d");
+  expect(replacementOf("d", before, ["a", "b"])).toBe("b");
+  expect(replacementOf("a", before, [])).toBe(null);
+  expect(replacementOf(null, [], ["a"])).toBe(null);
+});
+
+test("each kind of attachment offers its answers, and only a spec asks why it is refused", () => {
+  const labels = (attachment: object) => choicesOf(attachment).map(({ label, main }) => (main ? `*${label}` : label));
+  const refusals = ["file_request", "spec_draft"].map((kind) => Boolean(choicesOf({ kind })[1].asksReason));
+
+  expect(labels({ kind: "file_request" })).toEqual(["*Approve", "Refuse"]);
+  expect(labels({ kind: "note" })).toEqual(["*Acknowledge"]);
+  expect(labels({ kind: "poll", options: ["Forks", "Clones"], recommendation: "Clones" })).toEqual(["Forks", "*Clones"]);
+  expect(choicesOf({ kind: "poll", options: ["Forks", "Clones"] })[0].answer).toEqual({ verdict: "choice", choice: "Forks" });
+  expect(refusals).toEqual([false, true]);
+});
+
+test("an attachment is open without a verdict and without an answer that waits", () => {
+  const info = { attachments: [{ id: "a", verdict: null }, { id: "b", verdict: {} }, { id: "c", verdict: null }] };
+
+  expect(openAttachments(info, held(waiting("one", "c"))).map(({ id }) => id)).toEqual(["a"]);
+  expect(openAttachments(null, held())).toEqual([]);
+});
+
+test("ages count minutes, then hours, then days, and never less than none", () => {
+  const minutes = (count: number) => ageOf(0, count * 60_000);
+
+  expect([0, 59, 60, 1439, 1440, 4320].map(minutes)).toEqual(["0 min", "59 min", "1 h", "23 h", "1 d", "3 d"]);
+  expect(ageOf(10, 0)).toBe("0 min");
+});
+
+test("each author has a name, and every other role is egregore", () => {
+  expect(["operator", "servitor", "aeon", "archon", "swarm", "system"].map(nameOf))
+    .toEqual(["You", "Agent", "Aeon", "Archon", "egregore", "egregore"]);
+});
+
+test("a thread is about its parent, or the issue of its spec", () => {
+  const spec = { attachments: [{ kind: "spec_draft", repo: "acme/app", issue: "#7" }] };
+
+  expect(subjectOf(thread("one", { parent_ref: "acme/app#4" }), null)).toEqual({ project: "acme/app", issue: "#4" });
+  expect(subjectOf(thread("one"), spec)).toEqual({ project: "acme/app", issue: "#7" });
+  expect(subjectOf(thread("one", { parent_ref: "release" }), null)).toBe(null);
+});
+
+test("only issues of the thread's project with a page become links, and none in code or in another link", () => {
+  const issues = [
+    { project: "acme/app", issue: "#4", url: "https://x/4" }, { project: "acme/app", issue: "#5", url: null },
+    { project: "acme/other", issue: "#6", url: "https://y/6" },
+  ];
+  const linked = (text: string) => linkIssues(text, issuePages(issues, "acme/app"));
+
+  expect(linked("#4, (#4) and #5, #6, #44")).toBe("[#4](https://x/4), ([#4](https://x/4)) and #5, #6, #44");
+  for (const text of ["`#4`", "``a ` #4``", "```\n#4\n```", "~~~sh\n#4\n~~~", "```\n#4", "[#4](https://z)", "https://z/#4", "a#4"])
+    expect(linked(text)).toBe(text);
+  expect(linked("```\n#4\n```\n#4")).toBe("```\n#4\n```\n[#4](https://x/4)");
+  expect(linkIssues("#4", issuePages(issues, undefined))).toBe("#4");
+});
+
+test("a title becomes Markdown only for a link, with its own marks kept as text", () => {
+  const pages = new Map([["#4", "https://x/4"]]);
+
+  expect(linkTitle("Fix a*b in #5", pages)).toBe(null);
+  expect(linkTitle("Fix a*b in #4", pages)).toBe("Fix a\\*b in [#4](https://x/4)");
+});
+
+test("a diff keeps every line, in runs of one kind", () => {
+  const lines = ["@@ line 3", "-old", "+new", "+more", "@@ line 9", "+last"];
+  const runs = diffRuns(lines);
+
+  expect(runs.map(({ kind }) => kind).join("")).toBe("@-+@+");
+  expect(runs.flatMap(({ lines }) => lines)).toEqual(lines);
+});
+
+function recorded() {
+  const sent: string[][] = [];
+  const engagement = new Engagement((events: { thread: string; kind: string }[]) => {
+    sent.push(events.map(({ thread, kind }) => `${thread} ${kind}`));
+  });
+  return { sent, engagement };
+}
+
+test("impressions and skips go out together every 3 seconds, and each thread is seen once", () => {
+  const { sent, engagement } = recorded();
+  const [one, two] = [thread("one"), thread("two")];
+
+  engagement.show([one, two], one, 1000);
+  engagement.sendDue(3000);
+  engagement.show([one, two], one, 1500);
+  engagement.step();
+  engagement.show([one, two], two, 1600);
+  engagement.sendDue(5900);
+  engagement.sendDue(6000);
+
+  expect(sent).toEqual([["one feed_impression", "two feed_impression"], ["one scroll_skip"]]);
+});
+
+test("an item opens after 2 seconds, once, and again on new activity, and is no skip then", () => {
+  const { sent, engagement } = recorded();
+  const one = thread("one"), later = thread("one", { last_activity_at: 9 });
+  const opened = () => sent.flat().filter((event) => event.endsWith("thread_opened")).length;
+
+  engagement.show([], one, 1000);
+  engagement.show([], one, 2999);
+  expect(opened()).toBe(0);
+  engagement.show([], one, 3000);
+  engagement.open(one);
+  expect(opened()).toBe(1);
+  engagement.show([], later, 3100);
+  engagement.step();
+  engagement.send(3200);
+  expect(sent.flat()).toEqual(["one thread_opened", "one thread_opened"]);
+});
+
+test("a hidden page starts the time over and records no skip for it", () => {
+  const { sent, engagement } = recorded();
+
+  engagement.show([], thread("one"), 1000);
+  engagement.hide();
+  engagement.step();
+  engagement.show([], thread("one"), 4000);
+  engagement.send(5000);
+
+  expect(sent).toEqual([]);
+});
