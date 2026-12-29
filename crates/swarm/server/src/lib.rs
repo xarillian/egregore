@@ -6,13 +6,15 @@
 mod capabilities;
 mod handle;
 mod persistent;
+mod polling;
 
 pub use capabilities::{
     AgentSwarmIdentity, agent_service_client, daemon_control_client, log_stream_client, service_client,
     spawn_agent_swarm_uds_server, spawn_swarm_uds_server, swarm_control_client, swarm_observer_client,
 };
 pub use handle::{
-    Clock, KillHook, LaunchStopHook, PollingHook, ResumeHook, SendHook, StopRequestLister, SwarmHandle, TerminalLister,
+    Clock, FailureLog, KillHook, LaunchStopHook, PollingHook, ResumeHook, SendHook, StopRequestLister, SwarmHandle,
+    TerminalLister, UndoTime,
 };
 pub use persistent::{ArchonSwarmBackend, CompleteAttachHook, PrepareAttachHook, SwarmStoreBackend, WakeTriggerHook};
 
@@ -102,6 +104,8 @@ mod tests {
             launch_stop: Arc::new(|now| Ok((now < 200).then_some(200))),
             stop_requests: Arc::new(|| Ok(Vec::new())),
             resume_agent: None,
+            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
+            log_failure: Arc::new(|_, _| {}),
             now_epoch_secs: Arc::new(move || read.load(Ordering::Relaxed)),
             persistent: None,
         };
@@ -174,6 +178,8 @@ mod tests {
                 told.lock().map_err(|_poisoned| Error::Ipc("resumed poisoned".to_owned()))?.push(agent.to_owned());
                 Ok(())
             })),
+            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
+            log_failure: Arc::new(|_, _| {}),
             now_epoch_secs: Arc::new(|| 150),
             persistent: None,
         };
@@ -265,6 +271,8 @@ mod tests {
             launch_stop: Arc::new(|_| Ok(None)),
             stop_requests: Arc::new(|| Ok(Vec::new())),
             resume_agent: None,
+            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
+            log_failure: Arc::new(|_, _| {}),
             now_epoch_secs: Arc::new(|| 100_000),
             persistent: Some(backend),
         };
@@ -483,6 +491,8 @@ mod tests {
             launch_stop: Arc::new(|_| Ok(None)),
             stop_requests: Arc::new(|| Ok(Vec::new())),
             resume_agent: None,
+            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
+            log_failure: Arc::new(|_, _| {}),
             now_epoch_secs: Arc::new(|| 100_000),
             persistent: Some(backend),
         };

@@ -142,6 +142,23 @@ test("search offers to fold the sidebar only in a layout with the tab row that f
   expect([without, within]).toEqual([false, true]);
 });
 
+test("search offers to stop, start, and pause the daemon only in a layout with the buttons that do it", () => {
+  // Setup
+  const view = new Palette();
+  view.query = "daemon"; view.recent = [];
+  const offered = () => view.rows().map((r: any) => r.e.name).filter((name: string) => name.startsWith("daemon-buttons."));
+
+  // Execute
+  const without = offered();
+  tree = { children: [{ children: [{ content: { mod: "daemon-buttons" } }] }] };
+  const within = offered().sort();
+  tree = null;
+
+  // Assert
+  expect(without).toEqual([]);
+  expect(within).toEqual(["daemon-buttons.pause", "daemon-buttons.play", "daemon-buttons.stop"]);
+});
+
 test("search wraps its arrows at both ends and says when nothing matches", () => {
   const view = new Palette();
   view.query = ""; view.at = 0; view.scroll = 0; view.input = {}; view.handle = {};

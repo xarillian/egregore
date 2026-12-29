@@ -535,6 +535,8 @@ mod tests {
             launch_stop: Arc::new(|_| Ok(None)),
             stop_requests: Arc::new(|| Ok(Vec::new())),
             resume_agent: None,
+            undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
+            log_failure: Arc::new(|_, _| {}),
             now_epoch_secs: Arc::new(|| 100),
             persistent: None,
         };

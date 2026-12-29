@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::wire::list_len;
 use egregore_contracts::{
-    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone,
+    ActivityMark, AgentCounts, Cooldown, DaemonPollingState, HeldMessage, LogBlock, LogRecord, LogTone, PollingUndo,
     TerminalActivity, TerminalInfo, UsageLimit,
 };
 
@@ -280,6 +280,29 @@ pub fn read_agent_counts(reader: sc::agent_counts::Reader<'_>) -> capnp::Result<
     })
 }
 
+pub fn write_polling_undo(mut builder: sc::polling_undo::Builder<'_>, undo: &PollingUndo) {
+    builder.set_id(undo.id);
+    builder.set_from(to_capnp_polling(undo.from));
+    builder.set_to(to_capnp_polling(undo.to));
+    builder.set_undo_until_ms(undo.undo_until_ms);
+    builder.set_undo_ms(undo.undo_ms);
+}
+
+/// Reads a [`PollingUndo`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a state is not in the schema.
+pub fn read_polling_undo(reader: sc::polling_undo::Reader<'_>) -> capnp::Result<PollingUndo> {
+    Ok(PollingUndo {
+        id: reader.get_id(),
+        from: from_capnp_polling(reader.get_from()?),
+        to: from_capnp_polling(reader.get_to()?),
+        undo_until_ms: reader.get_undo_until_ms(),
+        undo_ms: reader.get_undo_ms(),
+    })
+}
+
 pub const fn to_capnp_priority(priority: MailboxPriority) -> sc::MailboxPriority {
     match priority {
         MailboxPriority::Waking => sc::MailboxPriority::Waking,
@@ -433,8 +456,10 @@ pub fn read_archon_alarm(reader: sc::archon_alarm_record::Reader<'_>) -> capnp::
 #[cfg(test)]
 mod properties {
     use proptest::prelude::*;
+    use proptest::sample::select;
 
     use super::*;
+    use crate::state::tests::POLLING_STATES;
 
     fn usage_limit() -> impl Strategy<Value = UsageLimit> {
         (any::<String>(), any::<Option<u64>>()).prop_map(|(notice, resets_at)| UsageLimit { notice, resets_at })
@@ -674,6 +699,22 @@ mod properties {
         }
 
         #[test]
+        fn a_polling_undo_survives_the_wire(
+            times in any::<[u64; 3]>(),
+            (from, to) in (select(&POLLING_STATES[..]), select(&POLLING_STATES[..])),
+        ) {
+            // Setup
+            let [id, undo_until_ms, undo_ms] = times;
+            let sent = PollingUndo { id, from, to, undo_until_ms, undo_ms };
+
+            // Execute
+            let received = over_the_wire!((&sent), write_polling_undo, read_polling_undo);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
         fn a_terminal_survives_the_wire(sent in terminal()) {
             // Setup
             let mut message = capnp::message::Builder::new_default();
@@ -703,17 +744,16 @@ mod properties {
     #[test]
     fn every_polling_state_enqueue_outcome_and_closure_survives_the_wire() {
         // Setup
-        let states = [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
         let outcomes = [RpcEnqueueOutcome::Queued, RpcEnqueueOutcome::Deduplicated, RpcEnqueueOutcome::UnknownAgent];
         let closures = [ItemClosure::Answered, ItemClosure::Dismissed];
 
         // Execute
-        let read_states = states.map(|state| from_capnp_polling(to_capnp_polling(state)));
+        let read_states = POLLING_STATES.map(|state| from_capnp_polling(to_capnp_polling(state)));
         let read_outcomes = outcomes.map(|outcome| from_capnp_enqueue_outcome(to_capnp_enqueue_outcome(outcome)));
         let read_closures = closures.map(|closure| from_capnp_closure(to_capnp_closure(closure)));
 
         // Assert
-        assert_eq!(read_states, states);
+        assert_eq!(read_states, POLLING_STATES);
         assert_eq!(read_outcomes, outcomes);
         assert_eq!(read_closures, closures);
     }

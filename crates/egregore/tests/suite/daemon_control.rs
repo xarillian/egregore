@@ -96,6 +96,8 @@ fn serve_swarm(home: &Path, daemon: Daemon) -> io::Result<(oneshot::Sender<()>, 
                     resumed.push(agent.to_owned());
                     Ok(())
                 })),
+                undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
+                log_failure: Arc::new(|_, _| {}),
                 now_epoch_secs: Arc::new(|| 100),
                 persistent: None,
             };
@@ -412,6 +414,8 @@ fn daemon_cli_uses_agent_swarm_socket_env_and_respects_grants() -> io::Result<()
                 launch_stop: Arc::new(|_| Ok(None)),
                 stop_requests: Arc::new(|| Ok(Vec::new())),
                 resume_agent: None,
+                undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
+                log_failure: Arc::new(|_, _| {}),
                 now_epoch_secs: Arc::new(|| 100),
                 persistent: None,
             };
@@ -483,6 +487,8 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
                 launch_stop: Arc::new(|_| Ok(None)),
                 stop_requests: Arc::new(|| Ok(Vec::new())),
                 resume_agent: None,
+                undo_time: Arc::new(|| std::time::Duration::from_secs(8)),
+                log_failure: Arc::new(|_, _| {}),
                 now_epoch_secs: Arc::new(|| 500),
                 persistent: Some(backend),
             };

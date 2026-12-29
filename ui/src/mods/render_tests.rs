@@ -191,11 +191,16 @@ fn held_row(id: u32, action: &str, choice: Option<&str>, state: &str, title: &st
             "choice": choice, "text": "", "state": state, "reason": reason, "undo_until": 0, "undo_ms": 8000 })
 }
 
-/// The `egregore` module of the shipped mods: the fixture's pages, a daemon that polls, and an answer of each kind
+/// What `daemon()` gives while the daemon runs.
+fn daemon_read(polling: &str, stopping: u32, change: &Value) -> Value {
+    json!({ "running": true, "error": null, "polling": polling, "stopping": stopping, "stopped": 0, "change": change })
+}
+
+/// The `egregore` module of the shipped mods: the fixture's pages, its `daemon` or else one that polls, and an answer of each kind
 /// that it holds.
 fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
     let pages = values["pages"].clone();
-    let daemon = json!({ "running": true, "error": null, "polling": "polling" });
+    let daemon = values.get("daemon").cloned().unwrap_or_else(|| daemon_read("polling", 0, &Value::Null));
     HostModule::new("egregore")
         .function("pages", move |_| Ok(to_host(&pages)))
         .function("daemon", move |_| Ok(to_host(&daemon)))
@@ -213,12 +218,14 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
             ];
             Ok(to_host(&json!({ "running": true, "error": null, "answers": answers })))
         })
+        .async_function("setDaemon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("sendAgain", |_| Ok(std::future::ready(Ok(HostValue::Null))))
 }
 
 fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
     values.remove("pages");
+    values.remove("daemon");
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
@@ -841,6 +848,8 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
             values.insert("window".into(), json!({"platform":platform,"buttons":true,"maximized":true}));
             values.get_mut("settings").unwrap()["zoom"] = json!(1.6);
             values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(sidebar);
+            // A layout whose tab row has no block for the window's buttons, such as a copy from before there was one.
+            values.get_mut("layout").unwrap()["children"][1]["children"].as_array_mut().unwrap().remove(0);
             let setup = format!("this.rowWidth = {} * 1.6;", width - sidebar);
             let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, Some(&setup)).unwrap();
             for visible in ["tab-tab1", "tab-new", "win-min.svg", "win-restore.svg", "win-close.svg"] {
@@ -1362,6 +1371,119 @@ fn the_undo_bar_names_each_held_answer_and_offers_to_send_again_the_one_not_appl
     assert!(!tree.contains("Good news"), "a reaction other than dismiss has no bar: {tree}");
     for (button, bars) in [("\"Undo\"", 6), ("\"Send again\"", 2), ("\"Discard\"", 2)] {
         assert_eq!(tree.matches(button).count(), bars, "{button}: {tree}");
+    }
+}
+
+/// Describes the mod `entry` with `daemon()` giving `read`.
+fn describe_with_daemon(cx: &mut TestAppContext, staged: &Staged, entry: &str, read: Value) -> String {
+    let mut values = fixture(false, json!({}), updates());
+    values.insert("checking".into(), json!(true));
+    values.insert("daemon".into(), read);
+    describe_with_values(cx, staged, entry, values, None).unwrap()
+}
+
+/// Returns the line of each daemon button: Stop, Play, and Pause.
+fn daemon_buttons(tree: &str) -> [&str; 3] {
+    ["stop", "play", "pause"].map(|name| {
+        let id = format!("daemon-{name}\"");
+        tree.lines().find(|line| line.contains(&id)).unwrap_or_else(|| panic!("no {name}: {tree}"))
+    })
+}
+
+#[gpui::test]
+fn the_daemon_button_of_the_current_state_is_filled_and_so_is_play_while_it_waits(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let waiting = json!({ "id": "daemon-1", "from": "paused", "to": "polling", "undo_until": 0, "undo_ms": 8000 });
+    let mut no_daemon = daemon_read("polling", 0, &Value::Null);
+    no_daemon["running"] = json!(false);
+    let cases = [
+        (daemon_read("stopped", 0, &Value::Null), [true, false, false]),
+        (daemon_read("polling", 0, &Value::Null), [false, true, false]),
+        (daemon_read("paused", 0, &Value::Null), [false, false, true]),
+        (daemon_read("paused", 0, &waiting), [false, true, false]),
+        (no_daemon, [false; 3]),
+    ];
+
+    for (read, filled) in cases {
+        // Execute
+        let tree = describe_with_daemon(cx, &staged, "mods/daemon-buttons", read.clone());
+
+        // Assert
+        assert_eq!(daemon_buttons(&tree).map(|line| line.contains(" .bg[")), filled, "{read}: {tree}");
+    }
+}
+
+#[gpui::test]
+fn each_daemon_button_names_itself_and_its_effect_and_stop_counts_the_agents_left(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let describe = |cx: &mut _, stopping| {
+        describe_with_daemon(cx, &staged, "mods/daemon-buttons", daemon_read("stopped", stopping, &Value::Null))
+    };
+
+    // Execute
+    let [rested, one, three] = [0, 1, 3].map(|stopping| describe(cx, stopping));
+
+    // Assert
+    for text in [
+        "Stop: egregore changes nothing, and asks all agents to stop",
+        "Play: egregore works, and stopped agents continue",
+        "Pause: egregore changes nothing, and running agents finish their work",
+    ] {
+        assert!(rested.contains(text), "no {text}: {rested}");
+    }
+    assert!(!rested.contains("text \"0\""), "{rested}");
+    assert!(one.contains("Stop: 1 agent is finishing its step") && one.contains("text \"1\""), "{one}");
+    assert!(three.contains("Stop: 3 agents are finishing their step") && three.contains("text \"3\""), "{three}");
+}
+
+#[gpui::test]
+fn the_undo_bar_names_each_change_of_the_daemon(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let change = |to| json!({ "id": "daemon-1", "from": "paused", "to": to, "undo_until": 0, "undo_ms": 8000 });
+    let mut two_asked = daemon_read("stopped", 1, &change("stopped"));
+    two_asked["stopped"] = json!(1);
+    let cases = [
+        (daemon_read("paused", 0, &change("polling")), "Starting daemon"),
+        (daemon_read("paused", 0, &change("paused")), "Paused daemon"),
+        (daemon_read("stopped", 0, &change("stopped")), "Stopped daemon"),
+        (daemon_read("stopped", 1, &change("stopped")), "Asked 1 agent to stop"),
+        (two_asked, "Asked 2 agents to stop"),
+    ];
+
+    for (read, text) in cases {
+        // Execute
+        let tree = describe_with_daemon(cx, &staged, "mods/undo", read);
+
+        // Assert
+        assert!(tree.contains(&format!("\"{text}\"")), "no {text}: {tree}");
+        assert_eq!(tree.matches("\"Undo\"").count(), 7, "one more than the held answers have: {tree}");
+    }
+}
+
+#[gpui::test]
+fn the_window_buttons_are_drawn_once_in_their_own_block_when_the_layout_has_one(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let icons = ["win-min.svg", "win-restore.svg", "win-close.svg"];
+    for (look, drawn) in [(json!({"look":"pages"}), false), (json!({"look":"pages","part":"window-buttons"}), true)] {
+        // Setup
+        let mut values = fixture(true, look.clone(), updates());
+        values.insert("checking".into(), json!(true));
+        values.insert("window".into(), json!({"platform":"linux","buttons":true,"maximized":true}));
+
+        // Execute
+        let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, None).unwrap();
+
+        // Assert
+        for icon in icons {
+            assert_eq!(tree.contains(icon), drawn, "{icon} with {look}: {tree}");
+        }
     }
 }
 

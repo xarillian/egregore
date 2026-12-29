@@ -1,10 +1,11 @@
-// The undo bar: one for each reply, answer, or dismissal that egregore's daemon holds, with the time left to undo it.
-// An answer that was not applied stays until it is sent again or discarded. A layout floats it with "frame": "none".
+// The undo bar: one for each reply, answer, or dismissal that egregore's daemon holds, and one for the last change of
+// the daemon itself, with the time left to undo it. An answer that was not applied stays until it is sent again or
+// discarded. A layout floats it with "frame": "none".
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { notify, settings, theme } from "herdr";
-import { sendAgain, undo, waitingAnswers } from "egregore";
+import { daemon, sendAgain, undo, waitingAnswers } from "egregore";
 
 const VERBS = { approve: "Approve", refuse: "Refuse", revise: "Revise", ack: "Acknowledge", dismiss: "Dismiss" };
 
@@ -17,9 +18,28 @@ function label(row) {
   return `${row.action === "choice" ? row.choice : VERBS[row.action]}: ${row.title}`;
 }
 
+function daemonLabel({ change, stopping, stopped }) {
+  if (change.to === "polling") return "Starting daemon";
+  if (change.to === "paused") return "Paused daemon";
+  const asked = stopping + stopped;
+  return asked ? `Asked ${asked} ${asked === 1 ? "agent" : "agents"} to stop` : "Stopped daemon";
+}
+
+// What a bar draws. `reason` is why an answer was not applied, and null while there is time to undo.
+function answerBar(row) {
+  const lost = row.state === "not_applied";
+  const text = lost ? `Not applied. ${label(row)}` : label(row);
+  return { id: row.id, text, reason: lost ? row.reason : null, until: row.undo_until, time: row.undo_ms };
+}
+
+function daemonBar(read) {
+  const { id, undo_until, undo_ms } = read.change;
+  return { id, text: daemonLabel(read), reason: null, until: undo_until, time: undo_ms };
+}
+
 // Sending an answer again starts a new undo time, and so a new bar.
-function barId(row) {
-  return `undo-${row.id}-${row.undo_until}`;
+function barKey({ id, until }) {
+  return `undo-${id}-${until}`;
 }
 
 function failed(title) {
@@ -42,10 +62,10 @@ export default class Undo extends View {
   }
 
   // A transition animates a change, so a bar is first drawn with the time that is left and then drains to nothing.
-  drain(t, row, bar, cx) {
+  drain(t, { until, time }, bar, cx) {
     const width = this.widths[bar];
     if (!width) return [];
-    const left = Math.max(0, Math.min(row.undo_ms, row.undo_until - Date.now()));
+    const left = Math.max(0, Math.min(time, until - Date.now()));
     if (this.drains[bar] === undefined) {
       this.drains[bar] = "full";
       cx.spawn(async (acx) => {
@@ -61,16 +81,17 @@ export default class Undo extends View {
         .left(0)
         .bottom(0)
         .h(3)
-        .w(this.drains[bar] === "full" ? (width * left) / row.undo_ms : 0)
+        .w(this.drains[bar] === "full" ? (width * left) / time : 0)
         .bg(t.yellow)
         .transition("width", { duration: left, easing: "linear" }),
     ];
   }
 
-  bar(t, row, cx) {
-    const bar = barId(row);
-    const lost = row.state === "not_applied";
-    const text = div().min_w(0).truncate().child(lost ? `Not applied. ${label(row)}` : label(row));
+  bar(t, entry, cx) {
+    const bar = barKey(entry);
+    const { id, reason } = entry;
+    const lost = reason !== null;
+    const text = div().min_w(0).truncate().child(entry.text);
     return h_flex()
       .id(bar)
       .relative()
@@ -92,11 +113,11 @@ export default class Undo extends View {
         this.widths[bar] = logical;
         cx.notify();
       })
-      .child(lost ? text.id(`${bar}-text`).tooltip(row.reason) : text)
+      .child(lost ? text.id(`${bar}-text`).tooltip(reason) : text)
       .when(!lost, (el) =>
         el
-          .child(yellow(t, `${bar}-undo`, "Undo").on_click(() => undo(row.id).catch(failed("Could not undo"))))
-          .children(this.drain(t, row, bar, cx)),
+          .child(yellow(t, `${bar}-undo`, "Undo").on_click(() => undo(id).catch(failed("Could not undo"))))
+          .children(this.drain(t, entry, bar, cx)),
       )
       .when(lost, (el) =>
         el.child(
@@ -105,11 +126,11 @@ export default class Undo extends View {
             .gap(6)
             .child(
               yellow(t, `${bar}-send`, "Send again").on_click(() =>
-                sendAgain(row.id).catch(failed("Could not send again")),
+                sendAgain(id).catch(failed("Could not send again")),
               ),
             )
             .child(
-              button(`${bar}-discard`, "Discard").on_click(() => undo(row.id).catch(failed("Could not discard"))),
+              button(`${bar}-discard`, "Discard").on_click(() => undo(id).catch(failed("Could not discard"))),
             ),
         ),
       );
@@ -117,11 +138,15 @@ export default class Undo extends View {
 
   render(cx) {
     const read = waitingAnswers();
-    const rows = read.running ? read.answers.filter(shown) : [];
-    const bars = new Set(rows.map(barId));
+    const state = daemon();
+    const bars = [
+      ...(read.running ? read.answers.filter(shown).map(answerBar) : []),
+      ...(state.running && state.change ? [daemonBar(state)] : []),
+    ];
+    const drawn = new Set(bars.map(barKey));
     for (const kept of [this.widths, this.drains])
-      for (const bar of Object.keys(kept)) if (!bars.has(bar)) delete kept[bar];
-    if (!rows.length) return div();
+      for (const bar of Object.keys(kept)) if (!drawn.has(bar)) delete kept[bar];
+    if (!bars.length) return div();
     const t = theme();
     // The column is as wide as its longest bar, and stretches the others to match.
     return v_flex()
@@ -130,6 +155,6 @@ export default class Undo extends View {
       .gap(6)
       .px(4)
       .pb(10)
-      .children(rows.map((row) => this.bar(t, row, cx)));
+      .children(bars.map((entry) => this.bar(t, entry, cx)));
   }
 }
