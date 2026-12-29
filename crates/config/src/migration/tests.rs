@@ -1198,21 +1198,20 @@ fn a_machine_config_and_a_manifest_that_need_every_removal_at_once_load_after_on
         ConfigText { file: ConfigFile::Machine, name: "config.toml", text: OLDEST_MACHINE },
         ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: OLDEST_MANIFEST },
     ];
-    let unread: Vec<&str> = super::REMOVALS
+    let unread: Vec<&str> = files
         .iter()
-        .filter(|removal| {
-            let text = if removal.file == ConfigFile::Machine { OLDEST_MACHINE } else { OLDEST_MANIFEST };
-            (removal.found)(&toml::from_str(text).expect("TOML")).is_none()
+        .flat_map(|config| {
+            let table: toml::Table = toml::from_str(config.text).expect("TOML");
+            super::removals(config.file).filter(move |removal| (removal.found)(&table).is_none())
         })
         .map(|removal| removal.replacement)
         .collect();
 
     // Execute
     let migrations = super::migrate(&files, &[]).expect("migrates");
-    let again = [&migrations[0], &migrations[1]].map(|migration| migration.text.as_str());
-    let second =
-        super::migrate(&[ConfigText { text: again[0], ..files[0] }, ConfigText { text: again[1], ..files[1] }], &[])
-            .expect("migrates again");
+    let migrated =
+        [ConfigText { text: &migrations[0].text, ..files[0] }, ConfigText { text: &migrations[1].text, ..files[1] }];
+    let second = super::migrate(&migrated, &[]).expect("migrates again");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
