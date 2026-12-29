@@ -76,6 +76,21 @@ fn a_workflow_that_passed_on_a_later_run_no_longer_fails_the_head() {
 }
 
 #[test]
+fn a_failed_triage_workflow_leaves_the_heads_ci_as_the_other_workflows_left_it() {
+    // Setup
+    let suites = [
+        ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:00:00Z"),
+        ("Egregore", "COMPLETED", Some("FAILURE"), "2026-12-08T11:05:00Z"),
+    ];
+
+    // Execute
+    let head_ci = ci(&suites);
+
+    // Assert
+    assert_eq!(head_ci, HeadCi::Passed);
+}
+
+#[test]
 fn a_failure_with_a_run_still_going_reports_the_newer_run() {
     // Setup
     let suites =

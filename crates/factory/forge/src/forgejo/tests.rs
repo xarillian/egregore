@@ -142,71 +142,6 @@ fn a_triage_run_reads_the_pull_request_from_its_payload() {
 }
 
 #[test]
-fn forgejo_branch_protection_and_action_run_helpers_cover_all_variants() {
-    // Setup
-    let by_branch: super::types::ForgejoBranchProtection = serde_json::from_value(serde_json::json!({
-        "branch_name": "main",
-        "enable_status_check": true,
-        "status_check_contexts": ["ci"],
-        "apply_to_admins": true,
-    }))
-    .expect("by_branch");
-    let by_rule: super::types::ForgejoBranchProtection = serde_json::from_value(serde_json::json!({
-        "rule_name": "release",
-        "enable_status_check": false,
-    }))
-    .expect("by_rule");
-    let cancelled_run: super::types::ForgejoActionRun = serde_json::from_value(serde_json::json!({
-        "id": 10,
-        "title": "Egregore",
-        "status": "canceled",
-        "created": "2026-12-13T00:00:00Z",
-        "event_payload": "{\"issue\": {\"number\": 22}}",
-    }))
-    .expect("cancelled");
-    let running_run: super::types::ForgejoActionRun = serde_json::from_value(serde_json::json!({
-        "id": 11,
-        "title": "CI",
-        "status": "running",
-    }))
-    .expect("running");
-    let issue: ForgejoIssue = serde_json::from_value(serde_json::json!({
-        "number": 1,
-        "title": "Closed",
-        "state": "closed",
-        "labels": [{"id": 1, "name": "bug"}],
-        "assignees": [{"login": "alice"}],
-        "created_at": "2026-12-13T00:00:00Z",
-    }))
-    .expect("issue");
-
-    // Execute / Assert
-    assert!(by_branch.matches_branch("main"));
-    assert!(!by_branch.matches_branch("dev"));
-    assert_eq!(by_branch.rule(), Some("main"));
-    assert!(by_rule.matches_branch("release"));
-    assert_eq!(by_rule.rule(), Some("release"));
-    assert_eq!(cancelled_run.conclusion(), Some("cancelled"));
-    assert!(cancelled_run.is_triage_run());
-    assert_eq!(cancelled_run.pull_request_number(), Some(22));
-    assert!(cancelled_run.created_epoch_secs() > 0);
-    assert_eq!(running_run.conclusion(), None);
-    assert!(!running_run.is_triage_run());
-    assert_eq!(running_run.pull_request_number(), None);
-    assert!(issue.is_closed());
-    assert_eq!(issue.label_names(), ["bug"]);
-    assert_eq!(issue.assignee_logins(), ["alice"]);
-    assert_eq!(
-        super::types::status_state(egregore_factory_rules::triage::review_rules::CheckConclusion::Success),
-        "success"
-    );
-    assert_eq!(
-        super::types::status_state(egregore_factory_rules::triage::review_rules::CheckConclusion::ActionRequired),
-        "failure"
-    );
-}
-
-#[test]
 fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints() {
     // Setup
     use egregore_factory_rules::config::MergeMethod;
@@ -377,7 +312,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
         ),
         ("GET", p) if p.starts_with("/api/v1/repos/acme/app/actions/runs?ref=main") => MockResponse::json(
             200,
-            r#"{"workflow_runs":[{"id":5,"status":"failure","commit_sha":"m1","created":"2026-12-13T03:00:00Z","html_url":"http://ci/main-fail"}]}"#,
+            r#"{"workflow_runs":[{"id":5,"status":"failure","commit_sha":"m1","created":"2026-12-13T03:00:00Z","html_url":"http://ci/main-fail"},{"id":7,"workflow_id":"egregore.yml","title":"Egregore","status":"failure","commit_sha":"m1","created":"2026-12-13T04:00:00Z","html_url":"http://ci/main-triage"}]}"#,
         ),
         ("GET", p) if p.starts_with("/api/v1/repos/acme/app/actions/runs?status=failure") => MockResponse::json(
             200,
@@ -477,7 +412,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
         .create_commit_status(&CommitStatusRequest {
             sha: "sha-head".to_owned(),
             context: "egregore/review-triage".to_owned(),
-            conclusion: CheckConclusion::Success,
+            state: CheckConclusion::Success.into(),
             description: "ok".to_owned(),
             target_url: "http://ci".to_owned(),
         })

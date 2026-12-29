@@ -9,7 +9,7 @@ use egregore_factory_rules::daemon::reconciler::Reconciler;
 use egregore_factory_rules::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, RepoId, WaitObservation};
+use egregore_factory_rules::ports::{DaemonPollingState, LintHold, RepoId, WaitObservation};
 
 use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 
@@ -150,6 +150,17 @@ impl Executor<'_> {
             Effect::RemoveWorktree { worktree, reason, terminals } => {
                 self.remove_worktree(&intent.repo, worktree, *reason, terminals, overlay, summary)?
             }
+            Effect::PostLintHold { pr_number, head_sha, description, report } => {
+                let hold = LintHold {
+                    repo: intent.repo.clone(),
+                    pr_number: *pr_number,
+                    url: self.project(&intent.repo)?.forge.pull_request_url(*pr_number),
+                    head_sha: head_sha.clone(),
+                    description: description.clone(),
+                    report: report.clone(),
+                };
+                self.post_lint_hold(&hold)?
+            }
             Effect::RecordPause { failed_run_url } => {
                 self.log(&DaemonEvent::ProjectPaused { repo: &intent.repo, failed_run_url })?;
                 Applied::Done
@@ -252,6 +263,7 @@ mod tests {
             failed_at_epoch_secs: 1_700_000_000,
             attempt: 1,
             fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
+            lints: None,
         }
     }
 

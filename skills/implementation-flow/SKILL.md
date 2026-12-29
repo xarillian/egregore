@@ -24,6 +24,6 @@ This skill defines the default workflow order for implementing tracked issues. D
 
 ## Review and holds
 
-- Review triage holds (`Requires maintainer review: Classifier held diff`, `max_diff_lines`, and decision-model context limits) route the pull request to the maintainer. Never split, trim, compress, restack, or revert in-scope work to clear a classifier or size hold. Fix code only when a verdict names a failing lint or a fixed-rule failure.
+- Review triage holds (`Requires maintainer review: Classifier held diff`, `max_diff_lines`, and decision-model context limits) route the pull request to the maintainer. Never split, trim, compress, restack, or revert in-scope work to clear a classifier or size hold. Fix code only when a verdict names a fixed-rule failure. A failed `Lints` status is yours to fix.
 - The maintainer reviews the pull request on the git forge. After addressing review comments, reply on the thread with what changed and the commit SHA.
 - Never merge a change yourself.

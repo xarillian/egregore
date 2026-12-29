@@ -1,12 +1,14 @@
 use std::collections::BTreeSet;
 
+use crate::config::ForgeKind;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::daemon::{CiRepairCandidate, WaitReason};
-use crate::ports::{HeadCi, RepoId};
+use crate::daemon::{CiRepairCandidate, FailedLints, WaitReason};
+use crate::ports::{HeadCi, OpenPullRequest, RepoId};
+use crate::triage::lints::{LINTS, is_lint_failure};
 
 use super::Reconciler;
 
@@ -70,9 +72,9 @@ impl Reconciler for CiRepair {
     }
 }
 
-/// Returns the fingerprinted pull requests in `project` whose head CI failed long enough ago to repair: the failure
-/// outlived the project's repair delay with no newer run, no agent works on the branch, and the head has attempts left.
-/// A failed review triage run is never repaired.
+/// Returns the fingerprinted pull requests in `project` whose head CI or lints failed long enough ago to repair: the
+/// failure outlived the project's repair delay with no newer run, no agent works on the branch, and the head has attempts
+/// left, which failed lints and failed CI share. A failed review triage run is never repaired.
 fn due_repairs(
     world: &WorldView<'_>,
     project: &ProjectWorld,
@@ -85,31 +87,72 @@ fn due_repairs(
     open_prs
         .iter()
         .filter_map(|pr| {
-            let HeadCi::Failed(failure) = &pr.ci else {
-                return None;
-            };
+            let failed = failed_check(project, pr)?;
             let fingerprint = world.pr_fingerprint(&project.repo, pr)?;
             let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-            let due = !failure.workflow_name.eq_ignore_ascii_case("review triage")
-                && !failure.has_newer_run
-                && attempts < project.ci.max_repair_attempts
+            let due = attempts < project.ci.max_repair_attempts
                 && !busy.contains(&(project.repo.clone(), pr.head_ref.clone()))
-                && world.snapshot.now_epoch_secs >= failure.failed_at_epoch_secs.saturating_add(min_age_secs);
+                && world.snapshot.now_epoch_secs >= failed.at_epoch_secs.saturating_add(min_age_secs);
             due.then(|| CiRepairCandidate {
                 repo: project.repo.clone(),
                 pr_number: pr.number,
                 title: pr.title.clone(),
                 head_sha: pr.head_sha.clone(),
                 head_ref: pr.head_ref.clone(),
-                workflow_name: failure.workflow_name.clone(),
-                run_url: failure.run_url.clone(),
-                run_id: failure.run_id,
-                failed_at_epoch_secs: failure.failed_at_epoch_secs,
+                workflow_name: failed.workflow_name,
+                run_url: failed.run_url,
+                run_id: failed.run_id,
+                failed_at_epoch_secs: failed.at_epoch_secs,
                 attempt: attempts.saturating_add(1),
                 fingerprint: fingerprint.clone(),
+                lints: failed.lints,
             })
         })
         .collect()
+}
+
+/// The check on a pull request's head that CI repair hands to an agent.
+struct FailedCheck {
+    workflow_name: String,
+    run_url: String,
+    run_id: Option<u64>,
+    at_epoch_secs: u64,
+    lints: Option<FailedLints>,
+}
+
+/// Returns the check to repair on `pr`'s head: failed lints first, or else a failed CI run with no newer one.
+///
+/// Failed lints wait a pass when their report could not be read. On GitLab the pipeline that reports CI also runs the
+/// lints, so a failed pipeline is left alone while the lints hold the change or could not judge it.
+fn failed_check(project: &ProjectWorld, pr: &OpenPullRequest) -> Option<FailedCheck> {
+    match project.uncleared_lints(pr) {
+        Some(status) if is_lint_failure(&status.verdict) => {
+            let report = project.lint_reports.as_ref()?.get(&pr.number)?.clone();
+            Some(FailedCheck {
+                workflow_name: LINTS.to_owned(),
+                run_url: status.target_url.clone(),
+                run_id: None,
+                at_epoch_secs: status.created_at_epoch_secs,
+                lints: Some(FailedLints { description: status.verdict.description.clone(), report }),
+            })
+        }
+        Some(_) if project.forge == ForgeKind::GitLab => None,
+        Some(_) | None => failed_run(&pr.ci),
+    }
+}
+
+fn failed_run(ci: &HeadCi) -> Option<FailedCheck> {
+    let HeadCi::Failed(failure) = ci else {
+        return None;
+    };
+    let repairable = !failure.workflow_name.eq_ignore_ascii_case("review triage") && !failure.has_newer_run;
+    repairable.then(|| FailedCheck {
+        workflow_name: failure.workflow_name.clone(),
+        run_url: failure.run_url.clone(),
+        run_id: failure.run_id,
+        at_epoch_secs: failure.failed_at_epoch_secs,
+        lints: None,
+    })
 }
 
 /// Logs that the repair of `candidate` waits for a later pass because of `reason`.

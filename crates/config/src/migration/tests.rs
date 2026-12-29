@@ -1,5 +1,5 @@
 use super::{ConfigFile, ConfigText, Migration, MissingManifest};
-use crate::config::ProjectConfig;
+use crate::config::{LintFallback, LintResult, ProjectConfig};
 use crate::error::Result;
 use crate::machine::DaemonConfig;
 use crate::roles::Role;
@@ -980,5 +980,54 @@ mod properties {
             prop_assert_eq!(&second.text, &first.text);
             prop_assert!(second.changes.is_empty(), "{:?}", second.changes);
         }
+    }
+}
+
+#[test]
+fn a_lint_floor_migrates_to_thresholds_that_fail_below_it_and_keeps_its_comments() {
+    // Setup
+    let old = "[lint]\n# Benched.\nmin_probability = 0.6 # floor\nfallback = \"local\"\n";
+    let refused = ProjectConfig::parse(old).expect_err("removed key").to_string();
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migrates");
+    let loaded = ProjectConfig::parse(&migration.text).expect("manifest").lint;
+
+    // Assert
+    assert!(refused.contains("lint.min_probability") && refused.contains("thresholds"), "{refused}");
+    assert!(migration.text.contains("# Benched.\nthresholds = ["), "{}", migration.text);
+    assert!(migration.text.contains("] # floor\n"), "{}", migration.text);
+    assert_eq!([0.6, 0.59].map(|confidence| loaded.thresholds.judge(confidence)), [LintResult::Pass, LintResult::Fail]);
+    assert_eq!(loaded.fallback, LintFallback::Local);
+}
+
+#[test]
+fn a_lint_floor_beside_thresholds_is_only_deleted() {
+    // Setup
+    let old = "[lint]\nmin_probability = 0.6\nthresholds = [{ at_least = 0, result = \"warn\" }]\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migrates");
+    let loaded = ProjectConfig::parse(&migration.text).expect("manifest").lint;
+
+    // Assert
+    assert!(!migration.text.contains("min_probability"), "{}", migration.text);
+    assert_eq!(loaded.thresholds.judge(0.1), LintResult::Warn);
+    assert!(migration.changes.iter().any(|change| change.contains("already sets it")), "{:?}", migration.changes);
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_migrated_lint_floor_parses_back_as_that_floor(permille in 1u32..=1000) {
+        // Setup
+        let floor = f64::from(permille) / 1000.0;
+        let old = format!("[lint]\nmin_probability = {floor}\n");
+
+        // Execute
+        let migration = migrate(ConfigFile::Manifest, &old).expect("migrates");
+        let loaded = ProjectConfig::parse(&migration.text).expect("manifest").lint;
+
+        // Assert
+        proptest::prop_assert_eq!(loaded.thresholds.passes_at(), Some(floor));
     }
 }

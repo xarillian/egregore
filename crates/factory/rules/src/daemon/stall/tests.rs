@@ -1,3 +1,4 @@
+use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -56,6 +57,8 @@ impl Scene {
             label_actors: Vec::new(),
         };
         let project = ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             repo: repo(),
             spec_enabled: true,
             ci: crate::config::CiConfig::default(),
@@ -241,6 +244,7 @@ impl Scene {
 
 fn pull_request(ci: HeadCi) -> OpenPullRequest {
     OpenPullRequest {
+        lints: None,
         number: 47,
         approval: crate::ports::Approval::None,
         title: "Add a flag".to_owned(),

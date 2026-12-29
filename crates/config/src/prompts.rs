@@ -109,7 +109,19 @@ pub const PROMPTS: &[Prompt] = &[
         "crates/factory/workflows/src/prompts/ci_repair_prompt.md",
         Reader::Roles(IMPLEMENTATION),
         "CI failed and no agent is on the branch, so the daemon launches one",
-        "Asks for a fix pushed to the pull request, with the failed job logs"
+        "Asks for a fix pushed to the pull request, with the failed job logs or the failed lints"
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/ci_repair_workflow_failure.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the CI repair prompt, when a workflow failed",
+        "Points the agent at the failed job logs"
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/ci_repair_lint_failure.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the CI repair prompt, when the decision-model lints failed",
+        "Points the agent at the failed lints"
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/conflict_repair_prompt.md",
@@ -134,6 +146,12 @@ pub const PROMPTS: &[Prompt] = &[
         Reader::Roles(IMPLEMENTATION),
         "In the CI repair message, when the failed run has a URL",
         "Links the failed run"
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/prompts/lint_repair_message.md",
+        Reader::Roles(IMPLEMENTATION),
+        "Decision-model lints fail on a running agent's pull request",
+        "Hands over each failed lint and asks for a fix and a push"
     ),
     prompt!(
         "crates/factory/rules/src/daemon/prompts/conflict_message.md",

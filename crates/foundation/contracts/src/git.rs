@@ -1,6 +1,7 @@
 //! Git inspection, unified diff, and deterministic rule-runner contracts shared across `crates/swarm/runtime` and
 //! `factory`.
 
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -40,6 +41,18 @@ impl ChangeDiff {
         })
     }
 
+    /// Returns the change with only the files whose path `keep` accepts, each section unchanged and in order.
+    ///
+    /// A file whose path cannot be read stays, so a misread errs toward judging it.
+    #[must_use]
+    pub fn keeping(&self, keep: impl Fn(&Path) -> bool) -> Self {
+        let authored = file_sections(&self.authored)
+            .filter(|section| section_path(section).is_none_or(|path| keep(Path::new(path))))
+            .collect();
+        let generated = self.generated.iter().filter(|path| keep(path)).cloned().collect();
+        Self { authored, generated }
+    }
+
     /// Names how many generated files the change touches, such as `3 generated files`, or `None` when it touches none.
     #[must_use]
     pub fn generated_files(&self) -> Option<String> {
@@ -71,9 +84,15 @@ pub struct ChangeSize {
     pub all: usize,
 }
 
-/// Splits a unified diff into one section per file.
+/// Splits a unified diff into one section per file. Concatenated, the sections are the diff.
 fn file_sections(diff: &str) -> impl Iterator<Item = &str> {
-    diff.split("\ndiff --git ")
+    let mut rest = diff;
+    iter::from_fn(move || {
+        let end = rest.find("\ndiff --git ").map_or(rest.len(), |newline| newline + 1);
+        let (section, after) = rest.split_at(end);
+        rest = after;
+        (!section.is_empty()).then_some(section)
+    })
 }
 
 /// Reads a file section's path from its `+++ b/` header, or its `--- a/` header when the change deletes the file.
@@ -260,6 +279,26 @@ mod properties {
 
             // Assert
             prop_assert_eq!(size, ChangeSize { code: kept_lines, all: kept_lines + excluded_lines });
+        }
+
+        #[test]
+        fn keeping_paths_leaves_every_accepted_section_unchanged_and_in_order(
+            sections in prop::collection::vec(prop_oneof![file_section("src/[a-z]{1,8}"), file_section("docs/[a-z]{1,8}")], 0..8),
+        ) {
+            // Setup
+            let authored: String = sections.iter().map(|(section, _)| section.as_str()).collect();
+            let change = ChangeDiff { authored, generated: Vec::new() };
+            let accepted: String = sections
+                .iter()
+                .filter(|(section, _)| section.starts_with("diff --git a/src/"))
+                .map(|(section, _)| section.as_str())
+                .collect();
+
+            // Execute
+            let kept = change.keeping(|path| path.starts_with("src"));
+
+            // Assert
+            prop_assert_eq!(kept.authored, accepted);
         }
     }
 }

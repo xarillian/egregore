@@ -1,3 +1,4 @@
+use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -45,6 +46,7 @@ fn queued(number: u64, labels: &[&str], label_actors: Vec<LabelActor>) -> Queued
 
 fn open_pr(number: u64, labels: &[&str]) -> OpenPullRequest {
     OpenPullRequest {
+        lints: None,
         number,
         approval: crate::ports::Approval::None,
         title: "Work".to_owned(),
@@ -63,6 +65,8 @@ fn open_pr(number: u64, labels: &[&str]) -> OpenPullRequest {
 
 fn green_world(issues: Observed<Vec<QueuedIssue>>, open_prs: Vec<OpenPullRequest>) -> ProjectWorld {
     ProjectWorld {
+        lint_reports: Observed::Fresh(Default::default()),
+        lints: LintRequirement::NotRequired,
         repo: repo("acme/green"),
         spec_enabled: false,
         ci: crate::config::CiConfig::default(),
@@ -196,6 +200,8 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
     let wt_path = PathBuf::from("/work/wt-1");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -363,6 +369,8 @@ fn fingerprinted_world(agent_status: &str) -> WorldSnapshot {
     };
     WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -402,6 +410,7 @@ fn ledger_with(issue: u64, raw: &str) -> LedgerSnapshot {
 
 fn marked(body: &str) -> OpenPullRequest {
     OpenPullRequest {
+        lints: None,
         number: 3,
         approval: crate::ports::Approval::None,
         title: "Fix".to_owned(),
@@ -526,6 +535,8 @@ fn world_view_returns_none_checkouts_when_checkouts_not_fresh() {
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,

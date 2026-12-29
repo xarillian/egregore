@@ -1,3 +1,4 @@
+use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -83,6 +84,8 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -489,6 +492,8 @@ fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_an
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -563,6 +568,8 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
     let green = repo("acme/green");
     let snapshot = WorldSnapshot {
         projects: vec![ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -580,6 +587,7 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
             issues: Observed::Fresh(Vec::new()),
             closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(vec![OpenPullRequest {
+                lints: None,
                 mergeable: Mergeability::Unknown,
                 unresolved_threads: false,
                 number: 12,
@@ -639,6 +647,8 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
     let snapshot = WorldSnapshot {
         projects: vec![
             ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
@@ -676,6 +686,8 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 checkouts: Observed::Fresh(Vec::new()),
             },
             ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
@@ -757,6 +769,8 @@ fn specced_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
 
 fn plain_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
     ProjectWorld {
+        lint_reports: Observed::Fresh(Default::default()),
+        lints: LintRequirement::NotRequired,
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
@@ -966,6 +980,8 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
     let snapshot = WorldSnapshot {
         projects: vec![
             ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
@@ -1003,6 +1019,8 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 checkouts: Observed::Fresh(Vec::new()),
             },
             ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
@@ -1065,6 +1083,7 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
 
 fn failed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
     OpenPullRequest {
+        lints: None,
         mergeable: Mergeability::Unknown,
         unresolved_threads: false,
         number,
@@ -1115,6 +1134,8 @@ fn without_worktree(repo: &RepoId, pr: OpenPullRequest, ledger: &mut LedgerSnaps
 fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observed<Vec<Checkout>>) -> ProjectWorld {
     let maintainer = repo.owner.clone();
     ProjectWorld {
+        lint_reports: Observed::Fresh(Default::default()),
+        lints: LintRequirement::NotRequired,
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
@@ -1389,6 +1410,7 @@ const RECORDED_BASE: &str = "egregore/issue-87";
 
 fn open_pr(number: u64, head_ref: &str, base_ref: &str) -> OpenPullRequest {
     OpenPullRequest {
+        lints: None,
         mergeable: Mergeability::Unknown,
         unresolved_threads: false,
         number,
@@ -2437,6 +2459,7 @@ fn dispatch_launches_a_github_todo_issue_only_once_it_passed_triage_in_the_pass(
 fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it() {
     // Setup
     let pr = || OpenPullRequest {
+        lints: None,
         mergeable: Mergeability::Clean,
         unresolved_threads: false,
         number: 12,
@@ -2454,6 +2477,8 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
     let project = |slug: &str, forge: crate::config::ForgeKind| {
         let repo = repo(slug);
         ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,

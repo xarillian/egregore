@@ -17,7 +17,7 @@ use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::guarded_merge::{MergeOutcome, merge_default};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-use crate::wiring::{build_forge, build_local_git, decision_model, lint_fallback};
+use crate::wiring::{build_forge, build_local_git, lint_fallback, lint_judge};
 
 #[derive(Subcommand)]
 pub(crate) enum PrAction {
@@ -112,7 +112,7 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     let body = fs::read_to_string(&args.body_file)?;
     let base_branch = args.base.unwrap_or_else(|| config.default_branch.clone());
     let git = build_local_git(config.forge.kind, None);
-    let connect = decision_model(None, None);
+    let connect = lint_judge(None, None);
     let fallback = lint_fallback(None, None);
     let fingerprint = LocalWorktreeManager.read_fingerprint(&args.repo_path)?;
     let opened = create_pr(

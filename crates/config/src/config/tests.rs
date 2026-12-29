@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use super::{
     AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_LINEAR_CLAIMED_STATE, DEFAULT_LINEAR_CLOSED_STATE,
     DEFAULT_LINEAR_NOT_READY_STATE, DEFAULT_LINEAR_READY_STATE, DEFAULT_LINEAR_TRIAGE_STATE, DEFAULT_SIZE_EXCLUDE,
-    DEFAULT_SPEC_DIR, ForgeKind, LintFallback, MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig,
-    TrackerKind,
+    DEFAULT_SPEC_DIR, ForgeKind, LintFallback, LintResult, LintRun, LintThreshold, LintThresholds, MergeMethod,
+    ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
 };
 use crate::error::Error;
 use crate::labels::Priority;
@@ -212,31 +212,112 @@ fn rejects_invalid_probabilities_missing_linear_team_and_zero_bounds() {
 }
 
 #[test]
-fn lint_floor_defaults_to_review_default_and_reads_its_own_table() {
-    let silent = ProjectConfig::parse("[review]\nmin_probability = 0.6").expect("review only");
-    let named = ProjectConfig::parse("[lint]\nmin_probability = 0.95").expect("lint table");
+fn lint_thresholds_default_to_passing_at_the_review_floor_and_failing_below_it() {
+    // Setup
+    let config = ProjectConfig::parse("[review]\nmin_probability = 0.6").expect("review only");
 
-    assert_eq!(silent.lint.min_probability.get(), 0.8);
-    assert_eq!(named.lint.min_probability.get(), 0.95);
+    // Execute
+    let judged = [0.8, 0.79].map(|confidence| config.lint.thresholds.judge(confidence));
+
+    // Assert
+    assert_eq!(judged, [LintResult::Pass, LintResult::Fail]);
 }
 
 #[test]
-fn lint_floor_is_validated_like_the_review_floor() {
-    assert!(ProjectConfig::parse("[lint]\nmin_probability = 0.0").is_err());
-    assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.5").is_err());
-    assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.0").is_ok());
+fn every_lint_key_reads_from_its_own_table() {
+    // Setup
+    let manifest = "[lint]\nthresholds = [{ at_least = 0.9, result = \"pass\" }, { at_least = 0.5, result = \"warn\" }, \
+                    { at_least = 0.2, result = \"hold\" }, { at_least = 0, result = \"fail\" }]\n\
+                    exclude = [\"docs/\"]\nrun = \"ci\"\nbackend = \"harness\"\nmodel = \"claude-x\"\n\
+                    command = [\"claude\", \"-p\"]\nsamples = 2\n";
+
+    // Execute
+    let config = ProjectConfig::parse(manifest).expect("lint table");
+    let judged = [0.9, 0.5, 0.2, 0.19].map(|confidence| config.lint.thresholds.judge(confidence));
+    let judge = config.lint.judge(&config.classifier);
+
+    // Assert
+    assert_eq!(judged, [LintResult::Pass, LintResult::Warn, LintResult::Hold, LintResult::Fail]);
+    assert_eq!(config.lint.exclude, ["docs/"]);
+    assert_eq!(config.lint.run, LintRun::Ci);
+    assert_eq!(judge.backend, ClassifierBackendKind::Harness);
+    assert_eq!((judge.model.as_str(), judge.samples.get()), ("claude-x", 2));
+    assert_eq!(config.classifier.backend, ClassifierBackendKind::Jev);
+}
+
+#[test]
+fn lints_without_a_backend_use_the_classifier() {
+    let config = ProjectConfig::parse("[classifier]\nbackend = \"local\"\n[lint]\nrun = \"before\"").expect("manifest");
+
+    assert_eq!(config.lint.judge(&config.classifier), &config.classifier);
+    assert_eq!(ProjectConfig::parse("").expect("empty").lint.run, LintRun::Both);
+}
+
+#[test]
+fn lint_judge_keys_without_a_backend_are_refused() {
+    for key in ["model = \"jev-2\"", "command = [\"claude\"]", "samples = 2"] {
+        let refused = ProjectConfig::parse(&format!("[lint]\n{key}")).expect_err("no backend").to_string();
+
+        assert!(refused.contains("need lint.backend"), "{key}: {refused}");
+    }
+}
+
+#[test]
+fn threshold_lists_that_leave_a_confidence_without_one_result_are_refused() {
+    let entry = |at_least: &str| format!("{{ at_least = {at_least}, result = \"pass\" }}");
+    let refused = [
+        (Vec::new(), "must not be empty"),
+        (vec![entry("0.5")], "must end at at_least = 0"),
+        (vec![entry("1.5"), entry("0")], "from 0 to 1"),
+        (vec![entry("-0.1")], "from 0 to 1"),
+        (vec![entry("0.5"), entry("0.5"), entry("0")], "from the highest down"),
+        (vec![entry("0"), entry("0.5")], "from the highest down"),
+    ];
+
+    for (entries, problem) in refused {
+        let manifest = format!("[lint]\nthresholds = [{}]", entries.join(", "));
+        let message = ProjectConfig::parse(&manifest).expect_err(&manifest).to_string();
+
+        assert!(message.contains(problem), "{manifest}: {message}");
+    }
     assert!(ProjectConfig::parse("[lint]\nfloor = 0.9").is_err());
 }
 
 #[test]
 fn lint_fallback_defaults_to_none_and_reads_local() {
-    let silent = ProjectConfig::parse("[lint]\nmin_probability = 0.9").expect("lint table");
+    let silent = ProjectConfig::parse("[lint]\nrun = \"both\"").expect("lint table");
     let local = ProjectConfig::parse("[lint]\nfallback = \"local\"").expect("local fallback");
 
     assert_eq!(ProjectConfig::parse("").expect("empty").lint.fallback, LintFallback::None);
     assert_eq!(silent.lint.fallback, LintFallback::None);
     assert_eq!(local.lint.fallback, LintFallback::Local);
-    assert_eq!(local.lint.min_probability.get(), 0.8);
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_valid_threshold_list_gives_every_confidence_the_result_of_the_highest_threshold_it_reaches(
+        mut above in proptest::collection::btree_set(1u32..=1000, 0..5),
+        results in proptest::collection::vec(0usize..4, 6),
+        confidence in 0.0f64..=1.0,
+    ) {
+        // Setup
+        above.insert(0);
+        let result = |index: usize| [LintResult::Pass, LintResult::Warn, LintResult::Hold, LintResult::Fail][results[index]];
+        let listed: Vec<LintThreshold> = above
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(index, permille)| LintThreshold { at_least: f64::from(*permille) / 1000.0, result: result(index) })
+            .collect();
+        let reached: Vec<LintResult> = listed.iter().filter(|t| confidence >= t.at_least).map(|t| t.result).collect();
+
+        // Execute
+        let thresholds = LintThresholds::new(listed.clone()).expect("valid list");
+
+        // Assert
+        proptest::prop_assert_eq!(Some(&thresholds.judge(confidence)), reached.first());
+        proptest::prop_assert_eq!(Vec::from(thresholds), listed);
+    }
 }
 
 #[test]

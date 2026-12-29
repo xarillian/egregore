@@ -136,12 +136,41 @@ pub struct RemoteLabel {
     pub description: Option<String>,
 }
 
+/// State of a commit status. A pending status neither passes nor fails its commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusState {
+    Success,
+    Failure,
+    Pending,
+}
+
+impl StatusState {
+    /// Returns the state as GitHub's and Forgejo's status APIs spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failure => "failure",
+            Self::Pending => "pending",
+        }
+    }
+}
+
+impl From<CheckConclusion> for StatusState {
+    fn from(conclusion: CheckConclusion) -> Self {
+        match conclusion {
+            CheckConclusion::Success => Self::Success,
+            CheckConclusion::ActionRequired => Self::Failure,
+        }
+    }
+}
+
 /// Payload for publishing a commit status on a pull request head commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitStatusRequest {
     pub context: String,
     pub sha: String,
-    pub conclusion: CheckConclusion,
+    pub state: StatusState,
     /// Where the status links for details, or empty when it links nowhere.
     pub target_url: String,
     pub description: String,
@@ -251,7 +280,7 @@ pub struct CiFailure {
     pub has_newer_run: bool,
 }
 
-/// Commit status posted for `Review triage` on a pull request's head commit.
+/// Commit status that the triage workflow posts on a pull request's head commit, such as `Review triage` or `Lints`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusVerdict {
     /// The forge's own word for the state, such as `success` or `failure`.
@@ -268,17 +297,12 @@ impl StatusVerdict {
         self.state == "success"
     }
 
-    /// Returns whether the `Review triage` status was created by a trusted CI actor for `forge`.
+    /// Returns whether a trusted CI actor for `forge` created the status.
     ///
     /// On GitHub, only `github-actions[bot]` is trusted so a status posted by any other token is ignored.
     #[must_use]
-    pub fn is_trusted_review_triage(&self, forge: ForgeKind, maintainer: &str) -> bool {
-        match forge {
-            ForgeKind::GitHub => self.creator.as_deref() == Some(REVIEW_TRIAGE_LOGIN),
-            ForgeKind::GitLab => true,
-            // The daemon writes the status with the maintainer's token, so any other creator is untrusted.
-            ForgeKind::Forgejo => self.creator.as_deref() == Some(maintainer),
-        }
+    pub fn is_trusted_triage_status(&self, forge: ForgeKind, maintainer: &str) -> bool {
+        is_triage_login(self.creator.as_deref(), forge, maintainer)
     }
 
     /// Returns whether this passing status came from a maintainer pull request approval.
@@ -291,6 +315,33 @@ impl StatusVerdict {
     #[must_use]
     pub fn describe(&self) -> String {
         if self.description.is_empty() { self.state.clone() } else { format!("{}: {}", self.state, self.description) }
+    }
+}
+
+/// Returns whether `login` is the one the triage workflow writes as on `forge`. GitLab names no one login.
+fn is_triage_login(login: Option<&str>, forge: ForgeKind, maintainer: &str) -> bool {
+    match forge {
+        ForgeKind::GitHub => login == Some(REVIEW_TRIAGE_LOGIN),
+        ForgeKind::GitLab => true,
+        // The daemon writes with the maintainer's token, so any other login is untrusted.
+        ForgeKind::Forgejo => login == Some(maintainer),
+    }
+}
+
+/// Comment that may carry a report a triage job keeps on a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportComment {
+    pub id: u64,
+    pub author: String,
+    pub body: String,
+}
+
+impl ReportComment {
+    /// Returns whether the comment's author may post a report on `forge`: the login whose statuses are trusted. On
+    /// GitLab every author [`CodeForge::report_comments`] returns has write access.
+    #[must_use]
+    pub fn is_from_triage(&self, forge: ForgeKind, maintainer: &str) -> bool {
+        is_triage_login(Some(&self.author), forge, maintainer)
     }
 }
 
@@ -315,6 +366,8 @@ pub struct OpenPullRequest {
     pub labels: Vec<String>,
     pub ci: HeadCi,
     pub review_triage: Option<StatusVerdict>,
+    /// The head commit's `Lints` status.
+    pub lints: Option<CommitStatus>,
     /// Description, empty when the pull request has none.
     pub body: String,
     pub label_actors: Vec<LabelActor>,
@@ -554,6 +607,24 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()>;
+
+    /// Lists the conversation comments on pull request `number` that open with `opening`, oldest first, reading every
+    /// page. GitLab leaves out comments whose author has no write access.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn report_comments(&self, number: u64, opening: &str) -> Result<Vec<ReportComment>>;
+
+    /// Returns the web address of pull request `number`.
+    fn pull_request_url(&self, number: u64) -> String;
+
+    /// Replaces the body of conversation comment `comment_id` on pull request `number`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn edit_pull_request_comment(&self, number: u64, comment_id: u64, body: &str) -> Result<()>;
 
     /// Fetches pull request `number`.
     ///
