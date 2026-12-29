@@ -218,6 +218,7 @@ fn fill_issue_template(template: &str, ctx: &KickoffContext<'_>) -> String {
         &[
             ("spec_landing", SPEC_LANDING),
             ("decisions", DECISIONS_SECTION),
+            ("pull_request_markers", PULL_REQUEST_MARKERS),
             ("agent_marker", &AgentMarker::for_issue(ctx.issue_id).to_string()),
             ("issue_id", &issue_id),
             ("issue_arg", issue_arg),
@@ -255,7 +256,7 @@ mod tests {
     use egregore_factory_rules::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
     use super::{
-        DECISIONS_SECTION, KickoffContext, SPEC_LANDING, assemble_comment_handover_prompt,
+        DECISIONS_SECTION, KickoffContext, PULL_REQUEST_MARKERS, SPEC_LANDING, assemble_comment_handover_prompt,
         assemble_conflict_repair_prompt, assemble_kickoff_prompt, assemble_spec_prompt, render_review_passes_section,
         render_spec_section,
     };
@@ -510,6 +511,7 @@ mod tests {
         let with_passes = KickoffContext { review_passes: &passes, ..issue.kickoff("Add flag.") };
 
         // Execute
+        assert!(prompt.contains(PULL_REQUEST_MARKERS), "{prompt}");
         let prompts = [&with_passes, &quiet].map(assemble_kickoff_prompt);
         let spec = assemble_spec_prompt(&quiet);
 

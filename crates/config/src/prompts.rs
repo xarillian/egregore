@@ -138,7 +138,7 @@ pub const PROMPTS: &[Prompt] = &[
     prompt!(
         "crates/factory/workflows/src/prompts/pull_request_markers.md",
         Reader::Roles(IMPLEMENTATION),
-        "In the CI repair, conflict repair, and comment handover prompts",
+        "In the kickoff, CI repair, conflict repair, and comment handover prompts",
         "Says which markers in the pull request body the agent keeps"
     ),
     prompt!(
