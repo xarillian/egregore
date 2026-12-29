@@ -61,7 +61,40 @@ impl HarnessLauncher for StrataLauncher<'_> {
         self.inner.kill_and_remove(address)
     }
 
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        self.inner.finished_at(address)
+    }
+
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         self.inner.name_pending_tabs(terminals)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use egregore_contracts::HarnessLauncher as _;
+
+    use super::{StrataLauncher, StrataServer};
+    use crate::herdr::HerdrAdapter;
+
+    #[test]
+    fn a_finish_time_comes_from_the_launcher_inside() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("eg-strata-finished-{}", std::process::id()));
+        let hc = dir.join("hc");
+        let script = "#!/bin/sh\necho '{\"address\":\"t1\",\"finished_ms\":7000}'\n";
+        egregore_test_support::write_executable(&hc, script).expect("fake hc");
+        let inner = HerdrAdapter::with_bin(hc.to_string_lossy().into_owned(), Duration::ZERO, Duration::ZERO);
+        let server = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
+        let launcher = StrataLauncher::new(&inner, Vec::new(), server);
+
+        // Execute
+        let finished_at = launcher.finished_at("t1");
+
+        // Assert
+        assert_eq!(finished_at.expect("finished_at"), Some(7));
+        drop(std::fs::remove_dir_all(&dir));
     }
 }
