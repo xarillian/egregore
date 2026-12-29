@@ -215,7 +215,7 @@ mod tests {
         let syntax = run_query(&mut conn, "SELEC 1").expect_err("syntax").to_string();
 
         // Assert
-        assert!(column.contains("events(id, session_id, seq, at, kind, tool, call_id, content)"), "{column}");
+        assert!(column.contains("events(id, session_id, seq, at, kind, tool, call_id, content, outcome)"), "{column}");
         assert!(table.contains("sessions(id, harness"), "{table}");
         assert!(!syntax.contains("Tables and columns"), "{syntax}");
     }

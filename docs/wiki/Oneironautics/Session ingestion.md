@@ -17,6 +17,14 @@ Each reads one JSON payload from stdin, takes the session id, transcript path, a
 
 `context` registers the session row and replies with the instructions described in [[Searching the log]]. A session gets the instructions even when the log cannot be opened. A session row records the project it started in, and a later ingest never changes it.
 
+The row also takes these values when the session is first logged:
+
+| Column | Source |
+|---|---|
+| `started_at` | The time of the `context` hook, or the first transcript event when `ingest` creates the row |
+| `issue` | `EGREGORE_ISSUE`, which the daemon sets in the terminal of each agent it launches for an issue, or else a `worktrees/issue-<n>` directory in `cwd` |
+| `origin` | `egregore` when `EGREGORE_BOARD_SOCKET` or `EGREGORE_WINDOW` is set, or `TERM_PROGRAM` is `egregore`. Empty when `HC_TERMINAL_ID` alone is set. `outside` otherwise |
+
 ## Ingest
 
 1. Look up the file's **watermark**, the byte offset already ingested.
