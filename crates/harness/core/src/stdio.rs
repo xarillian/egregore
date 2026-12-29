@@ -92,6 +92,8 @@ pub enum TurnOutcome {
     Error,
     /// Turn was halted or rejected by a provider usage or rate limit.
     RateLimited,
+    /// The machine config stopped the turn before the harness received its prompt, so the session is intact.
+    Refused,
 }
 
 /// Structured event decoded from one stdout NDJSON frame of a stdio worker.
@@ -99,6 +101,10 @@ pub enum TurnOutcome {
 pub enum WorkerEvent {
     /// Harness initialized or resumed a concrete session identifier.
     SessionStarted { session_id: String },
+    /// Harness named the model that the session runs.
+    ModelStarted { model: String },
+    /// Harness reported the context window of `model`, which may also be one that only a subagent runs.
+    ContextWindow { model: String, tokens: u64 },
     /// Harness began processing a user turn.
     TurnStarted,
     /// Incremental or full assistant text emitted during the turn.

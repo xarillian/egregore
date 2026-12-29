@@ -2,10 +2,12 @@
 //! after the system stopped one of the agent's processes because memory ran out.
 
 use egregore_contracts::error::Result;
+use egregore_harness_core::HarnessKind;
 use egregore_swarm_core::ArchonSpec;
 
 use crate::agent_slice::{ScopeLimits, Shares, online_cores};
 use crate::sandbox::SandboxHost;
+use crate::worker_pool::HANDOFF_WINDOW_PERCENT;
 
 const AGENT_LIMITS: &str = include_str!("prompts/agent_limits.md");
 const ARCHON_LIMITS: &str = include_str!("prompts/archon_limits.md");
@@ -17,6 +19,10 @@ pub struct ArchonLimits<'a> {
     /// The shares of the archon's own scope.
     pub shares: Shares,
     pub spec: &'a ArchonSpec,
+    /// The harness of the candidate that runs the archon.
+    pub harness: HarnessKind,
+    /// The context limit, in tokens, of that candidate.
+    pub context_limit: u64,
 }
 
 /// Returns the context section about the limits of an agent that starts on `host`: the CPU and memory limits when the
@@ -60,7 +66,19 @@ fn archon_limits(archon: ArchonLimits<'_>, slice: Option<Shares>) -> Result<Stri
         .replace("{{writes_per_hour}}", &cap(budget.max_writes_per_hour))
         .replace("{{turn_secs}}", &budget.max_turn_secs.to_string())
         .replace("{{spend}}", spend.as_deref().unwrap_or(""))
-        .replace("{{handoff_max_tokens}}", &archon.spec.handoff_max_tokens.to_string()))
+        .replace("{{context_limit}}", &archon.context_limit.to_string())
+        .replace("{{window_share}}", &window_share(archon.harness)))
+}
+
+/// Returns the clause about the handoff that comes before the limit on a smaller model. agy reports no context window,
+/// so its archon hands off at the limit alone.
+fn window_share(harness: HarnessKind) -> String {
+    match harness {
+        HarnessKind::Claude | HarnessKind::Pi => {
+            format!(", or {HANDOFF_WINDOW_PERCENT}% of the model's context window if that is lower")
+        }
+        HarnessKind::Antigravity => String::new(),
+    }
 }
 
 /// Returns the line about the limits of an archon's own scope, or `None` when it has no share of its own.

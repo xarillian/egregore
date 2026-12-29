@@ -211,6 +211,19 @@ fn launch_aeon_with_agents(
 const CLAUDE_AEON: &str = "[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
 #[test]
+fn the_aeon_launches_with_the_context_limit_of_its_role_slots_entry() {
+    // Setup
+    let config = format!("{CLAUDE_AEON}context_limit = 240000\n");
+
+    // Execute
+    let (_work, runs, _messages) =
+        launch_aeon_with_config("aeon-context-limit", "", &config, "working").expect("aeon pass");
+
+    // Assert
+    assert!(runs.contains("--autocompact 240000"), "{runs}");
+}
+
+#[test]
 fn the_aeon_launches_in_the_environment_its_projects_manifest_names() {
     // Setup
     let manifest = "[agents.aeon]\ncontext_files = [\"notes.md\"]\n";

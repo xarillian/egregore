@@ -13,12 +13,6 @@ pub mod transcript;
 
 pub use egregore_contracts::{CiCheck, HookKind, HookVerdict, UsageLimit};
 
-/// Sets the context token limit at which every launched agent session compacts.
-///
-/// The maintainer chose 400,000 tokens on 2026-12-17. The pi extension in
-/// `crates/harness/env/src/environment/pi_egregore_hooks.ts` defines the same constant.
-pub const COMPACT_AT_TOKENS: u32 = 400_000;
-
 /// Quotes `text` as one POSIX shell word, so nothing in it runs as shell code.
 #[must_use]
 pub fn shell_quote(text: &str) -> String {

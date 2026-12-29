@@ -295,6 +295,12 @@ fn daemon_messages(work: &TempRepo) -> std::io::Result<Vec<String>> {
     logged_messages(&work.path)
 }
 
+/// Gives the spec and implementation roles different context limits.
+const ROLE_LIMITS: &str = "[[role_slots]]\nrole = \"spec\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\
+                           context_limit = 210000\n\n\
+                           [[role_slots]]\nrole = \"implementation\"\nharness = \"claude\"\ndaytime_slots = 1\n\
+                           nighttime_slots = 1\ncontext_limit = 220000\n";
+
 /// What a daemon run of the spec stage leaves behind.
 struct SpecFlow {
     spec_prompt: String,
@@ -365,7 +371,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
     })?;
 
     let daemon_cfg = DaemonConfig::parse(&format!(
-        "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
+        "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n\n{ROLE_LIMITS}",
         work.path.display()
     ))?;
     let repo = RepoId::parse("acme/app")?;
@@ -497,6 +503,8 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_reaches_the_implement
     let flow = spec_flow(DESCRIPTION)?;
 
     assert_eq!(flow.issue_description, DESCRIPTION, "the issue stays as the maintainer wrote it");
+    assert!(flow.spec_prompt.contains("--autocompact\n210000\n"), "{}", flow.spec_prompt);
+    assert!(flow.implement_prompt.contains("--autocompact\n220000\n"), "{}", flow.implement_prompt);
     assert!(flow.spec_prompt.contains("egregore.db"), "{}", flow.spec_prompt);
     assert!(flow.spec_prompt.contains("leaving the issue description as it is"), "{}", flow.spec_prompt);
     assert!(!flow.implement_prompt.contains("<summary>Spec</summary>"), "{}", flow.implement_prompt);
