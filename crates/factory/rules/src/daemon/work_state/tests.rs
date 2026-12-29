@@ -860,11 +860,50 @@ fn an_issue_waits_for_dispatch_only_while_none_of_its_pull_requests_has_a_finger
 }
 
 #[test]
+fn an_issue_follows_its_own_pull_request_then_one_with_a_worktree_then_one_to_repair_then_the_lowest_number() {
+    // Setup
+    let own = Fingerprint::parse("issue-aaaaaa").expect("fingerprint");
+    let closing = |number, branch: &str| OpenPullRequest { body: "Closes #5".to_owned(), ..passed_pr(number, branch) };
+    let red = OpenPullRequest { ci: HeadCi::Failed(failure()), ..closing(52, "red") };
+    let marked = OpenPullRequest { body: own.marker(), ..closing(55, "marked") };
+    let mut open_prs = vec![
+        closing(50, "first"),
+        closing(51, "second"),
+        red,
+        closing(53, "with-worktree"),
+        closing(54, "egregore/issue-5"),
+        marked,
+    ];
+    let mut scene = hand_opened(|_| {});
+    scene.ledger.fingerprints.insert((repo(), IssueId::GitHub(5)), own);
+    let mut with_worktree = worktree(PullRequestBranchState::Open);
+    with_worktree.worktree.branch = "with-worktree".to_owned();
+    scene.project.worktrees = Observed::Fresh(vec![with_worktree]);
+
+    // Execute
+    let mut followed = Vec::new();
+    while !open_prs.is_empty() {
+        scene.project.open_prs = Observed::Fresh(open_prs.clone());
+        let number = scene.view_at(NOW, |view| {
+            super::pull_requests_by_issue(view, &scene.project).get(&IssueId::GitHub(5)).map(|pr| pr.number)
+        });
+        let number = number.expect("the issue has an open pull request");
+        followed.push(number);
+        open_prs.retain(|pr| pr.number != number);
+    }
+
+    // Assert
+    assert_eq!(followed, [54, 55, 53, 52, 50, 51]);
+}
+
+#[test]
 fn a_question_from_the_agent_repairing_a_hand_opened_pull_request_shows_on_its_issue() {
     // Setup
     let mut scene = hand_opened(|pr| pr.ci = HeadCi::Failed(failure()));
     let own = Fingerprint::parse("pull-bbbbbb").expect("fingerprint");
     scene.ledger.pull_request_fingerprints.insert((repo(), 50), own.clone());
+    let closed = Fingerprint::parse("pull-aaaaaa").expect("fingerprint");
+    scene.ledger.pull_request_fingerprints.insert((repo(), 40), closed);
     let mut repairing = agent("repair", "idle");
     repairing.labels.remove(ISSUE_LABEL);
     repairing.labels.insert(FINGERPRINT_LABEL.to_owned(), own.to_string());

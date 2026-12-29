@@ -877,8 +877,18 @@ pub trait CodeForge: Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{CiFailure, CiSummary, HeadCi, ReportComment, StatusVerdict};
+    use super::{CiFailure, CiSummary, HeadCi, PullRequestOrigin, ReportComment, StatusVerdict};
     use crate::config::ForgeKind;
+
+    #[test]
+    fn a_pull_request_is_the_repositorys_own_only_when_head_and_base_name_the_same_repository() {
+        let pairs = [(Some(1), Some(1)), (Some(2), Some(1)), (None, Some(1)), (None, None)];
+
+        let origins = pairs.map(|(head, base)| PullRequestOrigin::of_repositories(head, base));
+
+        let fork = PullRequestOrigin::Fork;
+        assert_eq!(origins, [PullRequestOrigin::SameRepository, fork, fork, fork]);
+    }
 
     #[test]
     fn a_ci_state_reads_as_words_and_its_summary_drops_a_failed_runs_url() {
