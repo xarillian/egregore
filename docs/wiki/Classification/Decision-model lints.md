@@ -90,11 +90,13 @@ The command exits `0` after any verdict, a failed lint included. It exits non-ze
 
 **Report:** one comment on the pull request, edited in place on each head. It lists each lint that did not pass with its result, answer, confidence, threshold, and instructions. A pull request whose lints all pass from the start gets no comment.
 
-On GitHub the daemon trusts a `Lints` status and report only from `github-actions[bot]`, and on Forgejo only from the maintainer. On GitLab a project adds the job to its own `.gitlab-ci.yml` with `allow_failure: true`, and the report's author needs write access.
+On GitHub the daemon trusts a `Lints` status and report only from `github-actions[bot]`, and on Forgejo only from the maintainer. On GitLab a project adds the job to its own `.gitlab-ci.yml` with `allow_failure: true`, and the report's author needs write access. The job goes in a stage after the tests, because it does not wait for CI there: it is part of the pipeline it would wait for. A status that did not pass keeps that pipeline from passing, so an approval merges only after a new run posts success.
+
+A project whose workflow stubs name an Egregore ref without the `Lints` job gets no status, and its merges wait. Move the stubs with `egregore sync --egregore-ref`.
 
 ## The daemon
 
-- **Repair:** a failed status goes to [[CI repair]] after `[ci] repair_delay_minutes`. Lint repairs and CI repairs share `[ci] max_repair_attempts`. The agent's message carries the report, or the status description and a pointer to `egregore lint` when no usable report exists.
+- **Repair:** a failed status goes to [[CI repair]] after `[ci] repair_delay_minutes`, unless the head awaits reapproval after a branch update. Lint repairs and CI repairs share `[ci] max_repair_attempts`. The agent's message carries the report, or the status description and a pointer to `egregore lint` when no usable report exists.
 - **Merge:** when the project has a lint that runs in CI, the [[Merge queue|merge queue]] waits for a passing `Lints` status. A posted status that did not pass blocks the merge in any project. The daemon checks this itself, not as a forge required check.
 - **Holds:** a held head gets one board thread that quotes the report. A later head adds none while that thread is open.
 - **Approval:** a maintainer approval of the head on the forge clears a failed, held, unanswered, or oversized result.

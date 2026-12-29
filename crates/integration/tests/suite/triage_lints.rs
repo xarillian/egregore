@@ -350,6 +350,19 @@ fn head_whose_ci_has_not_passed_gets_no_status_yet() {
 }
 
 #[test]
+fn gitlab_job_judges_while_the_pipeline_it_belongs_to_is_unfinished() {
+    // Setup
+    let gitlab = Scenario::with_manifest("default_branch = \"main\"\n[forge]\nkind = \"gitlab\"\n");
+    let pr = Scenario { ci_conclusion: "", ..gitlab }.start().expect("fixture");
+
+    // Execute
+    pr.lint_judged_by(&answering(0.9, 0.9)).expect("lint triage");
+
+    // Assert
+    assert_eq!(pr.status(), posted("success", "Lints pass"));
+}
+
+#[test]
 fn change_no_lint_judges_passes_without_asking_the_model() {
     // Setup
     let excluded =
