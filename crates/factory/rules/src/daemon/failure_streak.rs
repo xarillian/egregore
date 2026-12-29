@@ -7,8 +7,10 @@ use crate::ports::{CiFailure, FinishedRun, RunOutcome};
 /// `runs` of its workflow on every head of the pull request.
 ///
 /// Every run that failed after the last run that passed counts. Runs are ordered by their start, because a slow run of
-/// an old head can pass after the current head failed. Returns the time of `failure` when no run failed earlier, or
-/// when no run on `head_sha` failed: GitLab and Forgejo report a cancelled head as a failure, and it extends no streak.
+/// an old head can pass after the current head failed. A pass ends the streak of a failure that started with it.
+///
+/// Returns the time of `failure` when no run failed earlier, or when no run on `head_sha` failed: GitLab and Forgejo
+/// report a cancelled head as a failure, and it extends no streak.
 #[must_use]
 pub fn failing_since(failure: &CiFailure, head_sha: &str, runs: &[FinishedRun]) -> u64 {
     let failed = || runs.iter().filter(|run| run.outcome == RunOutcome::Failed);
@@ -98,6 +100,22 @@ mod tests {
 
         // Assert
         assert_eq!(since, 300);
+    }
+
+    #[test]
+    fn a_pass_wins_over_a_failure_that_started_at_the_same_time_and_ends_the_streak() {
+        // Setup
+        let runs = [
+            run(RunOutcome::Failed, "first", (100, 200)),
+            run(RunOutcome::Passed, "first", (100, 300)),
+            run(RunOutcome::Failed, HEAD, (500, 600)),
+        ];
+
+        // Execute
+        let since = failing_since(&failure(600), HEAD, &runs);
+
+        // Assert
+        assert_eq!(since, 600);
     }
 
     #[test]
