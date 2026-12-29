@@ -189,7 +189,8 @@ fn explain_unread(secret: Secret, file: &SecretsFile, unread: &[Unread]) -> Opti
             format!("{secret} is not set, because {reason}. Restart egregore to read it.")
         }
         None => format!(
-            "{secret} is kept in {manager}, and nothing needed it when egregore started. Restart egregore to read it."
+            "{secret} is kept in {manager}, and nothing needed it when egregore started. Update any project checkout \
+             that is behind its default branch, then restart egregore to read it."
         ),
     })
 }
@@ -545,8 +546,8 @@ mod tests {
                      to read it."
                 ),
                 Some(
-                    "FORGEJO_TOKEN is kept in Bitwarden, and nothing needed it when egregore started. Restart egregore \
-                     to read it."
+                    "FORGEJO_TOKEN is kept in Bitwarden, and nothing needed it when egregore started. Update any \
+                     project checkout that is behind its default branch, then restart egregore to read it."
                 ),
                 None,
                 None,
