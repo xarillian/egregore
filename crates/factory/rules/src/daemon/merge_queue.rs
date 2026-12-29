@@ -483,7 +483,8 @@ mod tests {
     }
 
     #[test]
-    fn an_approved_pull_request_whose_head_ci_failed_or_is_unfinished_neither_merges_nor_updates() {
+    fn an_approved_pull_request_whose_head_ci_failed_was_cancelled_or_is_unfinished_neither_merges_nor_updates() {
+        // Setup
         let approved = ci_verdict("success", "Approved by the maintainer");
         let failed = HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
@@ -493,12 +494,19 @@ mod tests {
             has_newer_run: false,
         });
 
-        for ci in [failed, HeadCi::Unfinished] {
-            let red = OpenPullRequest { review_triage: Some(approved.clone()), ci: ci.clone(), ..candidate(7) };
+        let held = [failed, HeadCi::Other("cancelled".to_owned()), HeadCi::Unfinished].map(|ci| OpenPullRequest {
+            review_triage: Some(approved.clone()),
+            ci,
+            ..candidate(7)
+        });
 
-            assert_eq!(step(project(vec![red.clone()], &[7])), [], "{ci:?} on a head at the tip");
-            assert_eq!(step(project(vec![red], &[])), [], "{ci:?} on a head behind the tip");
-        }
+        // Execute
+        let at_the_tip = held.clone().map(|pr| step(project(vec![pr], &[7])));
+        let behind_the_tip = held.map(|pr| step(project(vec![pr], &[])));
+
+        // Assert
+        assert_eq!(at_the_tip, [[], [], []]);
+        assert_eq!(behind_the_tip, [[], [], []]);
     }
 
     #[test]
