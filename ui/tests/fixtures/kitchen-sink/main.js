@@ -138,7 +138,7 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, usage, pages, setPageCount, waitingAnswers, reply, answer,
-  react, undo, sendAgain, setDaemon,
+  react, undo, sendAgain, setDaemon, configPlaces, previewConfig, saveConfig, prompts,
 } from "egregore";
 
 class ChildCard extends View {
@@ -438,6 +438,8 @@ export default class KitchenSink extends View {
     setPageCount(1);
     void terminals();
     void resolvedConfig("s1");
+    void configPlaces();
+    void prompts();
     void daemon();
     void inbox();
     void thread("thr-1");
@@ -496,6 +498,8 @@ export default class KitchenSink extends View {
       await react({ thread: "thr-1" }, "dismiss");
       await undo("1");
       await sendAgain("1");
+      await previewConfig([{ path: "/tmp/config.toml", key: ["undo_secs"], value: 5 }]);
+      await saveConfig([{ path: "/tmp/AGENTS.md", text: null }], { "/tmp/AGENTS.md": "" });
       await setDaemon("paused");
       await localStorage.flush();
       this.events.push("async-done");
