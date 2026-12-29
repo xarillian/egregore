@@ -187,6 +187,7 @@ impl Project {
                 open: Mutex::default(),
                 closed: Mutex::default(),
                 down: Mutex::default(),
+                closed_down: Mutex::default(),
             },
             repo,
         })
@@ -296,9 +297,15 @@ fn unused_write<T>(writes: &Journal, call: &str) -> Result<T> {
 pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
     writes: Journal,
+    /// The error every listing of open issues answers with, while set.
+    down: Mutex<Option<String>>,
 }
 
 impl Tracker {
+    pub(crate) fn fail_with(&self, error: Option<&str>) {
+        *lock(&self.down) = error.map(str::to_owned);
+    }
+
     pub(crate) fn change(&self, number: u64, change: impl FnOnce(&mut QueuedIssue)) {
         if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id == IssueId::GitLab(number)) {
             change(issue);
@@ -327,7 +334,10 @@ impl IssueTracker for Tracker {
         })
     }
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
-        Ok(lock(&self.issues).clone())
+        match &*lock(&self.down) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => Ok(lock(&self.issues).clone()),
+        }
     }
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         Ok(Vec::new())
@@ -388,8 +398,10 @@ pub(crate) struct Forge {
     writes: Journal,
     open: Mutex<Vec<OpenPullRequest>>,
     closed: Mutex<Vec<ClosedPullRequest>>,
-    /// The error every listing of pull requests answers with, while set.
+    /// The error every listing of open pull requests answers with, while set.
     down: Mutex<Option<String>>,
+    /// The error every listing of closed pull requests answers with, while set.
+    closed_down: Mutex<Option<String>>,
 }
 
 impl Forge {
@@ -400,6 +412,10 @@ impl Forge {
 
     pub(crate) fn fail_with(&self, error: Option<&str>) {
         *lock(&self.down) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn fail_closed_listing_with(&self, error: &str) {
+        *lock(&self.closed_down) = Some(error.to_owned());
     }
 }
 
@@ -471,6 +487,9 @@ impl CodeForge for Forge {
         Ok(Vec::new())
     }
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
+        if let Some(error) = &*lock(&self.closed_down) {
+            return Err(Error::Forge(error.clone()));
+        }
         Ok(lock(&self.closed).iter().filter(|pr| pr.closed_at_epoch_secs >= since).cloned().collect())
     }
     fn commit_status(&self, _: &str, _: &str) -> Result<Option<CommitStatus>> {
@@ -518,6 +537,10 @@ pub(crate) struct Herdr {
     /// The error every listing of terminals answers with, while set.
     down: Mutex<Option<String>>,
     named: Mutex<usize>,
+    /// The address and finish time of each agent closed with [`Herdr::finish`].
+    finished: Mutex<Vec<(String, u64)>>,
+    /// The issue each agent was launched for, oldest first.
+    issues: Mutex<Vec<Option<String>>>,
     journal: Journal,
 }
 
@@ -566,6 +589,17 @@ impl Herdr {
 
     pub(crate) fn close(&self, agent: &str) {
         lock(&self.terminals).retain(|terminal| terminal.name.as_deref() != Some(agent));
+    }
+
+    /// Closes the terminal of the agent named `agent`, whose process finished at `at`.
+    pub(crate) fn finish(&self, agent: &str, at: u64) {
+        lock(&self.finished).push((format!("t-{agent}"), at));
+        self.close(agent);
+    }
+
+    /// Returns the issue each agent was launched for, oldest first.
+    pub(crate) fn launched_issues(&self) -> Vec<Option<String>> {
+        lock(&self.issues).clone()
     }
 
     /// Returns the prompts agents were launched with, oldest first.
@@ -621,6 +655,7 @@ impl HarnessLauncher for Herdr {
     }
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         lock(&self.journal).push(format!("launch {}", spec.work.kind));
+        lock(&self.issues).push(spec.issue.clone());
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),
             (REPO_LABEL, spec.repo.to_string()),
@@ -643,6 +678,9 @@ impl HarnessLauncher for Herdr {
         lock(&self.journal).push(format!("close {address}"));
         lock(&self.terminals).retain(|terminal| terminal.address != address);
         Ok(())
+    }
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        Ok(lock(&self.finished).iter().find(|(terminal, _)| terminal == address).map(|(_, at)| *at))
     }
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         *lock(&self.named) += 1;
