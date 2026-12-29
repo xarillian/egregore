@@ -46,7 +46,7 @@ When the system stops a process of an agent because memory ran out, the daemon l
 When agents reach their [[Usage optimization#At the shared memory limit|shared memory limit]], the daemon logs one warning line, and one line when they are below it again:
 
 ```text
-2026-12-29T14:02:11-06:00 Agents are at their shared memory limit of 15.5 GiB, with 14.9 GiB in use. No agent starts until memory is free.
+2026-12-29T14:02:11-06:00 Agents reached their shared memory limit of 15.5 GiB. No agent starts until memory is free.
 2026-12-29T14:05:16-06:00 Agents are below their shared memory limit again after 3m.
 ```
 

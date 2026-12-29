@@ -24,6 +24,7 @@ const LOG_VERB: &str = "memory-limit";
 pub(crate) struct MemoryLimitWatcher<'a, G> {
     state: &'a InMemorySwarmState,
     log: &'a G,
+    /// The last reading, or `None` before the first one.
     previous: Option<SliceMemory>,
     /// The time of the last reading at the limit (Unix epoch seconds).
     last_at_limit: u64,
@@ -56,14 +57,12 @@ impl<'a, G: StructuredLog> MemoryLimitWatcher<'a, G> {
 
     fn update(&mut self, memory: Option<SliceMemory>, now: u64) -> Result<()> {
         let at_limit = memory.filter(|memory| memory.is_at_limit(self.previous.as_ref()));
-        self.previous = memory;
+        self.previous = Some(memory.unwrap_or(SliceMemory::NOT_RUNNING));
         if at_limit.is_some() {
             self.last_at_limit = now;
         }
         match (self.state.memory_limit_since()?, at_limit) {
-            (None, Some(SliceMemory { unreclaimable, limit: Some(limit), .. })) => {
-                self.start(unreclaimable, limit, now)
-            }
+            (None, Some(SliceMemory { limit: Some(limit), .. })) => self.start(limit, now),
             (Some(since), None) if now.saturating_sub(self.last_at_limit) >= BELOW_LIMIT_SECS => self.end(since, now),
             (None | Some(_), _) => Ok(()),
         }
@@ -71,12 +70,11 @@ impl<'a, G: StructuredLog> MemoryLimitWatcher<'a, G> {
 
     // `start` and `end` set the state before they log, so that a failed write loses no hold.
 
-    fn start(&self, unreclaimable: u64, limit: u64, now: u64) -> Result<()> {
+    fn start(&self, limit: u64, now: u64) -> Result<()> {
         self.state.set_memory_limit_since(Some(now))?;
-        let (limit, used) = (gib(limit), gib(unreclaimable));
-        let sentence = format!(
-            "Agents are at their shared memory limit of {limit}, with {used} in use. No agent starts until memory is free."
-        );
+        let limit = gib(limit);
+        let sentence =
+            format!("Agents reached their shared memory limit of {limit}. No agent starts until memory is free.");
         self.log.emit(&LogRecord::sentence(LogTone::Warning, LOG_VERB, sentence))
     }
 

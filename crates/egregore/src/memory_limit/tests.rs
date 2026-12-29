@@ -39,8 +39,8 @@ fn agents_that_stay_at_the_limit_are_logged_once_and_keep_the_time_it_began() {
 
     // Assert
     assert_eq!(states, [None, Some(105), Some(105), Some(105)]);
-    let reached = "memory-limit Agents are at their shared memory limit of 10.0 GiB, with 9.0 GiB in use. \
-                   No agent starts until memory is free.";
+    let reached =
+        "memory-limit Agents reached their shared memory limit of 10.0 GiB. No agent starts until memory is free.";
     assert_eq!(lines, [reached]);
 }
 
@@ -70,6 +70,19 @@ fn a_process_stopped_between_two_low_readings_counts_as_the_limit() {
     // Assert
     assert_eq!(states, [None, Some(105)]);
     assert_eq!(lines.len(), 1, "{lines:?}");
+}
+
+#[test]
+fn a_process_stopped_before_the_first_reading_counts_only_if_the_slice_started_under_the_watcher() {
+    // Setup
+    let stopped = Some(reading(2, 1));
+
+    // Execute
+    let (started_since, _) = after_each(&[(None, 100), (stopped, 105)]);
+    let (ran_before, _) = after_each(&[(stopped, 100), (stopped, 105)]);
+
+    // Assert
+    assert_eq!((started_since, ran_before), (vec![None, Some(105)], vec![None, None]));
 }
 
 #[test]

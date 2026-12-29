@@ -106,7 +106,7 @@ pub fn ensure_aeon_running(
         return Ok(None);
     }
     if services.runtime_state.memory_limit_since()?.is_some() {
-        on_event(&AeonEvent::Unavailable { reason: "agents are at their shared memory limit" })?;
+        // The daemon log says when the limit starts and ends, and every supervision tick gets here in between.
         return Ok(None);
     }
 
@@ -458,7 +458,7 @@ nighttime_slots = 1
     }
 
     #[test]
-    fn at_the_memory_limit_no_aeon_launches_and_a_live_one_is_still_recorded() {
+    fn at_the_memory_limit_no_aeon_launches_or_is_logged_and_a_live_one_is_still_recorded() {
         // Setup
         let cfg =
             DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n[aeon]\n").expect("cfg");
@@ -478,12 +478,10 @@ nighttime_slots = 1
             labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
             activity: TerminalActivity::default(),
         };
-        let mut reasons = Vec::new();
+        let mut events = 0;
         let mut ensure = |terminals: &[TerminalInfo]| {
-            let mut on_event = |event: &super::AeonEvent<'_>| {
-                if let super::AeonEvent::Unavailable { reason } = event {
-                    reasons.push((*reason).to_owned());
-                }
+            let mut on_event = |_: &super::AeonEvent<'_>| {
+                events += 1;
                 Ok(())
             };
             let policy = super::AeonLaunchPolicy::Strict;
@@ -498,7 +496,7 @@ nighttime_slots = 1
 
         // Assert
         assert_eq!((without, recorded_without, with), (None, None, None));
-        assert_eq!(reasons, ["agents are at their shared memory limit"]);
+        assert_eq!(events, 0);
         let recorded = store.get_agent("aeon").expect("agent").expect("present");
         assert_eq!(recorded.terminal_address.as_deref(), Some("t-aeon"));
     }

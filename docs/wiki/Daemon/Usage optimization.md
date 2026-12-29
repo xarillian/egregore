@@ -42,7 +42,7 @@ Both keys are at the top level of the [[Machine config]]. An `[archons.<name>]` 
 - **Below `MemoryMax`**, nothing slows the agents down, because the daemon sets `MemoryHigh=100%`. Above `MemoryHigh`, the kernel throttles processes and stops none. Agents whose memory it could not reclaim would stay throttled and free nothing.
 - **`MemoryMax` and `MemoryHigh` are always percentages**, and a lifted one is `100%`. `systemctl set-property` keeps a percentage and an absolute value of one limit in two files, and at the next `daemon-reload` the percentage wins. An `infinity` would therefore bring back the percentage that an earlier daemon set.
 - **Which process stops:** an agent and `bwrap` run at an `oom_score_adj` of 200. The daemon sets `BASH_ENV` to a file below `$XDG_STATE_HOME/egregore/environments` that raises each command an agent's Bash runs to 500, so the kernel stops a build before its agent. The file also reads the file that `BASH_ENV` named for the daemon. Only Bash reads `BASH_ENV`. A command that a harness runs in another shell, such as zsh, keeps the agent's score, so the kernel may stop the agent instead.
-- **A changed share** applies to running agents on the next config reload, without a restart.
+- **A changed share** applies to running agents on the next config reload, without a restart. A daemon that starts puts its limits on the slice and on the archons that already run.
 - **Where `/tmp` is held in memory**, such as a servitor's sandbox, its files count against the limit.
 
 An archon attached with `egregore archon attach` starts in the slice under the same limits.
