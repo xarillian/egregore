@@ -78,6 +78,13 @@ export function choicesOf(attachment) {
 
 export const answerName = (row) => (row.action === "choice" ? row.choice : ANSWERS[row.action]);
 
+// The body of a thread without the text of its spec, which the daemon puts there too and the page draws by itself.
+export function bodyOf(thread, info) {
+  const body = thread.body.trimEnd();
+  const spec = info?.attachments.find(({ kind, text }) => kind === "spec_draft" && text && body.endsWith(text.trimEnd()));
+  return spec ? body.slice(0, body.length - spec.text.trimEnd().length).trimEnd() : body;
+}
+
 // The issue or pull request a thread is about: its project, and its key such as "#12".
 export function subjectOf(thread, info) {
   const spec = info?.attachments.find((attachment) => attachment.kind === "spec_draft");

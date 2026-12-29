@@ -2,7 +2,7 @@
 import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
 import { settings } from "herdr";
-import { ageOf, answerName, choicesOf, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
+import { ageOf, answerName, bodyOf, choicesOf, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
 
 const DISABLED = 0.45;
 const COPY_WIDTH = 646;
@@ -184,13 +184,14 @@ function talk(t, item, page) {
 }
 
 export function itemPage(t, item, page) {
-  const { thread, info, pages } = item;
+  const { thread, info, error, pages } = item;
   const asked = (wanted) => (info?.attachments ?? []).filter(wanted)
     .flatMap((attachment) => [...askedOf(t, attachment, item), ...answerOf(t, attachment, item, page)]);
   return [
     header(t, item, page),
     title(item, page.narrow),
-    ...prose(`body-${thread.id}`, thread.body, pages),
+    ...prose(`body-${thread.id}`, bodyOf(thread, info), pages),
+    ...(info || !error ? [] : [div().mt(16).text_color(t.red_text).child(error)]),
     ...asked((attachment) => attachment.kind !== "poll"),
     ...(info ? talk(t, item, page) : []),
     ...asked((attachment) => attachment.kind === "poll"),

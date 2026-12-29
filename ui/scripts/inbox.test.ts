@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Engagement } from "../defaults/mods/inbox/engagement.js";
 import {
-  ageOf, choicesOf, countOf, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
+  ageOf, bodyOf, choicesOf, countOf, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
   openAttachments, openCount, replacementOf, subjectOf,
 } from "../defaults/mods/inbox/items.js";
 
@@ -123,6 +123,14 @@ test("a title becomes Markdown only for a link, with its own marks kept as text"
 
   expect(linkTitle("Fix a*b in #5", pages)).toBe(null);
   expect(linkTitle("Fix a*b in #4", pages)).toBe("Fix a\\*b in [#4](https://x/4)");
+});
+
+test("a spec that a thread's body repeats is left out of the body, and any other body stays whole", () => {
+  const info = (text: string | null) => ({ attachments: [{ kind: "spec_draft", text }] });
+
+  expect(bodyOf({ body: "Why it changed\n\n# Spec\n\nDo it.\n" }, info("# Spec\n\nDo it."))).toBe("Why it changed");
+  for (const other of [null, info(null), info("# Another spec"), { attachments: [{ kind: "note", text: "Do it." }] }])
+    expect(bodyOf({ body: "Why it changed\n\nDo it." }, other)).toBe("Why it changed\n\nDo it.");
 });
 
 test("a diff keeps every line, in runs of one kind", () => {

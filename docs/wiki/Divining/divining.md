@@ -96,7 +96,7 @@ Default weights in `crates/divining/domain/src/weights.rs`:
 | `dismiss_penalty` | `120.0` | Subtracted when dismissed |
 | `snooze_penalty` | `60.0` | Subtracted when snoozed |
 
-Each entry also says whether the operator pinned the thread, and when they dismissed it.
+Each entry also says whether the operator pinned the thread, and when they dismissed it. A dismissal lasts until the thread has new activity. The operator's own answer, held before the dismissal and applied after it, does not end it.
 
 The daemon learns new weights from the attention log once a day and applies them. See [[Learning from attention]].
 

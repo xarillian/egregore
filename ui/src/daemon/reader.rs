@@ -11,8 +11,8 @@ use crate::{
 };
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, Result, ThreadDetail,
-    ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread,
+    AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, MergedPullRequest, Result,
+    ThreadDetail, ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread,
     rpc_graph_snapshot, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed, rpc_swarm_snapshot, rpc_usage,
     rpc_waiting_answers, rpc_work, rpc_work_item, swarm_capnp as sc,
 };
@@ -170,6 +170,8 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
     loop {
         let keys = wanted.borrow_and_update().clone();
         let mut silent = None;
+        let most_merged = keys.iter().filter_map(Key::merged_count).max().unwrap_or(0);
+        let mut newest_merged = None;
         for key in keys {
             let read = match (&key, &silent) {
                 (Key::State | Key::Waiting | Key::Inbox | Key::Thread(_), _) => continue,
@@ -177,7 +179,7 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
                 (Key::Work, None) => factory.call(async |client| work(&client).await).await,
                 (Key::WorkItem(id), None) => factory.call(async |client| work_item(&client, id).await).await,
                 (Key::Graph(project), None) => factory.call(async |client| graph(&client, project).await).await,
-                (Key::Merged(count), None) => factory.call(async |client| merged(&client, *count).await).await,
+                (Key::Merged(count), None) => read_merged(&mut factory, &mut newest_merged, most_merged, *count).await,
                 (Key::Usage, None) => factory.call(async |client| usage(&client).await).await,
             };
             silent = unanswered(&read);
@@ -204,8 +206,19 @@ async fn graph(client: &fc::factory_service::Client, project: &str) -> Result<Va
     Ok(rpc_graph_snapshot(client, project).await?.as_ref().map_or(Value::Null, json::graph))
 }
 
-async fn merged(client: &fc::factory_service::Client, count: u32) -> Result<Value> {
-    Ok(json::merged(&rpc_merged_pull_requests(client, count).await?))
+/// Returns the first `count` of the newest merged pull requests. The first call of a round reads the `most` that any key
+/// wants into `newest`, and the others take their part of it.
+async fn read_merged(
+    factory: &mut Socket<fc::factory_service::Client>,
+    newest: &mut Option<Vec<MergedPullRequest>>,
+    most: u32,
+    count: u32,
+) -> std::result::Result<Value, Failure> {
+    if newest.is_none() {
+        *newest = Some(factory.call(async |client| rpc_merged_pull_requests(&client, most).await).await?);
+    }
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    Ok(json::merged(newest.iter().flatten().take(count)))
 }
 
 async fn usage(client: &fc::factory_service::Client) -> Result<Value> {

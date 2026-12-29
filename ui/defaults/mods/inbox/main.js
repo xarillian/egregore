@@ -41,13 +41,14 @@ class PageCount {
 
   render() {
     const { threads } = inbox();
-    const onBoard = (row) => hasChanged(this.before.get(row.thread) ?? { id: row.thread }, threads);
+    const onBoard = (row) => hasChanged(this.before.get(row.attachment) ?? { id: row.thread }, threads);
     const { answers } = waitingAnswers();
     this.held = holdAnswers(this.held, answers, Date.now(), onBoard);
-    for (const row of answers) {
-      const listed = threads.find(({ id }) => id === row.thread);
-      if (listed) this.before.set(row.thread, listed);
-    }
+    // Keep the first listing: a read can list the answer as waiting when its thread already has the verdict.
+    this.before = new Map([...this.held].flatMap(([attachment, { thread }]) => {
+      const listed = this.before.get(attachment) ?? threads.find(({ id }) => id === thread);
+      return listed ? [[attachment, listed]] : [];
+    }));
     setPageCount(countOf(threads, this.held) || null);
     return div();
   }
@@ -68,6 +69,8 @@ class InboxPage {
     this.locked = new Set();
     this.fields = new Map();
     this.order = [];
+    // The first open attachment of each listed thread.
+    this.asking = new Map();
     this.threads = [];
     this.merged = [];
     this.current = null;
@@ -121,23 +124,33 @@ class InboxPage {
     this.follow(threads.map(({ id }) => id), now);
     this.pages = issuePages(work().issues);
     this.items = threads.map((listed) => this.itemOf(listed));
+    this.followQuestions(now);
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
   }
 
   itemOf(listed) {
-    const info = thread(listed.id).thread;
+    const { thread: info, error } = thread(listed.id);
     const subject = subjectOf(listed, info);
     return {
       thread: listed,
       info,
+      error,
       subject,
-      pages: this.pages.get(subject?.project) ?? new Map(),
+      // A thread of the factory is about a pull request, and on GitLab an issue can have the same number.
+      pages: (listed.author_role !== "factory" && this.pages.get(subject?.project)) || new Map(),
       open: openAttachments(info, this.held),
       asks: listed.unresolved_attachments > 0,
       replies: this.answers.filter((row) => row.thread === listed.id && row.action === "reply" && row.state === "waiting"),
       field: this.fields.get(listed.id),
       refusing: this.refusing?.thread === listed.id,
     };
+  }
+
+  // Pauses the answers when the next question of a thread takes the place of one just answered.
+  followQuestions(now) {
+    const asking = new Map(this.items.filter(({ open }) => open.length).map(({ thread, open }) => [thread.id, open[0].id]));
+    if ([...asking].some(([id, attachment]) => (this.asking.get(id) ?? attachment) !== attachment)) this.pausedUntil = now + PAUSE;
+    this.asking = asking;
   }
 
   // Keeps the current item while the list changes around it.
@@ -496,7 +509,7 @@ class InboxPage {
     const item = this.item;
     const content = item
       ? itemPage(t, item, this)
-      : historyPage(t, this.merged, { empty: this.order.length === 0 && this.ready, narrow: this.narrow, now: this.now });
+      : historyPage(t, this.merged, { empty: this.order.length === 0 && !this.failure, narrow: this.narrow, now: this.now });
     return v_flex().relative().flex_1().min_w(0).min_h(0)
       .child(div().id("inbox-item").w_full().flex_1().min_h(0).child(v_flex().id("inbox-scroll").size_full()
         .overflow_y_scrollbar().mode("hover").track_scroll(this.itemScroll)
