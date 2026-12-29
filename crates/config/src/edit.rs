@@ -76,7 +76,7 @@ fn descend<'a>(parent: &'a mut Item, step: &Step) -> Result<&'a mut Item> {
 }
 
 /// Returns a table that prints no header until it holds a value of its own.
-fn implicit_table() -> Table {
+pub(crate) fn implicit_table() -> Table {
     let mut table = Table::new();
     table.set_implicit(true);
     table

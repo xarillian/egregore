@@ -26,7 +26,9 @@ enabled = true
 
 [defaults.review]
 max_diff_lines = 800
-passes = ["/simplify"]
+
+[defaults.review.passes]
+claude = ["/simplify"]
 ```
 
 | Manifest table or key | In `[defaults]` |
@@ -37,7 +39,7 @@ passes = ["/simplify"]
 | `[agents]` | Refused. `[agents.<role>]` of the machine config already adds to every project's. See [[Agent environments]]. |
 
 - Each value is checked as the manifest checks it. A refused value makes the whole machine config fail to load.
-- A project inherits key by key. A list in the manifest replaces the default list.
+- A project inherits key by key, inside a nested table too. A manifest that sets `review.passes.pi` still inherits `review.passes.claude`. A list in the manifest replaces the default list.
 - `forge.kind`, `classifier.backend`, `snags.target`, and a `lint.backend` that the defaults name decide what the other keys of their tables mean. A manifest that names another value than the default has (or than Egregore's, when the defaults name none) inherits nothing of that table.
 - The manifest must load without the defaults, so a default never completes an invalid table.
 
@@ -140,13 +142,17 @@ Review triage does not apply the defaults, whether it runs in CI or by hand. A p
 | `defaults.lint.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"fail"}]` | What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them. |
 | `defaults.lint.thresholds[].at_least` | float |  | Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1. |
 | `defaults.lint.thresholds[].result` | string |  | What a lint does with a change. Later variants are worse. Allowed: `pass`, `warn`, `hold`, `fail`. |
-| `defaults.review` | table |  | Review triage, merging, and the review passes agents run. |
+| `defaults.review` | table |  | Review triage, merging, and the self-review of implementing agents. |
 | `defaults.review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
 | `defaults.review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |
 | `defaults.review.min_probability` | float | `0.8` | Lowest classifier probability review triage accepts. |
-| `defaults.review.passes` | list of strings | `["/simplify","/code-review medium"]` | Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon. |
+| `defaults.review.passes` | table |  | Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness. |
+| `defaults.review.passes.antigravity` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on Antigravity. |
+| `defaults.review.passes.claude` | list of strings | `["/simplify","/code-review medium"]` | Self-review steps of an agent on Claude Code. |
+| `defaults.review.passes.pi` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on pi. |
+| `defaults.review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `defaults.review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
-| `defaults.review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names. |
+| `defaults.review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. |
 | `defaults.snags` | table |  | Where `egregore snag` files issues met in this repository. |
 | `defaults.snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
 | `defaults.snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
