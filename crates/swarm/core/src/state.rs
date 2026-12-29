@@ -103,13 +103,23 @@ impl InMemorySwarmState {
         Ok(limit.map(|limit| limit.until).filter(|until| *until > now_epoch_secs))
     }
 
-    /// Replaces the limits of `harness` with the ones it last reported.
+    /// Keeps `reported` as the current limits of `harness`. A limit that the report leaves out stays, because a Claude
+    /// archon reports fewer limits than a terminal. A reading older than the stored one is dropped, because an idle
+    /// session sends its last one again whenever its status line is drawn.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
-    pub fn set_allowance(&self, harness: &str, limits: Vec<AllowanceLimit>) -> Result<()> {
-        self.lock()?.allowances.insert(harness.to_owned(), limits);
+    pub fn set_allowance(&self, harness: &str, reported: Vec<AllowanceLimit>) -> Result<()> {
+        let mut inner = self.lock()?;
+        let limits = inner.allowances.entry(harness.to_owned()).or_default();
+        for limit in reported {
+            match limits.iter_mut().find(|stored| (stored.window, &stored.group) == (limit.window, &limit.group)) {
+                Some(stored) if limit.is_older_than(stored) => {}
+                Some(stored) => *stored = limit,
+                None => limits.push(limit),
+            }
+        }
         Ok(())
     }
 
@@ -276,6 +286,30 @@ mod tests {
         assert_eq!(before, [hours, week.clone()]);
         assert_eq!(at_the_reset, [week]);
         assert_eq!(other, []);
+    }
+
+    #[test]
+    fn a_report_replaces_only_older_readings_of_the_limits_it_has() {
+        // Setup
+        let limit = |window, used_percent, resets_at| AllowanceLimit { window, group: None, used_percent, resets_at };
+        let hours = |used_percent, resets_at| limit(LimitWindow::FiveHour, used_percent, Some(resets_at));
+        let spend = limit(LimitWindow::Spend, 95, None);
+        let after = |report: AllowanceLimit| {
+            let state = InMemorySwarmState::new();
+            state.set_allowance("claude", vec![hours(50, 200), spend.clone()]).expect("set");
+            state.set_allowance("claude", vec![report]).expect("set");
+            state.allowance("claude", 0).expect("read")
+        };
+
+        // Execute
+        let [used_more, idle, next_period, last_period] =
+            [hours(85, 200), hours(20, 200), hours(3, 300), hours(90, 100)].map(after);
+
+        // Assert
+        assert_eq!(used_more, [hours(85, 200), spend.clone()]);
+        assert_eq!(idle, [hours(50, 200), spend.clone()]);
+        assert_eq!(next_period, [hours(3, 300), spend.clone()]);
+        assert_eq!(last_period, [hours(50, 200), spend]);
     }
 
     #[test]

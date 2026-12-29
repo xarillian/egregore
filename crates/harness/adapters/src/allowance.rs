@@ -1,6 +1,7 @@
 //! Decodes how much of its allowance a harness says is used. Each decoder skips a limit that is absent, null, or
 //! malformed, so that a harness release that changes one limit leaves the others.
 
+use egregore_contracts::time::parse_rfc3339_epoch_secs;
 use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
 use serde_json::Value;
 
@@ -56,13 +57,9 @@ fn antigravity_group_limits(group: &Value) -> impl Iterator<Item = AllowanceLimi
             window,
             group: name.map(str::to_owned),
             used_percent: percent((1.0 - remaining) * 100.0)?,
-            resets_at: bucket.get("reset_time").and_then(Value::as_str).and_then(epoch_secs),
+            resets_at: bucket.get("reset_time").and_then(Value::as_str).and_then(parse_rfc3339_epoch_secs),
         })
     })
-}
-
-fn epoch_secs(rfc3339: &str) -> Option<u64> {
-    u64::try_from(rfc3339.parse::<jiff::Timestamp>().ok()?.as_second()).ok()
 }
 
 /// Rounds `used` to a whole percentage, or returns `None` when it is negative or not a number.

@@ -1,6 +1,7 @@
 //! The `divining` socket each servitor posts through. A socket is bound to one agent's attenuated capabilities: a
-//! `BoardPoster` pinned to its name, a `ThreadSubscription`, the `UsageDesk` that takes the limits its harness shows, and,
-//! for a servitor, the `IssueDesk` that runs its issue commands. The launcher mints one before `hc run`, and the daemon retires it once the agent's terminal is gone.
+//! `BoardPoster` pinned to its name, a `ThreadSubscription`, the `UsageDesk` that takes the limits its harness shows,
+//! and, for a servitor, the `IssueDesk` that runs its issue commands. The launcher mints one before `hc run`, and the
+//! daemon retires it once the agent's terminal is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

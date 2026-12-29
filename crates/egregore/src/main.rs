@@ -25,6 +25,7 @@ mod memory_stops;
 mod operator_bridge;
 mod persistent_runner;
 mod projects;
+mod repeated_failure;
 mod rpc;
 mod usage_desk;
 mod usage_viewer;

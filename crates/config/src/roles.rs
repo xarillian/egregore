@@ -236,6 +236,23 @@ pub struct ArchonModelCandidate {
 }
 
 impl DaemonConfig {
+    /// Returns the roles and archons that may run on `harness` by day or by night.
+    #[must_use]
+    pub fn roles_on(&self, harness: &str) -> Vec<Role> {
+        let open = |daytime_slots, nighttime_slots| daytime_slots > 0 || nighttime_slots > 0;
+        let open_entry = |entry: &PoolEntry| open(entry.daytime_slots, entry.nighttime_slots);
+        let runs = |role: &Role| match role {
+            Role::Spec | Role::Implementation => {
+                self.role_pool(role).iter().any(|entry| open_entry(entry) && entry.harness == harness)
+            }
+            Role::Aeon => self.aeon_chain_where(open_entry).iter().any(|candidate| candidate.harness == harness),
+            Role::Archon(name) => {
+                self.archon_chain_where(name, open).iter().any(|candidate| candidate.harness == harness)
+            }
+        };
+        all_known_roles(self).into_iter().filter(runs).collect()
+    }
+
     /// Returns `role`'s pool in config order: its `[[role_slots]]` entries, or one implicit entry per
     /// `[harnesses.<name>]` table when it has none.
     ///
@@ -507,6 +524,28 @@ nighttime_slots = 2
         assert_eq!(Role::of_stage(crate::stage::AgentStage::Spec), Role::Spec);
         assert_eq!(Role::of_stage(crate::stage::AgentStage::Implement), Role::Implementation);
         assert_eq!(Role::of_stage(crate::stage::AgentStage::Repair), Role::Implementation);
+    }
+
+    #[test]
+    fn a_harness_or_an_entry_without_slots_at_any_hour_runs_no_role() {
+        // Setup
+        let off = "[harnesses.antigravity]\ndaytime_slots = 0\nnighttime_slots = 0\ndefault_model = \"gemini\"\n";
+        let entry = |daytime_slots: usize| {
+            format!(
+                "[[role_slots]]\nrole = \"spec\"\nharness = \"pi\"\ndaytime_slots = {daytime_slots}\nnighttime_slots = 0\n\
+                 [[role_slots]]\nrole = \"spec\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n"
+            )
+        };
+        let configs = [off.to_owned(), entry(0), entry(1)].map(|extra| parse(&extra).expect("config"));
+
+        // Execute
+        let roles = configs.map(|config| ["antigravity", "claude", "pi"].map(|harness| config.roles_on(harness)));
+
+        // Assert
+        let both = || vec![Role::Spec, Role::Implementation];
+        assert_eq!(roles[0], [vec![], both(), both()]);
+        assert_eq!(roles[1], [vec![], both(), vec![Role::Implementation]]);
+        assert_eq!(roles[2], [vec![], both(), both()]);
     }
 
     #[test]

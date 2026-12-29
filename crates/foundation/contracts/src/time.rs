@@ -20,6 +20,14 @@ pub fn rfc3339_utc<T: TryInto<i64> + Copy + Display>(epoch_secs: T) -> Result<St
         .ok_or_else(|| Error::Validation(format!("time {epoch_secs} is out of range")))
 }
 
+/// Parses an RFC 3339 timestamp with UTC `Z` or numeric offset into Unix epoch seconds. Returns `None` for any other
+/// text and for a time before 1970.
+#[must_use]
+pub fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
+    let timestamp: Timestamp = iso.trim().parse().ok()?;
+    u64::try_from(timestamp.as_second()).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::rfc3339_utc;

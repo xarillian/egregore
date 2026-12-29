@@ -12,7 +12,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_harness_core::HarnessKind;
 use egregore_swarm_core::InMemorySwarmState;
-use oneironautics::role::archon_of;
+use oneironautics::role::{IMPLEMENT, archon_of};
 use oneironautics::usage::RoleOutput;
 
 use crate::live_machine::Live;
@@ -20,9 +20,6 @@ use crate::wiring::now_epoch_secs;
 
 /// The role of every configured archon in [`RoleTokens`], which also names the archon.
 const ARCHON: &str = "archon";
-
-/// The role that the memory log gives an implementing agent.
-const LOGGED_IMPLEMENTATION: &str = "implement";
 
 /// Where `UsageViewer` reads from. All of it is in memory, because the window calls every 2 seconds.
 #[derive(Clone)]
@@ -63,7 +60,7 @@ impl UsageSources {
         let cooldowns = self.state.cooldowns(now)?;
         let mut usages = Vec::new();
         for harness in HarnessKind::ALL.map(HarnessKind::as_str) {
-            let tokens = role_tokens(&configured_roles(&config, harness), &output, harness);
+            let tokens = role_tokens(&config.roles_on(harness), &output, harness);
             if tokens.is_empty() {
                 continue;
             }
@@ -78,27 +75,18 @@ impl UsageSources {
     }
 }
 
-/// Returns the roles and archons that `config` may run on `harness`, whatever the hour.
-pub(crate) fn configured_roles(config: &DaemonConfig, harness: &str) -> Vec<Role> {
-    let archons = config.archons.iter().map(|archon| Role::Archon(archon.name.clone()));
-    let runs = |role: &Role| match role {
-        Role::Spec | Role::Implementation => config.role_pool(role).iter().any(|entry| entry.harness == harness),
-        Role::Aeon => config.aeon_chain().iter().any(|candidate| candidate.harness == harness),
-        Role::Archon(name) => config.archon_chain(name).iter().any(|candidate| candidate.harness == harness),
-    };
-    Role::ALL.into_iter().chain(archons).filter(runs).collect()
-}
-
 /// Returns what each role wrote on `harness`: first the `configured` roles that wrote nothing, then the rest of
 /// `output` in its order.
 fn role_tokens(configured: &[Role], output: &[RoleOutput], harness: &str) -> Vec<RoleTokens> {
     let wrote: Vec<RoleTokens> =
         output.iter().filter(|output| output.harness == harness).map(tokens_of_output).collect();
-    let silent = configured
+    let mut tokens: Vec<RoleTokens> = configured
         .iter()
         .map(tokens_of_role)
-        .filter(|tokens| !wrote.iter().any(|wrote| (&wrote.role, &wrote.archon) == (&tokens.role, &tokens.archon)));
-    silent.chain(wrote.iter().cloned()).collect()
+        .filter(|tokens| !wrote.iter().any(|wrote| (&wrote.role, &wrote.archon) == (&tokens.role, &tokens.archon)))
+        .collect();
+    tokens.extend(wrote);
+    tokens
 }
 
 fn tokens_of_role(role: &Role) -> RoleTokens {
@@ -112,7 +100,7 @@ fn tokens_of_role(role: &Role) -> RoleTokens {
 fn tokens_of_output(output: &RoleOutput) -> RoleTokens {
     let archon = archon_of(&output.role);
     let role = match output.role.as_str() {
-        LOGGED_IMPLEMENTATION => Role::Implementation.as_str(),
+        IMPLEMENT => Role::Implementation.as_str(),
         _ if archon.is_some() => ARCHON,
         logged => logged,
     };

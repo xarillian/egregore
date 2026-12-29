@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use capnp::capability::Rc;
-use egregore_contracts::error::{Error, Result};
+use egregore_contracts::error::Result;
 use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::wire::usage::{read_limits, write_limit};
 use egregore_contracts::wire::{list_len, write_list};
@@ -13,7 +13,7 @@ use egregore_contracts::{divining_capnp as dc, factory_capnp::usage_desk};
 use egregore_harness_core::HarnessKind;
 use egregore_swarm_core::InMemorySwarmState;
 
-use crate::rpc::call_if_live;
+use crate::rpc::call_if_live_within;
 
 /// How long a report waits for the daemon. Claude Code draws the status line only once the command ends.
 const TAKEN_WITHIN: Duration = Duration::from_secs(1);
@@ -42,14 +42,11 @@ impl usage_desk::Server for UsageDeskServer {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when the daemon does not take the report within a second, and the daemon's own error when
-/// it refuses it.
+/// Returns [`Error::Config`](egregore_contracts::error::Error::Config) when the daemon does not take the report within a
+/// second, and the daemon's own error when it refuses it.
 pub(crate) fn report_limits(socket: &Path, limits: &[AllowanceLimit]) -> Result<()> {
-    call_if_live(socket, async |service: dc::divining_service::Client| {
-        match tokio::time::timeout(TAKEN_WITHIN, send(&service, limits)).await {
-            Ok(sent) => Ok(sent?),
-            Err(_elapsed) => Err(Error::Config(format!("the daemon at {} gave no answer", socket.display()))),
-        }
+    call_if_live_within(socket, TAKEN_WITHIN, async |service: dc::divining_service::Client| {
+        Ok(send(&service, limits).await?)
     })?;
     Ok(())
 }

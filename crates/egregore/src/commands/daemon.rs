@@ -42,6 +42,7 @@ use egregore_swarm_daemon::{
     run_supervision_loop,
 };
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, SliceScopes};
+use egregore_swarm_runtime::agy_usage::agy_allowance;
 use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
@@ -70,7 +71,7 @@ use crate::operator_bridge::OperatorBridge;
 use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner, SettleServices};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
-use crate::usage_watcher::{UsageWatcher, agy_allowance, logged_output};
+use crate::usage_watcher::{UsageWatcher, logged_output};
 use crate::window::WindowLink;
 use crate::wiring::{
     LoadedProject, connect_projects, daemon_config_path, digest_addresses, load_daemon_config, load_runnable_projects,
