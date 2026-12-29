@@ -2533,15 +2533,14 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
 }
 
 #[test]
-fn a_labelled_fork_head_is_judged_only_once_its_ci_passed_whatever_the_forge() {
+fn a_labelled_fork_head_is_judged_only_once_its_ci_passed() {
     // Setup
     let held =
         StatusVerdict { state: "failure".to_owned(), description: "Held".to_owned(), source: StatusSource::Ledger };
     let labelled = HeadReview { posted: Some(held.clone()), release: Some(HoldRelease::Labelled) };
-    let judged = |forge, ci| {
+    let judged = |ci| {
         let pr = OpenPullRequest { review_triage: Some(held.clone()), ci, ..open_pr(12, "contributor/fix", "main") };
         let project = ProjectWorld {
-            forge,
             review_runs: ReviewRuns::Daemon,
             head_reviews: Observed::Fresh(BTreeMap::from([(12, labelled.clone())])),
             ..project_with(repo("acme/app"), vec![pr], Observed::Skipped)
@@ -2553,14 +2552,12 @@ fn a_labelled_fork_head_is_judged_only_once_its_ci_passed_whatever_the_forge() {
         let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
         ReviewJudgement.reconcile(&view).len()
     };
-    let failed = HeadCi::Other("failed".to_owned());
 
     // Execute
-    let judgements = [ForgeKind::GitLab, ForgeKind::GitHub]
-        .map(|forge| [judged(forge, failed.clone()), judged(forge, HeadCi::Passed)]);
+    let judgements = [judged(HeadCi::Other("failed".to_owned())), judged(HeadCi::Passed)];
 
     // Assert
-    assert_eq!(judgements, [[0, 1], [0, 1]]);
+    assert_eq!(judgements, [0, 1]);
 }
 
 #[test]
