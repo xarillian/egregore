@@ -33,6 +33,7 @@ Each caller receives only the capability its role requires. Operations outside t
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events |
 | `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
 | `interface` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
+| The window (`egregore-ui`) | `DaemonControl` (the polling state) on `swarm.sock`, and `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text) on `divining.sock` | It only reads. The sockets are the operator's, so nothing attenuates them |
 | `egregore` CLI | Requests attenuated capabilities over UDS for the active subcommand | Holding an ambient super-capability inside agent subprocesses |
 
 ## Transport and threading
@@ -56,7 +57,7 @@ Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow call
 
 ## The client
 
-`egregore-client` (`crates/client`) holds the calls a client makes on `divining.sock`, `swarm.sock`, and `factory.sock`, such as `rpc_reply`, `rpc_swarm_snapshot`, and `rpc_graph_snapshot`. The CLI and the terminal interface call the daemon through it. It depends on no store and no server crate, so a program can use it without linking SQLite. It re-exports the types its functions name, because `ui/` may not depend on a `divining` or `swarm` crate.
+`egregore-client` (`crates/client`) holds the calls a client makes on `divining.sock`, `swarm.sock`, and `factory.sock`, such as `rpc_reply`, `rpc_swarm_snapshot`, and `rpc_graph_snapshot`. The CLI, the terminal interface, and the window call the daemon through it. It depends on no store and no server crate, so a program can use it without linking SQLite. It re-exports the types its functions name, because `ui/` may not depend on a `divining` or `swarm` crate.
 
 The client and the servers share the conversions between Rust types and the wire, so each conversion lives beside the type it converts. A struct's writer and reader sit in one file, where a property test checks them against each other.
 
@@ -66,6 +67,8 @@ The client and the servers share the conversions between Rust types and the wire
 | `egregore_divining_domain::wire` | Threads, messages, attachments, verdicts, specs, questions, and engagement events |
 | `egregore_divining_rank::wire` | Ranked threads |
 | `egregore_swarm_core::wire` | Terminals, log records, mailbox items, archon summaries, and alarms |
+
+The window reads on one thread of its own, `egregore-ui-daemon`, which runs a current-thread runtime and `LocalSet` and holds one connection to each socket (`ui/src/daemon/reader.rs`). The thread starts when a mod first reads the daemon. Every 2 seconds it reads the polling state, the ranked feed, and each thread that a loaded mod has read, and it sends the window only the answers that changed. It fetches the text of a spec once, because a stored spec never changes. Each read waits at most 5 seconds. The window reads on a timer because `ThreadSubscription` reports neither a spec that the daemon posts through its own store connection nor a change to the ranked feed, and the polling state has no subscription.
 
 ## Agent sockets
 

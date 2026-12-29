@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::xdg::xdg_path;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 pub use migrate::{MigrationReport, migrate_from_connection, migrate_from_legacy_ledger};
 
@@ -64,6 +64,12 @@ impl DiviningStore {
         let conn = Connection::open_in_memory().db()?;
         schema::init_schema(&conn)?;
         Ok(Self { conn })
+    }
+
+    /// Begins a transaction that holds the write lock from its start. One that reads first and then writes fails as
+    /// busy, without waiting, when another connection writes in between.
+    pub(crate) fn write_transaction(&self) -> Result<Transaction<'_>> {
+        Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).db()
     }
 
     /// Returns the default XDG path (`$XDG_DATA_HOME/egregore/egregore.db`).
@@ -706,6 +712,52 @@ mod tests {
             created_at: 100,
         };
         store.save_spec(&spec).expect("save").id
+    }
+
+    /// Returns what `write` returns when it starts while another connection holds the write lock of `path`.
+    fn while_another_connection_writes<T>(path: &std::path::Path, write: impl FnOnce() -> T) -> T {
+        let other = Connection::open(path).expect("other connection");
+        other.execute_batch("BEGIN IMMEDIATE").expect("take the write lock");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            other.execute_batch("COMMIT").expect("release the write lock");
+        });
+        let written = write();
+        release.join().expect("release");
+        written
+    }
+
+    #[test]
+    fn a_spec_saved_while_another_connection_writes_waits_for_it() {
+        // Setup
+        let path = std::env::temp_dir().join(format!("egregore-busy-save-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        let store = DiviningStore::open(&path).expect("open");
+
+        // Execute
+        let saved = while_another_connection_writes(&path, || save_spec(&store, "# Spec"));
+
+        // Assert
+        assert_eq!(store.get_spec(&saved).expect("read").expect("spec").body, "# Spec");
+        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn a_spec_ruled_on_while_another_connection_writes_waits_for_it() {
+        // Setup
+        let path = std::env::temp_dir().join(format!("egregore-busy-rule-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        let store = DiviningStore::open(&path).expect("open");
+        let spec = save_spec(&store, "# Spec");
+        let denial = ruling(SpecVerdict::Denied, "AC2 is missing.");
+
+        // Execute
+        let ruled = while_another_connection_writes(&path, || store.rule_on_spec(&spec, &denial));
+
+        // Assert
+        ruled.expect("rule");
+        assert_eq!(verdict_of(&store, &spec), Some((SpecVerdict::Denied, "AC2 is missing.".to_owned())));
+        drop(std::fs::remove_file(&path));
     }
 
     fn verdict_of(store: &DiviningStore, spec: &str) -> Option<(SpecVerdict, String)> {
