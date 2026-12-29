@@ -1,7 +1,7 @@
 //! The factory's observed state and the `changes` rows committed with every write to it.
 
 use egregore_contracts::time::rfc3339_utc;
-use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Params, Statement, Transaction, params};
 
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::error::{Error, Result};
@@ -569,8 +569,14 @@ fn changes_after(conn: &Connection, id: u64) -> Result<Vec<Change>> {
              WHERE id > ?1 ORDER BY id",
         )
         .db()?;
+    read_changes(&mut stmt, [id])
+}
+
+/// Reads each change `stmt` selects with `params`. It must select the columns of `changes` in table order, with `at`
+/// as epoch seconds.
+pub(crate) fn read_changes(stmt: &mut Statement<'_>, params: impl Params) -> Result<Vec<Change>> {
     let rows = stmt
-        .query_map([id], |r| {
+        .query_map(params, |r| {
             Ok((
                 (r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?),
                 (r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
