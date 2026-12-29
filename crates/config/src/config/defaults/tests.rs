@@ -59,7 +59,7 @@ fn each_manifest_table_that_is_not_one_projects_own_takes_a_default() {
         config.lint.fallback,
         config.worktree.shared_target_dir,
         config.triage.on_fail.as_str(),
-        config.snags,
+        config.snags.target,
         config.spec.enabled,
         config.ci.max_repair_attempts,
         config.graph.finished,
@@ -86,7 +86,9 @@ fn a_table_or_key_that_belongs_to_one_project_is_refused_by_name() {
     for (machine, named) in [
         ("[defaults.pickup]\nunfiltered = true\n", "[defaults.pickup]"),
         ("[defaults.tracker]\nkind = \"linear\"\n", "[defaults.tracker]"),
-        ("[defaults.labels]\npriority_0 = \"urgent\"\n", "[defaults.labels]"),
+        ("[defaults.labels]\npriority = [\"urgent\"]\n", "[defaults.labels]"),
+        ("[defaults.snags]\nrepair_priority = \"p0\"\n", "[defaults.snags] repair_priority"),
+        ("[defaults.snags]\nimprovement_priority = \"p0\"\n", "[defaults.snags] improvement_priority"),
         ("[defaults.agents.spec]\nskills = [\"~/s\"]\n", "[agents.<role>]"),
         ("[defaults]\ndefault_branch = \"trunk\"\n", "defaults.default_branch"),
         ("[defaults]\nverify_cmd = [\"make\"]\n", "defaults.verify_cmd"),
@@ -200,7 +202,7 @@ fn another_forge_classifier_or_snag_target_inherits_nothing_of_its_table() {
     // Assert
     assert_eq!(config.forge.host, None);
     assert_eq!(config.classifier.model, "none");
-    assert_eq!(config.snags, crate::config::SnagTarget::Ledger);
+    assert_eq!(config.snags.target, crate::config::SnagTarget::Ledger);
 }
 
 #[test]
@@ -238,8 +240,11 @@ fn a_default_backend_beats_the_machines_decision_model_and_the_manifests_beats_b
     assert_eq!(chosen, [ClassifierBackendKind::None, ClassifierBackendKind::Jev]);
 }
 
-/// Keys of the accepted tables, by dotted table, each with values that are valid on their own.
-const KEYS: [(&str, &str, &[&str]); 23] = [
+/// A dotted table, one of its keys, and values for the key.
+type Key = (&'static str, &'static str, &'static [&'static str]);
+
+/// Keys of the accepted tables, each with values that are valid on their own.
+const KEYS: [Key; 23] = [
     ("forge", "kind", &["github", "gitlab", "forgejo"]),
     ("forge", "host", &["https://h.example"]),
     ("classifier", "backend", &["jev", "harness", "local", "none"]),
@@ -265,11 +270,18 @@ const KEYS: [(&str, &str, &[&str]); 23] = [
     ("graph", "finished", &["true", "false"]),
 ];
 
-/// Returns tables that set some of [`KEYS`].
-fn tables() -> impl Strategy<Value = toml::Table> {
-    vec(weighted(0.25, any::<prop::sample::Index>()), KEYS.len()).prop_map(|chosen| {
+/// Keys that `[defaults]` refuses because they name one project's priorities, as [`KEYS`] lists the others.
+const PRIORITY_KEYS: [Key; 3] = [
+    ("labels", "priority", &["[\"soon\"]", "[\"High\", \"soon\", \"p0\"]"]),
+    ("snags", "repair_priority", &["p0", "soon", "High"]),
+    ("snags", "improvement_priority", &["p0", "soon", "High"]),
+];
+
+/// Returns tables that set some of `keys`.
+fn tables(keys: Vec<Key>) -> impl Strategy<Value = toml::Table> {
+    vec(weighted(0.25, any::<prop::sample::Index>()), keys.len()).prop_map(move |chosen| {
         let mut tables = toml::Table::new();
-        for ((table, key, values), choice) in KEYS.iter().zip(chosen) {
+        for ((table, key, values), choice) in keys.iter().zip(chosen) {
             let Some(value) = choice.and_then(|choice| values.get(choice.index(values.len()))) else {
                 continue;
             };
@@ -285,13 +297,13 @@ fn tables() -> impl Strategy<Value = toml::Table> {
 }
 
 fn manifests() -> impl Strategy<Value = String> {
-    tables()
+    tables(KEYS.into_iter().chain(PRIORITY_KEYS).collect())
         .prop_map(|tables| toml::to_string(&tables).expect("manifest"))
         .prop_filter("a manifest that loads alone", |manifest| ProjectConfig::parse(manifest).is_ok())
 }
 
 fn machines() -> impl Strategy<Value = String> {
-    tables()
+    tables(KEYS.to_vec())
         .prop_map(|tables| {
             let machine: toml::Table = [("defaults".to_owned(), tables.into())].into_iter().collect();
             toml::to_string(&machine).expect("machine config")

@@ -6,6 +6,7 @@ use crate::support::MockServer;
 use egregore_factory_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_factory_rules::config::MergeMethod;
+use egregore_factory_rules::config::SnagPriorities;
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::labels::{LabelNames, Priority};
@@ -82,7 +83,9 @@ fn a_reported_snag_is_recorded_as_under_specified() {
     };
 
     // Execute
-    let outcome = report_snag(&SqliteLedger::open_in_memory().expect("ledger"), Some(&tracker), &snag).expect("snag");
+    let outcome =
+        report_snag(&SqliteLedger::open_in_memory().expect("ledger"), Some(&tracker), SnagPriorities::default(), &snag)
+            .expect("snag");
 
     // Assert
     assert_eq!(outcome.created_issue, Some(IssueId::Forgejo(8)));
@@ -150,10 +153,7 @@ fn an_issue_reads_a_priority_label_the_project_renamed() {
         _ => (404, "{}".to_owned()),
     })
     .expect("mock forgejo");
-    let names = LabelNames::new(
-        "already-solved".to_owned(),
-        ["urgent".to_owned(), "high".to_owned(), "normal".to_owned(), "low".to_owned()],
-    );
+    let names = LabelNames::new("already-solved".to_owned(), ["urgent", "soon", "later"].map(str::to_owned).to_vec());
     let adapter =
         ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
             .with_labels(names);
@@ -165,7 +165,7 @@ fn an_issue_reads_a_priority_label_the_project_renamed() {
 
     // Assert
     assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].priority, Priority::P0);
+    assert_eq!(queued[0].priority, Priority::Position(0));
 }
 
 #[test]
@@ -183,10 +183,7 @@ fn closing_as_solved_applies_the_duplicate_label_the_project_renamed() {
         _ => (404, "{}".to_owned()),
     })
     .expect("mock forgejo");
-    let names = LabelNames::new(
-        "already-solved".to_owned(),
-        ["p0".to_owned(), "p1".to_owned(), "p2".to_owned(), "p3".to_owned()],
-    );
+    let names = LabelNames::new("already-solved".to_owned(), vec!["p0".to_owned()]);
     let adapter =
         ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
             .with_labels(names);

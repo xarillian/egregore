@@ -3,10 +3,10 @@
 use std::iter;
 use std::ops::RangeInclusive;
 
-use toml_edit::{DocumentMut, InlineTable, Item, Key, Value};
+use toml_edit::{DocumentMut, Item, Value};
 
 use super::archon_limits::delete_from;
-use super::{ConfigFile, Removal, Rewrite, rename_key_in_place};
+use super::{ConfigFile, Removal, Rewrite, rename_in_place};
 use crate::context_limit::{accepted_limits, launch_label, written_limit};
 use crate::edit::put;
 use crate::error::{Error, Result};
@@ -73,7 +73,7 @@ fn replace_max(config: &DaemonConfig, name: &str, archon: &mut Item) -> Result<O
         table.remove(MAX);
         return Ok(Some(format!("Deleted [archons.{name}] {MAX} = {old}, because {LIMIT} already sets the limit.")));
     }
-    rename_to_limit(archon);
+    rename_in_place(archon, MAX, LIMIT);
     let Some((fitted, launch, accepted)) = fit(config, name, old) else {
         return Ok(Some(format!("Renamed [archons.{name}] {MAX} = {old} to {LIMIT}.")));
     };
@@ -90,32 +90,6 @@ fn token_count(item: &Item, name: &str) -> Result<u64> {
     item.as_integer()
         .and_then(|tokens| u64::try_from(tokens).ok())
         .ok_or_else(|| Error::Config(format!("[archons.{name}] {MAX} is not a count of tokens")))
-}
-
-fn rename_to_limit(archon: &mut Item) {
-    match archon {
-        Item::Table(table) => rename_key_in_place(table, MAX, LIMIT),
-        Item::Value(Value::InlineTable(table)) => rename_inline_key_in_place(table, MAX, LIMIT),
-        Item::None | Item::Value(_) | Item::ArrayOfTables(_) => {}
-    }
-}
-
-/// Renames `old_key` to `new_key` in an inline table while keeping the entry's position.
-fn rename_inline_key_in_place(table: &mut InlineTable, old_key: &str, new_key: &str) {
-    let names: Vec<String> = table.iter().map(|(name, _)| name.to_owned()).collect();
-    // Take out and put back every entry in order, so the renamed one keeps its place.
-    for name in names {
-        let Some((key, value)) = table.remove_entry(&name) else {
-            continue;
-        };
-        if name == old_key {
-            let mut renamed = Key::new(new_key);
-            *renamed.leaf_decor_mut() = key.leaf_decor().clone();
-            table.insert_formatted(&renamed, value);
-        } else {
-            table.insert_formatted(&key, value);
-        }
-    }
 }
 
 /// Returns the accepted value nearest to `old`, with the launch whose range moved it, or `None` when every launch that

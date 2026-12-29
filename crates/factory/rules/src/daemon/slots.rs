@@ -861,7 +861,7 @@ nighttime_slots = 1
             issue_id: IssueId::GitHub(number),
             stage: TrackerKind::GitHub.pickup_stage(),
             title: format!("Issue {number}"),
-            priority: Priority::P2,
+            priority: Priority::Position(2),
             issue_type: None,
             labels: Vec::new(),
             created_at: "2026-12-07T00:00:00Z".to_owned(),

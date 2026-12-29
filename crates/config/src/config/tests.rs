@@ -18,28 +18,123 @@ use egregore_contracts::RepoId;
 #[test]
 fn a_project_names_its_priority_and_duplicate_labels() {
     // Setup
-    let toml = "[labels]\nduplicate = \"already-solved\"\npriority_0 = \"urgent\"\npriority_1 = \"high\"\npriority_2 = \"normal\"\npriority_3 = \"low\"\n";
+    let toml = "[labels]\nduplicate = \"already-solved\"\npriority = [\"urgent\", \" soon \", \"later\"]\n";
 
     // Execute
     let config = ProjectConfig::parse(toml).expect("labels");
 
     // Assert
     assert_eq!(config.labels.duplicate(), "already-solved");
-    assert_eq!(config.labels.priority(Priority::P0), Some("urgent"));
-    assert_eq!(config.labels.from_name("low"), Some(Priority::P3));
-    assert_eq!(config.labels.from_labels(["normal", "urgent"]), Priority::P0);
+    assert_eq!(config.labels.priority(Priority::Position(0)), Some("urgent"));
+    assert_eq!(config.labels.from_name("later"), Some(Priority::Position(2)));
+    assert_eq!(config.labels.from_labels(["later", "urgent"]), Priority::Position(0));
 }
 
 #[test]
-fn two_labels_with_the_same_name_are_refused() {
+fn a_priority_list_is_refused_when_empty_blank_or_with_a_name_used_twice() {
+    for (labels, named) in [
+        ("priority = []", "at least one priority"),
+        ("priority = [\"urgent\", \" \"]", "blank name"),
+        ("priority = [\"urgent\", \" urgent \"]", "`urgent` is named twice"),
+        ("duplicate = \"later\"\npriority = [\"soon\", \"later\"]", "`later` is named twice"),
+        ("duplicate = \"p0\"", "`p0` is named twice"),
+    ] {
+        // Execute
+        let refused = ProjectConfig::parse(&format!("[labels]\n{labels}\n")).expect_err(labels).to_string();
+
+        // Assert
+        assert!(refused.contains(named), "{refused}");
+    }
+}
+
+const ON_LINEAR: &str = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
+
+#[test]
+fn a_project_on_linear_takes_linears_priorities_and_may_set_no_list() {
     // Setup
-    let toml = "[labels]\nduplicate = \"p0\"\n";
+    let set = format!("{ON_LINEAR}[labels]\npriority = [\"urgent\"]\n");
+    let duplicate = format!("{ON_LINEAR}[labels]\nduplicate = \"High\"\n");
 
     // Execute
-    let parsed = ProjectConfig::parse(toml);
+    let refused = ProjectConfig::parse(&set).expect_err("a list on Linear").to_string();
+    let named = ProjectConfig::parse(&duplicate).expect("a Linear priority is not a label").labels;
 
     // Assert
-    assert!(parsed.is_err());
+    assert!(refused.contains("labels.priority") && refused.contains("Urgent, High, Medium, Low"), "{refused}");
+    assert_eq!(named.priorities(), ["Urgent", "High", "Medium", "Low"]);
+    assert_eq!(named.duplicate(), "High");
+}
+
+/// Returns the names that `manifest` gives its repair and improvement snags in the project's own list.
+fn snag_names(manifest: &str) -> [Option<String>; 2] {
+    let config = ProjectConfig::parse(manifest).expect("manifest");
+    let priorities = config.snags.priorities;
+    [priorities.repair, priorities.improvement].map(|priority| config.labels.priority(priority).map(str::to_owned))
+}
+
+#[test]
+fn snags_default_to_the_second_and_third_priority_or_the_last_of_a_shorter_list() {
+    for (list, expected) in [
+        ("[\"a\"]", ["a", "a"]),
+        ("[\"a\", \"b\"]", ["b", "b"]),
+        ("[\"a\", \"b\", \"c\"]", ["b", "c"]),
+        ("[\"a\", \"b\", \"c\", \"d\", \"e\"]", ["b", "c"]),
+    ] {
+        // Execute
+        let names = snag_names(&format!("[labels]\npriority = {list}\n"));
+
+        // Assert
+        assert_eq!(names, expected.map(|name| Some(name.to_owned())), "{list}");
+    }
+    assert_eq!(snag_names(ON_LINEAR), ["High", "Medium"].map(|name| Some(name.to_owned())));
+}
+
+#[test]
+fn a_snag_priority_is_a_name_in_the_projects_list_and_no_other() {
+    // Setup
+    let labels = "[labels]\npriority = [\"urgent\", \"soon\", \"later\"]\n";
+
+    // Execute
+    let named =
+        snag_names(&format!("{labels}[snags]\nrepair_priority = \"urgent\"\nimprovement_priority = \" soon \"\n"));
+    let refused = ProjectConfig::parse(&format!("{labels}[snags]\nrepair_priority = \"p1\"\n"));
+
+    // Assert
+    assert_eq!(named, ["urgent", "soon"].map(|name| Some(name.to_owned())));
+    let refused = refused.expect_err("a name outside the list").to_string();
+    assert!(refused.contains("snags.repair_priority `p1` is not one of urgent, soon, later"), "{refused}");
+}
+
+#[test]
+fn a_snag_for_linear_takes_linears_names_first_and_then_the_projects() {
+    // Setup
+    let snags = "[labels]\npriority = [\"soon\", \"Urgent\"]\n[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\n";
+    let repair = |name: &str| ProjectConfig::parse(&format!("{snags}repair_priority = \"{name}\"\n"));
+
+    // Execute
+    let [linears, own] = ["Urgent", "soon"].map(|name| repair(name).expect(name).snags.priorities);
+    let unknown = repair("p1").expect_err("unknown").to_string();
+
+    // Assert
+    assert_eq!(linears.repair, Priority::Position(0));
+    assert_eq!(own.repair, Priority::Position(0));
+    assert_eq!(own.improvement, Priority::Position(2), "the default counts in Linear's list");
+    assert!(unknown.contains("is not one of Urgent, High, Medium, Low, soon"), "{unknown}");
+}
+
+#[test]
+fn the_highest_priority_gets_the_thorough_review_unless_the_manifest_names_others() {
+    // Setup
+    let renamed = "[labels]\npriority = [\"urgent\", \"p0\"]\n";
+
+    // Execute
+    let [own, linear] = [renamed, ON_LINEAR].map(|manifest| ProjectConfig::parse(manifest).expect("manifest").review);
+
+    // Assert
+    let thorough = ["/simplify", "/code-review xhigh"];
+    assert_eq!(own.effective_passes("claude", Some("urgent"), &[]), thorough);
+    assert_eq!(own.effective_passes("claude", Some("p0"), &[]), ["/simplify", "/code-review medium"]);
+    assert_eq!(linear.effective_passes("claude", Some("Urgent"), &[]), thorough);
 }
 
 #[test]
@@ -427,13 +522,16 @@ fn a_bad_spec_dir_or_removed_destination_is_a_config_error() {
 
 #[test]
 fn snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise() {
-    assert_eq!(ProjectConfig::parse("").expect("empty manifest").snags, SnagTarget::Tracker);
-    assert_eq!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"").expect("ledger").snags, SnagTarget::Ledger);
+    assert_eq!(ProjectConfig::parse("").expect("empty manifest").snags.target, SnagTarget::Tracker);
+    assert_eq!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"").expect("ledger").snags.target, SnagTarget::Ledger);
     let github = ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"").expect("github");
-    assert_eq!(github.snags, SnagTarget::GitHub(RepoId::parse("acme/factory").expect("slug")));
+    assert_eq!(github.snags.target, SnagTarget::GitHub(RepoId::parse("acme/factory").expect("slug")));
     let linear = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"")
         .expect("linear");
-    assert_eq!(linear.snags, SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) });
+    assert_eq!(
+        linear.snags.target,
+        SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) }
+    );
 }
 
 #[test]
@@ -455,12 +553,12 @@ fn snags_linear_target_needs_a_team_and_takes_only_linear_fields() {
     assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nrepo = \"acme/factory\"").is_err());
     assert!(ProjectConfig::parse("[snags]\ntarget = \"tracker\"\nteam_key = \"OPS\"").is_err());
     let team_only = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"").expect("team only");
-    assert_eq!(team_only.snags, SnagTarget::Linear { team_key: "OPS".to_owned(), project: None });
+    assert_eq!(team_only.snags.target, SnagTarget::Linear { team_key: "OPS".to_owned(), project: None });
     let trimmed_project =
         ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \" OPS \"\nproject = \" Tech Debt \"")
             .expect("trimmed linear snag target");
     assert_eq!(
-        trimmed_project.snags,
+        trimmed_project.snags.target,
         SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) }
     );
 }

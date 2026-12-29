@@ -43,7 +43,7 @@ assignee = ["@daemon", "@maintainer", "@none"] # the default
 # exclude_labels = ["blocked"]
 # status = ["Todo"]
 # project = "Factory"          # a Linear project name, or a GitHub Projects board as OWNER/NUMBER
-# priority = ["p0", "p1"]
+# priority = ["p0", "p1"]     # names from [labels] priority, or on Linear "Urgent", "High", "Medium", or "Low"
 # creator = "alice"
 # raw = 'milestone:"v2"'      # GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON
 # unfiltered = true            # every issue the tracker lists, apart from assignee
@@ -66,6 +66,7 @@ auto_merge = "squash" # how the daemon merges passing pull requests: "off" | "me
 # Optional. Whether an implementing agent reviews its own change before it opens a pull request.
 self = true
 # Optional. Priorities and labels whose issues get /code-review xhigh in Claude Code, in place of the level its steps name.
+# Defaults to the project's highest priority.
 thorough_priorities = ["p0"]
 
 # Optional. The self-review steps of each harness, in order: slash commands, or instructions in words. A harness you
@@ -126,6 +127,17 @@ target = "tracker" # "tracker" (this repository's own tracker, the default) | "l
 # When target = "linear" (project is optional and names a project by its Linear name):
 # team_key = "ENG"
 # project = "Tech Debt"
+# Optional. The priority of each kind of snag, by its name in the list of the place that the snag goes to. The defaults
+# are the second and the third priority, or the last one of a shorter list. See [[Self-repair loops#Priority]].
+# repair_priority = "p1"
+# improvement_priority = "p2"
+
+[labels]
+# Optional. The project's priorities, highest first, in a list of any length. Refused when tracker.kind = "linear",
+# where the project uses Linear's own. See [[Labels#Priorities]].
+priority = ["p0", "p1", "p2", "p3"]
+# Optional. Marks an issue that the default branch already solves.
+duplicate = "duplicate"
 
 [agents.implementation]
 # Optional, one table per role (spec, implementation, aeon): what an agent in the role receives on top of the
@@ -136,6 +148,8 @@ skills = ["skills/truesight"]
 ```
 
 `[tracker] project`, `[tracker] assignee`, and `[spec] destination` were removed. A manifest that sets `[tracker] project` or `[tracker] assignee` fails to load and names `[pickup] project` or `[pickup] assignee`. A manifest that sets `[spec] destination` fails to load and notes that specs live only in the issue's worktree. `egregore config migrate` rewrites each of them.
+
+`[labels] priority_0` to `priority_3` were removed too. A manifest that sets one fails to load and names `[labels] priority`. So does a manifest on Linear that names `p0` to `p3` in `[pickup] priority` or `[review] thorough_priorities`. `egregore config migrate` rewrites both.
 
 A path under `[agents.<role>]` that starts with `~/` or `/` fails to load. The error names the path and its key. `egregore config migrate` moves the path to `[agents.<role>]` in the machine config.
 
@@ -188,12 +202,9 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `graph` | table |  | What the dependency graph from `egregore graph` shows. |
 | `graph.finished` | boolean | `false` | Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come. |
 | `guard_cmd` | list of strings |  | Fast check the `guard` hook runs before each agent edit. |
-| `labels` | table |  | The names the project gives the priority and duplicate labels. |
+| `labels` | table |  | The project's priorities, and the name of its duplicate label. |
 | `labels.duplicate` | string |  | Label marking an issue the default branch already solves. Defaults to `duplicate`. |
-| `labels.priority_0` | string |  | Label for the highest priority. Defaults to `p0`. |
-| `labels.priority_1` | string |  | Label for the second priority. Defaults to `p1`. |
-| `labels.priority_2` | string |  | Label for the third priority. Defaults to `p2`. |
-| `labels.priority_3` | string |  | Label for the lowest priority. Defaults to `p3`. |
+| `labels.priority` | list of strings |  | The project's priorities, highest first, each the name of a label. Defaults to `p0`, `p1`, `p2`, and `p3`. A project on Linear uses Linear's `Urgent`, `High`, `Medium`, and `Low`, and may not set the key. |
 | `lint` | table |  | How the decision model judges `.agents/lints/`. |
 | `lint.backend` | string |  | Which classifier judges the lints. Without it, `[classifier]` judges them. Allowed: `jev`, `harness`, `none`, `local`. |
 | `lint.command` | list of strings |  | Harness command the lints' `harness` backend runs. |
@@ -210,7 +221,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `pickup.creator` | string |  | Login of the issue's author. |
 | `pickup.exclude_labels` | list of strings |  | Labels that keep an issue out. |
 | `pickup.labels` | list of strings |  | Labels an issue must all carry. |
-| `pickup.priority` | list of strings |  | Priorities an issue may have, such as `p0`. |
+| `pickup.priority` | list of strings |  | Priorities an issue may have, by their names in `labels.priority`, such as `p0`. On Linear, `Urgent`, `High`, `Medium`, or `Low`. |
 | `pickup.project` | string |  | A Linear project name, or a GitHub Projects board as `OWNER/NUMBER`. |
 | `pickup.raw` | string |  | GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON. |
 | `pickup.status` | list of strings |  | Tracker statuses an issue may be in. |
@@ -225,10 +236,12 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `review.passes.pi` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on pi. |
 | `review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
-| `review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. |
+| `review.thorough_priorities` | list of strings |  | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority. |
 | `review_rules_cmd` | list of strings |  | Command that review triage runs from the default branch to find diff rules that hold a pull request. It prints one JSON object per line: `{"reason": "...", "findings": ["..."]}`. |
-| `snags` | table |  | Where `egregore snag` files issues met in this repository. |
+| `snags` | table |  | Where `egregore snag` files issues met in this repository, and at which priorities. |
+| `snags.improvement_priority` | string |  | Priority of an `improvement` snag, by its name in the list of the place it goes to. Defaults to the third priority, or to the last one of a shorter list. |
 | `snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
+| `snags.repair_priority` | string |  | Priority of a `repair` snag, by its name in the list of the place it goes to. Defaults to the second priority, or to the last one of a shorter list. |
 | `snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
 | `snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
 | `snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |

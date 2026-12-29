@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
-use crate::labels::LabelNames;
+use crate::labels::{LabelNames, Priority};
 use crate::migration::{ConfigFile, reject_removed};
 use crate::pickup::{PickupFilter, RawPickupConfig};
 use egregore_contracts::RepoId;
@@ -26,6 +26,12 @@ pub(crate) fn defaults_schema(generator: &mut schemars::SchemaGenerator) -> sche
     let mut schema = RawProjectConfig::json_schema(generator);
     if let Some(properties) = schema.get_mut("properties").and_then(serde_json::Value::as_object_mut) {
         properties.retain(|name, _| super::defaults::refusal(name).is_none());
+        for (table, key) in super::defaults::PROJECT_TABLE_KEYS {
+            let keys = properties.get_mut(table).and_then(|table| table.get_mut("properties"));
+            if let Some(keys) = keys.and_then(serde_json::Value::as_object_mut) {
+                keys.remove(key);
+            }
+        }
     }
     schema
 }
@@ -58,9 +64,9 @@ struct RawProjectConfig {
     worktree: Option<RawWorktreeConfig>,
     /// The triage workflow and what a failed issue verdict does.
     triage: Option<RawTriageConfig>,
-    /// The names the project gives the priority and duplicate labels.
+    /// The project's priorities, and the name of its duplicate label.
     labels: Option<RawLabelNames>,
-    /// Where `egregore snag` files issues met in this repository.
+    /// Where `egregore snag` files issues met in this repository, and at which priorities.
     snags: Option<RawSnagsConfig>,
     /// The spec stage that runs before an implementing agent starts.
     spec: Option<RawSpecConfig>,
@@ -90,14 +96,8 @@ struct RawForgeConfig {
 struct RawLabelNames {
     /// Label marking an issue the default branch already solves. Defaults to `duplicate`.
     duplicate: Option<String>,
-    /// Label for the highest priority. Defaults to `p0`.
-    priority_0: Option<String>,
-    /// Label for the second priority. Defaults to `p1`.
-    priority_1: Option<String>,
-    /// Label for the third priority. Defaults to `p2`.
-    priority_2: Option<String>,
-    /// Label for the lowest priority. Defaults to `p3`.
-    priority_3: Option<String>,
+    /// The project's priorities, highest first, each the name of a label. Defaults to `p0`, `p1`, `p2`, and `p3`. A project on Linear uses Linear's `Urgent`, `High`, `Medium`, and `Low`, and may not set the key.
+    priority: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -155,7 +155,7 @@ struct RawClassifierConfig {
     samples: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawReviewConfig {
     // Wider than `usize` so a negative or oversized value reaches `parse_max_diff_lines`, which names the key.
@@ -177,8 +177,7 @@ struct RawReviewConfig {
     self_review: Option<bool>,
     /// Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness.
     passes: Option<RawReviewPasses>,
-    /// Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names.
-    #[schemars(extend("default" = super::review_passes::default_thorough_priorities()))]
+    /// Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority.
     thorough_priorities: Option<Vec<String>>,
 }
 
@@ -262,7 +261,7 @@ struct RawTriageConfig {
     on_fail: Option<TriageOnFail>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawSnagsConfig {
     /// Where snags go.
@@ -274,6 +273,10 @@ struct RawSnagsConfig {
     team_key: Option<String>,
     /// Linear project, by name, that snags go to when `target` is `linear`.
     project: Option<String>,
+    /// Priority of a `repair` snag, by its name in the list of the place it goes to. Defaults to the second priority, or to the last one of a shorter list.
+    repair_priority: Option<String>,
+    /// Priority of an `improvement` snag, by its name in the list of the place it goes to. Defaults to the third priority, or to the last one of a shorter list.
+    improvement_priority: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -395,7 +398,7 @@ impl ProjectConfig {
 
         let forge = parse_forge(raw.forge)?;
         let tracker = parse_tracker(raw.tracker)?;
-        let labels = parse_labels(raw.labels)?;
+        let labels = parse_labels(raw.labels, tracker.kind)?;
         if (matches!(forge.kind, ForgeKind::Forgejo) || matches!(tracker.kind, TrackerKind::Forgejo))
             && forge.host.is_none()
             && tracker.host.is_none()
@@ -405,11 +408,11 @@ impl ProjectConfig {
             ));
         }
         let classifier = parse_classifier(raw.classifier, CLASSIFIER_TABLE)?;
-        let review = parse_review(raw.review)?;
+        let review = parse_review(raw.review, &labels)?;
         let lint = parse_lint(raw.lint)?;
         let worktree = parse_worktree(raw.worktree)?;
         let triage = parse_triage(raw.triage)?;
-        let snags = parse_snags(raw.snags)?;
+        let snags = parse_snags(raw.snags, tracker.kind, &labels)?;
         let spec = parse_spec(raw.spec)?;
         let ci = raw.ci.map_or_else(CiConfig::default, |ci| CiConfig {
             repair_delay_minutes: ci.repair_delay_minutes.unwrap_or(DEFAULT_CI_REPAIR_DELAY_MINUTES),
@@ -514,25 +517,51 @@ fn parse_forge(raw: Option<RawForgeConfig>) -> Result<ForgeConfig> {
     Ok(ForgeConfig { kind: f.kind.unwrap_or(ForgeKind::GitHub), host })
 }
 
-fn parse_labels(raw: Option<RawLabelNames>) -> Result<LabelNames> {
-    let Some(raw) = raw else {
-        return Ok(LabelNames::default());
-    };
-    let duplicate = trimmed_name(raw.duplicate, "labels.duplicate")?.unwrap_or_else(|| "duplicate".to_owned());
-    let priorities = [
-        trimmed_name(raw.priority_0, "labels.priority_0")?.unwrap_or_else(|| "p0".to_owned()),
-        trimmed_name(raw.priority_1, "labels.priority_1")?.unwrap_or_else(|| "p1".to_owned()),
-        trimmed_name(raw.priority_2, "labels.priority_2")?.unwrap_or_else(|| "p2".to_owned()),
-        trimmed_name(raw.priority_3, "labels.priority_3")?.unwrap_or_else(|| "p3".to_owned()),
-    ];
-    let mut seen = vec![duplicate.clone()];
+fn parse_labels(raw: Option<RawLabelNames>, tracker: TrackerKind) -> Result<LabelNames> {
+    let raw = raw.unwrap_or_default();
+    let duplicate = trimmed_name(raw.duplicate, "labels.duplicate")?;
+    if tracker == TrackerKind::Linear {
+        return linear_labels(duplicate, raw.priority.as_deref());
+    }
+    let defaults = LabelNames::default();
+    let duplicate = duplicate.unwrap_or_else(|| defaults.duplicate().to_owned());
+    let priorities =
+        raw.priority.map_or_else(|| Ok(defaults.priorities().to_vec()), |names| trimmed_priorities(&names))?;
+    let mut seen = vec![&duplicate];
     for name in &priorities {
-        if seen.contains(name) {
-            return Err(Error::Config(format!("labels must name five different labels; `{name}` is named twice")));
+        if seen.contains(&name) {
+            return Err(Error::Config(format!(
+                "labels.priority and labels.duplicate must name different labels; `{name}` is named twice"
+            )));
         }
-        seen.push(name.clone());
+        seen.push(name);
     }
     Ok(LabelNames::new(duplicate, priorities))
+}
+
+/// Returns the names of a project on Linear, whose manifest may name its duplicate label but no `priorities`.
+fn linear_labels(duplicate: Option<String>, priorities: Option<&[String]>) -> Result<LabelNames> {
+    let names = LabelNames::on_linear(duplicate.unwrap_or_else(|| LabelNames::default().duplicate().to_owned()));
+    if priorities.is_some() {
+        return Err(Error::Config(format!(
+            "labels.priority is not allowed when tracker.kind = \"linear\": the project uses Linear's own priorities, {}",
+            names.priorities().join(", ")
+        )));
+    }
+    Ok(names)
+}
+
+fn trimmed_priorities(names: &[String]) -> Result<Vec<String>> {
+    if names.is_empty() {
+        return Err(Error::Config("labels.priority must name at least one priority; leave it out instead".to_owned()));
+    }
+    names
+        .iter()
+        .map(|name| match name.trim() {
+            "" => Err(Error::Config("labels.priority must not hold a blank name".to_owned())),
+            trimmed => Ok(trimmed.to_owned()),
+        })
+        .collect()
 }
 
 fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
@@ -611,10 +640,8 @@ fn parse_classifier(raw: Option<RawClassifierConfig>, table: &'static str) -> Re
     Ok(ClassifierConfig { backend, model, command: c.command, samples, explicit_backend, table })
 }
 
-fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
-    let Some(r) = raw else {
-        return Ok(ReviewConfig::default());
-    };
+fn parse_review(raw: Option<RawReviewConfig>, labels: &LabelNames) -> Result<ReviewConfig> {
+    let r = raw.unwrap_or_default();
     let max_diff_lines = parse_max_diff_lines(r.max_diff_lines)?;
     let min_probability = match r.min_probability {
         Some(v) => ProbabilityFloor::new(v)?,
@@ -627,8 +654,12 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
         auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off),
         self_review: r.self_review.unwrap_or(true),
         passes: parse_review_passes(r.passes.unwrap_or_default()),
-        thorough_priorities: r.thorough_priorities.unwrap_or_else(super::review_passes::default_thorough_priorities),
+        thorough_priorities: r.thorough_priorities.unwrap_or_else(|| highest_priority(labels)),
     })
+}
+
+fn highest_priority(labels: &LabelNames) -> Vec<String> {
+    labels.priorities().first().cloned().into_iter().collect()
 }
 
 fn parse_review_passes(raw: RawReviewPasses) -> ReviewPasses {
@@ -700,10 +731,49 @@ fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
     Ok(TriageConfig { environment, on_fail })
 }
 
-fn parse_snags(raw: Option<RawSnagsConfig>) -> Result<SnagTarget> {
-    let Some(RawSnagsConfig { target, repo, team_key, project }) = raw else {
-        return Ok(SnagTarget::default());
+fn parse_snags(raw: Option<RawSnagsConfig>, tracker: TrackerKind, labels: &LabelNames) -> Result<SnagsConfig> {
+    let RawSnagsConfig { target, repo, team_key, project, repair_priority, improvement_priority } =
+        raw.unwrap_or_default();
+    let target = parse_snag_target(target, repo, team_key, project)?;
+    let on_linear = match &target {
+        SnagTarget::Linear { .. } => true,
+        SnagTarget::Tracker => tracker == TrackerKind::Linear,
+        SnagTarget::Ledger | SnagTarget::GitHub(_) => false,
     };
+    let own = labels.clone();
+    let lists = if on_linear { vec![LabelNames::on_linear(labels.duplicate().to_owned()), own] } else { vec![own] };
+    let defaults = lists.first().map_or_else(SnagPriorities::default, SnagPriorities::defaults_in);
+    let priorities = SnagPriorities {
+        repair: snag_priority(repair_priority, "snags.repair_priority", &lists)?.unwrap_or(defaults.repair),
+        improvement: snag_priority(improvement_priority, "snags.improvement_priority", &lists)?
+            .unwrap_or(defaults.improvement),
+    };
+    Ok(SnagsConfig { target, priorities })
+}
+
+/// Looks `name` up in each of `lists` in order. A snag for Linear also takes the project's own names, because
+/// `[defaults.snags]` can send the snags of a manifest that names them to Linear.
+fn snag_priority(name: Option<String>, field: &str, lists: &[LabelNames]) -> Result<Option<Priority>> {
+    let Some(name) = trimmed_name(name, field)? else {
+        return Ok(None);
+    };
+    lists.iter().find_map(|list| list.from_name(&name)).map(Some).ok_or_else(|| {
+        let mut accepted: Vec<&str> = Vec::new();
+        for priority in lists.iter().flat_map(LabelNames::priorities) {
+            if !accepted.contains(&priority.as_str()) {
+                accepted.push(priority);
+            }
+        }
+        Error::Config(format!("{field} `{name}` is not one of {}", accepted.join(", ")))
+    })
+}
+
+fn parse_snag_target(
+    target: Option<RawSnagTargetKind>,
+    repo: Option<String>,
+    team_key: Option<String>,
+    project: Option<String>,
+) -> Result<SnagTarget> {
     let target = target.unwrap_or(RawSnagTargetKind::Tracker);
     let github_only = || Error::Config("snags.repo applies only when snags.target = \"github\"".to_owned());
     let linear_only =

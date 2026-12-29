@@ -46,7 +46,7 @@ impl Scene {
             issue_id: IssueId::GitHub(21),
             stage: Stage::InProgress,
             title: "Add a flag".to_owned(),
-            priority: Priority::P1,
+            priority: Priority::Position(1),
             issue_type: None,
             labels: Vec::new(),
             created_at: "2026-12-07T00:00:00Z".to_owned(),

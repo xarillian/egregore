@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use egregore_factory_rules::config::TriageOnFail;
 use egregore_factory_rules::daemon::{QueuedIssue, Stage};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::labels::{EgregoreLabel, Priority};
+use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
     IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackerIssue,
@@ -185,13 +185,6 @@ impl IssueTracker for LinearAdapter {
                 let (stage_actor, previous_stage) =
                     self.stage_transition_from_history(&node.state.name, &node.history.nodes);
                 let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
-                let priority = match node.priority {
-                    1 => Priority::P0,
-                    2 => Priority::P1,
-                    3 => Priority::P2,
-                    4 => Priority::P3,
-                    _other => Priority::Unset,
-                };
                 let open_blockers = node
                     .inverse_relations
                     .nodes
@@ -204,7 +197,7 @@ impl IssueTracker for LinearAdapter {
                     issue_id: IssueId::Linear(node.identifier),
                     stage,
                     title: node.title,
-                    priority,
+                    priority: pickup::priority_from_linear(node.priority),
                     issue_type: None,
                     labels,
                     created_at: node.created_at,

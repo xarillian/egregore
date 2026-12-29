@@ -7,7 +7,9 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 
-use egregore_factory_rules::config::{LinearStates, ProjectConfig, SnagTarget, TrackerConfig, TrackerKind};
+use egregore_factory_rules::config::{
+    LinearStates, ProjectConfig, SnagPriorities, SnagTarget, TrackerConfig, TrackerKind,
+};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_factory_workflows::snags::{SnagReportOutcome, report_snag};
@@ -66,7 +68,7 @@ pub(crate) fn handle_snag(args: SnagArgs) -> Result<ExitCode> {
     let ledger = open_ledger(ledger.as_deref())?;
     let input =
         SnagInput { kind: kind.into(), repo: repo.unwrap_or_else(|| project.name()), model, summary, hypothesis };
-    let outcome = report_snag(&ledger, filing.tracker(), &input)?;
+    let outcome = report_snag(&ledger, filing.tracker(), filing.priorities(), &input)?;
     write_outcome(&outcome, &filing)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -107,7 +109,7 @@ impl SnagProject {
             return Ok(SnagFiling::LedgerOnly(format!("{} has no .agents/egregore.toml", root.display())));
         }
         let config = ProjectConfig::load_layered(root, &manifest_defaults(None)?)?;
-        Ok(match &config.snags {
+        Ok(match &config.snags.target {
             SnagTarget::Ledger => SnagFiling::LedgerOnly(format!(
                 "snags.target = \"ledger\" for {}, set in its .agents/egregore.toml or in the machine config's \
                  [defaults.snags]",
@@ -117,10 +119,13 @@ impl SnagProject {
                 let machine = readable_machine_config();
                 SnagFiling::reach(
                     repo.to_string(),
+                    config.snags.priorities,
                     github_adapter(repo, machine.as_ref()).map(|github| -> Box<dyn IssueTracker> { Box::new(github) }),
                 )
             }
-            SnagTarget::Linear { team_key, project } => linear_filing(team_key, project.as_deref()),
+            SnagTarget::Linear { team_key, project } => {
+                linear_filing(team_key, project.as_deref(), config.snags.priorities)
+            }
             SnagTarget::Tracker => self.tracker_filing(&config, ledger),
         })
     }
@@ -136,10 +141,12 @@ impl SnagProject {
                     )
                 },
             );
-            return SnagFiling::reach(destination, build_linear_tracker(config));
+            return SnagFiling::reach(destination, config.snags.priorities, build_linear_tracker(config));
         }
         match &self.origin {
-            Some(repo) => SnagFiling::reach(repo.to_string(), build_tracker(repo, config, ledger)),
+            Some(repo) => {
+                SnagFiling::reach(repo.to_string(), config.snags.priorities, build_tracker(repo, config, ledger))
+            }
             None => SnagFiling::Unavailable {
                 destination: "the project's tracker".to_owned(),
                 reason: "the checkout has no origin remote that names its repository".to_owned(),
@@ -148,13 +155,13 @@ impl SnagProject {
     }
 }
 
-fn linear_filing(team_key: &str, project: Option<&str>) -> SnagFiling {
+fn linear_filing(team_key: &str, project: Option<&str>, priorities: SnagPriorities) -> SnagFiling {
     let destination = linear_destination(team_key, project);
     let tracker = snag_team_tracker(team_key);
     let machine = readable_machine_config();
     let adapter = linear_adapter(&tracker, machine.as_ref())
         .map(|adapter| -> Box<dyn IssueTracker> { Box::new(adapter.with_project(project.map(str::to_owned))) });
-    SnagFiling::reach(destination, adapter)
+    SnagFiling::reach(destination, priorities, adapter)
 }
 
 /// Describes the team a `[snags]` table names, whose own stage names this project does not know.
@@ -180,13 +187,13 @@ enum SnagFiling {
     NotRequested,
     LedgerOnly(String),
     Unavailable { destination: String, reason: String },
-    File { destination: String, tracker: Box<dyn IssueTracker> },
+    File { destination: String, tracker: Box<dyn IssueTracker>, priorities: SnagPriorities },
 }
 
 impl SnagFiling {
-    fn reach(destination: String, tracker: Result<Box<dyn IssueTracker>>) -> Self {
+    fn reach(destination: String, priorities: SnagPriorities, tracker: Result<Box<dyn IssueTracker>>) -> Self {
         match tracker {
-            Ok(tracker) => Self::File { destination, tracker },
+            Ok(tracker) => Self::File { destination, tracker, priorities },
             Err(err) => Self::Unavailable { destination, reason: err.to_string() },
         }
     }
@@ -195,6 +202,14 @@ impl SnagFiling {
         match self {
             Self::File { tracker, .. } => Some(tracker.as_ref()),
             Self::NotRequested | Self::LedgerOnly(_) | Self::Unavailable { .. } => None,
+        }
+    }
+
+    /// Returns the priority of each kind of snag, or the defaults when nothing is filed.
+    fn priorities(&self) -> SnagPriorities {
+        match self {
+            Self::File { priorities, .. } => *priorities,
+            Self::NotRequested | Self::LedgerOnly(_) | Self::Unavailable { .. } => SnagPriorities::default(),
         }
     }
 

@@ -6,7 +6,7 @@ tags: [egregore/commands]
 
 Commands: `egregore sync`, `egregore diagnose`, `egregore brief`, and `egregore tally`
 
-`sync` reconciles labels, the GitHub caller stub, and the [[Merge rule|merge rule]]. Label sync uses the App token when `[github_app]` is set. It syncs `egregore:under-specified`, `egregore:review`, `duplicate`, and `p0` to `p3` on GitHub, and also the three stage labels on GitLab and Linear. The caller stub has a review triage job only, with no `issues` trigger and no issue triage job. Regenerate stubs with `egregore sync`, or `egregore sync --workflows-only`, and delete a leftover `issue-triage.yml`.
+`sync` reconciles labels, the GitHub caller stub, and the [[Merge rule|merge rule]]. Label sync uses the App token when `[github_app]` is set. It syncs `egregore:under-specified`, `egregore:review`, `duplicate`, and the project's [[Labels#Priorities|priorities]] on GitHub, and also the three stage labels on GitLab and Linear. A project on Linear gets no priority labels. The caller stub has a review triage job only, with no `issues` trigger and no issue triage job. Regenerate stubs with `egregore sync`, or `egregore sync --workflows-only`, and delete a leftover `issue-triage.yml`.
 
 `sync` and `diagnose` read the machine config's [[Machine config#Defaults for every project|`[defaults]`]]. Machines that default to different `[triage] environment` names rewrite each other's caller stub, so name the environment in the manifest when more than one machine syncs a repository. `diagnose` reports the review size limit and checks the triage secrets from the manifest alone, since review triage in CI reads nothing else. It fails when `[defaults.forge]` gives the project a forge that the manifest does not name.
 

@@ -10,6 +10,7 @@ use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
+use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{Checkout, HarnessLauncher as _, LedgerStore, Stage};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
@@ -975,6 +976,25 @@ fn a_pass_publishes_the_step_links_and_agents_of_each_issue() -> TestResult {
     assert_eq!(implemented.issue.priority.as_deref(), Some("p1"));
     let stages: Vec<_> = implemented.agents.iter().map(|agent| (agent.stage.as_deref(), &*agent.harness)).collect();
     assert_eq!(stages, [(Some("implement"), "claude")]);
+    Ok(())
+}
+
+#[test]
+fn a_published_issue_names_its_priority_as_the_project_does() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "[labels]\npriority = [\"urgent\", \"soon\"]\n")?;
+    factory.app.file(41, "Name the store");
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.priority = Priority::Unset);
+    let published = Published::new("work-priority");
+
+    // Execute
+    factory.pass_with(1_000, &published.context())?;
+
+    // Assert
+    let issues = published.work.issues(DaemonPollingState::Polling).ok_or("nothing was published")?;
+    let priorities: Vec<_> = issues.into_iter().map(|issue| (issue.id, issue.priority)).collect();
+    assert_eq!(priorities, [("acme/app#41".to_owned(), Some("soon".to_owned())), ("acme/app#42".to_owned(), None)]);
     Ok(())
 }
 

@@ -70,6 +70,8 @@ pub struct PickupFilter {
     statuses: Vec<String>,
     project: Option<String>,
     priorities: Vec<Priority>,
+    /// The names of `priorities`, as the manifest writes them.
+    priority_names: Vec<String>,
     creator: Option<String>,
     raw: Option<String>,
     unfiltered: bool,
@@ -94,7 +96,7 @@ pub(crate) struct RawPickupConfig {
     status: Option<Vec<String>>,
     /// A Linear project name, or a GitHub Projects board as `OWNER/NUMBER`.
     project: Option<String>,
-    /// Priorities an issue may have, such as `p0`.
+    /// Priorities an issue may have, by their names in `labels.priority`, such as `p0`. On Linear, `Urgent`, `High`, `Medium`, or `Low`.
     priority: Option<Vec<String>>,
     /// Login of the issue's author.
     creator: Option<String>,
@@ -108,6 +110,7 @@ impl PickupFilter {
     /// Validates `[pickup]` for a tracker of `kind`.
     pub(crate) fn parse(raw: RawPickupConfig, kind: TrackerKind, labels: &LabelNames) -> Result<Self> {
         require_some_filter(&raw)?;
+        let priority_names = optional_names(raw.priority.as_deref(), "priority")?;
         let filter = Self {
             assignees: raw
                 .assignee
@@ -117,10 +120,8 @@ impl PickupFilter {
             excluded_labels: optional_names(raw.exclude_labels.as_deref(), "exclude_labels")?,
             statuses: optional_names(raw.status.as_deref(), "status")?,
             project: raw.project.map(|p| name(&p, "project")).transpose()?,
-            priorities: optional_names(raw.priority.as_deref(), "priority")?
-                .iter()
-                .map(|p| priority(p, labels))
-                .collect::<Result<_>>()?,
+            priorities: priority_names.iter().map(|p| priority(p, labels)).collect::<Result<_>>()?,
+            priority_names,
             creator: raw.creator.map(|c| name(&c, "creator")).transpose()?,
             raw: raw.raw.map(|r| name(&r, "raw")).transpose()?,
             unfiltered: raw.unfiltered.unwrap_or(false),
@@ -230,9 +231,8 @@ impl fmt::Display for PickupFilter {
         if let Some(project) = &self.project {
             parts.push(format!("project {project}"));
         }
-        if !self.priorities.is_empty() {
-            let names: Vec<String> = self.priorities.iter().filter_map(|p| p.name()).map(str::to_owned).collect();
-            parts.push(format!("priority one of [{}]", list(&names)));
+        if !self.priority_names.is_empty() {
+            parts.push(format!("priority one of [{}]", list(&self.priority_names)));
         }
         if let Some(creator) = &self.creator {
             parts.push(format!("creator {creator}"));
@@ -415,8 +415,7 @@ fn assignee(entry: String) -> Result<Assignee> {
 
 fn priority(name: &str, labels: &LabelNames) -> Result<Priority> {
     labels.from_name(name).ok_or_else(|| {
-        let allowed: Vec<&str> = Priority::EXPLICIT.into_iter().filter_map(|p| labels.priority(p)).collect();
-        Error::Config(format!("pickup.priority entry `{name}` is not one of {}", allowed.join(", ")))
+        Error::Config(format!("pickup.priority entry `{name}` is not one of {}", labels.priorities().join(", ")))
     })
 }
 
@@ -469,7 +468,7 @@ mod tests {
         assert_eq!(filter.excluded_labels(), ["blocked"]);
         assert_eq!(filter.statuses(), ["Todo"]);
         assert_eq!(filter.project(), Some("acme/7"));
-        assert_eq!(filter.priorities(), [Priority::P0, Priority::P1]);
+        assert_eq!(filter.priorities(), [Priority::Position(0), Priority::Position(1)]);
         assert_eq!(filter.creator(), Some("bob"));
         assert_eq!(filter.raw(), Some("milestone:\"v2\""));
     }
