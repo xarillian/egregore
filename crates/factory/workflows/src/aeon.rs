@@ -275,6 +275,7 @@ watch_minutes = 15
         // Assert
         for expected in [
             "In the checkout of the project the spec belongs to, read its design documents",
+            "read the documents and code at the remote default branch",
             "never judge another project's spec by them",
             "including work that the acceptance criteria miss",
         ] {
