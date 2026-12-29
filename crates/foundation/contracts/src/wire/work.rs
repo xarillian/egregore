@@ -1,0 +1,370 @@
+//! Conversions between the [`crate::work`] types and the generated `factory_capnp` builders and readers.
+
+use crate::error::Result;
+use crate::factory_capnp as fc;
+use crate::wire::{list_len, text_str, write_list};
+use crate::work::{
+    Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkPullRequest,
+    WorkQuestion, WorkSpec,
+};
+
+/// Writes `issue` into `builder`.
+pub fn write_issue(mut builder: fc::work_issue::Builder<'_>, issue: &WorkIssue) {
+    builder.set_id(&issue.id);
+    builder.set_project(&issue.project);
+    builder.set_issue(&issue.issue);
+    if let Some(title) = &issue.title {
+        builder.set_has_title(true);
+        builder.set_title(title);
+    }
+    if let Some(priority) = &issue.priority {
+        builder.set_has_priority(true);
+        builder.set_priority(priority);
+    }
+    builder.set_step(match issue.step {
+        Step::Queued => fc::WorkStep::Queued,
+        Step::Spec => fc::WorkStep::Spec,
+        Step::SpecReview => fc::WorkStep::SpecReview,
+        Step::Implementation => fc::WorkStep::Implementation,
+        Step::PullRequest => fc::WorkStep::PullRequest,
+        Step::Merged => fc::WorkStep::Merged,
+    });
+    if let Some(url) = &issue.url {
+        builder.set_has_url(true);
+        builder.set_url(url);
+    }
+    let conditions = builder.init_conditions(list_len(issue.conditions.len()));
+    write_list(conditions, &issue.conditions, write_condition);
+}
+
+fn write_condition(mut builder: fc::work_condition::Builder<'_>, condition: &WorkCondition) {
+    builder.set_name(&condition.name);
+    builder.set_reason(&condition.reason);
+    builder.set_waits_on(match condition.waits_on {
+        WaitsOn::Operator => fc::WorkWaiter::Operator,
+        WaitsOn::Aeon => fc::WorkWaiter::Aeon,
+        WaitsOn::Agent => fc::WorkWaiter::Agent,
+        WaitsOn::Egregore => fc::WorkWaiter::Egregore,
+    });
+    if let Some(until) = condition.until {
+        builder.set_has_until(true);
+        builder.set_until(until);
+    }
+}
+
+/// Writes `item` into `builder`.
+pub fn write_item(mut builder: fc::work_item::Builder<'_>, item: &WorkItem) {
+    write_issue(builder.reborrow().init_issue(), &item.issue);
+    if let Some(pull_request) = &item.pull_request {
+        builder.set_has_pull_request(true);
+        let mut written = builder.reborrow().init_pull_request();
+        written.set_number(pull_request.number);
+        written.set_url(&pull_request.url);
+    }
+    write_list(builder.reborrow().init_agents(list_len(item.agents.len())), &item.agents, write_agent);
+    if let Some(spec) = &item.spec {
+        builder.set_has_spec(true);
+        write_spec(builder.reborrow().init_spec(), spec);
+    }
+    write_list(builder.reborrow().init_questions(list_len(item.questions.len())), &item.questions, write_question);
+    write_list(builder.init_history(list_len(item.history.len())), &item.history, write_change);
+}
+
+fn write_agent(mut builder: fc::work_agent::Builder<'_>, agent: &WorkAgent) {
+    builder.set_name(&agent.name);
+    builder.set_terminal(&agent.terminal);
+    builder.set_harness(&agent.harness);
+    if let Some(stage) = &agent.stage {
+        builder.set_has_stage(true);
+        builder.set_stage(stage);
+    }
+    if let Some(model) = &agent.model {
+        builder.set_has_model(true);
+        builder.set_model(model);
+    }
+}
+
+fn write_spec(mut builder: fc::work_spec::Builder<'_>, spec: &WorkSpec) {
+    builder.set_revision(spec.revision);
+    builder.set_author(&spec.author);
+    builder.set_text(&spec.text);
+    builder.set_created_at(spec.created_at);
+}
+
+fn write_question(mut builder: fc::work_question::Builder<'_>, question: &WorkQuestion) {
+    builder.set_id(&question.id);
+    builder.set_agent(&question.agent);
+    builder.set_question(&question.question);
+    builder.set_why(&question.why);
+    builder.set_asked_at(question.asked_at);
+    if let Some(thread) = &question.thread {
+        builder.set_has_thread(true);
+        builder.set_thread(thread);
+    }
+    if let Some(answer) = &question.answer {
+        builder.set_has_answer(true);
+        let mut written = builder.init_answer();
+        written.set_by(&answer.by);
+        written.set_text(&answer.text);
+        written.set_at(answer.at);
+    }
+}
+
+fn write_change(mut builder: fc::work_change::Builder<'_>, change: &WorkChange) {
+    builder.set_id(change.id);
+    builder.set_at(change.at);
+    builder.set_subject(&change.subject);
+    builder.set_field(&change.field);
+    if let Some(old) = &change.old {
+        builder.set_has_old(true);
+        builder.set_old(old);
+    }
+    if let Some(new) = &change.new {
+        builder.set_has_new(true);
+        builder.set_new(new);
+    }
+    if let Some(reason) = &change.reason {
+        builder.set_has_reason(true);
+        builder.set_reason(reason);
+    }
+}
+
+fn read_text(text: capnp::Result<capnp::text::Reader<'_>>) -> Result<String> {
+    Ok(text_str(text?)?.to_owned())
+}
+
+/// Reads a text that the writer set only when its `has` flag says so.
+fn read_optional(text: Option<capnp::Result<capnp::text::Reader<'_>>>) -> Result<Option<String>> {
+    text.map(read_text).transpose()
+}
+
+/// Reads a [`WorkIssue`] from `reader`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](crate::Error::Ipc) if a field is unreadable or holds a value outside the schema.
+pub fn read_issue(reader: fc::work_issue::Reader<'_>) -> Result<WorkIssue> {
+    let step = match reader.get_step()? {
+        fc::WorkStep::Queued => Step::Queued,
+        fc::WorkStep::Spec => Step::Spec,
+        fc::WorkStep::SpecReview => Step::SpecReview,
+        fc::WorkStep::Implementation => Step::Implementation,
+        fc::WorkStep::PullRequest => Step::PullRequest,
+        fc::WorkStep::Merged => Step::Merged,
+    };
+    Ok(WorkIssue {
+        id: read_text(reader.get_id())?,
+        project: read_text(reader.get_project())?,
+        issue: read_text(reader.get_issue())?,
+        title: read_optional(reader.get_has_title().then(|| reader.get_title()))?,
+        priority: read_optional(reader.get_has_priority().then(|| reader.get_priority()))?,
+        step,
+        conditions: reader.get_conditions()?.iter().map(read_condition).collect::<Result<_>>()?,
+        url: read_optional(reader.get_has_url().then(|| reader.get_url()))?,
+    })
+}
+
+fn read_condition(reader: fc::work_condition::Reader<'_>) -> Result<WorkCondition> {
+    let waits_on = match reader.get_waits_on()? {
+        fc::WorkWaiter::Operator => WaitsOn::Operator,
+        fc::WorkWaiter::Aeon => WaitsOn::Aeon,
+        fc::WorkWaiter::Agent => WaitsOn::Agent,
+        fc::WorkWaiter::Egregore => WaitsOn::Egregore,
+    };
+    Ok(WorkCondition {
+        name: read_text(reader.get_name())?,
+        reason: read_text(reader.get_reason())?,
+        waits_on,
+        until: reader.get_has_until().then(|| reader.get_until()),
+    })
+}
+
+/// Reads a [`WorkItem`] from `reader`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](crate::Error::Ipc) if a field is unreadable or holds a value outside the schema.
+pub fn read_item(reader: fc::work_item::Reader<'_>) -> Result<WorkItem> {
+    let pull_request = reader
+        .get_has_pull_request()
+        .then(|| -> Result<WorkPullRequest> {
+            let read = reader.get_pull_request()?;
+            Ok(WorkPullRequest { number: read.get_number(), url: read_text(read.get_url())? })
+        })
+        .transpose()?;
+    Ok(WorkItem {
+        issue: read_issue(reader.get_issue()?)?,
+        pull_request,
+        agents: reader.get_agents()?.iter().map(read_agent).collect::<Result<_>>()?,
+        spec: reader.get_has_spec().then(|| read_spec(reader.get_spec()?)).transpose()?,
+        questions: reader.get_questions()?.iter().map(read_question).collect::<Result<_>>()?,
+        history: reader.get_history()?.iter().map(read_change).collect::<Result<_>>()?,
+    })
+}
+
+fn read_agent(reader: fc::work_agent::Reader<'_>) -> Result<WorkAgent> {
+    Ok(WorkAgent {
+        name: read_text(reader.get_name())?,
+        terminal: read_text(reader.get_terminal())?,
+        stage: read_optional(reader.get_has_stage().then(|| reader.get_stage()))?,
+        harness: read_text(reader.get_harness())?,
+        model: read_optional(reader.get_has_model().then(|| reader.get_model()))?,
+    })
+}
+
+fn read_spec(reader: fc::work_spec::Reader<'_>) -> Result<WorkSpec> {
+    Ok(WorkSpec {
+        revision: reader.get_revision(),
+        author: read_text(reader.get_author())?,
+        text: read_text(reader.get_text())?,
+        created_at: reader.get_created_at(),
+    })
+}
+
+fn read_question(reader: fc::work_question::Reader<'_>) -> Result<WorkQuestion> {
+    let answer = reader
+        .get_has_answer()
+        .then(|| -> Result<WorkAnswer> {
+            let read = reader.get_answer()?;
+            Ok(WorkAnswer { by: read_text(read.get_by())?, text: read_text(read.get_text())?, at: read.get_at() })
+        })
+        .transpose()?;
+    Ok(WorkQuestion {
+        id: read_text(reader.get_id())?,
+        agent: read_text(reader.get_agent())?,
+        question: read_text(reader.get_question())?,
+        why: read_text(reader.get_why())?,
+        thread: read_optional(reader.get_has_thread().then(|| reader.get_thread()))?,
+        asked_at: reader.get_asked_at(),
+        answer,
+    })
+}
+
+fn read_change(reader: fc::work_change::Reader<'_>) -> Result<WorkChange> {
+    Ok(WorkChange {
+        id: reader.get_id(),
+        at: reader.get_at(),
+        subject: read_text(reader.get_subject())?,
+        field: read_text(reader.get_field())?,
+        old: read_optional(reader.get_has_old().then(|| reader.get_old()))?,
+        new: read_optional(reader.get_has_new().then(|| reader.get_new()))?,
+        reason: read_optional(reader.get_has_reason().then(|| reader.get_reason()))?,
+    })
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn text() -> impl Strategy<Value = String> {
+        any::<String>()
+    }
+
+    fn optional() -> impl Strategy<Value = Option<String>> {
+        any::<Option<String>>()
+    }
+
+    fn condition() -> impl Strategy<Value = WorkCondition> {
+        let waits_on = vec![WaitsOn::Operator, WaitsOn::Aeon, WaitsOn::Agent, WaitsOn::Egregore];
+        (text(), text(), prop::sample::select(waits_on), any::<Option<u64>>())
+            .prop_map(|(name, reason, waits_on, until)| WorkCondition { name, reason, waits_on, until })
+    }
+
+    fn issue() -> impl Strategy<Value = WorkIssue> {
+        let steps =
+            vec![Step::Queued, Step::Spec, Step::SpecReview, Step::Implementation, Step::PullRequest, Step::Merged];
+        (
+            (text(), text(), text()),
+            (optional(), optional(), optional()),
+            prop::sample::select(steps),
+            prop::collection::vec(condition(), 0..3),
+        )
+            .prop_map(|((id, project, issue), (title, priority, url), step, conditions)| WorkIssue {
+                id,
+                project,
+                issue,
+                title,
+                priority,
+                step,
+                conditions,
+                url,
+            })
+    }
+
+    fn agent() -> impl Strategy<Value = WorkAgent> {
+        (text(), text(), optional(), text(), optional()).prop_map(|(name, terminal, stage, harness, model)| WorkAgent {
+            name,
+            terminal,
+            stage,
+            harness,
+            model,
+        })
+    }
+
+    fn spec() -> impl Strategy<Value = WorkSpec> {
+        (any::<u32>(), text(), text(), any::<u64>()).prop_map(|(revision, author, text, created_at)| WorkSpec {
+            revision,
+            author,
+            text,
+            created_at,
+        })
+    }
+
+    fn question() -> impl Strategy<Value = WorkQuestion> {
+        let answer = (text(), text(), any::<u64>()).prop_map(|(by, text, at)| WorkAnswer { by, text, at });
+        (any::<[String; 4]>(), optional(), any::<u64>(), prop::option::of(answer)).prop_map(
+            |([id, agent, question, why], thread, asked_at, answer)| WorkQuestion {
+                id,
+                agent,
+                question,
+                why,
+                thread,
+                asked_at,
+                answer,
+            },
+        )
+    }
+
+    fn change() -> impl Strategy<Value = WorkChange> {
+        (any::<(u64, u64)>(), text(), text(), optional(), optional(), optional()).prop_map(
+            |((id, at), subject, field, old, new, reason)| WorkChange { id, at, subject, field, old, new, reason },
+        )
+    }
+
+    fn item() -> impl Strategy<Value = WorkItem> {
+        let pull_request = (any::<u64>(), text()).prop_map(|(number, url)| WorkPullRequest { number, url });
+        (
+            issue(),
+            prop::option::of(pull_request),
+            prop::collection::vec(agent(), 0..3),
+            prop::option::of(spec()),
+            prop::collection::vec(question(), 0..3),
+            prop::collection::vec(change(), 0..3),
+        )
+            .prop_map(|(issue, pull_request, agents, spec, questions, history)| WorkItem {
+                issue,
+                pull_request,
+                agents,
+                spec,
+                questions,
+                history,
+            })
+    }
+
+    proptest! {
+        #[test]
+        fn a_work_item_survives_the_wire(sent in item()) {
+            // Setup
+            let mut message = capnp::message::Builder::new_default();
+
+            // Execute
+            write_item(message.init_root(), &sent);
+            let received = read_item(message.get_root_as_reader().expect("root")).expect("item");
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+    }
+}
