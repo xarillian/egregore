@@ -105,7 +105,8 @@ fn silence(
 ) -> Result<Option<LintSilence>> {
     let ci_run = forge.latest_ci_run(&pr.head_sha)?;
     let events = forge.list_issue_events(pr.number)?;
-    Ok(if awaits_fork_label(maintainer, pr, ci_run.as_ref(), &events) {
+    let pushed_by = ci_run.as_ref().map(|run| run.created_at.as_str());
+    Ok(if awaits_fork_label(maintainer, pr, pushed_by, &events) {
         Some(LintSilence::ForkAwaitsLabel)
     } else if config.forge.kind != ForgeKind::GitLab && !ci_passed(ci_run.as_ref()) {
         Some(LintSilence::CiNotPassed)

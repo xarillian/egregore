@@ -19,6 +19,18 @@ impl SqliteLedger {
             .db()
     }
 
+    pub(crate) fn do_renew_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
+        let applied_at = epoch_to_sql(applied_at)?;
+        self.conn
+            .execute(
+                "INSERT INTO daemon_actions (kind, subject, event, applied_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (kind, subject, event) DO UPDATE SET applied_at = excluded.applied_at",
+                params![effect_kind_label(key.kind), key.subject, key.event, applied_at],
+            )
+            .db()?;
+        Ok(())
+    }
+
     pub(crate) fn do_record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
         let applied_at = epoch_to_sql(applied_at)?;
         self.conn

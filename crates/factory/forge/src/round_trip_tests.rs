@@ -257,6 +257,28 @@ fn forgejo_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedba
     assert!(written(&server)[3].contains("no acceptance criteria"));
 }
 
+#[test]
+fn github_dates_a_head_by_its_oldest_run_of_any_workflow() {
+    // Setup
+    let server = serving(&[(
+        "/repos/acme/app/actions/runs?head_sha=abc&event=pull_request",
+        r#"{"workflow_runs":[
+            {"name":"Labeler","html_url":"u3","conclusion":"success","created_at":"2026-12-07T12:00:00Z"},
+            {"name":"Tests","html_url":"u1","conclusion":"success","created_at":"2026-12-07T10:00:00Z"},
+            {"name":"Docs","html_url":"u2","conclusion":"success","created_at":"2026-12-07T11:00:00Z"}
+        ]}"#,
+    )]);
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+
+    // Execute
+    let pushed_by = github.head_pushed_by("abc").expect("runs");
+
+    // Assert
+    assert_eq!(pushed_by.as_deref(), Some("2026-12-07T10:00:00Z"));
+    assert_eq!(github.latest_ci_run("abc").expect("runs"), None);
+}
+
 /// Returns the number and origin of each pull request `forge` lists, by number.
 fn origins(forge: &dyn CodeForge) -> Vec<(u64, PullRequestOrigin)> {
     let mut open: Vec<_> = forge

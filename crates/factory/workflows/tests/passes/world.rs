@@ -34,6 +34,15 @@ fn unused<T>() -> Result<T> {
     Err(Error::Config("no test expects this call".to_owned()))
 }
 
+/// Whether the forge merges a pull request by itself once its checks pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoMerge {
+    Off,
+    On,
+    /// On, and the forge fails to turn it off.
+    Stuck,
+}
+
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -197,6 +206,7 @@ impl Project {
                 label_events: Mutex::default(),
                 unlisted_threads: Mutex::default(),
                 origin: Mutex::new(PullRequestOrigin::SameRepository),
+                auto_merge: Mutex::new(AutoMerge::Off),
                 status_poster: Mutex::new(Err("no test expects this status".to_owned())),
             },
             repo,
@@ -428,6 +438,7 @@ pub(crate) struct Forge {
     /// Pull requests with an unresolved thread that the listing does not show.
     unlisted_threads: Mutex<BTreeSet<u64>>,
     origin: Mutex<PullRequestOrigin>,
+    auto_merge: Mutex<AutoMerge>,
     /// The login that posts commit statuses, or the error every post answers with.
     status_poster: Mutex<std::result::Result<String, String>>,
 }
@@ -453,6 +464,11 @@ impl Forge {
         let open = lock(&self.open);
         let shown = open.iter().find(|pr| pr.number == number)?.review_triage.clone()?;
         Some((shown.state, shown.description, shown.source))
+    }
+
+    /// Sets auto-merge on every open pull request.
+    pub(crate) fn set_auto_merge(&self, auto_merge: AutoMerge) {
+        *lock(&self.auto_merge) = auto_merge;
     }
 
     /// Accepts commit statuses as `poster`'s, or refuses each with the error.
@@ -583,7 +599,7 @@ impl CodeForge for Forge {
             author: "egregore-servitor[bot]".to_owned(),
             origin: *lock(&self.origin),
             labels: pr.labels.clone(),
-            auto_merge_enabled: false,
+            auto_merge_enabled: *lock(&self.auto_merge) != AutoMerge::Off,
         })
     }
     fn find_open_pr_for_commit(&self, _: &str) -> Result<Option<u64>> {
@@ -677,7 +693,15 @@ impl CodeForge for Forge {
         unused()
     }
     fn disable_auto_merge(&self, _: &str) -> Result<()> {
-        unused_write(&self.writes, "disable_auto_merge")
+        wrote(&self.writes, "disable_auto_merge");
+        let mut auto_merge = lock(&self.auto_merge);
+        match *auto_merge {
+            AutoMerge::Stuck => Err(Error::Forge("502 Bad Gateway".to_owned())),
+            AutoMerge::On | AutoMerge::Off => {
+                *auto_merge = AutoMerge::Off;
+                Ok(())
+            }
+        }
     }
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
         unused()

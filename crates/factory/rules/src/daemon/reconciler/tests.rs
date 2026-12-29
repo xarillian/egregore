@@ -2529,6 +2529,43 @@ fn a_labelled_fork_head_is_judged_despite_failed_ci_only_on_gitlab_where_the_hol
     assert_eq!(judgements, [1, 0, 1]);
 }
 
+#[test]
+fn a_head_the_daemon_failed_to_judge_goes_behind_the_others_and_the_oldest_failure_comes_first() {
+    // Setup
+    let app = repo("acme/app");
+    let prs: Vec<_> = [7, 8, 9]
+        .map(|number| OpenPullRequest { ci: HeadCi::Passed, ..open_pr(number, "egregore/issue-1", "main") })
+        .into();
+    let unjudged = HeadReview { posted: None, release: None };
+    let project = ProjectWorld {
+        review_runs: ReviewRuns::Daemon,
+        head_reviews: Observed::Fresh(prs.iter().map(|pr| (pr.number, unjudged.clone())).collect()),
+        ..project_with(app.clone(), prs.clone(), Observed::Skipped)
+    };
+    let snapshot =
+        WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
+    let judged_after = |failures: &[(usize, u64)]| {
+        let failed = |&(index, at): &(usize, u64)| ((app.clone(), prs[index].number, prs[index].head_sha.clone()), at);
+        let ledger =
+            LedgerSnapshot { failed_judgements: failures.iter().map(failed).collect(), ..LedgerSnapshot::default() };
+        let (config, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+        let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents = ReviewJudgement.reconcile(&view);
+        intents
+            .into_iter()
+            .filter_map(
+                |intent| if let Effect::JudgeReview { pr_number, .. } = intent.effect { Some(pr_number) } else { None },
+            )
+            .collect::<Vec<_>>()
+    };
+
+    // Execute
+    let judged = [judged_after(&[]), judged_after(&[(0, 900)]), judged_after(&[(0, 900), (1, 800), (2, 850)])];
+
+    // Assert
+    assert_eq!(judged, [[7], [8], [8]]);
+}
+
 fn letter(subject: &str, about: &str, text: &str) -> Letter {
     Letter {
         id: format!("{subject} {about}"),

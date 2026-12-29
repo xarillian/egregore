@@ -1,7 +1,7 @@
 //! Review triage that the daemon runs: judging a pull request head, storing the verdict, and posting it.
 
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::daemon::effect::failed_review_post_key;
+use egregore_factory_rules::daemon::effect::{failed_judgement_key, failed_review_post_key};
 use egregore_factory_rules::daemon::reconciler::JudgementCause;
 use egregore_factory_rules::daemon::world::HoldRelease;
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -15,8 +15,8 @@ use crate::triage::review::{
 };
 
 impl Executor<'_> {
-    /// Judges `head_sha`, stores the verdict, then posts it. A post that fails leaves the verdict stored, and a later
-    /// pass posts it.
+    /// Judges `head_sha`, stores the verdict, then posts it. Records when it failed, so that later passes judge the
+    /// other heads first.
     pub(super) fn judge_review(
         &self,
         repo: &RepoId,
@@ -24,6 +24,16 @@ impl Executor<'_> {
         head_sha: &str,
         cause: JudgementCause,
     ) -> Outcome<Applied> {
+        let judged = self.judge_and_post(repo, pr_number, head_sha, cause);
+        if judged.is_err() {
+            let key = failed_judgement_key(repo, pr_number, head_sha);
+            attempt("record failed judgement", self.deps.ledger.renew_effect(&key, self.now_epoch_secs))?;
+        }
+        judged
+    }
+
+    /// A post that fails leaves the verdict stored, and a later pass posts it.
+    fn judge_and_post(&self, repo: &RepoId, pr_number: u64, head_sha: &str, cause: JudgementCause) -> Outcome<Applied> {
         let project = self.project(repo)?;
         let Some(pr) = attempt("read pull request", pull_request_at(project.forge, (pr_number, head_sha)))? else {
             return Ok(Applied::Deferred);

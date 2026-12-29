@@ -720,6 +720,15 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>>;
 
+    /// Returns a time by which `sha` had been pushed, in the forge's own format, or `None` when no CI run shows one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
+    }
+
     /// Returns the URL of the latest completed CI run on `branch` when it failed, or `None` when it passed or no CI
     /// workflow exists.
     ///

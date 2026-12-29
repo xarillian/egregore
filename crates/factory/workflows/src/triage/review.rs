@@ -515,12 +515,19 @@ fn pull_request_rules(forge: &dyn CodeForge, grounds: ReviewGrounds<'_>, pr: &Pu
     if grounds.ci == CiEvidence::SeenPassed && pr.origin != PullRequestOrigin::Fork {
         return Ok(reasons);
     }
-    let ci_run = forge.latest_ci_run(&pr.head_sha)?;
+    let (pushed_by, passed) = match grounds.ci {
+        CiEvidence::SeenPassed => (forge.head_pushed_by(&pr.head_sha)?, true),
+        CiEvidence::LatestRun => {
+            let ci_run = forge.latest_ci_run(&pr.head_sha)?;
+            let passed = ci_passed(ci_run.as_ref());
+            (ci_run.map(|run| run.created_at), passed)
+        }
+    };
     let events = forge.list_issue_events(pr.number)?;
-    if awaits_fork_label(grounds.maintainer, pr, ci_run.as_ref(), &events) {
+    if awaits_fork_label(grounds.maintainer, pr, pushed_by.as_deref(), &events) {
         reasons.push(hold(fork_label_hold()));
     }
-    if grounds.ci == CiEvidence::LatestRun && !ci_passed(ci_run.as_ref()) {
+    if !passed {
         reasons.push(hold("CI has not passed"));
     }
     Ok(reasons)
@@ -631,7 +638,7 @@ fn publish_verdict(
     }
     let conclusion = verdict.conclusion();
     let reasons = verdict.hold_reasons();
-    publish_conclusion(deps.forge, pr, conclusion, || {
+    let publish = || {
         conclude_review(
             deps.forge,
             input,
@@ -644,22 +651,13 @@ fn publish_verdict(
                 notes,
             },
         )
-    })?;
+    };
+    match conclusion {
+        CheckConclusion::Success => publish()?,
+        CheckConclusion::ActionRequired => hold_pull_request(deps.forge, pr, publish).map_err(Error::Forge)?,
+    }
     record_verdict(deps.ledger, &verdict_record(deps.forge.repo_id(), pr, verdict))?;
     Ok(conclusion)
-}
-
-/// Publishes `conclusion` on `pr` with `publish`, turning off auto-merge on a hold.
-fn publish_conclusion(
-    forge: &dyn CodeForge,
-    pr: &PullRequest,
-    conclusion: CheckConclusion,
-    publish: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    match conclusion {
-        CheckConclusion::Success => publish(),
-        CheckConclusion::ActionRequired => hold_pull_request(forge, pr, publish).map_err(Error::Forge),
-    }
 }
 
 /// Returns what the ledger keeps of `verdict` on `pr`'s head.
@@ -753,9 +751,9 @@ pub(crate) fn hold_release(
     if !labelled || !held.reasons.contains(&fork_label_hold()) {
         return Ok(None);
     }
-    let ci_run = forge.latest_ci_run(&pr.head_sha)?;
+    let pushed_by = forge.head_pushed_by(&pr.head_sha)?;
     let events = forge.list_issue_events(pr.number)?;
-    let waits = awaits_fork_label(maintainer, &forge.get_pull_request(pr.number)?, ci_run.as_ref(), &events);
+    let waits = awaits_fork_label(maintainer, &forge.get_pull_request(pr.number)?, pushed_by.as_deref(), &events);
     Ok((!waits).then_some(HoldRelease::Labelled))
 }
 
@@ -779,21 +777,27 @@ pub(crate) fn store_judgement(
     Ok(StatusVerdict::stored(verdict.conclusion(), description))
 }
 
-/// Posts the stored `verdict` as the `Review triage` status on `pr`'s head, turning off auto-merge on a hold.
+/// Posts the stored `verdict` as the `Review triage` status on `pr`'s head, turning off auto-merge first on a hold.
+///
+/// Posts nothing while auto-merge stays on. The daemon tries again until the forge shows the verdict, so a hold that
+/// shows has turned auto-merge off.
 ///
 /// # Errors
 ///
 /// Returns an error if the forge refuses the status or keeps auto-merge on.
 pub(crate) fn post_stored_verdict(forge: &dyn CodeForge, pr: &PullRequest, verdict: &StatusVerdict) -> Result<()> {
-    let conclusion = if verdict.passed() { CheckConclusion::Success } else { CheckConclusion::ActionRequired };
-    publish_conclusion(forge, pr, conclusion, || {
-        forge.create_commit_status(&CommitStatusRequest {
-            context: REVIEW_TRIAGE.to_owned(),
-            sha: pr.head_sha.clone(),
-            state: conclusion.into(),
-            target_url: String::new(),
-            description: verdict.description.clone(),
-        })
+    let conclusion = if verdict.passed() {
+        CheckConclusion::Success
+    } else {
+        withhold_auto_merge(forge, pr)?;
+        CheckConclusion::ActionRequired
+    };
+    forge.create_commit_status(&CommitStatusRequest {
+        context: REVIEW_TRIAGE.to_owned(),
+        sha: pr.head_sha.clone(),
+        state: conclusion.into(),
+        target_url: String::new(),
+        description: verdict.description.clone(),
     })
 }
 

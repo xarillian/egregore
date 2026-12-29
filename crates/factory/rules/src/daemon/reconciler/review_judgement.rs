@@ -8,8 +8,10 @@ use crate::ports::{HeadCi, OpenPullRequest, StatusVerdict};
 use super::Reconciler;
 
 /// Judges at most one head of each project in a pass, the lowest pull request number first, where review triage runs in
-/// the daemon. Also posts each stored verdict that the forge does not show, so a failed post is tried again and a
-/// status that someone else posted is replaced.
+/// the daemon. A head it failed to judge goes behind the others that are due.
+///
+/// Also posts each stored verdict that the forge does not show, so a failed post is tried again and a status that
+/// someone else posted is replaced.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReviewJudgement;
 
@@ -19,7 +21,12 @@ impl Reconciler for ReviewJudgement {
     }
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
-        world.snapshot.projects.iter().flat_map(|project| [posts(project), next_judgement(project)].concat()).collect()
+        world
+            .snapshot
+            .projects
+            .iter()
+            .flat_map(|project| [posts(project), next_judgement(world, project)].concat())
+            .collect()
     }
 }
 
@@ -50,12 +57,12 @@ pub(crate) fn judgement_due(project: &ProjectWorld, pr: &OpenPullRequest) -> Opt
     }
 }
 
-fn next_judgement(project: &ProjectWorld) -> Vec<Intent> {
+fn next_judgement(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
     let open_prs = project.open_prs.as_ref().map(Vec::as_slice).unwrap_or_default();
     open_prs
         .iter()
         .filter_map(|pr| Some((pr, judgement_due(project, pr)?)))
-        .min_by_key(|(pr, _)| pr.number)
+        .min_by_key(|(pr, _)| (world.failed_judgement_at(&project.repo, pr), pr.number))
         .map(|(pr, cause)| Intent::judge_review(project.repo.clone(), pr.number, pr.head_sha.clone(), cause))
         .into_iter()
         .collect()

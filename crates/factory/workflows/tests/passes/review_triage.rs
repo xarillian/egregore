@@ -13,7 +13,7 @@ use egregore_factory_rules::ports::*;
 use egregore_factory_rules::triage::review_rules::HoldReason;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ReviewTools, run_pass};
 
-use crate::world::{Factory, TestResult, red};
+use crate::world::{AutoMerge, Factory, TestResult, red};
 
 const MANIFEST: &str = "[review]\nauto_merge = \"squash\"\n";
 const HEAD: &str = "abc1234";
@@ -379,6 +379,47 @@ fn a_refused_status_is_posted_later_without_judging_again_and_its_reason_is_logg
     assert_eq!(while_refused, (Some((false, HELD.to_owned())), None, 1));
     assert_eq!(shown(&factory), posted_by_servitor("failure", HELD));
     assert_eq!(bench.asked(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_hold_shows_only_once_auto_merge_is_off() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("auto-merge", Answer::Holds)?;
+    factory.app.forge.set_auto_merge(AutoMerge::Stuck);
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    let while_stuck = (stored(&factory, HEAD)?, shown(&factory));
+    factory.app.forge.set_auto_merge(AutoMerge::On);
+    bench.pass(&factory, 1_060)?;
+
+    // Assert
+    assert_eq!(while_stuck, (Some((false, HELD.to_owned())), None));
+    assert_eq!(shown(&factory), posted_by_servitor("failure", HELD));
+    assert_eq!(factory.writes().iter().filter(|write| *write == "disable_auto_merge").count(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_that_cannot_be_judged_lets_the_next_one_be_judged_on_the_next_pass() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("unjudgeable", Answer::Passes)?;
+    let missing_issue = 99_999;
+    factory.app.open_pull_request(5, missing_issue);
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    let after_one = stored(&factory, HEAD)?;
+    bench.pass(&factory, 1_060)?;
+
+    // Assert
+    assert_eq!(after_one, None);
+    assert_eq!(stored(&factory, HEAD)?, Some((true, PASSED.to_owned())));
+    assert_eq!(factory.log.with("no issue #99999").len(), 1);
     Ok(())
 }
 

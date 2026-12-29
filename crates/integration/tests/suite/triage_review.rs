@@ -1231,6 +1231,10 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
+    fn renew_effect(&self, _key: &EffectKey, _applied_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
     fn record_effect(&self, _key: &EffectKey, _applied_at: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }

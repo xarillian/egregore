@@ -23,7 +23,7 @@ A message to an agent goes out only once the agent has a [[Harness slots|slot]].
    - **Review:** on GitHub, when an open pull request closes an issue that is In progress, issue return moves the issue to In review. It skips an issue the same pass returned or reclaimed, so a reclaimed issue reaches In review on the next pass.
 
    Each return and reclaim happens once per close or reopen, across daemon restarts too.
-9. Review judgement judges, for each project whose review triage runs in the daemon, the lowest-numbered pull request whose head is due, and posts each stored verdict that the forge does not show. A head is due when its CI passed and it has no verdict, or when the maintainer released its hold. See [[triage review#In the daemon]].
+9. Review judgement judges, for each project whose review triage runs in the daemon, the lowest-numbered pull request whose head is due, and posts each stored verdict that the forge does not show. A head that it failed to judge goes behind the others. A head is due when its CI passed and it has no verdict, or when the maintainer released its hold. See [[triage review#In the daemon]].
 10. Merge queue merges the oldest passing pull request built on the default branch tip, or brings the tip into the oldest factory pull request behind it, and tells the agent once the updated head shows. See [[Merge queue|Merging, branch updates, and conflicts]].
 11. Triage dispatch starts review triage once for each head whose CI concluded with no verdict, on a forge that cannot start it itself. It starts nothing for a project whose review triage runs in the daemon.
 12. CI repair resumes or launches an agent for each open pull request in the filter whose CI or `Lints` failure has settled. See [[CI repair|Closed-loop CI repair]].

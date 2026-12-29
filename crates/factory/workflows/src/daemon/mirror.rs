@@ -9,8 +9,8 @@ use egregore_factory_rules::config::{ProjectConfig, ReviewRuns, TrackerKind};
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
-    AppliedEffect, EffectKey, EffectKind, conflict_subject, handover_key, issue_subject, pr_subject,
-    reapproval_new_head,
+    AppliedEffect, EffectKey, EffectKind, conflict_subject, failed_judgement_key, handover_key, issue_subject,
+    pr_subject, reapproval_new_head,
 };
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
@@ -315,7 +315,8 @@ struct LedgerRecords {
     review_verdicts: ReviewVerdicts,
 }
 
-/// Reads the records of each of `projects`, in their order, before the mirror threads start, since the ledger is not shared into them.
+/// Reads the records of each of `projects`, in their order, before the mirror threads start, since the ledger is not
+/// shared into them.
 fn load_records(
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
@@ -779,6 +780,7 @@ fn load_ledger_snapshot(
         returns: pull_requests.returns,
         resolved_branches: resolved_branches(snapshot, deps),
         conflict_repair_attempts: pull_requests.conflict_repair_attempts,
+        failed_judgements: pull_requests.failed_judgements,
         pending_branch_updates: pull_requests.pending_branch_updates,
         unspecced: issues.spec_stage.unspecced,
         activity: load_activity(deps, snapshot)?,
@@ -865,6 +867,7 @@ fn handled_comments(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<B
 struct PullRequestLedger {
     ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
+    failed_judgements: BTreeMap<(RepoId, u64, String), u64>,
     returns: BTreeMap<(RepoId, u64), u64>,
     pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
     handed_over_verdicts: BTreeMap<(RepoId, u64, String), StatusVerdict>,
@@ -889,7 +892,8 @@ impl PullRequestLedger {
         Ok(ledger)
     }
 
-    /// Records the repair attempts, returns, last handed-over verdict, and re-approval notices of `pr`'s head.
+    /// Records the repair attempts, last failed judgement, returns, last handed-over verdict, and re-approval notices of
+    /// `pr`'s head.
     fn record(&mut self, deps: &DaemonDeps<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Result<()> {
         let repo = &project.repo;
         let head = (repo.clone(), pr.number, pr.head_sha.clone());
@@ -902,6 +906,13 @@ impl PullRequestLedger {
                 deps.ledger.count_effects(EffectKind::Conflict, &conflict_subject(repo, pr.number, &pr.head_sha));
             let attempts = deps.check(Some(repo), "count conflict hand-overs", attempts)?;
             self.conflict_repair_attempts.insert(head.clone(), attempts);
+        }
+        if project.review_runs == ReviewRuns::Daemon {
+            let key = failed_judgement_key(repo, pr.number, &pr.head_sha);
+            let judged =
+                deps.check(Some(repo), "read judgements", deps.ledger.applied_effects(key.kind, &key.subject))?;
+            let failed = judged.iter().find(|effect| effect.event == key.event);
+            self.failed_judgements.extend(failed.map(|effect| (head.clone(), effect.applied_at)));
         }
         let returns = deps.ledger.count_effects(EffectKind::Return, &pr_subject(repo, pr.number));
         self.returns.insert((repo.clone(), pr.number), deps.check(Some(repo), "count return effects", returns)?);
