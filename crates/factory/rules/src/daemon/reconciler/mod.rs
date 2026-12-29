@@ -18,14 +18,18 @@ mod tests;
 
 pub use board_mail::{BoardMail, BoardMailDelivery, join_letters, letter_key};
 pub use ci_repair::CiRepair;
+pub(crate) use ci_repair::ci_repair;
 pub use claim_release::ClaimRelease;
+pub(crate) use dispatch::pickup_hold;
 pub use dispatch::{Dispatch, forecast_dispatch};
 pub use issue_return::IssueReturn;
 pub use lint_holds::LintHolds;
-pub use spec_handover::{SpecHandover, handover_issue};
+pub use spec_handover::SpecHandover;
+pub(crate) use spec_handover::{DenialRoute, denial, denial_route, handover_fingerprint, review_hold};
 pub use stacked_prs::StackedPullRequests;
 pub use stage_guard::StageGuard;
 pub use triage_dispatch::TriageDispatch;
+pub(crate) use verdict_handover::unheard_verdict;
 pub use verdict_handover::{VerdictHandover, VerdictNotice, format_verdict_message};
 pub use worktree_cleanup::WorktreeCleanup;
 

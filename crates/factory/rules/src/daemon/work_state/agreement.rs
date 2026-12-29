@@ -1,0 +1,865 @@
+//! Checks that [`state_of`] allows every action a reconciler plans for an issue, over generated one-project worlds.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use proptest::prelude::*;
+use proptest::sample::select;
+
+use super::{Condition, Repair, Step, WaitsOn, WorkState, state_of};
+use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
+use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
+use crate::daemon::world::{
+    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
+    ProjectWorld, REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+};
+use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
+use crate::fingerprint::{Fingerprint, with_marker};
+use crate::labels::Priority;
+use crate::ports::{
+    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus, ForgeComment,
+    HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind,
+    SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
+};
+
+const NOW: u64 = 10_000;
+/// Added to an issue's number to number its pull request.
+const PULL_REQUEST: u64 = 100;
+
+/// What a reconciler plans to do about an issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Action {
+    Claim,
+    HandOver,
+    ReturnDenied,
+    AskReview,
+    PutLintHoldOnBoard,
+    RepairCi,
+    ResolveConflict,
+    Merge,
+    DispatchTriage,
+    RevertReady,
+    AnswerComments,
+}
+
+impl Action {
+    fn is_allowed_by(self, state: &WorkState) -> bool {
+        let holds = |condition: &Condition| state.conditions.contains(condition);
+        // An open question or file request shows beside whatever else the issue waits for, and holds no launch.
+        let mut held = state
+            .conditions
+            .iter()
+            .filter(|condition| !matches!(condition, Condition::Question { .. } | Condition::FileRequest { .. }));
+        match self {
+            Self::Claim => state.step == Step::Queued && held.next().is_none(),
+            Self::HandOver => state.step == Step::SpecReview && held.next().is_none(),
+            Self::ReturnDenied => {
+                state.step == Step::Spec && held.all(|condition| condition.waits_on() != WaitsOn::Operator)
+            }
+            Self::AskReview => {
+                state.step == Step::SpecReview
+                    && (holds(&Condition::SpecWithAeon) || holds(&Condition::SpecWithOperator))
+            }
+            // While CI goes again, the issue waits for it and not yet for the lints.
+            Self::PutLintHoldOnBoard => {
+                state.step == Step::PullRequest
+                    && state
+                        .conditions
+                        .iter()
+                        .any(|condition| matches!(condition, Condition::HeldByLints { .. } | Condition::Ci))
+            }
+            Self::RepairCi => {
+                state.step == Step::PullRequest
+                    && holds(&Condition::FixingCi)
+                    && !held.any(|condition| {
+                        matches!(
+                            condition,
+                            Condition::Ci
+                                | Condition::CiRepairDelay { .. }
+                                | Condition::RepairAttemptsUsedUp { repair: Repair::Ci, .. }
+                        )
+                    })
+            }
+            Self::ResolveConflict => state.step == Step::PullRequest && holds(&Condition::ResolvingConflict),
+            Self::Merge => state.step == Step::PullRequest && holds(&Condition::Merge),
+            Self::DispatchTriage => state.step == Step::PullRequest && !holds(&Condition::Ci),
+            // Reverting the marker on an issue whose pull request is open changes no step.
+            Self::RevertReady => {
+                state.step == Step::PullRequest
+                    || (state.step == Step::Queued
+                        && held.any(|condition| matches!(condition, Condition::UntrustedReady { .. })))
+            }
+            Self::AnswerComments => state.step != Step::SpecReview,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spec {
+    Absent,
+    Unwritten,
+    WithAeon,
+    WithOperator,
+    Approved,
+    Denied,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Agent {
+    Absent,
+    Spec(&'static str),
+    Implement(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ci {
+    Unfinished,
+    Passed,
+    Failed,
+    Superseded,
+    TriageFailed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Threads {
+    Resolved,
+    Unresolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Base {
+    Default,
+    Stacked,
+}
+
+/// Whether the head already contains the default branch tip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tip {
+    Contained,
+    Behind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attempts {
+    Left,
+    UsedUp,
+}
+
+/// The `Lints` status on the head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lints {
+    Unposted,
+    Passed,
+    Failed,
+    Held,
+}
+
+impl Lints {
+    fn status(self) -> Option<CommitStatus> {
+        let (state, description) = match self {
+            Self::Unposted => return None,
+            Self::Passed => ("success", "Lints pass"),
+            Self::Failed => ("failure", "Lints failed: comments"),
+            Self::Held => ("pending", "Held for the operator: comments"),
+        };
+        let verdict = StatusVerdict {
+            state: state.to_owned(),
+            description: description.to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        };
+        Some(CommitStatus { verdict, target_url: "https://ci.example/2".to_owned(), created_at_epoch_secs: 100 })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pull {
+    ci: Ci,
+    failed_at: u64,
+    verdict: Option<&'static str>,
+    approval: Approval,
+    threads: Threads,
+    mergeable: Mergeability,
+    base: Base,
+    tip: Tip,
+    attempts: Attempts,
+    lints: Lints,
+}
+
+impl Default for Pull {
+    fn default() -> Self {
+        Self {
+            ci: Ci::Passed,
+            failed_at: 100,
+            verdict: Some("success"),
+            approval: Approval::None,
+            threads: Threads::Resolved,
+            mergeable: Mergeability::Clean,
+            base: Base::Default,
+            tip: Tip::Contained,
+            attempts: Attempts::Left,
+            lints: Lints::Passed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Marker {
+    Maintainer,
+    Stranger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Worktree {
+    Factory,
+    Foreign,
+    Gone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stored {
+    Fingerprint,
+    Nothing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    Nothing,
+    Comment,
+    Question,
+    Blocker,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Case {
+    stage: Stage,
+    marker: Marker,
+    spec: Spec,
+    agent: Agent,
+    worktree: Worktree,
+    stored: Stored,
+    waiting: Waiting,
+    pull: Option<Pull>,
+}
+
+impl Default for Case {
+    fn default() -> Self {
+        Self {
+            stage: Stage::InProgress,
+            marker: Marker::Maintainer,
+            spec: Spec::Absent,
+            agent: Agent::Absent,
+            worktree: Worktree::Factory,
+            stored: Stored::Fingerprint,
+            waiting: Waiting::Nothing,
+            pull: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Aeon {
+    Unconfigured,
+    Absent,
+    Live,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Branch {
+    Green,
+    Red,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpecStage {
+    Off,
+    On,
+}
+
+#[derive(Debug, Clone)]
+struct Setting {
+    tracker: TrackerKind,
+    forge: ForgeKind,
+    auto_merge: AutoMergeMode,
+    branch: Branch,
+    spec_stage: SpecStage,
+    aeon: Aeon,
+    slots: usize,
+    max_concurrent: usize,
+    delay_minutes: u64,
+    cases: Vec<Case>,
+}
+
+impl Default for Setting {
+    fn default() -> Self {
+        Self {
+            tracker: TrackerKind::GitHub,
+            forge: ForgeKind::GitHub,
+            auto_merge: AutoMergeMode::Squash,
+            branch: Branch::Green,
+            spec_stage: SpecStage::Off,
+            aeon: Aeon::Unconfigured,
+            slots: 4,
+            max_concurrent: 4,
+            delay_minutes: 0,
+            cases: Vec::new(),
+        }
+    }
+}
+
+fn repo() -> RepoId {
+    RepoId::parse("acme/app").expect("repo")
+}
+
+fn fingerprint(number: u64) -> Fingerprint {
+    Fingerprint::parse(&format!("i{number}-aaaaaa")).expect("fingerprint")
+}
+
+fn worktree_path(number: u64) -> PathBuf {
+    PathBuf::from(format!("/repo/.agents/worktrees/issue-{number}"))
+}
+
+impl Case {
+    /// Returns the pull request, which only an issue with no spec to hand over has.
+    fn pull_request(&self) -> Option<Pull> {
+        let handing_over = !matches!(self.spec, Spec::Absent | Spec::Unwritten);
+        self.pull.filter(|_| !handing_over)
+    }
+
+    /// Returns whether the pull request was opened by hand for an issue no one has claimed: no fingerprint is stored for
+    /// it, and no worktree holds its branch. Its merge and review triage change no step of the issue.
+    fn has_hand_opened_pull_request(&self) -> bool {
+        !self.stage.is_claimed() && self.stored != Stored::Fingerprint && self.worktree == Worktree::Gone
+    }
+
+    fn queued(&self, id: IssueId, number: u64) -> QueuedIssue {
+        QueuedIssue {
+            repo: repo(),
+            issue_id: id,
+            stage: self.stage,
+            title: format!("Issue {number}"),
+            priority: Priority::P2,
+            issue_type: None,
+            labels: Vec::new(),
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: (self.waiting == Waiting::Blocker).then(|| "#99".to_owned()).into_iter().collect(),
+            stage_actor: (self.marker == Marker::Stranger).then(|| "mallory".to_owned()),
+            previous_stage: Some(Stage::Triage),
+            label_actors: Vec::new(),
+        }
+    }
+
+    fn terminal(&self, number: u64) -> Option<TerminalInfo> {
+        let (stage, status) = match self.agent {
+            Agent::Absent => return None,
+            Agent::Spec(status) => ("spec", status),
+            Agent::Implement(status) => ("implement", status),
+        };
+        Some(TerminalInfo {
+            address: format!("t{number}"),
+            name: Some(format!("issue-{number}")),
+            cwd: worktree_path(number),
+            status_state: status.to_owned(),
+            labels: BTreeMap::from([
+                (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                (REPO_LABEL.to_owned(), repo().to_string()),
+                (ISSUE_LABEL.to_owned(), format!("#{number}")),
+                (STAGE_LABEL.to_owned(), stage.to_owned()),
+                (FINGERPRINT_LABEL.to_owned(), fingerprint(number).to_string()),
+            ]),
+            activity: TerminalActivity::default(),
+        })
+    }
+}
+
+fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullRequest {
+    let failure = |workflow: &str, has_newer_run| {
+        HeadCi::Failed(CiFailure {
+            workflow_name: workflow.to_owned(),
+            run_url: "https://ci.example/1".to_owned(),
+            run_id: None,
+            failed_at_epoch_secs: pull.failed_at,
+            has_newer_run,
+        })
+    };
+    OpenPullRequest {
+        number: PULL_REQUEST + number,
+        title: format!("Fix {number}"),
+        head_sha: format!("sha-{number}"),
+        head_ref,
+        base_ref: if pull.base == Base::Default { "main".to_owned() } else { "egregore/issue-99".to_owned() },
+        labels: Vec::new(),
+        ci: match pull.ci {
+            Ci::Unfinished => HeadCi::Unfinished,
+            Ci::Passed => HeadCi::Passed,
+            Ci::Failed => failure("CI", false),
+            Ci::Superseded => failure("CI", true),
+            Ci::TriageFailed => failure("Review triage", false),
+            Ci::Cancelled => HeadCi::Other("cancelled".to_owned()),
+        },
+        review_triage: pull.verdict.map(|state| StatusVerdict {
+            state: state.to_owned(),
+            description: "Classifier held diff".to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        }),
+        body: with_marker("", &fingerprint(number)),
+        label_actors: Vec::new(),
+        mergeable: pull.mergeable,
+        approval: pull.approval,
+        unresolved_threads: pull.threads == Threads::Unresolved,
+        lints: pull.lints.status(),
+    }
+}
+
+fn comment(number: u64, target: CommentTarget) -> ForgeComment {
+    ForgeComment {
+        id: number,
+        kind: CommentKind::Comment,
+        target,
+        author: "acme".to_owned(),
+        author_can_write: true,
+        body: "Please rename this.".to_owned(),
+        url: String::new(),
+        location: None,
+        created_at_epoch_secs: 500,
+    }
+}
+
+/// The inputs of one pass over the world a [`Setting`] describes.
+struct Built {
+    config: DaemonConfig,
+    snapshot: WorldSnapshot,
+    ledger: LedgerSnapshot,
+    numbers: Vec<(u64, IssueId)>,
+}
+
+impl Setting {
+    fn id(&self, number: u64) -> IssueId {
+        IssueId::from_number(self.tracker, number).expect("issue number")
+    }
+
+    fn config(&self) -> DaemonConfig {
+        let aeon = if self.aeon == Aeon::Unconfigured { "" } else { "[aeon]\n\n" };
+        let Self { slots, max_concurrent, .. } = self;
+        DaemonConfig::parse(&format!(
+            "{aeon}[projects.\"acme/app\"]\npath = \"/repo\"\nmax_concurrent = {max_concurrent}\n\n\
+             [harnesses.claude]\ndaytime_slots = {slots}\nnighttime_slots = {slots}\ndefault_model = \"sonnet\"\n"
+        ))
+        .expect("config")
+    }
+
+    fn project(&self) -> ProjectWorld {
+        let red = (self.branch == Branch::Red).then(|| "https://ci.example/9".to_owned());
+        ProjectWorld {
+            repo: repo(),
+            spec_enabled: self.spec_stage == SpecStage::On,
+            ci: CiConfig { repair_delay_minutes: self.delay_minutes, ..CiConfig::default() },
+            auto_merge: self.auto_merge,
+            default_branch: "main".to_owned(),
+            forge: self.forge,
+            tracker: self.tracker,
+            triage_on_fail: TriageOnFail::default(),
+            maintainer: "acme".to_owned(),
+            default_branch_failure: Observed::Fresh(red),
+            issues: Observed::Fresh(Vec::new()),
+            closed_issues: Observed::Fresh(Vec::new()),
+            open_prs: Observed::Fresh(Vec::new()),
+            closed_prs: Observed::Fresh(Vec::new()),
+            worktrees: Observed::Fresh(Vec::new()),
+            checkouts: Observed::Fresh(Vec::new()),
+            comments: Observed::Fresh(Vec::new()),
+            stacked_prs: Observed::Skipped,
+            merge_state: Observed::Skipped,
+            failed_runs: Observed::Skipped,
+            triage_statuses: Observed::Skipped,
+            lints: LintRequirement::Required,
+            lint_reports: Observed::Skipped,
+        }
+    }
+
+    fn build(&self) -> Built {
+        let mut ledger = LedgerSnapshot::default();
+        let mut terminals = Vec::new();
+        let (mut issues, mut open_prs, mut comments) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut checkouts, mut worktrees, mut current) = (Vec::new(), Vec::new(), BTreeSet::new());
+        let mut reports = BTreeMap::new();
+        let numbers: Vec<(u64, IssueId)> = (1..).zip(&self.cases).map(|(n, _)| (n, self.id(n))).collect();
+        for ((number, id), case) in numbers.iter().cloned().zip(&self.cases) {
+            let key = (repo(), id.clone());
+            let issue = case.queued(id, number);
+            let pull = case.pull_request();
+            if case.stored == Stored::Fingerprint {
+                ledger.fingerprints.insert(key.clone(), fingerprint(number));
+            }
+            if case.stage.is_claimed() {
+                self.submit(case, key, &mut ledger);
+            }
+            if case.worktree != Worktree::Gone && (case.stage.is_claimed() || pull.is_some()) {
+                let checkout = Checkout {
+                    path: worktree_path(number),
+                    branch: issue.branch(),
+                    head: format!("sha-{number}"),
+                    fingerprint: (case.worktree == Worktree::Factory).then(|| fingerprint(number)),
+                };
+                let pull_request =
+                    if pull.is_some() { PullRequestBranchState::Open } else { PullRequestBranchState::None };
+                checkouts.push(checkout.clone());
+                worktrees.push(WorktreeState { worktree: checkout, pull_request, dirty: false });
+            }
+            if case.waiting == Waiting::Comment {
+                let target =
+                    pull.map_or(CommentTarget::Issue(number), |_| CommentTarget::PullRequest(PULL_REQUEST + number));
+                comments.push(comment(number, target));
+            }
+            if case.waiting == Waiting::Question {
+                ledger.open_requests.push(question(number));
+            }
+            if let Some(pull) = pull {
+                reports.insert(PULL_REQUEST + number, None);
+                if pull.attempts == Attempts::UsedUp {
+                    let head = (repo(), PULL_REQUEST + number, format!("sha-{number}"));
+                    ledger.ci_repair_attempts.insert(head.clone(), CiConfig::default().max_repair_attempts);
+                    ledger.conflict_repair_attempts.insert(head, u64::from(CiConfig::default().max_repair_attempts));
+                }
+                if pull.tip == Tip::Contained {
+                    current.insert(PULL_REQUEST + number);
+                }
+                open_prs.push(open_pull_request(pull, number, issue.branch()));
+            }
+            terminals.extend(case.terminal(number));
+            issues.push(issue);
+        }
+        if self.aeon == Aeon::Live {
+            terminals.push(aeon_terminal());
+        }
+        let project = ProjectWorld {
+            issues: Observed::Fresh(issues),
+            open_prs: Observed::Fresh(open_prs),
+            lint_reports: Observed::Fresh(reports),
+            worktrees: Observed::Fresh(worktrees),
+            checkouts: Observed::Fresh(checkouts),
+            comments: Observed::Fresh(comments),
+            merge_state: Observed::Fresh(MergeState { default_tip: "tip".to_owned(), current }),
+            ..self.project()
+        };
+        let snapshot = WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: NOW };
+        Built { config: self.config(), snapshot, ledger, numbers }
+    }
+
+    /// Records what the spec stage holds about a claimed issue.
+    fn submit(&self, case: &Case, key: (RepoId, IssueId), ledger: &mut LedgerSnapshot) {
+        let ruled =
+            |verdict| SpecReview::Ruled(SpecRuling { verdict, by: "aeon".to_owned(), reason: String::new(), at: 900 });
+        let review = match case.spec {
+            Spec::Absent => return,
+            Spec::Unwritten => {
+                ledger.unspecced.insert(key, 1);
+                return;
+            }
+            Spec::WithAeon => SpecReview::WithAeon,
+            Spec::WithOperator => SpecReview::WithOperator,
+            Spec::Approved => ruled(SpecVerdict::Approved),
+            Spec::Denied => ruled(SpecVerdict::Denied),
+        };
+        let spec = SubmittedSpec { episode: 1, revision: 1, review, delivered: BTreeSet::new() };
+        ledger.awaiting_handover.insert(key, spec);
+    }
+}
+
+fn question(number: u64) -> OpenRequest {
+    OpenRequest {
+        id: format!("q-{number}"),
+        agent: format!("issue-{number}"),
+        asked_at: 500,
+        kind: RequestKind::Question(AskedQuestion {
+            repo: "acme/app".to_owned(),
+            issue: number.to_string(),
+            question: "Which one?".to_owned(),
+            why: "Two fit.".to_owned(),
+            with: AnswerFrom::Operator,
+        }),
+    }
+}
+
+fn aeon_terminal() -> TerminalInfo {
+    TerminalInfo {
+        address: "t-aeon".to_owned(),
+        name: Some(AEON_TERMINAL_NAME.to_owned()),
+        cwd: PathBuf::from("/repo"),
+        status_state: "working".to_owned(),
+        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
+        activity: TerminalActivity::default(),
+    }
+}
+
+impl Built {
+    /// Returns the number of the issue `effect` acts on and what it does about it, or `None` for cleanup, bookkeeping,
+    /// and messages that change no step.
+    fn action(&self, effect: &Effect) -> Option<(u64, Action)> {
+        let number = |id: &IssueId| {
+            self.numbers.iter().find(|(_, known)| known == id).map(|(number, _)| *number).expect("a generated issue")
+        };
+        let issue_of = |pr: u64| pr - PULL_REQUEST;
+        match effect {
+            Effect::LaunchAgent(launch) => Some(match launch.as_ref() {
+                LaunchIntent::Spec(plan) | LaunchIntent::Implement(plan) => {
+                    (number(&plan.issue.issue_id), Action::Claim)
+                }
+                LaunchIntent::HandOver { plan, .. } => (number(&plan.issue.issue_id), Action::HandOver),
+                LaunchIntent::Respec { plan, .. } => (number(&plan.issue.issue_id), Action::ReturnDenied),
+                LaunchIntent::CiRepair { candidate, .. } => (issue_of(candidate.pr_number), Action::RepairCi),
+                LaunchIntent::Comments { batch, .. } => {
+                    (issue_of(batch.comments[0].id + PULL_REQUEST), { Action::AnswerComments })
+                }
+                LaunchIntent::ConflictRepair { conflict, .. } => {
+                    (issue_of(conflict.pr_number), Action::ResolveConflict)
+                }
+            }),
+            Effect::MessageAgent { purpose, .. } => match purpose {
+                MessagePurpose::CiRepair(candidate) => Some((issue_of(candidate.pr_number), Action::RepairCi)),
+                MessagePurpose::Conflict(conflict) => Some((issue_of(conflict.pr_number), Action::ResolveConflict)),
+                MessagePurpose::SpecReview(request) => Some((number(&request.issue_id), Action::AskReview)),
+                MessagePurpose::SpecDenied(denial) => Some((number(&denial.issue_id), Action::ReturnDenied)),
+                MessagePurpose::Comments(batch) => Some((batch.comments[0].id, Action::AnswerComments)),
+                MessagePurpose::Nudge(_)
+                | MessagePurpose::StackSettled(_)
+                | MessagePurpose::BranchUpdated(_)
+                | MessagePurpose::Verdict(_)
+                | MessagePurpose::BoardMail(_) => None,
+            },
+            Effect::ClaimIssue { issue_id } | Effect::TriageIssue { issue_id } => {
+                Some((number(issue_id), Action::Claim))
+            }
+            Effect::PostLintHold { pr_number, .. } => Some((issue_of(*pr_number), Action::PutLintHoldOnBoard)),
+            Effect::RevertReadyStage { issue_id, .. } => Some((number(issue_id), Action::RevertReady)),
+            Effect::SendSpecToOperator { issue_id } => Some((number(issue_id), Action::AskReview)),
+            Effect::MergePullRequest { pr_number, .. } | Effect::UpdatePullRequestBranch { pr_number, .. } => {
+                Some((issue_of(*pr_number), Action::Merge))
+            }
+            // A superseded run has concluded, so review triage starts while the CI repair waits for the newer one.
+            Effect::DispatchTriage { pr_number, .. } => {
+                (!self.is_superseded(*pr_number)).then(|| (issue_of(*pr_number), Action::DispatchTriage))
+            }
+            Effect::RemoveWorktree { .. }
+            | Effect::RemoveIssueLabels { .. }
+            | Effect::MoveIssueStage(_)
+            | Effect::RecordPause { .. }
+            | Effect::RecordStackedBase { .. }
+            | Effect::ChangePullRequestBase { .. }
+            | Effect::ConcludeHandover
+            | Effect::SkipComment { .. }
+            | Effect::NotifyReapprovalNeeded { .. }
+            | Effect::HoldMessage(_)
+            | Effect::StopAgent(_)
+            | Effect::RecordUsageLimit(_) => None,
+        }
+    }
+
+    fn is_superseded(&self, pr_number: u64) -> bool {
+        let mut open =
+            self.snapshot.projects.iter().flat_map(|project| project.open_prs.as_ref().into_iter().flatten());
+        open.any(|pr| pr.number == pr_number && matches!(&pr.ci, HeadCi::Failed(failure) if failure.has_newer_run))
+    }
+
+    /// Runs `reconciler` and returns each action it plans, with the state of the issue it plans it for.
+    fn planned(&self, reconciler: &dyn Reconciler) -> Vec<(u64, Action, WorkState)> {
+        let mut overlay = PassOverlay::default();
+        // Dispatch launches a GitHub issue only after issue triage passed it.
+        if reconciler.name() == "dispatch" {
+            for (_, id) in &self.numbers {
+                overlay.pass_triage(&repo(), id);
+            }
+        }
+        let diff = WorldDiff::default();
+        let view = WorldView {
+            config: &self.config,
+            snapshot: &self.snapshot,
+            diff: &diff,
+            ledger: &self.ledger,
+            overlay: &overlay,
+        };
+        reconciler
+            .reconcile(&view)
+            .iter()
+            .filter_map(|intent| self.action(&intent.effect))
+            .map(|(number, action)| {
+                let state = state_of(&view, &repo(), &self.numbers[usize::try_from(number - 1).expect("index")].1)
+                    .expect("an issue with an action has a state");
+                (number, action, state)
+            })
+            .collect()
+    }
+}
+
+/// Returns every action the reconcilers plan in the world `setting` describes, with the state of its issue.
+fn planned(setting: &Setting) -> Vec<(u64, Action, WorkState)> {
+    let built = setting.build();
+    let changes_no_step = |(number, action, _): &(u64, Action, WorkState)| {
+        let case = &setting.cases[usize::try_from(number - 1).expect("index")];
+        let about_the_pull_request =
+            matches!(action, Action::Merge | Action::DispatchTriage | Action::PutLintHoldOnBoard);
+        about_the_pull_request && case.has_hand_opened_pull_request()
+    };
+    let planned = DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| built.planned(reconciler));
+    planned.filter(|planned| !changes_no_step(planned)).collect()
+}
+
+fn status() -> impl Strategy<Value = &'static str> {
+    select(vec!["working", "idle", "done", "error", ""])
+}
+
+fn pull() -> impl Strategy<Value = Pull> {
+    (
+        select(vec![Ci::Unfinished, Ci::Passed, Ci::Failed, Ci::Superseded, Ci::TriageFailed, Ci::Cancelled]),
+        select(vec![100, NOW - 60]),
+        select(vec![None, Some("pending"), Some("success"), Some("failure")]),
+        select(vec![Approval::None, Approval::Maintainer]),
+        select(vec![Threads::Resolved, Threads::Unresolved]),
+        select(vec![Mergeability::Clean, Mergeability::Conflicting, Mergeability::Blocked, Mergeability::Unknown]),
+        select(vec![Base::Default, Base::Stacked]),
+        select(vec![Tip::Contained, Tip::Behind]),
+        select(vec![Attempts::Left, Attempts::UsedUp]),
+        select(vec![Lints::Unposted, Lints::Passed, Lints::Failed, Lints::Held]),
+    )
+        .prop_map(|(ci, failed_at, verdict, approval, threads, mergeable, base, tip, attempts, lints)| Pull {
+            ci,
+            failed_at,
+            verdict,
+            approval,
+            threads,
+            mergeable,
+            base,
+            tip,
+            attempts,
+            lints,
+        })
+}
+
+fn case() -> impl Strategy<Value = Case> {
+    let agent = prop_oneof![Just(Agent::Absent), status().prop_map(Agent::Spec), status().prop_map(Agent::Implement)];
+    (
+        select(vec![Stage::Triage, Stage::UnderSpecified, Stage::Ready, Stage::InProgress, Stage::InReview]),
+        select(vec![Marker::Maintainer, Marker::Stranger]),
+        select(vec![Spec::Absent, Spec::Unwritten, Spec::WithAeon, Spec::WithOperator, Spec::Approved, Spec::Denied]),
+        agent,
+        select(vec![Worktree::Factory, Worktree::Foreign, Worktree::Gone]),
+        select(vec![Stored::Fingerprint, Stored::Nothing]),
+        select(vec![Waiting::Nothing, Waiting::Comment, Waiting::Question, Waiting::Blocker]),
+        proptest::option::of(pull()),
+    )
+        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull)| Case {
+            stage,
+            marker,
+            spec,
+            agent,
+            worktree,
+            stored,
+            waiting,
+            pull,
+        })
+}
+
+fn setting() -> impl Strategy<Value = Setting> {
+    (
+        select(vec![TrackerKind::GitHub, TrackerKind::GitLab, TrackerKind::Forgejo]),
+        select(vec![ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Forgejo]),
+        select(vec![AutoMergeMode::Off, AutoMergeMode::Squash]),
+        select(vec![Branch::Green, Branch::Red]),
+        select(vec![SpecStage::Off, SpecStage::On]),
+        select(vec![Aeon::Unconfigured, Aeon::Absent, Aeon::Live]),
+        1..4_usize,
+        1..4_usize,
+        select(vec![0, 10]),
+        proptest::collection::vec(case(), 1..5),
+    )
+        .prop_map(
+            |(tracker, forge, auto_merge, branch, spec_stage, aeon, slots, max_concurrent, delay_minutes, cases)| {
+                Setting {
+                    tracker,
+                    forge,
+                    auto_merge,
+                    branch,
+                    spec_stage,
+                    aeon,
+                    slots,
+                    max_concurrent,
+                    delay_minutes,
+                    cases,
+                }
+            },
+        )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+    #[test]
+    fn the_state_of_an_issue_allows_every_action_a_reconciler_plans_for_it(setting in setting()) {
+        for (number, action, state) in planned(&setting) {
+            prop_assert!(action.is_allowed_by(&state), "#{number}: {action:?} planned in {state:?}");
+        }
+    }
+}
+
+fn one(case: Case) -> Setting {
+    Setting { cases: vec![case], ..Setting::default() }
+}
+
+/// Returns a world whose claimed issue #1 has a pull request like `pull`, with a resting agent.
+fn pulled(pull: Pull) -> Setting {
+    one(Case { agent: Agent::Implement("idle"), pull: Some(pull), ..Case::default() })
+}
+
+/// Returns a world whose claimed issue #1 has `spec` from a resting spec agent.
+fn specced(spec: Spec) -> Setting {
+    let case = Case { spec, agent: Agent::Spec("done"), ..Case::default() };
+    Setting { spec_stage: SpecStage::On, aeon: Aeon::Live, ..one(case) }
+}
+
+#[test]
+fn every_action_the_property_judges_is_planned_in_some_world() {
+    // Setup
+    let offered = Case { stage: Stage::Triage, stored: Stored::Nothing, ..Case::default() };
+    let failed = Pull { ci: Ci::Failed, verdict: None, ..Pull::default() };
+    let conflicting = Pull { mergeable: Mergeability::Conflicting, ..Pull::default() };
+    let settings = [
+        (Action::Claim, one(offered)),
+        (Action::RevertReady, one(Case { stage: Stage::Ready, marker: Marker::Stranger, ..offered })),
+        (Action::HandOver, specced(Spec::Approved)),
+        (Action::ReturnDenied, specced(Spec::Denied)),
+        (
+            Action::ReturnDenied,
+            Setting { cases: vec![Case { spec: Spec::Denied, ..Case::default() }], ..specced(Spec::Denied) },
+        ),
+        (Action::AskReview, specced(Spec::WithAeon)),
+        (Action::AskReview, Setting { aeon: Aeon::Unconfigured, ..specced(Spec::WithAeon) }),
+        (Action::RepairCi, pulled(failed)),
+        (Action::RepairCi, pulled(Pull { lints: Lints::Failed, ..Pull::default() })),
+        (Action::PutLintHoldOnBoard, pulled(Pull { lints: Lints::Held, ..Pull::default() })),
+        (Action::RepairCi, one(Case { pull: Some(failed), ..Case::default() })),
+        (Action::ResolveConflict, pulled(conflicting)),
+        (Action::ResolveConflict, one(Case { pull: Some(conflicting), ..Case::default() })),
+        (Action::Merge, pulled(Pull::default())),
+        (Action::Merge, pulled(Pull { tip: Tip::Behind, ..Pull::default() })),
+        (Action::DispatchTriage, Setting { forge: ForgeKind::Forgejo, ..pulled(failed) }),
+        (
+            Action::AnswerComments,
+            one(Case { agent: Agent::Implement("idle"), waiting: Waiting::Comment, ..Case::default() }),
+        ),
+        (Action::AnswerComments, one(Case { waiting: Waiting::Comment, ..Case::default() })),
+    ];
+
+    for (expected, setting) in settings {
+        // Execute
+        let planned = planned(&setting);
+
+        // Assert
+        assert!(planned.iter().any(|(_, action, _)| *action == expected), "{expected:?} in {setting:?}: {planned:?}");
+        for (number, action, state) in planned {
+            assert!(action.is_allowed_by(&state), "#{number}: {action:?} planned in {state:?} for {setting:?}");
+        }
+    }
+}

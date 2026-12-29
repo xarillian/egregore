@@ -1,0 +1,94 @@
+---
+summary: The steps and conditions that say where an issue is, what it waits for, and who it waits on.
+tags: [egregore/daemon]
+---
+# Work state
+
+`state_of` and `work_states` (`daemon/work_state.rs`) compute one `WorkState` for each issue from a `WorldView`: a step and a list of conditions. Each pass and each `egregore status` computes the states again. Nothing decides work from a stored state.
+
+The reconcilers and `state_of` judge a single issue with the same functions. A reconciler acts when the function returns no condition, and `state_of` reports the condition that it returns.
+
+## Steps
+
+The first rule that matches an issue gives its step.
+
+| Order | Rule | Step |
+|---|---|---|
+| 1 | The tracker lists the issue, no one has claimed it, and it has no open factory pull request | `queued` |
+| 2 | An open pull request belongs to the issue | `pull request` |
+| 3 | The issue's pull request merged, no agent with its fingerprint is busy, and its claim waits for no spec | `merged` |
+| 4 | A submitted spec has no implementing agent yet | `spec` when the spec is denied, otherwise `spec review` |
+| 5 | A claimed issue has no spec yet in a project with the [[Spec stage]] | `spec` |
+| 6 | The issue is claimed | `implementation` |
+
+An issue that matches no rule has no state. A pull request belongs to the issue whose stored [[Fingerprints|fingerprint]] it carries. Without a stored fingerprint, it belongs to the issue that its branch names, and then to the issue that its description closes. When several pull requests belong to one issue, the state follows a factory pull request before any other, and then the lowest number.
+
+A factory pull request carries a stored fingerprint, or its branch has a managed worktree. While one is open, dispatch launches no agent for its issue. Dispatch also launches nothing in a project whose open pull requests it cannot read, since one of them may already carry an issue. While it cannot read the worktrees, it counts every open pull request as a factory one.
+
+A queued issue with no conditions is one that dispatch launches next. A merged issue has no conditions.
+
+## Conditions
+
+Each condition waits on the operator, the aeon, an agent, or egregore. The state lists conditions in that order. The name is the value in the `condition` column of the `waits` table.
+
+| Name | Waits on | The issue has this condition when |
+|---|---|---|
+| `spec_with_operator` | Operator | The operator must rule on its spec |
+| `question` | Operator or aeon | An agent on it asked a question that has no answer |
+| `file_request` | Operator | An agent on it asked for a file change that has no ruling |
+| `held_by_review_triage` | Operator | Review triage holds its pull request, or the `Review triage` workflow failed |
+| `held_by_lints` | Operator | The [[Decision-model lints\|lints]] hold its pull request, or could not judge it |
+| `repair_attempts_used_up` | Operator | Its head is red, failed a lint, or conflicts, and no repair attempts are left |
+| `no_fingerprint` | Operator | Work needs an agent, and egregore knows no fingerprint for it |
+| `checked_out_elsewhere` | Operator | Its branch is checked out in a directory without its fingerprint |
+| `worktree_carries_other` | Operator | Its worktree carries the fingerprint of other work |
+| `not_ready` | Operator | It is listed at a stage that dispatch does not pick up |
+| `untrusted_ready` | Operator | Someone other than the maintainer marked it ready |
+| `awaits_reapproval` | Operator | Updating an approved branch produced a head that review triage holds or a lint fails |
+| `merge_by_hand` | Operator | Its pull request passed, and `auto_merge` is off |
+| `merge_blocked` | Operator | The forge blocks the merge |
+| `conflict_without_worktree` | Operator | Its pull request conflicts, and its branch has no managed worktree |
+| `ci_inconclusive` | Operator | CI ended with a result that is neither a pass nor a failure |
+| `agent_errored` | Aeon or operator | Its agent stopped on an error |
+| `no_agent` | Aeon or operator | No agent runs it, and it has a claim with no pull request, or an unresolved thread no hand-over takes to an agent |
+| `spec_with_aeon` | Aeon | The live aeon must rule on its spec |
+| `no_live_aeon` | Aeon | Its spec waits for an aeon to start |
+| `writing_spec` | Agent | An agent writes its spec |
+| `implementing` | Agent | An agent implements it |
+| `fixing_ci` | Agent | An agent repairs its CI or a failed lint, or a repair is due |
+| `answering_review` | Agent | It has an unresolved thread, a new comment, or a busy agent on a held pull request |
+| `resolving_conflict` | Agent | Its pull request conflicts with the default branch |
+| `fingerprint_live` | Agent | A live agent already carries its fingerprint |
+| `open_blockers` | egregore | It has an open blocker |
+| `default_branch_red` | egregore | The default branch is red, so nothing launches or merges |
+| `project_full` | egregore | The project runs its `max_concurrent` |
+| `no_free_slot` | egregore | No entry in the role's pool has a free slot |
+| `agent_without_slot` | egregore | Its resting agent has work to hear about and no [[Harness slots\|slot]] |
+| `ci` | egregore | CI is unfinished, or a newer run of the failed workflow started |
+| `review_triage` | egregore | CI passed, and review triage has no final verdict |
+| `ci_repair_delay` | egregore | The CI or lint failure is younger than `[ci] repair_delay_minutes` |
+| `lints` | egregore | Its pull request needs a `Lints` status that is not posted yet |
+| `stacked_on` | egregore | Its pull request targets another branch |
+| `merge` | egregore | Nothing holds the merge, or the forge still computes mergeability |
+
+The aeon takes `agent_errored` and `no_agent` while it is live, and the operator takes them otherwise.
+
+Two conditions can carry the time at which the wait ends. `ci_repair_delay` gives the time the repair starts. `no_free_slot` and `agent_without_slot` give the end of a cooldown, when a cooldown is all that holds every slot.
+
+## Where states appear
+
+- **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, `lints`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row.
+- **Other rows:** a held message has the condition `message_held`. A write that the daemon put off because the branch moved has the condition `branch_moved`.
+- **`egregore status`:** the `In progress` section lists each issue past `queued` with its step and conditions. See [[status]].
+
+`egregore status` reads no comments, no closed pull requests, and no merge state. In its output, `answering_review` comes from threads and busy agents only, and `merged` comes from worktrees only.
+
+A pull request from an outside contributor that is behind the default branch shows `merge`, although it waits for the contributor.
+
+## See also
+
+- [[Daemon pass]]
+- [[Daemon reconcilers]]
+- [[Harness slots]]
+- [[state]]
+- [[status]]

@@ -22,7 +22,7 @@ use crate::wiring::resolve_ledger_path;
 ///   runs           repo, issue, `pull_request`, stage, agent, terminal, harness, model, effort, worktree, branch, state,
 ///                  `state_since`, `status_message`, `started_at`, `ended_at`, outcome
 ///   pull_requests  repo, number, issue, `head_sha`, ci, review, state, `updated_at`
-///   waits          repo, work, reason, since
+///   waits          repo, work, condition, reason, `waits_on`, until, since
 ///   faults         repo, call, error, `first_seen`, `last_seen`, count, `cleared_at`
 ///   changes        id, at, repo, subject, field, old, new, reason
 ///
