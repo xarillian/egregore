@@ -53,7 +53,7 @@ impl WorktreeManager for LocalWorktreeManager {
             return Ok(worktree);
         }
 
-        forget_deleted(&root, &worktree)?;
+        forget_deleted(&root, &worktree, branch)?;
         let _fetch = run_git(&root, &["fetch", "--quiet", "origin", default_branch])?;
         let wt_str = worktree.to_string_lossy().into_owned();
         if has_local_branch(&root, branch)? {
@@ -73,7 +73,7 @@ impl WorktreeManager for LocalWorktreeManager {
             return Ok(worktree);
         }
 
-        forget_deleted(&root, &worktree)?;
+        forget_deleted(&root, &worktree, head_ref)?;
         let remote_ref = format!("origin/{head_ref}");
         let refspec = format!("+refs/heads/{head_ref}:refs/remotes/{remote_ref}");
         let _fetch = run_git(&root, &["fetch", "--quiet", "origin", &refspec])?;
@@ -86,14 +86,12 @@ impl WorktreeManager for LocalWorktreeManager {
 
         let _out = run_git(&root, &["worktree", "add", "--quiet", &wt_str, head_ref])?;
         // Never reset a diverged branch: it may hold commits nobody pushed.
-        if let Err(err) = run_git(&worktree, &["merge", "--ff-only", "--quiet", &remote_ref]) {
+        if let Err(refusal) = fast_forward(&worktree, head_ref, &remote_ref) {
             let removal = match run_git(&root, &["worktree", "remove", "--force", &wt_str]) {
                 Ok(_) => String::new(),
                 Err(removal) => format!("; removing {wt_str} also failed: {removal}"),
             };
-            return Err(Error::Git(format!(
-                "local branch `{head_ref}` has diverged from the pull request's head `{remote_ref}`: {err}{removal}"
-            )));
+            return Err(Error::Git(format!("{refusal}{removal}")));
         }
         let _upstream = run_git(&worktree, &["branch", "--quiet", "--set-upstream-to", &remote_ref])?;
         Ok(worktree)
@@ -162,11 +160,33 @@ impl WorktreeManager for LocalWorktreeManager {
     }
 }
 
-/// Drops git's record of `worktree` when its directory was deleted, since `git worktree add` refuses a recorded path.
-fn forget_deleted(root: &Path, worktree: &Path) -> Result<()> {
+/// Drops git's records of deleted worktrees at `worktree` or on `branch`, since `git worktree add` refuses a recorded path
+/// and a branch that another record holds.
+fn forget_deleted(root: &Path, worktree: &Path, branch: &str) -> Result<()> {
     let recorded = parse_worktree_list(&run_git(root, &["worktree", "list", "--porcelain"])?);
-    if recorded.iter().any(|checkout| checkout.path == worktree) {
-        let _out = run_git(root, &["worktree", "remove", &worktree.to_string_lossy()])?;
+    let blocking = |checkout: &&Checkout| checkout.path == worktree || checkout.branch == branch;
+    for deleted in recorded.iter().filter(blocking).filter(|checkout| !checkout.path.is_dir()) {
+        let _out = run_git(root, &["worktree", "remove", &deleted.path.to_string_lossy()])?;
+    }
+    Ok(())
+}
+
+/// Brings `branch`, checked out in `worktree`, to the pull request's pushed head `remote_ref`.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] when the branch holds commits that `remote_ref` does not.
+fn fast_forward(worktree: &Path, branch: &str, remote_ref: &str) -> Result<()> {
+    if let Err(err) = run_git(worktree, &["merge", "--ff-only", "--quiet", remote_ref]) {
+        return Err(Error::Git(format!(
+            "local branch `{branch}` has diverged from the pull request's head `{remote_ref}`: {err}"
+        )));
+    }
+    // A fast-forward also succeeds on a branch that is ahead, and leaves it there.
+    if run_git(worktree, &["rev-parse", "HEAD"])? != run_git(worktree, &["rev-parse", remote_ref])? {
+        return Err(Error::Git(format!(
+            "local branch `{branch}` has unpushed commits beyond the pull request's head `{remote_ref}`"
+        )));
     }
     Ok(())
 }
