@@ -16,8 +16,8 @@ use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, GuardedFiles, IssueId, JobLog, LaunchOutcome, RepoId,
-    RunWork,
+    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, GuardedFiles, IssueId, JobLog, LaunchOutcome,
+    RefusalCause, RepoId, RunWork,
 };
 
 use super::{Applied, Executor, Failure, Outcome, PassSummary, ProjectHandle, attempt};
@@ -77,6 +77,7 @@ impl Executor<'_> {
                 let project = self.project(&batch.repo)?;
                 let checkout = &self.fingerprint_worktree(checkout, &batch.fingerprint)?;
                 let taken = self.taken_names(snapshot, overlay);
+                let issue = issue_of(&batch.work);
                 let (work, servitor) = match &batch.work {
                     BranchWork::Issue { issue, .. } => {
                         (AgentWork::Implement(issue.clone()), Servitor::for_issue(issue, &batch.title, &taken))
@@ -91,6 +92,7 @@ impl Executor<'_> {
                     worktree: checkout.clone(),
                     branch: batch.branch.clone(),
                     fingerprint: batch.fingerprint.clone(),
+                    issue,
                 };
                 self.launch_spec(project, servitor, entry, &work, prompt, checkout)
             }
@@ -120,7 +122,9 @@ impl Executor<'_> {
         overlay.reserve_terminal_name(spec.name.clone());
         let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
             LaunchOutcome::Launched { terminal_address, .. } => terminal_address,
-            LaunchOutcome::RateLimited { reason } => return self.cool_down(&spec.harness, &reason, overlay, summary),
+            LaunchOutcome::RateLimited { reason, cause } => {
+                return self.cool_down(&spec.harness, &reason, cause, overlay, summary);
+            }
         };
 
         let started = self.deps.ledger.record_run_start(&launched_run(&spec, &terminal_address), self.now_epoch_secs);
@@ -201,7 +205,7 @@ impl Executor<'_> {
             }
         };
         let servitor = Servitor::for_issue(&issue.issue_id, &issue.title, &self.taken_names(snapshot, overlay));
-        let checkout = AgentCheckout { worktree, branch, fingerprint };
+        let checkout = AgentCheckout { worktree, branch, fingerprint, issue: Some(issue.issue_id.to_string()) };
         Ok(self.launch_spec(project, servitor, &plan.entry, &work, prompt, checkout))
     }
 
@@ -389,12 +393,13 @@ impl Executor<'_> {
         &self,
         harness: &str,
         reason: &str,
+        cause: RefusalCause,
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let cooldown_ends_at = self.config.default_cooldown_end(self.now_epoch_secs);
         self.record_cooldown(harness, cooldown_ends_at, overlay)?;
-        self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason })?;
+        self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason, cause })?;
         summary.note_rate_limited(harness);
         Ok(Applied::RateLimited)
     }
@@ -441,13 +446,14 @@ impl Executor<'_> {
         let project = self.project(target.repo)?;
         let taken = self.taken_names(snapshot, overlay);
         let servitor = Servitor::for_pull_request(target.pr_number, target.title, &taken);
-        let marker = branch_marker(snapshot, project, target.head_ref, target.pr_number);
-        let prompt = prompt(&target.worktree, &marker);
+        let branch_work = branch_work(snapshot, project, target.head_ref, target.pr_number);
+        let prompt = prompt(&target.worktree, &branch_work.marker());
         let work = AgentWork::Repair { pr_number: target.pr_number };
         let checkout = AgentCheckout {
             worktree: target.worktree,
             branch: target.head_ref.to_owned(),
             fingerprint: target.fingerprint.clone(),
+            issue: issue_of(&branch_work),
         };
         Ok(self.launch_spec(project, servitor, entry, &work, prompt, checkout))
     }
@@ -463,7 +469,7 @@ impl Executor<'_> {
         prompt: String,
         checkout: AgentCheckout,
     ) -> AgentLaunchSpec {
-        let AgentCheckout { worktree, branch, fingerprint } = checkout;
+        let AgentCheckout { worktree, branch, fingerprint, issue } = checkout;
         let role = Role::of_stage(work.stage());
         let environment =
             AgentEnvironment::for_project(role, &project.repo, &worktree, &self.config.agents, &project.config.agents);
@@ -483,6 +489,7 @@ impl Executor<'_> {
             branch,
             cargo_target_dir: self.cargo_target_dir(project),
             fingerprint,
+            issue,
         }
     }
 
@@ -499,11 +506,19 @@ impl Executor<'_> {
     }
 }
 
-/// Where a launched agent works: its checkout, the branch there, and the fingerprint of its work.
+/// Where a launched agent works: its checkout, the branch there, and the fingerprint and issue of its work.
 struct AgentCheckout {
     worktree: PathBuf,
     branch: String,
     fingerprint: Fingerprint,
+    issue: Option<String>,
+}
+
+fn issue_of(work: &BranchWork) -> Option<String> {
+    match work {
+        BranchWork::Issue { issue, .. } => Some(issue.to_string()),
+        BranchWork::PullRequest(_) => None,
+    }
 }
 
 fn launched_run(spec: &AgentLaunchSpec, terminal: &str) -> AgentObservation {
@@ -537,13 +552,13 @@ struct RepairTarget<'a> {
     fingerprint: &'a Fingerprint,
 }
 
-/// Returns the marker of the agent on `branch`, the head of pull request `pr_number` in `project`.
-fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> AgentMarker {
+/// Returns the work of the agent on `branch`, the head of pull request `pr_number` in `project`.
+fn branch_work(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> BranchWork {
     let issues = snapshot
         .projects
         .iter()
         .find(|world| world.repo == project.repo)
         .and_then(|world| world.issues.as_ref())
         .map_or(&[][..], Vec::as_slice);
-    BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number).marker()
+    BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number)
 }

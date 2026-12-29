@@ -390,6 +390,8 @@ pub struct AgentLaunchSpec {
     pub cargo_target_dir: Option<PathBuf>,
     pub environment: EnvironmentBundle,
     pub fingerprint: Fingerprint,
+    /// The issue the agent works on, such as `#42`, or `None` for a pull request that belongs to no issue.
+    pub issue: Option<String>,
 }
 
 impl AgentLaunchSpec {
@@ -452,7 +454,16 @@ pub trait HarnessCommandBuilder: fmt::Debug + Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchOutcome {
     Launched { terminal_address: String, tab: TabNaming },
-    RateLimited { reason: String },
+    RateLimited { reason: String, cause: RefusalCause },
+}
+
+/// Why a launch counts as rate-limited, which starts a cooldown either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalCause {
+    /// The harness said it is at a usage or rate limit.
+    UsageLimit,
+    /// The terminal did not start working in time, for a reason egregore does not know.
+    StartTimeout,
 }
 
 /// How naming an agent's Herdr tab went at launch.
@@ -505,6 +516,14 @@ pub trait HarnessLauncher: Sync {
     ///
     /// Returns an error on failure.
     fn kill_and_remove(&self, address: &str) -> Result<()>;
+
+    /// Returns when the process of terminal `address` finished (Unix epoch seconds), or `None` while it runs or once
+    /// the launcher no longer knows the terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the terminal cannot be asked about.
+    fn finished_at(&self, address: &str) -> Result<Option<u64>>;
 
     /// Names the Herdr tab of each agent terminal in `terminals` whose tab still has Herdr's positional name.
     ///
