@@ -27,7 +27,7 @@ A name comes from the list of the place that the snag goes to:
 
 - **Linear:** `Urgent`, `High`, `Medium`, or `Low`. A name from the project's own list also works, and stands for its position.
 - **The project's own tracker or the ledger:** the project's [[Labels#Priorities|list of priorities]].
-- **Another GitHub repository:** the project's own list. The manifest cannot see the other repository's list, so the snag gets the label at the same position in `p0` to `p3`.
+- **A GitHub repository that `[snags] repo` names:** the project's own list. In the project's own repository, the snag gets that name. The manifest cannot see another repository's list, so there the snag gets the label at the same position in `p0` to `p3`, and the defaults are `p1` and `p2`.
 
 A position past the end of the destination's list gives the lowest priority. The machine config's `[defaults.snags]` refuses both keys, because priorities belong to one project.
 
