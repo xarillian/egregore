@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use egregore_contracts::error::Error;
-use egregore_factory_rules::ports::{Checkout, GuardedFiles};
+use egregore_factory_rules::fingerprint::Fingerprint;
+use egregore_factory_rules::ports::{Checkout, GuardedFiles, LedgerStore};
 
 use crate::world::{Factory, TestResult};
 
@@ -114,5 +115,29 @@ fn a_launch_beside_a_sandbox_without_a_mount_starts_no_agent() -> TestResult {
     // Assert
     assert_eq!(factory.worktrees.take_journal(), [BRING]);
     assert!(!factory.log.with("new.toml").is_empty(), "the failure names the file");
+    Ok(())
+}
+
+#[test]
+fn a_hand_opened_pull_request_is_repaired_by_one_agent_that_carries_the_fingerprint_stored_for_it() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.open_pull_request(7, 42);
+    factory.app.rewrite_all("hand/fix", "Closes #42");
+    factory.app.conflict_all("");
+    let stored = Fingerprint::parse("pull-aaaaaa").ok_or("fingerprint")?;
+    factory.ledger.record_pull_request_fingerprint(&factory.app.repo, 7, &stored)?;
+
+    // Execute
+    factory.pass(1_000)?;
+    let agent = factory.herdr.agent("repair").ok_or("no agent launched")?;
+    factory.herdr.turn(&agent, "idle");
+    factory.worktrees.take_journal();
+    factory.pass(1_060)?;
+
+    // Assert
+    assert_eq!(factory.herdr.fingerprint(&agent), Some(stored));
+    assert_eq!(factory.worktrees.take_journal().last(), Some(&format!("send t-{agent}")));
     Ok(())
 }
