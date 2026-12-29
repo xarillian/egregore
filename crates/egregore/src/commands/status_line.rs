@@ -2,7 +2,7 @@
 //! status line that the user configured.
 
 use std::io::{self, ErrorKind, Read as _, Write as _};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_harness_adapters::allowance::claude_status_line_limits;
@@ -20,14 +20,16 @@ use crate::usage_desk::report_limits;
 pub(crate) fn draw_status_line(then: Option<&str>) -> Result<ExitCode> {
     let mut payload = Vec::new();
     io::stdin().read_to_end(&mut payload)?;
-    let exit = then.map_or(Ok(ExitCode::SUCCESS), |command| run_with_stdin(command, &payload))?;
-    if let Err(err) = report(&payload) {
+    let own = then.map(|command| start_with_stdin(command, &payload)).transpose()?;
+    let reported = report(&payload);
+    let exit = own.map_or(Ok(ExitCode::SUCCESS), exit_code)?;
+    if let Err(err) = reported {
         writeln!(io::stderr().lock(), "egregore: the usage limits were not reported: {err}")?;
     }
     Ok(exit)
 }
 
-fn run_with_stdin(command: &str, stdin: &[u8]) -> Result<ExitCode> {
+fn start_with_stdin(command: &str, stdin: &[u8]) -> Result<Child> {
     let mut child = Command::new("sh").args(["-c", command]).stdin(Stdio::piped()).spawn()?;
     if let Some(mut pipe) = child.stdin.take() {
         match pipe.write_all(stdin) {
@@ -36,7 +38,11 @@ fn run_with_stdin(command: &str, stdin: &[u8]) -> Result<ExitCode> {
             written => written?,
         }
     }
-    let code = child.wait()?.code().and_then(|code| u8::try_from(code).ok());
+    Ok(child)
+}
+
+fn exit_code(mut command: Child) -> Result<ExitCode> {
+    let code = command.wait()?.code().and_then(|code| u8::try_from(code).ok());
     Ok(code.map_or(ExitCode::FAILURE, ExitCode::from))
 }
 

@@ -6,6 +6,9 @@ pub const OTHER: &str = "other";
 /// Role of the factory aeon.
 pub const AEON: &str = "aeon";
 
+/// Role of an implementing agent.
+pub const IMPLEMENT: &str = "implement";
+
 /// What precedes the archon's name in the role of an archon's session.
 const ARCHON_PREFIX: &str = "archon:";
 
@@ -21,7 +24,7 @@ const LEGACY_DEMIURGE_HEADING: &str = "# Egregore Demiurge";
 /// First-line prefixes of the daemon's launch prompts (`crates/factory/workflows/src/prompts/`) and their roles.
 const KICKOFF_ROLES: [(&str, &str); 5] = [
     ("# Spec ", "spec"),
-    ("# Implement ", "implement"),
+    ("# Implement ", IMPLEMENT),
     ("# Repair Failed CI", "ci-repair"),
     ("# Resolve Conflicts", "conflict-repair"),
     ("# Answer comments on", "comment-handover"),

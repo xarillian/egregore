@@ -132,12 +132,6 @@ impl GraphQlEnvelope {
     }
 }
 
-/// Parses an RFC 3339 timestamp with UTC `Z` or numeric offset into Unix epoch seconds.
-pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
-    let ts: jiff::Timestamp = iso.trim().parse().ok()?;
-    u64::try_from(ts.as_second()).ok()
-}
-
 /// Parses the RFC 3339 time the forge wrote on `what` into Unix epoch seconds.
 ///
 /// # Errors
@@ -147,6 +141,7 @@ pub(crate) fn forge_epoch_secs(what: &dyn std::fmt::Display, iso: &str) -> Resul
     parse_rfc3339_epoch_secs(iso).ok_or_else(|| Error::Forge(format!("{what} has an unreadable time {iso}")))
 }
 
+pub(crate) use egregore_contracts::time::parse_rfc3339_epoch_secs;
 pub(crate) use egregore_contracts::xdg_path;
 
 /// Writes `value` as JSON to `path` atomically with mode `0600` on Unix so cached tokens stay private.

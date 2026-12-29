@@ -150,8 +150,10 @@ impl CountedProject {
     /// the `asked_from`th time the hook asks.
     fn finish_servitor_session(&self, asked_from: usize) -> io::Result<Output> {
         let socket = self.home.join("board.sock");
-        let desk = move || Some(capnp_rpc::new_client(StopDesk { asked_from, questions: Cell::new(0) }));
-        let desks = move || AgentDesks { issue: desk(), usage: None };
+        let desks = move || AgentDesks {
+            issue: Some(capnp_rpc::new_client(StopDesk { asked_from, questions: Cell::new(0) })),
+            usage: None,
+        };
         let (stop, served) = serve_agent_with_desks(&self.home.join("board.db"), &socket, "servitor", desks)?;
         let mut command = isolated::egregore(&self.home);
         command.env(BOARD_SOCKET_ENV, &socket);

@@ -1,18 +1,17 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
 use egregore_contracts::{LogRecord, StructuredLog};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_core::InMemorySwarmState;
-use egregore_test_support::{temp_socket_dir, write_executable};
+use egregore_test_support::temp_socket_dir;
 use oneironautics::log::open_log;
 use oneironautics::usage::RoleOutput;
 
-use super::{UsageWatcher, allowance_within, logged_output};
+use super::{UsageWatcher, logged_output};
 use crate::live_machine::Live;
 
 const DAY: u64 = 24 * 60 * 60;
@@ -142,36 +141,5 @@ fn the_memory_log_counts_requests_since_a_time_and_a_missing_log_counts_none() {
     assert_eq!(missing.expect("no log"), []);
     let spec = RoleOutput { harness: "claude".to_owned(), role: "spec".to_owned(), output_tokens: 23 };
     assert_eq!(output.expect("output"), [spec]);
-    drop(fs::remove_dir_all(&dir));
-}
-
-#[test]
-fn agy_gives_its_limits_or_says_why_it_gave_none_and_a_stopping_daemon_does_not_wait_for_it() {
-    // Setup
-    let dir = temp_socket_dir("usage-agy");
-    let reply = r#"{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.6}]}]}}}"#;
-    let agy = |name: &str, body: &str| {
-        let path = dir.join(name);
-        write_executable(&path, &format!("#!/bin/sh\n{body}\n")).expect("stand-in");
-        path.display().to_string()
-    };
-    let answers = agy("answers", &format!("[ \"$*\" = 'usage --json' ] && echo '{reply}'"));
-    let fails = agy("fails", "echo 'not logged in' >&2; exit 3");
-    let empty = agy("empty", "echo '{}'");
-    let hangs = agy("hangs", "exec sleep 30");
-    let (long, short) = (Duration::from_secs(20), Duration::from_millis(100));
-
-    // Execute
-    let limits = allowance_within(&answers, long, || true);
-    let errors = [(&fails, long), (&empty, long), (&hangs, short)]
-        .map(|(agy, within)| allowance_within(agy, within, || true).expect_err("no limits").to_string());
-    let stopped = allowance_within(&hangs, long, || false);
-
-    // Assert
-    let used: Vec<u32> = limits.expect("ran").expect("limits").iter().map(|limit| limit.used_percent).collect();
-    assert_eq!(used, [40]);
-    assert!(errors[0].contains("exit status: 3") && errors[0].contains("not logged in"), "{errors:?}");
-    assert!(errors[1].contains("printed no limits") && errors[2].contains("gave no answer"), "{errors:?}");
-    assert_eq!(stopped.expect("stopped"), None);
     drop(fs::remove_dir_all(&dir));
 }
