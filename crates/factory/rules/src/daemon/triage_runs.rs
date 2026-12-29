@@ -47,6 +47,7 @@ mod tests {
 
     fn pr(number: u64, head_sha: &str) -> OpenPullRequest {
         OpenPullRequest {
+            lints: None,
             number,
             approval: crate::ports::Approval::None,
             title: String::new(),

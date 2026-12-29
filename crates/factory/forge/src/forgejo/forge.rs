@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::types::*;
-use super::{ForgejoAdapter, PAGE_SIZE};
+use super::{ForgejoAdapter, PAGE_SIZE, latest_in};
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
@@ -11,9 +11,11 @@ use egregore_factory_rules::ports::{
     Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
     ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
     FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest, PrReview,
-    PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, StatusVerdict,
+    PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, ReportComment, RequiredCheck, StatusVerdict,
     WatchedTargets,
 };
+use egregore_factory_rules::triage::lints::LINTS;
+use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 use crate::http::TransportResult as _;
 
@@ -35,6 +37,25 @@ impl CodeForge for ForgejoAdapter {
 
     fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()> {
         self.post_comment(number, body)
+    }
+
+    fn report_comments(&self, number: u64, opening: &str) -> Result<Vec<ReportComment>> {
+        Ok(self
+            .raw_issue_comments(number)?
+            .into_iter()
+            .filter_map(|comment| {
+                let body = comment.body.filter(|body| body.starts_with(opening))?;
+                Some(ReportComment { id: comment.id, author: comment.user?.login, body })
+            })
+            .collect())
+    }
+
+    fn edit_pull_request_comment(&self, _number: u64, comment_id: u64, body: &str) -> Result<()> {
+        self.edit_comment(comment_id, body)
+    }
+
+    fn pull_request_url(&self, number: u64) -> String {
+        self.web_page("pulls", number)
     }
 
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
@@ -118,7 +139,7 @@ impl CodeForge for ForgejoAdapter {
         let latest = runs
             .workflow_runs
             .into_iter()
-            .filter(|run| run.conclusion().is_some())
+            .filter(|run| run.conclusion().is_some() && !run.is_triage_run())
             .max_by_key(ForgejoActionRun::created_epoch_secs);
         Ok(latest.filter(|run| run.conclusion() != Some("success")).and_then(|run| run.html_url))
     }
@@ -212,7 +233,8 @@ impl CodeForge for ForgejoAdapter {
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let mut open = Vec::new();
         for pull in self.open_pull_requests()? {
-            let review_triage = self.latest_status_verdict(&pull.head.sha)?;
+            let statuses = self.head_statuses(&pull.head.sha)?;
+            let review_triage = latest_in(statuses.clone(), REVIEW_TRIAGE).map(ForgejoCommitStatus::into_verdict);
             let passed = review_triage.as_ref().is_some_and(StatusVerdict::passed);
             let head_sha = pull.head.sha.clone();
             let head_sha_for_ci = pull.head.sha.clone();
@@ -232,6 +254,7 @@ impl CodeForge for ForgejoAdapter {
                 labels,
                 ci: self.head_ci(&head_sha_for_ci)?,
                 review_triage,
+                lints: latest_in(statuses, LINTS).map(ForgejoCommitStatus::into_commit_status).transpose()?,
                 body: pull.body.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable: mergeability(pull.mergeable),
@@ -293,7 +316,7 @@ impl CodeForge for ForgejoAdapter {
     }
 
     fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
-        self.latest_status(sha, context)?.map(ForgejoCommitStatus::into_commit_status).transpose()
+        latest_in(self.head_statuses(sha)?, context).map(ForgejoCommitStatus::into_commit_status).transpose()
     }
 
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
@@ -318,7 +341,7 @@ impl CodeForge for ForgejoAdapter {
         let payload = serde_json::json!({
             "context": request.context,
             "description": request.description,
-            "state": crate::forgejo::types::status_state(request.conclusion),
+            "state": request.state.as_str(),
             "target_url": request.target_url,
         });
         let _: ForgejoCommitStatus = self.rest_post(&path, &payload)?;

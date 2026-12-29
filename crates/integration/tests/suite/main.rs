@@ -48,6 +48,7 @@ mod test_machine;
 mod triage_issue;
 mod triage_issue_blockers;
 mod triage_issue_on_fail;
+mod triage_lints;
 mod triage_review;
 mod verdict_handover;
 mod worktree_cleanup;

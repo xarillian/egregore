@@ -8,3 +8,5 @@ pub mod github;
 pub mod gitlab;
 pub mod http;
 pub mod linear;
+#[cfg(test)]
+mod round_trip_tests;

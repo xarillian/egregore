@@ -1,7 +1,7 @@
 //! What the stall watch tells a stalled agent, the daemon log, the issue, and `egregore status`.
 
 use super::{LabelledAgent, Observation, Stall, StallNotice, StallReport, Work};
-use crate::ports::{AgentStage, HeadCi, StatusVerdict};
+use crate::ports::{AgentStage, OpenPullRequest, StatusVerdict};
 use crate::template::fill;
 
 /// Longest command or status, in characters, that a nudge, report, log line, or status line shows.
@@ -114,11 +114,13 @@ pub fn format_duration(secs: u64) -> String {
     }
 }
 
-/// Describes a pull request's head CI and `Review triage` verdict, such as `CI passed, review triage success: Pass`.
+/// Describes a pull request's head CI, `Review triage` verdict, and `Lints` status when one is posted, such as
+/// `CI passed, review triage success: Pass, Lints success: Lints pass`.
 #[must_use]
-pub fn pull_request_state(ci: &HeadCi, review_triage: Option<&StatusVerdict>) -> String {
-    let triage = review_triage.map_or_else(|| "not posted".to_owned(), StatusVerdict::describe);
-    format!("CI {}, review triage {triage}", ci.describe())
+pub fn pull_request_state(pr: &OpenPullRequest) -> String {
+    let triage = pr.review_triage.as_ref().map_or_else(|| "not posted".to_owned(), StatusVerdict::describe);
+    let lints = pr.lints.as_ref().map_or_else(String::new, |status| format!(", Lints {}", status.verdict.describe()));
+    format!("CI {}, review triage {triage}{lints}", pr.ci.describe())
 }
 
 const fn role(stage: AgentStage) -> &'static str {
@@ -176,5 +178,5 @@ fn branch_head(observation: &Observation) -> Option<String> {
 /// Returns the open pull request on the agent's branch with its CI and review triage state.
 fn open_pull_request(observation: &Observation) -> Option<String> {
     let pr = observation.branch.as_ref()?.pull_request.as_ref()?;
-    Some(format!("#{}, {}", pr.number, pull_request_state(&pr.ci, pr.review_triage.as_ref())))
+    Some(format!("#{}, {}", pr.number, pull_request_state(pr)))
 }

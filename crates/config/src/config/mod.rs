@@ -46,6 +46,9 @@ pub(super) const DEFAULT_TRIAGE_ENVIRONMENT: &str = "Triage";
 
 use parse::default_size_exclude;
 
+mod lint;
+pub use lint::{LintConfig, LintFallback, LintResult, LintRun, LintThreshold, LintThresholds};
+
 /// Names the Jev model triage asks for when the manifest names none.
 pub const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
 
@@ -337,6 +340,8 @@ impl TrackerConfig {
     }
 }
 
+const CLASSIFIER_TABLE: &str = "classifier";
+
 /// Model classifier backend configured for issue and review triage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -369,6 +374,8 @@ pub struct ClassifierConfig {
     pub samples: NonZeroUsize,
     /// Records whether the manifest named `backend`, since a manifest that does not lets the machine's default decide.
     pub(crate) explicit_backend: bool,
+    /// Manifest table that names the backend, as errors name it.
+    pub(crate) table: &'static str,
 }
 
 impl Default for ClassifierConfig {
@@ -379,11 +386,18 @@ impl Default for ClassifierConfig {
             command: None,
             samples: NonZeroUsize::MIN.saturating_add(DEFAULT_HARNESS_SAMPLES - 1),
             explicit_backend: false,
+            table: CLASSIFIER_TABLE,
         }
     }
 }
 
 impl ClassifierConfig {
+    /// Returns the manifest table that names the backend, such as `classifier` or `lint`.
+    #[must_use]
+    pub const fn table(&self) -> &'static str {
+        self.table
+    }
+
     /// Returns this configuration switched to Jev, keeping the manifest's model only when it already names a Jev model.
     pub(crate) fn as_jev(&self) -> Self {
         let model =
@@ -444,24 +458,6 @@ impl Default for CiConfig {
             max_repair_attempts: DEFAULT_MAX_CI_REPAIR_ATTEMPTS,
         }
     }
-}
-
-/// Decision-model lint configuration from `[lint]` in `.agents/egregore.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct LintConfig {
-    pub min_probability: ProbabilityFloor,
-    pub fallback: LintFallback,
-}
-
-/// Model that judges a project's lints when its own decision model cannot be built or fails a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum LintFallback {
-    /// Leaves the lints unable to run.
-    #[default]
-    None,
-    /// Falls back to the machine's `[decision].default` local model, when the machine names one.
-    Local,
 }
 
 /// Dependency graph configuration from `[graph]` in `.agents/egregore.toml`.

@@ -19,14 +19,15 @@ const PROJECT_KEYS: [&str; 4] = ["default_branch", "verify_cmd", "guard_cmd", "r
 struct Selector {
     table: &'static str,
     key: &'static str,
-    /// The value egregore gives the key when no file names it.
-    default: &'static str,
+    /// The value egregore gives the key when no file names it, or `None` when it then borrows another table's.
+    default: Option<&'static str>,
 }
 
-const SELECTORS: [Selector; 3] = [
-    Selector { table: "forge", key: "kind", default: "github" },
-    Selector { table: "classifier", key: "backend", default: "jev" },
-    Selector { table: "snags", key: "target", default: "tracker" },
+const SELECTORS: [Selector; 4] = [
+    Selector { table: "forge", key: "kind", default: Some("github") },
+    Selector { table: "classifier", key: "backend", default: Some("jev") },
+    Selector { table: "lint", key: "backend", default: None },
+    Selector { table: "snags", key: "target", default: Some("tracker") },
 ];
 
 /// The `[defaults.<table>]` tables of the machine config. Keeps them as written, since a project inherits only a written
@@ -129,8 +130,8 @@ pub(super) fn refusal(name: &str) -> Option<String> {
 /// Returns whether `own`, the manifest's table `name`, names a selecting value other than the one `defaults` go with.
 fn selects_otherwise(name: &str, own: &toml::Table, defaults: &toml::Table) -> bool {
     SELECTORS.iter().filter(|selector| selector.table == name).any(|selector| {
-        let chosen_for = defaults.get(selector.key).and_then(toml::Value::as_str).unwrap_or(selector.default);
-        own.get(selector.key).is_some_and(|named| named.as_str() != Some(chosen_for))
+        let chosen_for = defaults.get(selector.key).and_then(toml::Value::as_str).or(selector.default);
+        chosen_for.is_some_and(|chosen| own.get(selector.key).is_some_and(|named| named.as_str() != Some(chosen)))
     })
 }
 
