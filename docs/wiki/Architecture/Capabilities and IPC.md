@@ -15,7 +15,7 @@ Stateful subsystems do not import each other's implementation crates. Instead, t
 | `common.capnp` | Shared identifiers (`BoardId`, `ThreadId`, `MessageId`), `Seq`, `Cursor`, and `StreamAck` |
 | `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `QuestionDesk`, `ThreadSubscription`, `ThreadEventSink`, and `FeedViewer` |
 | `swarm.capnp` | `SwarmService`, `SwarmObserver`, `LogStream`, `LogSink`, `DaemonControl`, `SwarmControl`, `MailboxIngress`, and `ArchonControl` |
-| `factory.capnp` | `FactoryService`, `GraphViewer`, and `IssueDesk` |
+| `factory.capnp` | `FactoryService`, `GraphViewer`, `WorkViewer`, and `IssueDesk` |
 | `ipc.capnp` | Shared transport framing definitions |
 
 The workspace root sets `unsafe_code = "deny"` and `allow_attributes = "deny"`. Because `capnpc` emits `#[allow(...)]` attributes, `crates/foundation/contracts-gen` omits `[lints] workspace = true` and is excluded from `cargo mutants`. `crates/foundation/contracts` wraps the generated bindings with typed IDs and error types under the full workspace lint set.
@@ -33,7 +33,7 @@ Each caller receives only the capability its role requires. Operations outside t
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events |
 | `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
 | `interface` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
-| The window (`egregore-ui`) | `DaemonControl` (the polling state) on `swarm.sock`, and `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text) on `divining.sock` | It only reads. The sockets are the operator's, so nothing attenuates them |
+| The window (`egregore-ui`) | `DaemonControl` (the polling state) on `swarm.sock`, `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text) on `divining.sock`, and `GraphViewer` and `WorkViewer` on `factory.sock` | It only reads. The sockets are the operator's, so nothing attenuates them |
 | `egregore` CLI | Requests attenuated capabilities over UDS for the active subcommand | Holding an ambient super-capability inside agent subprocesses |
 
 ## Transport and threading
@@ -43,7 +43,7 @@ Each caller receives only the capability its role requires. Operations outside t
 - `divining.sock` (`DiviningService`, pinning unpinned caller writes to `(operator_name(), AuthorRole::Operator)`)
 - `swarm.sock` (`SwarmService`)
 - `agents/aeon/swarm.sock` and per-agent `agents/<name>/swarm.sock` (attenuated `SwarmService` sockets enforcing `SwarmGrants`)
-- `factory.sock` (`FactoryService`)
+- `factory.sock` (`FactoryService`, which hands out `GraphViewer` and `WorkViewer`)
 
 The same thread runs these tasks:
 
@@ -63,12 +63,12 @@ The client and the servers share the conversions between Rust types and the wire
 
 | Module | Converts |
 |---|---|
-| `egregore_contracts::wire` | IDs and dependency graph snapshots (`wire::graph`) |
+| `egregore_contracts::wire` | IDs, dependency graph snapshots (`wire::graph`), and issue work (`wire::work`) |
 | `egregore_divining_domain::wire` | Threads, messages, attachments, verdicts, specs, questions, and engagement events |
 | `egregore_divining_rank::wire` | Ranked threads |
 | `egregore_swarm_core::wire` | Terminals, log records, mailbox items, archon summaries, and alarms |
 
-The window reads on one thread of its own, `egregore-ui-daemon`, which runs a current-thread runtime and `LocalSet` and holds one connection to each socket (`ui/src/daemon/reader.rs`). The thread starts when a mod first reads the daemon. Every 2 seconds it reads the polling state, the ranked feed, and each thread that a loaded mod has read, and it sends the window only the answers that changed. It fetches the text of a spec once, because a stored spec never changes. Each read waits at most 5 seconds. The window reads on a timer because `ThreadSubscription` reports neither a spec that the daemon posts through its own store connection nor a change to the ranked feed, and the polling state has no subscription.
+The window reads on one thread of its own, `egregore-ui-daemon`, which runs a current-thread runtime and `LocalSet` and holds one connection to each socket (`ui/src/daemon/reader.rs`). The thread starts when a mod first reads the daemon. Every 2 seconds it reads the polling state, the ranked feed, and each thread that a loaded mod has read, and it sends the window only the answers that changed. It reads `factory.sock` on a loop of its own, only for the work, work items, and graphs that loaded mods have read, so a slow answer there does not delay the Inbox. It fetches the text of a spec once, because a stored spec never changes. Each read waits at most 5 seconds. The window reads on a timer because `ThreadSubscription` reports neither a spec that the daemon posts through its own store connection nor a change to the ranked feed, and the polling state has no subscription.
 
 ## Agent sockets
 

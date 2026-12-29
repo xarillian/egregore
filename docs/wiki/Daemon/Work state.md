@@ -25,6 +25,8 @@ An issue that matches no rule has no state. A pull request belongs to the issue 
 
 A factory pull request carries a stored fingerprint, or its branch has a managed worktree. While one is open, dispatch launches no agent for its issue. Dispatch also launches nothing in a project whose open pull requests it cannot read, since one of them may already carry an issue. While it cannot read the worktrees, it counts every open pull request as a factory one.
 
+`state_of` and `work_states` also take the daemon's polling state, because a paused daemon acts on nothing. See [[#While polling is paused]].
+
 A queued issue with no conditions is one that dispatch launches next. A merged issue has no conditions.
 
 ## Conditions
@@ -48,6 +50,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `merge_blocked` | Operator | The forge blocks the merge |
 | `conflict_without_worktree` | Operator | Its pull request conflicts, and its branch has no managed worktree |
 | `ci_inconclusive` | Operator | CI ended with a result that is neither a pass nor a failure |
+| `polling_paused` | Operator | The daemon is paused, and egregore would act on the issue if it polled |
 | `agent_errored` | Aeon or operator | Its agent stopped on an error |
 | `no_agent` | Aeon or operator | No agent runs it, and it has a claim with no pull request, or an unresolved thread no hand-over takes to an agent |
 | `spec_with_aeon` | Aeon | The live aeon must rule on its spec |
@@ -73,11 +76,25 @@ The aeon takes `agent_errored` and `no_agent` while it is live, and the operator
 
 Two conditions can carry the time at which the wait ends. `ci_repair_delay` gives the time the repair starts. `no_free_slot` and `agent_without_slot` give the end of a cooldown, when a cooldown is all that holds every slot.
 
+## While polling is paused
+
+The state of a paused daemon's issue has the same step and the same holds. Where only a resume would start work, `polling_paused` replaces the condition that named that work, or is added to the list. The daemon would act on an issue when any of these is due:
+
+- a launch, a claim, or a hand-over of an approved or denied spec
+- a CI repair, a conflict repair, a branch update, or a merge
+- a request for the aeon to review a spec that it has not been asked about
+- a review triage dispatch
+- a comment, a verdict, or board news for a resting agent
+- the revert of a Ready marker from someone other than the maintainer, at every step
+
+An issue that something else holds, or whose agent works, does not have it.
+
 ## Where states appear
 
 - **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row.
+- **Mods:** each pass, and each observation of a paused daemon, publishes the states of both polling states to `WorkViewer` on `factory.sock`, which serves those of the current one. A pause or a resume therefore shows at the next read. See [[Desktop window#The daemon and the Inbox]].
 - **Other rows:** a held message has the condition `message_held`. A write that the daemon put off because the branch moved has the condition `branch_moved`.
-- **`egregore status`:** the `In progress` section lists each issue past `queued` with its step and conditions. See [[status]].
+- **`egregore status`:** the `In progress` section lists each issue past `queued` with its step and conditions. A paused daemon's issues show `polling_paused` there too. See [[status]].
 
 `egregore status` reads no comments, no closed pull requests, and no merge state. In its output, `answering_review` comes from threads and busy agents only, and `merged` comes from worktrees only.
 
