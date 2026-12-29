@@ -13,6 +13,8 @@ pub mod linear;
 mod pickup_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod testing;
 
 #[cfg(test)]
 mod tests {

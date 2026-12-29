@@ -195,9 +195,8 @@ fn a_label_event_with_an_unreadable_time_fails_the_read() {
 #[test]
 fn finished_workflow_runs_keeps_the_runs_of_one_workflow_on_the_pull_requests_own_branch_since_it_opened() {
     // Setup
-    use egregore_factory_rules::ports::{
-        Approval, CodeForge as _, FinishedRun, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, RunOutcome,
-    };
+    use crate::testing::open_pull_request;
+    use egregore_factory_rules::ports::{CodeForge as _, FinishedRun, RepoId, RunOutcome};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
 
     let run = |name: &str, conclusion: Option<&str>, repo: Option<&str>| {
@@ -231,23 +230,7 @@ fn finished_workflow_runs_keeps_the_runs_of_one_workflow_on_the_pull_requests_ow
     let repo = RepoId::parse("acme/app").expect("repo");
     let graphql = format!("{}/graphql", server.base_url());
     let adapter = super::GitHubAdapter::with_urls(repo, server.base_url(), graphql, "tok");
-    let pr = OpenPullRequest {
-        number: 7,
-        title: "Seven".to_owned(),
-        head_sha: "sha-7".to_owned(),
-        head_ref: "feat/7".to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci: HeadCi::Unfinished,
-        review_triage: None,
-        lints: None,
-        body: String::new(),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Clean,
-        approval: Approval::None,
-        origin: PullRequestOrigin::SameRepository,
-        unresolved_threads: false,
-    };
+    let pr = open_pull_request(7, "feat/7");
 
     // Execute
     let finished = adapter.finished_workflow_runs(&pr, "CI").expect("runs");

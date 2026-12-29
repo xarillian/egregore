@@ -11,10 +11,11 @@ use egregore_factory_rules::daemon::effect::{
     AppliedEffect, EffectKey, EffectKind, conflict_subject, handover_key, issue_subject, pr_subject,
     reapproval_new_head,
 };
-use egregore_factory_rules::daemon::failure_streak::{failing_since, needs_run_history};
+use egregore_factory_rules::daemon::failure_streak::failing_since;
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
 use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
+use egregore_factory_rules::daemon::reconciler::delayed_ci_failures;
 use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
@@ -133,7 +134,7 @@ pub fn observe_world(
             .map(|project| {
                 let prior = previous.get(&project.repo);
                 let stacked = stacked_bases.get(&project.repo).map_or(&[][..], Vec::as_slice);
-                scope.spawn(move || read_project(project, worktrees, prior, stacked, resources, now_epoch_secs))
+                scope.spawn(move || read_project(project, worktrees, prior, stacked, resources))
             })
             .collect();
 
@@ -174,6 +175,14 @@ pub fn observe_world(
         let statuses = read_after_ledger(&view, projects, deps, policy, read_triage_statuses)?;
         for (world, statuses) in snapshot.projects.iter_mut().zip(statuses) {
             world.triage_statuses = statuses;
+        }
+    }
+    // Read after `[pickup]`, which decides whose repair waits.
+    if resources.includes(Resource::FailingSince) {
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let since = read_after_ledger(&view, projects, deps, policy, read_failing_since)?;
+        for (world, since) in snapshot.projects.iter_mut().zip(since) {
+            world.failing_since = since;
         }
     }
     Ok(ObservedPass { snapshot, diff, ledger, previous })
@@ -289,6 +298,26 @@ fn triage_statuses(
     Ok(statuses)
 }
 
+/// Reads when the consecutive CI failures of each pull request whose repair waits out the delay began. A pull request
+/// whose runs could not be read gets no entry, so its delay counts from the failure on its head.
+fn read_failing_since(
+    view: &WorldView<'_>,
+    project: &ProjectHandle<'_>,
+    world: &ProjectWorld,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<BTreeMap<u64, u64>> {
+    let mut since = BTreeMap::new();
+    for (pr, failure) in delayed_ci_failures(view, world) {
+        match project.forge.finished_workflow_runs(pr, &failure.workflow_name) {
+            Ok(runs) => {
+                since.insert(pr.number, failing_since(failure, &runs));
+            }
+            Err(err) => errors.push(("read CI run history", err)),
+        }
+    }
+    Observed::Fresh(since)
+}
+
 /// Reads each project's recorded stacked pull requests before the mirror threads start, since the ledger is not
 /// shared into them.
 fn load_stacked_bases(
@@ -313,7 +342,6 @@ fn read_project(
     previous: Option<&ProjectMirrorState>,
     stacked_bases: &[StackedBase],
     resources: ResourceSet,
-    now_epoch_secs: u64,
 ) -> ProjectReadResult {
     let mut errors = Vec::new();
     let lints = lint_requirement(project, &mut errors);
@@ -377,12 +405,6 @@ fn read_project(
         }
         Some(_) | None => Observed::Skipped,
     };
-    let failing_since = match open_prs.as_ref() {
-        Some(open) if resources.includes(Resource::FailingSince) => {
-            Observed::Fresh(read_failing_since(project, open, now_epoch_secs, &mut errors))
-        }
-        Some(_) | None => Observed::Skipped,
-    };
 
     ProjectReadResult {
         world: ProjectWorld {
@@ -399,7 +421,6 @@ fn read_project(
             failed_runs,
             lints,
             lint_reports,
-            failing_since,
             ..unread_world(project)
         },
         errors,
@@ -477,29 +498,6 @@ fn read_lint_reports(
         }
     }
     reports
-}
-
-/// Reads when the consecutive CI failures of each open pull request began, for those whose repair would otherwise wait.
-/// A pull request whose runs could not be read gets no entry, so its delay counts from the failure on its head.
-fn read_failing_since(
-    project: &ProjectHandle<'_>,
-    open_prs: &[OpenPullRequest],
-    now_epoch_secs: u64,
-    errors: &mut Vec<(&'static str, Error)>,
-) -> BTreeMap<u64, u64> {
-    let mut since = BTreeMap::new();
-    for pr in open_prs {
-        let Some(failure) = needs_run_history(pr, &project.config.ci, now_epoch_secs) else {
-            continue;
-        };
-        match project.forge.finished_workflow_runs(pr, &failure.workflow_name) {
-            Ok(runs) => {
-                since.insert(pr.number, failing_since(failure, &runs));
-            }
-            Err(err) => errors.push(("read CI run history", err)),
-        }
-    }
-    since
 }
 
 /// Returns what the newest trusted lint report on `pr`'s head says, or `None` when no comment is one.

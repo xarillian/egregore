@@ -10,6 +10,7 @@ use egregore_contracts::{Slept, is_aeon_terminal, is_known_status};
 
 use egregore_factory_rules::aeon_pause::aeon_harness;
 use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::daemon::effect::EffectKey;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_factory_rules::daemon::work_state::{WorkState, work_states};
 use egregore_factory_rules::daemon::world::{
@@ -96,6 +97,21 @@ impl DaemonDeps<'_> {
             self.log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
             Err(error)
         })
+    }
+
+    /// Logs `event` for `repo` and records `key`, unless an earlier pass recorded it.
+    pub(crate) fn record_once(
+        &self,
+        repo: &RepoId,
+        key: &EffectKey,
+        event: &DaemonEvent<'_>,
+        now_epoch_secs: u64,
+    ) -> Result<()> {
+        if self.check(Some(repo), "read applied effects", self.ledger.is_effect_applied(key))? {
+            return Ok(());
+        }
+        self.log.record(event)?;
+        self.check(Some(repo), "record logged event", self.ledger.record_effect(key, now_epoch_secs))
     }
 
     /// Hands back what `result` holds, or `None` after logging a failure of `call` for `repo`, for a read the pass

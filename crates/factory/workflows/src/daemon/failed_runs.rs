@@ -30,7 +30,9 @@ pub(super) fn log_failed_triage_runs(
             continue;
         };
         if project.forge == ForgeKind::GitLab {
-            log_unsupported_once(deps, &project.repo, snapshot.now_epoch_secs)?;
+            let repo = &project.repo;
+            let event = DaemonEvent::TriageRunsUnsupported { repo };
+            deps.record_once(repo, &triage_runs_unsupported_key(repo), &event, snapshot.now_epoch_secs)?;
             continue;
         }
         for run in runs {
@@ -94,13 +96,4 @@ fn review_status_supersedes(
     } else {
         Supersession::Standing
     })
-}
-
-fn log_unsupported_once(deps: &DaemonDeps<'_>, repo: &RepoId, now_epoch_secs: u64) -> Result<()> {
-    let key = triage_runs_unsupported_key(repo);
-    if deps.check(Some(repo), "read applied effects", deps.ledger.is_effect_applied(&key))? {
-        return Ok(());
-    }
-    deps.log.record(&DaemonEvent::TriageRunsUnsupported { repo })?;
-    deps.check(Some(repo), "record triage run", deps.ledger.record_effect(&key, now_epoch_secs))
 }
