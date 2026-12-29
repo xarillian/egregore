@@ -412,6 +412,7 @@ esac
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         Ok(run_pass(&config, &[project.handle()], &deps, 14, 1_796_602_200, &PassContext::default())?)
     }
@@ -448,6 +449,7 @@ esac
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         let mut stderr = Vec::new();
         let context = PassContext::default();

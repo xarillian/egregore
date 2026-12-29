@@ -340,6 +340,10 @@ mod tests {
     }
 
     impl GitInspector for FakeGit {
+        fn check_out_tip(&self, _: &Path, _: &Path, _: &str, _: &str) -> Result<()> {
+            Err(Error::Git("lints never check out the default branch".to_owned()))
+        }
+
         fn fetch_pr_refs(&self, _: &Path, _: &str, _: u64) -> Result<()> {
             Err(Error::Git("lints never fetch pull request refs".to_owned()))
         }

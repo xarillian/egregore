@@ -131,6 +131,7 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         run_pass(&config, &projects, &deps, 14, 1_796_385_600, &PassContext::default())?;
         Ok(())

@@ -1,10 +1,11 @@
 //! Central typed resource mirrors refreshing project and terminal state concurrently per pass.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::sync::{Mutex, MutexGuard};
 
 use egregore_contracts::{Cooldown, board_name};
-use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
+use egregore_factory_rules::config::{ProjectConfig, ReviewRuns, TrackerKind};
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
@@ -16,8 +17,8 @@ use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
-    LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet,
-    SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    HeadReview, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld, Resource,
+    ResourceSet, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     watched_state,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, QueuedIssue};
@@ -26,15 +27,16 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment, HeadCi, IssueId,
-    Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase,
-    StatusVerdict, StopRequest, TerminalInfo, WorktreeManager,
+    Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
+    ReviewVerdicts, StackedBase, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::triage::classifiers::load_lints;
 use egregore_factory_rules::triage::lints::{is_lint_failure, is_lint_hold, report_on_head, trusted_reports};
-use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
+use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 
 use super::{DaemonDeps, ProjectHandle};
 use crate::claim::claim_episode;
+use crate::triage::review::hold_release;
 
 /// Thread-safe pure-RAM implementation of [`MirrorStore`] keeping mirror cursors and observed pull requests in daemon
 /// memory.
@@ -120,7 +122,7 @@ pub fn observe_world(
             deps.check(Some(&project.repo), "load mirror state", deps.mirrors.load_project_mirror(&project.repo))?;
         previous.insert(project.repo.clone(), state);
     }
-    let stacked_bases = load_stacked_bases(projects, deps, resources)?;
+    let recorded = load_records(projects, deps, resources)?;
 
     let launcher = deps.launcher;
     let worktrees = deps.worktrees;
@@ -130,8 +132,8 @@ pub fn observe_world(
             .iter()
             .map(|project| {
                 let prior = previous.get(&project.repo);
-                let stacked = stacked_bases.get(&project.repo).map_or(&[][..], Vec::as_slice);
-                scope.spawn(move || read_project(project, worktrees, prior, stacked, resources))
+                let records = recorded.get(&project.repo).unwrap_or(&NO_RECORDS);
+                scope.spawn(move || read_project(project, worktrees, prior, records, resources))
             })
             .collect();
 
@@ -160,7 +162,16 @@ pub fn observe_world(
     let diff = WorldDiff::compute(&previous, &snapshot);
     let ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
     if resources.includes(Resource::TriageStatuses) {
-        let statuses = read_triage_statuses(config, projects, deps, policy, (&snapshot, &diff, &ledger))?;
+        let statuses = {
+            let view = WorldView {
+                config,
+                snapshot: &snapshot,
+                diff: &diff,
+                ledger: &ledger,
+                overlay: &PassOverlay::default(),
+            };
+            read_triage_statuses(projects, deps, policy, &recorded, &view)?
+        };
         for (world, statuses) in snapshot.projects.iter_mut().zip(statuses) {
             world.triage_statuses = statuses;
         }
@@ -191,23 +202,25 @@ fn report_read_errors(
     }
 }
 
-/// Reads the `Review triage` status of each project's open pull request heads whose ready agent may not have heard the
-/// verdict: the listing shows none, or one other than the last handed over. It runs after the ledger, which holds both
-/// the fingerprints that find the agent and the verdicts already handed over, and asks the forge nowhere else.
+/// Reads the `Review triage` verdict on each project's open pull request heads whose ready agent may not have heard it:
+/// the listing shows none, or one other than the last handed over. It comes from the ledger where review triage runs in
+/// the daemon, and from the forge otherwise. It runs after the ledger, which holds both the fingerprints that find the
+/// agent and the verdicts already handed over, and asks the forge nowhere else.
 fn read_triage_statuses(
-    config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     policy: ReadPolicy,
-    (snapshot, diff, ledger): (&WorldSnapshot, &WorldDiff, &LedgerSnapshot),
+    recorded: &BTreeMap<RepoId, LedgerRecords>,
+    view: &WorldView<'_>,
 ) -> Result<Vec<Observed<BTreeMap<u64, CommitStatus>>>> {
-    let overlay = PassOverlay::default();
-    let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
     let mut read = Vec::with_capacity(projects.len());
-    for (project, world) in projects.iter().zip(&snapshot.projects) {
+    for (project, world) in projects.iter().zip(&view.snapshot.projects) {
         let mut errors = Vec::new();
         let statuses = match world.open_prs.as_ref() {
-            Some(open_prs) => record_slice(READ_TRIAGE_STATUS, triage_statuses(&view, project, open_prs), &mut errors),
+            Some(open_prs) => {
+                let verdicts = &recorded.get(&project.repo).unwrap_or(&NO_RECORDS).review_verdicts;
+                record_slice(READ_TRIAGE_STATUS, triage_statuses(view, project, verdicts, open_prs), &mut errors)
+            }
             None => Observed::Skipped,
         };
         report_read_errors(deps, policy, &project.repo, errors)?;
@@ -221,6 +234,7 @@ const READ_TRIAGE_STATUS: &str = "read review triage status";
 fn triage_statuses(
     view: &WorldView<'_>,
     project: &ProjectHandle<'_>,
+    verdicts: &ReviewVerdicts,
     open_prs: &[OpenPullRequest],
 ) -> Result<BTreeMap<u64, CommitStatus>> {
     let mut statuses = BTreeMap::new();
@@ -230,36 +244,80 @@ fn triage_statuses(
         if heard || !matches!(view.pr_agent(&project.repo, pr), ImplementingAgent::Ready(_)) {
             continue;
         }
-        if let Some(status) = project.forge.commit_status(&pr.head_sha, REVIEW_TRIAGE)? {
+        let status = match project.config.review.runs {
+            ReviewRuns::Daemon => verdicts.get(&(pr.number, pr.head_sha.clone())).map(StoredReviewVerdict::status),
+            ReviewRuns::Ci => project.forge.commit_status(&pr.head_sha, REVIEW_TRIAGE)?,
+        };
+        if let Some(status) = status {
             statuses.insert(pr.number, status);
         }
     }
     Ok(statuses)
 }
 
-/// Reads each project's recorded stacked pull requests before the mirror threads start, since the ledger is not
-/// shared into them.
-fn load_stacked_bases(
+/// What the ledger holds of one project that its mirror thread reads.
+#[derive(Default)]
+struct LedgerRecords {
+    stacked_bases: Vec<StackedBase>,
+    /// Empty where review triage runs in CI.
+    review_verdicts: ReviewVerdicts,
+}
+
+static NO_RECORDS: LedgerRecords = LedgerRecords { stacked_bases: Vec::new(), review_verdicts: BTreeMap::new() };
+
+/// Reads each project's records before the mirror threads start, since the ledger is not shared into them.
+fn load_records(
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     resources: ResourceSet,
-) -> Result<BTreeMap<RepoId, Vec<StackedBase>>> {
-    let mut stacked = BTreeMap::new();
-    if !resources.includes(Resource::StackedPrs) {
-        return Ok(stacked);
-    }
+) -> Result<BTreeMap<RepoId, LedgerRecords>> {
+    let mut recorded = BTreeMap::new();
     for project in projects {
-        let bases = deps.ledger.stacked_bases(&project.repo);
-        stacked.insert(project.repo.clone(), deps.check(Some(&project.repo), "read stacked pull requests", bases)?);
+        let repo = &project.repo;
+        let mut records = LedgerRecords::default();
+        if resources.includes(Resource::StackedPrs) {
+            let bases = deps.ledger.stacked_bases(repo);
+            records.stacked_bases = deps.check(Some(repo), "read stacked pull requests", bases)?;
+        }
+        if resources.includes(Resource::OpenPrs) && project.config.review.runs == ReviewRuns::Daemon {
+            let verdicts = deps.ledger.review_verdicts(repo);
+            records.review_verdicts = deps.check(Some(repo), "read stored review verdicts", verdicts)?;
+        }
+        recorded.insert(repo.clone(), records);
     }
-    Ok(stacked)
+    Ok(recorded)
+}
+
+/// Replaces the `Review triage` status on each of `open_prs` with the verdict stored for its head, so that no decision
+/// reads a status that anyone can post. Returns what the forge showed instead, with whether the maintainer released each
+/// head that the stored verdict holds.
+fn take_stored_verdicts(
+    project: &ProjectHandle<'_>,
+    verdicts: &ReviewVerdicts,
+    open_prs: &mut [OpenPullRequest],
+    errors: &mut Vec<(&'static str, Error)>,
+) -> BTreeMap<u64, HeadReview> {
+    let maintainer = project.config.tracker.effective_maintainer(&project.repo);
+    let mut reviews = BTreeMap::new();
+    for pr in open_prs {
+        let stored = verdicts.get(&(pr.number, pr.head_sha.clone()));
+        let held = stored.filter(|stored| stored.conclusion == CheckConclusion::ActionRequired);
+        let release = held.map_or(Ok(None), |held| hold_release(project.forge, maintainer, pr, held));
+        let release = release.unwrap_or_else(|err| {
+            errors.push(("read review hold release", err));
+            None
+        });
+        let posted = mem::replace(&mut pr.review_triage, stored.map(|stored| stored.status().verdict));
+        reviews.insert(pr.number, HeadReview { posted, release });
+    }
+    reviews
 }
 
 fn read_project(
     project: &ProjectHandle<'_>,
     worktrees: &dyn WorktreeManager,
     previous: Option<&ProjectMirrorState>,
-    stacked_bases: &[StackedBase],
+    records: &LedgerRecords,
     resources: ResourceSet,
 ) -> ProjectReadResult {
     let mut errors = Vec::new();
@@ -272,9 +330,15 @@ fn read_project(
     let closed_issues = read_slice(resources, Resource::ClosedIssues, "list closed issues", &mut errors, || {
         project.tracker.list_closed_unreleased_issues()
     });
-    let open_prs = read_slice(resources, Resource::OpenPrs, "list open pull requests", &mut errors, || {
+    let mut open_prs = read_slice(resources, Resource::OpenPrs, "list open pull requests", &mut errors, || {
         project.forge.list_open_pull_requests()
     });
+    let head_reviews = match &mut open_prs {
+        Observed::Fresh(open) if project.config.review.runs == ReviewRuns::Daemon => {
+            Observed::Fresh(take_stored_verdicts(project, &records.review_verdicts, open, &mut errors))
+        }
+        Observed::Fresh(_) | Observed::Failed(_) | Observed::Skipped => Observed::Skipped,
+    };
 
     let closed_prs = if resources.includes(Resource::ClosedPrs) {
         match previous.and_then(|state| state.closed_prs_cursor) {
@@ -302,7 +366,7 @@ fn read_project(
 
     let stacked_prs = match open_prs.as_ref() {
         Some(open) if resources.includes(Resource::StackedPrs) => {
-            Observed::Fresh(read_stacked_prs(project, stacked_bases, open, &mut errors))
+            Observed::Fresh(read_stacked_prs(project, &records.stacked_bases, open, &mut errors))
         }
         Some(_) | None => Observed::Skipped,
     };
@@ -315,9 +379,12 @@ fn read_project(
         Some(open) if resources.includes(Resource::MergeState) => read_merge_state(project, lints, open, &mut errors),
         Some(_) | None => Observed::Skipped,
     };
-    let failed_runs = read_slice(resources, Resource::FailedRuns, "list failed triage runs", &mut errors, || {
-        project.forge.list_failed_triage_runs()
-    });
+    let failed_runs = match project.config.review.runs {
+        ReviewRuns::Daemon => Observed::Skipped,
+        ReviewRuns::Ci => read_slice(resources, Resource::FailedRuns, "list failed triage runs", &mut errors, || {
+            project.forge.list_failed_triage_runs()
+        }),
+    };
     let lint_reports = match open_prs.as_ref() {
         Some(open) if resources.includes(Resource::LintReports) => {
             Observed::Fresh(read_lint_reports(project, open, &mut errors))
@@ -338,6 +405,7 @@ fn read_project(
             comments,
             merge_state,
             failed_runs,
+            head_reviews,
             lints,
             lint_reports,
             ..unread_world(project)
@@ -356,6 +424,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         ci: config.ci,
         triage_on_fail: config.triage.on_fail,
         auto_merge: config.review.auto_merge,
+        review_runs: config.review.runs,
         default_branch: config.default_branch.clone(),
         forge: config.forge.kind,
         tracker: config.tracker.kind,
@@ -371,6 +440,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
         triage_statuses: Observed::Skipped,
+        head_reviews: Observed::Skipped,
         lints: LintRequirement::Required,
         lint_reports: Observed::Skipped,
     }
@@ -378,10 +448,10 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
 
 /// Returns whether the project's merges wait for `Lints`: it has an enabled lint and runs lints in CI. Reads the manifest
 /// without `[defaults]`, as the `Lints` job does. Lints that cannot load are waited for, since the job fails on them.
+/// The job is part of the review workflow, so a project that leaves review triage to the daemon and has no workflow
+/// waits for none.
 fn lint_requirement(project: &ProjectHandle<'_>, errors: &mut Vec<(&'static str, Error)>) -> LintRequirement {
-    let posted = ProjectConfig::load_or_default(&project.path)
-        .and_then(|manifest| Ok(manifest.lint.run.runs_in_ci() && !load_lints(&project.path)?.is_empty()));
-    match posted {
+    match lints_are_posted(project) {
         Ok(false) => LintRequirement::NotRequired,
         Ok(true) => LintRequirement::Required,
         Err(err) => {
@@ -389,6 +459,15 @@ fn lint_requirement(project: &ProjectHandle<'_>, errors: &mut Vec<(&'static str,
             LintRequirement::Required
         }
     }
+}
+
+fn lints_are_posted(project: &ProjectHandle<'_>) -> Result<bool> {
+    let config = &project.config;
+    if config.review.runs == ReviewRuns::Daemon && !config.forge.kind.has_review_workflow(&project.path)? {
+        return Ok(false);
+    }
+    let manifest = ProjectConfig::load_or_default(&project.path)?;
+    Ok(manifest.lint.run.runs_in_ci() && !load_lints(&project.path)?.is_empty())
 }
 
 /// Reads the lint report on each open pull request head whose lints failed or hold it. A head whose comments could not be

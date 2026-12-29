@@ -1,0 +1,377 @@
+//! Review triage that the daemon runs, for a project that has no review workflow.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use egregore_factory_rules::config::{ForgeKind, ProjectConfig};
+use egregore_factory_rules::diff::ChangeDiff;
+use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::ports::*;
+use egregore_factory_rules::triage::review_rules::HoldReason;
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ReviewTools, run_pass};
+
+use crate::world::{Factory, TestResult, red};
+
+const MANIFEST: &str = "[review]\nauto_merge = \"squash\"\n";
+const HEAD: &str = "abc1234";
+const MAINTAINER: &str = "acme";
+const SERVITOR: &str = "egregore-servitor[bot]";
+const PASSED: &str = "May merge on its own";
+const HELD: &str = "Requires maintainer review: Classifier held diff";
+
+/// What the decision model answers about a change.
+#[derive(Debug, Clone, Copy)]
+enum Answer {
+    Passes,
+    Holds,
+    Fails,
+}
+
+/// The daemon's tools for review triage: a clone of the default branch's rules, git, and a model that counts what it is
+/// asked.
+struct Bench {
+    clones: PathBuf,
+    answer: Mutex<Answer>,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Bench {
+    fn new(name: &str, answer: Answer) -> TestResult<Self> {
+        let clones = std::env::temp_dir().join(format!("egregore-pass-review-{name}-{}", std::process::id()));
+        let agents = clones.join("acme__app/.agents");
+        fs::create_dir_all(agents.join("classifiers/review"))?;
+        fs::write(agents.join("egregore.toml"), "[tracker]\nkind = \"gitlab\"\n")?;
+        fs::write(
+            agents.join("classifiers/review/diff.yml"),
+            "instructions: Same intent?\ncriteria:\n  same: Yes.\n  other: No.\nmerges_on: [same]\n",
+        )?;
+        Ok(Self { clones, answer: Mutex::new(answer), asked: Arc::default() })
+    }
+
+    fn answer_with(&self, answer: Answer) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = answer;
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::Relaxed)
+    }
+
+    fn pass(&self, factory: &Factory, now: u64) -> Result<()> {
+        let answer = *self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        let model = |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> {
+            Ok(Some(Box::new(CountingModel { answer, asked: Arc::clone(&self.asked) })))
+        };
+        let git = |_: ForgeKind| -> Box<dyn GitInspector> { Box::new(OneChange) };
+        let review = ReviewTools { clones: &self.clones, git: &git, rules: &NoRules };
+        let deps = DaemonDeps { decision_model: &model, review: Some(review), ..factory.deps() };
+        run_pass(&factory.config, &factory.projects(), &deps, 14, now, &PassContext::default()).map(drop)
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.clones);
+        assert!(removed.is_ok(), "remove the clones: {removed:?}");
+    }
+}
+
+struct CountingModel {
+    answer: Answer,
+    asked: Arc<AtomicUsize>,
+}
+
+impl ClassifierBackend for CountingModel {
+    fn label(&self) -> &str {
+        "counting"
+    }
+
+    fn evaluate(&self, _: &ClassificationRequest) -> Result<ClassificationResponse> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let choice = match self.answer {
+            Answer::Passes => "same",
+            Answer::Holds => "other",
+            Answer::Fails => return Err(Error::Classifier("the model is down".to_owned())),
+        };
+        let answer =
+            ClassifierAnswer { choice: choice.to_owned(), probabilities: BTreeMap::from([(choice.to_owned(), 1.0)]) };
+        Ok(ClassificationResponse {
+            model: "counting".to_owned(),
+            usage: ClassifierUsage::default(),
+            answers: BTreeMap::from([("diff".to_owned(), answer)]),
+        })
+    }
+}
+
+/// Git in which every pull request changes one source file.
+struct OneChange;
+
+impl GitInspector for OneChange {
+    fn check_out_tip(&self, _: &Path, _: &Path, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn fetch_pr_refs(&self, _: &Path, _: &str, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn merge_base(&self, _: &Path, base: &str, _: &str) -> Result<String> {
+        Ok(base.to_owned())
+    }
+
+    fn changed_paths(&self, _: &Path, _: &str, _: &str) -> Result<Vec<PathBuf>> {
+        Ok(vec![PathBuf::from("src/lib.rs")])
+    }
+
+    fn commit_messages(&self, _: &Path, _: &str, _: &str) -> Result<Vec<CommitMessage>> {
+        Ok(Vec::new())
+    }
+
+    fn diff(&self, _: &Path, _: &str, _: &str) -> Result<ChangeDiff> {
+        Ok(ChangeDiff { authored: "+pub fn ok() {}\n".to_owned(), generated: Vec::new() })
+    }
+
+    fn working_tree_diff(&self, _: &Path, _: &str) -> Result<ChangeDiff> {
+        Err(Error::Git("the daemon judges no working tree".to_owned()))
+    }
+
+    fn snapshot_working_tree(&self, _: &Path) -> Result<String> {
+        Err(Error::Git("the daemon judges no working tree".to_owned()))
+    }
+}
+
+struct NoRules;
+
+impl RuleRunner for NoRules {
+    fn run_review_rules(&self, _: &Path, _: &[String], _: &str, _: &str) -> Result<Vec<HoldReason>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Opens a factory where pull request 7 closes #42, its CI passed, and the servitor can post statuses.
+fn open_for_review() -> TestResult<Factory> {
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.open_pull_request(7, 42);
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+    factory.app.forge.take_statuses(Ok(SERVITOR));
+    Ok(factory)
+}
+
+fn merges_asked(factory: &Factory) -> usize {
+    factory.writes().iter().filter(|write| *write == "merge_pull_request").count()
+}
+
+fn posts(factory: &Factory) -> usize {
+    factory.writes().iter().filter(|write| *write == "create_commit_status").count()
+}
+
+/// Returns the outcome and description of the verdict stored for pull request 7 at `head_sha`.
+fn stored(factory: &Factory, head_sha: &str) -> Result<Option<(bool, String)>> {
+    let verdicts = factory.ledger.review_verdicts(&factory.app.repo)?;
+    let verdict = verdicts.get(&(7, head_sha.to_owned())).map(|stored| stored.status().verdict);
+    Ok(verdict.map(|verdict| (verdict.passed(), verdict.description)))
+}
+
+fn shown(factory: &Factory) -> Option<(String, String, StatusSource)> {
+    factory.app.forge.shown_review_triage(7)
+}
+
+fn posted_by_servitor(state: &str, description: &str) -> Option<(String, String, StatusSource)> {
+    Some((state.to_owned(), description.to_owned(), StatusSource::Forge(Some(SERVITOR.to_owned()))))
+}
+
+#[test]
+fn a_project_without_a_workflow_gets_a_stored_verdict_a_status_and_then_a_merge() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("merge", Answer::Passes)?;
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    let after_judging = (stored(&factory, HEAD)?, merges_asked(&factory));
+    bench.pass(&factory, 1_060)?;
+
+    // Assert
+    assert_eq!(after_judging, (Some((true, PASSED.to_owned())), 0));
+    assert_eq!(shown(&factory), posted_by_servitor("success", PASSED));
+    assert_eq!(merges_asked(&factory), 1, "{:?}", factory.writes());
+    Ok(())
+}
+
+#[test]
+fn a_project_with_lints_and_no_workflow_merges_without_a_lints_status() -> TestResult {
+    // Setup
+    let mut factory = open_for_review()?;
+    let bench = Bench::new("lints", Answer::Passes)?;
+    factory.app.path = bench.clones.join("checkout");
+    fs::create_dir_all(factory.app.path.join(".agents/lints"))?;
+    fs::write(
+        factory.app.path.join(".agents/lints/comments.yml"),
+        "instructions: Restated?\ncriteria:\n  clean: No.\n  restates: Yes.\nmerges_on: [clean]\n",
+    )?;
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    bench.pass(&factory, 1_060)?;
+
+    // Assert
+    assert_eq!(merges_asked(&factory), 1, "{:?}", factory.writes());
+    Ok(())
+}
+
+#[test]
+fn a_passing_status_from_someone_else_merges_nothing_and_gives_way_to_the_stored_hold() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("forged", Answer::Holds)?;
+    let forged = StatusVerdict {
+        state: "success".to_owned(),
+        description: PASSED.to_owned(),
+        source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
+    };
+    factory.app.forge.finish_ci(&HeadCi::Unfinished);
+    factory.app.forge.show_review_triage(Some(&forged));
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    let unjudged = (bench.asked(), merges_asked(&factory));
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+    bench.pass(&factory, 1_060)?;
+    factory.app.forge.show_review_triage(Some(&forged));
+    bench.pass(&factory, 1_120)?;
+
+    // Assert
+    assert_eq!(unjudged, (0, 0));
+    assert_eq!(shown(&factory), posted_by_servitor("failure", HELD));
+    assert_eq!(merges_asked(&factory), 0, "{:?}", factory.writes());
+    Ok(())
+}
+
+#[test]
+fn a_head_is_judged_once_and_a_new_head_is_judged_again() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("once", Answer::Holds)?;
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    bench.pass(&factory, 1_060)?;
+    let after_two_passes = (bench.asked(), posts(&factory));
+    factory.app.forge.push("def5678");
+    bench.pass(&factory, 1_120)?;
+    let before_ci = bench.asked();
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+    bench.pass(&factory, 1_180)?;
+
+    // Assert
+    assert_eq!(after_two_passes, (1, 1));
+    assert_eq!(before_ci, 1, "CI has not passed on the new head");
+    assert_eq!(bench.asked(), 2);
+    assert_eq!(stored(&factory, "def5678")?, Some((false, HELD.to_owned())));
+    Ok(())
+}
+
+#[test]
+fn the_maintainers_approval_after_a_hold_passes_the_head_without_the_model_even_on_failed_ci() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("approval", Answer::Holds)?;
+    bench.pass(&factory, 1_000)?;
+    factory.app.forge.finish_ci(&red());
+
+    // Execute
+    factory.app.forge.review_as("mallory", HEAD);
+    bench.pass(&factory, 1_060)?;
+    let after_a_stranger = stored(&factory, HEAD)?;
+    factory.app.forge.review_as(MAINTAINER, HEAD);
+    bench.pass(&factory, 1_120)?;
+
+    // Assert
+    assert_eq!(after_a_stranger, Some((false, HELD.to_owned())));
+    let (passed, description) = stored(&factory, HEAD)?.ok_or("no verdict")?;
+    assert!(passed, "{description}");
+    assert_eq!(shown(&factory), posted_by_servitor("success", &description));
+    assert_eq!(bench.asked(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_fork_head_is_judged_after_the_maintainers_label_and_after_nobody_elses() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("fork", Answer::Passes)?;
+    factory.app.forge.open_from_fork();
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    factory.app.forge.label_all("egregore:review", "mallory");
+    bench.pass(&factory, 1_060)?;
+    let after_a_stranger = (bench.asked(), stored(&factory, HEAD)?.map(|(passed, _)| passed));
+    factory.app.forge.label_all("egregore:review", MAINTAINER);
+    bench.pass(&factory, 1_120)?;
+
+    // Assert
+    assert_eq!(after_a_stranger, (0, Some(false)));
+    assert_eq!(bench.asked(), 1);
+    assert_eq!(stored(&factory, HEAD)?, Some((true, PASSED.to_owned())));
+    Ok(())
+}
+
+#[test]
+fn a_model_that_cannot_answer_stores_and_posts_nothing_and_is_asked_again() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("model-down", Answer::Fails)?;
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    let while_down = (stored(&factory, HEAD)?, posts(&factory));
+    bench.answer_with(Answer::Passes);
+    bench.pass(&factory, 1_060)?;
+
+    // Assert
+    assert_eq!(while_down, (None, 0));
+    assert_eq!(factory.log.with("the model is down").len(), 1);
+    assert_eq!(stored(&factory, HEAD)?, Some((true, PASSED.to_owned())));
+    Ok(())
+}
+
+#[test]
+fn a_refused_status_is_posted_later_without_judging_again_and_its_reason_is_logged_once() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("refused", Answer::Holds)?;
+    factory.app.forge.take_statuses(Err("403 Resource not accessible by integration"));
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    bench.pass(&factory, 1_060)?;
+    bench.pass(&factory, 1_120)?;
+    let while_refused = (stored(&factory, HEAD)?, shown(&factory), factory.log.with("403").len());
+    factory.app.forge.take_statuses(Ok(SERVITOR));
+    bench.pass(&factory, 1_180)?;
+
+    // Assert
+    assert_eq!(while_refused, (Some((false, HELD.to_owned())), None, 1));
+    assert_eq!(shown(&factory), posted_by_servitor("failure", HELD));
+    assert_eq!(bench.asked(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_paused_daemon_judges_nothing() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("paused", Answer::Passes)?;
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 990)?;
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+
+    // Assert
+    assert_eq!((bench.asked(), stored(&factory, HEAD)?, posts(&factory)), (0, None, 0));
+    Ok(())
+}

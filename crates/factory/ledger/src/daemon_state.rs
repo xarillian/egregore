@@ -261,6 +261,8 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::SpecReturn => "spec-return",
         EffectKind::Stack => "stack",
         EffectKind::Stop => "stop",
+        EffectKind::ReviewJudgement => "review-judgement",
+        EffectKind::ReviewPost => "review-post",
         EffectKind::TriageDispatch => "triage-dispatch",
         EffectKind::TriageRun => "triage-run",
         EffectKind::UpdateBranch => "update-branch",

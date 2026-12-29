@@ -9,8 +9,8 @@ use crate::fingerprint::Fingerprint;
 use crate::triage::review_rules::CheckConclusion;
 
 use super::{
-    BranchUpdate, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore, StatusVerdict, StopRequest,
-    TerminalInfo,
+    BranchUpdate, CommitStatus, DaemonPollingState, IssueId, ObservedPr, RepoId, StackedBase, StateStore, StatusSource,
+    StatusState, StatusVerdict, StopRequest, TerminalInfo,
 };
 
 /// Triage verdict persisted for analytics and override tracking.
@@ -29,8 +29,38 @@ pub struct TriageVerdictRecord {
 pub enum TriageVerdict {
     /// Issue triage judged the issue whose telemetry number is `number`.
     Issue { number: u64, readiness: IssueReadiness },
-    /// Review triage concluded on pull request `number` at `head_sha`.
-    Review { number: u64, head_sha: String, conclusion: CheckConclusion },
+    /// Review triage concluded on pull request `number` at `head_sha`, and `description` is the text its status shows.
+    Review { number: u64, head_sha: String, conclusion: CheckConclusion, description: String },
+}
+
+/// The review verdict stored for a pull request head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredReviewVerdict {
+    pub conclusion: CheckConclusion,
+    /// The text the head's `Review triage` status shows.
+    pub description: String,
+    /// Why review triage held the head, empty when the head passed.
+    pub reasons: Vec<String>,
+    pub recorded_at_epoch_secs: u64,
+}
+
+/// The latest review verdict of each pull request head in a repository, by pull request number and head SHA.
+pub type ReviewVerdicts = BTreeMap<(u64, String), StoredReviewVerdict>;
+
+impl StoredReviewVerdict {
+    /// Returns the verdict in the form the readers of a posted `Review triage` status take.
+    #[must_use]
+    pub fn status(&self) -> CommitStatus {
+        CommitStatus {
+            verdict: StatusVerdict {
+                state: StatusState::from(self.conclusion).as_str().to_owned(),
+                description: self.description.clone(),
+                source: StatusSource::Ledger,
+            },
+            target_url: String::new(),
+            created_at_epoch_secs: self.recorded_at_epoch_secs,
+        }
+    }
 }
 
 /// Whether issue triage found an issue ready for an agent.
@@ -151,6 +181,13 @@ pub trait LedgerStore: StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on storage failure.
     fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()>;
+
+    /// Returns the latest review verdict recorded for each pull request head in `repo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure or a stored verdict that does not parse.
+    fn review_verdicts(&self, repo: &RepoId) -> Result<ReviewVerdicts>;
 
     /// Records a maintainer override on a previously held commit SHA.
     ///

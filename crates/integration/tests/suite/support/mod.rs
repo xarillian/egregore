@@ -372,7 +372,7 @@ pub(crate) enum ClassifierSet {
 pub(crate) fn write_standard_classifiers(repo: &TempRepo, set: ClassifierSet) -> io::Result<()> {
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nmax_diff_lines = 500\nmin_probability = 0.8\nauto_merge = \"off\"\n",
+        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nruns = \"ci\"\nmax_diff_lines = 500\nmin_probability = 0.8\nauto_merge = \"off\"\n",
     )?;
     repo.write(
         ".agents/guardrails",

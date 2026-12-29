@@ -6,14 +6,15 @@ use egregore_factory_rules::config::{ForgeKind, ProjectConfig};
 use egregore_factory_rules::config::{LinearStates, TrackerKind};
 use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
-    CodeForge, CommitStatus, IssueId, Mergeability, OpenPullRequest, PullRequestDraft, RepoId, StatusVerdict,
+    CodeForge, CommitStatus, IssueId, Mergeability, OpenPullRequest, PullRequestDraft, RepoId, StatusSource,
+    StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::sync::sync_labels;
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use egregore_factory_workflows::triage::review::{
-    CommitSource, ReviewDeps, ReviewOutcome, ReviewTriageInput, run_review_triage,
+    CiEvidence, CommitSource, ReviewDeps, ReviewOutcome, ReviewTriageInput, run_review_triage,
 };
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner};
 
@@ -147,6 +148,7 @@ auto_merge = "squash"
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
+            ci: CiEvidence::LatestRun,
         },
     )
     .expect("review triage succeeds");
@@ -318,7 +320,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
     let expected = StatusVerdict {
         state: "success".to_owned(),
         description: "Approved by the maintainer".to_owned(),
-        creator: None,
+        source: StatusSource::Forge(None),
     };
     assert_eq!(
         open,

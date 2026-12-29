@@ -102,6 +102,7 @@ pub fn format_verdict_message(notice: &VerdictNotice) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::config::ReviewRuns;
     use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -118,7 +119,7 @@ mod tests {
         WorldView,
     };
     use crate::ports::{
-        Approval, Checkout, CommitStatus, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusVerdict,
+        Approval, Checkout, CommitStatus, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusSource, StatusVerdict,
         TerminalActivity, TerminalInfo,
     };
 
@@ -178,6 +179,8 @@ mod tests {
             stacked_prs: Observed::Skipped,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Fresh(BTreeMap::from([(106, status)])),
         }
     }
@@ -201,7 +204,7 @@ mod tests {
             verdict: StatusVerdict {
                 state: state.to_owned(),
                 description: "Classifier held diff".to_owned(),
-                creator: Some(creator.to_owned()),
+                source: StatusSource::Forge(Some(creator.to_owned())),
             },
             target_url: String::new(),
             created_at_epoch_secs: 0,
@@ -306,7 +309,7 @@ mod tests {
                 verdict: StatusVerdict {
                     state: state.to_owned(),
                     description: description.to_owned(),
-                    creator: Some("github-actions[bot]".to_owned()),
+                    source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
                 },
                 target_url: target_url.to_owned(),
                 created_at_epoch_secs: 0,

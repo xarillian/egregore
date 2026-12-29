@@ -58,13 +58,13 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 
 | Table | Holds |
 |---|---|
-| `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, and fixed-rule hold reasons. Lint results are not recorded. |
+| `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, fixed-rule hold reasons, and the status description of a review verdict. Where [[triage review#Where it runs\|review triage runs in the daemon]], the latest row of a head is the verdict that merges and hand-overs read. Lint results are not recorded. |
 | `overrides` | Head SHAs where `Review triage` posted `action_required` and the maintainer approved the same SHA without new commits. |
 | `ci_failures` | Failing PR head SHAs, workflow names, timestamps, and repair attempt counts. |
-| `verdict_handovers` | Last `Review triage` status handed over to an agent per repository, pull request, and head SHA. |
+| `verdict_handovers` | Last `Review triage` verdict handed over to an agent per repository, pull request, and head SHA, and whether it came from the forge or from this ledger. |
 | `snags` | Fingerprinted repair and improvement events and linked issue numbers. A snag fingerprint is a hash of the event, unrelated to work fingerprints. |
 | `digests` | Timestamp and cursor of sent morning digests. |
-| `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, and comment hand-overs, so no effect runs twice across restarts. |
+| `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, and comment hand-overs, and the failed status posts it logged, so no effect runs twice across restarts. |
 | `fingerprints` | The [[Fingerprints|fingerprint]] of each issue the daemon launched work for, one row per repository, tracker kind, and issue. |
 | `resolutions` | Issues closed with `egregore issue resolve`, one row per repository, issue, and claim episode, with the worktree branch. |
 | `branch_updates` | Branch updates requested from the forge, keyed by repository, pull request, and old head SHA, with the default tip brought in. |

@@ -41,6 +41,17 @@ pub fn dependency_graph_dir() -> Result<PathBuf> {
     xdg_path("XDG_STATE_HOME", &[".local", "state"], "graphs", "dependency graph pages")
 }
 
+/// Returns the folder of the private clones the daemon reads each project's review rules from:
+/// `$XDG_STATE_HOME/egregore/review-rules`, or `~/.local/state/egregore/review-rules` when it is unset. No sandbox mounts
+/// it.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if neither `XDG_STATE_HOME` nor `HOME` is set.
+pub fn review_rules_dir() -> Result<PathBuf> {
+    xdg_path("XDG_STATE_HOME", &[".local", "state"], "review-rules", "the default branch's review rules")
+}
+
 /// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
 pub(crate) fn encode_path_segment(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());

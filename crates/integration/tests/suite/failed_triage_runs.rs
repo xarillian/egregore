@@ -81,6 +81,7 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         run_pass(
             &daemon_config(&self.repo.path)?,
@@ -416,7 +417,7 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
     support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n\n[review]\nruns = \"ci\"\n",
     )?;
     repo.init_git_with_base("main")?;
     write_fake_hc(&repo.path)?;
@@ -441,6 +442,7 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         run_pass(
             &config,

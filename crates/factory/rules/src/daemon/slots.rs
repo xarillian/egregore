@@ -518,6 +518,7 @@ fn entry_holders<'w, 'a>(
 
 #[cfg(test)]
 mod tests {
+    use crate::config::ReviewRuns;
     use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -614,6 +615,8 @@ mod tests {
                 stacked_prs: Observed::Skipped,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                review_runs: ReviewRuns::Ci,
+                head_reviews: Observed::Skipped,
                 triage_statuses: Observed::Skipped,
             };
             Self {

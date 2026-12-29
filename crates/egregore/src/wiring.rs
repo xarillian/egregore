@@ -345,7 +345,7 @@ pub(crate) fn build_herdr_launcher(
 fn servitor_launch(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<ServitorLaunch> {
     let preflight: Option<IdentityPreflight> = match &daemon_cfg.github_app {
         Some(app_cfg) => {
-            let provider = Arc::new(GitHubAppTokenProvider::from_config(app_cfg)?);
+            let provider = Arc::new(GitHubAppTokenProvider::from_config(app_cfg)?.for_agents());
             Some(Arc::new(move || provider.token().map(drop)))
         }
         None => None,

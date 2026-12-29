@@ -19,7 +19,7 @@ use crate::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
     FinishedTerminal, ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
     Mergeability, OpenPullRequest, PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StateStore,
-    StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation, WaitObservation,
+    StatusSource, StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation, WaitObservation,
 };
 use crate::triage::IssueTriageOutcome;
 
@@ -59,7 +59,11 @@ fn comment(id: u64, target: CommentTarget) -> ForgeComment {
 }
 
 fn verdict() -> StatusVerdict {
-    StatusVerdict { state: "success".to_owned(), description: "May merge".to_owned(), creator: None }
+    StatusVerdict {
+        state: "success".to_owned(),
+        description: "May merge".to_owned(),
+        source: StatusSource::Forge(None),
+    }
 }
 
 #[test]

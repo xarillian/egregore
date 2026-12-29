@@ -9,12 +9,13 @@ use proptest::sample::select;
 
 use super::{Condition, Repair, Step, WaitsOn, WorkState, state_of};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, TrackerKind, TriageOnFail};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
-    ProjectWorld, REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    FINGERPRINT_LABEL, HARNESS_LABEL, HeadReview, HoldRelease, ISSUE_LABEL, LedgerSnapshot, LintRequirement,
+    MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff,
+    WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
@@ -22,8 +23,8 @@ use crate::labels::Priority;
 use crate::ports::{
     AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus,
     DaemonPollingState, ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest,
-    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
-    TerminalActivity, TerminalInfo,
+    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict,
+    StopRequest, TerminalActivity, TerminalInfo,
 };
 
 const NOW: u64 = 10_000;
@@ -42,6 +43,7 @@ enum Action {
     ResolveConflict,
     Merge,
     DispatchTriage,
+    JudgeReview,
     RevertReady,
     AnswerComments,
 }
@@ -87,6 +89,10 @@ impl Action {
             Self::ResolveConflict => state.step == Step::PullRequest && holds(&Condition::ResolvingConflict),
             Self::Merge => state.step == Step::PullRequest && holds(&Condition::Merge),
             Self::DispatchTriage => state.step == Step::PullRequest && !holds(&Condition::Ci),
+            Self::JudgeReview => {
+                state.step == Step::PullRequest
+                    && !held.any(|condition| matches!(condition, Condition::HeldByReviewTriage { .. }))
+            }
             // Reverting the marker on an issue whose pull request is open changes no step.
             Self::RevertReady => {
                 state.step == Step::PullRequest
@@ -170,7 +176,7 @@ impl Lints {
         let verdict = StatusVerdict {
             state: state.to_owned(),
             description: description.to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
+            source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
         };
         Some(CommitStatus { verdict, target_url: "https://ci.example/2".to_owned(), created_at_epoch_secs: 100 })
     }
@@ -188,6 +194,8 @@ struct Pull {
     tip: Tip,
     attempts: Attempts,
     lints: Lints,
+    /// How the maintainer released the head, which only a project that runs review triage in the daemon observes.
+    release: Option<HoldRelease>,
 }
 
 impl Default for Pull {
@@ -203,6 +211,7 @@ impl Default for Pull {
             tip: Tip::Contained,
             attempts: Attempts::Left,
             lints: Lints::Passed,
+            release: None,
         }
     }
 }
@@ -294,6 +303,7 @@ struct Setting {
     tracker: TrackerKind,
     forge: ForgeKind,
     auto_merge: AutoMergeMode,
+    review_runs: ReviewRuns,
     branch: Branch,
     spec_stage: SpecStage,
     aeon: Aeon,
@@ -309,6 +319,7 @@ impl Default for Setting {
             tracker: TrackerKind::GitHub,
             forge: ForgeKind::GitHub,
             auto_merge: AutoMergeMode::Squash,
+            review_runs: ReviewRuns::Ci,
             branch: Branch::Green,
             spec_stage: SpecStage::Off,
             aeon: Aeon::Unconfigured,
@@ -423,7 +434,7 @@ fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullReque
         review_triage: pull.verdict.map(|state| StatusVerdict {
             state: state.to_owned(),
             description: "Classifier held diff".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
+            source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
         }),
         body: with_marker("", &fingerprint(number)),
         label_actors: Vec::new(),
@@ -494,10 +505,23 @@ impl Setting {
             stacked_prs: Observed::Skipped,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: self.review_runs,
+            head_reviews: match self.review_runs {
+                ReviewRuns::Daemon => Observed::Fresh(self.head_reviews()),
+                ReviewRuns::Ci => Observed::Skipped,
+            },
             triage_statuses: Observed::Skipped,
             lints: LintRequirement::Required,
             lint_reports: Observed::Skipped,
         }
+    }
+
+    /// Returns what the forge shows of each pull request, where the daemon has posted no verdict.
+    fn head_reviews(&self) -> BTreeMap<u64, HeadReview> {
+        let pulls = (1..).zip(&self.cases).filter_map(|(number, case)| Some((number, case.pull_request()?)));
+        pulls
+            .map(|(number, pull)| (PULL_REQUEST + number, HeadReview { posted: None, release: pull.release }))
+            .collect()
     }
 
     fn build(&self) -> Built {
@@ -670,7 +694,9 @@ impl Built {
             Effect::DispatchTriage { pr_number, .. } => {
                 (!self.is_superseded(*pr_number)).then(|| (issue_of(*pr_number), Action::DispatchTriage))
             }
+            Effect::JudgeReview { pr_number, .. } => Some((issue_of(*pr_number), Action::JudgeReview)),
             Effect::RemoveWorktree { .. }
+            | Effect::PostReviewVerdict { .. }
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
             | Effect::RecordPause { .. }
@@ -752,8 +778,10 @@ fn planned(setting: &Setting) -> Vec<Planned> {
     let built = setting.build();
     let changes_no_step = |planned: &Planned| {
         let case = &setting.cases[usize::try_from(planned.number - 1).expect("index")];
-        let about_the_pull_request =
-            matches!(planned.action, Action::Merge | Action::DispatchTriage | Action::PutLintHoldOnBoard);
+        let about_the_pull_request = matches!(
+            planned.action,
+            Action::Merge | Action::DispatchTriage | Action::JudgeReview | Action::PutLintHoldOnBoard
+        );
         about_the_pull_request && case.has_hand_opened_pull_request()
     };
     let planned = DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| built.planned(reconciler));
@@ -776,18 +804,10 @@ fn pull() -> impl Strategy<Value = Pull> {
         select(vec![Tip::Contained, Tip::Behind]),
         select(vec![Attempts::Left, Attempts::UsedUp]),
         select(vec![Lints::Unposted, Lints::Passed, Lints::Failed, Lints::Held]),
+        select(vec![None, Some(HoldRelease::Approved), Some(HoldRelease::Labelled)]),
     )
-        .prop_map(|(ci, failed_at, verdict, approval, threads, mergeable, base, tip, attempts, lints)| Pull {
-            ci,
-            failed_at,
-            verdict,
-            approval,
-            threads,
-            mergeable,
-            base,
-            tip,
-            attempts,
-            lints,
+        .prop_map(|(ci, failed_at, verdict, approval, threads, mergeable, base, tip, attempts, lints, release)| {
+            Pull { ci, failed_at, verdict, approval, threads, mergeable, base, tip, attempts, lints, release }
         })
 }
 
@@ -822,6 +842,7 @@ fn setting() -> impl Strategy<Value = Setting> {
         select(vec![TrackerKind::GitHub, TrackerKind::GitLab, TrackerKind::Forgejo]),
         select(vec![ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Forgejo]),
         select(vec![AutoMergeMode::Off, AutoMergeMode::Squash]),
+        select(vec![ReviewRuns::Daemon, ReviewRuns::Ci]),
         select(vec![Branch::Green, Branch::Red]),
         select(vec![SpecStage::Off, SpecStage::On]),
         select(vec![Aeon::Unconfigured, Aeon::Absent, Aeon::Live]),
@@ -831,11 +852,24 @@ fn setting() -> impl Strategy<Value = Setting> {
         proptest::collection::vec(case(), 1..5),
     )
         .prop_map(
-            |(tracker, forge, auto_merge, branch, spec_stage, aeon, slots, max_concurrent, delay_minutes, cases)| {
+            |(
+                tracker,
+                forge,
+                auto_merge,
+                review_runs,
+                branch,
+                spec_stage,
+                aeon,
+                slots,
+                max_concurrent,
+                delay_minutes,
+                cases,
+            )| {
                 Setting {
                     tracker,
                     forge,
                     auto_merge,
+                    review_runs,
                     branch,
                     spec_stage,
                     aeon,
@@ -931,6 +965,22 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
         (Action::ResolveConflict, one(Case { pull: Some(conflicting), ..Case::default() })),
         (Action::Merge, pulled(Pull::default())),
         (Action::Merge, pulled(Pull { tip: Tip::Behind, ..Pull::default() })),
+        (
+            Action::JudgeReview,
+            Setting { review_runs: ReviewRuns::Daemon, ..pulled(Pull { verdict: None, ..Pull::default() }) },
+        ),
+        (
+            Action::JudgeReview,
+            Setting {
+                review_runs: ReviewRuns::Daemon,
+                ..pulled(Pull {
+                    ci: Ci::Failed,
+                    verdict: Some("failure"),
+                    release: Some(HoldRelease::Approved),
+                    ..Pull::default()
+                })
+            },
+        ),
         (Action::DispatchTriage, Setting { forge: ForgeKind::Forgejo, ..pulled(failed) }),
         (
             Action::AnswerComments,

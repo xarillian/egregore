@@ -219,6 +219,7 @@ pub fn report_on_head<'a>(body: &'a str, head_sha: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use crate::ports::StatusSource;
     use std::collections::BTreeMap;
 
     use proptest::prelude::*;
@@ -245,7 +246,7 @@ mod tests {
     /// Returns `status` as a forge reads it back.
     fn read_back(status: &LintStatus) -> StatusVerdict {
         let state = status.state().as_str().to_owned();
-        StatusVerdict { state, description: status.description(), creator: None }
+        StatusVerdict { state, description: status.description(), source: StatusSource::Forge(None) }
     }
 
     #[test]

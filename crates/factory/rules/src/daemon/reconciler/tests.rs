@@ -1,3 +1,4 @@
+use crate::config::ReviewRuns;
 use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
@@ -12,9 +13,9 @@ use crate::daemon::issue_triage::IssueTriage;
 use crate::daemon::roles::Role;
 use crate::daemon::work_state::{Condition, Repair as WaitRepair, WorkState, state_of, work_states};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld,
-    REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot,
-    WorldView,
+    FINGERPRINT_LABEL, HARNESS_LABEL, HeadReview, HoldRelease, ISSUE_LABEL, LedgerSnapshot, MergeState, Observed,
+    PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec,
+    WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, FailedLints, QueuedIssue, Stage};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
@@ -23,13 +24,14 @@ use crate::ports::Mergeability;
 use crate::ports::{
     AnswerFrom, Approval, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue,
     ClosedPullRequest, CommitStatus, HeadCi, HeldMessage, IssueId, Letter, MergeBasis, OpenPullRequest,
-    PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity,
-    TerminalInfo,
+    PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo,
 };
 
 use super::{
     BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, LintHolds, Reconciler,
-    ResumeStopped, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
+    ResumeStopped, ReviewJudgement, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup,
+    forecast_dispatch,
 };
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
@@ -93,6 +95,8 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
@@ -501,6 +505,8 @@ fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_an
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
@@ -577,6 +583,8 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
@@ -656,6 +664,8 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                review_runs: ReviewRuns::Ci,
+                head_reviews: Observed::Skipped,
                 triage_statuses: Observed::Skipped,
                 repo: red.clone(),
                 maintainer: red.owner.clone(),
@@ -695,6 +705,8 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                review_runs: ReviewRuns::Ci,
+                head_reviews: Observed::Skipped,
                 triage_statuses: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
@@ -778,6 +790,8 @@ fn plain_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
+        review_runs: ReviewRuns::Ci,
+        head_reviews: Observed::Skipped,
         triage_statuses: Observed::Skipped,
         repo: repo.clone(),
         maintainer: repo.owner.clone(),
@@ -986,6 +1000,8 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                review_runs: ReviewRuns::Ci,
+                head_reviews: Observed::Skipped,
                 triage_statuses: Observed::Skipped,
                 repo: red.clone(),
                 maintainer: red.owner.clone(),
@@ -1025,6 +1041,8 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
+                review_runs: ReviewRuns::Ci,
+                head_reviews: Observed::Skipped,
                 triage_statuses: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
@@ -1140,6 +1158,8 @@ fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observe
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
+        review_runs: ReviewRuns::Ci,
+        head_reviews: Observed::Skipped,
         triage_statuses: Observed::Skipped,
         repo,
         maintainer,
@@ -1186,7 +1206,11 @@ enum Board {
 }
 
 fn posted(state: &str, description: &str, creator: &str) -> StatusVerdict {
-    StatusVerdict { state: state.to_owned(), description: description.to_owned(), creator: Some(creator.to_owned()) }
+    StatusVerdict {
+        state: state.to_owned(),
+        description: description.to_owned(),
+        source: StatusSource::Forge(Some(creator.to_owned())),
+    }
 }
 
 fn lints_status(state: &str, description: &str, creator: &str) -> Option<CommitStatus> {
@@ -2713,6 +2737,8 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             repo: repo.clone(),
             maintainer: repo.owner.clone(),
@@ -2736,6 +2762,10 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
     let snapshot = WorldSnapshot {
         projects: vec![
             project("acme/forgejo", crate::config::ForgeKind::Forgejo),
+            ProjectWorld {
+                review_runs: ReviewRuns::Daemon,
+                ..project("acme/judged-here", crate::config::ForgeKind::Forgejo)
+            },
             project("acme/github", crate::config::ForgeKind::GitHub),
         ],
         terminals: Vec::new(),
@@ -2753,6 +2783,40 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
 
     // Assert
     assert_eq!(intents, vec![Intent::dispatch_triage(repo("acme/forgejo"), 12, "sha-12".to_owned())]);
+}
+
+#[test]
+fn a_labelled_fork_head_is_judged_despite_failed_ci_only_on_gitlab_where_the_hold_itself_fails_the_pipeline() {
+    // Setup
+    let held =
+        StatusVerdict { state: "failure".to_owned(), description: "Held".to_owned(), source: StatusSource::Ledger };
+    let labelled = HeadReview { posted: Some(held.clone()), release: Some(HoldRelease::Labelled) };
+    let judged = |forge, ci| {
+        let pr = OpenPullRequest { review_triage: Some(held.clone()), ci, ..open_pr(12, "contributor/fix", "main") };
+        let project = ProjectWorld {
+            forge,
+            review_runs: ReviewRuns::Daemon,
+            head_reviews: Observed::Fresh(BTreeMap::from([(12, labelled.clone())])),
+            ..project_with(repo("acme/app"), vec![pr], Observed::Skipped)
+        };
+        let snapshot =
+            WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
+        let (config, diff, ledger, overlay) =
+            (base_config(), WorldDiff::default(), Default::default(), Default::default());
+        let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        ReviewJudgement.reconcile(&view).len()
+    };
+    let failed = HeadCi::Other("failed".to_owned());
+
+    // Execute
+    let judgements = [
+        judged(ForgeKind::GitLab, failed.clone()),
+        judged(ForgeKind::GitHub, failed),
+        judged(ForgeKind::GitHub, HeadCi::Passed),
+    ];
+
+    // Assert
+    assert_eq!(judgements, [1, 0, 1]);
 }
 
 fn letter(subject: &str, about: &str, text: &str) -> Letter {

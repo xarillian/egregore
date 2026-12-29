@@ -166,6 +166,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         let summary =
             run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default()).expect("pass 1 finishes");
@@ -193,6 +194,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         let summary =
             run_pass(&cfg, &projects, &deps, 14, 1_700_000_060, &PassContext::default()).expect("pass 2 recovers");
@@ -290,6 +292,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())
@@ -396,6 +399,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
     run_pass(&cfg, &projects, &deps1, 14, 1_700_000_000, &PassContext::default()).expect("baseline pass");
     let baseline_requests: Vec<_> = server.requests().into_iter().map(|r| (r.method, r.path)).collect();
@@ -417,6 +421,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
     run_pass(
         &cfg,
@@ -500,6 +505,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let summary = run_pass(
@@ -647,6 +653,7 @@ fn ci_triage_and_close_transitions_are_logged_across_passes() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let diffs = Mutex::new(Vec::new());
@@ -825,7 +832,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
     let (_bare, work) = setup_repo("claim-release").expect("setup");
     work.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n\n[review]\nruns = \"ci\"\n",
     )
     .expect("gitlab config");
     let hc_bin = fake_hc(&work).expect("fake hc");
@@ -860,6 +867,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let first = run_pass(
@@ -965,6 +973,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     run_pass(&cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default()).expect("first pass");
@@ -1011,6 +1020,7 @@ fn a_restarted_daemon_logs_what_changed_while_it_was_down() {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         run_pass(&config, &projects, &deps, 14, now, &PassContext::default()).expect("pass");
     };

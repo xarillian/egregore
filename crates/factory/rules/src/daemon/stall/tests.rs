@@ -1,3 +1,4 @@
+use crate::config::ReviewRuns;
 use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
     ActivityMark, Checkout, CiFailure, CommitStatus, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest,
-    OpenRequest, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
+    OpenRequest, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict, StopRequest,
     TerminalActivity, TerminalInfo, UsageLimit,
 };
 
@@ -93,6 +94,8 @@ impl Scene {
             stacked_prs: Observed::Fresh(Vec::new()),
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
         };
         let terminal = TerminalInfo {
@@ -398,7 +401,7 @@ fn an_implementing_agent_with_an_open_pull_request_waits_on_ci_review_triage_and
     let held = StatusVerdict {
         state: "failure".to_owned(),
         description: "Held by diff".to_owned(),
-        creator: Some("github-actions[bot]".to_owned()),
+        source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
     };
     for ci in [HeadCi::Unfinished, failed_ci(), HeadCi::Passed] {
         for review_triage in [None, Some(held.clone())] {
@@ -763,7 +766,7 @@ fn a_stop_report_says_how_the_pull_requests_ci_review_triage_and_lints_stand() {
         verdict: StatusVerdict {
             state: "failure".to_owned(),
             description: "Lints failed: comments".to_owned(),
-            creator: None,
+            source: StatusSource::Forge(None),
         },
         target_url: String::new(),
         created_at_epoch_secs: 0,

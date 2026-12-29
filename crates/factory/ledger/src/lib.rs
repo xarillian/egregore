@@ -29,7 +29,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest, TerminalInfo,
+    RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest, TerminalInfo,
     TriageVerdictRecord,
 };
 
@@ -124,6 +124,9 @@ pub(crate) fn sql_to_epoch(at: i64) -> Result<u64> {
 impl LedgerStore for SqliteLedger {
     fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()> {
         self.do_record_triage_verdict(record)
+    }
+    fn review_verdicts(&self, repo: &RepoId) -> Result<ReviewVerdicts> {
+        self.do_review_verdicts(repo)
     }
     fn record_override(&self, record: &OverrideRecord) -> Result<()> {
         self.do_record_override(record)

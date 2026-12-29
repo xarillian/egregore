@@ -7,7 +7,7 @@ use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
     CodeForge, CommitStatus, CommitStatusRequest, IssueId, IssueTracker, RepoId, ReportComment, SentBackBy, StageStore,
-    StatusState, StatusVerdict,
+    StatusSource, StatusState, StatusVerdict,
 };
 use egregore_factory_rules::stage::Stage;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
@@ -63,6 +63,11 @@ fn lints_status(state: StatusState) -> CommitStatusRequest {
     }
 }
 
+/// A status the daemon posts, which no CI run shows.
+fn unlinked_status() -> CommitStatusRequest {
+    CommitStatusRequest { target_url: String::new(), ..lints_status(StatusState::Success) }
+}
+
 fn report(id: u64, author: &str) -> ReportComment {
     ReportComment { id, author: author.to_owned(), body: format!("{OPENING}abc -->") }
 }
@@ -72,7 +77,7 @@ fn read_status(state: &str, creator: Option<&str>) -> CommitStatus {
         verdict: StatusVerdict {
             state: state.to_owned(),
             description: "Lints failed: comments".to_owned(),
-            creator: creator.map(str::to_owned),
+            source: StatusSource::Forge(creator.map(str::to_owned)),
         },
         target_url: "https://ci.example/1".to_owned(),
         created_at_epoch_secs: 1_797_123_600,
@@ -163,15 +168,20 @@ fn gitlab_keeps_only_reports_by_members_who_may_write_and_writes_statuses_in_its
     let reports = gitlab.report_comments(7, OPENING).expect("reports");
     gitlab.edit_pull_request_comment(7, 11, "new report").expect("edit");
     gitlab.create_commit_status(&lints_status(StatusState::Failure)).expect("status");
+    gitlab.create_commit_status(&unlinked_status()).expect("status without a run");
 
     // Assert
     let [mr] = open.as_slice() else { panic!("one merge request, got {open:?}") };
     assert_eq!(mr.lints, Some(read_status("failed", None)));
     assert_eq!(reports, [report(11, "writer")]);
     assert_eq!(gitlab.pull_request_url(7), format!("{base}/acme/app/-/merge_requests/7"));
-    let [edit, status] = writes(&server).try_into().expect("two writes");
+    let [edit, status, unlinked] = writes(&server).try_into().expect("three writes");
     assert_eq!(edit.1, "/api/v4/projects/acme%2Fapp/merge_requests/7/notes/11");
     assert_eq!((&status.2["name"], &status.2["state"]), (&"Lints".into(), &"failed".into()));
+    assert_eq!(
+        (status.2.get("target_url"), unlinked.2.get("target_url")),
+        (Some(&"https://ci.example/1".into()), None)
+    );
 }
 
 /// Stages kept in memory, standing in for the ledger.
@@ -224,6 +234,7 @@ fn forgejo_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedba
     let reports = forgejo.report_comments(7, OPENING).expect("reports");
     forgejo.edit_pull_request_comment(7, 11, "new report").expect("edit");
     forgejo.create_commit_status(&lints_status(StatusState::Pending)).expect("status");
+    forgejo.create_commit_status(&unlinked_status()).expect("status without a run");
     let url = forgejo.pull_request_url(7);
     let tracker = StagedForgejoTracker::new(forgejo, Arc::new(Stages::default()));
     let reasons = ["no acceptance criteria".to_owned()];
@@ -235,9 +246,13 @@ fn forgejo_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedba
     assert_eq!(status, Some(read_status("failure", None)));
     assert_eq!(reports, [report(11, "maintainer")]);
     assert_eq!(url, format!("{base}/acme/app/pulls/7"));
-    let [edit, posted, feedback] = writes(&server).try_into().expect("three writes");
+    let [edit, posted, unlinked, feedback] = writes(&server).try_into().expect("four writes");
+    assert_eq!(
+        (posted.2.get("target_url"), unlinked.2.get("target_url")),
+        (Some(&"https://ci.example/1".into()), None)
+    );
     assert_eq!(edit.1, "/api/v1/repos/acme/app/issues/comments/11");
     assert_eq!((posted.1.as_str(), &posted.2["state"]), ("/api/v1/repos/acme/app/statuses/abc", &"pending".into()));
     assert_eq!(feedback.1, "/api/v1/repos/acme/app/issues/comments/13");
-    assert!(written(&server)[2].contains("no acceptance criteria"));
+    assert!(written(&server)[3].contains("no acceptance criteria"));
 }

@@ -1,3 +1,4 @@
+use crate::config::ReviewRuns;
 use crate::daemon::world::LintRequirement;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -90,6 +91,8 @@ fn green_world(issues: Observed<Vec<QueuedIssue>>, open_prs: Vec<OpenPullRequest
         auto_merge: AutoMergeMode::Off,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
+        review_runs: ReviewRuns::Ci,
+        head_reviews: Observed::Skipped,
         triage_statuses: Observed::Skipped,
     }
 }
@@ -208,6 +211,8 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),
@@ -382,6 +387,8 @@ fn fingerprinted_world(agent_status: &str) -> WorldSnapshot {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             repo: repo("acme/green"),
             maintainer: "acme".to_owned(),
@@ -548,6 +555,8 @@ fn world_view_returns_none_checkouts_when_checkouts_not_fresh() {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             repo: green.clone(),
             maintainer: green.owner.clone(),

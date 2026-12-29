@@ -154,6 +154,7 @@ impl Factory {
             board: specs,
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         Ok(act(&config, &projects, &deps)?)
     }

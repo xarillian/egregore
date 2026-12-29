@@ -22,8 +22,8 @@ use egregore_factory_rules::triage::summary::{
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_logged_issue_triage};
 use egregore_factory_workflows::triage::lints::{LintTriageDeps, run_lint_triage};
 use egregore_factory_workflows::triage::review::{
-    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDecision,
-    WorkingTreeDeps, WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
+    CiEvidence, CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict,
+    WorkingTreeDecision, WorkingTreeDeps, WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
 };
 use egregore_swarm_runtime::daemon_log::{self, StructuredLogWriter};
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner, current_branch};
@@ -197,6 +197,7 @@ impl PullRequestEventArgs {
                 .clone()
                 .unwrap_or_else(|| config.tracker.effective_maintainer(repo_id).to_owned()),
             commit_source: CommitSource::FetchOrigin,
+            ci: CiEvidence::LatestRun,
         }
     }
 }

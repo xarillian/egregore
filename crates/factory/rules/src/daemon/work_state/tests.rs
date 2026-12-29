@@ -1,3 +1,4 @@
+use crate::config::ReviewRuns;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -20,7 +21,7 @@ use crate::ports::{
     AnswerFrom, Approval, AskedQuestion, BranchPullRequest, BranchPullRequestState, BranchUpdate, Checkout, CiFailure,
     ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment, HeadCi, IssueId, Letter, Mergeability,
     OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict,
-    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 use egregore_contracts::DaemonPollingState;
 
@@ -81,6 +82,8 @@ fn project(issues: Vec<QueuedIssue>) -> ProjectWorld {
         stacked_prs: Observed::Skipped,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
+        review_runs: ReviewRuns::Ci,
+        head_reviews: Observed::Skipped,
         triage_statuses: Observed::Skipped,
         lints: LintRequirement::NotRequired,
         lint_reports: Observed::Skipped,
@@ -153,7 +156,7 @@ fn verdict(state: &str) -> StatusVerdict {
     StatusVerdict {
         state: state.to_owned(),
         description: "Classifier held diff".to_owned(),
-        creator: Some("github-actions[bot]".to_owned()),
+        source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
     }
 }
 
@@ -1467,7 +1470,7 @@ fn a_pull_request_that_lints_hold_waits_for_the_operator_and_not_for_a_resume() 
         let held = StatusVerdict {
             state: "pending".to_owned(),
             description: "Held for the operator: comments".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
+            source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
         };
         pr.lints = Some(CommitStatus { verdict: held, target_url: String::new(), created_at_epoch_secs: 900 });
     });
