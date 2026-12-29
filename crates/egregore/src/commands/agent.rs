@@ -21,6 +21,7 @@ use egregore_contracts::xdg::{
 use egregore_contracts::{Error, LogBlock, LogRecord, Result};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;
+use egregore_harness_core::environment::Compaction;
 use egregore_swarm_core::{
     ArchonSummary, ItemClosure, MailboxPriority, MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest,
     SandboxProfile,
@@ -863,9 +864,19 @@ fn build_attach_command(
     };
     let session_dir = (sandbox_profile == SandboxProfile::Workspace)
         .then(|| sandbox_host.state_dir.join("archons").join(agent_name).join("sessions"));
+    // A configured archon's resumed session compacts only at the model's window, as a woken one does, so that the
+    // user's own setting cannot compact it before its handoff. The pi session loads no extension that compacts it.
+    let compaction = agent_cfg.map(|_| Compaction::AtModelWindow);
     let mut harness_argv = match harness {
-        "claude" | "" => vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()],
-        "antigravity" => vec!["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()],
+        "claude" | "" => {
+            let mut cmd = vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()];
+            cmd.extend(compaction.into_iter().flat_map(|c| ["--autocompact".to_owned(), c.claude_autocompact()]));
+            cmd
+        }
+        "antigravity" => {
+            let env = compaction.into_iter().flat_map(|c| ["env".to_owned(), c.agy_override()]);
+            env.chain(["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()]).collect()
+        }
         "pi" => {
             let mut cmd = vec!["pi".to_owned()];
             if let Some(dir) = &session_dir {
@@ -876,7 +887,6 @@ fn build_attach_command(
         }
         other => return Err(Error::Config(format!("cannot attach interactively to unsupported harness `{other}`"))),
     };
-
     let board_socket = agent_socket_path(agent_name)?;
     let swarm_socket = agent_swarm_socket_path(agent_name)?;
     let mut env = BTreeMap::new();
@@ -1063,6 +1073,11 @@ mod tests {
              [archons.scribe]\nsandbox = \"unsandboxed\"\n",
         )
         .expect("cfg");
+        let [claude, agy] = ["claude", "antigravity"].map(|harness| {
+            let (argv, _, _) = build_attach_command("herald", harness, "sess-1", Some(&cfg.archons[0]), &host)
+                .expect("configured attach");
+            argv
+        });
         let empty_resume = build_attach_command("herald", "claude", "", None, &host);
         let bad_harness = build_attach_command("herald", "unknown", "sess-1", None, &host);
         let (pi_argv, pi_cwd, _) =
@@ -1085,6 +1100,8 @@ mod tests {
         assert!(matches_agent(&matching_text, "herald"));
         assert!(matches_agent(&matching_sentence, "herald"));
         assert!(!matches_agent(&non_matching, "herald"));
+        assert!(claude.windows(2).any(|w| w == ["--autocompact", "1000000"]), "{claude:?}");
+        assert!(agy.iter().any(|w| w == "AGY_CLI_AUTO_COMPACT_OVERRIDE=100%"), "{agy:?}");
         assert_eq!(scoped_argv[0], "/usr/bin/systemd-run");
         assert!(scoped_argv.join(" ").contains(" -- /usr/bin/bwrap "), "{scoped_argv:?}");
         assert!(!matches_agent(&block_record, "herald"));

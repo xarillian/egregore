@@ -14,6 +14,7 @@ pub mod git;
 pub mod guarded_merge;
 pub mod herdr;
 mod logged_command;
+pub mod pi_catalog;
 pub mod sandbox;
 pub mod secrets;
 pub mod shutdown;

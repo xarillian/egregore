@@ -217,7 +217,7 @@ fn describe_other_session_hooks() -> [String; 4] {
         describe(
             "pi compaction",
             "A turn completes",
-            "Compacts the session at 400,000 tokens. Claude Code and Antigravity take that limit as a launch setting",
+            "Compacts the session at its `context_limit`. Claude Code and Antigravity take it as a launch setting",
             EVERY_LAUNCHED_PI_AGENT,
         ),
         describe(
