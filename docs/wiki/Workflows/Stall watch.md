@@ -39,6 +39,17 @@ The [[Daemon interface#Usage limits|daemon interface]] shows each cooldown, and 
 
 The stall watch samples each agent once per pass, so it misses changes that come and go between two passes, and it acts up to `poll_interval_secs` after a window ends. An agent whose harness reports no status message is judged on its state and foreground command alone.
 
+## Archons
+
+An `on_demand` archon runs as a stdio worker instead of a Herdr terminal, so the daemon checks for stalls on the worker's stdout stream:
+
+- **Window:** Twice the `stall_minutes` of the candidate's harness (the window before a nudge plus the window after it).
+- **Progress:** Only a line that decodes to at least one harness event resets the timer. Non-protocol lines do not count as progress.
+- **Stop:** Writing the prompt, waiting for events, and sending any abort frame all share the same window. When the window expires with no event, the worker is shut down and the batch fails with an error naming the harness and quiet duration. No nudge is sent because a hung turn cannot process one and a second response frame would confuse turn parsing.
+- **Retry:** A stopped turn is a failed batch and retries under the normal backoff and `max_retry_attempts`. The next wake envelope includes a `previous_error:` line explaining why the prior batch failed.
+
+The [[Aeon|aeon]] and an archon attached with `egregore archon attach` stay outside this check.
+
 ## See also
 
 - [[Harness slots]]

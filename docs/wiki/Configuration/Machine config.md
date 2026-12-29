@@ -79,11 +79,7 @@ Review triage does not apply the defaults, whether it runs in CI or by hand. A p
 | `agents.<name>.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
 | `agents.<name>.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `archons` | table of tables |  | User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by archon name. `aeon` is the built-in resident archon. |
-| `archons.<name>.budget` | table |  | Wake, outbound write, turn duration, and optional spend caps. |
-| `archons.<name>.budget.max_budget_usd` | float |  | Optional per-turn spend cap in US dollars forwarded to harnesses that support it. |
-| `archons.<name>.budget.max_turn_secs` | integer | `600` | Maximum duration in seconds allowed for a single turn. |
-| `archons.<name>.budget.max_wakes_per_day` | integer | `48` | Maximum wakes permitted per UTC day before holding further wakes. |
-| `archons.<name>.budget.max_writes_per_hour` | integer | `16` | Maximum outbound writes permitted per hour (0 disables the write cap). |
+| `archons.<name>.agent_wakes_per_day` | integer | `20` | Maximum wakes by other agents (servitors, the aeon, or other archons) in one day in the system time zone (`0` means no limit). At the limit, their messages wait until the next local midnight; the operator, events, the schedule, alarms, retries, and reoffers still wake the archon. |
 | `archons.<name>.context_limit` | integer |  | Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness. A `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a smaller context window hands off at 80% of it. |
 | `archons.<name>.cpu_share` | float |  | Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the shared `cpu_share` limits the archon, and a value above the shared one has no effect. |
 | `archons.<name>.effort` | string | `""` | Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it. |

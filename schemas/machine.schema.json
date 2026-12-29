@@ -198,41 +198,12 @@
         "additionalProperties": false,
         "description": "Fields under one `[archons.<name>]` table in `~/.config/egregore/config.toml`.\n\nAn archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).\n`aeon` is the built-in resident archon configured under `[aeon]`.",
         "properties": {
-          "budget": {
-            "additionalProperties": false,
-            "description": "Wake, outbound write, turn duration, and optional spend caps.",
-            "properties": {
-              "max_budget_usd": {
-                "description": "Optional per-turn spend cap in US dollars forwarded to harnesses that support it.",
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "max_turn_secs": {
-                "default": 600,
-                "description": "Maximum duration in seconds allowed for a single turn.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "max_wakes_per_day": {
-                "default": 48,
-                "description": "Maximum wakes permitted per UTC day before holding further wakes.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "max_writes_per_hour": {
-                "default": 16,
-                "description": "Maximum outbound writes permitted per hour (0 disables the write cap).",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "type": "object"
+          "agent_wakes_per_day": {
+            "default": 20,
+            "description": "Maximum wakes by other agents (servitors, the aeon, or other archons) in one day in the system time zone\n(`0` means no limit). At the limit, their messages wait until the next local midnight; the operator, events,\nthe schedule, alarms, retries, and reoffers still wake the archon.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "context_limit": {
             "description": "Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness.\nA `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a\nsmaller context window hands off at 80% of it.",

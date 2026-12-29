@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use egregore_client::{
     rpc_cancel_alarm, rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_archons, rpc_schedule_alarm,
@@ -134,7 +135,7 @@ fn multi_agent_pairwise_pacing_backs_off_exponentially_while_operator_bypasses()
     let specs = sync_archon_registry(&store, &cfg, 10_000, &TimeZone::UTC).expect("sync");
     let alpha = &specs[0];
     let state = InMemorySwarmState::new();
-    let mut router = WakeRouter::new("UTC");
+    let mut router = WakeRouter::new(TimeZone::UTC);
     let mut exec = PeerEchoExecutor { store: &store };
 
     let send_from_beta = |key: &str, ts: u64| {
@@ -247,7 +248,7 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
             cwd: self.cwd.clone(),
             env: BTreeMap::new(),
             idle_ttl_secs: spec.idle_ttl_secs,
-            max_turn_secs: 10,
+            stall_after: Duration::from_secs(10),
             context_limit: ContextLimit::Default,
         };
         let out = self.rt.block_on(self.pool.run_turn(&spawn, envelope, now_secs))?;
@@ -304,7 +305,7 @@ fn warm_worker_pool_and_wake_router_persist_handoff_note_and_deliver_it_after_ro
     let state = InMemorySwarmState::new();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
     let mut pool = WarmWorkerPool::new();
-    let mut router = WakeRouter::new("UTC");
+    let mut router = WakeRouter::new(TimeZone::UTC);
     let mut exec = RealPoolExecutor {
         store: &store,
         pool: &mut pool,

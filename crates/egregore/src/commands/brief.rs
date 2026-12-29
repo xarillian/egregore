@@ -137,7 +137,7 @@ fn utc_date(epoch_secs: u64) -> String {
 mod tests {
     use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_workflows::digest::build_digest_with_sections;
-    use egregore_swarm_core::{AgentLifecycle, BatchOutcome, MailboxPriority, TriggerKind};
+    use egregore_swarm_core::{AgentLifecycle, BatchOutcome, MailboxPriority, TriggerKind, WakeSource};
     use egregore_swarm_store::{FinishWakeBatch, NewMailboxItem, NewWakeBatch, SwarmStore};
 
     use super::persistent_digest_section;
@@ -153,6 +153,7 @@ mod tests {
             .start_batch(&NewWakeBatch {
                 agent_name: "herald".to_owned(),
                 trigger_kind: TriggerKind::Mailbox,
+                source: WakeSource::OtherAgent,
                 fired_at: now - 600,
                 attempt: 1,
             })

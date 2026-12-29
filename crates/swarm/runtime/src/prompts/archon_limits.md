@@ -1,6 +1,4 @@
 Your limits as an archon:
 
-{{own_scope}}- Wakes each day: {{wakes_per_day}}
-- Writes each hour: {{writes_per_hour}}
-- Time for one turn: {{turn_secs}} seconds
-{{spend}}- Context: a fresh session starts once this one reaches {{context_limit}} tokens{{window_share}}
+{{own_scope}}- Wakes by other agents: {{agent_wakes_per_day}} (in the system time zone). At the limit, their messages wait until the next day; the operator, events, and the schedule still wake you.
+- Context: a fresh session starts once this one reaches {{context_limit}} tokens{{window_share}}

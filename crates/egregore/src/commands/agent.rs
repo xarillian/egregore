@@ -45,7 +45,7 @@ const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum AgentAction {
-    /// List configured and registered archons (long-lived persistent agents) with mailbox and budget counts.
+    /// List configured and registered archons (long-lived persistent agents) with mailbox and wake counts.
     List(AgentListArgs),
     /// Show detailed mailbox items, alarms, pacing, muted peers, briefings, and recent wake batches for one archon.
     Status(AgentStatusArgs),

@@ -153,6 +153,11 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         "archons = { smith = { memory_max = \"2G\" } }\n",
         "[archons.smith]\nhandoff_max_tokens = 300000\n",
         "[archons.smith]\nhandoff_warn_tokens = 250000\n",
+        "[archons.herald.budget]\nmax_wakes_per_day = 12\n",
+        "[archons.herald.budget]\nmax_writes_per_hour = 8\n",
+        "[archons.herald.budget]\nmax_turn_secs = 60\n",
+        "[archons.herald.budget]\nmax_budget_usd = 2.0\n",
+        "[archons.herald.budget]\n",
     ];
 
     // Execute
@@ -163,6 +168,13 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
     for error in &errors {
         assert!(error.contains("no longer reads") && error.contains("egregore config migrate"), "{error}");
     }
+    assert!(
+        errors[20].contains("archons.herald.budget.max_wakes_per_day") && errors[20].contains("agent_wakes_per_day")
+    );
+    assert!(errors[21].contains("archons.herald.budget.max_writes_per_hour") && errors[21].contains("removed"));
+    assert!(errors[22].contains("archons.herald.budget.max_turn_secs") && errors[22].contains("removed"));
+    assert!(errors[23].contains("archons.herald.budget.max_budget_usd") && errors[23].contains("removed"));
+    assert!(errors[24].contains("archons.herald.budget") && errors[24].contains("removed"));
 }
 
 #[test]
@@ -185,6 +197,10 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
         "archons = { smith = { memory_max = \"2G\", sandbox = \"workspace\" } }\n".to_owned(),
         "[archons.smith]\nhandoff_warn_tokens = 250000\nhandoff_max_tokens = 300000\n".to_owned(),
         "archons = { smith = { handoff_max_tokens = 300000, sandbox = \"workspace\" } }\n".to_owned(),
+        "[archons.herald.budget]\nmax_wakes_per_day = 12\nmax_writes_per_hour = 8\nmax_turn_secs = 60\nmax_budget_usd = 2.0\n".to_owned(),
+        "[archons.herald]\nbudget = { max_wakes_per_day = 10, max_turn_secs = 120 }\n".to_owned(),
+        "[archons.herald]\nbudget.max_turn_secs = 60\n".to_owned(),
+        "archons = { herald = { budget = { max_wakes_per_day = 5, max_writes_per_hour = 1 } } }\n".to_owned(),
     ];
 
     // Execute
@@ -255,6 +271,43 @@ fn an_inline_archon_keeps_the_place_of_its_renamed_key() {
     // Assert
     let renamed = "{ effort = \"low\", context_limit = 150000, sandbox = \"workspace\" }";
     assert!(migration.text.contains(renamed), "{}", migration.text);
+}
+
+#[test]
+fn archon_budget_migrates_every_table_form_and_keeps_unknown_keys() {
+    // Setup
+    let table_only = "[archons.herald.budget]\nmax_wakes_per_day = 12\nmax_writes_per_hour = 8\nmax_turn_secs = 60\nmax_budget_usd = 2.5\n";
+    let inline_budget =
+        "[archons.herald]\nagent_wakes_per_day = 7\nbudget = { max_wakes_per_day = 12, max_turn_secs = 60 }\n";
+    let dotted = "[archons.herald]\nbudget.max_turn_secs = 60\n";
+    let inline_archon = "archons = { herald = { budget = { max_wakes_per_day = 9, max_writes_per_hour = 2 } } }\n";
+    let unknown_key = "[archons.herald.budget]\nmax_wakes_per_day = 12\nunknown_knob = 1\n";
+
+    // Execute
+    let migrated_table = migrate(ConfigFile::Machine, table_only).expect("table only");
+    let migrated_inline = migrate(ConfigFile::Machine, inline_budget).expect("inline budget");
+    let migrated_dotted = migrate(ConfigFile::Machine, dotted).expect("dotted");
+    let migrated_archon = migrate(ConfigFile::Machine, inline_archon).expect("inline archon");
+    let unknown_err = migrate(ConfigFile::Machine, unknown_key).expect_err("unknown key").to_string();
+
+    // Assert
+    let cfg_table = DaemonConfig::parse(&migrated_table.text).expect("loads table");
+    assert_eq!(cfg_table.archons[0].agent_wakes_per_day, 12);
+    assert!(!migrated_table.text.contains("budget"), "{}", migrated_table.text);
+    assert!(
+        migrated_table.changes[0].contains("agent_wakes_per_day")
+            && migrated_table.changes[0].contains("only wakes by other agents"),
+        "{:?}",
+        migrated_table.changes
+    );
+    assert_eq!(DaemonConfig::parse(&migrated_inline.text).expect("loads inline").archons[0].agent_wakes_per_day, 7);
+    assert!(!migrated_inline.text.contains("budget"), "{}", migrated_inline.text);
+    assert!(migrated_inline.changes[0].contains("already sets the limit"), "{:?}", migrated_inline.changes);
+    assert_eq!(DaemonConfig::parse(&migrated_dotted.text).expect("loads dotted").archons[0].agent_wakes_per_day, 20);
+    assert!(!migrated_dotted.text.contains("budget"), "{}", migrated_dotted.text);
+    assert_eq!(DaemonConfig::parse(&migrated_archon.text).expect("loads archon").archons[0].agent_wakes_per_day, 9);
+    assert!(!migrated_archon.text.contains("budget"), "{}", migrated_archon.text);
+    assert!(unknown_err.contains("[archons.herald.budget]"), "{unknown_err}");
 }
 
 #[test]
@@ -1047,12 +1100,19 @@ mod properties {
             0..=8,
         );
         let harness = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+        let budget = prop::option::of((0_u32..500, 0_u32..200, 1_u64..3600));
         let handoff = prop::option::of((1_u64..2_000_000, 1_u64..2_000_000));
-        (keys, tables, handoff).prop_map(move |(keys, tables, handoff)| {
+        (keys, tables, budget, handoff).prop_map(move |(keys, tables, budget, handoff)| {
+            let budget = budget.map_or_else(String::new, |(wakes, writes, turn)| {
+                format!(
+                    "[archons.herald.budget]\nmax_wakes_per_day = {wakes}\nmax_writes_per_hour = {writes}\n\
+                     max_turn_secs = {turn}\n"
+                )
+            });
             let handoff = handoff.map_or_else(String::new, |(warn, max)| {
                 format!("[archons.herald]\nhandoff_warn_tokens = {warn}\nhandoff_max_tokens = {max}\n")
             });
-            format!("{}{harness}{}{handoff}", keys.concat(), tables.concat())
+            format!("{}{harness}{}{handoff}{budget}", keys.concat(), tables.concat())
         })
     }
 
