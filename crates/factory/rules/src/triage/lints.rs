@@ -219,11 +219,17 @@ pub fn report_on_head<'a>(body: &'a str, head_sha: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use proptest::prelude::*;
 
-    use super::{LintStatus, LintVerdict, is_lint_failure, is_lint_hold, lint_report, report_on_head};
-    use crate::config::LintResult;
-    use crate::ports::StatusVerdict;
+    use super::{
+        LintStatus, LintVerdict, is_lint_failure, is_lint_hold, is_lint_report, lint_report, report_on_head,
+        score_lints,
+    };
+    use crate::config::{LintResult, LintThresholds};
+    use crate::ports::{ClassifierAnswer, StatusVerdict};
+    use crate::triage::classifiers::Lint;
 
     fn verdict(name: &str, result: LintResult) -> LintVerdict {
         LintVerdict {
@@ -295,5 +301,59 @@ mod tests {
             prop_assert_eq!(kind, expected);
             prop_assert!(status.description.chars().count() <= 140);
         }
+    }
+
+    #[test]
+    fn each_lint_is_judged_by_its_own_thresholds_or_the_projects() {
+        // Setup
+        let rubric = "instructions: Restated?\ncriteria:\n  clean: No.\n  restates: Yes.\nmerges_on: [clean]\n";
+        let lenient =
+            format!("{rubric}thresholds:\n  - {{at_least: 0.5, result: pass}}\n  - {{at_least: 0, result: fail}}\n");
+        let lints: BTreeMap<String, Lint> = [("lenient", lenient.as_str()), ("strict", rubric)]
+            .into_iter()
+            .map(|(name, raw)| (name.to_owned(), serde_yaml_ng::from_str(raw).expect("lint")))
+            .collect();
+        let answer = ClassifierAnswer {
+            choice: "clean".to_owned(),
+            probabilities: BTreeMap::from([("clean".to_owned(), 0.6), ("restates".to_owned(), 0.4)]),
+        };
+        let answers = BTreeMap::from([("lenient".to_owned(), answer.clone()), ("strict".to_owned(), answer)]);
+
+        // Execute
+        let verdicts = score_lints(&lints, &answers, &LintThresholds::default()).expect("every lint answered");
+
+        // Assert
+        let judged: Vec<(String, String, LintResult)> =
+            verdicts.iter().map(|verdict| (verdict.name.clone(), verdict.detail(), verdict.result)).collect();
+        assert_eq!(
+            judged,
+            [
+                ("lenient".to_owned(), "clean; passing choices 0.60".to_owned(), LintResult::Pass),
+                ("strict".to_owned(), "clean; passing choices 0.60, needs 0.80".to_owned(), LintResult::Fail),
+            ]
+        );
+    }
+
+    #[test]
+    fn status_names_only_the_lints_that_got_the_worst_result() {
+        let verdicts = [verdict("comments", LintResult::Fail), verdict("names", LintResult::Warn)];
+
+        assert_eq!(LintStatus::of(&verdicts).description(), "Lints failed: comments");
+    }
+
+    #[test]
+    fn a_change_too_large_to_judge_is_pending_without_being_a_hold() {
+        let status = read_back(&LintStatus::TooLarge("9000 code lines".to_owned()));
+
+        assert_eq!(status.state, "pending");
+        assert!(!is_lint_hold(&status) && !is_lint_failure(&status));
+    }
+
+    #[test]
+    fn a_comment_is_a_lint_report_only_when_the_marker_opens_it() {
+        let report = lint_report("abc123", &[]);
+
+        assert!(is_lint_report(&report));
+        assert!(!is_lint_report(&format!("> {report}")));
     }
 }
