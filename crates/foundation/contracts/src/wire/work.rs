@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 use crate::factory_capnp as fc;
-use crate::wire::{list_len, text_str, write_list};
+use crate::wire::{list_len, read_optional, read_text, write_list};
 use crate::work::{
     Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkPullRequest,
     WorkQuestion, WorkSpec,
@@ -127,15 +127,6 @@ fn write_change(mut builder: fc::work_change::Builder<'_>, change: &WorkChange) 
         builder.set_has_reason(true);
         builder.set_reason(reason);
     }
-}
-
-fn read_text(text: capnp::Result<capnp::text::Reader<'_>>) -> Result<String> {
-    Ok(text_str(text?)?.to_owned())
-}
-
-/// Reads a text that the writer set only when its `has` flag says so.
-fn read_optional(text: Option<capnp::Result<capnp::text::Reader<'_>>>) -> Result<Option<String>> {
-    text.map(read_text).transpose()
 }
 
 /// Reads a [`WorkIssue`] from `reader`.

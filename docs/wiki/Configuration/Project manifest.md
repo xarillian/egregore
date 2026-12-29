@@ -6,7 +6,9 @@ tags: [egregore/configuration]
 
 Each managed repository provides `.agents/egregore.toml` alongside `.agents/guardrails`, `.agents/protected`, and `.agents/classifiers/{issues,review}/*.yml`, and optionally `.agents/lints/*.yml`.
 
-A key the manifest leaves out comes from [[Machine config#Defaults for every project|the machine config's `[defaults]`]], and then from Egregore. Review triage reads the manifest alone.
+A key the manifest leaves out comes from [[Machine config#Defaults for every project|the machine config's `[defaults]`]], and then from Egregore. Review triage in CI reads the manifest alone.
+
+`[review] runs` names where review triage runs. See [[triage review#Where it runs]] for the value a project gets when its manifest leaves the key out.
 
 ```toml
 default_branch = "master"
@@ -58,6 +60,9 @@ model = "jev-1.14.0"
 # samples = 3
 
 [review]
+# Optional. Where review triage runs: in the "daemon" on this machine, or in a "ci" workflow of the repository. Without
+# it, a project that has the review workflow uses "ci". Any other project uses the machine's default, then "daemon".
+runs = "daemon"
 max_diff_lines = 500 # 0 turns the size hold off; generated files and size_exclude paths do not count
 # Optional. Paths whose lines max_diff_lines does not count. A list replaces the default, and [] counts every file.
 # size_exclude = ["**/tests/", "crates/integration/", "**/*_test.rs", "**/tests.rs", "**/*.md"]
@@ -234,6 +239,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `review.passes.antigravity` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on Antigravity. |
 | `review.passes.claude` | list of strings | `["/simplify","/code-review medium"]` | Self-review steps of an agent on Claude Code. |
 | `review.passes.pi` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on pi. |
+| `review.runs` | string | `"daemon"` | Where review triage runs: in the `daemon` on this machine, or in a `ci` workflow of the repository. A project that has the review workflow and does not set this key uses `ci`, whatever the machine's default is. Allowed: `daemon`, `ci`. |
 | `review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
 | `review.thorough_priorities` | list of strings |  | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority. |

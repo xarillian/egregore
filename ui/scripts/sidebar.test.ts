@@ -72,7 +72,24 @@ test("unfolding restores the width the sidebar had when it was folded", async ()
   expect(h.sidebar.size.px).toBe(300);
 });
 
+// 2026-12-29 at 12:00, a Tuesday, in the computer's time zone.
+const NOON = new Date(2026, 11, 29, 12, 0).getTime();
+class AtNoon extends Date { static now() { return NOON; } }
+const HOUR = 60 * 60 * 1000;
+
+interface Harness {
+  id: string;
+  limits: { window: string; group: string | null; used: number; resets_at: number | null }[];
+  cooldowns: { model: string | null; until: number }[];
+  tokens: { role: string; archon: string | null; output: number }[];
+}
+const harness = (id: string, rest: Partial<Harness> = {}): Harness => ({ id, limits: [], cooldowns: [], tokens: [], ...rest });
+const limit = (window: string, used: number, resets_at: number | null = null, group: string | null = null) => ({ window, group, used, resets_at });
+const claude = () => harness("claude", { limits: [limit("five_hour", 23, NOON + 2 * HOUR + 5 * 60 * 1000), limit("week", 62, NOON + 50 * HOUR)] });
+
 const workspace = () => ({
+  usage: [] as Harness[],
+  read: { running: true, error: null as string | null },
   pages: [{ mod: "inbox", name: "Inbox", icon: "mods/inbox/inbox.svg", count: 11 }, { mod: "archons", name: "Archons", icon: "mods/archons/archons.svg", count: 0 }],
   spaces: [{ id: "s1", name: "egregore", active: true, tabs: [{ id: "t1", name: "1" }, { id: "t2", name: "docs", named: true }] }],
   panes: [{ pane: "p1", tab: "t2", terminal: "a2", focused: true }],
@@ -102,8 +119,15 @@ async function sidebar(world = workspace(), focus: Record<string, unknown> = { p
   }
   const menus = await load("sheet-side", "menus.js", "({ icon, iconButton, openMachines, paletteHint, stopPress })",
     { svg: element, h_flex: element, keys: () => [], openOverlay() {} });
+  const opened: any[] = [];
+  const closed: unknown[] = [];
+  const usage = await load("sheet-side", "usage.js", "({ UsageRows, UsageCard })", {
+    div: element, h_flex: element, v_flex: element, ScrollHandle: { new: () => ({}) }, Date: AtNoon,
+    usage: () => ({ ...world.read, harnesses: world.usage }), openOverlay: (spec: unknown) => opened.push(spec),
+    closeOverlay: (id: unknown) => closed.push(id), props: () => ({ overlay: "o1" }),
+  });
   const bindings = {
-    ...menus, div: element, svg: element, h_flex: element, v_flex: element, ScrollHandle: { new: () => ({ scroll_to_item: (index: number) => scrolled.push(index) }) },
+    ...menus, UsageRows: usage.UsageRows, div: element, svg: element, h_flex: element, v_flex: element, ScrollHandle: { new: () => ({ scroll_to_item: (index: number) => scrolled.push(index) }) },
     SpaceList, current: (t: unknown) => t, shownName: (name: string) => name, spaceMark: element, workRows: work,
     pages: () => world.pages, spaces: () => world.spaces, panes: () => world.panes, agents: () => world.agents, terminals: () => world.terminals,
     focused: () => focus, layout: () => null, window: () => ({ platform: "linux" }), checking: () => false,
@@ -118,7 +142,9 @@ async function sidebar(world = workspace(), focus: Record<string, unknown> = { p
   const theme = new Proxy({}, { get: (_, name) => name });
   const render = (folded = false) => view.render(theme, folded) as Element;
   return {
-    view, render, ran, scrolled, handle, openAgent,
+    view, render, ran, scrolled, opened, closed, cx,
+    card: (id: string) => new usage.UsageCard(id, cx).render(theme) as Element,
+    handle, openAgent,
     order: () => order,
     async focus() { command("focus"); await Promise.resolve(); },
     press(key: string) { render().calls.on_key_down[0]({ key, modifiers: {} }, cx); },
@@ -203,6 +229,178 @@ test("Enter opens the selected page, and Escape returns to the pane", async () =
   h.press("escape");
   h.press("right");
   expect(h.ran).toEqual([["page.open", { name: "Inbox", mod: "inbox" }], ["pane.go", { direction: "right" }], ["pane.go", { direction: "right" }]]);
+});
+
+// The width of each meter's fill under `root`.
+const fills = (root: any): string[] =>
+  (root?.nodes ?? []).flatMap((node: any) => [...(node?.calls?.h_full ? [node.calls.w[0]] : []), ...fills(node)]);
+
+test("a usage row shows the limit closest to running out, whichever group it is in, between the spaces and the agents", async () => {
+  // Setup
+  const world = workspace();
+  world.usage = [claude(), harness("antigravity", {
+    limits: [limit("week", 40, null, "Gemini Models"), limit("five_hour", 71, null, "Claude and GPT models")],
+  })];
+  const h = await sidebar(world);
+
+  // Execute
+  const root = h.render();
+
+  // Assert
+  const [first, second] = ["usage-claude", "usage-antigravity"].map(id => find(root, id));
+  expect([texts(first), fills(first), first.calls.tooltip]).toEqual(
+    [["Claude Code", "62%"], ["62%"], ["Claude Code, 62% of the weekly limit used"]]);
+  expect([texts(second), second.calls.tooltip]).toEqual(
+    [["Antigravity", "71%"], ["Antigravity, 71% of the 5-hour limit for Claude and GPT models used"]]);
+  const shown = texts(root);
+  const order = ["egregore", "Usage", "Claude Code", "Antigravity", "Agents"].map(text => shown.indexOf(text));
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  expect(order).not.toContain(-1);
+});
+
+test("a spending limit past 100% keeps its number, and its meter stops at the end", async () => {
+  const world = workspace();
+  world.usage = [harness("claude", { limits: [limit("spend", 130)] })];
+  const row = find((await sidebar(world)).render(), "usage-claude");
+  expect([texts(row), fills(row)]).toEqual([["Claude Code", "130%"], ["100%"]]);
+});
+
+test("without a harness in use the sidebar has no Usage heading", async () => {
+  expect(texts((await sidebar()).render())).not.toContain("Usage");
+});
+
+test("a harness without a source has its name alone, tokens in its card, and no row while folded", async () => {
+  // Setup
+  const world = workspace();
+  world.usage = [claude(), harness("pi", { tokens: [{ role: "other", archon: null, output: 772 }] })];
+  const h = await sidebar(world);
+
+  // Execute
+  const [open, folded] = [h.render(), h.render(true)];
+
+  // Assert
+  const row = find(open, "usage-pi");
+  expect([texts(row), fills(row), row.calls.tooltip]).toEqual([["pi"], [], ["pi"]]);
+  expect(texts(h.card("pi"))).toEqual(["pi", "Last 7 days", "Tokens written", "Bespoke or non-egregore", "1k"]);
+  expect(find(folded, "usage-pi")).toBeUndefined();
+  expect(texts(find(folded, "usage-claude"))).toEqual(["62%"]);
+  expect(find(folded, "usage-claude").calls.tooltip).toEqual(["Claude Code, 62% of the weekly limit used"]);
+});
+
+test("a harness in cooldown shows when it ends in place of its meter, and a model's cooldown shows only in the card", async () => {
+  // Setup
+  const world = workspace();
+  const until = NOON + 2 * HOUR + 5 * 60 * 1000;
+  const h = await sidebar(world);
+  const row = (folded: boolean, cooldowns: Harness["cooldowns"]) => {
+    world.usage = [{ ...claude(), cooldowns }];
+    return find(h.render(folded), "usage-claude");
+  };
+
+  // Execute
+  const whole = row(false, [{ model: null, until }]);
+  const folded = row(true, [{ model: null, until }]);
+  const late = [false, true].map(narrow => texts(row(narrow, [{ model: null, until: NOON + 50 * HOUR }])));
+  const model = row(false, [{ model: "fable", until }]);
+
+  // Assert
+  expect([texts(whole), fills(whole), whole.calls.tooltip]).toEqual(
+    [["Claude Code", "Until 14:05"], [], ["Claude Code, in cooldown until 14:05"]]);
+  expect(texts(folded)).toEqual(["14:05"]);
+  expect(late).toEqual([["Claude Code", "Until Thu 14:00"], ["Thu"]]);
+  expect(texts(model)).toEqual(["Claude Code", "62%"]);
+  expect(texts(h.card("claude"))).toContain("fable, in cooldown until 14:05");
+});
+
+test("the card lists every limit with its reset time, and each role and archon with its tokens", async () => {
+  // Setup
+  const world = workspace();
+  world.usage = [
+    { ...claude(), tokens: [
+      { role: "spec", archon: null, output: 0 }, { role: "implementation", archon: null, output: 5_073_996 },
+      { role: "archon", archon: "herald", output: 41_200 }, { role: "reviewer", archon: null, output: 2_000 },
+    ] },
+    harness("antigravity", { limits: [
+      limit("week", 40, NOON + 50 * HOUR, "Gemini Models"), limit("five_hour", 0, null, "Gemini Models"),
+      limit("week", 12, NOON + 20 * HOUR, "Claude and GPT models"),
+    ] }),
+  ];
+  const h = await sidebar(world);
+
+  // Execute
+  const [first, second] = [h.card("claude"), h.card("antigravity")];
+
+  // Assert
+  expect(texts(first)).toEqual([
+    "Claude Code", "5 hours", "23%", "Resets 14:05", "Week", "62%", "Resets Thu 14:00", "Last 7 days", "Tokens written",
+    "Spec", "0", "Implementation", "5.1M", "herald", "41k", "reviewer", "2k",
+  ]);
+  expect(texts(second)).toEqual([
+    "Antigravity", "Gemini Models", "Week", "40%", "Resets Thu 14:00", "5 hours", "0%", "Claude and GPT models", "Week",
+    "12%", "Resets 08:00",
+  ]);
+  expect(fills(second)).toEqual(["40%", "0%", "12%"]);
+});
+
+test("a limit or a cooldown that ended since the daemon's last answer is gone, and a reset 6 days away has its date", async () => {
+  // Setup
+  const world = workspace();
+  world.usage = [harness("claude", {
+    limits: [limit("five_hour", 100, NOON), limit("spend", 12, NOON + 30 * 24 * HOUR), limit("week", 9, NOON + 6 * 24 * HOUR), limit("week", 8, NOON + 6 * 24 * HOUR - 1)],
+    cooldowns: [{ model: null, until: NOON }],
+  })];
+  const h = await sidebar(world);
+
+  // Execute
+  const [row, card] = [find(h.render(), "usage-claude"), h.card("claude")];
+
+  // Assert
+  expect(texts(row)).toEqual(["Claude Code", "12%"]);
+  expect(texts(card)).toEqual(["Claude Code", "Spend", "12%", "Resets Jan 28", "Week", "9%", "Resets Jan 4", "Week", "8%", "Resets Mon 11:59"]);
+});
+
+test("a reading that the daemon no longer gives is dimmed, and the row and the card say so", async () => {
+  // Setup
+  const world = workspace();
+  world.usage = [claude()];
+  const h = await sidebar(world);
+  const seen = (running: boolean, error: string | null) => {
+    world.read = { running, error };
+    const row = find(h.render(), "usage-claude");
+    return { color: row.calls.text_color, tooltip: row.calls.tooltip[0], card: texts(h.card("claude"))[1] };
+  };
+
+  // Execute
+  const [current, stopped, failed] = [seen(true, null), seen(false, null), seen(true, "no answer")];
+
+  // Assert
+  const note = "Last reading: the daemon gives no new one";
+  const outdated = { color: ["dim"], tooltip: `Claude Code, 62% of the weekly limit used. ${note}`, card: note };
+  expect(current).toEqual({ color: undefined, tooltip: "Claude Code, 62% of the weekly limit used", card: "5 hours" });
+  expect([stopped, failed]).toEqual([outdated, outdated]);
+});
+
+test("a click opens a harness's card under its row, Enter opens it at the pointer, and Escape closes it", async () => {
+  // Setup
+  const world = workspace();
+  world.usage = [claude()];
+  const h = await sidebar(world, { pane: "none" });
+  const card = { mod: "sheet-side", kind: "popup", width: 294, height: 0.7, props: { menu: "usage", harness: "claude" } };
+
+  // Execute
+  const row = find(h.render(), "usage-claude");
+  row.calls.on_mouse_down[1]({ bounds: { x: 0, y: 300, width: 252, height: 34 } }, h.cx);
+  row.calls.on_click[0]({}, h.cx);
+  await h.focus();
+  h.press("down");
+  const selected = h.view.selected;
+  h.press("enter");
+  h.card("claude").calls.on_key_down[0]({ key: "escape" }, h.cx);
+
+  // Assert
+  expect(selected).toBe("usage:claude");
+  expect(h.opened).toEqual([{ ...card, at: { x: 0, y: 338 } }, card]);
+  expect(h.closed).toEqual(["o1"]);
 });
 
 test("the banner's yellow band shows while the daemon polls, its red one while a page counts, and the agents stay", async () => {

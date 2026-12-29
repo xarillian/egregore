@@ -301,4 +301,5 @@ interface DiviningService {
   feedViewer @3 () -> (viewer :FeedViewer);
   questionDesk @4 () -> (desk :QuestionDesk);
   issueDesk @5 () -> (desk :Factory.IssueDesk);
+  usageDesk @6 () -> (desk :Factory.UsageDesk);
 }

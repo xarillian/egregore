@@ -429,6 +429,7 @@ default_effort = "high"
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let mut clock = [1_700_000_000, 1_700_000_004].into_iter();
@@ -738,6 +739,7 @@ fn linear_pass(
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?;
@@ -903,6 +905,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     let error = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())

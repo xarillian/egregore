@@ -137,7 +137,7 @@ fn manifest_values(args: &ExplainArgs, machine: Option<&str>) -> Result<FileValu
     let Some(text) = read(&path)? else {
         return Ok(Err(format!("there is no project manifest at {}", path.display())));
     };
-    Ok(inherited_fields(&text, machine).map(|fields| (path, fields)))
+    Ok(inherited_fields(&path, &text, machine).map(|fields| (path, fields)))
 }
 
 fn describe(out: &mut impl Write, file: ConfigFile, doc: &KeyDoc) -> Result<()> {

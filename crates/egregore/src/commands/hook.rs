@@ -30,6 +30,7 @@ use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
 use super::listing::entry;
+use super::status_line::draw_status_line;
 use crate::issue_desk::ask_stop_asked;
 use crate::rpc::agent_socket;
 use crate::wiring::{lint_fallback, lint_judge, manifest_defaults};
@@ -51,6 +52,13 @@ pub(crate) enum HookAction {
     /// Answer a call from Egregore's pi extension.
     #[command(hide = true)]
     Pi(HookArgs),
+    /// Report the usage limits that Claude Code passes to its status line, and draw the user's own status line.
+    #[command(hide = true)]
+    ClaudeStatusLine {
+        /// The user's own status line command, run by `sh`.
+        #[arg(long, allow_hyphen_values = true)]
+        then: Option<String>,
+    },
     /// Refuse model attribution in a commit message, as the git hook a launched agent is configured with.
     #[command(hide = true)]
     CommitAttribution {
@@ -108,6 +116,7 @@ pub(crate) fn handle_hook(action: HookAction) -> Result<ExitCode> {
         HookAction::Claude(args) => answer_hook(HarnessKind::Claude, args),
         HookAction::Antigravity(args) => answer_hook(HarnessKind::Antigravity, args),
         HookAction::Pi(args) => answer_hook(HarnessKind::Pi, args),
+        HookAction::ClaudeStatusLine { then } => draw_status_line(then.as_deref()),
         HookAction::CommitAttribution { message_file } => {
             check_commit_attribution(&message_file, ModelAttribution::from_env())
         }
@@ -186,11 +195,12 @@ fn sessions_running(event: HookEvent) -> String {
 }
 
 const REGISTERED_BY_OPERATOR: &str = "every session whose harness config registers it";
+const EVERY_LAUNCHED_CLAUDE_AGENT: &str = "spec, implementation, aeon, archon, on Claude Code only";
 const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, aeon, on pi only";
 
-/// Describes the session hooks that `egregore hook` does not answer: two that `oneironautics` answers, which the
-/// operator's harness config registers, and two that Egregore's pi extensions handle themselves.
-fn describe_other_session_hooks() -> [String; 4] {
+/// Describes the session hooks that are no [`HookEvent`]: two that `oneironautics` answers, which the operator's harness
+/// config registers, two that Egregore's pi extensions handle themselves, and Claude Code's status line.
+fn describe_other_session_hooks() -> [String; 5] {
     let describe = |name, when, purpose, roles| {
         entry(
             name,
@@ -227,6 +237,12 @@ fn describe_other_session_hooks() -> [String; 4] {
             "A session starts or is renamed",
             "Sets the terminal title to the agent's heading",
             EVERY_LAUNCHED_PI_AGENT,
+        ),
+        describe(
+            "claude-status-line",
+            "Claude Code draws its status line",
+            "Reports the usage limits to the daemon, then draws the user's own status line",
+            EVERY_LAUNCHED_CLAUDE_AGENT,
         ),
     ]
 }

@@ -17,6 +17,7 @@ pub(crate) mod snag;
 pub(crate) mod spec;
 pub(crate) mod state;
 pub(crate) mod status;
+mod status_line;
 pub(crate) mod sync;
 pub(crate) mod tally;
 pub(crate) mod token;

@@ -15,6 +15,7 @@ use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 
 mod forge_effects;
 mod launch;
+mod review_effects;
 mod worktree_effects;
 
 /// Carries out primitive reconciler effects for one daemon pass and records each idempotency key in SQLite.
@@ -176,6 +177,12 @@ impl Executor<'_> {
             Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
             Effect::DispatchTriage { pr_number, head_sha } => {
                 self.dispatch_triage(&intent.repo, *pr_number, head_sha)?
+            }
+            Effect::JudgeReview { pr_number, head_sha, cause } => {
+                self.judge_review(&intent.repo, *pr_number, head_sha, *cause)?
+            }
+            Effect::PostReviewVerdict { pr_number, head_sha, verdict } => {
+                self.post_review_verdict(&intent.repo, *pr_number, head_sha, verdict)?
             }
             Effect::RecordUsageLimit(pause) => self.pause_at_usage_limit(pause, overlay)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {

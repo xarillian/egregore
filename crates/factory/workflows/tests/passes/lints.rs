@@ -12,7 +12,8 @@ use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 
 use crate::world::{Factory, TestResult};
 
-const MANIFEST: &str = "[ci]\nmax_repair_attempts = 1\nrepair_delay_minutes = 0\n[review]\nauto_merge = \"squash\"\n";
+const MANIFEST: &str =
+    "[ci]\nmax_repair_attempts = 1\nrepair_delay_minutes = 0\n[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n";
 const HEAD: &str = "abc1234";
 const CI_TOKEN: &str = "github-actions[bot]";
 

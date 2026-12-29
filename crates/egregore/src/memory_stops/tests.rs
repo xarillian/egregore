@@ -1,12 +1,11 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use egregore_contracts::{
-    AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, LogRecord, NamedTab, StructuredLog,
-    TerminalActivity, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalActivity, TerminalInfo,
 };
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
@@ -17,6 +16,7 @@ use egregore_test_support::temp_socket_dir;
 
 use super::MemoryStopWatcher;
 use crate::live_machine::Live;
+use crate::logged_lines::Lines;
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -84,24 +84,6 @@ impl HarnessLauncher for FakeTerminals {
 
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
-    }
-}
-
-#[derive(Default)]
-struct Lines(RefCell<Vec<String>>);
-
-impl StructuredLog for Lines {
-    fn emit(&self, record: &LogRecord) -> egregore_contracts::Result<()> {
-        self.0.borrow_mut().push(format!("{} {}", record.verb, record.text));
-        Ok(())
-    }
-
-    fn local_time(&self, epoch_secs: u64) -> String {
-        epoch_secs.to_string()
-    }
-
-    fn path(&self) -> Option<&Path> {
-        None
     }
 }
 

@@ -159,8 +159,7 @@ impl AgentEnvironment {
     /// Converts this role-aware environment request into the decoupled [`EnvironmentBundle`].
     #[must_use]
     pub fn to_environment_bundle(&self) -> EnvironmentBundle {
-        let scope_label =
-            self.repo.as_ref().map_or_else(|| "no-project".to_owned(), |repo| repo.to_string().replace('/', "__"));
+        let scope_label = self.repo.as_ref().map_or_else(|| "no-project".to_owned(), RepoId::folder_name);
         let (claude_disallowed_tools, pi_excluded_tools) = match &self.role {
             Role::Spec => (vec!["Edit".to_owned(), "NotebookEdit".to_owned()], vec!["edit".to_owned()]),
             Role::Implementation | Role::Aeon | Role::Archon(_) => (Vec::new(), Vec::new()),

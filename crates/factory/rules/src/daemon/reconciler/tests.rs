@@ -3,6 +3,7 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
+use crate::config::ReviewRuns;
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
 use crate::daemon::effect::{
     CONTINUE_MESSAGE, Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
@@ -16,6 +17,7 @@ use crate::daemon::world::{
     ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
     WorldSnapshot, WorldView,
 };
+use crate::daemon::world::{HeadReview, HoldRelease};
 use crate::daemon::{DaemonConfig, FailedLints, QueuedIssue, Stage, select_next_dispatch};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::{EgregoreLabel, LabelNames, Priority};
@@ -23,13 +25,14 @@ use crate::ports::Mergeability;
 use crate::ports::{
     AnswerFrom, Approval, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue,
     ClosedPullRequest, CommitStatus, HeadCi, HeldMessage, IssueId, Letter, MergeBasis, OpenPullRequest,
-    PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity,
-    TerminalInfo,
+    PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo,
 };
 
 use super::{
     BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, LintHolds, Reconciler,
-    ResumeStopped, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
+    ResumeStopped, ReviewJudgement, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup,
+    forecast_dispatch,
 };
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, Slots};
@@ -976,7 +979,11 @@ enum Board {
 }
 
 fn posted(state: &str, description: &str, creator: &str) -> StatusVerdict {
-    StatusVerdict { state: state.to_owned(), description: description.to_owned(), creator: Some(creator.to_owned()) }
+    StatusVerdict {
+        state: state.to_owned(),
+        description: description.to_owned(),
+        source: StatusSource::Forge(Some(creator.to_owned())),
+    }
 }
 
 fn lints_status(state: &str, description: &str, creator: &str) -> Option<CommitStatus> {
@@ -2502,6 +2509,10 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
     let snapshot = WorldSnapshot {
         projects: vec![
             project("acme/forgejo", crate::config::ForgeKind::Forgejo),
+            ProjectWorld {
+                review_runs: ReviewRuns::Daemon,
+                ..project("acme/judged-here", crate::config::ForgeKind::Forgejo)
+            },
             project("acme/github", crate::config::ForgeKind::GitHub),
         ],
         terminals: Vec::new(),
@@ -2519,6 +2530,122 @@ fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it()
 
     // Assert
     assert_eq!(intents, vec![Intent::dispatch_triage(repo("acme/forgejo"), 12, "sha-12".to_owned())]);
+}
+
+#[test]
+fn a_labelled_fork_head_is_judged_despite_failed_ci_only_on_gitlab_where_the_hold_itself_fails_the_pipeline() {
+    // Setup
+    let held =
+        StatusVerdict { state: "failure".to_owned(), description: "Held".to_owned(), source: StatusSource::Ledger };
+    let labelled = HeadReview { posted: Some(held.clone()), release: Some(HoldRelease::Labelled) };
+    let judged = |forge, ci| {
+        let pr = OpenPullRequest { review_triage: Some(held.clone()), ci, ..open_pr(12, "contributor/fix", "main") };
+        let project = ProjectWorld {
+            forge,
+            review_runs: ReviewRuns::Daemon,
+            head_reviews: Observed::Fresh(BTreeMap::from([(12, labelled.clone())])),
+            ..project_with(repo("acme/app"), vec![pr], Observed::Skipped)
+        };
+        let snapshot =
+            WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
+        let (config, diff, ledger, overlay) =
+            (base_config(), WorldDiff::default(), Default::default(), Default::default());
+        let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        ReviewJudgement.reconcile(&view).len()
+    };
+    let failed = HeadCi::Other("failed".to_owned());
+
+    // Execute
+    let judgements = [
+        judged(ForgeKind::GitLab, failed.clone()),
+        judged(ForgeKind::GitHub, failed),
+        judged(ForgeKind::GitHub, HeadCi::Passed),
+    ];
+
+    // Assert
+    assert_eq!(judgements, [1, 0, 1]);
+}
+
+#[test]
+fn a_stored_verdict_is_posted_again_unless_the_forge_shows_its_outcome_and_description() {
+    // Setup
+    let verdict = |state: &str, description: &str| StatusVerdict {
+        state: state.to_owned(),
+        description: description.to_owned(),
+        source: StatusSource::Ledger,
+    };
+    let asked = |stored: StatusVerdict, posted: Option<StatusVerdict>, release: Option<HoldRelease>| {
+        let pr = OpenPullRequest {
+            review_triage: Some(stored),
+            ci: HeadCi::Passed,
+            ..open_pr(12, "egregore/issue-1", "main")
+        };
+        let project = ProjectWorld {
+            review_runs: ReviewRuns::Daemon,
+            head_reviews: Observed::Fresh(BTreeMap::from([(12, HeadReview { posted, release })])),
+            ..project_with(repo("acme/app"), vec![pr], Observed::Skipped)
+        };
+        let snapshot =
+            WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
+        let (config, diff, ledger, overlay) =
+            (base_config(), WorldDiff::default(), Default::default(), Default::default());
+        let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        ReviewJudgement.reconcile(&view)
+    };
+    let held = || verdict("failure", "Held");
+    let post = |stored| vec![Intent::post_review_verdict(repo("acme/app"), 12, "sha-12".to_owned(), stored)];
+
+    // Execute
+    let never_posted = asked(held(), None, None);
+    let shown_in_gitlabs_word = asked(held(), Some(verdict("failed", "Held")), None);
+    let another_reason = asked(held(), Some(verdict("failure", "CI has not passed")), None);
+    let another_outcome = asked(held(), Some(verdict("success", "Held")), None);
+    let passed_after_approval =
+        asked(verdict("success", "Approved"), Some(verdict("success", "Approved")), Some(HoldRelease::Approved));
+
+    // Assert
+    assert_eq!(never_posted, post(held()));
+    assert_eq!(shown_in_gitlabs_word, []);
+    assert_eq!(another_reason, post(held()));
+    assert_eq!(another_outcome, post(held()));
+    assert_eq!(passed_after_approval, []);
+}
+
+#[test]
+fn a_head_the_daemon_failed_to_judge_goes_behind_the_others_and_the_oldest_failure_comes_first() {
+    // Setup
+    let app = repo("acme/app");
+    let prs: Vec<_> = [7, 8, 9]
+        .map(|number| OpenPullRequest { ci: HeadCi::Passed, ..open_pr(number, "egregore/issue-1", "main") })
+        .into();
+    let unjudged = HeadReview { posted: None, release: None };
+    let project = ProjectWorld {
+        review_runs: ReviewRuns::Daemon,
+        head_reviews: Observed::Fresh(prs.iter().map(|pr| (pr.number, unjudged.clone())).collect()),
+        ..project_with(app.clone(), prs.clone(), Observed::Skipped)
+    };
+    let snapshot =
+        WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
+    let judged_after = |failures: &[(usize, u64)]| {
+        let failed = |&(index, at): &(usize, u64)| ((app.clone(), prs[index].number, prs[index].head_sha.clone()), at);
+        let ledger =
+            LedgerSnapshot { failed_judgements: failures.iter().map(failed).collect(), ..LedgerSnapshot::default() };
+        let (config, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+        let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents = ReviewJudgement.reconcile(&view);
+        intents
+            .into_iter()
+            .filter_map(
+                |intent| if let Effect::JudgeReview { pr_number, .. } = intent.effect { Some(pr_number) } else { None },
+            )
+            .collect::<Vec<_>>()
+    };
+
+    // Execute
+    let judged = [judged_after(&[]), judged_after(&[(0, 900)]), judged_after(&[(0, 900), (1, 800), (2, 850)])];
+
+    // Assert
+    assert_eq!(judged, [[7], [8], [8]]);
 }
 
 fn letter(subject: &str, about: &str, text: &str) -> Letter {

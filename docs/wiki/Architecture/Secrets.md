@@ -62,7 +62,7 @@ After every project connects, the daemon listens on `$XDG_RUNTIME_DIR/egregore/b
 
 The socket answers for the `identity` and `[github_app]` in force when a client asks, so it follows a machine config that a looping daemon reloads (see [[run#Machine config changes]]). A change to `secrets.env` still needs a restart, because the daemon reads that file once.
 
-A client sends one line and reads one line back. The request is `github`, `linear`, `gitlab`, `ready`, `warnings`, or `build`. The answer is `ok <value>` or `err <reason>`. For `build`, the value is the modification time in Unix seconds and the path of the executable the daemon started from, as they were at startup, such as `1796600000 /home/me/.cargo/bin/egregore`. For `github`, `linear`, and `gitlab`, the value is the credential for the machine's identity: an App installation token or the operator's token, a Linear `Authorization` header value, or the GitLab token. The daemon never sends `TYPESAFE_API_KEY`, `RESEND_API_KEY`, the Linear client secret, or the App's private key.
+A client sends one line and reads one line back. The request is `github`, `linear`, `gitlab`, `ready`, `warnings`, or `build`. The answer is `ok <value>` or `err <reason>`. For `build`, the value is the modification time in Unix seconds and the path of the executable the daemon started from, as they were at startup, such as `1796600000 /home/me/.cargo/bin/egregore`. For `github`, `linear`, and `gitlab`, the value is the credential for the machine's identity: [[token#The token of an agent|an App installation token that cannot post a commit status]] or the operator's token, a Linear `Authorization` header value, or the GitLab token. The daemon never sends `TYPESAFE_API_KEY`, `RESEND_API_KEY`, the Linear client secret, or the App's private key.
 
 `egregore token` and every other Egregore command ask the socket first. When no daemon answers, the command reads the secrets it needs itself. `broker.sock` stays separate from the Cap'n Proto RPC sockets (`divining.sock`, `swarm.sock`, and `factory.sock`) so credential issuance has no Cap'n Proto parser in its code path. See [[Capabilities and IPC]].
 
@@ -83,6 +83,8 @@ A credential that a configured project cannot run without, such as the Linear cr
 ## Limits
 
 The directory mode is the socket's only access control. Any process that runs as the operator's user can ask the socket for a credential, and it can also read the secrets file and the App's private key. Agents run as the operator's user. The [[Secret guard]] refuses the commands that print a credential, but it does not refuse a file read.
+
+Only an App token can be narrowed. With `identity = "operator"`, and on GitLab and Forgejo under either identity, an agent holds a token that can post a `Review triage` status. The daemon merges only on the verdict it stored (see [[triage review#Where it runs]]), so such a status merges nothing by itself, but a person or a forge rule can take it for a real one.
 
 ## See also
 

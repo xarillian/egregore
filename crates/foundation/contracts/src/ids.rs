@@ -39,6 +39,12 @@ impl RepoId {
         Ok(Self { owner: owner.to_owned(), name: name.to_owned() })
     }
 
+    /// Returns the slug as one folder name, such as `owner__repo`.
+    #[must_use]
+    pub fn folder_name(&self) -> String {
+        self.to_string().replace('/', "__")
+    }
+
     /// Parses the repository slug out of a git remote URL such as `https://host/owner/repo.git` or
     /// `git@host:group/repo.git`.
     ///
@@ -195,6 +201,18 @@ impl fmt::Display for Cursor {
 #[cfg(test)]
 mod tests {
     use super::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
+
+    #[test]
+    fn a_nested_slug_gives_one_folder_name() {
+        // Setup
+        let nested = RepoId::parse("acme/platform/payments").expect("slug");
+
+        // Execute
+        let folder = nested.folder_name();
+
+        // Assert
+        assert_eq!(folder, "acme__platform__payments");
+    }
 
     #[test]
     fn repo_id_parses_valid_slug_and_rejects_malformed_ones() {

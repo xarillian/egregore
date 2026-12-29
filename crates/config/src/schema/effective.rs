@@ -2,12 +2,13 @@
 //! leaves in place. `egregore config show` prints them.
 
 use std::ops::Range;
+use std::path::Path;
 
 use egregore_contracts::ContextLimit;
 use toml_edit::{Document, Item, TableLike};
 
 use super::{KeyDoc, NAME, keys};
-use crate::config::ManifestDefaults;
+use crate::config::{ForgeKind, ManifestDefaults, ReviewRuns};
 use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
@@ -31,6 +32,8 @@ pub enum Source {
     Line(usize),
     /// The manifest leaves it out, and inherits it from this 1-based line of the machine config's `[defaults]`.
     Defaults(usize),
+    /// The manifest leaves it out, and the review workflow in its checkout decides it.
+    ReviewWorkflow,
     /// The file leaves it out, and egregore uses its default.
     Default,
 }
@@ -93,6 +96,30 @@ pub fn layered_fields(text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
         machine: parse_document(machine)?,
     };
     walk_fields(ConfigFile::Manifest, text, Some(&inherited))
+}
+
+/// Returns the [`layered_fields`] of the manifest `text` at `path`, with `review.runs` as the checkout that holds the
+/// manifest decides it.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] as [`layered_fields`] does, and when the checkout's CI file cannot be read.
+pub fn checkout_fields(path: &Path, text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
+    let mut fields = layered_fields(text, machine)?;
+    let own = |field: &Field| matches!(field.setting.source, Source::Line(_));
+    let forge = fields.iter().find(|field| field.setting.key == "forge.kind").map(Field::text);
+    let forge = [ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Forgejo]
+        .into_iter()
+        .find(|kind| Some(kind.as_str()) == forge.as_deref())
+        .unwrap_or_default();
+    let runs = fields.iter_mut().find(|field| field.setting.key == "review.runs").filter(|field| !own(field));
+    if let (Some(runs), Some(checkout)) = (runs, path.parent().and_then(Path::parent))
+        && forge.has_review_workflow(checkout)?
+    {
+        runs.setting.value = format!("{:?}", ReviewRuns::Ci.as_str());
+        runs.setting.source = Source::ReviewWorkflow;
+    }
+    Ok(fields)
 }
 
 fn walk_fields(file: ConfigFile, text: &str, inherited: Option<&Inherited<'_>>) -> Result<Vec<Field>> {

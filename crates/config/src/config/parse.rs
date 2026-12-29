@@ -158,6 +158,9 @@ struct RawClassifierConfig {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawReviewConfig {
+    /// Where review triage runs: in the `daemon` on this machine, or in a `ci` workflow of the repository. A project that has the review workflow and does not set this key uses `ci`, whatever the machine's default is.
+    #[schemars(extend("default" = "daemon"))]
+    runs: Option<ReviewRuns>,
     // Wider than `usize` so a negative or oversized value reaches `parse_max_diff_lines`, which names the key.
     /// Code lines a change may add or remove before review triage holds it. Zero turns the size hold off.
     #[schemars(extend("default" = DEFAULT_MAX_DIFF_LINES))]
@@ -313,7 +316,7 @@ impl ProjectConfig {
     ///
     /// Returns [`Error::Config`] if the file cannot be read or fails validation.
     pub fn load_from_repo(repo_path: &Path) -> Result<Self> {
-        Self::parse(&read_manifest(repo_path)?)
+        Self::layered_in(repo_path, &read_manifest(repo_path)?, &ManifestDefaults::default())
     }
 
     /// Loads `.agents/egregore.toml` from `repo_path` over `defaults`.
@@ -322,7 +325,7 @@ impl ProjectConfig {
     ///
     /// Returns [`Error::Config`] if the file cannot be read or fails validation on its own.
     pub fn load_layered(repo_path: &Path, defaults: &ManifestDefaults) -> Result<Self> {
-        Self::layered(&read_manifest(repo_path)?, defaults)
+        Self::layered_in(repo_path, &read_manifest(repo_path)?, defaults)
     }
 
     /// Loads as [`Self::load_layered`] does, treating an absent manifest as an empty one.
@@ -334,8 +337,20 @@ impl ProjectConfig {
         if Self::manifest_path(repo_path).is_file() {
             Self::load_layered(repo_path, defaults)
         } else {
-            Self::layered("", defaults)
+            Self::layered_in(repo_path, "", defaults)
         }
+    }
+
+    /// Parses as [`Self::layered`] does, and leaves review triage in CI when the checkout at `repo_path` holds a review
+    /// workflow and its manifest does not say where triage runs.
+    fn layered_in(repo_path: &Path, toml_str: &str, defaults: &ManifestDefaults) -> Result<Self> {
+        let mut config = Self::layered(toml_str, defaults)?;
+        let own: RawProjectConfig = toml::from_str(toml_str).map_err(|err| invalid_manifest(&err))?;
+        let own_runs = own.review.and_then(|review| review.runs);
+        if own_runs.is_none() && config.forge.kind.has_review_workflow(repo_path)? {
+            config.review.runs = ReviewRuns::Ci;
+        }
+        Ok(config)
     }
 
     /// Parses the manifest `toml_str`, taking each key it leaves out from `defaults`.
@@ -629,6 +644,7 @@ fn parse_review(raw: Option<RawReviewConfig>, labels: &LabelNames) -> Result<Rev
         None => ProbabilityFloor::default(),
     };
     Ok(ReviewConfig {
+        runs: r.runs.unwrap_or_default(),
         max_diff_lines,
         size_exclude: r.size_exclude.unwrap_or_else(default_size_exclude),
         min_probability,

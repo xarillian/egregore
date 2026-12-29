@@ -1,5 +1,5 @@
-// The sidebar of a layout with pages: search, the pages mods add, the spaces,
-// the running agents, and settings. Folded, it shows each one's icon alone.
+// The sidebar of a layout with pages: search, the pages mods add, the spaces, each
+// harness's use, the running agents, and settings. Folded, it shows each one's icon alone.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { pages } from "egregore";
@@ -7,6 +7,7 @@ import { agents, checking, focused, layout, nextCommand, panes, run, setAgentOrd
 import { icon, iconButton, openMachines, paletteHint, stopPress } from "./menus.js";
 import { current, shownName, spaceMark, SpaceList } from "./spaces.js";
 import { findNode, toggleSidebar } from "./sidebar.js";
+import { UsageRows } from "./usage.js";
 import { workRows } from "./work.js";
 
 // The window buttons sit over the sidebar's top where the layout draws the title bar.
@@ -70,6 +71,7 @@ export class PagesSidebar {
     this.part = part;
     if (part !== "lists") return;
     this.spaces = new PageSpaceList(cx, persist);
+    this.usage = new UsageRows();
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
     this.items = [];
@@ -234,6 +236,12 @@ export class PagesSidebar {
     }
   }
 
+  usageRows(children, t, folded) {
+    const rows = this.usage.list(t, folded, id => filled(row(id, folded), t));
+    if (!folded && rows.length) children.push(this.heading(t, "Usage"));
+    for (const { key, element, act } of rows) this.addStop(children, key, this.ringed(element, t, key), act);
+  }
+
   children(t, folded) {
     // Each read copies its whole list, so one render takes one of each.
     const listed = { pages: pages(), panes: panes(), spaces: spaces() };
@@ -249,6 +257,7 @@ export class PagesSidebar {
       this.addStop(children, "add-space", this.heading(t, "Spaces").child(this.ringed(plus, t, "add-space")), add);
     }
     this.spaceRows(children, t, folded, listed);
+    this.usageRows(children, t, folded);
     if (!folded && work.length) children.push(this.heading(t, "Agents"));
     for (const agent of work) this.addAgent(children, t, agent, folded);
     return children;

@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{FINGERPRINT_LABEL, LedgerSnapshot, LintRequirement, Observed, ProjectWorld, WorldSnapshot};
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, TrackerKind, TriageOnFail};
 use crate::daemon::comment_handover::branch_issue;
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::ports::{
-    Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, StatusVerdict,
+    Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, StatusSource,
+    StatusVerdict,
 };
 
 /// Returns a GitHub project with a green default branch, no work, no merges, and no lints.
@@ -34,6 +35,8 @@ pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
         stacked_prs: Observed::Skipped,
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
+        review_runs: ReviewRuns::Ci,
+        head_reviews: Observed::Skipped,
         triage_statuses: Observed::Skipped,
         lints: LintRequirement::NotRequired,
         lint_reports: Observed::Fresh(BTreeMap::new()),
@@ -66,7 +69,7 @@ pub(crate) fn ci_verdict(state: &str, description: &str) -> StatusVerdict {
     StatusVerdict {
         state: state.to_owned(),
         description: description.to_owned(),
-        creator: Some("github-actions[bot]".to_owned()),
+        source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
     }
 }
 

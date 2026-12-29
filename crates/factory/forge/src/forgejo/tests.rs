@@ -1,5 +1,6 @@
 //! Unit tests for the Forgejo adapter's payload mappings.
 
+use egregore_factory_rules::ports::CheckSource;
 use egregore_factory_rules::ports::{CommentTarget, Mergeability};
 
 use super::ForgejoAdapter;
@@ -477,10 +478,17 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     adapter.dispatch_review_triage(7, "sha-head", "main").expect("dispatch");
     let rulesets = adapter.branch_rulesets("main").expect("rulesets");
     adapter
-        .add_merge_rule(rulesets[0].id, &RequiredCheck { context: "egregore/review-triage".to_owned(), ci_only: true })
+        .add_merge_rule(
+            rulesets[0].id,
+            &RequiredCheck { context: "egregore/review-triage".to_owned(), source: CheckSource::ForgeCi },
+        )
         .expect("add rule");
     let created_rule = adapter
-        .create_merge_rule("r", "dev", &RequiredCheck { context: "egregore/review-triage".to_owned(), ci_only: true })
+        .create_merge_rule(
+            "r",
+            "dev",
+            &RequiredCheck { context: "egregore/review-triage".to_owned(), source: CheckSource::ForgeCi },
+        )
         .expect("create rule");
     let secrets = adapter.environment_secret_names("prod").expect("secrets");
     let auto_merge_err = adapter.disable_auto_merge("7");

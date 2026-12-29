@@ -168,7 +168,53 @@ interface IssueDesk {
   stopAsked @3 () -> (asked :Bool);
 }
 
+enum LimitWindow {
+  fiveHour @0;
+  week @1;
+  spend @2;
+}
+
+struct AllowanceLimit {
+  window @0 :LimitWindow;
+  hasGroup @1 :Bool;
+  group @2 :Text;
+  usedPercent @3 :UInt32;
+  hasResetsAt @4 :Bool;
+  resetsAt @5 :UInt64;
+}
+
+struct HarnessCooldown {
+  hasModel @0 :Bool;
+  model @1 :Text;
+  until @2 :UInt64;
+}
+
+struct RoleTokens {
+  role @0 :Text;
+  hasArchon @1 :Bool;
+  archon @2 :Text;
+  output @3 :UInt64;
+}
+
+struct HarnessUsage {
+  id @0 :Text;
+  limits @1 :List(AllowanceLimit);
+  cooldowns @2 :List(HarnessCooldown);
+  tokens @3 :List(RoleTokens);
+}
+
+# How much of each harness's allowance is used, from what the daemon last read.
+interface UsageViewer {
+  usage @0 () -> (harnesses :List(HarnessUsage));
+}
+
+# Takes the limits that the Claude Code session of one agent shows.
+interface UsageDesk {
+  report @0 (limits :List(AllowanceLimit)) -> ();
+}
+
 interface FactoryService {
   graphViewer @0 () -> (viewer :GraphViewer);
   workViewer @1 () -> (viewer :WorkViewer);
+  usageViewer @2 () -> (viewer :UsageViewer);
 }
