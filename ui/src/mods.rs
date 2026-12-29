@@ -1081,8 +1081,8 @@ pub fn publish_focused(mut v: Value) -> bool {
 struct LiveReads {
     /// The revision of each value a copy read, as of its last refresh.
     seen: HashMap<&'static str, u64>,
-    /// The ids `thread(id)` was called with.
-    threads: BTreeSet<String>,
+    /// What the copy asked the daemon for.
+    asked: BTreeSet<daemon::Key>,
 }
 
 impl LiveReads {
@@ -1165,28 +1165,26 @@ fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::K
             REVISIONS.with_borrow(|r| reads.borrow_mut().record(key.function(), r));
             let last = daemon::last(&key);
             // Ask after the read, which starts the reader.
-            if let daemon::Key::Thread(id) = key
-                && reads.borrow_mut().threads.insert(id)
-            {
-                want_read_threads();
+            if reads.borrow_mut().asked.insert(key) {
+                want_what_copies_read();
             }
             last
         }
     }
 }
 
-/// Has the daemon read for the threads of the loaded copies, and no others.
-fn want_read_threads() {
-    let ids = LIVE_READS.with_borrow(|copies| {
-        copies.values().filter_map(Weak::upgrade).flat_map(|reads| reads.borrow().threads.clone()).collect()
+/// Has the daemon read what the loaded copies asked for, and nothing else.
+fn want_what_copies_read() {
+    let keys = LIVE_READS.with_borrow(|copies| {
+        copies.values().filter_map(Weak::upgrade).flat_map(|reads| reads.borrow().asked.clone()).collect()
     });
-    daemon::want(ids);
+    daemon::want(keys);
 }
 
 /// Drops what an unloaded copy read.
 pub(crate) fn forget_reads(copy: u64) {
     if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
-        want_read_threads();
+        want_what_copies_read();
     }
 }
 
