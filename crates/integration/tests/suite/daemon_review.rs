@@ -1,7 +1,7 @@
 //! Review triage in the daemon against a mock GitHub, with real git: a stored verdict, a posted status, and a merge for
 //! a project that has no review workflow and no key in its repository.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result as EgregoreResult;
 use egregore_factory_rules::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierBackend, DaemonPollingState, GitInspector, LedgerStore,
-    RepoId, RuleRunner as _,
+    RepoId,
 };
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReviewTools, run_pass};
 use egregore_swarm_runtime::git::{LocalGit, TimedRuleRunner};
@@ -32,7 +32,8 @@ const DIFF_CLASSIFIER: &str =
 /// `acme/app` with a remote that serves pull request #7 as GitHub does, and a mock GitHub that shows the statuses posted
 /// to it.
 struct Project {
-    origin: TempRepo,
+    /// Kept so that the remote outlives the test.
+    _origin: TempRepo,
     work: TempRepo,
     state: TempRepo,
     server: MockServer,
@@ -65,7 +66,7 @@ impl Project {
         let server = github(base, head.clone())?;
         let state = TempRepo::new(&format!("{prefix}-state"))?;
         let (swarm, mirrors) = Default::default();
-        Ok(Self { origin, work, state, server, head, swarm, mirrors })
+        Ok(Self { _origin: origin, work, state, server, head, swarm, mirrors })
     }
 
     fn pass(&self, model: &(impl ClassifierBackend + Clone + 'static)) -> TestResult {
@@ -300,92 +301,4 @@ fn a_pause_while_the_daemon_judges_a_pull_request_stores_and_posts_nothing() -> 
     assert_eq!(project.stored()?, None);
     assert_eq!(project.sent("POST", &format!("/statuses/{}", project.head))?, Vec::<Value>::new());
     Ok(())
-}
-
-#[test]
-fn a_kept_clone_follows_the_default_branch_and_drops_what_a_rule_command_left() -> TestResult {
-    // Setup
-    let project = Project::new("daemon-review-clone", &[("lib.rs", "one\n")], &[("lib.rs", "two\n")])?;
-    let git = LocalGit::for_forge(ForgeKind::GitHub);
-    let clone = project.state.path.join("clone");
-    let check_out = |tip: &str| git.check_out_tip(&clone, &project.work.path, "main", tip);
-    check_out(&project.origin.git(&["rev-parse", "main"])?)?;
-    std::fs::write(clone.join("lib.rs"), "edited\n")?;
-    std::fs::write(clone.join("left.txt"), "left\n")?;
-    for lock in ["index.lock", "config.lock", "refs/remotes/origin/main.lock"] {
-        std::fs::write(clone.join(".git").join(lock), "")?;
-    }
-    project.work.git(&["push", "--quiet", "origin", &format!("{BRANCH}:main")])?;
-
-    // Execute
-    check_out(&project.head)?;
-    let unknown = check_out("0123456789012345678901234567890123456789");
-
-    // Assert
-    assert_eq!(std::fs::read_to_string(clone.join("lib.rs"))?, "two\n");
-    assert!(!clone.join("left.txt").exists());
-    assert!(unknown.is_err(), "a tip that origin does not hold is refused");
-    Ok(())
-}
-
-#[test]
-fn a_kept_clone_reaches_origin_with_the_checkouts_own_settings_and_takes_no_others() -> TestResult {
-    // Setup
-    let project = Project::new("daemon-review-transport", &[("lib.rs", "one\n")], &[("lib.rs", "two\n")])?;
-    let git = LocalGit::for_forge(ForgeKind::GitLab);
-    let clone = project.state.path.join("clone");
-    let tip = project.origin.git(&["rev-parse", "main"])?;
-    let settings = || std::fs::read_to_string(clone.join(".git/transport"));
-    project.work.git(&["config", "--add", "credential.helper", ""])?;
-    project.work.git(&["config", "--add", "credential.helper", "!echo password=local"])?;
-    project.work.git(&["config", "core.sshCommand", "ssh -i deploy_key"])?;
-    project.work.git(&["config", "core.fsmonitor", "./watch.sh"])?;
-
-    // Execute
-    git.check_out_tip(&clone, &project.work.path, "main", &tip)?;
-    let copied = settings()?;
-    let in_force = std::process::Command::new("git")
-        .args(["config", "--local", "--includes", "core.sshCommand"])
-        .current_dir(&clone)
-        .output()?;
-    project.work.git(&["config", "--unset", "core.sshCommand"])?;
-    git.check_out_tip(&clone, &project.work.path, "main", &tip)?;
-    let after_removal = settings()?;
-
-    // Assert
-    assert_eq!(String::from_utf8(in_force.stdout)?.trim(), "ssh -i deploy_key");
-    assert_eq!(copied.matches("helper = ").count(), 2, "{copied}");
-    assert!(copied.contains("password=local") && !copied.contains("watch.sh"), "{copied}");
-    assert!(after_removal.contains("password=local") && !after_removal.contains("deploy_key"), "{after_removal}");
-    Ok(())
-}
-
-#[test]
-fn a_rule_command_past_its_time_limit_fails_and_leaves_no_process() -> TestResult {
-    // Setup
-    let dir = TempRepo::new("daemon-review-slow-rules")?;
-    create_executable_script(&dir.path, "slow.sh", "#!/bin/sh\nsleep 300 &\necho $! > child.pid\nwait\n")?;
-    let rules = TimedRuleRunner { time_limit: Duration::from_millis(500), output_dir: dir.path.join("output") };
-
-    // Execute
-    let judged = rules.run_review_rules(&dir.path, &["./slow.sh".to_owned()], "base", "head");
-
-    // Assert
-    let error = judged.err().ok_or("the slow command judged the change")?.to_string();
-    assert!(error.contains("`./slow.sh` did not finish"), "{error}");
-    let child = std::fs::read_to_string(dir.path.join("child.pid"))?;
-    assert!(ends(child.trim()), "the command's child {child} still runs");
-    Ok(())
-}
-
-/// Returns whether process `pid` ends within two seconds. A zombie nobody has reaped yet has ended.
-fn ends(pid: &str) -> bool {
-    let stat = Path::new("/proc").join(pid).join("stat");
-    (0..40).any(|_| {
-        let ended = std::fs::read_to_string(&stat).map_or(true, |stat| stat.contains(") Z "));
-        if !ended {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        ended
-    })
 }

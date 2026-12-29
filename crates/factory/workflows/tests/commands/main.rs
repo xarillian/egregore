@@ -2,6 +2,7 @@
 
 mod doctor;
 mod fixtures;
+mod merge_rule;
 mod snags;
 mod triage_lints;
 mod triage_review;
