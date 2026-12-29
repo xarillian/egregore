@@ -20,13 +20,11 @@ use egregore_contracts::{Controller, LogRecord, LogTone, Rested, SleepInhibitor,
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::aeon::{is_aeon_terminal, is_daemon_terminal};
-use egregore_factory_rules::config::{ClassifierBackendKind, ProjectConfig};
+use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
-use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, GitInspector, HarnessLauncher as _, LedgerStore as _, RepoId};
-use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
@@ -59,7 +57,7 @@ use egregore_swarm_store::SwarmStore;
 use oneironautics::log::default_db_path;
 
 use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
-use crate::credentials::{LocalCredentials, missing_secret, secret, secrets_file, serve_credentials};
+use crate::credentials::{LocalCredentials, secret, secrets_file, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, FactoryReadings, InterfaceErrors, LoopErrors, Paths, Steps, feed,
@@ -68,6 +66,7 @@ use crate::interface::{
 use crate::issue_command::command_log;
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
 use crate::memory_stops::MemoryStopWatcher;
+use crate::needed_secrets::{needed_secrets, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
 use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner, SettleServices};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
@@ -75,8 +74,8 @@ use crate::rpc::call_if_live;
 use crate::usage_watcher::{UsageWatcher, logged_output};
 use crate::window::WindowLink;
 use crate::wiring::{
-    LoadedProject, build_local_git, connect_projects, daemon_config_path, digest_addresses, load_daemon_config,
-    load_runnable_projects, now_epoch_secs, open_ledger, resolve_ledger_path,
+    build_local_git, connect_projects, daemon_config_path, load_daemon_config, load_runnable_projects, now_epoch_secs,
+    open_ledger, resolve_ledger_path,
 };
 
 /// How long a project's `review_rules_cmd` may hold up a pass.
@@ -359,17 +358,22 @@ fn run_foreground(
     let mut startup = Steps::open(log, &daemon_cfg)?;
     startup.begin("config", "reading the config")?;
     startup.finish("config", &plural(daemon_cfg.projects.len(), "project configured", "projects configured"))?;
+    let scope = scope.settled()?;
+    let loaded = load_runnable_projects(&daemon_cfg, &scope)?;
+    let needs = needed_secrets(&daemon_cfg, &loaded);
     startup.begin("secrets", "reading secrets")?;
-    let mut warnings = startup.read_secrets()?;
+    let mut warnings = startup.read_secrets(&needs, &shutdown)?;
+    // `shutdown` catches Ctrl-C, so the question about a password manager ends in a skip. End the start here.
+    if shutdown.requested() {
+        return Ok(ExitCode::SUCCESS);
+    }
     let source = match secrets_file()? {
         Some(_) => "read from secrets.env",
         None => "no secrets.env, so only the environment and keyring",
     };
     startup.finish("secrets", source)?;
     startup.begin("projects", "connecting projects")?;
-    let scope = scope.settled()?;
-    let loaded = load_runnable_projects(&daemon_cfg, &scope)?;
-    warnings.extend(unset_optional_secrets(&daemon_cfg, &loaded, secret));
+    warnings.extend(unset_optional_secrets(&needs, secret));
     let names = loaded.iter().map(|project| project.repo.to_string()).collect::<Vec<_>>().join(", ");
     let owned = connect_projects(loaded, &daemon_cfg, ledger_path)?;
     startup.finish("projects", if names.is_empty() { "no projects to poll" } else { &names })?;
@@ -487,7 +491,13 @@ fn run_foreground(
         strata: strata.clone(),
         interface: (face == Face::Interface).then(|| sender.clone()),
     };
-    let reconnect = |repo: &RepoId, path: &Path, config| live.reconnect(repo, path, config);
+    let reconnect = |repo: &RepoId, path: &Path, config| {
+        let (project, warnings) = live.reconnect(repo, path, config)?;
+        for warning in &warnings {
+            log.record(&DaemonEvent::ManifestWarning { repo, warning })?;
+        }
+        Ok(project)
+    };
     let apply = |config: &DaemonConfig, running: &[&OwnedProject]| live.apply(config, running);
     let mut projects = MachineRoster::new(
         daemon_config_path(config_path)?,
@@ -940,67 +950,17 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// Returns a warning for each secret a configured feature needs but cannot get, naming what goes without it. These
-/// secrets are optional. The daemon runs without them, so the operator sets only the ones their machine uses.
-pub(crate) fn unset_optional_secrets(
-    daemon_cfg: &DaemonConfig,
-    projects: &[LoadedProject],
-    look_up: impl Fn(Secret) -> Result<Option<String>>,
-) -> Vec<String> {
-    let mut wanted: Vec<(Secret, String)> = Vec::new();
-    if daemon_cfg.digest.enabled && digest_addresses(Some(daemon_cfg), None, None).0.is_some() {
-        wanted.push((Secret::ResendApiKey, "[digest] has a recipient, but no digest is emailed".to_owned()));
-    }
-    for project in projects.iter().filter(|project| triages_with_jev(daemon_cfg, project)) {
-        wanted.push((Secret::TypesafeApiKey, format!("{} triages with Jev, which will fail", project.repo)));
-    }
-    wanted
-        .into_iter()
-        .filter_map(|(wanted, without)| match look_up(wanted) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(format!("{without}: {}", missing_secret(wanted))),
-            Err(err) => Some(format!("{without}: {err}")),
-        })
-        .collect()
-}
-
-fn triages_with_jev(daemon_cfg: &DaemonConfig, project: &LoadedProject) -> bool {
-    let choice = choose_decision_model(None, &project.config.classifier, daemon_cfg.decision.as_ref());
-    matches!(choice, Ok(DecisionChoice::Classifier(classifier)) if classifier.backend == ClassifierBackendKind::Jev)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
 
     use egregore_factory_ledger::SqliteLedger;
-    use egregore_factory_rules::config::ProjectConfig;
-    use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::error::{Error, Result};
-    use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _, RepoId};
-    use egregore_factory_rules::secrets::Secret;
+    use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
 
-    use super::{await_interface, stand_by_from_start, unset_optional_secrets};
-    use crate::wiring::LoadedProject;
-
-    fn machine(toml: &str) -> DaemonConfig {
-        DaemonConfig::parse(toml).expect("machine config parses")
-    }
-
-    fn project(manifest: &str) -> LoadedProject {
-        LoadedProject {
-            repo: RepoId::parse("acme/widgets").expect("repo"),
-            path: PathBuf::from("/tmp/widgets"),
-            config: ProjectConfig::parse(&format!("default_branch = \"main\"\n{manifest}")).expect("manifest parses"),
-        }
-    }
-
-    fn only(held: &'static [Secret]) -> impl Fn(Secret) -> Result<Option<String>> {
-        move |secret| Ok(held.contains(&secret).then(|| "value".to_owned()))
-    }
+    use super::{await_interface, stand_by_from_start};
 
     #[test]
     fn starting_in_standby_keeps_a_stopped_factory_stopped_and_pauses_any_other() {
@@ -1018,67 +978,6 @@ mod tests {
         // Assert
         let expected = [DaemonPollingState::Stopped, DaemonPollingState::Paused, DaemonPollingState::Paused];
         assert_eq!(started, expected);
-    }
-
-    #[test]
-    fn a_feature_the_machine_does_not_use_needs_no_secret() {
-        // Setup
-        let cfg = machine("");
-        let projects = [project("\n[classifier]\nbackend = \"harness\"\n")];
-
-        // Execute
-        let warnings = unset_optional_secrets(&cfg, &projects, only(&[]));
-
-        // Assert
-        assert!(warnings.is_empty(), "{warnings:?}");
-    }
-
-    #[test]
-    fn each_configured_feature_without_its_secret_is_named_in_one_warning() {
-        // Setup
-        let cfg = machine("[digest]\nto = \"me@example.com\"\n");
-        let projects = [project("")];
-
-        // Execute
-        let warnings = unset_optional_secrets(&cfg, &projects, only(&[]));
-
-        // Assert
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
-        assert!(
-            warnings[0].starts_with("[digest] has a recipient, but no digest is emailed: RESEND_API_KEY is not set"),
-            "{warnings:?}"
-        );
-        assert!(
-            warnings[1].starts_with("acme/widgets triages with Jev, which will fail: TYPESAFE_API_KEY is not set"),
-            "{warnings:?}"
-        );
-    }
-
-    #[test]
-    fn a_digest_that_is_turned_off_needs_no_resend_key() {
-        // Setup
-        let cfg = machine("[digest]\nenabled = false\nto = \"me@example.com\"\n");
-
-        // Execute
-        let warnings = unset_optional_secrets(&cfg, &[], only(&[]));
-
-        // Assert
-        assert!(warnings.is_empty(), "{warnings:?}");
-    }
-
-    #[test]
-    fn a_secret_that_cannot_be_read_is_a_warning_too() {
-        // Setup
-        let cfg = machine("[digest]\nto = \"me@example.com\"\n");
-
-        // Execute
-        let warnings = unset_optional_secrets(&cfg, &[], |_| Err(Error::Config("the keyring is locked".to_owned())));
-
-        // Assert
-        assert_eq!(
-            warnings,
-            ["[digest] has a recipient, but no digest is emailed: Configuration error: the keyring is locked"]
-        );
     }
 
     #[test]

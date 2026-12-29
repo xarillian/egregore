@@ -24,6 +24,7 @@ mod live_machine;
 #[cfg(test)]
 mod logged_lines;
 mod memory_stops;
+mod needed_secrets;
 mod operator_bridge;
 mod persistent_runner;
 mod projects;

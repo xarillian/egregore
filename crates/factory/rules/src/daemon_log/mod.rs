@@ -357,6 +357,11 @@ pub enum DaemonEvent<'a> {
         manifest: &'a Path,
         error: &'a Error,
     },
+    /// A changed manifest is in force, but something it turns on cannot work.
+    ManifestWarning {
+        repo: &'a RepoId,
+        warning: &'a str,
+    },
     /// The machine config changed between passes, and the daemon now runs by it.
     MachineConfigReloaded {
         config: &'a Path,

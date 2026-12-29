@@ -36,6 +36,12 @@ impl Error {
     pub fn validation_reason(message: &str) -> &str {
         message.split_once(VALIDATION).map_or(message, |(_, reason)| reason)
     }
+
+    /// Returns what went wrong without the label of [`Error::Config`], for a message that quotes it.
+    #[must_use]
+    pub fn into_reason(self) -> String {
+        if let Self::Config(reason) = self { reason } else { self.to_string() }
+    }
 }
 
 impl fmt::Display for Error {
@@ -115,6 +121,17 @@ mod tests {
     use std::io;
 
     use super::Error;
+
+    #[test]
+    fn a_reason_drops_the_label_of_a_config_error_and_keeps_any_other_error_whole() {
+        // Execute
+        let config = Error::Config("bad key".to_owned()).into_reason();
+        let git = Error::Git("dirty".to_owned()).into_reason();
+
+        // Assert
+        assert_eq!(config, "bad key");
+        assert_eq!(git, "Git error: dirty");
+    }
 
     #[test]
     fn display_formats_every_error_variant() {
