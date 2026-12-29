@@ -1,16 +1,16 @@
 //! `egregore lint`: judges the working tree's changes against `.agents/lints/`.
 
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
 
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
-use egregore_factory_workflows::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
+use egregore_factory_workflows::lint::{LintDeps, run_lints, unrun_lints_note};
 
-use crate::wiring::{build_local_git, decision_model, lint_fallback, report_could_not_run};
+use crate::wiring::{build_local_git, lint_fallback, lint_judge, report_could_not_run};
 
 #[derive(Args)]
 pub(crate) struct LintArgs {
@@ -30,28 +30,22 @@ pub(crate) struct LintArgs {
 }
 
 pub(crate) fn handle_lint(args: &LintArgs) -> ExitCode {
-    match run_lint_command(
-        args.base.as_deref(),
-        &args.repo_path,
-        args.decision_model.as_deref(),
-        args.config.as_deref(),
-    ) {
+    let config = match ProjectConfig::load_from_repo(&args.repo_path) {
+        Ok(config) => config,
+        Err(err) => return report_could_not_run(&format!("Error: {err}")),
+    };
+    match run_lint_command(&config, args) {
         Ok(code) => code,
-        Err(err) => report_could_not_run(&format!("Error: {err}\n{LINTS_JUDGED_IN_CI}")),
+        Err(err) => report_could_not_run(&format!("Error: {err}\n{}", unrun_lints_note(config.lint.run))),
     }
 }
 
-fn run_lint_command(
-    base: Option<&str>,
-    repo_path: &Path,
-    flag: Option<&str>,
-    machine_config: Option<&Path>,
-) -> Result<ExitCode> {
-    let config = ProjectConfig::load_from_repo(repo_path)?;
+fn run_lint_command(config: &ProjectConfig, args: &LintArgs) -> Result<ExitCode> {
     let git = build_local_git(config.forge.kind, None);
-    let connect = decision_model(flag, machine_config);
-    let fallback = lint_fallback(flag, machine_config);
-    let outcome = run_lints(&LintDeps { git: &git, connect: &connect, fallback: &fallback }, &config, repo_path, base)?;
+    let connect = lint_judge(args.decision_model.as_deref(), args.config.as_deref());
+    let fallback = lint_fallback(args.decision_model.as_deref(), args.config.as_deref());
+    let deps = LintDeps { git: &git, connect: &connect, fallback: &fallback };
+    let outcome = run_lints(&deps, config, &args.repo_path, args.base.as_deref())?;
     let mut out = io::stdout().lock();
     for line in outcome.lines() {
         writeln!(out, "{line}")?;

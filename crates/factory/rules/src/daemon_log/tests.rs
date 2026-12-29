@@ -323,6 +323,7 @@ fn a_failed_triage_run_names_its_error_its_link_and_the_status_it_left() {
     // Setup
     let app = app();
     let pr = OpenPullRequest {
+        lints: None,
         number: 151,
         approval: crate::ports::Approval::None,
         title: String::new(),

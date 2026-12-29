@@ -10,6 +10,9 @@ use crate::ports::{CommitMessage, ISSUE_SLUG_PREFIX, IssueEvent, IssueId, PrRevi
 /// Name of the review triage commit status and GitHub workflow.
 pub const REVIEW_TRIAGE: &str = "Review triage";
 
+/// Name of the workflow that runs review triage and the lints. Its runs judge a pull request rather than build it.
+pub const TRIAGE_WORKFLOW_NAME: &str = "Egregore";
+
 /// Maintainer sign-off that passes review triage immediately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignOff {

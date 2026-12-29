@@ -91,7 +91,7 @@ pub fn choose_decision_model(
     machine: Option<&DecisionConfig>,
 ) -> Result<DecisionChoice> {
     if project.backend == ClassifierBackendKind::Local {
-        let (name, model) = choose_local_model(flag, machine)?;
+        let (name, model) = local_model_for(project.table, flag, machine)?;
         return Ok(DecisionChoice::Local { name: name.to_owned(), model: model.clone() });
     }
     if let Some(name) = flag {
@@ -142,6 +142,18 @@ pub fn choose_local_model<'a>(
     flag: Option<&'a str>,
     machine: Option<&'a DecisionConfig>,
 ) -> Result<(&'a str, &'a LocalDecisionModel)> {
+    local_model_for("classifier", flag, machine)
+}
+
+/// Chooses the model as [`choose_local_model`] does, naming the manifest `table` whose backend is `local` in errors.
+fn local_model_for<'a>(
+    table: &str,
+    flag: Option<&'a str>,
+    machine: Option<&'a DecisionConfig>,
+) -> Result<(&'a str, &'a LocalDecisionModel)> {
+    let local_only = |problem: &str| {
+        Error::Config(format!("[{table}].backend = \"local\" runs only local decision models, but {problem}"))
+    };
     let Some(decision) = machine else {
         return Err(local_only("the machine config has no [decision] table"));
     };
@@ -158,10 +170,6 @@ pub fn choose_local_model<'a>(
         let known: Vec<&str> = decision.models.keys().map(String::as_str).collect();
         local_only(&format!("unknown local decision model `{name}`; local models: {}", known.join(", ")))
     })
-}
-
-fn local_only(problem: &str) -> Error {
-    Error::Config(format!("[classifier].backend = \"local\" runs only local decision models, but {problem}"))
 }
 
 fn choice_named(name: &str, project: &ClassifierConfig, machine: Option<&DecisionConfig>) -> Result<DecisionChoice> {

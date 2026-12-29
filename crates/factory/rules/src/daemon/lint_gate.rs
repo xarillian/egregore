@@ -1,0 +1,38 @@
+//! What a pull request head's `Lints` status means to the daemon: whether it lets the change merge, whether an agent
+//! repairs it, and whether it waits for the operator.
+
+use crate::config::ForgeKind;
+use crate::daemon::world::{LintRequirement, ProjectWorld};
+use crate::ports::{CommitStatus, OpenPullRequest};
+
+/// Returns whether the maintainer approved `pr`'s head, which clears its lints.
+#[must_use]
+pub fn maintainer_approved(pr: &OpenPullRequest, forge: ForgeKind, maintainer: &str) -> bool {
+    pr.approval.is_maintainer()
+        || pr
+            .review_triage
+            .as_ref()
+            .is_some_and(|v| v.is_maintainer_approval() && v.is_trusted_triage_status(forge, maintainer))
+}
+
+/// Returns `pr`'s `Lints` status when a trusted CI actor created it.
+fn trusted_lints<'a>(pr: &'a OpenPullRequest, forge: ForgeKind, maintainer: &str) -> Option<&'a CommitStatus> {
+    pr.lints.as_ref().filter(|status| status.verdict.is_trusted_triage_status(forge, maintainer))
+}
+
+/// Returns whether `pr`'s lints let it merge with no approval: a trusted `Lints` status passed, or none is posted and
+/// `requirement` waits for none.
+#[must_use]
+pub fn lints_passed(pr: &OpenPullRequest, forge: ForgeKind, maintainer: &str, requirement: LintRequirement) -> bool {
+    trusted_lints(pr, forge, maintainer)
+        .map_or(requirement == LintRequirement::NotRequired, |status| status.verdict.passed())
+}
+
+impl ProjectWorld {
+    /// Returns `pr`'s trusted `Lints` status when it did not pass and no approval of the head clears it.
+    #[must_use]
+    pub fn uncleared_lints<'a>(&self, pr: &'a OpenPullRequest) -> Option<&'a CommitStatus> {
+        trusted_lints(pr, self.forge, &self.maintainer)
+            .filter(|status| !status.verdict.passed() && !maintainer_approved(pr, self.forge, &self.maintainer))
+    }
+}

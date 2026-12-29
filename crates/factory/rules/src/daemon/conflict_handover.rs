@@ -120,6 +120,7 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair)
 
 #[cfg(test)]
 mod tests {
+    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -147,6 +148,7 @@ mod tests {
 
     fn conflicting() -> OpenPullRequest {
         OpenPullRequest {
+            lints: None,
             number: 7,
             approval: crate::ports::Approval::None,
             title: "Fix 7".to_owned(),
@@ -173,6 +175,8 @@ mod tests {
             fingerprint: None,
         };
         ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             repo: repo(),
             spec_enabled: false,
             ci: crate::config::CiConfig::default(),

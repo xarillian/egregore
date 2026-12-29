@@ -30,7 +30,7 @@ use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
 use super::listing::entry;
-use crate::wiring::{decision_model, lint_fallback};
+use crate::wiring::{lint_fallback, lint_judge};
 
 #[derive(Subcommand)]
 pub(crate) enum HookAction {
@@ -414,7 +414,7 @@ fn hook_verdict(
         HookEvent::Preflight => {
             let body = file_or_field(file_arg, &payload, "body")?;
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
-            let connect = decision_model(None, None);
+            let connect = lint_judge(None, None);
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
             run_preflight(&directory, &body, branch, None, ModelAttribution::from_env(), &lints)?

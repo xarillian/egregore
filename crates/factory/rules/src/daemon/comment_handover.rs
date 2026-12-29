@@ -17,6 +17,7 @@ use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
 use crate::template::fill;
+use crate::triage::lints::is_lint_report;
 
 /// Returns the ledger key recording that `comment` on `repo` was handed over or skipped.
 ///
@@ -134,6 +135,8 @@ pub enum SkipReason {
     OwnComment,
     /// The pull request or issue carries no fingerprint, so it is not the factory's work.
     NotFactoryWork,
+    /// The comment is the report the `Lints` job keeps on the pull request, which CI repair hands over.
+    LintReport,
 }
 
 /// Returns the pull requests and issues whose comments the daemon reads.
@@ -264,7 +267,9 @@ fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (Vec<Intent>,
 }
 
 fn skip_reason(comment: &ForgeComment, marker: &AgentMarker) -> Option<SkipReason> {
-    if !comment.author_can_write {
+    if is_lint_report(&comment.body) {
+        Some(SkipReason::LintReport)
+    } else if !comment.author_can_write {
         Some(SkipReason::NoWriteAccess)
     } else if marker.marks(&comment.body) {
         Some(SkipReason::OwnComment)
@@ -357,6 +362,7 @@ pub(crate) fn branch_issue(branch: &str, issues: &[QueuedIssue], tracker: Tracke
 
 #[cfg(test)]
 mod tests {
+    use crate::daemon::world::LintRequirement;
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
@@ -398,6 +404,7 @@ mod tests {
 
     fn passing_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         OpenPullRequest {
+            lints: None,
             mergeable: Mergeability::Unknown,
             unresolved_threads: false,
             number,
@@ -452,6 +459,8 @@ mod tests {
 
     fn project(open_prs: Vec<OpenPullRequest>, checkouts: Vec<Checkout>, comments: Vec<ForgeComment>) -> ProjectWorld {
         ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
@@ -544,6 +553,7 @@ mod tests {
             Effect::MessageAgent { .. }
             | Effect::RemoveWorktree { .. }
             | Effect::RecordPause { .. }
+            | Effect::PostLintHold { .. }
             | Effect::LaunchAgent(_)
             | Effect::ClaimIssue { .. }
             | Effect::RemoveIssueLabels { .. }

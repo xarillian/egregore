@@ -60,7 +60,7 @@ struct Carried {
 /// Every removal, in the order `migrate` applies them. The keyed tables come first, because the aeon rewrite reads
 /// `[harnesses.<name>]`. Legacy `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and
 /// `[agents.demiurge]` renames before machine-path extraction so moved paths carry role `aeon`.
-const REMOVALS: [Removal; 24] = [
+const REMOVALS: [Removal; 25] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
@@ -85,6 +85,7 @@ const REMOVALS: [Removal; 24] = [
     mcp::EXCLUDE_MCP_SERVERS_MACHINE,
     mcp::EXCLUDE_MCP_SERVERS_MANIFEST,
     archon_limits::ARCHON_LIMITS,
+    manifest::LINT_MIN_PROBABILITY,
 ];
 
 /// Starts the first line that Taplo and Tombi read the file's schema URL from.

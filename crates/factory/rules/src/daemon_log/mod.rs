@@ -188,6 +188,11 @@ pub enum DaemonEvent<'a> {
         repo: &'a RepoId,
         failed_run_url: &'a str,
     },
+    LintHoldPosted {
+        repo: &'a RepoId,
+        pr_number: u64,
+        description: &'a str,
+    },
     IssueSkipped {
         repo: &'a RepoId,
         issue_id: &'a IssueId,

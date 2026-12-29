@@ -3,6 +3,7 @@
 mod conflict;
 mod daemon_loop;
 mod daemon_pass;
+mod lints;
 mod spec_reviews_pending;
 mod spec_stage;
 mod spec_store;

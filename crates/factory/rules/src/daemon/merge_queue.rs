@@ -8,23 +8,31 @@
 use crate::config::ForgeKind;
 use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
+use crate::daemon::lint_gate::{lints_passed, maintainer_approved};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
-use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
+use crate::daemon::world::{LintRequirement, MergeState, Observed, ProjectWorld, WorldView};
 use crate::ports::{Approval, BranchUpdate, HeadCi, MergeBasis, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 use crate::template::fill;
 
 /// Returns whether `pr` may merge into `default_branch` once its head is built on the tip: it targets the default
-/// branch, `Review triage` (created by a trusted CI actor) and CI both passed on its head, no review thread waits for
-/// an answer, and the forge reports that it merges cleanly.
+/// branch, `Review triage` (created by a trusted CI actor) and CI both passed on its head, its lints passed or the
+/// maintainer approved it, no review thread waits for an answer, and the forge reports that it merges cleanly.
 ///
 /// CI is checked apart from review triage because maintainer approval passes review triage without checking CI.
 #[must_use]
-pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind, maintainer: &str) -> bool {
+pub fn is_merge_candidate(
+    pr: &OpenPullRequest,
+    default_branch: &str,
+    forge: ForgeKind,
+    maintainer: &str,
+    lints: LintRequirement,
+) -> bool {
     let triaged =
-        pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_review_triage(forge, maintainer));
+        pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_triage_status(forge, maintainer));
     pr.base_ref == default_branch
         && (triaged || pr.approval.is_maintainer())
+        && (lints_passed(pr, forge, maintainer, lints) || maintainer_approved(pr, forge, maintainer))
         && pr.ci == HeadCi::Passed
         && !pr.unresolved_threads
         && pr.mergeable == Mergeability::Clean
@@ -115,12 +123,10 @@ fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
     let repo = project.repo.clone();
     let head_sha = next.head_sha.clone();
     if merge_state.current.contains(&next.number) {
-        let basis = if next.approval.is_maintainer() && !next.review_triage.as_ref().is_some_and(StatusVerdict::passed)
-        {
-            MergeBasis::MaintainerApproval
-        } else {
-            MergeBasis::ReviewTriage
-        };
+        let untriaged =
+            next.approval.is_maintainer() && !next.review_triage.as_ref().is_some_and(StatusVerdict::passed);
+        let unlinted = !lints_passed(next, project.forge, &project.maintainer, project.lints);
+        let basis = if untriaged || unlinted { MergeBasis::MaintainerApproval } else { MergeBasis::ReviewTriage };
         Some(Intent::merge_pull_request(repo, next.number, head_sha, method, basis))
     } else {
         let prior = if next.review_triage.as_ref().is_some_and(StatusVerdict::is_maintainer_approval) {
@@ -150,7 +156,7 @@ fn oldest_actionable<'a>(
     let updatable = |pr: &OpenPullRequest| factory.iter().any(|owned| owned.number == pr.number);
     open_prs
         .iter()
-        .filter(|pr| is_merge_candidate(pr, &project.default_branch, project.forge, &project.maintainer))
+        .filter(|pr| is_merge_candidate(pr, &project.default_branch, project.forge, &project.maintainer, project.lints))
         .filter(|pr| merge_state.current.contains(&pr.number) || updatable(pr))
         .filter(|pr| !awaits_update(pr, &merge_state.default_tip, in_flight))
         .min_by_key(|pr| pr.number)
@@ -210,6 +216,7 @@ fn landed_notice(project: &ProjectWorld, pr: &OpenPullRequest, update: &BranchUp
 
 #[cfg(test)]
 mod tests {
+    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -243,6 +250,7 @@ mod tests {
     /// Factory pull request that passed review triage, targets `main`, and merges cleanly.
     fn candidate(number: u64) -> OpenPullRequest {
         OpenPullRequest {
+            lints: None,
             number,
             approval: crate::ports::Approval::None,
             title: format!("Fix {number}"),
@@ -288,6 +296,8 @@ mod tests {
             open_prs.iter().filter(|pr| pr.head_ref.starts_with("egregore/")).map(worktree).collect();
         let checkouts = worktrees.iter().map(|state| state.worktree.clone()).collect();
         ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             repo: repo(),
             spec_enabled: false,
             ci: crate::config::CiConfig::default(),
@@ -727,8 +737,15 @@ mod tests {
         let unapproved = OpenPullRequest { review_triage: None, approval: Approval::None, ..candidate(6) };
 
         // Execute
-        let approved_merges = super::is_merge_candidate(&approved, "main", ForgeKind::Forgejo, "xarillian");
-        let unapproved_merges = super::is_merge_candidate(&unapproved, "main", ForgeKind::Forgejo, "xarillian");
+        let approved_merges =
+            super::is_merge_candidate(&approved, "main", ForgeKind::Forgejo, "xarillian", LintRequirement::NotRequired);
+        let unapproved_merges = super::is_merge_candidate(
+            &unapproved,
+            "main",
+            ForgeKind::Forgejo,
+            "xarillian",
+            LintRequirement::NotRequired,
+        );
 
         // Assert
         assert!(approved_merges);

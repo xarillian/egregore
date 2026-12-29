@@ -241,10 +241,14 @@ impl ForgejoAdapter {
             .into_iter()
             .rev()
             .find(|comment| comment.body.as_deref().is_some_and(|body| body.contains(crate::feedback::MARKER)));
-        let Some(comment) = existing else {
-            return self.post_comment(number, body);
-        };
-        let path = format!("{}/issues/comments/{}", self.encoded_repo(), comment.id);
+        match existing {
+            Some(comment) => self.edit_comment(comment.id, body),
+            None => self.post_comment(number, body),
+        }
+    }
+
+    fn edit_comment(&self, comment_id: u64, body: &str) -> Result<()> {
+        let path = format!("{}/issues/comments/{comment_id}", self.encoded_repo());
         let _: ForgejoComment = self.rest_patch(&path, &serde_json::json!({ "body": body }))?;
         Ok(())
     }

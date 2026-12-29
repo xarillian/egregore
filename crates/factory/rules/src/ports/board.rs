@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::error::Result;
+use crate::ports::RepoId;
 
 /// Something a servitor asked for and cannot go on without.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,20 @@ pub struct Letter {
     pub text: String,
 }
 
+/// Change that decision-model lints hold for the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintHold {
+    pub repo: RepoId,
+    pub pr_number: u64,
+    /// Web address of the pull request.
+    pub url: String,
+    pub head_sha: String,
+    /// The `Lints` status description, which names the lints that hold the change.
+    pub description: String,
+    /// The lint report on the head, or `None` when there is none to quote.
+    pub report: Option<String>,
+}
+
 /// Storage port for the requests servitors wait on and the news agents have yet to hear.
 pub trait BoardStore: Send + Sync {
     /// Lists the approvals and questions no one has answered, oldest first.
@@ -83,4 +98,12 @@ pub trait BoardStore: Send + Sync {
     ///
     /// Returns database errors.
     fn letters_to(&self, agent: &str) -> Result<Vec<Letter>>;
+
+    /// Puts `hold` before the operator on its repository's board, unless the thread of an earlier hold on the same pull
+    /// request is still open.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when the repository gives no valid board name.
+    fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<()>;
 }

@@ -2,14 +2,16 @@
 
 use egregore_contracts::ids::ThreadId;
 use egregore_divining_domain::{
-    Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, Question, ThreadEvent, ThreadEventBody, ThreadFilter,
-    VerdictKind,
+    Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, NewThread, Question, ThreadEvent, ThreadEventBody,
+    ThreadFilter, Urgency, VerdictKind,
 };
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{AnswerFrom, AskedQuestion, BoardStore, Letter, OpenRequest, RequestKind};
+use egregore_factory_rules::ports::{
+    AnswerFrom, AskedQuestion, BoardStore, Letter, LintHold, OpenRequest, RequestKind,
+};
 
-use crate::divining_adapter::DiviningSpecStore;
+use crate::divining_adapter::{DiviningSpecStore, spec_board};
 
 /// The `subscription_checkpoints` consumer earlier releases told agents the news through. It no longer moves. News up
 /// to its checkpoint was told then, so agents that outlive an upgrade do not hear it twice.
@@ -22,6 +24,17 @@ impl BoardStore for DiviningSpecStore {
             open.extend(store.questions()?.into_iter().filter(|question| question.answer.is_none()).map(open_question));
             open.sort_by_key(|request| request.asked_at);
             Ok(open)
+        })
+    }
+
+    fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<()> {
+        self.with_store(|store| {
+            let thread = lint_hold_thread(hold, at)?;
+            let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
+            if open.iter().any(|earlier| earlier.author_role == thread.author_role && earlier.title == thread.title) {
+                return Ok(());
+            }
+            store.post_thread(&thread).map(drop)
         })
     }
 
@@ -42,6 +55,27 @@ impl BoardStore for DiviningSpecStore {
             Ok(letters)
         })
     }
+}
+
+/// Builds the board thread that tells the operator lints hold `hold`'s pull request.
+fn lint_hold_thread(hold: &LintHold, at: u64) -> Result<NewThread> {
+    let LintHold { repo, pr_number, url, head_sha, description, report } = hold;
+    let quoted = report.as_ref().map_or_else(String::new, |report| format!("\n\n{report}"));
+    Ok(NewThread {
+        tags: Vec::new(),
+        id: None,
+        board_id: spec_board(&repo.to_string())?,
+        author_id: "factory".to_owned(),
+        author_role: AuthorRole::Factory,
+        title: format!("Lints hold {repo} pull request #{pr_number}"),
+        body: format!(
+            "{description}\n\n{url} at {head_sha}\n\nApproving the head commit on the forge releases it.{quoted}"
+        ),
+        urgency: Urgency::Blocking,
+        parent_ref: Some(format!("{repo}#{pr_number}")),
+        attachments: Vec::new(),
+        created_at: at,
+    })
 }
 
 fn open_approvals(store: &DiviningStore) -> Result<Vec<OpenRequest>> {
@@ -141,9 +175,9 @@ fn verdict_text(thread: &ThreadId, verdict: &AttachmentVerdict) -> String {
 mod tests {
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewQuestion, NewReply, NewThread, NewVerdict,
-        RequestedFile, ThreadDetail, Urgency, VerdictKind,
+        RequestedFile, ThreadDetail, ThreadFilter, Urgency, VerdictKind,
     };
-    use egregore_factory_rules::ports::BoardStore as _;
+    use egregore_factory_rules::ports::{BoardStore as _, LintHold, RepoId};
 
     use crate::divining_adapter::DiviningSpecStore;
 
@@ -191,6 +225,40 @@ mod tests {
 
     fn news(specs: &DiviningSpecStore, agent: &str) -> Vec<String> {
         specs.letters_to(agent).expect("letters").into_iter().map(|letter| letter.about).collect()
+    }
+
+    fn hold(pr_number: u64, head_sha: &str) -> LintHold {
+        LintHold {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            pr_number,
+            url: format!("https://forge.example/acme/app/pull/{pr_number}"),
+            head_sha: head_sha.to_owned(),
+            description: "Held for the operator: comments".to_owned(),
+            report: Some("Judge the comments.".to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_pull_request_lints_still_hold_on_a_new_head_keeps_its_one_open_thread() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+
+        // Execute
+        specs.post_lint_hold(&hold(7, "abc1234"), 100).expect("first head");
+        specs.post_lint_hold(&hold(7, "def5678"), 200).expect("next head");
+        specs.post_lint_hold(&hold(8, "abc1234"), 300).expect("another pull request");
+        let titles: Vec<String> = specs
+            .with_store(|store| store.list_threads(None, ThreadFilter::OpenOnly))
+            .expect("threads")
+            .into_iter()
+            .map(|thread| thread.title)
+            .collect();
+
+        // Assert
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        for pr in ["#7", "#8"] {
+            assert!(titles.iter().any(|title| title.ends_with(pr)), "{titles:?}");
+        }
     }
 
     #[test]

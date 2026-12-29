@@ -3,7 +3,6 @@
 use serde::Deserialize;
 
 use egregore_factory_rules::ports::{CodeLocation, CommentKind, CommentTarget, CommitStatus, PrReview, StatusVerdict};
-use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
 use crate::http::forge_epoch_secs;
 
@@ -388,12 +387,4 @@ pub(super) struct ForgejoCreatedIssue {
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ForgejoContentEntry {
     pub(super) name: String,
-}
-
-/// Returns the state the status API writes for a review triage conclusion.
-pub(super) fn status_state(conclusion: CheckConclusion) -> &'static str {
-    match conclusion {
-        CheckConclusion::Success => "success",
-        CheckConclusion::ActionRequired => "failure",
-    }
 }

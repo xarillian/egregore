@@ -44,7 +44,7 @@ impl Reconciler for VerdictHandover {
 /// came from updating an approved branch waits for the maintainer's fresh approval, not for the agent.
 fn is_news(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest, status: &CommitStatus) -> bool {
     let verdict = &status.verdict;
-    verdict.is_trusted_review_triage(project.forge, &project.maintainer)
+    verdict.is_trusted_triage_status(project.forge, &project.maintainer)
         && world.handed_over_verdict(&project.repo, pr) != Some(verdict)
         && (verdict.passed() || !world.awaits_reapproval(&project.repo, pr))
 }
@@ -92,6 +92,7 @@ pub fn format_verdict_message(notice: &VerdictNotice) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -119,6 +120,7 @@ mod tests {
 
     fn pull_request() -> OpenPullRequest {
         OpenPullRequest {
+            lints: None,
             number: 106,
             approval: Approval::None,
             title: "Fix 106".to_owned(),
@@ -144,6 +146,8 @@ mod tests {
         let checkout =
             Checkout { path: worktree(106), branch: pr.head_ref.clone(), head: pr.head_sha.clone(), fingerprint: None };
         ProjectWorld {
+            lint_reports: Observed::Fresh(Default::default()),
+            lints: LintRequirement::NotRequired,
             repo: repo(),
             spec_enabled: false,
             ci: CiConfig::default(),
@@ -313,7 +317,7 @@ mod tests {
             "Review triage on acme/app pull request #106 at abc123 is now success: Approved by the maintainer. Triage \
              run: https://ci.example/runs/9 If the verdict is a classifier hold (such as `Requires maintainer review: \
              Classifier held diff`) or a size hold, wait on maintainer review and make no code changes unless it names \
-             a failing lint or fixed-rule failure."
+             a fixed-rule failure."
         );
         assert!(!unlinked.contains("Triage run"), "{unlinked}");
         assert!(!unlinked.contains("{{"), "{unlinked}");

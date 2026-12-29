@@ -8,12 +8,14 @@ use std::path::PathBuf;
 use crate::aeon::is_aeon_terminal;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::implementing_agent::{ImplementingAgent, innermost_checkout};
+use crate::daemon::lint_gate::maintainer_approved;
 use crate::daemon::roles::{PoolEntry, Role};
 use crate::daemon::world::MODEL_LABEL;
-use crate::daemon::world::{HARNESS_LABEL, ProjectWorld, REPO_LABEL, STAGE_LABEL, WorldView};
+use crate::daemon::world::{HARNESS_LABEL, LintRequirement, ProjectWorld, REPO_LABEL, STAGE_LABEL, WorldView};
 use crate::daemon::{ActiveHarnessState, DaemonConfig, WaitReason, full_project_limit, harness_hold};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{AgentStage, HeadCi, OpenPullRequest, RepoId, TerminalInfo};
+use crate::triage::lints::is_lint_failure;
 
 /// Harness slots, role pool entry slots, and per-project runs held now, updated as a reconciler grants slots and plans
 /// launches.
@@ -324,6 +326,7 @@ impl fmt::Display for SkippedEntry {
 pub enum WaitingOn {
     Ci,
     ReviewTriage,
+    Lints,
     Maintainer,
 }
 
@@ -332,6 +335,7 @@ impl fmt::Display for WaitingOn {
         f.write_str(match self {
             Self::Ci => "CI",
             Self::ReviewTriage => "review triage",
+            Self::Lints => "Lints",
             Self::Maintainer => "the maintainer",
         })
     }
@@ -360,19 +364,36 @@ pub fn waiting_on(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Wait
 }
 
 fn classify(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> WaitingOn {
+    // A repair of failed lints or failed CI is the agent's, until the head's attempts run out.
+    let repair = || {
+        let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
+        if attempts < project.ci.max_repair_attempts { WaitingOn::Ci } else { WaitingOn::Maintainer }
+    };
     match &pr.ci {
         HeadCi::Unfinished => WaitingOn::Ci,
-        HeadCi::Failed(_)
-            if world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha) < project.ci.max_repair_attempts =>
-        {
-            WaitingOn::Ci
-        }
-        HeadCi::Failed(_) => WaitingOn::Maintainer,
-        HeadCi::Passed | HeadCi::Other(_) => match &pr.review_triage {
-            None => WaitingOn::ReviewTriage,
-            Some(verdict) if verdict.state == "pending" => WaitingOn::ReviewTriage,
+        HeadCi::Failed(_) => repair(),
+        HeadCi::Passed | HeadCi::Other(_) => match project.uncleared_lints(pr) {
+            Some(status) if is_lint_failure(&status.verdict) => repair(),
             Some(_) => WaitingOn::Maintainer,
+            None => after_lints(project, pr),
         },
+    }
+}
+
+/// Returns what a pull request whose CI passed and whose lints hold nothing up waits on.
+fn after_lints(project: &ProjectWorld, pr: &OpenPullRequest) -> WaitingOn {
+    match &pr.review_triage {
+        None => WaitingOn::ReviewTriage,
+        Some(verdict) if verdict.state == "pending" => WaitingOn::ReviewTriage,
+        Some(verdict)
+            if verdict.passed()
+                && pr.lints.is_none()
+                && project.lints == LintRequirement::Required
+                && !maintainer_approved(pr, project.forge, &project.maintainer) =>
+        {
+            WaitingOn::Lints
+        }
+        Some(_) => WaitingOn::Maintainer,
     }
 }
 
@@ -453,6 +474,7 @@ fn entry_holders<'w, 'a>(
 
 #[cfg(test)]
 mod tests {
+    use crate::daemon::world::LintRequirement;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -516,6 +538,7 @@ mod tests {
 
     fn pull_request(ci: HeadCi, triage: Option<&str>) -> OpenPullRequest {
         OpenPullRequest {
+            lints: None,
             number: 50,
             approval: crate::ports::Approval::None,
             title: "Fix 5".to_owned(),
@@ -558,6 +581,8 @@ mod tests {
     impl World {
         fn new(config: DaemonConfig, open_prs: Vec<OpenPullRequest>, terminals: Vec<TerminalInfo>) -> Self {
             let project = ProjectWorld {
+                lint_reports: Observed::Fresh(Default::default()),
+                lints: LintRequirement::NotRequired,
                 repo: green(),
                 spec_enabled: false,
                 ci: crate::config::CiConfig::default(),
