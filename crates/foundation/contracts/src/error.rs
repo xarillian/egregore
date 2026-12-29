@@ -123,6 +123,17 @@ mod tests {
     use super::Error;
 
     #[test]
+    fn a_reason_drops_the_label_of_a_config_error_and_keeps_any_other_error_whole() {
+        // Execute
+        let config = Error::Config("bad key".to_owned()).into_reason();
+        let git = Error::Git("dirty".to_owned()).into_reason();
+
+        // Assert
+        assert_eq!(config, "bad key");
+        assert_eq!(git, "Git error: dirty");
+    }
+
+    #[test]
     fn display_formats_every_error_variant() {
         // Setup
         let cases = [

@@ -12,6 +12,7 @@ pub use terminal::Terminal;
 
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -107,8 +108,9 @@ pub enum OpSignIn {
 }
 
 impl OpSignIn {
-    fn from_environment() -> Self {
-        let is_set = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
+    /// Returns how `op` signs in when `var` looks up its environment variables.
+    fn from_variables(var: impl Fn(&str) -> Option<OsString>) -> Self {
+        let is_set = |name| var(name).is_some_and(|value| !value.is_empty());
         if ["OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_TOKEN"].into_iter().any(is_set) {
             Self::Unattended
         } else {
@@ -125,7 +127,7 @@ impl Default for SecretTools {
             bw: PathBuf::from("bw"),
             keyring: Keyring::System,
             session,
-            op_sign_in: OpSignIn::from_environment(),
+            op_sign_in: OpSignIn::from_variables(|name| env::var_os(name)),
             terminal: Terminal::Absent,
         }
     }
