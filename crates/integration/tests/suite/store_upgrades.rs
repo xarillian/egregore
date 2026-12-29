@@ -6,7 +6,7 @@ use egregore_contracts::DaemonPollingState;
 use egregore_divining_domain::RankWeights;
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::ports::{LedgerStore, RepoId, StateStore};
+use egregore_factory_rules::ports::{LedgerStore, RepoId, StateStore, StatusSource};
 use egregore_swarm_store::SwarmStore;
 use egregore_test_support::temp_socket_dir;
 use rusqlite::Connection;
@@ -15,6 +15,10 @@ use rusqlite::Connection;
 const OLDER_LAYOUT: &str = "
 ALTER TABLE daemon_state DROP COLUMN stopped;
 DROP TABLE stop_requests;
+DROP TABLE pull_request_fingerprints;
+DROP INDEX triage_verdicts_head;
+ALTER TABLE triage_verdicts DROP COLUMN description;
+ALTER TABLE verdict_handovers DROP COLUMN source;
 DROP TABLE issue_steps;
 DROP TABLE step_changes;
 DROP TABLE usage_limits;
@@ -43,13 +47,17 @@ DELETE FROM schema_migrations WHERE (component = 'ledger' AND version > 3)
 const OLDER_ROWS: &str = "
 INSERT INTO daemon_state (id, polling, updated_at) VALUES (1, 0, 100);
 INSERT INTO waits VALUES ('acme/app', '#7', 'no free slot', '2026-12-22T09:00:00Z');
+INSERT INTO triage_verdicts (kind, repo, target_number, head_sha, verdict, reasons_json, classifiers_json)
+    VALUES ('review', 'acme/app', 7, 'sha-7', 'action_required', '[\"Touches a guardrail\"]', '[]');
+INSERT INTO verdict_handovers (repo, pr_number, head_sha, state, description)
+    VALUES ('acme/app', 7, 'sha-7', 'failure', 'Touches a guardrail');
 INSERT INTO weight_proposals VALUES ('wp-1', 'divining', '{}', 'urgent threads opened first', 7, 'approved', 100, 110);
 INSERT INTO archon_wake_batches (batch_id, agent_name, trigger_kind, fired_at, outcome)
     VALUES ('batch-old', 'herald', 'mailbox', 1000, 'completed');
 ";
 
 #[test]
-fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_learned_weights_and_wakes() {
+fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_verdicts_learned_weights_and_wakes() {
     // Setup
     let dir = temp_socket_dir("store-upgrades");
     let path = dir.join("egregore.db");
@@ -75,6 +83,11 @@ fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_learned_weights_an
     assert_eq!(ledger.daemon_polling_state().expect("polling state"), DaemonPollingState::Paused);
     assert_eq!(ledger.stop_requests().expect("stop requests"), []);
     assert_eq!(ledger.waits(&repo).expect("waits"), [], "the next pass writes them again with their conditions");
+    let head = (7, "sha-7".to_owned());
+    assert_eq!(ledger.review_verdicts(&repo).expect("verdicts")[&head].reasons, ["Touches a guardrail"]);
+    let handed_over = ledger.handed_over_verdict(&repo, 7, "sha-7").expect("hand-over").expect("kept");
+    assert_eq!(handed_over.source, StatusSource::Forge(None));
+    assert_eq!(ledger.pull_request_fingerprints(&repo).expect("fingerprints"), []);
     let weights = divining.active_weights().expect("weights");
     assert_eq!((weights.weights, weights.rationale.as_str()), (learned, "urgent threads opened first"));
     assert_eq!(divining.held_answers().expect("held answers"), []);
