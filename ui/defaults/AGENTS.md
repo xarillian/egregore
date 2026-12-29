@@ -1498,8 +1498,14 @@ it but `setPageCount` is read-only, and a mod draws again when a value changes.
   from the `[defaults]` of this computer's config, or from egregore.
 - `daemon()` (`polling`: "polling" or "paused"), `inbox()` (`threads`: the open threads of egregore's Inbox in
   ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
-  text). All three are read every 2 seconds and carry `running` (the daemon answered) and `error` (why the value
-  is not current, else null). Without a daemon they keep their last value and say "The daemon is not running." A
+  text).
+- `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step` and
+  the `conditions` it waits for), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
+  questions and history) and `graph(project)` (`graph`: the dependency graph of one owner/repo). An issue that
+  egregore would act on while the daemon is paused has the condition `polling_paused`.
+- All these daemon functions are read every 2 seconds and carry `running` (the daemon answered) and `error` (why
+  the value is not current, else null). The daemon is asked for an item or a graph only while a loaded copy reads
+  it. Right after the daemon starts, `error` says that it has not read its projects yet. Without a daemon they keep their last value and say "The daemon is not running." A
   copy in a pane of a space on another machine gets an error instead, and so does `handleLink` for a click there.
   A copy outside every tab (a sidebar, header, popup or floating block) reads this computer's daemon.
 

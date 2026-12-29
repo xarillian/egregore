@@ -381,6 +381,9 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("daemon", json!({ "running": true, "error": null, "polling": "polling" })),
         ("inbox", json!({ "running": true, "error": null, "threads": [] })),
         ("thread", json!({ "running": true, "error": null, "thread": null })),
+        ("work", json!({ "running": true, "error": null, "issues": [] })),
+        ("workItem", json!({ "running": true, "error": null, "item": null })),
+        ("graph", json!({ "running": true, "error": null, "graph": null })),
     ];
     let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));
     let counts = state.clone();
