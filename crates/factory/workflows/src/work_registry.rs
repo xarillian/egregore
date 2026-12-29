@@ -116,8 +116,8 @@ impl WorkRegistry {
         projects: &[ProjectHandle<'_>],
         graphs: Option<&GraphRegistry>,
     ) {
-        // Only the pass publishes, so what it reads here stays the last publication while it builds the next one. It
-        // takes the write lock only to swap that in, so a client never waits for the build.
+        // Only the pass thread publishes, so what it reads here stays the last publication while it builds the next
+        // one. It takes the write lock only to swap that in, so a client never waits for the build.
         let mut previous = self.read(Published::clone).unwrap_or_default();
         let mut agents = agents_by_issue(view);
         let next = projects.iter().map(|handle| {
