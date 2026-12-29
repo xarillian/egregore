@@ -1,7 +1,8 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
-    Attachment, AttachmentPayload, AttachmentVerdict, DaemonPollingState, Message, RankedThread, RequestedFile, Result,
-    ThreadDetail, ThreadSummary,
+    Attachment, AttachmentPayload, AttachmentVerdict, DaemonPollingState, EdgeCourse, GraphHold, GraphNode,
+    GraphProgress, GraphSnapshot, Message, NodeMembership, NodePlacement, RankedThread, RequestedFile, Result, Step,
+    ThreadDetail, ThreadSummary, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkQuestion, WorkSpec,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -100,6 +101,145 @@ fn verdict(verdict: &AttachmentVerdict) -> Value {
         "choice": verdict.choice,
         "note": verdict.note,
         "at": millis(verdict.resolved_at),
+    })
+}
+
+/// Returns the issues in the daemon's order. No value depends on the clock, or every read would differ from the one
+/// before.
+pub(super) fn work(issues: &[WorkIssue]) -> Value {
+    issues.iter().map(work_issue).collect()
+}
+
+/// Returns an issue's fields with the rest of its item beside them.
+pub(super) fn work_item(item: &WorkItem) -> Value {
+    let mut value = work_issue(&item.issue);
+    value["pull_request"] = item
+        .pull_request
+        .as_ref()
+        .map_or(Value::Null, |pull_request| json!({ "number": pull_request.number, "url": pull_request.url }));
+    value["agents"] = item.agents.iter().map(work_agent).collect();
+    value["spec"] = item.spec.as_ref().map_or(Value::Null, work_spec);
+    value["questions"] = item.questions.iter().map(work_question).collect();
+    value["history"] = item.history.iter().map(work_change).collect();
+    value
+}
+
+fn work_issue(issue: &WorkIssue) -> Value {
+    json!({
+        "id": issue.id,
+        "project": issue.project,
+        "issue": issue.issue,
+        "title": issue.title,
+        "priority": issue.priority,
+        "step": step(issue.step),
+        "conditions": issue.conditions.iter().map(condition).collect::<Value>(),
+        "url": issue.url,
+    })
+}
+
+fn step(step: Step) -> &'static str {
+    match step {
+        Step::Queued => "queued",
+        Step::Spec => "spec",
+        Step::SpecReview => "spec_review",
+        Step::Implementation => "implementation",
+        Step::PullRequest => "pull_request",
+        Step::Merged => "merged",
+    }
+}
+
+fn condition(condition: &WorkCondition) -> Value {
+    json!({
+        "name": condition.name,
+        "reason": condition.reason,
+        "waits_on": condition.waits_on.as_str(),
+        "until": condition.until.map(millis),
+    })
+}
+
+fn work_agent(agent: &WorkAgent) -> Value {
+    json!({
+        "name": agent.name,
+        "terminal": agent.terminal,
+        "stage": agent.stage,
+        "harness": agent.harness,
+        "model": agent.model,
+    })
+}
+
+fn work_spec(spec: &WorkSpec) -> Value {
+    json!({
+        "revision": spec.revision,
+        "author": spec.author,
+        "text": spec.text,
+        "created_at": millis(spec.created_at),
+    })
+}
+
+fn work_question(asked: &WorkQuestion) -> Value {
+    let answer =
+        asked.answer.as_ref().map(|answer| json!({ "by": answer.by, "text": answer.text, "at": millis(answer.at) }));
+    json!({
+        "id": asked.id,
+        "agent": asked.agent,
+        "question": asked.question,
+        "why": asked.why,
+        "thread": asked.thread,
+        "asked_at": millis(asked.asked_at),
+        "answer": answer,
+    })
+}
+
+fn work_change(change: &WorkChange) -> Value {
+    json!({
+        "id": change.id,
+        "at": millis(change.at),
+        "subject": change.subject,
+        "field": change.field,
+        "old": change.old,
+        "new": change.new,
+        "reason": change.reason,
+    })
+}
+
+/// Returns one project's graph, with each edge naming its issues by key.
+pub(super) fn graph(snapshot: &GraphSnapshot) -> Value {
+    let key = |index: usize| snapshot.nodes.get(index).map(|node| &node.key);
+    let edges = snapshot.edges.iter().map(|edge| {
+        json!({ "from": key(edge.from_index), "to": key(edge.to_index), "cycle": edge.course == EdgeCourse::Cycle })
+    });
+    json!({
+        "project": snapshot.project,
+        "issues": snapshot.nodes.iter().map(graph_issue).collect::<Value>(),
+        "edges": edges.collect::<Value>(),
+    })
+}
+
+fn graph_issue(node: &GraphNode) -> Value {
+    let progress = match node.progress {
+        GraphProgress::NotStarted => "not_started",
+        GraphProgress::Started => "started",
+        GraphProgress::Finished => "finished",
+    };
+    let (kind, keys): (_, &[String]) = match &node.hold {
+        GraphHold::Finished => ("finished", &[]),
+        GraphHold::Free => ("free", &[]),
+        GraphHold::WaitsOn(keys) => ("waits_on", keys),
+        GraphHold::HeldOutside(keys) => ("held_outside", keys),
+        GraphHold::InCycle(keys) => ("in_cycle", keys),
+    };
+    json!({
+        "key": node.key,
+        "title": node.title,
+        "status": node.status,
+        "progress": progress,
+        "outside": node.membership == NodeMembership::Outside,
+        "hold": { "kind": kind, "keys": keys },
+        "holds_up": node.holds_up,
+        "url": node.url,
+        "column": node.column,
+        "row": node.row,
+        "loose": node.placement == NodePlacement::Loose,
     })
 }
 

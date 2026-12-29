@@ -56,14 +56,15 @@ pub(crate) fn last(key: &Key) -> HostValue {
     })
 }
 
-/// Reads the threads in `ids`, and no others, from now on. Does nothing before a mod has read the daemon.
-pub(crate) fn want(ids: BTreeSet<String>) {
+/// Reads what `keys` name of the keys read on request, and no others of them, from now on. Does nothing before a mod
+/// has read the daemon.
+pub(crate) fn want(keys: BTreeSet<Key>) {
     WATCHED.with_borrow(|watched| {
         if let Some(Ok(wanted)) = &watched.reader {
-            // Wake the reader for a new thread only: it can drop one at its next read.
+            // Wake the reader for a new key only: it can drop one at its next read.
             wanted.send_if_modified(|current| {
-                let added = !ids.is_subset(current);
-                *current = ids;
+                let added = !keys.is_subset(current);
+                *current = keys;
                 added
             });
         }

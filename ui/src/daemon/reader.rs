@@ -7,8 +7,9 @@ use crate::{
 };
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AttachmentPayload, Error, Result, ThreadDetail, ThreadFilter, ThreadId, divining_capnp as dc, rpc_get_spec,
-    rpc_get_thread, rpc_polling_state, rpc_ranked_feed, swarm_capnp as sc,
+    AttachmentPayload, Error, Result, ThreadDetail, ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc,
+    rpc_get_spec, rpc_get_thread, rpc_graph_snapshot, rpc_polling_state, rpc_ranked_feed, rpc_work, rpc_work_item,
+    swarm_capnp as sc,
 };
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -20,8 +21,8 @@ use std::{
 };
 use tokio::{sync::watch, task::LocalSet};
 
-/// The ids of the threads that loaded mods have read.
-pub(super) type Wanted = watch::Sender<BTreeSet<String>>;
+/// The keys that loaded mods have read of those the daemon is read for only on request.
+pub(super) type Wanted = watch::Sender<BTreeSet<Key>>;
 
 const READ_EVERY: Duration = Duration::from_secs(2);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
@@ -31,6 +32,7 @@ pub(super) fn start() -> std::result::Result<Wanted, String> {
     let cannot = |error: std::io::Error| format!("The daemon cannot be read: {error}");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(cannot)?;
     let (wanted, wants) = watch::channel(BTreeSet::new());
+    let factory_wants = wanted.subscribe();
     std::thread::Builder::new()
         .name("egregore-ui-daemon".into())
         .spawn(move || {
@@ -38,6 +40,7 @@ pub(super) fn start() -> std::result::Result<Wanted, String> {
                 tokio::select! {
                     () = read_state() => {}
                     () = read_board(wants) => {}
+                    () = read_factory(factory_wants) => {}
                 }
             });
         })
@@ -57,18 +60,19 @@ async fn read_state() {
 }
 
 /// Reads the ranked feed and each wanted thread, again after [`READ_EVERY`] or when the wanted threads change.
-async fn read_board(mut wanted: watch::Receiver<BTreeSet<String>>) {
+async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>) {
     let mut board = Socket::<dc::divining_service::Client>::new("divining");
     let mut sent = Sent::default();
     // The text of each spec read so far, by spec id. A stored spec never changes.
     let mut specs = HashMap::new();
     loop {
-        let ids = wanted.borrow_and_update().clone();
+        let keys = wanted.borrow_and_update().clone();
         let feed = board.read(async |client| ranked_feed(&client).await).await;
         // After a read with no answer, the reads left in the round would each wait for one in vain.
         let mut silent = unanswered(&feed);
         sent.publish(Key::Inbox, feed);
-        for id in ids {
+        for key in keys {
+            let Key::Thread(id) = key else { continue };
             let read = match &silent {
                 Some(failure) => Err(failure.clone()),
                 None => read_thread(&mut board, &id, &mut specs).await,
@@ -87,6 +91,46 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<String>>) {
             () = tokio::time::sleep(READ_EVERY) => {}
         }
     }
+}
+
+/// Reads the work and graphs that loaded mods ask for, again after [`READ_EVERY`] or when the asked keys change. It
+/// has a socket of its own, so a slow factory does not delay the Inbox, and it connects only once something is asked.
+async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
+    let mut factory = Socket::<fc::factory_service::Client>::new("factory");
+    let mut sent = Sent::default();
+    loop {
+        let keys = wanted.borrow_and_update().clone();
+        let mut silent = None;
+        for key in keys {
+            let read = match (&key, &silent) {
+                (Key::State | Key::Inbox | Key::Thread(_), _) => continue,
+                (_, Some(failure)) => Err(Failure::clone(failure)),
+                (Key::Work, None) => factory.read(async |client| work(&client).await).await,
+                (Key::WorkItem(id), None) => factory.read(async |client| work_item(&client, id).await).await,
+                (Key::Graph(project), None) => factory.read(async |client| graph(&client, project).await).await,
+            };
+            silent = unanswered(&read);
+            sent.publish(key, read);
+        }
+        tokio::select! {
+            changed = wanted.changed() => if changed.is_err() {
+                return;
+            },
+            () = tokio::time::sleep(READ_EVERY) => {}
+        }
+    }
+}
+
+async fn work(client: &fc::factory_service::Client) -> Result<Value> {
+    Ok(json::work(&rpc_work(client).await?))
+}
+
+async fn work_item(client: &fc::factory_service::Client, id: &str) -> Result<Value> {
+    Ok(rpc_work_item(client, id).await?.as_ref().map_or(Value::Null, json::work_item))
+}
+
+async fn graph(client: &fc::factory_service::Client, project: &str) -> Result<Value> {
+    Ok(rpc_graph_snapshot(client, project).await?.as_ref().map_or(Value::Null, json::graph))
 }
 
 /// Returns why `read` got no answer from the daemon.

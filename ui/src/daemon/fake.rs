@@ -1,7 +1,16 @@
-//! A daemon that answers `swarm.sock` and `divining.sock` with what a test sets. It writes the Cap'n Proto answers
-//! itself, because `ui/` may not depend on the crates that serve the real ones.
+//! A daemon that answers `swarm.sock`, `divining.sock`, and `factory.sock` with what a test sets. It writes the Cap'n
+//! Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
-use egregore_client::{DaemonPollingState, divining_capnp as dc, rpc_set_polling_state, swarm_capnp as sc};
+use egregore_client::{
+    DaemonPollingState, GraphSnapshot, WorkIssue, WorkItem, divining_capnp as dc, factory_capnp as fc,
+    rpc_set_polling_state, swarm_capnp as sc,
+};
+use egregore_contracts::wire::{
+    graph::write_snapshot,
+    list_len, text_str,
+    work::{write_issue, write_item},
+    write_list,
+};
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::{
     rpc::{connect_uds, spawn_uds_server},
@@ -39,11 +48,15 @@ pub(crate) struct Answers {
     pub(crate) polling: DaemonPollingState,
     pub(crate) threads: Vec<FakeThread>,
     pub(crate) score: f64,
-    /// Each read of the board so far, such as `ranked_feed`, `get_thread thr-1`, or `get_spec spec-1`.
+    /// The issues the factory answers with, or `None` while it has not read its projects.
+    pub(crate) issues: Option<Vec<WorkIssue>>,
+    pub(crate) graphs: Vec<GraphSnapshot>,
+    /// Each read of the board and the factory so far, such as `ranked_feed`, `get_thread thr-1`, `get_spec spec-1`,
+    /// `work`, `item acme/app#4`, or `graph acme/app`.
     pub(crate) asked: Vec<String>,
 }
 
-/// Serves both sockets on a thread of its own while started.
+/// Serves the sockets on a thread of its own while started.
 #[derive(Default)]
 pub(crate) struct FakeDaemon {
     answers: Arc<Mutex<Answers>>,
@@ -65,8 +78,12 @@ impl FakeDaemon {
                 let _swarm = spawn_uds_server(listener("swarm"), move |_| {
                     capnp_rpc::new_client::<sc::swarm_service::Client, _>(swarm.clone()).client
                 });
+                let divining = server.clone();
                 let _divining = spawn_uds_server(listener("divining"), move |_| {
-                    capnp_rpc::new_client::<dc::divining_service::Client, _>(server.clone()).client
+                    capnp_rpc::new_client::<dc::divining_service::Client, _>(divining.clone()).client
+                });
+                let _factory = spawn_uds_server(listener("factory"), move |_| {
+                    capnp_rpc::new_client::<fc::factory_service::Client, _>(server.clone()).client
                 });
                 listening.send(()).unwrap();
                 // A test that ends without `stop` drops the sender, which also ends the serving.
@@ -227,6 +244,89 @@ impl dc::feed_viewer::Server for Server {
         let mut spec = found.init_spec();
         spec.set_id("spec-1");
         spec.set_body("# Spec");
+        Ok(())
+    }
+}
+
+impl fc::factory_service::Server for Server {
+    async fn graph_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::GraphViewerParams,
+        mut results: fc::factory_service::GraphViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.client());
+        Ok(())
+    }
+
+    async fn work_viewer(
+        self: Rc<Self>,
+        _params: fc::factory_service::WorkViewerParams,
+        mut results: fc::factory_service::WorkViewerResults,
+    ) -> capnp::Result<()> {
+        results.get().set_viewer(self.client());
+        Ok(())
+    }
+}
+
+impl fc::graph_viewer::Server for Server {
+    async fn snapshot(
+        self: Rc<Self>,
+        params: fc::graph_viewer::SnapshotParams,
+        mut results: fc::graph_viewer::SnapshotResults,
+    ) -> capnp::Result<()> {
+        let project = text_str(params.get()?.get_project()?)?.to_owned();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("graph {project}"));
+        if let Some(graph) = answers.graphs.iter().find(|graph| graph.project == project) {
+            let mut found = results.get();
+            found.set_found(true);
+            write_snapshot(found.init_snapshot(), graph);
+        }
+        Ok(())
+    }
+}
+
+impl Server {
+    /// Notes `read` and returns the issues, as a factory that has read its projects does.
+    fn issues(&self, read: String) -> capnp::Result<Vec<WorkIssue>> {
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(read);
+        let not_read = || capnp::Error::failed("the daemon has not read its projects yet".into());
+        answers.issues.clone().ok_or_else(not_read)
+    }
+}
+
+impl fc::work_viewer::Server for Server {
+    async fn work(
+        self: Rc<Self>,
+        _params: fc::work_viewer::WorkParams,
+        mut results: fc::work_viewer::WorkResults,
+    ) -> capnp::Result<()> {
+        let issues = self.issues("work".into())?;
+        write_list(results.get().init_issues(list_len(issues.len())), &issues, write_issue);
+        Ok(())
+    }
+
+    async fn item(
+        self: Rc<Self>,
+        params: fc::work_viewer::ItemParams,
+        mut results: fc::work_viewer::ItemResults,
+    ) -> capnp::Result<()> {
+        let id = text_str(params.get()?.get_id()?)?.to_owned();
+        let issues = self.issues(format!("item {id}"))?;
+        if let Some(issue) = issues.into_iter().find(|issue| issue.id == id) {
+            let item = WorkItem {
+                issue,
+                pull_request: None,
+                agents: Vec::new(),
+                spec: None,
+                questions: Vec::new(),
+                history: Vec::new(),
+            };
+            let mut found = results.get();
+            found.set_found(true);
+            write_item(found.init_item(), &item);
+        }
         Ok(())
     }
 }

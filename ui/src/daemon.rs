@@ -1,4 +1,4 @@
-//! What mods read of the daemon: `daemon()`, `inbox()`, and `thread(id)`.
+//! What mods read of the daemon: `daemon()`, `inbox()`, `thread(id)`, `work()`, `workItem(id)`, and `graph(project)`.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
@@ -17,11 +17,16 @@ pub(crate) use last_reads::{Failure, Update, store};
 pub(crate) use last_reads::{last, want};
 
 /// One function mods read the daemon with, and what it was asked for.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Key {
     State,
     Inbox,
     Thread(String),
+    Work,
+    /// The work item of the issue with this id.
+    WorkItem(String),
+    /// The dependency graph of this project.
+    Graph(String),
 }
 
 impl Key {
@@ -31,7 +36,15 @@ impl Key {
             Self::State => "daemon",
             Self::Inbox => "inbox",
             Self::Thread(_) => "thread",
+            Self::Work => "work",
+            Self::WorkItem(_) => "workItem",
+            Self::Graph(_) => "graph",
         }
+    }
+
+    /// Returns whether the daemon is read for this key only while a loaded copy asks for it.
+    pub(crate) fn is_read_on_request(&self) -> bool {
+        !matches!(self, Self::State | Self::Inbox)
     }
 
     /// Returns the field that holds what the daemon answered.
@@ -40,14 +53,17 @@ impl Key {
             Self::State => "polling",
             Self::Inbox => "threads",
             Self::Thread(_) => "thread",
+            Self::Work => "issues",
+            Self::WorkItem(_) => "item",
+            Self::Graph(_) => "graph",
         }
     }
 
     /// Returns the value of [`Key::field`] before the daemon has answered.
     fn empty(&self) -> Value {
         match self {
-            Self::Inbox => json!([]),
-            Self::State | Self::Thread(_) => Value::Null,
+            Self::Inbox | Self::Work => json!([]),
+            Self::State | Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,
         }
     }
 }

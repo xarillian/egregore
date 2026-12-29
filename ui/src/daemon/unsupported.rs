@@ -7,4 +7,4 @@ pub(crate) fn last(key: &Key) -> HostValue {
     unavailable(key, Some("The daemon runs on Linux and macOS only."))
 }
 
-pub(crate) fn want(_ids: BTreeSet<String>) {}
+pub(crate) fn want(_keys: BTreeSet<Key>) {}

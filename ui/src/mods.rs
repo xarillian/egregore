@@ -1079,8 +1079,8 @@ pub fn publish_focused(mut v: Value) -> bool {
 struct LiveReads {
     /// The revision of each value a copy read, as of its last refresh.
     seen: HashMap<&'static str, u64>,
-    /// The ids `thread(id)` was called with.
-    threads: BTreeSet<String>,
+    /// The keys the copy read that the daemon is read for only on request.
+    asked: BTreeSet<daemon::Key>,
 }
 
 impl LiveReads {
@@ -1149,7 +1149,7 @@ fn resolved_config(reads: &RefCell<LiveReads>, space: &str) -> HostValue {
     })
 }
 
-/// Returns what `daemon()`, `inbox()`, or `thread(id)` gives a copy in a space on `machine`, or outside every space.
+/// Returns what a daemon function gives a copy in a space on `machine`, or outside every space.
 fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::Key) -> HostValue {
     match machine {
         // Records nothing: the answer never changes, so no change in the daemon redraws this copy.
@@ -1163,28 +1163,26 @@ fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::K
             REVISIONS.with_borrow(|r| reads.borrow_mut().record(key.function(), r));
             let last = daemon::last(&key);
             // Ask after the read, which starts the reader.
-            if let daemon::Key::Thread(id) = key
-                && reads.borrow_mut().threads.insert(id)
-            {
-                want_read_threads();
+            if key.is_read_on_request() && reads.borrow_mut().asked.insert(key) {
+                want_reads();
             }
             last
         }
     }
 }
 
-/// Has the daemon read for the threads of the loaded copies, and no others.
-fn want_read_threads() {
-    let ids = LIVE_READS.with_borrow(|copies| {
-        copies.values().filter_map(Weak::upgrade).flat_map(|reads| reads.borrow().threads.clone()).collect()
+/// Has the daemon read what the loaded copies asked for, and nothing else that is read on request.
+fn want_reads() {
+    let keys = LIVE_READS.with_borrow(|copies| {
+        copies.values().filter_map(Weak::upgrade).flat_map(|reads| reads.borrow().asked.clone()).collect()
     });
-    daemon::want(ids);
+    daemon::want(keys);
 }
 
 /// Drops what an unloaded copy read.
 pub(crate) fn forget_reads(copy: u64) {
     if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
-        want_read_threads();
+        want_reads();
     }
 }
 
@@ -1197,13 +1195,22 @@ impl Drop for ForgetReads {
     }
 }
 
-/// The host function of `daemon()` or `inbox()`, which take no argument.
+/// The host function of `daemon()`, `inbox()`, or `work()`, which take no argument.
 fn daemon_reader(
     reads: Rc<RefCell<LiveReads>>,
     machine: Option<String>,
     key: daemon::Key,
 ) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
     move |_| Ok(read_daemon(&reads, machine.as_deref(), key.clone()))
+}
+
+/// The host function of `thread(id)`, `workItem(id)`, or `graph(project)`, which make their key from their argument.
+fn daemon_lookup(
+    reads: Rc<RefCell<LiveReads>>,
+    machine: Option<String>,
+    key: fn(String) -> daemon::Key,
+) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    move |a| Ok(read_daemon(&reads, machine.as_deref(), key(a.string(0)?.to_owned())))
 }
 
 fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
@@ -1746,9 +1753,10 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
         })
         .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
         .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
-        .function("thread", move |a| {
-            Ok(read_daemon(&reads, machine.as_deref(), daemon::Key::Thread(a.string(0)?.to_owned())))
-        })
+        .function("thread", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Thread))
+        .function("work", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Work))
+        .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
+        .function("graph", daemon_lookup(reads, machine, daemon::Key::Graph))
         .declarations(EGREGORE_DECLARATIONS)
 }
 
