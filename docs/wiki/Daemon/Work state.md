@@ -38,7 +38,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `spec_with_operator` | Operator | The operator must rule on its spec |
 | `question` | Operator or aeon | An agent on it asked a question that has no answer |
 | `file_request` | Operator | An agent on it asked for a file change that has no ruling |
-| `held_by_review_triage` | Operator | Review triage holds its pull request, or the `Review triage` workflow failed |
+| `held_by_review_triage` | Operator | Review triage holds its pull request |
 | `held_by_lints` | Operator | The [[Decision-model lints\|lints]] hold its pull request, or could not judge it |
 | `repair_attempts_used_up` | Operator | Its head is red, failed a lint, or conflicts, and no repair attempts are left |
 | `no_fingerprint` | Operator | Work needs an agent, and egregore knows no fingerprint for it |

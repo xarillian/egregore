@@ -13,6 +13,7 @@ pub mod issue_status;
 pub mod ports;
 pub mod spec;
 pub mod template;
+pub mod text;
 pub mod triage;
 
 pub use egregore_config::{
