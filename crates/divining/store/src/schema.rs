@@ -4,8 +4,8 @@ use egregore_contracts::error::{Error, Result};
 use egregore_divining_domain::RankWeights;
 use rusqlite::{Connection, params};
 
-use crate::DbResult;
 use crate::migrate::table_has_column;
+use crate::{DbResult, write_transaction};
 
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
@@ -202,7 +202,7 @@ fn rename_maintainer_role(conn: &Connection) -> Result<()> {
 /// Rebuilds `thread_events` in a database created before `thread_posted` events, because `SQLite` cannot alter a
 /// `CHECK` constraint. Seqs carry over, and the `AUTOINCREMENT` counter stays where it was.
 fn allow_thread_posted_events(conn: &Connection) -> Result<()> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).db()?;
+    let tx = write_transaction(conn)?;
     let table_sql: String = tx
         .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'thread_events'", [], |r| r.get(0))
         .db()?;
@@ -258,11 +258,8 @@ fn drop_attention_checkpoints(conn: &Connection) -> Result<()> {
 /// of its episode. They also posted every spec to the board, and those threads close here, because a revision with an
 /// open thread waits for the operator. The `divining` version 6 row marks it done.
 fn move_spec_verdicts(conn: &Connection) -> Result<()> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).db()?;
-    let done: i64 = tx
-        .query_row("SELECT COUNT(*) FROM pragma_table_info('specs') WHERE name = 'verdict'", [], |r| r.get(0))
-        .db()?;
-    if done == 0 {
+    let tx = write_transaction(conn)?;
+    if !table_has_column(&tx, "specs", "verdict")? {
         tx.execute_batch(
             "ALTER TABLE specs ADD COLUMN verdict TEXT CHECK(verdict IN ('approved', 'denied'));
              ALTER TABLE specs ADD COLUMN verdict_by TEXT;
@@ -291,7 +288,7 @@ fn move_spec_verdicts(conn: &Connection) -> Result<()> {
 /// pass applies what the operator refused. `source_proposal_id` stays in an upgraded database, because a daemon still
 /// running that binary selects it until it restarts. The `divining` version 7 row marks it done.
 fn drop_weight_proposals(conn: &Connection) -> Result<()> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).db()?;
+    let tx = write_transaction(conn)?;
     if !table_has_column(&tx, "rank_weights", "based_on_seq")? {
         tx.execute_batch(
             "ALTER TABLE rank_weights ADD COLUMN rationale TEXT NOT NULL DEFAULT '';
