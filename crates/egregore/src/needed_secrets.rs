@@ -116,7 +116,7 @@ impl<'p> ProjectNeeds<'p> {
     }
 
     fn add_snags(&mut self) {
-        match self.project.config.snags {
+        match self.project.config.snags.target {
             // The project's tracker already needs its secret, and the ledger needs none.
             SnagTarget::Tracker | SnagTarget::Ledger => {}
             SnagTarget::GitHub(_) => {

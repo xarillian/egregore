@@ -36,11 +36,13 @@ claude = ["/simplify"]
 | `[forge]`, `[classifier]`, `[review]`, `[lint]`, `[worktree]`, `[triage]`, `[snags]`, `[spec]`, `[ci]`, `[graph]` | Accepted |
 | `[pickup]`, `[tracker]`, `[labels]` | Refused, since each belongs to one project |
 | `default_branch`, `verify_cmd`, `guard_cmd`, `review_rules_cmd` | Refused, since each belongs to one project |
+| `[snags]` `repair_priority` and `improvement_priority` | Refused, since priorities belong to one project |
 | `[agents]` | Refused. `[agents.<role>]` of the machine config already adds to every project's. See [[Agent environments]]. |
 
 - Each value is checked as the manifest checks it. A refused value makes the whole machine config fail to load.
 - A project inherits key by key, inside a nested table too. A manifest that sets `review.passes.pi` still inherits `review.passes.claude`. A list in the manifest replaces the default list.
 - `forge.kind`, `classifier.backend`, `snags.target`, and a `lint.backend` that the defaults name decide what the other keys of their tables mean. A manifest that names another value than the default has (or than Egregore's, when the defaults name none) inherits nothing of that table.
+- `[defaults.review] thorough_priorities` reaches every project that leaves the key out. An entry such as `p0` matches nothing in a project whose [[Labels#Priorities|priorities]] have other names, or on Linear. Leave the default out to give each project its own highest priority.
 - The manifest must load without the defaults, so a default never completes an invalid table.
 
 A looping daemon applies an edit to `[defaults]` before its next pass. A sandboxed agent cannot read the machine config, so the daemon writes the `[defaults]` tables alone to `$XDG_STATE_HOME/egregore/environments/manifest_defaults.toml` and names the file in `EGREGORE_MANIFEST_DEFAULTS` (see [[Servitor sandbox]]).
@@ -155,8 +157,8 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults.review.runs` | string | `"daemon"` | Where review triage runs: in the `daemon` on this machine, or in a `ci` workflow of the repository. A project that has the review workflow and does not set this key uses `ci`, whatever the machine's default is. Allowed: `daemon`, `ci`. |
 | `defaults.review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `defaults.review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
-| `defaults.review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. |
-| `defaults.snags` | table |  | Where `egregore snag` files issues met in this repository. |
+| `defaults.review.thorough_priorities` | list of strings |  | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority. |
+| `defaults.snags` | table |  | Where `egregore snag` files issues met in this repository, and at which priorities. |
 | `defaults.snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
 | `defaults.snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
 | `defaults.snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |

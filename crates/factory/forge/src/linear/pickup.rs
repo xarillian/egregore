@@ -106,24 +106,36 @@ fn user_match(user: &str) -> Value {
     ] })
 }
 
-/// Returns Linear's number for `priority`, where 1 is urgent and 4 is low.
-pub(super) const fn linear_priority(priority: Priority) -> Option<u8> {
+/// Linear's number for its lowest priority.
+const LOWEST_PRIORITY: u8 = 4;
+
+/// Returns Linear's number for `priority`, where 1 is urgent and 4 is low. A position past Linear's list gets 4.
+pub(super) fn linear_priority(priority: Priority) -> Option<u8> {
     match priority {
-        Priority::P0 => Some(1),
-        Priority::P1 => Some(2),
-        Priority::P2 => Some(3),
-        Priority::P3 => Some(4),
+        Priority::Position(position) => {
+            Some(u8::try_from(position.saturating_add(1)).map_or(LOWEST_PRIORITY, |number| number.min(LOWEST_PRIORITY)))
+        }
         Priority::Unset => None,
+    }
+}
+
+/// Returns the priority that Linear's `number` stands for, where 0 means none.
+pub(super) fn priority_from_linear(number: u8) -> Priority {
+    match number {
+        1..=LOWEST_PRIORITY => Priority::Position(usize::from(number - 1)),
+        _ => Priority::Unset,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use egregore_factory_rules::config::ProjectConfig;
+    use egregore_factory_rules::labels::Priority;
     use egregore_factory_rules::pickup::PickupFilter;
+    use proptest::prelude::*;
     use serde_json::json;
 
-    use super::{ListedStates, open_issues_filter};
+    use super::{LOWEST_PRIORITY, ListedStates, linear_priority, open_issues_filter, priority_from_linear};
 
     const STATES: ListedStates<'static> =
         ListedStates { unclaimed: ["Queued", "Todo", "Agent Queue"], claimed: "In Progress" };
@@ -166,7 +178,7 @@ mod tests {
         // Setup
         let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[pickup]\nassignee = [\"alice\"]\n\
                         labels = [\"agent\"]\nexclude_labels = [\"blocked\"]\nstatus = [\"Agent Queue\"]\n\
-                        project = \"Factory\"\npriority = [\"p0\", \"p3\"]\ncreator = \"bob\"\n\
+                        project = \"Factory\"\npriority = [\"Urgent\", \"Low\"]\ncreator = \"bob\"\n\
                         raw = '{\"estimate\": {\"eq\": 3}}'";
         let pickup = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
 
@@ -201,5 +213,38 @@ mod tests {
 
         // Assert
         assert_eq!(filter["or"], json!([{ "state": { "name": { "in": ["In Progress"] } } }]));
+    }
+
+    #[test]
+    fn linears_numbers_1_to_4_are_the_positions_of_its_list_and_any_other_is_no_priority() {
+        // Setup
+        let numbers = [0, 1, 2, 3, 4, 5];
+
+        // Execute
+        let priorities = numbers.map(priority_from_linear);
+
+        // Assert
+        let [urgent, high, medium, low] = [0, 1, 2, 3].map(Priority::Position);
+        assert_eq!(priorities, [Priority::Unset, urgent, high, medium, low, Priority::Unset]);
+    }
+
+    proptest! {
+        #[test]
+        fn a_priority_of_linears_list_keeps_its_number_there_and_back(number in 1..=LOWEST_PRIORITY) {
+            // Execute
+            let priority = priority_from_linear(number);
+
+            // Assert
+            prop_assert_eq!(linear_priority(priority), Some(number));
+        }
+
+        #[test]
+        fn a_position_past_linears_list_gets_its_lowest_number(position in usize::from(LOWEST_PRIORITY)..) {
+            // Execute
+            let number = linear_priority(Priority::Position(position));
+
+            // Assert
+            prop_assert_eq!(number, Some(LOWEST_PRIORITY));
+        }
     }
 }

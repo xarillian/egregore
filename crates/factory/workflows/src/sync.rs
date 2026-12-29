@@ -17,7 +17,8 @@ pub struct SyncReport {
     pub unchanged_labels: Vec<String>,
 }
 
-/// Creates or updates the canonical `egregore:*` and `p0`-`p3` labels a project tracked on `tracker` uses on `forge`.
+/// Creates or updates the canonical `egregore:*`, duplicate, and priority labels that a project tracked on `tracker`
+/// uses on `forge`.
 ///
 /// # Errors
 ///

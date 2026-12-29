@@ -1,14 +1,30 @@
 //! Agent friction reporting (`egregore report`) feeding self-repair and self-improvement loops.
 
+use std::fmt;
+
+use egregore_factory_rules::config::SnagPriorities;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::fnv1a_64;
-use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, LedgerStore, SnagInput, SnagKind, SnagRecord};
 use egregore_factory_rules::template::fill;
 use egregore_factory_rules::text::one_line;
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
 const SNAG_ISSUE_TEMPLATE: &str = include_str!("snag_issue_template.md");
+
+/// Where a snag's issue is filed.
+#[derive(Clone, Copy)]
+pub struct SnagDestination<'a> {
+    pub tracker: &'a dyn IssueTracker,
+    /// The priority of each kind of snag, as a position in the tracker's list.
+    pub priorities: SnagPriorities,
+}
+
+impl fmt::Debug for SnagDestination<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SnagDestination").field("priorities", &self.priorities).finish_non_exhaustive()
+    }
+}
 
 /// Outcome of recording a snag locally and optionally filing an issue for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +41,7 @@ pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
     format!("{:016x}", fnv1a_64(canonical.as_bytes()))
 }
 
-/// Deduplicates `input` in SQLite and opens an issue on `tracker` the first time it appears.
+/// Deduplicates `input` in SQLite and opens an issue at `destination` the first time it appears.
 ///
 /// The issue waits unqueued until someone writes its acceptance criteria and queues it for triage.
 ///
@@ -34,7 +50,7 @@ pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
 /// Returns an error if SQLite storage or remote issue creation fails.
 pub fn report_snag(
     ledger: &dyn LedgerStore,
-    tracker: Option<&dyn IssueTracker>,
+    destination: Option<SnagDestination<'_>>,
     input: &SnagInput,
 ) -> Result<SnagReportOutcome> {
     let fingerprint = snag_fingerprint(input.kind, &input.repo, &input.summary);
@@ -42,7 +58,7 @@ pub fn report_snag(
     let mut created_issue = None;
 
     if record.github_issue_number.is_none()
-        && let Some(issue_tracker) = tracker
+        && let Some(SnagDestination { tracker, priorities }) = destination
     {
         let title_prefix = match input.kind {
             SnagKind::Repair => "[self-repair]",
@@ -52,8 +68,8 @@ pub fn report_snag(
         let title = format!("{title_prefix} {short_summary}");
         let body = render_snag_issue_body(&record);
         let (priority, issue_type) = match input.kind {
-            SnagKind::Repair => (Priority::P1, IssueType::Bug),
-            SnagKind::Improvement => (Priority::P2, IssueType::Enhancement),
+            SnagKind::Repair => (priorities.repair, IssueType::Bug),
+            SnagKind::Improvement => (priorities.improvement, IssueType::Enhancement),
         };
         let draft = IssueDraft {
             title,
@@ -63,7 +79,7 @@ pub fn report_snag(
             labels: vec![format!("snag:{}", input.kind.as_str())],
             ready_for_triage: false,
         };
-        let issue_id = issue_tracker.create_issue(&draft)?;
+        let issue_id = tracker.create_issue(&draft)?;
         let num = issue_id.telemetry_number();
         if num > 0 {
             ledger.link_snag_issue(&fingerprint, num)?;

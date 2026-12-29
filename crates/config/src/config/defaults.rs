@@ -15,6 +15,10 @@ const PROJECT_TABLES: [&str; 3] = ["pickup", "tracker", "labels"];
 /// Manifest keys outside every table. Each names the project's own branch, commands, or rules.
 const PROJECT_KEYS: [&str; 4] = ["default_branch", "verify_cmd", "guard_cmd", "review_rules_cmd"];
 
+/// Manifest keys, by table, that belong to one project although `[defaults]` takes the rest of the table.
+pub(super) const PROJECT_TABLE_KEYS: [(&str, &str); 2] =
+    [("snags", "repair_priority"), ("snags", "improvement_priority")];
+
 /// A key that decides what the other keys of its table mean.
 struct Selector {
     table: &'static str,
@@ -53,12 +57,25 @@ impl ManifestDefaults {
 
     /// Refuses a key that belongs to one project, and a value that the manifest would refuse.
     pub(crate) fn validate(&self) -> Result<()> {
-        if let Some(refusal) = self.0.keys().find_map(|name| refusal(name)) {
+        if let Some(refusal) = self.0.keys().find_map(|name| refusal(name)).or_else(|| self.table_key_refusal()) {
             return Err(Error::Config(refusal));
         }
         ProjectConfig::check_defaults(&self.0).map_err(|err| {
             if let Error::Config(message) = &err { Error::Config(format!("in [defaults]: {message}")) } else { err }
         })
+    }
+
+    /// Returns why the first of [`PROJECT_TABLE_KEYS`] that `[defaults]` holds cannot stand there.
+    fn table_key_refusal(&self) -> Option<String> {
+        PROJECT_TABLE_KEYS
+            .iter()
+            .find(|(table, key)| self.0.get(*table).is_some_and(|table| table.get(key).is_some()))
+            .map(|(table, key)| {
+                format!(
+                    "[defaults.{table}] {key} is not allowed: {key} belongs to one project, so set it in that project's \
+                     .agents/egregore.toml"
+                )
+            })
     }
 
     /// Returns whether `manifest` inherits the key that `path` leads to, from its table down, once it leaves that key

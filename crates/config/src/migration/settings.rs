@@ -3,7 +3,7 @@
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use super::{ConfigFile, MissingManifest, Removal, Rewrite, parsed, review_passes};
+use super::{ConfigFile, MissingManifest, Removal, Rewrite, parsed, priorities, review_passes};
 use crate::config::{DEFAULT_CI_REPAIR_DELAY_MINUTES, DEFAULT_MAX_CI_REPAIR_ATTEMPTS, ReviewConfig};
 use crate::edit::implicit_table;
 use crate::error::{Error, Result};
@@ -33,6 +33,8 @@ impl Move {
     }
 }
 
+const THOROUGH_PRIORITIES: &str = "thorough_priorities";
+
 const MOVES: [Move; 4] = [
     Move {
         table: Some("demiurge"),
@@ -45,7 +47,7 @@ const MOVES: [Move; 4] = [
         table: Some("demiurge"),
         old: "thorough_priorities",
         new_table: "review",
-        new_key: "thorough_priorities",
+        new_key: THOROUGH_PRIORITIES,
         default: || toml::Value::try_from(ReviewConfig::default().thorough_priorities).ok(),
     },
     Move {
@@ -168,7 +170,8 @@ fn take_project_settings(document: &mut DocumentMut, moved: &mut Vec<MovedSettin
 }
 
 /// Adds each moved setting to the manifest, unless the manifest already sets it. Rewrites a moved `passes` list as
-/// `[review.passes]`, since the manifest's own rewrites ran before it arrived.
+/// `[review.passes]` and gives moved priorities the project's names, since the manifest's own rewrites ran before they
+/// arrived.
 pub(super) fn receive(document: &mut DocumentMut, settings: &[MovedSetting]) -> Result<Vec<String>> {
     let mut changes = Vec::new();
     for setting in settings {
@@ -205,6 +208,9 @@ pub(super) fn receive(document: &mut DocumentMut, settings: &[MovedSetting]) -> 
             setting.old,
             setting.source
         ));
+        if setting.new_key == THOROUGH_PRIORITIES {
+            changes.extend(priorities::rename_thorough_priorities(document));
+        }
     }
     if (review_passes::MANIFEST_LIST.found)(&parsed(document)?).is_some() {
         changes.extend(review_passes::rewrite_manifest_list(document)?);
