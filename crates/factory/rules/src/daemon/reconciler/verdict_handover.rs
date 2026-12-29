@@ -102,6 +102,7 @@ pub fn format_verdict_message(notice: &VerdictNotice) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::ports::StatusSource;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -164,7 +165,7 @@ mod tests {
             verdict: StatusVerdict {
                 state: state.to_owned(),
                 description: "Classifier held diff".to_owned(),
-                creator: Some(creator.to_owned()),
+                source: StatusSource::Forge(Some(creator.to_owned())),
             },
             target_url: String::new(),
             created_at_epoch_secs: 0,

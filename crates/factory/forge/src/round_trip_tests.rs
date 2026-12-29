@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    CodeForge, CommitStatus, CommitStatusRequest, IssueId, IssueTracker, PullRequestOrigin, RepoId, ReportComment,
-    SentBackBy, StageStore, StatusState, StatusVerdict,
+    Approval, CiRun, CodeForge, CommitStatus, CommitStatusRequest, HeadCi, IssueId, IssueTracker, Mergeability,
+    OpenPullRequest, PullRequestOrigin, RepoId, ReportComment, SentBackBy, StageStore, StatusSource, StatusState,
+    StatusVerdict,
 };
 use egregore_factory_rules::stage::Stage;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
@@ -63,6 +64,11 @@ fn lints_status(state: StatusState) -> CommitStatusRequest {
     }
 }
 
+/// A status the daemon posts, which no CI run shows.
+fn unlinked_status() -> CommitStatusRequest {
+    CommitStatusRequest { target_url: String::new(), ..lints_status(StatusState::Success) }
+}
+
 fn report(id: u64, author: &str) -> ReportComment {
     ReportComment { id, author: author.to_owned(), body: format!("{OPENING}abc -->") }
 }
@@ -72,7 +78,7 @@ fn read_status(state: &str, creator: Option<&str>) -> CommitStatus {
         verdict: StatusVerdict {
             state: state.to_owned(),
             description: "Lints failed: comments".to_owned(),
-            creator: creator.map(str::to_owned),
+            source: StatusSource::Forge(creator.map(str::to_owned)),
         },
         target_url: "https://ci.example/1".to_owned(),
         created_at_epoch_secs: 1_797_123_600,
@@ -163,15 +169,20 @@ fn gitlab_keeps_only_reports_by_members_who_may_write_and_writes_statuses_in_its
     let reports = gitlab.report_comments(7, OPENING).expect("reports");
     gitlab.edit_pull_request_comment(7, 11, "new report").expect("edit");
     gitlab.create_commit_status(&lints_status(StatusState::Failure)).expect("status");
+    gitlab.create_commit_status(&unlinked_status()).expect("status without a run");
 
     // Assert
     let [mr] = open.as_slice() else { panic!("one merge request, got {open:?}") };
     assert_eq!(mr.lints, Some(read_status("failed", None)));
     assert_eq!(reports, [report(11, "writer")]);
     assert_eq!(gitlab.pull_request_url(7), format!("{base}/acme/app/-/merge_requests/7"));
-    let [edit, status] = writes(&server).try_into().expect("two writes");
+    let [edit, status, unlinked] = writes(&server).try_into().expect("three writes");
     assert_eq!(edit.1, "/api/v4/projects/acme%2Fapp/merge_requests/7/notes/11");
     assert_eq!((&status.2["name"], &status.2["state"]), (&"Lints".into(), &"failed".into()));
+    assert_eq!(
+        (status.2.get("target_url"), unlinked.2.get("target_url")),
+        (Some(&"https://ci.example/1".into()), None)
+    );
 }
 
 /// Stages kept in memory, standing in for the ledger.
@@ -224,6 +235,7 @@ fn forgejo_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedba
     let reports = forgejo.report_comments(7, OPENING).expect("reports");
     forgejo.edit_pull_request_comment(7, 11, "new report").expect("edit");
     forgejo.create_commit_status(&lints_status(StatusState::Pending)).expect("status");
+    forgejo.create_commit_status(&unlinked_status()).expect("status without a run");
     let url = forgejo.pull_request_url(7);
     let tracker = StagedForgejoTracker::new(forgejo, Arc::new(Stages::default()));
     let reasons = ["no acceptance criteria".to_owned()];
@@ -235,11 +247,178 @@ fn forgejo_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedba
     assert_eq!(status, Some(read_status("failure", None)));
     assert_eq!(reports, [report(11, "maintainer")]);
     assert_eq!(url, format!("{base}/acme/app/pulls/7"));
-    let [edit, posted, feedback] = writes(&server).try_into().expect("three writes");
+    let [edit, posted, unlinked, feedback] = writes(&server).try_into().expect("four writes");
+    assert_eq!(
+        (posted.2.get("target_url"), unlinked.2.get("target_url")),
+        (Some(&"https://ci.example/1".into()), None)
+    );
     assert_eq!(edit.1, "/api/v1/repos/acme/app/issues/comments/11");
     assert_eq!((posted.1.as_str(), &posted.2["state"]), ("/api/v1/repos/acme/app/statuses/abc", &"pending".into()));
     assert_eq!(feedback.1, "/api/v1/repos/acme/app/issues/comments/13");
-    assert!(written(&server)[2].contains("no acceptance criteria"));
+    assert!(written(&server)[3].contains("no acceptance criteria"));
+}
+
+#[test]
+fn github_reads_the_newest_ci_run_and_gitlab_and_forgejo_date_a_head_by_theirs() {
+    // Setup
+    let server = serving(&[
+        (
+            "/repos/acme/app/actions/runs?head_sha=abc&event=pull_request",
+            r#"{"workflow_runs":[
+                {"name":"Labeler","html_url":"u3","conclusion":"success","created_at":"2026-12-07T12:00:00Z"},
+                {"name":"CI","html_url":"u1","conclusion":"failure","created_at":"2026-12-07T10:00:00Z"}
+            ]}"#,
+        ),
+        (
+            "/api/v4/projects/acme%2Fapp/pipelines?sha=abc",
+            r#"[{"id":5,"status":"success","web_url":"u5","created_at":"2026-12-07T11:00:00Z"}]"#,
+        ),
+        ("/api/v4/projects/acme%2Fapp/pipelines?sha=new", "[]"),
+        (
+            "/api/v1/repos/acme/app/actions/runs?event=pull_request",
+            r#"{"workflow_runs":[
+                {"id":6,"commit_sha":"abc","status":"success","created":"2026-12-07T09:00:00Z"}
+            ]}"#,
+        ),
+    ]);
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{base}/api/v4"), "tok");
+    let forgejo = ForgejoAdapter::new(repo(), format!("{base}/api/v1"), "tok");
+
+    // Execute
+    let ci = github.latest_ci_run("abc").expect("runs");
+    let on_gitlab = ["abc", "new"].map(|sha| gitlab.head_pushed_by(sha).expect("pipelines"));
+    let on_forgejo = ["abc", "new"].map(|sha| forgejo.head_pushed_by(sha).expect("runs"));
+
+    // Assert
+    let failed = CiRun { conclusion: Some("failure".to_owned()), created_at: "2026-12-07T10:00:00Z".to_owned() };
+    assert_eq!(ci, Some(failed));
+    assert_eq!(on_gitlab, [Some("2026-12-07T11:00:00Z".to_owned()), None]);
+    assert_eq!(on_forgejo, [Some("2026-12-07T09:00:00Z".to_owned()), None]);
+}
+
+/// A listed pull request whose posted `Review triage` status did not pass, so the listing on GitLab and Forgejo read no
+/// threads.
+fn listed(number: u64) -> OpenPullRequest {
+    OpenPullRequest {
+        number,
+        title: "Seven".to_owned(),
+        body: String::new(),
+        head_sha: "abc".to_owned(),
+        head_ref: "egregore/7".to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        label_actors: Vec::new(),
+        ci: HeadCi::Passed,
+        review_triage: None,
+        lints: None,
+        mergeable: Mergeability::Clean,
+        approval: Approval::None,
+        origin: PullRequestOrigin::SameRepository,
+        unresolved_threads: false,
+    }
+}
+
+const RESOLVED: &str = r#"[{"notes":[{"resolvable":true,"resolved":true},{"resolvable":false}]}]"#;
+const UNRESOLVED: &str = r#"[{"notes":[{"resolvable":true,"resolved":false}]}]"#;
+
+#[test]
+fn every_forge_tells_whether_a_listed_pull_request_has_an_unresolved_thread() {
+    // Setup
+    let server = serving(&[
+        ("/api/v4/projects/acme%2Fapp/merge_requests/7/discussions", RESOLVED),
+        ("/api/v4/projects/acme%2Fapp/merge_requests/8/discussions", UNRESOLVED),
+        (
+            "/api/v1/repos/acme/app/pulls/7/comments",
+            r#"[{"id":1,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},
+                "path":"src/lib.rs","position":5,"resolver":{"login":"dev"}}]"#,
+        ),
+        (
+            "/api/v1/repos/acme/app/pulls/8/comments",
+            r#"[{"id":2,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},
+                "path":"src/lib.rs","position":5,"resolver":null}]"#,
+        ),
+    ]);
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{base}/api/v4"), "tok");
+    let forgejo = ForgejoAdapter::new(repo(), format!("{base}/api/v1"), "tok");
+    let unresolved = |forge: &dyn CodeForge, pr: &OpenPullRequest| forge.has_unresolved_threads(pr).expect("threads");
+
+    // Execute
+    let on_gitlab = [7, 8].map(|number| unresolved(&gitlab, &listed(number)));
+    let on_forgejo = [7, 8].map(|number| unresolved(&forgejo, &listed(number)));
+    let on_github = [false, true]
+        .map(|unresolved_threads| unresolved(&github, &OpenPullRequest { unresolved_threads, ..listed(7) }));
+
+    // Assert
+    assert_eq!([on_gitlab, on_forgejo, on_github], [[false, true]; 3]);
+}
+
+#[test]
+fn gitlab_lists_the_review_triage_verdict_and_an_unresolved_thread_only_where_it_passed() {
+    // Setup
+    let server = serving(&[
+        (
+            "/api/v4/projects/acme%2Fapp/merge_requests?state=opened",
+            r#"[{"iid":7,"title":"Seven","sha":"passed","source_branch":"a","target_branch":"main"},
+                {"iid":8,"title":"Eight","sha":"passed","source_branch":"b","target_branch":"main"},
+                {"iid":9,"title":"Nine","sha":"held","source_branch":"c","target_branch":"main"}]"#,
+        ),
+        ("/api/v4/projects/acme%2Fapp/merge_requests/7/discussions", RESOLVED),
+        ("/api/v4/projects/acme%2Fapp/merge_requests/8/discussions", UNRESOLVED),
+        ("/api/v4/projects/acme%2Fapp/merge_requests/9/discussions", UNRESOLVED),
+        ("/api/v4/projects/acme%2Fapp/pipelines", "[]"),
+        (
+            "/api/v4/projects/acme%2Fapp/repository/commits/passed/statuses?name=Review%20triage",
+            r#"[{"id":1,"name":"Review triage","status":"success","description":"May merge on its own",
+                "target_url":null,"created_at":"2026-12-13T01:00:00Z"}]"#,
+        ),
+        (
+            "/api/v4/projects/acme%2Fapp/repository/commits/held/statuses?name=Review%20triage",
+            r#"[{"id":2,"name":"Review triage","status":"failed","description":"Held",
+                "target_url":null,"created_at":"2026-12-13T01:00:00Z"}]"#,
+        ),
+        ("/api/v4/projects/acme%2Fapp/repository/commits/", "[]"),
+    ]);
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{}/api/v4", server.base_url()), "tok");
+
+    // Execute
+    let open = gitlab.list_open_pull_requests().expect("open merge requests");
+
+    // Assert
+    let read: Vec<_> = open
+        .iter()
+        .map(|mr| {
+            let verdict = mr.review_triage.as_ref().map(|verdict| (verdict.passed(), verdict.description.as_str()));
+            (mr.number, verdict, mr.unresolved_threads)
+        })
+        .collect();
+    let passed = Some((true, "May merge on its own"));
+    assert_eq!(read, [(7, passed, false), (8, passed, true), (9, Some((false, "Held")), false)]);
+}
+
+#[test]
+fn github_dates_a_head_by_its_oldest_run_of_any_workflow() {
+    // Setup
+    let server = serving(&[(
+        "/repos/acme/app/actions/runs?head_sha=abc&event=pull_request",
+        r#"{"workflow_runs":[
+            {"name":"Labeler","html_url":"u3","conclusion":"success","created_at":"2026-12-07T12:00:00Z"},
+            {"name":"Tests","html_url":"u1","conclusion":"success","created_at":"2026-12-07T10:00:00Z"},
+            {"name":"Docs","html_url":"u2","conclusion":"success","created_at":"2026-12-07T11:00:00Z"}
+        ]}"#,
+    )]);
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+
+    // Execute
+    let pushed_by = github.head_pushed_by("abc").expect("runs");
+
+    // Assert
+    assert_eq!(pushed_by.as_deref(), Some("2026-12-07T10:00:00Z"));
+    assert_eq!(github.latest_ci_run("abc").expect("runs"), None);
 }
 
 /// Returns the number and origin of each pull request `forge` lists, by number.

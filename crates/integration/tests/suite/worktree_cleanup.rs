@@ -149,6 +149,7 @@ fn clean_up_merged_worktree(
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
     };
 
     run_pass(&config, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?;

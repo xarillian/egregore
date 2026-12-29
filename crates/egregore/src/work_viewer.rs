@@ -122,6 +122,7 @@ fn work_change(Change { id, at, entry }: Change) -> WorkChange {
 
 #[cfg(test)]
 mod tests {
+    use egregore_factory_rules::config::ReviewRuns;
     use std::path::{Path, PathBuf};
 
     use egregore_client::{rpc_work, rpc_work_item};
@@ -221,6 +222,8 @@ mod tests {
             stacked_prs: Observed::Skipped,
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
+            review_runs: ReviewRuns::Ci,
+            head_reviews: Observed::Skipped,
             triage_statuses: Observed::Skipped,
             lints: LintRequirement::NotRequired,
             lint_reports: Observed::Skipped,

@@ -56,6 +56,8 @@ pub struct LedgerSnapshot {
     pub handled_comments: BTreeSet<EffectKey>,
     /// Conflict hand-overs per conflicting open pull request's head, counted apart from `ci_repair_attempts`.
     pub conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
+    /// When the daemon last failed to judge an open pull request's head (Unix epoch seconds).
+    pub failed_judgements: BTreeMap<(RepoId, u64, String), u64>,
     /// Latest branch update of each open pull request whose agent has yet to hear of it.
     pub pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
     /// Closes of each open pull request that returned its issue to implementation, by repository and number.
@@ -529,6 +531,12 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn conflict_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> u64 {
         self.ledger.conflict_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
+    }
+
+    /// Returns when the daemon last failed to judge `pr`'s head (Unix epoch seconds), or `None` when it never did.
+    #[must_use]
+    pub fn failed_judgement_at(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<u64> {
+        self.ledger.failed_judgements.get(&(repo.clone(), pr.number, pr.head_sha.clone())).copied()
     }
 
     /// Returns the branch updates in `repo` whose agent has yet to hear of them.

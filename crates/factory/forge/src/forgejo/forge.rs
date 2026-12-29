@@ -8,19 +8,17 @@ use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
-    Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
-    ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
-    FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest, PrReview,
-    PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment, RequiredCheck, StatusVerdict, WatchedTargets,
+    Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CheckSource,
+    CiFailure, CiRun, ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
+    CreatedPullRequest, FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability,
+    OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment, RequiredCheck,
+    StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 use crate::http::TransportResult as _;
 
-/// A branch protection cannot pin a status to a CI app on Forgejo, so the check is reported as CI-only, which the daemon
-/// enforces by trusting only the maintainer's status at merge time.
-const CI_ONLY: bool = true;
 const CI_WORKFLOW: &str = "CI";
 const AUTO_MERGE_UNSUPPORTED: &str = "Forgejo exposes no auto-merge field, so it cannot be disabled";
 
@@ -123,6 +121,10 @@ impl CodeForge for ForgejoAdapter {
             conclusion: run.conclusion().map(str::to_owned),
             created_at: run.created.unwrap_or_default(),
         }))
+    }
+
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
     }
 
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
@@ -255,10 +257,14 @@ impl CodeForge for ForgejoAdapter {
                 label_actors: Vec::new(),
                 mergeable: mergeability(pull.mergeable),
                 origin,
-                unresolved_threads: passed && self.has_unresolved_threads(pull.number)?,
+                unresolved_threads: passed && self.reads_unresolved_threads(pull.number)?,
             });
         }
         Ok(open)
+    }
+
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        self.reads_unresolved_threads(pr.number)
     }
 
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
@@ -335,12 +341,14 @@ impl CodeForge for ForgejoAdapter {
 
     fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
         let path = format!("{}/statuses/{}", self.encoded_repo(), request.sha);
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "context": request.context,
             "description": request.description,
             "state": request.state.as_str(),
-            "target_url": request.target_url,
         });
+        if !request.target_url.is_empty() {
+            payload["target_url"] = request.target_url.as_str().into();
+        }
         let _: ForgejoCommitStatus = self.rest_post(&path, &payload)?;
         Ok(())
     }
@@ -509,7 +517,7 @@ impl ForgejoAdapter {
         }))
     }
 
-    fn has_unresolved_threads(&self, number: u64) -> Result<bool> {
+    fn reads_unresolved_threads(&self, number: u64) -> Result<bool> {
         let path = format!("{}/pulls/{number}/comments", self.encoded_repo());
         let comments: Vec<ForgejoReviewComment> = self.rest_pages(&path)?;
         Ok(comments.iter().any(|comment| comment.resolver.is_none()))
@@ -598,6 +606,7 @@ pub(super) fn mergeability(mergeable: Option<bool>) -> Mergeability {
     }
 }
 
+/// Reports every check as one that anyone satisfies, since a Forgejo branch protection cannot name whose status it needs.
 fn required_checks(protection: &ForgejoBranchProtection) -> Vec<RequiredCheck> {
     if !protection.enable_status_check {
         return Vec::new();
@@ -605,7 +614,7 @@ fn required_checks(protection: &ForgejoBranchProtection) -> Vec<RequiredCheck> {
     protection
         .status_check_contexts
         .iter()
-        .map(|context| RequiredCheck { context: context.clone(), ci_only: CI_ONLY })
+        .map(|context| RequiredCheck { context: context.clone(), source: CheckSource::Anyone })
         .collect()
 }
 

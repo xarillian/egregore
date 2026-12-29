@@ -214,7 +214,15 @@ fn from_daemon(credential: Credential) -> Result<Option<String>> {
 /// Credentials made from this machine's secrets for the identity it acts as.
 pub(crate) struct LocalCredentials {
     identity: Identity,
-    github_app: Option<Arc<GitHubAppTokenProvider>>,
+    github_app: Option<ServitorApp>,
+}
+
+/// The two tokens the servitor's GitHub App gives out.
+struct ServitorApp {
+    /// What egregore itself acts with.
+    own: Arc<GitHubAppTokenProvider>,
+    /// What agents act with, which cannot post a commit status.
+    agents: GitHubAppTokenProvider,
 }
 
 impl LocalCredentials {
@@ -226,7 +234,10 @@ impl LocalCredentials {
     pub(crate) fn for_machine(machine: Option<&DaemonConfig>) -> Result<Self> {
         let identity = machine.map_or(Identity::Operator, DaemonConfig::identity);
         let github_app = match (identity, machine.and_then(|cfg| cfg.github_app.as_ref())) {
-            (Identity::Servitor, Some(app)) => Some(Arc::new(GitHubAppTokenProvider::from_config(app)?)),
+            (Identity::Servitor, Some(app)) => Some(ServitorApp {
+                own: Arc::new(GitHubAppTokenProvider::from_config(app)?),
+                agents: GitHubAppTokenProvider::from_config(app)?.for_agents(),
+            }),
             _ => None,
         };
         Ok(Self { identity, github_app })
@@ -235,12 +246,8 @@ impl LocalCredentials {
     /// Returns how to authenticate to GitHub: the servitor's App, or the operator's own token.
     pub(crate) fn github_auth(&self) -> Result<GitHubAuth> {
         match (self.identity, &self.github_app) {
-            (Identity::Servitor, Some(provider)) => Ok(GitHubAuth::App(Arc::clone(provider))),
-            (Identity::Servitor, None) => Err(Error::Config(
-                "identity = \"servitor\" acts on GitHub as a GitHub App; add [github_app] to \
-                 ~/.config/egregore/config.toml"
-                    .to_owned(),
-            )),
+            (Identity::Servitor, Some(app)) => Ok(GitHubAuth::App(Arc::clone(&app.own))),
+            (Identity::Servitor, None) => Err(no_github_app()),
             (Identity::Operator, _) => Ok(GitHubAuth::Static(require_github_token()?)),
         }
     }
@@ -260,9 +267,10 @@ impl LocalCredentials {
     /// the GitLab token.
     pub(crate) fn issue(&self, credential: Credential) -> Result<String> {
         match credential {
-            Credential::GitHub => match self.github_auth()? {
-                GitHubAuth::App(provider) => provider.token(),
-                GitHubAuth::Static(token) => Ok(token),
+            Credential::GitHub => match (self.identity, &self.github_app) {
+                (Identity::Servitor, Some(app)) => app.agents.token(),
+                (Identity::Servitor, None) => Err(no_github_app()),
+                (Identity::Operator, _) => require_github_token(),
             },
             Credential::Linear => {
                 LinearAdapter::new(self.linear_auth()?, LinearStates::default()).authorization_header()
@@ -273,14 +281,22 @@ impl LocalCredentials {
     }
 }
 
+fn no_github_app() -> Error {
+    Error::Config(
+        "identity = \"servitor\" acts on GitHub as a GitHub App; add [github_app] to ~/.config/egregore/config.toml"
+            .to_owned(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
+    use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::secrets::SecretsFile;
     use egregore_swarm_runtime::secrets::{Keyring, SecretTools};
 
-    use super::prompts_for;
+    use super::{LocalCredentials, prompts_for};
 
     fn tools(session: Option<&str>) -> SecretTools {
         SecretTools {
@@ -293,6 +309,21 @@ mod tests {
 
     const FILE: &str = "TYPESAFE_API_KEY=op://Private/Typesafe/credential\nRESEND_API_KEY=bw://resend\n\
                         FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=glpat-x";
+
+    #[test]
+    fn only_the_servitor_needs_the_key_of_the_github_app() {
+        // Setup
+        let app = "[github_app]\napp_id = 1\ninstallation_id = 2\nprivate_key_path = \"/no/such/app.pem\"\n";
+        let machine = |text: &str| DaemonConfig::parse(text).expect("machine config");
+
+        // Execute
+        let servitor = LocalCredentials::for_machine(Some(&machine(app)));
+        let operator = LocalCredentials::for_machine(Some(&machine(&format!("identity = \"operator\"\n{app}"))));
+
+        // Assert
+        assert!(servitor.is_err_and(|err| err.to_string().contains("/no/such/app.pem")));
+        assert!(operator.is_ok());
+    }
 
     #[test]
     fn each_password_manager_that_will_ask_gets_one_line_naming_its_secrets() {

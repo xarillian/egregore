@@ -73,7 +73,6 @@ pub(crate) struct RecordedRequest {
     pub(crate) method: String,
     pub(crate) path: String,
     pub(crate) body: String,
-    pub(crate) authorization: Option<String>,
 }
 
 /// GitHub's issue statuses as the fakes number them: (status id, name).
@@ -243,7 +242,6 @@ fn handle_connection(
     let path = parts.next().unwrap_or("").to_owned();
 
     let mut content_length: usize = 0;
-    let mut authorization = None;
     loop {
         let mut header = String::new();
         reader.read_line(&mut header)?;
@@ -253,8 +251,6 @@ fn handle_connection(
         let Some((name, value)) = header.split_once(':') else { continue };
         if name.trim().eq_ignore_ascii_case("Content-Length") {
             content_length = value.trim().parse().map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        } else if name.trim().eq_ignore_ascii_case("Authorization") {
-            authorization = Some(value.trim().to_owned());
         }
     }
 
@@ -264,7 +260,7 @@ fn handle_connection(
     }
     let body = String::from_utf8(body_bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
-    let recorded = RecordedRequest { method, path, body, authorization };
+    let recorded = RecordedRequest { method, path, body };
     let (status, resp_body) = handler(&recorded);
     match requests.lock() {
         Ok(mut guard) => guard.push(recorded),
@@ -296,7 +292,7 @@ pub(crate) enum ClassifierSet {
 pub(crate) fn write_standard_classifiers(repo: &TempRepo, set: ClassifierSet) -> io::Result<()> {
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nmax_diff_lines = 500\nmin_probability = 0.8\nauto_merge = \"off\"\n",
+        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nruns = \"ci\"\nmax_diff_lines = 500\nmin_probability = 0.8\nauto_merge = \"off\"\n",
     )?;
     repo.write(
         ".agents/guardrails",

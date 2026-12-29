@@ -94,10 +94,12 @@ On GitHub the daemon trusts a `Lints` status and report only from `github-action
 
 A project whose workflow stubs name an Egregore ref without the `Lints` job gets no status, and its merges wait. Move the stubs with `egregore sync --egregore-ref`.
 
+A project whose [[triage review#Where it runs|review triage runs in the daemon]] and that has no review workflow gets no `Lints` status, and its merges need none. The same holds on Forgejo even with the workflow, because the daemon starts it there only for review triage in CI. The agent's own run before it finishes still checks the lints. With `[lint] run = "ci"`, nothing would run them, and the `lints` check of `egregore diagnose` fails.
+
 ## The daemon
 
 - **Repair:** a failed status goes to [[CI repair]] after `[ci] repair_delay_minutes`, unless the head awaits reapproval after a branch update. Lint repairs and CI repairs share `[ci] max_repair_attempts`. The agent's message carries the report, or the status description and a pointer to `egregore lint` when no usable report exists.
-- **Merge:** when the project has a lint that runs in CI, the [[Merge queue|merge queue]] waits for a passing `Lints` status. A posted status that did not pass blocks the merge in any project. The daemon checks this itself, not as a forge required check.
+- **Merge:** when the project has a lint that runs in CI, and a workflow that runs it, the [[Merge queue|merge queue]] waits for a passing `Lints` status. A posted status that did not pass blocks the merge in any project. The daemon checks this itself, not as a forge required check.
 - **Holds:** a held head gets one board thread that quotes the report. A later head adds none while that thread is open.
 - **Approval:** a maintainer approval of the head on the forge clears a failed, held, unanswered, or oversized result.
 

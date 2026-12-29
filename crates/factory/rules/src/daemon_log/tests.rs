@@ -17,6 +17,7 @@ use crate::daemon::world::testing::passed_pr;
 use crate::daemon::world::{LabelChange, LabelSubject};
 use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
+use crate::ports::StatusSource;
 use crate::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
     FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, OpenPullRequest,
@@ -61,7 +62,11 @@ fn comment(id: u64, target: CommentTarget) -> ForgeComment {
 }
 
 fn verdict() -> StatusVerdict {
-    StatusVerdict { state: "success".to_owned(), description: "May merge".to_owned(), creator: None }
+    StatusVerdict {
+        state: "success".to_owned(),
+        description: "May merge".to_owned(),
+        source: StatusSource::Forge(None),
+    }
 }
 
 #[test]

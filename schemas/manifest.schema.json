@@ -744,6 +744,30 @@
             "null"
           ]
         },
+        "runs": {
+          "anyOf": [
+            {
+              "description": "Where review triage runs.",
+              "oneOf": [
+                {
+                  "const": "daemon",
+                  "description": "The daemon judges each head whose CI passed, and merges by the verdict it stored.",
+                  "type": "string"
+                },
+                {
+                  "const": "ci",
+                  "description": "A workflow in the repository judges, and the daemon merges by the status that workflow posts.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "daemon",
+          "description": "Where review triage runs: in the `daemon` on this machine, or in a `ci` workflow of the repository. A project that has the review workflow and does not set this key uses `ci`, whatever the machine's default is."
+        },
         "self": {
           "default": true,
           "description": "Whether an implementing agent reviews its own change before it opens a pull request.",

@@ -7,7 +7,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, Approval, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId,
     IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, StackedBase, StateStore as _,
-    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo, TriageVerdict, TriageVerdictRecord,
+    StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use rusqlite::Connection;
@@ -175,6 +175,23 @@ fn applied_effects_and_counts_round_trip() {
 }
 
 #[test]
+fn a_renewed_effect_keeps_one_record_with_its_latest_time() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let key = EffectKey { kind: EffectKind::ReviewJudgement, subject: "acme/app 1".to_owned(), event: "e1".to_owned() };
+
+    // Execute
+    ledger.renew_effect(&key, 100).expect("record");
+    ledger.renew_effect(&key, 200).expect("renew");
+
+    // Assert
+    assert_eq!(
+        ledger.applied_effects(EffectKind::ReviewJudgement, "acme/app 1").expect("list"),
+        [AppliedEffect { event: "e1".to_owned(), applied_at: 200 }]
+    );
+}
+
+#[test]
 fn handed_over_verdict_replaces_the_last_one_for_its_head() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -182,7 +199,7 @@ fn handed_over_verdict_replaces_the_last_one_for_its_head() {
     let held = StatusVerdict {
         state: "failure".to_owned(),
         description: "Classifier held diff".to_owned(),
-        creator: Some("github-actions[bot]".to_owned()),
+        source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
     };
 
     // Execute
@@ -191,6 +208,91 @@ fn handed_over_verdict_replaces_the_last_one_for_its_head() {
     // Assert
     assert_eq!(ledger.handed_over_verdict(&repo, 1, "sha1").expect("get"), Some(held));
     assert_eq!(ledger.handed_over_verdict(&repo, 1, "sha2").expect("other sha"), None);
+}
+
+#[test]
+fn a_handed_over_verdict_keeps_whether_the_ledger_or_the_forge_gave_it() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let verdict = |source| StatusVerdict { state: "failure".to_owned(), description: "Held".to_owned(), source };
+    let given = [verdict(StatusSource::Ledger), verdict(StatusSource::Forge(None))];
+
+    // Execute
+    let kept = given.clone().map(|verdict| {
+        ledger.record_handed_over_verdict(&repo, 1, "sha1", &verdict).expect("record");
+        ledger.handed_over_verdict(&repo, 1, "sha1").expect("read")
+    });
+
+    // Assert
+    assert_eq!(kept, given.map(Some));
+}
+
+#[test]
+fn the_latest_review_verdict_of_each_head_in_the_repository_comes_back_with_its_description() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let held = held_review(&repo, "abc", &["panics"]);
+    let approved = TriageVerdictRecord {
+        verdict: TriageVerdict::Review {
+            number: 9,
+            head_sha: "abc".to_owned(),
+            conclusion: CheckConclusion::Success,
+            description: "Approved by the maintainer".to_owned(),
+        },
+        reasons: Vec::new(),
+        classifiers: Vec::new(),
+        ..held.clone()
+    };
+    let elsewhere = held_review(&RepoId::parse("acme/other").expect("repo"), "abc", &[]);
+
+    // Execute
+    for record in [&held, &approved, &held_review(&repo, "def", &[]), &elsewhere] {
+        ledger.record_triage_verdict(record).expect("record");
+    }
+
+    // Assert
+    let verdicts = ledger.review_verdicts(&repo).expect("verdicts");
+    let read: Vec<_> = verdicts
+        .iter()
+        .map(|((number, sha), stored)| (*number, sha.as_str(), stored.conclusion, stored.description.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (9, "abc", CheckConclusion::Success, "Approved by the maintainer"),
+            (9, "def", CheckConclusion::ActionRequired, "Requires maintainer review: Classifier held panics"),
+        ]
+    );
+    assert_eq!(verdicts[&(9, "def".to_owned())].reasons, ["Classifier held panics"]);
+}
+
+#[test]
+fn verdicts_stored_before_their_new_columns_existed_still_load() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger
+        .conn
+        .execute_batch(
+            "ALTER TABLE triage_verdicts DROP COLUMN description;
+             ALTER TABLE verdict_handovers DROP COLUMN source;
+             INSERT INTO triage_verdicts (kind, repo, target_number, head_sha, verdict, reasons_json, classifiers_json)
+             VALUES ('review', 'acme/app', 9, 'abc', 'action_required', '[]', '[]');
+             INSERT INTO verdict_handovers (repo, pr_number, head_sha, state, description, creator)
+             VALUES ('acme/app', 9, 'abc', 'failure', 'Held', 'github-actions[bot]');",
+        )
+        .expect("older schema");
+    let repo = RepoId::parse("acme/app").expect("repo");
+
+    // Execute
+    init_schema(&ledger.conn).expect("upgrade");
+
+    // Assert
+    let verdicts = ledger.review_verdicts(&repo).expect("verdicts");
+    assert_eq!(verdicts[&(9, "abc".to_owned())].description, "");
+    let heard = ledger.handed_over_verdict(&repo, 9, "abc").expect("heard").expect("a verdict");
+    assert_eq!(heard.source, StatusSource::Forge(Some("github-actions[bot]".to_owned())));
 }
 
 #[test]
@@ -374,6 +476,7 @@ fn held_review(repo: &RepoId, head_sha: &str, classifiers: &[&str]) -> TriageVer
             number: 9,
             head_sha: head_sha.to_owned(),
             conclusion: CheckConclusion::ActionRequired,
+            description: "Requires maintainer review: Classifier held panics".to_owned(),
         },
         reasons: vec!["Classifier held panics".to_owned()],
         classifiers: classifiers.iter().map(|&name| name.to_owned()).collect(),
@@ -386,7 +489,12 @@ fn a_held_review_gives_back_its_classifiers_for_its_head_only() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let repo = RepoId::parse("acme/app").expect("repo");
     let passed = TriageVerdictRecord {
-        verdict: TriageVerdict::Review { number: 9, head_sha: "def".to_owned(), conclusion: CheckConclusion::Success },
+        verdict: TriageVerdict::Review {
+            number: 9,
+            head_sha: "def".to_owned(),
+            conclusion: CheckConclusion::Success,
+            description: "May merge on its own".to_owned(),
+        },
         reasons: Vec::new(),
         classifiers: Vec::new(),
         ..held_review(&repo, "def", &[])
@@ -479,6 +587,8 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         (EffectKind::BoardMail, "board-mail"),
         (EffectKind::BranchUpdateNotice, "branch-update-notice"),
         (EffectKind::LintHold, "lint-hold"),
+        (EffectKind::ReviewJudgement, "review-judgement"),
+        (EffectKind::ReviewPost, "review-post"),
         (EffectKind::Claim, "claim"),
         (EffectKind::Comment, "comment"),
         (EffectKind::Conflict, "conflict"),
