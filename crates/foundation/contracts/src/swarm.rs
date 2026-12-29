@@ -69,6 +69,27 @@ impl DaemonPollingState {
     }
 }
 
+/// The newest change of the polling state that can still be undone. A change to [`DaemonPollingState::Polling`] waits
+/// until the undo time ends, and any other change is already in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PollingUndo {
+    pub id: u64,
+    pub from: DaemonPollingState,
+    pub to: DaemonPollingState,
+    /// When the undo time ends, in milliseconds since the epoch.
+    pub undo_until_ms: u64,
+    /// The full undo time, in milliseconds.
+    pub undo_ms: u64,
+}
+
+impl PollingUndo {
+    /// Returns whether the change is not in force yet.
+    #[must_use]
+    pub const fn waits(&self) -> bool {
+        matches!(self.to, DaemonPollingState::Polling)
+    }
+}
+
 /// A request to the agent in `terminal` to finish its step and end its turn. It is open until the agent is told to
 /// continue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -827,8 +848,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AgentCounts, DaemonPollingState, HARNESS_LABEL, StopProgress, StopRequest,
-        TerminalActivity, TerminalInfo, board_name, is_busy_status, is_known_status,
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AgentCounts, DaemonPollingState, HARNESS_LABEL, PollingUndo, StopProgress,
+        StopRequest, TerminalActivity, TerminalInfo, board_name, is_busy_status, is_known_status,
     };
 
     fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
@@ -927,6 +948,20 @@ mod tests {
 
         // Assert
         assert_eq!(standing_by, [false, true, true]);
+    }
+
+    #[test]
+    fn only_a_change_to_polling_waits_for_the_undo_time() {
+        // Setup
+        let from = DaemonPollingState::Paused;
+        let change = |to| PollingUndo { id: 1, from, to, undo_until_ms: 10, undo_ms: 10 };
+        let states = [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
+
+        // Execute
+        let waiting = states.map(|to| change(to).waits());
+
+        // Assert
+        assert_eq!(waiting, [true, false, false]);
     }
 
     #[test]

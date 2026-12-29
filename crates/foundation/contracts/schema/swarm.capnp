@@ -122,12 +122,30 @@ interface SwarmObserver {
   isModelInCooldown @4 (harness :Text, model :Text, nowEpochSecs :UInt64) -> (cooling :Bool);
 }
 
+# The newest change of the polling state that can still be undone. A change to `polling` waits until `undoUntilMs`. Any
+# other change is already in force.
+struct PollingUndo {
+  id @0 :UInt64;
+  from @1 :PollingState;
+  to @2 :PollingState;
+  # Milliseconds since the epoch.
+  undoUntilMs @3 :UInt64;
+  # The full undo time.
+  undoMs @4 :UInt64;
+}
+
 interface DaemonControl {
   pollingState @0 () -> (state :PollingState);
   setPollingState @1 (state :PollingState, updatedAt :UInt64) -> ();
   requestShutdown @2 () -> ();
   # Tells one agent that was asked to stop to continue. `agent` is its terminal address or its name.
   resumeAgent @3 (agent :Text) -> ();
+  # Pauses or stops at once, and polls when the undo time ends. `changed` is false, and `id` is unset, when `state` is
+  # already in force, which drops a Play that waits, or when a Play already waits for `polling`.
+  changePolling @4 (state :PollingState) -> (changed :Bool, id :UInt64);
+  undoPolling @5 (id :UInt64) -> ();
+  # The state in force, with the change that can be undone, read together.
+  pollingUndo @6 () -> (state :PollingState, found :Bool, undo :PollingUndo);
 }
 
 interface SwarmControl {

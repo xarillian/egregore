@@ -1,14 +1,46 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
-    Attachment, AttachmentPayload, AttachmentVerdict, DaemonPollingState, EdgeCourse, GraphHold, GraphNode,
-    GraphProgress, GraphSnapshot, HeldAnswer, HeldState, Message, NodeMembership, NodePlacement, RankedThread,
-    RequestedFile, Result, ThreadDetail, ThreadSummary, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem,
-    WorkQuestion, WorkSpec,
+    AgentCounts, Attachment, AttachmentPayload, AttachmentVerdict, DaemonPollingState, EdgeCourse, GraphHold,
+    GraphNode, GraphProgress, GraphSnapshot, HeldAnswer, HeldState, Message, NodeMembership, NodePlacement,
+    PollingUndo, RankedThread, RequestedFile, Result, ThreadDetail, ThreadSummary, WorkAgent, WorkChange,
+    WorkCondition, WorkIssue, WorkItem, WorkQuestion, WorkSpec,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-pub(super) fn polling(state: DaemonPollingState) -> Value {
+/// Returns what `daemon()` gives beside `running` and `error`. `undo_until` is already in milliseconds.
+pub(super) fn daemon_state(state: DaemonPollingState, agents: &AgentCounts, undo: Option<&PollingUndo>) -> Value {
+    json!({
+        "polling": polling(state),
+        "stopping": agents.stopping,
+        "stopped": agents.stopped,
+        "change": undo.map(daemon_change),
+    })
+}
+
+fn daemon_change(undo: &PollingUndo) -> Value {
+    json!({
+        "id": daemon_change_id(undo.id),
+        "from": polling(undo.from),
+        "to": polling(undo.to),
+        "undo_until": undo.undo_until_ms,
+        "undo_ms": undo.undo_ms,
+    })
+}
+
+const DAEMON_CHANGE: &str = "daemon-";
+
+/// Returns the id by which mods undo the change `id` of the daemon. It never equals the id of a held answer.
+pub(super) fn daemon_change_id(id: u64) -> String {
+    format!("{DAEMON_CHANGE}{id}")
+}
+
+/// Returns the number in an id from [`daemon_change_id`], or `None` for any other id.
+pub(super) fn read_daemon_change_id(id: &str) -> Option<u64> {
+    id.strip_prefix(DAEMON_CHANGE)?.parse().ok()
+}
+
+fn polling(state: DaemonPollingState) -> Value {
     match state {
         DaemonPollingState::Polling => json!("polling"),
         DaemonPollingState::Paused => json!("paused"),

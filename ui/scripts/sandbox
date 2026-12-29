@@ -28,6 +28,11 @@ export HC_SESSION=egregore-ui-$name EGREGORE_UI_HOME=$root/home
 # The core's state (machines, terminals) lives and dies with the sandbox:
 # a machine added in one run must not follow the next one there.
 export XDG_STATE_HOME=$root/state
+# The daemon's sockets are in the runtime directory: a click on Stop in the
+# sandbox must not reach the daemon that runs on this machine.
+mkdir -p "$root"
+mkdir -p -m 700 "$root/runtime"
+export XDG_RUNTIME_DIR=$root/runtime
 # Sounds would play on the real speakers.
 export EGREGORE_UI_NO_SOUND=1
 
@@ -40,7 +45,7 @@ start_display() {
   mkdir -p "$root"
   if [[ -f $root/xpid ]] && kill -0 "$(cat "$root/xpid")" 2>/dev/null; then return 0; fi
   rm -f "$root/weston.log" "$root/display"
-  weston --backend=headless --xwayland --socket="egregore-ui-$name" --width=1400 --height=900 \
+  weston --backend=headless --xwayland --socket="egregore-ui-$name" --width=1400 --height=1000 \
     --log="$root/weston.log" >/dev/null 2>&1 &
   echo $! >"$root/xpid"
   for _ in $(seq 50); do
