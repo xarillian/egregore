@@ -268,6 +268,7 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::RemoveWorktree => "remove-worktree",
         EffectKind::Reopen => "reopen",
         EffectKind::Repair => "repair",
+        EffectKind::RepairWait => "repair-wait",
         EffectKind::Return => "return",
         EffectKind::SpecReviewRequest => "spec-review-request",
         EffectKind::SpecReturn => "spec-return",

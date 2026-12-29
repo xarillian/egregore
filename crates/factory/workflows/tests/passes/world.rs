@@ -49,11 +49,15 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Returns a failed CI run.
 pub(crate) fn red() -> HeadCi {
+    red_at(900)
+}
+
+fn red_at(failed_at_epoch_secs: u64) -> HeadCi {
     HeadCi::Failed(CiFailure {
         workflow_name: "CI".to_owned(),
         run_url: "https://ci.example/runs/7".to_owned(),
         run_id: Some(7),
-        failed_at_epoch_secs: 900,
+        failed_at_epoch_secs,
         has_newer_run: false,
     })
 }
@@ -202,6 +206,8 @@ impl Project {
                 down: Mutex::default(),
                 reports: Mutex::default(),
                 closed_down: Mutex::default(),
+                runs: Mutex::default(),
+                runs_down: Mutex::default(),
                 reviews: Mutex::default(),
                 label_events: Mutex::default(),
                 unlisted_threads: Mutex::default(),
@@ -433,6 +439,10 @@ pub(crate) struct Forge {
     reports: Mutex<Vec<ReportComment>>,
     /// The error every listing of closed pull requests answers with, while set.
     closed_down: Mutex<Option<String>>,
+    /// The finished CI runs, on every pull request alike.
+    runs: Mutex<Vec<FinishedRun>>,
+    /// The error every listing of finished CI runs answers with, while set.
+    runs_down: Mutex<Option<String>>,
     reviews: Mutex<Vec<PrReview>>,
     label_events: Mutex<Vec<IssueEvent>>,
     /// Pull requests with an unresolved thread that the listing does not show.
@@ -556,6 +566,32 @@ impl Forge {
         }
     }
 
+    /// Moves every open pull request to `head_sha`, whose CI has yet to finish.
+    pub(crate) fn push_all(&self, head_sha: &str) {
+        for pr in lock(&self.open).iter_mut() {
+            (pr.head_sha, pr.ci) = (head_sha.to_owned(), HeadCi::Unfinished);
+        }
+    }
+
+    /// Ends a CI run, started a minute before `at`, on every open pull request's head with `outcome`.
+    pub(crate) fn finish_run(&self, outcome: RunOutcome, at: u64) {
+        let heads: Vec<String> = lock(&self.open).iter().map(|pr| pr.head_sha.clone()).collect();
+        lock(&self.runs).extend(heads.into_iter().map(|head_sha| FinishedRun {
+            outcome,
+            head_sha,
+            started_at_epoch_secs: at.saturating_sub(60),
+            finished_at_epoch_secs: at,
+        }));
+        self.finish_ci(&match outcome {
+            RunOutcome::Passed => HeadCi::Passed,
+            RunOutcome::Failed => red_at(at),
+        });
+    }
+
+    pub(crate) fn fail_run_listing_with(&self, error: &str) {
+        *lock(&self.runs_down) = Some(error.to_owned());
+    }
+
     pub(crate) fn fail_closed_listing_with(&self, error: &str) {
         *lock(&self.closed_down) = Some(error.to_owned());
     }
@@ -622,6 +658,12 @@ impl CodeForge for Forge {
     }
     fn default_branch_failure(&self, _: &str) -> Result<Option<String>> {
         Ok(None)
+    }
+    fn finished_workflow_runs(&self, _: &OpenPullRequest, _: &str) -> Result<Vec<FinishedRun>> {
+        match &*lock(&self.runs_down) {
+            Some(error) => Err(Error::Forge(error.clone())),
+            None => Ok(lock(&self.runs).clone()),
+        }
     }
     fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
         Ok(Vec::new())

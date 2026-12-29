@@ -321,14 +321,17 @@ impl ForgejoAdapter {
     ///
     /// Forgejo's `head_sha` filter does not match a pull request run's commit, so the runs are filtered here.
     fn head_ci_run(&self, sha: &str) -> Result<Option<ForgejoActionRun>> {
-        let path = format!("{}/actions/runs?event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
         Ok(self
-            .rest_get_optional::<ForgejoActionRuns>(&path)?
-            .unwrap_or_default()
-            .workflow_runs
+            .pull_request_runs()?
             .into_iter()
             .filter(|run| run.commit_sha.as_deref() == Some(sha))
             .max_by_key(|run| run.created_epoch_secs()))
+    }
+
+    /// Lists the newest page of runs that a pull request started, or none when the repository has no Actions.
+    fn pull_request_runs(&self) -> Result<Vec<ForgejoActionRun>> {
+        let path = format!("{}/actions/runs?event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
+        Ok(self.rest_get_optional::<ForgejoActionRuns>(&path)?.unwrap_or_default().workflow_runs)
     }
 }
 

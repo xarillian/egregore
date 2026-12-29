@@ -23,6 +23,7 @@ use crate::triage::label_gate::may_mark_ready;
 pub mod comment_handover;
 pub mod conflict_handover;
 pub mod effect;
+pub mod failure_streak;
 pub mod implementing_agent;
 pub mod issue_triage;
 pub mod lint_gate;

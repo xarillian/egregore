@@ -25,18 +25,18 @@ use crate::ports::Mergeability;
 use crate::ports::{
     AnswerFrom, Approval, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue,
     ClosedPullRequest, CommitStatus, HeadCi, HeldMessage, IssueId, Letter, MergeBasis, OpenPullRequest,
-    PullRequestBranchState, RepoId, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict, StopRequest,
-    TerminalActivity, TerminalInfo,
+    PullRequestBranchState, PullRequestOrigin, RepoId, SpecReview, SpecRuling, SpecVerdict, StatusSource,
+    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::{
     BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, LintHolds, Reconciler,
-    ResumeStopped, ReviewJudgement, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WorktreeCleanup,
-    forecast_dispatch,
+    ResumeStopped, ReviewJudgement, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WaitingRepair,
+    WorktreeCleanup, delayed_ci_failures, forecast_dispatch, waiting_repairs,
 };
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, Slots};
-use crate::daemon::world::testing::{empty_project, fingerprint_factory_work, passed_pr};
+use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
 use crate::fingerprint::Fingerprint;
 
 fn repo(slug: &str) -> RepoId {
@@ -2779,4 +2779,92 @@ fn each_agent_with_an_open_stop_request_is_told_to_continue_and_no_other() {
         })
         .collect();
     assert_eq!(told, [("t-asked", CONTINUE_MESSAGE.to_owned())]);
+}
+
+/// Returns a world at 1000 whose pull request failed CI at 900, so the delay after that failure ends at 1500.
+fn young_failure(change: impl FnOnce(&mut OpenPullRequest, &mut ProjectWorld)) -> SlotWorld {
+    let mut pr = failed_pr(50, WAITING_BRANCH);
+    fail_ci_at_900(&mut pr, |_| {});
+    let mut project = slot_project(failed_ci(), Vec::new());
+    change(&mut pr, &mut project);
+    project.open_prs = Observed::Fresh(vec![pr]);
+    SlotWorld::new(claude_slots(1), project, Vec::new())
+}
+
+fn fail_ci_at_900(pr: &mut OpenPullRequest, change: impl FnOnce(&mut CiFailure)) {
+    if let HeadCi::Failed(failure) = &mut pr.ci {
+        failure.failed_at_epoch_secs = 900;
+        change(failure);
+    }
+}
+
+#[test]
+fn a_young_failure_is_repaired_once_the_failures_in_a_row_outlived_the_delay() {
+    // Setup
+    let first_failure = young_failure(|_, _| {});
+    let second_failure = young_failure(|_, project| {
+        project.failing_since = Observed::Fresh(BTreeMap::from([(50, 400)]));
+    });
+
+    // Execute
+    let after_one = (first_failure.run(&CiRepair).len(), waiting_repairs(&first_failure.view()));
+    let after_two = (second_failure.run(&CiRepair).len(), waiting_repairs(&second_failure.view()));
+
+    // Assert
+    let waiting = WaitingRepair {
+        repo: repo("acme/green"),
+        pr_number: 50,
+        head_sha: "sha-50".to_owned(),
+        workflow_name: "CI".to_owned(),
+        failing_since_epoch_secs: 900,
+        starts_at: 1_500,
+    };
+    assert_eq!(after_one, (0, vec![waiting]));
+    assert_eq!(after_two, (1, Vec::new()));
+}
+
+#[test]
+fn an_unfinished_run_holds_the_repair_however_long_the_workflow_has_been_failing() {
+    // Setup
+    let world = young_failure(|pr, project| {
+        fail_ci_at_900(pr, |failure| failure.has_newer_run = true);
+        project.failing_since = Observed::Fresh(BTreeMap::from([(50, 100)]));
+    });
+
+    // Execute
+    let intents = world.run(&CiRepair);
+
+    // Assert
+    assert_eq!(intents, []);
+    assert_eq!(waiting_repairs(&world.view()), []);
+}
+
+#[test]
+fn only_a_ci_failure_that_the_delay_alone_holds_needs_its_earlier_runs() {
+    // Setup
+    let numbers = |world: &SlotWorld| -> Vec<u64> {
+        let view = world.view();
+        delayed_ci_failures(&view, &world.snapshot.projects[0]).iter().map(|(pr, _)| pr.number).collect()
+    };
+    let young = young_failure(|_, _| {});
+    let mut due = young_failure(|_, _| {});
+    due.snapshot.now_epoch_secs = 1_500;
+    let others = [
+        due,
+        young_failure(|pr, _| fail_ci_at_900(pr, |failure| failure.has_newer_run = true)),
+        young_failure(|pr, _| pr.origin = PullRequestOrigin::Fork),
+        young_failure(|pr, _| pr.ci = HeadCi::Passed),
+        young_failure(|pr, _| {
+            let verdict = ci_verdict("failure", "Lints failed: comments");
+            pr.lints = Some(CommitStatus { verdict, target_url: String::new(), created_at_epoch_secs: 900 });
+        }),
+    ];
+
+    // Execute
+    let needed = numbers(&young);
+    let not_needed: Vec<Vec<u64>> = others.iter().map(numbers).collect();
+
+    // Assert
+    assert_eq!(needed, [50]);
+    assert!(not_needed.iter().all(Vec::is_empty), "{not_needed:?}");
 }

@@ -76,6 +76,12 @@ esac
             200,
             serde_json::json!([{ "state": "open", "merged_at": null }]).to_string(),
         ),
+        ("GET", "/repos/xarillian/app/pulls/23") => {
+            (200, serde_json::json!({ "created_at": "2026-12-04T11:50:00Z" }).to_string())
+        }
+        ("GET", p) if p.starts_with("/repos/xarillian/app/actions/runs?branch=fix%2Frecent-ci&") => {
+            (200, serde_json::json!({ "workflow_runs": [] }).to_string())
+        }
         ("GET", p) if p.contains("/issues/comments") || p.contains("/pulls/comments") || p.contains("/reviews?") => {
             (200, "[]".to_owned())
         }

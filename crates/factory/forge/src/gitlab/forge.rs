@@ -5,9 +5,9 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
-    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId,
-    ReportComment, RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
+    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadGuarded,
+    IssueEvent, JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel,
+    RepoId, ReportComment, RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 
@@ -145,6 +145,14 @@ impl CodeForge for GitLabAdapter {
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
         let latest = pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"));
         Ok(latest.filter(|p| p.status != "success").map(|p| p.web_url))
+    }
+
+    /// Reads the merge request's pipelines, which are all runs of the one workflow that `head_ci` names.
+    fn finished_workflow_runs(&self, pr: &OpenPullRequest, _workflow_name: &str) -> Result<Vec<FinishedRun>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests/{}/pipelines?per_page=100", pr.number);
+        let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
+        pipelines.iter().filter_map(|pipeline| pipeline.finished_run().transpose()).collect()
     }
 
     /// Returns no runs: GitLab runs triage in `.gitlab-ci.yml` pipelines, whose jobs the adapter does not read yet.

@@ -42,64 +42,47 @@ pub enum Resource {
     TriageStatuses,
     LintReports,
     PickupIssues,
-}
-
-impl Resource {
-    const fn bit(self) -> u16 {
-        match self {
-            Self::BranchCi => 1 << 0,
-            Self::OpenIssues => 1 << 1,
-            Self::ClosedIssues => 1 << 2,
-            Self::OpenPrs => 1 << 3,
-            Self::Comments => 1 << 4,
-            Self::ClosedPrs => 1 << 5,
-            Self::Worktrees => 1 << 6,
-            Self::StackedPrs => 1 << 7,
-            Self::MergeState => 1 << 8,
-            Self::FailedRuns => 1 << 9,
-            Self::TriageStatuses => 1 << 10,
-            Self::LintReports => 1 << 11,
-            Self::PickupIssues => 1 << 12,
-        }
-    }
+    FailingSince,
 }
 
 /// Resource slices requested when refreshing the central mirrors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResourceSet(u16);
+pub struct ResourceSet(&'static [Resource]);
 
 impl ResourceSet {
     /// Full resource set refreshed by every daemon pass.
-    pub const DAEMON_PASS: Self = Self(
-        Resource::BranchCi.bit()
-            | Resource::OpenIssues.bit()
-            | Resource::ClosedIssues.bit()
-            | Resource::OpenPrs.bit()
-            | Resource::Comments.bit()
-            | Resource::ClosedPrs.bit()
-            | Resource::Worktrees.bit()
-            | Resource::StackedPrs.bit()
-            | Resource::MergeState.bit()
-            | Resource::FailedRuns.bit()
-            | Resource::TriageStatuses.bit()
-            | Resource::LintReports.bit()
-            | Resource::PickupIssues.bit(),
-    );
+    pub const DAEMON_PASS: Self = Self(&[
+        Resource::BranchCi,
+        Resource::OpenIssues,
+        Resource::ClosedIssues,
+        Resource::OpenPrs,
+        Resource::Comments,
+        Resource::ClosedPrs,
+        Resource::Worktrees,
+        Resource::StackedPrs,
+        Resource::MergeState,
+        Resource::FailedRuns,
+        Resource::TriageStatuses,
+        Resource::LintReports,
+        Resource::PickupIssues,
+        Resource::FailingSince,
+    ]);
 
     /// Lightweight resource set inspected by read-only status reporting.
-    pub const STATUS: Self = Self(
-        Resource::BranchCi.bit()
-            | Resource::OpenIssues.bit()
-            | Resource::OpenPrs.bit()
-            | Resource::Worktrees.bit()
-            | Resource::FailedRuns.bit()
-            | Resource::PickupIssues.bit(),
-    );
+    pub const STATUS: Self = Self(&[
+        Resource::BranchCi,
+        Resource::OpenIssues,
+        Resource::OpenPrs,
+        Resource::Worktrees,
+        Resource::FailedRuns,
+        Resource::PickupIssues,
+        Resource::FailingSince,
+    ]);
 
     /// Returns whether `resource` is included in this refresh set.
     #[must_use]
-    pub const fn includes(self, resource: Resource) -> bool {
-        (self.0 & resource.bit()) != 0
+    pub fn includes(self, resource: Resource) -> bool {
+        self.0.contains(&resource)
     }
 }
 
@@ -229,6 +212,10 @@ pub struct ProjectWorld {
     /// `Review triage` verdicts by pull request number, from the forge in CI and from the ledger in the daemon, read only
     /// on heads whose ready agent may not have heard the verdict, and `Skipped` otherwise.
     pub triage_statuses: Observed<BTreeMap<u64, CommitStatus>>,
+    /// When the consecutive failures of the failed workflow on each open pull request began (Unix epoch seconds), by
+    /// pull request number, read after the ledger. A pull request has an entry only while its repair would otherwise
+    /// wait out the repair delay and its runs could be read.
+    pub failing_since: Observed<BTreeMap<u64, u64>>,
     /// What the forge shows of each open pull request's head, by number, where review triage runs in the daemon.
     pub head_reviews: Observed<BTreeMap<u64, HeadReview>>,
     /// Whether the project's merges wait for `Lints`, from its lints and `[lint] run`.

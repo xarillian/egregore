@@ -266,9 +266,7 @@ impl GitLabAdapter {
         match latest.status.as_str() {
             "success" => Ok(HeadCi::Passed),
             "failed" | "canceled" => {
-                let ts = latest.updated_at.as_deref().unwrap_or(&latest.created_at);
-                let failed_at_epoch_secs =
-                    crate::http::forge_epoch_secs(&format_args!("pipeline {}", latest.web_url), ts)?;
+                let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
                 Ok(HeadCi::Failed(CiFailure {
                     workflow_name: "CI".to_owned(),
                     run_url: latest.web_url,
