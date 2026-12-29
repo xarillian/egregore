@@ -6,16 +6,17 @@
 //! daemon's sockets only the credential broker and the agent's own board socket are mounted, so the agent cannot reach
 //! `divining.sock`, `egregore.db`, or Herdr, whose `hc exec` would run commands outside the sandbox.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use egregore_config::DaemonConfig;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
 use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
 
-use crate::agent_slice::{self, AGENTS_SLICE, Agent, Limits, Shares, install_bash_env};
+use crate::agent_slice::{self, AGENTS_SLICE, Agent, BASH_ENV, CARGO_BUILD_JOBS, Limits, Shares, install_bash_env};
 use crate::xdg_path;
 
 mod approved;
@@ -71,6 +72,8 @@ pub struct SandboxHost {
     /// The `systemd-run` that starts each agent in its scope in [`AGENTS_SLICE`], or `None` when agents run without
     /// CPU and memory limits. [`agent_slice::probe`] finds it.
     pub systemd_run: Option<PathBuf>,
+    /// The shares of the machine that all agents have together. They apply only when `systemd_run` is set.
+    pub slice_shares: Shares,
     pub home: PathBuf,
     /// `$XDG_RUNTIME_DIR`, hidden behind an empty directory when set.
     pub runtime_dir: Option<PathBuf>,
@@ -108,6 +111,7 @@ impl SandboxHost {
         Ok(Self {
             bwrap: on_path("bwrap"),
             systemd_run: None,
+            slice_shares: Shares::default(),
             runtime_dir: env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
             state_dir: state_dir.components().collect(),
             memory_dir,
@@ -121,6 +125,12 @@ impl SandboxHost {
         })
     }
 
+    /// Returns this host with the shares that `config` gives all agents, which a config reload may have changed.
+    #[must_use]
+    pub fn with_machine_shares(&self, config: &DaemonConfig) -> Self {
+        Self { slice_shares: Shares::of_machine(config), ..self.clone() }
+    }
+
     /// Limits the slice that agents run in to `shares` and has this host start them there. Returns why agents run
     /// without limits, or `None` when they have them or this machine has none to give.
     pub fn limit_agents(&mut self, shares: Shares) -> Option<String> {
@@ -128,6 +138,7 @@ impl SandboxHost {
             Limits::Available(systemd_run) => match agent_slice::limit_unit(AGENTS_SLICE, shares) {
                 Ok(()) => {
                     self.systemd_run = Some(systemd_run);
+                    self.slice_shares = shares;
                     None
                 }
                 Err(err) => Some(err.to_string()),
@@ -141,14 +152,18 @@ impl SandboxHost {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`agent_slice::scope_prefix`] and [`install_bash_env`].
+    /// Returns the errors of [`agent_slice::scope_prefix`], [`agent_slice::build_jobs`], and [`install_bash_env`].
     pub fn agent_scope(&self, agent: Agent<'_>, shares: Shares) -> Result<AgentScope> {
         let command = self.systemd_run.as_deref().map_or_else(
             || Ok(Vec::new()),
             |systemd_run| agent_slice::scope_prefix(systemd_run, AGENTS_SLICE, agent, shares),
         )?;
         let bash_env = install_bash_env(&self.state_dir)?.display().to_string();
-        Ok(AgentScope { command, bash_env })
+        let mut env = BTreeMap::from([(BASH_ENV.to_owned(), bash_env)]);
+        if let Some(share) = self.systemd_run.as_ref().and(shares.within(self.slice_shares).cpu) {
+            env.insert(CARGO_BUILD_JOBS.to_owned(), agent_slice::build_jobs(share)?.to_string());
+        }
+        Ok(AgentScope { command, env })
     }
 }
 
@@ -158,8 +173,9 @@ pub struct AgentScope {
     /// The command, up to `--`, that starts the agent in its scope, or nothing on a host that cannot limit agents. It
     /// goes before `bwrap`, which hides the session bus that `systemd-run` needs.
     pub command: Vec<String>,
-    /// The value of [`agent_slice::BASH_ENV`] in the agent's environment.
-    pub bash_env: String,
+    /// The variables the agent's environment gets: [`agent_slice::BASH_ENV`], and on a host that limits agents
+    /// [`agent_slice::CARGO_BUILD_JOBS`] from the CPU limit of its scope.
+    pub env: BTreeMap<String, String>,
 }
 
 /// Returns where the daemon writes the machine config's `[defaults]` below `state_dir`, in the directory every sandbox

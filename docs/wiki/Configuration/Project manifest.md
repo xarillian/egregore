@@ -157,6 +157,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.<name>.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
 | `agents.<name>.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
 | `agents.<name>.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
+| `agents.<name>.model_attribution` | boolean |  | Allows the agent's commits and pull request descriptions to carry model attribution, such as a `Co-Authored-By` trailer naming a model. Off by default. |
 | `agents.<name>.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
 | `agents.<name>.pi` | table |  | Extensions only pi loads. |
 | `agents.<name>.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |

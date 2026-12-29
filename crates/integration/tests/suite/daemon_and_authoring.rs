@@ -17,6 +17,7 @@ use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
     AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, KeepAwake, LaunchOutcome, NamedTab,
     PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
@@ -60,6 +61,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
         },
         &lints,
         None,
+        ModelAttribution::Refused,
     );
     assert!(bad.is_err());
     assert!(github_server.requests().is_empty());
@@ -70,7 +72,11 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
             body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
-        }, &lints, Some(&fingerprint))
+        },
+        &lints,
+        Some(&fingerprint),
+        ModelAttribution::Refused,
+    )
     .expect("opens valid PR");
     assert_eq!(ok.pull_request.number, 9);
     assert_eq!(ok.notice, None);
@@ -81,6 +87,55 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     assert!(body.starts_with("Closes #9\n"), "{body}");
     assert!(body.ends_with("\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->"), "{body}");
     assert_eq!(Fingerprint::in_body(body), Some(fingerprint));
+}
+
+#[test]
+fn create_pr_marks_the_body_only_while_model_attribution_is_allowed() {
+    // Setup
+    let github_server =
+        MockServer::github(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+            .expect("mock");
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let checkout = TempRepo::new("create-pr-attribution").expect("checkout without lints");
+    let git = LocalGit::default();
+    let lints = lint_deps_without_model(&git);
+    let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
+    let fingerprint = Fingerprint::parse("fxbg-3f9a2c").expect("fingerprint");
+    let body = "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert.\n";
+    let typed = format!("{body}\n<!-- egregore:model-attribution allowed -->\n");
+    let open = |body: &str, attribution| {
+        let draft = PullRequestDraft {
+            title: "Good PR".into(),
+            body: body.to_owned(),
+            head_branch: "egregore/9-feature".into(),
+            base_branch: "main".into(),
+        };
+        create_pr(&forge, &checkout.path, &config, &draft, &lints, Some(&fingerprint), attribution).expect("opens")
+    };
+
+    // Execute
+    open(body, ModelAttribution::Allowed);
+    open(&typed, ModelAttribution::Refused);
+
+    // Assert
+    let sent: Vec<String> = github_server
+        .requests()
+        .iter()
+        .map(|request| {
+            let sent: serde_json::Value = serde_json::from_str(&request.body).expect("json body");
+            sent["body"].as_str().expect("body").to_owned()
+        })
+        .collect();
+    let [allowed, refused] = sent.as_slice() else { panic!("expected two pull requests, got {}", sent.len()) };
+    let marked = "\n\n<!-- egregore:model-attribution allowed -->\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->";
+    assert!(allowed.ends_with(marked), "{allowed}");
+    assert!(!refused.contains("model-attribution"), "{refused}");
+    assert!(refused.ends_with("\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->"), "{refused}");
 }
 
 #[test]
@@ -105,7 +160,11 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
             body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
-        }, &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback }, None)
+        },
+        &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback },
+        None,
+        ModelAttribution::Refused,
+    )
     .expect("lints never refuse");
 
     assert_eq!(opened.pull_request.number, 9);

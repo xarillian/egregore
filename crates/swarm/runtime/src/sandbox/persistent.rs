@@ -207,6 +207,7 @@ mod tests {
         SandboxHost {
             bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
             systemd_run: Some(PathBuf::from("/usr/sbin/systemd-run")),
+            slice_shares: crate::agent_slice::Shares::default(),
             memory_dir: home.join(".local/state/oneironautics"),
             runtime_dir: Some(PathBuf::from("/run/user/1000")),
             state_dir: home.join(".local/state/egregore"),

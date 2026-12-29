@@ -2,9 +2,12 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use egregore_config::DaemonConfig;
 use egregore_config::sandbox::SandboxConfig;
+use egregore_config::share::CpuShare;
 
 use super::{AgentRoom, Sandbox, SandboxHost, paths_after};
+use crate::agent_slice::Shares;
 
 fn scratch(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("egregore-sandbox-{label}-{}", std::process::id()));
@@ -22,6 +25,7 @@ fn host(home: &Path) -> SandboxHost {
     SandboxHost {
         bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
         systemd_run: None,
+        slice_shares: Shares::default(),
         home: home.to_path_buf(),
         runtime_dir: Some(PathBuf::from("/run/user/1000")),
         state_dir: home.join(".local/state/egregore"),
@@ -38,6 +42,19 @@ fn host(home: &Path) -> SandboxHost {
 fn mount(args: &[String], flag: &str, path: &Path) -> Option<usize> {
     let path = path.display().to_string();
     args.windows(3).position(|w| w[0] == flag && w[1] == path && w[2] == path)
+}
+
+#[test]
+fn a_reloaded_config_gives_the_host_its_shares_for_all_agents() {
+    // Setup
+    let config = DaemonConfig::parse("cpu_share = 0.25").expect("config");
+
+    // Execute
+    let reloaded = host(Path::new("/home/me")).with_machine_shares(&config);
+
+    // Assert
+    let cpu = CpuShare::new(0.25).expect("a share");
+    assert_eq!(reloaded.slice_shares, Shares { cpu: Some(cpu), memory: Some(config.memory_share) });
 }
 
 #[test]

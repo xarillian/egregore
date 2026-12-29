@@ -17,6 +17,7 @@ mod isolated;
 mod learning;
 mod lint;
 mod listings;
+mod model_attribution;
 mod processes;
 mod project_scope;
 mod run_once;

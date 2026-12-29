@@ -3,7 +3,7 @@
 use std::env;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use clap::Args;
 
@@ -20,8 +20,8 @@ use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
     AgentIdentityCheck, AgentLimits, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
     check_agent_identity, check_agent_limits, check_app_permissions, check_compose_networks, check_decision_models,
-    check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata, check_worktree_stacks,
-    run_doctor,
+    check_git_version, check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata,
+    check_worktree_stacks, run_doctor,
 };
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe, runs_inside};
@@ -88,6 +88,8 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     let app_grant = diagnose_app_grant(&machine_cfg_res);
     findings.push(check_app_permissions(app_grant.as_ref().map(Option::as_ref).map_err(String::as_str)));
     findings.push(check_secret_scanner(BetterleaksScanner.probe()));
+    let git = git_version();
+    findings.push(check_git_version(git.as_deref().map_err(String::as_str)));
     findings.push(diagnose_agent_limits(machine_cfg));
     findings.extend(diagnose_compose(&args.repo_path));
     if let Some(cfg) = project_config.as_ref() {
@@ -103,6 +105,15 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     let guard_cmd = project_config.as_ref().and_then(|cfg| cfg.guard_cmd.as_deref());
     findings.extend(check_ci_parity(&args.repo_path, &checks_ci_must_repeat(), guard_cmd));
     report(&findings)
+}
+
+/// Returns what `git --version` prints, or why it could not run.
+fn git_version() -> std::result::Result<String, String> {
+    let output = Command::new("git").arg("--version").output().map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!("`git --version` exited with {}", output.status));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Prints one line per finding and fails when any finding failed.

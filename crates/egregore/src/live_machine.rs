@@ -16,6 +16,7 @@ use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, OwnedProject};
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_interface::Update;
+use egregore_swarm_runtime::agent_limits::agent_limits_context;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_unit};
 use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost, manifest_defaults_file};
@@ -74,8 +75,10 @@ pub(crate) struct MachineBuilder {
 
 impl MachineBuilder {
     pub(crate) fn build(&self, config: &DaemonConfig) -> Result<Machine> {
-        let sandbox = SandboxHost { locked: config.sandbox.read_only.clone(), ..self.sandbox.clone() };
-        let herdr = build_herdr_launcher(config, self.config_path.as_deref())?
+        let sandbox =
+            SandboxHost { locked: config.sandbox.read_only.clone(), ..self.sandbox.with_machine_shares(config) };
+        let limits = agent_limits_context(&sandbox, None)?;
+        let herdr = build_herdr_launcher(config, self.config_path.as_deref(), limits)?
             .with_aeon_place(self.aeon_place)
             .with_board_sockets(self.board_sockets.clone())
             .with_sandbox(Sandbox::new(sandbox))
@@ -396,6 +399,7 @@ mod tests {
         SandboxHost {
             bwrap: None,
             systemd_run: None,
+            slice_shares: Default::default(),
             home: dir.to_path_buf(),
             runtime_dir: None,
             state_dir: dir.to_path_buf(),
@@ -428,8 +432,8 @@ mod tests {
     fn an_applied_config_replaces_every_live_value_and_tells_the_interface_its_mode() {
         // Setup
         let fixture = Fixture::started_on("");
-        let changed =
-            "[notify.herdr]\n[interface]\ninterface_mode = \"night\"\n[sandbox]\nread_only = [\"kept.lock\"]\n";
+        let changed = "cpu_share = 0.05\n[notify.herdr]\n[interface]\ninterface_mode = \"night\"\n\
+                       [sandbox]\nread_only = [\"kept.lock\"]\n";
 
         // Execute
         fixture.apply(changed);
@@ -440,6 +444,7 @@ mod tests {
         assert_eq!(*fixture.live.slots.current(), parsed(changed));
         assert_eq!(*fixture.live.issue_config.current(), parsed(changed));
         assert!(format!("{:?}", machine.herdr).contains("kept.lock"), "the sandbox follows [sandbox]");
+        assert!(format!("{:?}", machine.herdr).contains("CpuShare(0.05)"), "new launches follow cpu_share");
         assert!(fixture.live.bridge.current().is_some());
         assert_eq!(fixture.updates.try_recv(), Ok(Update::Mode(ModeChoice::Night)));
     }
