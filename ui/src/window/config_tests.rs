@@ -30,7 +30,8 @@ fn mod_reads_config(cx: &mut gpui::TestAppContext) {
     }
     let main = r#"
         import { View, div } from "gpui-kit";
-        import { resolvedConfig, setShared, spaces } from "herdr";
+        import { resolvedConfig } from "egregore";
+        import { setShared, spaces } from "herdr";
         export default class Probe extends View {
           render() {
             const space = spaces()[0];
@@ -51,16 +52,9 @@ fn mod_reads_config(cx: &mut gpui::TestAppContext) {
         this.publish(cx);
     });
     let until = |cx: &mut gpui::VisualTestContext, pointer: &str, wanted: serde_json::Value| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            cx.run_until_parked();
-            let read = crate::mods::shared("probe.config").unwrap_or_default();
-            if read.pointer(pointer) == Some(&wanted) {
-                return read;
-            }
-            assert!(std::time::Instant::now() < deadline, "{pointer} is not {wanted}: {read}");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        wait_for(cx, &format!("{pointer} to be {wanted}"), || {
+            crate::mods::shared("probe.config").filter(|read| read.pointer(pointer) == Some(&wanted))
+        })
     };
 
     let first = until(cx, "/machine/settings/aeon.effort", json!("high"));

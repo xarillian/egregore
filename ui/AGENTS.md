@@ -6,7 +6,7 @@
 
 Herdr and egregore share each machine's `herdr-app` document in herdr-core, which holds the spaces, tabs, and splits. An unmodified Herdr must still parse what egregore writes there.
 
-The mod API (`gpui-kit.d.ts` and `defaults/herdr.d.ts`) is locked in `api/` and `api/released/`. After adding to it, run `cargo xtask ui api` so the new declarations show up in the diff. A change that breaks existing mods fails `cargo xtask ui mods` until the maintainer agrees and `cargo xtask ui api --bless` records it. Mods still import the module `herdr`, so that mods written for Herdr load here.
+The mod API (`gpui-kit.d.ts`, `defaults/herdr.d.ts`, and `defaults/egregore.d.ts`) is locked in `api/` and `api/released/`. After adding to it, run `cargo xtask ui api` so the new declarations show up in the diff. A change that breaks existing mods fails `cargo xtask ui mods` until the maintainer agrees and `cargo xtask ui api --bless` records it. Mods still import the module `herdr`, so that mods written for Herdr load here. A function that egregore adds for mods goes in the module `egregore`, never in `herdr`, so that it cannot collide with what Herdr adds there.
 
 ## What belongs in the app
 

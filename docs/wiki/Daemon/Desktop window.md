@@ -52,6 +52,20 @@ A space made in a project's folder has the kind `egregore-project`, which mods r
 
 The list is a GPUI view that layouts name `egregore:config`, as they name a mod. `ui/src/panels.rs` holds these names and looks them up before mods. Herdr reports that name as a missing mod.
 
+## The daemon and the Inbox
+
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig` and three read-only functions that read egregore's daemon:
+
+| Function | Value |
+|---|---|
+| `daemon()` | `polling`: `polling` or `paused` |
+| `inbox()` | `threads`: the open threads in ranked order, without scores or reasons |
+| `thread(id)` | `thread`: one thread, open or not, with its replies, attachments, and spec text |
+
+A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all three while it is paused. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
+
+A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
+
 ## Installing
 
 `cargo install --locked --path ui` installs the window from a checkout. From then on, `cargo xtask install` and [[update]] replace it together with `egregore`. `egregore-ui --version` prints the commit it was built from.
