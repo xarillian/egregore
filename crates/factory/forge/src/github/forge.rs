@@ -241,6 +241,7 @@ impl CodeForge for GitHubAdapter {
                     headRefName
                     baseRefName
                     isDraft
+                    isCrossRepository
                     mergeable
                     reviewThreads(first: 100) { totalCount nodes { isResolved } }
                     labels(first: 50) { nodes { name } }
@@ -279,6 +280,7 @@ impl CodeForge for GitHubAdapter {
 
         let mut out = Vec::with_capacity(nodes.len());
         for pr in nodes {
+            let origin = pr.origin();
             let head_commit = pr.commits.nodes.into_iter().next().map(|n| n.commit);
             let ci = parse_graphql_head_ci(head_commit.as_ref())?;
             let review_triage = head_commit.as_ref().and_then(parse_graphql_review_triage);
@@ -298,6 +300,7 @@ impl CodeForge for GitHubAdapter {
                 body: pr.body,
                 label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes)?,
                 mergeable: if pr.is_draft { Mergeability::Blocked } else { parse_mergeable(pr.mergeable.as_deref()) },
+                origin,
                 unresolved_threads,
             });
         }

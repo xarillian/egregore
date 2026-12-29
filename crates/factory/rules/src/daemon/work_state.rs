@@ -19,7 +19,7 @@ pub use egregore_contracts::work::Step;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, branch_issue, sort_comments};
-use crate::daemon::conflict_handover::{conflict_repair, conflicts_with_default_branch};
+use crate::daemon::conflict_handover::conflict_repair;
 use crate::daemon::effect::SpecDenial;
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents};
 use crate::daemon::merge_queue::{MergeHold, merge_holds, queue_hold};
@@ -27,6 +27,7 @@ use crate::daemon::reconciler::{
     DenialRoute, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint, is_triage_due,
     pickup_hold, review_hold, unheard_verdict,
 };
+use crate::daemon::repair_fingerprint::{may_be_repaired, unmarked_issue_fingerprint};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HandOverState, Reach, Slots, reach};
 use crate::daemon::world::{ISSUE_LABEL, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldView, fingerprint_of};
@@ -87,33 +88,57 @@ pub fn work_states(world: &WorldView<'_>, forecast: &DispatchForecast) -> BTreeM
     states
 }
 
-/// Returns the issue of the agent in `terminal`: the one its fingerprint is stored for, else the one its label names.
+/// Returns the issue of the agent in `terminal`: the one its fingerprint is stored for, else the one of the open pull
+/// request its fingerprint is stored for, else the one its label names.
 #[must_use]
 pub fn issue_of_agent(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<(RepoId, IssueId)> {
     let repo = RepoId::parse(terminal.labels.get(REPO_LABEL)?).ok()?;
-    let owner = fingerprint_of(terminal).and_then(|fingerprint| world.fingerprint_owner(&repo, &fingerprint));
-    let issue = owner.map(|(issue, _)| issue.clone()).or_else(|| {
+    let of_fingerprint =
+        fingerprint_of(terminal).and_then(|fingerprint| issue_of_fingerprint(world, &repo, &fingerprint));
+    let issue = of_fingerprint.or_else(|| {
         let tracker = world.project(&repo)?.tracker;
         IssueId::parse_for_tracker(terminal.labels.get(ISSUE_LABEL)?, tracker).ok()
     })?;
     Some((repo, issue))
 }
 
-/// Returns the issues in `project` whose factory pull request is open. Such an issue is past the queue whether or not
-/// anyone has claimed it, and dispatch launches no agent for it.
-pub(crate) fn issues_with_factory_pull_request(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
-    let pull_requests = pull_requests_by_issue(world, project).into_iter();
-    pull_requests.filter(|(_, pr)| is_factory_work(world, project, pr)).map(|(issue, _)| issue).collect()
+/// Returns the issue in `repo` that `fingerprint` is stored for, else the issue of the open pull request that it is
+/// stored for.
+fn issue_of_fingerprint(world: &WorldView<'_>, repo: &RepoId, fingerprint: &Fingerprint) -> Option<IssueId> {
+    if let Some((issue, _)) = world.fingerprint_owner(repo, fingerprint) {
+        return Some(issue.clone());
+    }
+    let mut stored = world.ledger.pull_request_fingerprints.iter();
+    let ((_, number), _) = stored.find(|((of, _), own)| of == repo && *own == fingerprint)?;
+    let project = world.project(repo)?;
+    let pr = project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number)?;
+    issue_of_pull_request(world, project, pr)
 }
 
-/// Returns each issue's open pull request: a factory one before any other, then the lowest-numbered.
+/// Returns the issues in `project` with an open factory pull request. Such an issue is past the queue whether or not
+/// anyone has claimed it, and dispatch launches no agent for it.
+pub(crate) fn issues_with_factory_pull_request(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
+    let open_prs = project.open_prs.as_ref().into_iter().flatten();
+    open_prs
+        .filter(|pr| is_factory_work(world, project, pr))
+        .filter_map(|pr| issue_of_pull_request(world, project, pr))
+        .collect()
+}
+
+/// Returns each issue's open pull request: one with the issue's own fingerprint before one whose branch has a managed
+/// worktree, then one a repair may take, then the lowest-numbered.
 fn pull_requests_by_issue<'a>(
     world: &WorldView<'_>,
     project: &'a ProjectWorld,
 ) -> BTreeMap<IssueId, &'a OpenPullRequest> {
     let mut open: Vec<&OpenPullRequest> = project.open_prs.as_ref().into_iter().flatten().collect();
-    open.sort_by_key(|pr| {
-        (world.pr_fingerprint(&project.repo, pr).is_none(), !has_worktree(project, &pr.head_ref), pr.number)
+    open.sort_by_cached_key(|pr| {
+        (
+            !has_issue_fingerprint(world, project, pr),
+            !has_worktree(project, &pr.head_ref),
+            !may_be_repaired(world, project, pr),
+            pr.number,
+        )
     });
     let mut pull_requests = BTreeMap::new();
     for pr in open {
@@ -124,11 +149,21 @@ fn pull_requests_by_issue<'a>(
     pull_requests
 }
 
-/// Returns whether `pr` is the factory's: it carries a stored fingerprint, or its branch has a managed worktree. While
-/// the worktrees are unread, any pull request may be.
+/// Returns whether `pr` carries the fingerprint stored for its issue, or is on the issue's own branch with no marker.
+fn has_issue_fingerprint(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
+    let marked = world.pr_fingerprint(&project.repo, pr);
+    marked.is_some_and(|fingerprint| world.fingerprint_owner(&project.repo, fingerprint).is_some())
+        || unmarked_issue_fingerprint(world, project, pr).is_some()
+}
+
+/// Returns whether `pr` is the factory's: it has a stored fingerprint, its branch has a managed worktree, or it needs a
+/// repair that an agent may take. While the worktrees are unread, any pull request may be.
 fn is_factory_work(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
     let unread = project.worktrees.as_ref().is_none();
-    unread || world.pr_fingerprint(&project.repo, pr).is_some() || has_worktree(project, &pr.head_ref)
+    unread
+        || world.pr_fingerprint(&project.repo, pr).is_some()
+        || has_worktree(project, &pr.head_ref)
+        || may_be_repaired(world, project, pr)
 }
 
 fn has_worktree(project: &ProjectWorld, branch: &str) -> bool {
@@ -387,19 +422,12 @@ impl<'p, 'w> Pass<'p, 'w> {
         if pr.lints.is_some() && matches!(pr.ci, HeadCi::Failed(_) | HeadCi::Other(_)) {
             waits.extend(lints_condition(world, project, pr).map(Wait::Now));
         }
-        waits.extend(
-            repair_due.map(|due| due.map_or_else(Wait::Now, |due| repair(&due.fingerprint, Condition::FixingCi))),
-        );
-        match conflict_repair(world, project, pr) {
-            Some(due) => {
-                waits.push(due.map_or_else(Wait::Now, |due| repair(due.fingerprint, Condition::ResolvingConflict)))
-            }
-            // No reconciler takes a conflict on a branch without a managed worktree.
-            None if conflicts_with_default_branch(pr, &project.default_branch) => {
-                waits.push(Wait::Now(Condition::ConflictWithoutWorktree));
-            }
-            None => {}
-        }
+        waits.extend(repair_due.map(|due| {
+            due.map_or_else(Wait::Now, |due| repair(due.fingerprint.as_fingerprint(), Condition::FixingCi))
+        }));
+        waits.extend(conflict_repair(world, project, pr).map(|due| {
+            due.map_or_else(Wait::Now, |due| repair(due.fingerprint.as_fingerprint(), Condition::ResolvingConflict))
+        }));
         let batch = issues.comments_on(|batch| batch.branch == pr.head_ref || is_about(batch, issue));
         if let Some(batch) = batch {
             waits.push(Wait::Now(Condition::AnsweringReview));
@@ -476,11 +504,12 @@ fn ordered(conditions: Vec<Condition>) -> Vec<Condition> {
     unique
 }
 
-/// Returns the live agents working on `issue`: those carrying its fingerprint, and those labelled with it.
+/// Returns the live agents working on `issue`: those carrying its fingerprint or that of a pull request which belongs to
+/// it, and those labelled with it.
 fn issue_agents<'a>(world: &WorldView<'a>, repo: &RepoId, issue: &IssueId) -> impl Iterator<Item = &'a TerminalInfo> {
-    let fingerprint = world.issue_fingerprint(repo, issue);
     let carries = move |terminal: &TerminalInfo| {
-        fingerprint.is_some_and(|fingerprint| fingerprint_of(terminal).as_ref() == Some(fingerprint))
+        let carried = fingerprint_of(terminal).and_then(|carried| issue_of_fingerprint(world, repo, &carried));
+        carried.as_ref() == Some(issue)
     };
     let labelled: BTreeSet<&str> = world.agents_labelled(repo, issue).map(|t| t.address.as_str()).collect();
     world.active_terminals().filter(move |t| labelled.contains(t.address.as_str()) || carries(t))

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{FINGERPRINT_LABEL, LedgerSnapshot, LintRequirement, Observed, ProjectWorld, WorldSnapshot};
@@ -6,7 +6,9 @@ use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFai
 use crate::daemon::comment_handover::branch_issue;
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::fingerprint::{Fingerprint, with_marker};
-use crate::ports::{Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
+use crate::ports::{
+    Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, StatusVerdict,
+};
 
 /// Returns a GitHub project with a green default branch, no work, no merges, and no lints.
 pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
@@ -22,6 +24,7 @@ pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
         triage_on_fail: TriageOnFail::default(),
         default_branch_failure: Observed::Fresh(None),
         issues: Observed::Fresh(Vec::new()),
+        pickup_issues: Observed::Fresh(BTreeSet::new()),
         closed_issues: Observed::Fresh(Vec::new()),
         open_prs: Observed::Fresh(Vec::new()),
         closed_prs: Observed::Fresh(Vec::new()),
@@ -53,6 +56,7 @@ pub(crate) fn passed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         label_actors: Vec::new(),
         mergeable: Mergeability::Clean,
         approval: Approval::None,
+        origin: PullRequestOrigin::SameRepository,
         unresolved_threads: false,
     }
 }

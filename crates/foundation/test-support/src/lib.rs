@@ -2,6 +2,7 @@
 
 //! Fixtures that more than one crate's tests write, kept in one place so they cannot drift apart.
 
+pub mod git;
 pub mod http;
 
 use std::fs;

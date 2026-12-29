@@ -133,6 +133,7 @@ esac
                                     "number": 20,
                                     "title": "Add five",
                                     "headRefOid": "sha-20",
+                                    "isCrossRepository": false,
                                     "headRefName": "egregore/issue-5",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -164,6 +165,7 @@ esac
                                     "number": 21,
                                     "title": "External PR",
                                     "headRefOid": "sha-21",
+                                    "isCrossRepository": false,
                                     "headRefName": "someone/branch",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -313,7 +315,7 @@ esac
         ("GET", p) if p.starts_with("/projects/acme%2Fapp/issues?state=opened") => (200, "[]".to_owned()),
         ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
             200,
-            serde_json::json!([{ "iid": 47, "title": "Speed up CI", "sha": "sha-47", "source_branch": "ci/speed", "target_branch": "main", "labels": [] }])
+            serde_json::json!([{ "iid": 47, "title": "Speed up CI", "sha": "sha-47", "source_branch": "ci/speed", "source_project_id": 1, "target_project_id": 1, "target_branch": "main", "labels": [] }])
                 .to_string(),
         ),
         ("GET", p) if p.contains("/pipelines?sha=") || p.contains("/statuses") => (200, "[]".to_owned()),
@@ -388,6 +390,7 @@ fn untriaged_pull_request_node(number: u64, head_ref: &str) -> serde_json::Value
         "number": number,
         "title": format!("Fix {number}"),
         "headRefOid": format!("sha-{number}"),
+        "isCrossRepository": false,
         "headRefName": head_ref,
         "baseRefName": "main",
         "labels": { "nodes": [] },
