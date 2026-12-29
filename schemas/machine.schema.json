@@ -1044,10 +1044,7 @@
               ]
             },
             "thorough_priorities": {
-              "default": [
-                "p0"
-              ],
-              "description": "Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names.",
+              "description": "Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority.",
               "items": {
                 "type": "string"
               },
@@ -1064,7 +1061,7 @@
         },
         "snags": {
           "additionalProperties": false,
-          "description": "Where `egregore snag` files issues met in this repository.",
+          "description": "Where `egregore snag` files issues met in this repository, and at which priorities.",
           "properties": {
             "project": {
               "description": "Linear project, by name, that snags go to when `target` is `linear`.",

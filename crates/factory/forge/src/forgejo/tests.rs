@@ -494,10 +494,14 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     let auto_merge_err = adapter.disable_auto_merge("7");
     let labels = adapter.list_labels().expect("labels");
     adapter
-        .create_label(LabelSpec { name: "egregore:new".to_owned(), color: "112233", description: "New" })
+        .create_label(LabelSpec { name: "egregore:new".to_owned(), color: "112233", description: "New".to_owned() })
         .expect("create lbl");
     adapter
-        .update_label(LabelSpec { name: "egregore:ready".to_owned(), color: "abcdef", description: "Updated" })
+        .update_label(LabelSpec {
+            name: "egregore:ready".to_owned(),
+            color: "abcdef",
+            description: "Updated".to_owned(),
+        })
         .expect("update lbl");
 
     // Assert
