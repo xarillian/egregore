@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::ports::ChangeEntry;
+use crate::text::one_line;
 
 /// Width the subject column pads to, so short subjects line up.
 const SUBJECT_WIDTH: usize = 16;
@@ -36,7 +37,7 @@ fn short(text: &str) -> String {
     if text.len() == 40 && text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return text.chars().take(7).collect();
     }
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    one_line(text)
 }
 
 #[cfg(test)]
