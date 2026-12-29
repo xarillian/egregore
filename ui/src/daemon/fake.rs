@@ -282,8 +282,11 @@ impl sc::daemon_control::Server for Server {
         _params: sc::daemon_control::PollingUndoParams,
         mut results: sc::daemon_control::PollingUndoResults,
     ) -> capnp::Result<()> {
-        if let Some(undo) = self.0.lock().unwrap().polling_undo {
-            let mut found = results.get();
+        let mut answers = self.0.lock().unwrap();
+        answers.end_undo_time();
+        let mut found = results.get();
+        found.set_state(to_wire(answers.polling));
+        if let Some(undo) = answers.polling_undo {
             found.set_found(true);
             let mut out = found.init_undo();
             out.set_id(undo.id);
