@@ -9,10 +9,7 @@ use egregore_ipc::{
     rpc::{connect_uds, spawn_uds_server},
     uds::PrivateUnixListener,
 };
-use std::{
-    sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::{sync::oneshot, task::LocalSet};
 
 #[derive(Clone)]
@@ -243,7 +240,7 @@ impl dc::feed_viewer::Server for Server {
         let mut answers = self.0.lock().unwrap();
         answers.asked.push(format!("hold {json}"));
         if let Some(refusal) = &answers.refusal {
-            return Err(capnp::Error::failed(format!("Validation error: {refusal}")));
+            return Err(refused(refusal));
         }
         let action = HeldAction::from_json(&json).map_err(|error| capnp::Error::failed(error.to_string()))?;
         let state = match action {
@@ -267,7 +264,7 @@ impl dc::feed_viewer::Server for Server {
         let before = answers.held.len();
         answers.held.retain(|held| held.id != id);
         if answers.held.len() == before {
-            return Err(capnp::Error::failed("Validation error: This can no longer be undone.".into()));
+            return Err(refused("This can no longer be undone."));
         }
         Ok(())
     }
@@ -315,10 +312,14 @@ impl dc::feed_viewer::Server for Server {
     }
 }
 
+/// Returns what a daemon answers when it refuses for `reason`.
+fn refused(reason: &str) -> capnp::Error {
+    capnp::Error::failed(egregore_contracts::Error::Validation(reason.to_owned()).to_string())
+}
+
 /// Writes `held` as an answer on the first of `threads`, with an undo time of 8 seconds that ends in an hour.
 fn write_held(mut answer: dc::held_answer::Builder<'_>, held: &FakeHeld, threads: &[FakeThread]) -> capnp::Result<()> {
     let thread = threads.first().ok_or_else(|| capnp::Error::failed("no thread".into()))?;
-    let in_an_hour = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + Duration::from_secs(3600);
     answer.set_id(held.id);
     answer.reborrow().init_thread_id().set_value(thread.id.as_str());
     answer.set_thread_title(thread.title.as_str());
@@ -329,7 +330,7 @@ fn write_held(mut answer: dc::held_answer::Builder<'_>, held: &FakeHeld, threads
         HeldState::NotApplied => dc::HeldState::NotApplied,
     });
     answer.set_reason(held.reason.as_str());
-    answer.set_undo_until_ms(u64::try_from(in_an_hour.as_millis()).unwrap());
+    answer.set_undo_until_ms(crate::model::now_ms() + 3_600_000);
     answer.set_undo_ms(8000);
     Ok(())
 }
