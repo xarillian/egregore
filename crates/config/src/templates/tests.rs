@@ -1,0 +1,185 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use super::{COMMENT_SIGNATURE, PULL_REQUEST, SNAG, TEMPLATES, Template, TemplateSource};
+use crate::config::ForgeKind;
+
+/// A project checkout and a machine's template directory, deleted when dropped.
+struct Places {
+    root: PathBuf,
+}
+
+impl Places {
+    fn new(label: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("egregore-templates-{label}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&root));
+        fs::create_dir_all(root.join("project")).expect("project");
+        fs::create_dir_all(root.join("machine")).expect("machine");
+        Self { root }
+    }
+
+    fn project(&self) -> PathBuf {
+        self.root.join("project")
+    }
+
+    fn machine(&self) -> PathBuf {
+        self.root.join("machine")
+    }
+
+    /// Writes `text` to `file` in the project and returns its path.
+    fn write(&self, file: &str, text: &str) -> PathBuf {
+        let path = self.project().join(file);
+        fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        fs::write(&path, text).expect("template");
+        path
+    }
+
+    fn find(&self, template: &Template, forge: ForgeKind) -> (String, TemplateSource) {
+        let found = template.find(&self.project(), forge, Some(&self.machine())).expect("template");
+        (found.text().to_owned(), found.source().clone())
+    }
+}
+
+impl Drop for Places {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.root));
+    }
+}
+
+#[test]
+fn the_projects_file_wins_over_the_machines_which_wins_over_the_shipped_one_and_each_is_used_whole() {
+    let cases = [
+        (PULL_REQUEST, ForgeKind::GitHub, ".github/PULL_REQUEST_TEMPLATE.md"),
+        (PULL_REQUEST, ForgeKind::GitLab, ".gitlab/merge_request_templates/Default.md"),
+        (PULL_REQUEST, ForgeKind::Forgejo, ".forgejo/pull_request_template.md"),
+        (SNAG, ForgeKind::GitHub, ".agents/templates/snag.md"),
+        (COMMENT_SIGNATURE, ForgeKind::GitHub, ".agents/templates/comment-signature.md"),
+    ];
+    for (template, forge, file) in cases {
+        // Setup
+        let places = Places::new("order");
+        let shipped = places.find(&template, forge);
+        let machine_path = places.machine().join(format!("{}.md", template.name()));
+        fs::write(&machine_path, "the machine's\n").expect("machine template");
+
+        // Execute
+        let machine = places.find(&template, forge);
+        let project_path = places.write(file, "the project's\n");
+        let project = places.find(&template, forge);
+
+        // Assert
+        assert_eq!(shipped, (template.shipped().to_owned(), TemplateSource::Shipped));
+        assert_eq!(machine, ("the machine's\n".to_owned(), TemplateSource::Machine(machine_path)));
+        assert_eq!(project, ("the project's\n".to_owned(), TemplateSource::Project(project_path)));
+    }
+}
+
+#[test]
+fn github_and_gitlab_match_a_template_name_in_any_letter_case_and_forgejo_does_not() {
+    let cases = [
+        (ForgeKind::GitHub, "docs/Pull_Request_Template.TXT", true),
+        (ForgeKind::GitHub, "PULL_REQUEST_TEMPLATE", true),
+        (ForgeKind::GitLab, ".gitlab/merge_request_templates/dEFAULT.md", true),
+        (ForgeKind::GitLab, ".gitlab/merge_request_templates/Release.md", false),
+        (ForgeKind::Forgejo, ".gitea/Pull_Request_Template.md", false),
+    ];
+    for (forge, file, is_read) in cases {
+        // Setup
+        let places = Places::new("case");
+        let path = places.write(file, "ours");
+
+        // Execute
+        let (_, source) = places.find(&PULL_REQUEST, forge);
+
+        // Assert
+        let expected = if is_read { TemplateSource::Project(path) } else { TemplateSource::Shipped };
+        assert_eq!(source, expected, "{file}");
+    }
+}
+
+#[test]
+fn a_template_in_an_earlier_directory_wins() {
+    let cases = [
+        (ForgeKind::GitHub, [".github/pull_request_template.md", "pull_request_template.md"]),
+        (ForgeKind::GitHub, ["pull_request_template.md", "docs/pull_request_template.md"]),
+        (ForgeKind::Forgejo, ["PULL_REQUEST_TEMPLATE.md", ".forgejo/PULL_REQUEST_TEMPLATE.md"]),
+        (ForgeKind::Forgejo, [".gitea/PULL_REQUEST_TEMPLATE.md", ".github/PULL_REQUEST_TEMPLATE.md"]),
+    ];
+    for (forge, [first, second]) in cases {
+        // Setup
+        let places = Places::new("directories");
+        places.write(second, "second");
+        places.write(first, "first");
+
+        // Execute
+        let (text, _) = places.find(&PULL_REQUEST, forge);
+
+        // Assert
+        assert_eq!(text, "first", "{first} before {second}");
+    }
+}
+
+#[test]
+fn a_github_directory_of_named_templates_is_ignored() {
+    // Setup
+    let places = Places::new("named");
+    places.write(".github/PULL_REQUEST_TEMPLATE/feature.md", "a feature");
+
+    // Execute
+    let (_, source) = places.find(&PULL_REQUEST, ForgeKind::GitHub);
+
+    // Assert
+    assert_eq!(source, TemplateSource::Shipped);
+}
+
+#[test]
+fn a_dangling_symlink_is_an_error_that_names_the_template_and_never_the_next_place() {
+    // Setup
+    let places = Places::new("dangling");
+    let link = |path: &Path| {
+        fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        symlink("/nonexistent/template.md", path).expect("link");
+        path.display().to_string()
+    };
+    let pull_request = link(&places.project().join(".github/pull_request_template.md"));
+    let snag = link(&places.project().join(".agents/templates/snag.md"));
+    let signature = link(&places.machine().join("comment-signature.md"));
+
+    // Execute
+    let failures = [PULL_REQUEST, SNAG, COMMENT_SIGNATURE]
+        .map(|template| template.find(&places.project(), ForgeKind::GitHub, Some(&places.machine())));
+
+    // Assert
+    for (failure, path) in failures.into_iter().zip([pull_request, snag, signature]) {
+        let message = failure.expect_err("dangling").to_string();
+        assert!(message.contains(&path), "{message}");
+    }
+}
+
+#[test]
+fn only_placeholders_that_egregore_does_not_fill_in_are_unfilled() {
+    // Setup
+    let places = Places::new("unfilled");
+    places.write(".agents/templates/snag.md", "{{summary}} for {{nobody}} on {{ kind }}\n");
+    places.write(".github/pull_request_template.md", "# {{anything}}\n");
+    let find = |template: Template| template.find(&places.project(), ForgeKind::GitHub, None).expect("template");
+
+    // Execute
+    let (snag, pull_request) = (find(SNAG), find(PULL_REQUEST));
+
+    // Assert
+    assert_eq!(snag.unfilled_placeholders(), ["nobody", " kind "]);
+    assert_eq!(pull_request.unfilled_placeholders(), Vec::<&str>::new());
+}
+
+#[test]
+fn each_shipped_template_uses_only_placeholders_that_it_declares() {
+    for template in TEMPLATES {
+        // Execute
+        let found = template.as_shipped();
+
+        // Assert
+        assert_eq!(found.unfilled_placeholders(), Vec::<&str>::new(), "{}", template.name());
+    }
+}

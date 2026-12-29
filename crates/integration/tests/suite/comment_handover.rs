@@ -20,7 +20,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     CodeForge, IssueId, IssueTracker, LedgerStore, ProjectMirrorState, RepoId, WorktreeManager,
 };
-use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
+use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, ReadPolicy, run_pass};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
 /// 2026-12-04T12:00:00Z.
@@ -127,6 +127,10 @@ impl Factory {
 
     /// Runs one daemon pass against a ledger opened afresh, as a restarted daemon would.
     fn pass(&self) -> TestResult {
+        self.pass_with(ReadPolicy::Strict)
+    }
+
+    fn pass_with(&self, policy: ReadPolicy) -> TestResult {
         let config = DaemonConfig::parse(&format!(
             "[projects.\"acme/app\"]\npath = \"{}\"\n\n\
              [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\
@@ -166,8 +170,9 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
-        run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?;
+        run_pass(&config, &projects, &deps, 14, NOW, &PassContext { policy, ..PassContext::default() })?;
         Ok(())
     }
 
@@ -369,6 +374,34 @@ fn a_comment_waits_for_a_busy_agent_and_holds_the_cursor_until_it_lands() -> Tes
 }
 
 #[test]
+fn a_launched_agent_gets_the_projects_signature_and_the_shipped_one_when_the_projects_cannot_be_read() -> TestResult {
+    // Setup
+    let launch_with = |label: &str, set_up: &dyn Fn(&Path) -> std::io::Result<()>| -> TestResult<_> {
+        let comments = GitHubComments {
+            conversation: vec![issue_comment(601, "maintainer", "Also cover the config file.")],
+            ..Default::default()
+        };
+        let factory = Factory::new(label, Forge::GitHub, github(comments, Branch::IssueOnly)?)?;
+        let templates = factory.repo.path.join(".agents/templates");
+        fs::create_dir_all(&templates)?;
+        set_up(&templates.join("comment-signature.md"))?;
+
+        // Execute
+        factory.pass_with(ReadPolicy::BestEffort)?;
+        Ok((factory.launches()?.concat(), factory.log_messages()?.join("\n")))
+    };
+    let (own, _) = launch_with("signature-own", &|path| fs::write(path, "{{model}} here, on {{work}}\n"))?;
+    let (shipped, log) =
+        launch_with("signature-dangling", &|path| std::os::unix::fs::symlink("/nonexistent/signature.md", path))?;
+
+    // Assert
+    assert!(own.contains("claude-sonnet here, on issue-30\n\n<!-- egregore:agent issue-30 -->"), "{own}");
+    assert!(shipped.contains("Written by claude-sonnet.\n\n<!-- egregore:agent issue-30 -->"), "{shipped}");
+    assert!(log.contains(".agents/templates/comment-signature.md"), "{log}");
+    Ok(())
+}
+
+#[test]
 fn an_issue_comment_with_no_live_agent_launches_one_in_the_issue_worktree_once() -> TestResult {
     let comments = GitHubComments {
         conversation: vec![issue_comment(601, "maintainer", "Also cover the config file.")],
@@ -383,7 +416,8 @@ fn an_issue_comment_with_no_live_agent_launches_one_in_the_issue_worktree_once()
     assert!(launches[0].contains(&format!("--cwd {}", factory.worktree.display())), "{}", launches[0]);
     assert!(launches[0].contains("Answer comments on issue #30 (acme/app)"), "{}", launches[0]);
     assert!(launches[0].contains("   > Also cover the config file."), "{}", launches[0]);
-    assert!(launches[0].contains("<!-- egregore:agent issue-30 -->"), "{}", launches[0]);
+    let signed = "Written by claude-sonnet.\n\n<!-- egregore:agent issue-30 -->";
+    assert!(launches[0].contains(signed), "{}", launches[0]);
     assert!(launches[0].contains(&format!("--label {FINGERPRINT_LABEL}={}", factory.fingerprint)), "{}", launches[0]);
     assert!(!launches[0].contains("{{"), "{}", launches[0]);
     assert!(factory.sends()?.is_empty());

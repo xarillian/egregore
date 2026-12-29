@@ -6,7 +6,7 @@ use egregore_config::DaemonConfig;
 use egregore_config::sandbox::SandboxConfig;
 use egregore_config::share::CpuShare;
 
-use super::{AgentRoom, Sandbox, SandboxHost, paths_after};
+use super::{AgentRoom, Sandbox, SandboxHost, paths_after, with_linked_files};
 use crate::agent_slice::Shares;
 
 fn scratch(label: &str) -> PathBuf {
@@ -204,4 +204,29 @@ fn a_servitor_reads_the_handed_over_defaults_from_the_mounted_environments() {
     let handed_over = environments.join("manifest_defaults.toml").display().to_string();
     assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_MANIFEST_DEFAULTS", handed_over.as_str()]));
     assert!(mount(&args, "--ro-bind-try", &environments).is_some());
+}
+
+#[test]
+fn the_machines_templates_and_the_files_they_link_to_are_mounted_read_only_without_the_directory_of_secrets() {
+    // Setup
+    let dir = scratch("templates");
+    let config = dir.join("home/.config/egregore");
+    let linked = dir.join("dotfiles/snag.md");
+    write(&config.join("secrets.env"), "GH_TOKEN=x");
+    write(&config.join("templates/pull-request.md"), "# Why");
+    write(&linked, "{{summary}}");
+    symlink(&linked, config.join("templates/snag.md")).expect("link");
+    let read_only = with_linked_files(config.join("templates"));
+    let sandbox = Sandbox::new(SandboxHost { read_only, ..host(&dir.join("home")) });
+    let room = AgentRoom { worktree: &dir, checkout: &dir, cargo_target: None, board_socket: None };
+
+    // Execute
+    let args = sandbox.wrap(&room).expect("args");
+
+    // Assert
+    assert!(mount(&args, "--ro-bind-try", &config.join("templates")).is_some(), "{args:?}");
+    assert!(mount(&args, "--ro-bind-try", &linked).is_some(), "{args:?}");
+    let secrets = [config.clone(), config.join("secrets.env")].map(|path| path.display().to_string());
+    assert!(!args.iter().any(|arg| secrets.contains(arg)), "{args:?}");
+    drop(fs::remove_dir_all(&dir));
 }

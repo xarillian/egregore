@@ -13,6 +13,8 @@ use egregore_factory_rules::config::{
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
+use egregore_factory_rules::templates::{FoundTemplate, SNAG, machine_templates_dir};
+use egregore_factory_workflows::diagnose::name_placeholders;
 use egregore_factory_workflows::snags::{SnagDestination, SnagReportOutcome, report_snag};
 use egregore_swarm_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
@@ -121,15 +123,14 @@ impl SnagProject {
                 let labels = self.labels_at(repo, &config);
                 SnagFiling::reach(
                     repo.to_string(),
-                    config.snags.priorities,
+                    root,
+                    &config,
                     github_adapter(repo, machine.as_ref())
                         .map(|github| -> Box<dyn IssueTracker> { Box::new(github.with_labels(labels)) }),
                 )
             }
-            SnagTarget::Linear { team_key, project } => {
-                linear_filing(team_key, project.as_deref(), config.snags.priorities)
-            }
-            SnagTarget::Tracker => self.tracker_filing(&config, ledger),
+            SnagTarget::Linear { team_key, project } => linear_filing(team_key, project.as_deref(), root, &config),
+            SnagTarget::Tracker => self.tracker_filing(root, &config, ledger),
         })
     }
 
@@ -146,7 +147,7 @@ impl SnagProject {
         }
     }
 
-    fn tracker_filing(&self, config: &ProjectConfig, ledger: Option<&Path>) -> SnagFiling {
+    fn tracker_filing(&self, root: &Path, config: &ProjectConfig, ledger: Option<&Path>) -> SnagFiling {
         if config.tracker.kind == TrackerKind::Linear {
             let destination = config.tracker.team_key.as_deref().map_or_else(
                 || "Linear".to_owned(),
@@ -157,12 +158,10 @@ impl SnagProject {
                     )
                 },
             );
-            return SnagFiling::reach(destination, config.snags.priorities, build_linear_tracker(config));
+            return SnagFiling::reach(destination, root, config, build_linear_tracker(config));
         }
         match &self.origin {
-            Some(repo) => {
-                SnagFiling::reach(repo.to_string(), config.snags.priorities, build_tracker(repo, config, ledger))
-            }
+            Some(repo) => SnagFiling::reach(repo.to_string(), root, config, build_tracker(repo, config, ledger)),
             None => SnagFiling::Unavailable {
                 destination: "the project's tracker".to_owned(),
                 reason: "the checkout has no origin remote that names its repository".to_owned(),
@@ -171,13 +170,13 @@ impl SnagProject {
     }
 }
 
-fn linear_filing(team_key: &str, project: Option<&str>, priorities: SnagPriorities) -> SnagFiling {
+fn linear_filing(team_key: &str, project: Option<&str>, root: &Path, config: &ProjectConfig) -> SnagFiling {
     let destination = linear_destination(team_key, project);
     let tracker = snag_team_tracker(team_key);
     let machine = readable_machine_config();
     let adapter = linear_adapter(&tracker, machine.as_ref())
         .map(|adapter| -> Box<dyn IssueTracker> { Box::new(adapter.with_project(project.map(str::to_owned))) });
-    SnagFiling::reach(destination, priorities, adapter)
+    SnagFiling::reach(destination, root, config, adapter)
 }
 
 /// Describes the team a `[snags]` table names, whose own stage names this project does not know.
@@ -203,21 +202,26 @@ enum SnagFiling {
     NotRequested,
     LedgerOnly(String),
     Unavailable { destination: String, reason: String },
-    File { destination: String, tracker: Box<dyn IssueTracker>, priorities: SnagPriorities },
+    File { destination: String, tracker: Box<dyn IssueTracker>, priorities: SnagPriorities, template: FoundTemplate },
 }
 
 impl SnagFiling {
-    fn reach(destination: String, priorities: SnagPriorities, tracker: Result<Box<dyn IssueTracker>>) -> Self {
-        match tracker {
-            Ok(tracker) => Self::File { destination, tracker, priorities },
+    /// Files at `destination` through `tracker`, with the priorities and the template of the project whose main checkout
+    /// is `root`. A tracker or a template that cannot be used leaves the snag in the ledger.
+    fn reach(destination: String, root: &Path, config: &ProjectConfig, tracker: Result<Box<dyn IssueTracker>>) -> Self {
+        let find_template = || SNAG.find(root, config.forge.kind, Some(&machine_templates_dir()?));
+        match tracker.and_then(|tracker| Ok((tracker, find_template()?))) {
+            Ok((tracker, template)) => {
+                Self::File { destination, tracker, priorities: config.snags.priorities, template }
+            }
             Err(err) => Self::Unavailable { destination, reason: err.to_string() },
         }
     }
 
     fn destination(&self) -> Option<SnagDestination<'_>> {
         match self {
-            Self::File { tracker, priorities, .. } => {
-                Some(SnagDestination { tracker: tracker.as_ref(), priorities: *priorities })
+            Self::File { tracker, priorities, template, .. } => {
+                Some(SnagDestination { tracker: tracker.as_ref(), priorities: *priorities, template })
             }
             Self::NotRequested | Self::LedgerOnly(_) | Self::Unavailable { .. } => None,
         }
@@ -245,6 +249,14 @@ fn write_outcome(outcome: &SnagReportOutcome, filing: &SnagFiling) -> Result<()>
         write!(out, " and filed {destination} {id}")?;
     }
     writeln!(out, ".")?;
+    if let (false, SnagFiling::File { template, .. }) = (outcome.unfilled_placeholders.is_empty(), filing) {
+        let names = name_placeholders(&outcome.unfilled_placeholders);
+        writeln!(
+            out,
+            "Warning: the issue shows {names} as written, because egregore does not fill it in. Edit {}.",
+            template.source()
+        )?;
+    }
     if record.github_issue_number.is_none()
         && let Some(note) = filing.unfiled_note()
     {

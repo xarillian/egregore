@@ -3,14 +3,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork};
+use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentSignature};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::{LaunchIntent, MessagePurpose, SpecDenial, StackOutcome};
 use egregore_factory_rules::daemon::reconciler::{BoardMail, letter_key};
 use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
 use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
 use egregore_factory_rules::daemon::stall::{StallReport, UsageLimitPause};
-use egregore_factory_rules::daemon::world::{PULL_REQUEST_LABEL, PassOverlay, WorldSnapshot};
+use egregore_factory_rules::daemon::world::{PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, WorldSnapshot};
 use egregore_factory_rules::daemon::{CiRepairCandidate, DispatchPlan};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::environment::AgentEnvironment;
@@ -20,6 +20,7 @@ use egregore_factory_rules::ports::{
     AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, GuardedFiles, IssueId, JobLog, LaunchOutcome,
     RefusalCause, RepoId, RunWork,
 };
+use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 
 use super::{Applied, Executor, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 use crate::prompts::{
@@ -62,8 +63,8 @@ impl Executor<'_> {
                     return Ok(Applied::Deferred);
                 };
                 let logs = self.failed_job_logs(candidate)?;
-                self.repair_spec(&target, site, entry, snapshot, overlay, |worktree, marker| {
-                    assemble_ci_repair_prompt(candidate, worktree, marker, &logs)
+                self.repair_spec(&target, site, entry, snapshot, overlay, |worktree, signature| {
+                    assemble_ci_repair_prompt(candidate, worktree, signature, &logs)
                 })?
             }
             LaunchIntent::Comments { batch, checkout, entry } => {
@@ -80,7 +81,8 @@ impl Executor<'_> {
                         Servitor::for_pull_request(*number, &batch.title, &taken),
                     ),
                 };
-                let prompt = assemble_comment_handover_prompt(batch, checkout);
+                let signature = sign_as(snapshot, project, entry, batch.work.marker());
+                let prompt = assemble_comment_handover_prompt(batch, checkout, &signature);
                 let checkout = AgentCheckout {
                     worktree: checkout.clone(),
                     branch: batch.branch.clone(),
@@ -103,8 +105,8 @@ impl Executor<'_> {
                 };
                 // Before the launch, so the new sandbox mounts what this writes.
                 self.bring_before_launch(conflict, &site.worktree)?;
-                self.repair_spec(&target, site, entry, snapshot, overlay, |worktree, marker| {
-                    assemble_conflict_repair_prompt(conflict, worktree, marker)
+                self.repair_spec(&target, site, entry, snapshot, overlay, |worktree, signature| {
+                    assemble_conflict_repair_prompt(conflict, worktree, signature)
                 })?
             }
         };
@@ -178,6 +180,7 @@ impl Executor<'_> {
                     .map(|spec| (format!("{} rev {}", spec.id, spec.revision), spec.body))
             }
         };
+        let signature = sign_as(snapshot, project, &plan.entry, AgentMarker::for_issue(&issue.issue_id));
         let kickoff = KickoffContext {
             repo: &issue.repo,
             issue_id: &issue.issue_id,
@@ -189,6 +192,7 @@ impl Executor<'_> {
             review_passes: &review_passes,
             spec_ref: spec_ref.as_ref().map(|(reference, body)| (reference.as_str(), body.as_str())),
             denial,
+            signature: &signature,
         };
         let (work, prompt) = match stage {
             AgentStage::Spec => (AgentWork::Spec(issue.issue_id.clone()), assemble_spec_prompt(&kickoff)),
@@ -273,7 +277,7 @@ impl Executor<'_> {
                     merged,
                 })?;
             }
-            MessagePurpose::Comments(batch) => {
+            MessagePurpose::Comments { batch, .. } => {
                 self.record_comments(batch, overlay)?;
                 self.log(&DaemonEvent::CommentsMessaged { batch, terminal })?;
             }
@@ -461,7 +465,8 @@ impl Executor<'_> {
         Ok(Some(RepairSite { worktree: self.fingerprint_worktree(&worktree, &fingerprint)?, fingerprint }))
     }
 
-    /// Builds the launch spec of a repair agent on `target` in `site`, writing its prompt with the branch's agent marker.
+    /// Builds the launch spec of a repair agent on `target` in `site`, writing its prompt with the agent's comment
+    /// signature.
     fn repair_spec(
         &self,
         target: &RepairTarget<'_>,
@@ -469,13 +474,13 @@ impl Executor<'_> {
         entry: &PoolEntry,
         snapshot: &WorldSnapshot,
         overlay: &PassOverlay,
-        prompt: impl FnOnce(&Path, &AgentMarker) -> String,
+        prompt: impl FnOnce(&Path, &CommentSignature) -> String,
     ) -> Outcome<AgentLaunchSpec> {
         let project = self.project(target.repo)?;
         let taken = self.taken_names(snapshot, overlay);
         let servitor = Servitor::for_pull_request(target.pr_number, target.title, &taken);
         let branch_work = branch_work(snapshot, project, target.head_ref, target.pr_number);
-        let prompt = prompt(&site.worktree, &branch_work.marker());
+        let prompt = prompt(&site.worktree, &sign_as(snapshot, project, entry, branch_work.marker()));
         let work = AgentWork::Repair { pr_number: target.pr_number };
         let checkout = AgentCheckout {
             worktree: site.worktree,
@@ -585,13 +590,24 @@ struct RepairSite {
     fingerprint: Fingerprint,
 }
 
+/// Returns the signature of the agent that `marker` names, launched for `project` on `entry`'s model.
+fn sign_as(
+    snapshot: &WorldSnapshot,
+    project: &ProjectHandle<'_>,
+    entry: &PoolEntry,
+    marker: AgentMarker,
+) -> CommentSignature {
+    let template =
+        world_of(snapshot, project).map_or(COMMENT_SIGNATURE.shipped(), |world| world.comment_signature.as_str());
+    CommentSignature::new(template, Some(&entry.model), marker)
+}
+
+fn world_of<'a>(snapshot: &'a WorldSnapshot, project: &ProjectHandle<'_>) -> Option<&'a ProjectWorld> {
+    snapshot.projects.iter().find(|world| world.repo == project.repo)
+}
+
 /// Returns the work of the agent on `branch`, the head of pull request `pr_number` in `project`.
 fn branch_work(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> BranchWork {
-    let issues = snapshot
-        .projects
-        .iter()
-        .find(|world| world.repo == project.repo)
-        .and_then(|world| world.issues.as_ref())
-        .map_or(&[][..], Vec::as_slice);
+    let issues = world_of(snapshot, project).and_then(|world| world.issues.as_ref()).map_or(&[][..], Vec::as_slice);
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number)
 }

@@ -13,6 +13,7 @@ use egregore_factory_rules::labels::{LabelNames, Priority};
 use egregore_factory_rules::ports::{
     CodeForge, HeadGuarded, IssueId, IssueTracker, RepoId, SnagInput, SnagKind, StageStore,
 };
+use egregore_factory_rules::templates::SNAG;
 use egregore_factory_workflows::snags::{SnagDestination, report_snag};
 
 const ISSUE: &str = r#"{"number":7,"title":"Seven","body":"","state":"open","labels":[],"assignees":null,
@@ -85,7 +86,11 @@ fn a_reported_snag_is_recorded_as_under_specified() {
     // Execute
     let outcome = report_snag(
         &SqliteLedger::open_in_memory().expect("ledger"),
-        Some(SnagDestination { tracker: &tracker, priorities: SnagPriorities::default() }),
+        Some(SnagDestination {
+            tracker: &tracker,
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
         &snag,
     )
     .expect("snag");

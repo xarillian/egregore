@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
 use egregore_factory_rules::daemon_log::{DaemonLog, LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId};
+use egregore_factory_rules::templates::{COMMENT_SIGNATURE, machine_templates_dir};
 use egregore_factory_workflows::resolve::ResolveDesk;
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_swarm_runtime::daemon_log::{self, StructuredLogWriter};
@@ -99,6 +101,15 @@ impl IssueCommand {
         commit_of(&self.checkout.root, &format!("origin/{}", self.checkout.config.default_branch))
     }
 
+    /// Returns what a comment on the issue ends with when an agent running `model` writes it. The template comes from
+    /// the main checkout, so an unmerged branch cannot change it.
+    fn signature(&self, model: Option<&str>) -> Result<CommentSignature> {
+        let main_checkout = main_checkout_root(&self.checkout.root)?;
+        let template =
+            COMMENT_SIGNATURE.find(&main_checkout, self.checkout.config.forge.kind, Some(&machine_templates_dir()?))?;
+        Ok(CommentSignature::new(template.text(), model, AgentMarker::for_issue(&self.issue)))
+    }
+
     /// Returns the branch the checkout is on.
     pub(crate) fn branch(&self) -> Result<String> {
         current_branch(&self.checkout.root)
@@ -125,8 +136,8 @@ pub(crate) enum IssueRequest {
 }
 
 impl IssueRequest {
-    /// Runs the request on `command`'s issue, logging to `log`.
-    pub(crate) fn run(&self, command: &IssueCommand, log: &dyn DaemonLog) -> Result<()> {
+    /// Runs the request on `command`'s issue, logging to `log`. `model` is the model of the agent that asks, when known.
+    pub(crate) fn run(&self, command: &IssueCommand, log: &dyn DaemonLog, model: Option<&str>) -> Result<()> {
         match self {
             Self::SubmitSpec(spec) => {
                 let commit = command.spec_commit()?;
@@ -135,7 +146,8 @@ impl IssueRequest {
                 })
             }
             Self::BlockSpec(reason) => {
-                command.at_spec_desk(log, |desk| desk.block(command.repo(), command.issue(), reason))
+                let signature = command.signature(model)?;
+                command.at_spec_desk(log, |desk| desk.block(command.repo(), command.issue(), reason, &signature))
             }
             Self::Resolve(comment) => command.resolve(log, &command.branch()?, comment),
         }
@@ -149,7 +161,7 @@ impl IssueRequest {
             return Ok(self.closing_line(&ask_daemon(&socket, repo_path, issue, ledger, self)?));
         }
         let command = IssueCommand::open(repo_path, issue, &resolve_ledger_path(ledger)?)?;
-        self.run(&command, &StructuredDaemonLog::new(&command_log()?))?;
+        self.run(&command, &StructuredDaemonLog::new(&command_log()?), None)?;
         Ok(self.closing_line(&command.issue().to_string()))
     }
 

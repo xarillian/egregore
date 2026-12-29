@@ -14,6 +14,7 @@ use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SpecReview, SpecStore as _};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
@@ -66,7 +67,8 @@ fn submit_twice_then_block(
 
     assert_eq!(desk.submit(repo, issue, "1. Old plan.", "aaa111", 1_700_000_000)?, 0);
     assert_eq!(desk.submit(repo, issue, "1. Add `--flag`.\n2. Test it.", "bbb222", 1_700_000_000)?, 0);
-    desk.block(repo, issue, "The flag's default contradicts the config schema.")?;
+    let signature = CommentSignature::new("Written by {{model}}.", Some("opus"), AgentMarker::for_issue(issue));
+    desk.block(repo, issue, "The flag's default contradicts the config schema.", &signature)?;
 
     let messages = logged_messages(&logs.path)?;
     assert!(messages.iter().any(|m| m.contains("spec: submitted (claim episode 0, against bbb222)")), "{messages:?}");
@@ -131,7 +133,10 @@ fn a_github_spec_saves_in_spec_store_leaving_the_issue_untouched_and_blocked_sen
     let comment = written_field(comment, "/body").expect("comment body");
     assert!(comment.contains("The spec agent moved this issue to Backlog and `egregore:under-specified`"), "{comment}");
     assert!(comment.contains("- The flag's default contradicts the config schema."), "{comment}");
-    assert!(comment.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "the watcher knows its own agent: {comment}");
+    assert!(
+        comment.ends_with("\n\nWritten by opus.\n\n<!-- egregore:agent issue-21 -->"),
+        "the watcher knows its own agent: {comment}"
+    );
     assert_eq!(
         requests.iter().filter(|r| r.method == "PATCH").count(),
         0,
@@ -402,6 +407,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         };
         Ok::<_, Box<dyn Error>>(run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?)
     };

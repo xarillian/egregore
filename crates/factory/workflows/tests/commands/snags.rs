@@ -4,6 +4,7 @@ use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{ProjectConfig, SnagPriorities};
 use egregore_factory_rules::ports::{RepoId, SnagInput, SnagKind};
+use egregore_factory_rules::templates::SNAG;
 use egregore_factory_workflows::snags::{SnagDestination, report_snag, snag_fingerprint};
 use egregore_test_support::http::{MockHttpServer, MockResponse};
 
@@ -45,7 +46,11 @@ fn the_issue_of_a_snag_has_the_summary_on_one_line_and_cut_to_72_characters_as_i
     // Execute
     report_snag(
         &SqliteLedger::open_in_memory().expect("ledger"),
-        Some(SnagDestination { tracker: &tracker, priorities: SnagPriorities::default() }),
+        Some(SnagDestination {
+            tracker: &tracker,
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
         &snag,
     )
     .expect("snag");
@@ -78,8 +83,16 @@ fn a_snag_carries_the_label_that_the_manifest_gives_its_kind() {
             summary: "cargo is not on PATH".to_owned(),
             hypothesis: None,
         };
-        report_snag(&ledger, Some(SnagDestination { tracker: &tracker, priorities: config.snags.priorities }), &snag)
-            .expect("snag");
+        report_snag(
+            &ledger,
+            Some(SnagDestination {
+                tracker: &tracker,
+                priorities: config.snags.priorities,
+                template: &SNAG.as_shipped(),
+            }),
+            &snag,
+        )
+        .expect("snag");
     }
 
     // Assert

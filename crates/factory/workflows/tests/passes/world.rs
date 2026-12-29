@@ -136,6 +136,7 @@ impl Factory {
             log: &self.log,
             decision_model: &|_| Ok(None),
             review: None,
+            machine_templates: None,
         }
     }
 

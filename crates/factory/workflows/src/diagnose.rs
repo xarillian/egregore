@@ -16,10 +16,12 @@ use egregore_factory_rules::config::{
     ClassifierBackendKind, ForgeConfig, ForgeKind, LintRun, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
     ReviewConfig, ReviewRuns, SpecConfig, TrackerConfig, TrackerKind,
 };
+use egregore_factory_rules::daemon::comment_handover::AGENT_TAG;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_factory_rules::environment::{AgentsConfig, RoleEnvironment, missing_table_notice};
+use egregore_factory_rules::error::Error;
 use egregore_factory_rules::guardrails::{covers, listed_patterns};
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::pickup::MISSING_PICKUP;
@@ -27,6 +29,7 @@ use egregore_factory_rules::ports::{CodeForge, ScanFailure};
 use egregore_factory_rules::secrets::SecretsFile;
 use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_rules::strata::{Readiness, ServerAnswer, StrataModel};
+use egregore_factory_rules::templates::{COMMENT_SIGNATURE, FoundTemplate, PULL_REQUEST, TEMPLATES, Template};
 use egregore_factory_rules::triage::classifiers::{
     LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers,
 };
@@ -369,6 +372,51 @@ fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_pa
         None => "guardrails cover protected list, classifiers, and manifest; CI entry point unknown".to_owned(),
     };
     DoctorFinding::pass("guardrail-coverage", detail)
+}
+
+/// Reports the template in use for each kind of text, from `machine_dir` or the project on `forge`. The pull request
+/// template comes from `checkout`, and the others from `main_checkout`.
+#[must_use]
+pub fn check_templates(
+    checkout: &Path,
+    main_checkout: &Path,
+    forge: ForgeKind,
+    machine_dir: &Path,
+) -> Vec<DoctorFinding> {
+    TEMPLATES
+        .iter()
+        .map(|template| {
+            let project = if *template == PULL_REQUEST { checkout } else { main_checkout };
+            check_template(template, template.find(project, forge, Some(machine_dir)))
+        })
+        .collect()
+}
+
+fn check_template(template: &Template, found: std::result::Result<FoundTemplate, Error>) -> DoctorFinding {
+    let check = format!("template:{}", template.name());
+    let found = match found {
+        Ok(found) => found,
+        Err(err) => return DoctorFinding::fail(check, err.to_string()),
+    };
+    let source = found.source();
+    if *template == COMMENT_SIGNATURE && found.text().contains(AGENT_TAG) {
+        return DoctorFinding::warn(
+            check,
+            format!("{source} holds an `{AGENT_TAG}` tag, so the agent it names skips every signed comment. Remove it"),
+        );
+    }
+    let unfilled = found.unfilled_placeholders();
+    if unfilled.is_empty() {
+        DoctorFinding::pass(check, source.to_string())
+    } else {
+        DoctorFinding::warn(check, format!("egregore does not fill in {} of {source}", name_placeholders(&unfilled)))
+    }
+}
+
+/// Lists placeholder `names` as a template writes them, such as `` `{{a}}`, `{{b}}` ``.
+#[must_use]
+pub fn name_placeholders<S: AsRef<str>>(names: &[S]) -> String {
+    names.iter().map(|name| format!("`{{{{{}}}}}`", name.as_ref())).collect::<Vec<_>>().join(", ")
 }
 
 /// Reports where the GitHub token came from, never the token itself, or why there is none.
