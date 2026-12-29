@@ -3,7 +3,7 @@
 mod catalog;
 mod keeper;
 mod launcher;
-mod meminfo;
+pub(crate) mod meminfo;
 mod pi_models;
 mod probe;
 

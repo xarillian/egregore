@@ -12,7 +12,8 @@ use egregore_contracts::{CiCheck, HookKind, HookProfile};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::hooks::validate_commit_message;
+use egregore_factory_rules::hooks::{validate_commit_attribution, validate_commit_message};
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_workflows::ci_parity::git_hooks;
 use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
@@ -48,6 +49,12 @@ pub(crate) enum HookAction {
     /// Answer a call from Egregore's pi extension.
     #[command(hide = true)]
     Pi(HookArgs),
+    /// Refuse model attribution in a commit message, as the git hook a launched agent is configured with.
+    #[command(hide = true)]
+    CommitAttribution {
+        /// The message file git passes to a `commit-msg` hook.
+        message_file: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -99,12 +106,31 @@ pub(crate) fn handle_hook(action: HookAction) -> Result<ExitCode> {
         HookAction::Claude(args) => answer_hook(HarnessKind::Claude, args),
         HookAction::Antigravity(args) => answer_hook(HarnessKind::Antigravity, args),
         HookAction::Pi(args) => answer_hook(HarnessKind::Pi, args),
+        HookAction::CommitAttribution { message_file } => {
+            check_commit_attribution(&message_file, ModelAttribution::from_env())
+        }
+    }
+}
+
+/// Answers git's `commit-msg` call: exits non-zero, so that git creates no commit, when the message carries model
+/// attribution that `attribution` does not allow.
+fn check_commit_attribution(message_file: &Path, attribution: ModelAttribution) -> Result<ExitCode> {
+    match validate_commit_attribution(&read_lossily(message_file)?, attribution) {
+        HookVerdict::Refuse(reason) => {
+            writeln!(
+                io::stderr().lock(),
+                "{reason}\n`model_attribution = true` in this agent's `[agents.<role>]` table allows it."
+            )?;
+            Ok(ExitCode::FAILURE)
+        }
+        HookVerdict::Allow | HookVerdict::AllowWithNotice(_) => Ok(ExitCode::SUCCESS),
     }
 }
 
 fn list_hooks(repo_path: &Path) -> Result<ExitCode> {
     let mut blocks: Vec<String> = every_event().map(describe_event).collect();
     blocks.extend(describe_other_session_hooks());
+    blocks.push(describe_attribution_hook());
     blocks.extend(git_hooks(repo_path)?.iter().map(|name| describe_git_hook(name)));
     writeln!(io::stdout().lock(), "{}", blocks.join("\n\n"))?;
     Ok(ExitCode::SUCCESS)
@@ -191,7 +217,7 @@ fn describe_other_session_hooks() -> [String; 4] {
         describe(
             "pi compaction",
             "A turn completes",
-            "Compacts the session at 400,000 tokens. Claude Code and Antigravity take that limit as a launch setting",
+            "Compacts the session at its `context_limit`. Claude Code and Antigravity take it as a launch setting",
             EVERY_LAUNCHED_PI_AGENT,
         ),
         describe(
@@ -201,6 +227,20 @@ fn describe_other_session_hooks() -> [String; 4] {
             EVERY_LAUNCHED_PI_AGENT,
         ),
     ]
+}
+
+/// Describes the git hook that a launch configures, which no harness event runs.
+fn describe_attribution_hook() -> String {
+    entry(
+        "commit-attribution",
+        &[
+            ("Kind", kind_name(HookKind::Authoring)),
+            ("When", "Git runs it on `commit-msg`, in every repository"),
+            ("Purpose", "Refuses a commit message that carries model attribution"),
+            ("Roles", "every launched agent whose `model_attribution` is off"),
+            ("CI", ci_repeat(HookKind::Authoring)),
+        ],
+    )
 }
 
 fn describe_git_hook(name: &str) -> String {
@@ -342,7 +382,7 @@ fn hook_verdict(
 ) -> Result<HookVerdict> {
     let raw = match payload_arg {
         Some(path) if event == HookEvent::CommitMsg && Path::new(&path).is_file() => {
-            return Ok(validate_commit_message(&fs::read_to_string(path)?));
+            return Ok(validate_commit_message(&fs::read_to_string(path)?, ModelAttribution::from_env()));
         }
         Some(arg) => arg,
         None => read_stdin()?,
@@ -368,14 +408,16 @@ fn hook_verdict(
                 None => HookVerdict::Allow,
             }
         }
-        HookEvent::CommitMsg => validate_commit_message(&file_or_field(file_arg, &payload, "message")?),
+        HookEvent::CommitMsg => {
+            validate_commit_message(&file_or_field(file_arg, &payload, "message")?, ModelAttribution::from_env())
+        }
         HookEvent::Preflight => {
             let body = file_or_field(file_arg, &payload, "body")?;
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
             let connect = decision_model(None, None);
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
-            run_preflight(&directory, &body, branch, None, &lints)?
+            run_preflight(&directory, &body, branch, None, ModelAttribution::from_env(), &lints)?
         }
         HookEvent::Stop => match root {
             Some(root) if !extract_already_sent_back(harness, &payload) => {

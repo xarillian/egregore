@@ -10,7 +10,7 @@ use crate::daemon::reconciler::{BoardMail, VerdictNotice, format_verdict_message
 use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause, stall_key};
-use crate::daemon::{CiRepairCandidate, DispatchPlan, WaitReason};
+use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
     Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId,
@@ -40,6 +40,8 @@ pub enum EffectKind {
     Handover,
     /// The first agent of a claim episode launched.
     Launch,
+    /// An agent heard that the system stopped one of its processes because memory ran out.
+    MemoryStop,
     Merge,
     Nudge,
     /// A red default branch paused dispatch.
@@ -420,11 +422,6 @@ pub enum Effect {
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
-    /// A launch for work with no live agent that waits for a slot in its role's pool.
-    LaunchWaiting {
-        work: String,
-        reason: WaitReason,
-    },
     /// Stops a stalled agent's terminal and releases its issue, if it has one.
     StopAgent(Box<StallReport>),
     /// Cools an agent's harness down until its usage limit resets, and logs the pause.
@@ -668,14 +665,6 @@ impl Intent {
     pub fn hold_message(terminal: &str, purpose: &MessagePurpose, reason: &HoldReason) -> Self {
         let held = HeldMessage { terminal: terminal.to_owned(), about: purpose.describe(), reason: reason.to_string() };
         Self { repo: purpose.repo().clone(), key: None, effect: Effect::HoldMessage(held) }
-    }
-
-    /// Constructs the intent logging that a launch for `work` waits for a slot in its role's pool.
-    ///
-    /// It carries no key, so each pass logs the wait again until the launch goes ahead.
-    #[must_use]
-    pub fn launch_waiting(repo: RepoId, work: String, reason: WaitReason) -> Self {
-        Self { repo, key: None, effect: Effect::LaunchWaiting { work, reason } }
     }
 
     /// Constructs the intent logging a skipped comment, keyed by the comment so it is logged once.

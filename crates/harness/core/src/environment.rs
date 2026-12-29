@@ -44,6 +44,37 @@ pub enum Subagents {
     Unavailable,
 }
 
+/// When a harness compacts a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compaction {
+    /// At this many context tokens.
+    At(u64),
+    /// Only at the model's own context window, because egregore starts a new session before that.
+    AtModelWindow,
+}
+
+impl Compaction {
+    /// Returns the value of Claude Code's `--autocompact` flag. Claude Code caps a value above the model's window at
+    /// the window.
+    #[must_use]
+    pub fn claude_autocompact(self) -> String {
+        match self {
+            Self::At(tokens) => tokens.to_string(),
+            Self::AtModelWindow => "1000000".to_owned(),
+        }
+    }
+
+    /// Returns the environment assignment that sets where agy compacts.
+    #[must_use]
+    pub fn agy_override(self) -> String {
+        let limit = match self {
+            Self::At(tokens) => tokens.to_string(),
+            Self::AtModelWindow => "100%".to_owned(),
+        };
+        format!("AGY_CLI_AUTO_COMPACT_OVERRIDE={limit}")
+    }
+}
+
 /// Complete, role-agnostic specification for preparing a harness environment directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentSpec {
@@ -56,4 +87,27 @@ pub struct EnvironmentSpec {
     pub removed_tools: ToolRestrictions,
     pub code_intelligence: CodeIntelligence,
     pub subagents: Subagents,
+    pub compaction: Compaction,
+    /// What the agent is told about its limits, or `None` when it has none.
+    pub limits: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Compaction;
+
+    #[test]
+    fn each_compaction_has_the_form_that_claude_and_agy_read() {
+        // Setup
+        let cases = [
+            (Compaction::At(250_000), "250000", "AGY_CLI_AUTO_COMPACT_OVERRIDE=250000"),
+            (Compaction::AtModelWindow, "1000000", "AGY_CLI_AUTO_COMPACT_OVERRIDE=100%"),
+        ];
+
+        for (compaction, claude, agy) in cases {
+            // Execute / Assert
+            assert_eq!(compaction.claude_autocompact(), claude);
+            assert_eq!(compaction.agy_override(), agy);
+        }
+    }
 }

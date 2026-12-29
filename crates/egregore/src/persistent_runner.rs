@@ -27,6 +27,7 @@ use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::time::regina_hour;
 use egregore_harness_adapters::stdio::build_stdio_command;
 use egregore_harness_core::HarnessKind;
+use egregore_harness_core::environment::Compaction;
 use egregore_harness_core::stdio::{StdioConfinement, StdioLaunchSpec, TurnOutcome, TurnUsage};
 use egregore_harness_env::environment::Machine;
 use egregore_harness_env::identity::AgentIdentityConfig;
@@ -38,7 +39,8 @@ use egregore_swarm_core::{
 use egregore_swarm_daemon::{
     PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
 };
-use egregore_swarm_runtime::agent_slice::{Agent, BASH_ENV, Shares};
+use egregore_swarm_runtime::agent_limits::{ArchonLimits, agent_limits_context};
+use egregore_swarm_runtime::agent_slice::{Agent, Shares};
 use egregore_swarm_runtime::sandbox::{ArchonRoom, Sandbox, SandboxHost};
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::strata::StrataServer;
@@ -402,9 +404,8 @@ impl PersistentRunner {
             CandidateSelection::Blocked(avail) => (avail, None),
         };
         let manual = self.manual_wakes.peek(&spec.name)?;
-        let chosen_harness = chosen.as_ref().map(|c| c.harness.as_str());
         let prepared =
-            match self.router.prepare_agent(store, spec, availability, chosen_harness, manual.as_ref(), now_secs)? {
+            match self.router.prepare_agent(store, spec, availability, chosen.as_ref(), manual.as_ref(), now_secs)? {
                 PrepareOutcome::Slept { next_check_at } => {
                     if manual.is_some() {
                         self.manual_wakes.remove(&spec.name)?;
@@ -692,7 +693,12 @@ fn build_worker_spawn_config(
     let read_only_paths: Vec<PathBuf> =
         agent_cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &sandbox_host.home)).collect();
     let agent_env = AgentEnvironment::for_archon(&spec.name, &config.agents);
-    let env_spec = to_environment_spec(&agent_env.to_environment_bundle());
+    let host = sandbox_host.with_machine_shares(config);
+    let shares = Shares::of_archon(agent_cfg);
+    // egregore starts an archon's next session itself, so the harness compacts only at the model's window.
+    let mut env_spec = to_environment_spec(&agent_env.to_environment_bundle(), Compaction::AtModelWindow);
+    let context_limit = candidate.context_limit.tokens();
+    env_spec.limits = agent_limits_context(&host, Some(ArchonLimits { shares, spec, harness, context_limit }))?;
     let confinement = match (spec.sandbox, spec.network) {
         (SandboxProfile::ReadOnly, NetworkPolicy::None) => StdioConfinement::ReadOnlyOffline,
         (SandboxProfile::ReadOnly, NetworkPolicy::Host) => StdioConfinement::ReadOnly,
@@ -724,7 +730,7 @@ fn build_worker_spawn_config(
     // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
     // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
     let swarm_socket = agent_swarm_socket_path(&spec.name)?;
-    let scope = sandbox_host.agent_scope(Agent::Archon(&spec.name), Shares::of_archon(agent_cfg))?;
+    let scope = host.agent_scope(Agent::Archon(&spec.name), shares)?;
     let room = ArchonRoom {
         agent_name: &spec.name,
         profile: spec.sandbox,
@@ -734,16 +740,16 @@ fn build_worker_spawn_config(
         read_only_paths: &read_only_paths,
         board_socket: Some(&board_socket),
         swarm_socket: Some(&swarm_socket),
-        env_allowlist: BTreeMap::from([(BASH_ENV.to_owned(), scope.bash_env.clone())]),
+        env_allowlist: scope.env.clone(),
     };
-    let mut argv = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
+    let mut argv = Sandbox::new(host).wrap_archon(&room)?;
     argv.extend(harness_argv);
 
     let mut env = BTreeMap::new();
     if spec.sandbox == SandboxProfile::Unsandboxed {
         env.insert(egregore_contracts::xdg::BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
         env.insert(egregore_contracts::xdg::SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        env.insert(BASH_ENV.to_owned(), scope.bash_env);
+        env.extend(scope.env);
     }
     Ok(WorkerSpawnConfig {
         agent_name: spec.name.clone(),
@@ -755,7 +761,7 @@ fn build_worker_spawn_config(
         env,
         idle_ttl_secs: spec.idle_ttl_secs,
         max_turn_secs: spec.budget.max_turn_secs,
-        handoff_max_tokens: spec.handoff_max_tokens,
+        context_limit: candidate.context_limit.clone(),
     })
 }
 
@@ -987,6 +993,7 @@ pub(crate) fn persistent_cwd(host: &SandboxHost, name: &str, sandbox: SandboxPro
 
 #[cfg(test)]
 mod tests {
+    use egregore_contracts::ContextLimit;
     use egregore_contracts::SwarmRuntimeState as _;
     use egregore_contracts::ids::BoardId;
     use egregore_divining_domain::{AuthorRole, NewReply, NewThread, Urgency};
@@ -1293,6 +1300,7 @@ sandbox = "read_only"
             home: dir.join("home"),
             bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
             systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
             state_dir: dir.join("state"),
             memory_dir: dir.join("memory"),
@@ -1307,6 +1315,7 @@ sandbox = "read_only"
             model: "local-qwen".to_owned(),
             effort: String::new(),
             mode: None,
+            context_limit: ContextLimit::Default,
         };
         let machine = Machine::new(&dir.join("home"), &dir.join("state"));
 
@@ -1347,7 +1356,9 @@ sandbox = "read_only"
 
     #[test]
     fn sandboxed_and_unsandboxed_archons_start_in_scopes_with_their_own_shares_only_on_a_host_that_can_limit() {
-        use egregore_swarm_runtime::agent_slice::install_bash_env;
+        use egregore_factory_rules::share::CpuShare;
+        use egregore_swarm_runtime::agent_slice::{build_jobs, install_bash_env};
+        use egregore_swarm_runtime::worker_pool::WorkerSpawnConfig;
 
         // Setup
         use egregore_factory_rules::roles::ArchonModelCandidate;
@@ -1357,14 +1368,15 @@ sandbox = "read_only"
         let dir = std::env::temp_dir().join(format!("egregore-runner-scope-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         let cfg = DaemonConfig::parse(
-            "[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n[archons.boxed]\nmemory_share = 0.25\n\
-             [archons.free]\nsandbox = \"unsandboxed\"\n",
+            "cpu_share = 1.0\n[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n[archons.boxed]\n\
+             cpu_share = 0.05\nmemory_share = 0.25\n[archons.free]\nsandbox = \"unsandboxed\"\n",
         )
         .expect("cfg");
         let limited = SandboxHost {
             home: dir.join("home"),
             bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
             systemd_run: Some(std::path::PathBuf::from("/usr/bin/systemd-run")),
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
             state_dir: dir.join("state"),
             memory_dir: dir.join("memory"),
@@ -1380,6 +1392,7 @@ sandbox = "read_only"
             model: "local-qwen".to_owned(),
             effort: String::new(),
             mode: None,
+            context_limit: ContextLimit::Default,
         };
         let machine = Machine::new(&dir.join("home"), &dir.join("state"));
         let spawn = |name: &str, host: &SandboxHost| {
@@ -1404,6 +1417,94 @@ sandbox = "read_only"
         let bash_env = install_bash_env(&dir.join("state")).expect("script").display().to_string();
         assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "BASH_ENV", &bash_env]), "{:?}", boxed.argv);
         assert_eq!(free.env.get("BASH_ENV"), Some(&bash_env));
+        let jobs = |share| build_jobs(CpuShare::new(share).expect("a share")).expect("jobs").to_string();
+        let (own_jobs, shared_jobs) = (jobs(0.05), jobs(1.0));
+        assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "CARGO_BUILD_JOBS", &own_jobs]), "{:?}", boxed.argv);
+        assert_eq!(free.env.get("CARGO_BUILD_JOBS"), Some(&shared_jobs));
+        let unset = |spawn: &WorkerSpawnConfig| {
+            !spawn.env.contains_key("CARGO_BUILD_JOBS") && !spawn.argv.iter().any(|arg| arg == "CARGO_BUILD_JOBS")
+        };
+        assert!(without.iter().all(unset), "{without:?}");
+        let context = |spawn: &WorkerSpawnConfig| {
+            let file = spawn.argv.iter().find(|arg| arg.ends_with("context.md")).expect("a context file");
+            std::fs::read_to_string(file).expect("context")
+        };
+        let boxed_context = context(&boxed);
+        assert!(boxed_context.contains("# From Egregore's limits\n\nThe agents"), "{boxed_context}");
+        assert!(boxed_context.contains("- Your own scope, within the shared limit: at most "), "{boxed_context}");
+        assert!(boxed_context.contains("- Wakes each day: 48\n"), "{boxed_context}");
+        let free_context = context(&free);
+        assert!(free_context.contains("share one limit") && !free_context.contains("own scope"), "{free_context}");
+        let without_context = context(&without[0]);
+        assert!(without_context.contains("# From Egregore's limits\n\nYour limits as an archon"), "{without_context}");
+        assert!(!without_context.contains("share one limit"), "{without_context}");
+        assert!(!without_context.contains("own scope"), "{without_context}");
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_wake_that_the_runner_sends_shows_the_context_limit_of_its_candidate() {
+        // Setup
+        use egregore_harness_env::environment::Machine;
+        use egregore_swarm_core::InMemorySwarmState;
+        use egregore_swarm_runtime::sandbox::SandboxHost;
+        use egregore_swarm_runtime::shutdown::ShutdownSignal;
+        use egregore_swarm_runtime::strata::StrataServer;
+        use egregore_test_support::write_executable;
+
+        let dir = std::env::temp_dir().join(format!("egregore-runner-limit-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        // Stands in for `systemd-run`, which starts the harness, and keeps the prompt that the harness would get.
+        let launcher = dir.join("fake-systemd-run.sh");
+        let received = dir.join("received");
+        write_executable(
+            &launcher,
+            &format!(
+                "#!/bin/sh\nIFS= read -r line\nprintf '%s' \"$line\" > '{}'\n\
+                 printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s\",\"result\":\"ok\"}}'\n",
+                received.display()
+            ),
+        )
+        .expect("write fake launcher");
+        let host = SandboxHost {
+            home: dir.join("home"),
+            bwrap: None,
+            systemd_run: Some(launcher),
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
+            runtime_dir: Some(dir.join("run")),
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("memory"),
+            broker_socket: dir.join("run/broker/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        };
+        let cfg = DaemonConfig::parse(
+            "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ncontext_limit = 250000\n\
+             [archons.herald]\nsandbox = \"unsandboxed\"\n",
+        )
+        .expect("cfg");
+        let manual = super::ManualWakeQueue::default();
+        manual.hook(ShutdownSignal::detached())("herald", "check").expect("queue a wake");
+        let strata = StrataServer::new(dir.clone(), "pi", dir.clone(), std::time::Duration::ZERO, || Ok(0));
+        let pool = super::PersistentPoolHandle::new().expect("pool handle");
+        let mut runner =
+            super::PersistentRunner::new(pool, host, manual, strata, ShutdownSignal::detached()).expect("runner");
+        runner.machine_env = Machine::new(&dir.join("home"), &dir.join("state"));
+        let store = SwarmStore::open_in_memory().expect("store");
+        let divining = DiviningSpecStore::in_memory();
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let state = InMemorySwarmState::new();
+
+        // Execute
+        runner.tick(&cfg, &store, &divining, &ledger, &state, 1_000).expect("tick");
+        runner.drain_in_flight(&cfg, &store, &divining, &state, || 1_100).expect("drain");
+        runner.shutdown();
+
+        // Assert
+        let prompt = std::fs::read_to_string(&received).expect("the harness got a prompt");
+        assert!(prompt.contains("context_tokens: 0 / 250000"), "{prompt}");
         drop(std::fs::remove_dir_all(&dir));
     }
 
@@ -1453,7 +1554,7 @@ done
             env: BTreeMap::new(),
             idle_ttl_secs: 600,
             max_turn_secs: 30,
-            handoff_max_tokens: 300_000,
+            context_limit: ContextLimit::Default,
         };
         let fallback = WakeTurnDelivery {
             session_id: None,
@@ -1553,7 +1654,7 @@ done
                 &swarm_store,
                 &specs[0],
                 (SlotAvailability::Open, CooldownState::Ready),
-                Some("claude"),
+                None,
                 Some(&manual),
                 1_100,
             )
@@ -1571,6 +1672,7 @@ done
             home: dir.join("home"),
             bwrap: None,
             systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
             state_dir: dir.join("state"),
             memory_dir: dir.join("memory"),
@@ -1616,6 +1718,7 @@ done
             home: dir.join("home"),
             bwrap: None,
             systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
             state_dir: dir.join("state"),
             memory_dir: dir.join("memory"),

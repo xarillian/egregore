@@ -12,6 +12,8 @@ The aeon takes its harness and model from `role = "aeon"` entries in `[[role_slo
 
 Without `aeon` entries, the chain is `antigravity` on `gemini-pro-orchestrator-neon`, then `claude` on `fable`, then `claude` on `opus`.
 
+The aeon compacts at the `context_limit` of its `aeon` entry, then of the entry's `[harnesses.<name>]` table, then 400,000. `[aeon]` has no `context_limit` key. See [[Harnesses#Context limit]].
+
 Only a real rate-limit or usage-allowance refusal cools a model down in `swarm`'s in-memory state (`InMemorySwarmState`) and falls back to the next candidate. A start timeout fails without cooling the model down.
 
 ```toml

@@ -4,6 +4,8 @@
 //! resolution, cross-subsystem log/graph/swarm/git contracts, and typed wrappers over generated Cap'n
 //! Proto schemas.
 
+mod body_marker;
+pub mod context_limit;
 pub mod declared_env;
 pub mod email;
 pub mod error;
@@ -16,6 +18,7 @@ pub mod hooks;
 pub mod identity;
 pub mod ids;
 pub mod log;
+pub mod model_attribution;
 pub mod rank_weights;
 pub mod sigil;
 pub mod spec_review;
@@ -26,6 +29,7 @@ pub mod window;
 pub mod wire;
 pub mod xdg;
 
+pub use context_limit::{ContextLimit, DEFAULT_CONTEXT_LIMIT};
 pub use egregore_contracts_gen::{common_capnp, divining_capnp, factory_capnp, ipc_capnp, swarm_capnp};
 pub use email::{DigestEmail, EmailSender};
 pub use error::{Error, Result};
