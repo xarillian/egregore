@@ -1524,6 +1524,8 @@ draws again when a value changes. Only `setPageCount`, `setDaemon`, and the func
   the `conditions` it waits for), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
   questions and history) and `graph(project)` (`graph`: the dependency graph of one owner/repo). An issue that
   egregore would act on while the daemon is paused or stopped has the condition `polling_paused`.
+- `usage()` (`harnesses`: each harness that a role runs on or that was used in the last 7 days, with its `limits`, its
+  running `cooldowns`, and the output `tokens` of each role). A harness whose limits nothing reports has none.
 - All these daemon functions are read every 2 seconds and carry `running` (the daemon answered) and `error` (why
   the value is not current, else null). The daemon is asked for each only while a loaded copy reads
   it. Right after the daemon starts, `work()` and `workItem()` say in `error` that it has not read its projects yet,

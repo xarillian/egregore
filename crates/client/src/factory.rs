@@ -3,8 +3,10 @@
 use egregore_contracts::error::Result;
 use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::graph::GraphSnapshot;
+use egregore_contracts::usage::HarnessUsage;
 use egregore_contracts::wire::graph::read_snapshot;
 use egregore_contracts::wire::read_texts;
+use egregore_contracts::wire::usage::read_usage;
 use egregore_contracts::wire::work::{read_issue, read_item};
 use egregore_contracts::work::{WorkIssue, WorkItem};
 
@@ -75,6 +77,17 @@ pub async fn rpc_work_item(service: &fc::factory_service::Client, id: &str) -> R
         return Ok(None);
     }
     Ok(Some(read_item(body.get_item()?)?))
+}
+
+/// Returns how much of each harness's allowance is used, from `UsageViewer`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
+pub async fn rpc_usage(service: &fc::factory_service::Client) -> Result<Vec<HarnessUsage>> {
+    let viewer = service.usage_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.usage_request().send().promise.await?;
+    resp.get()?.get_harnesses()?.iter().map(read_usage).collect()
 }
 
 #[cfg(test)]

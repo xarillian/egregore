@@ -236,6 +236,22 @@ pub struct ArchonModelCandidate {
 }
 
 impl DaemonConfig {
+    /// Returns the roles and archons that may run on `harness` by day or by night.
+    #[must_use]
+    pub fn roles_on(&self, harness: &str) -> Vec<Role> {
+        let open_entry = |entry: &PoolEntry| has_slots(entry.daytime_slots, entry.nighttime_slots);
+        let runs = |role: &Role| match role {
+            Role::Spec | Role::Implementation => {
+                self.role_pool(role).iter().any(|entry| open_entry(entry) && entry.harness == harness)
+            }
+            Role::Aeon => self.aeon_chain_where(open_entry).iter().any(|candidate| candidate.harness == harness),
+            Role::Archon(name) => {
+                self.archon_chain_where(name, has_slots).iter().any(|candidate| candidate.harness == harness)
+            }
+        };
+        all_known_roles(self).into_iter().filter(runs).collect()
+    }
+
     /// Returns `role`'s pool in config order: its `[[role_slots]]` entries, or one implicit entry per
     /// `[harnesses.<name>]` table when it has none.
     ///
@@ -422,8 +438,13 @@ fn require_role_options(entry: &RoleSlotEntry) -> Result<()> {
     Ok(())
 }
 
+/// Returns whether either window has a slot.
+fn has_slots(daytime_slots: usize, nighttime_slots: usize) -> bool {
+    daytime_slots > 0 || nighttime_slots > 0
+}
+
 fn require_some_slots(role: &Role, pool: &[&RoleSlotEntry]) -> Result<()> {
-    if pool.iter().any(|entry| entry.daytime_slots > 0 || entry.nighttime_slots > 0) {
+    if pool.iter().any(|entry| has_slots(entry.daytime_slots, entry.nighttime_slots)) {
         return Ok(());
     }
     Err(Error::Config(format!("role {role} has [[role_slots]] entries but zero slots in both windows")))
@@ -507,6 +528,48 @@ nighttime_slots = 2
         assert_eq!(Role::of_stage(crate::stage::AgentStage::Spec), Role::Spec);
         assert_eq!(Role::of_stage(crate::stage::AgentStage::Implement), Role::Implementation);
         assert_eq!(Role::of_stage(crate::stage::AgentStage::Repair), Role::Implementation);
+    }
+
+    #[test]
+    fn a_harness_or_an_entry_without_slots_at_any_hour_runs_no_role() {
+        // Setup
+        let off = "[harnesses.antigravity]\ndaytime_slots = 0\nnighttime_slots = 0\ndefault_model = \"gemini\"\n";
+        let entry = |daytime_slots: usize| {
+            format!(
+                "[[role_slots]]\nrole = \"spec\"\nharness = \"pi\"\ndaytime_slots = {daytime_slots}\nnighttime_slots = 0\n\
+                 [[role_slots]]\nrole = \"spec\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n"
+            )
+        };
+        let configs = [off.to_owned(), entry(0), entry(1)].map(|extra| parse(&extra).expect("config"));
+
+        // Execute
+        let roles = configs.map(|config| ["antigravity", "claude", "pi"].map(|harness| config.roles_on(harness)));
+
+        // Assert
+        let both = || vec![Role::Spec, Role::Implementation];
+        assert_eq!(roles[0], [vec![], both(), both()]);
+        assert_eq!(roles[1], [vec![], both(), vec![Role::Implementation]]);
+        assert_eq!(roles[2], [vec![], both(), both()]);
+    }
+
+    #[test]
+    fn a_harness_lists_the_roles_and_archons_with_slots_on_it_by_day_or_by_night_and_none_of_another_harness() {
+        // Setup
+        let slots = [("spec", "claude", 1, 0), ("aeon", "claude", 1, 0), ("aeon", "pi", 0, 0), ("herald", "pi", 0, 1)];
+        let entries = slots.map(|(role, harness, daytime, nighttime)| {
+            format!(
+                "[[role_slots]]\nrole = \"{role}\"\nharness = \"{harness}\"\n\
+                 daytime_slots = {daytime}\nnighttime_slots = {nighttime}\n"
+            )
+        });
+        let config = parse(&format!("[aeon]\n[archons.herald]\n{}", entries.concat())).expect("config");
+
+        // Execute
+        let [claude, pi] = ["claude", "pi"].map(|harness| config.roles_on(harness));
+
+        // Assert
+        assert_eq!(claude, [Role::Spec, Role::Implementation, Role::Aeon]);
+        assert_eq!(pi, [Role::Implementation, Role::Archon("herald".to_owned())]);
     }
 
     #[test]

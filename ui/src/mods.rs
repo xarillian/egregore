@@ -1784,7 +1784,8 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
         .function("thread", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Thread))
         .function("work", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Work))
         .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
-        .function("graph", daemon_lookup(reads, machine.clone(), daemon::Key::Graph))
+        .function("graph", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Graph))
+        .function("usage", daemon_reader(reads, machine.clone(), daemon::Key::Usage))
         .async_function(
             "reply",
             daemon_action(machine.clone(), |a| {

@@ -33,7 +33,7 @@ Event kinds are `user`, `assistant`, `tool_call`, `tool_result`, `skill`, and `h
 
 | View | Columns |
 |---|---|
-| `session_roles` | `session_id`, `project`, `harness`, and effective `role` (subagents inherit their parent's role; unset defaults to `other`) |
+| `session_roles` | `session_id`, `project`, `harness`, and effective `role` (subagents inherit their parent's role; an archon has `archon:<name>`; unset defaults to `other`) |
 | `usage_by_role` | `project`, `role`, `harness`, `model`, `requests`, and sums of `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, and `output_tokens` |
 | `session_context` | `session_id`, `project`, `role`, `harness`, `requests`, `first_context`, and `max_context` |
 

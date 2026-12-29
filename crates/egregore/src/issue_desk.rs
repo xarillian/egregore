@@ -23,7 +23,7 @@ use egregore_swarm_server::TerminalLister;
 use crate::board_follow::{list_terminals, terminal_of};
 use crate::issue_command::{IssueCheckout, IssueCommand, IssueRequest};
 use crate::live_machine::Live;
-use crate::rpc::call_if_live;
+use crate::rpc::{call_if_live, call_if_live_within};
 
 /// How long a command waits for the daemon, which calls git and the tracker before it answers.
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
@@ -218,11 +218,8 @@ impl issue_desk::Server for IssueDeskServer {
 ///
 /// Returns [`Error::Config`] when the daemon gives no answer in time, and the daemon's own error when it fails.
 pub(crate) fn ask_stop_asked(socket: &Path) -> Result<bool> {
-    let answered = call_if_live(socket, async |service: dc::divining_service::Client| {
-        match tokio::time::timeout(STOP_ASKED_WITHIN, stop_asked(&service)).await {
-            Ok(answer) => Ok(answer?),
-            Err(_elapsed) => Err(Error::Config(format!("the daemon at {} gave no answer", socket.display()))),
-        }
+    let answered = call_if_live_within(socket, STOP_ASKED_WITHIN, async |service: dc::divining_service::Client| {
+        Ok(stop_asked(&service).await?)
     })?;
     Ok(answered == Some(true))
 }

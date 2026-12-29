@@ -13,3 +13,4 @@ pub mod project;
 pub mod query;
 pub mod role;
 pub mod time;
+pub mod usage;
