@@ -7,7 +7,7 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::LinearStates;
-use egregore_factory_rules::config::{CiConfig, ProjectConfig};
+use egregore_factory_rules::config::{CiConfig, ProjectConfig, SnagPriorities};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{
@@ -17,7 +17,7 @@ use egregore_factory_rules::ports::{
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_factory_workflows::digest::send_digest;
-use egregore_factory_workflows::snags::report_snag;
+use egregore_factory_workflows::snags::{SnagDestination, report_snag};
 use egregore_swarm_runtime::email::ResendEmailAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
@@ -292,8 +292,12 @@ fn repeated_snag_reports_file_one_issue_and_leave_it_in_backlog() {
     };
 
     // Execute
-    let first = report_snag(&ledger, Some(&tracker), &snag).expect("first snag");
-    let second = report_snag(&ledger, Some(&tracker), &snag).expect("repeat snag");
+    let first =
+        report_snag(&ledger, Some(SnagDestination { tracker: &tracker, priorities: SnagPriorities::default() }), &snag)
+            .expect("first snag");
+    let second =
+        report_snag(&ledger, Some(SnagDestination { tracker: &tracker, priorities: SnagPriorities::default() }), &snag)
+            .expect("repeat snag");
 
     // Assert
     assert_eq!(first.created_issue, Some(IssueId::GitHub(77)));
@@ -334,16 +338,6 @@ fn linear_project_tracker(server: &MockServer) -> LinearAdapter {
         .with_project(Some("Tech Debt".to_owned()))
 }
 
-fn path_snag() -> SnagInput {
-    SnagInput {
-        kind: SnagKind::Repair,
-        repo: "acme/billing".into(),
-        model: "claude-sonnet".into(),
-        summary: "node is missing from PATH in daemon-launched shells".into(),
-        hypothesis: None,
-    }
-}
-
 #[test]
 fn snag_filed_on_a_linear_project_joins_that_project() {
     // Setup
@@ -351,7 +345,12 @@ fn snag_filed_on_a_linear_project_joins_that_project() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
     // Execute
-    let outcome = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect("snag");
+    let outcome = report_snag(
+        &ledger,
+        Some(SnagDestination { tracker: &linear_project_tracker(&linear), priorities: SnagPriorities::default() }),
+        &support::path_snag(),
+    )
+    .expect("snag");
 
     // Assert
     assert_eq!(outcome.created_issue, Some(IssueId::Linear("OPS-12".to_owned())));
@@ -368,7 +367,12 @@ fn snag_filed_on_a_missing_linear_project_creates_no_issue() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
     // Execute
-    let err = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect_err("unknown project");
+    let err = report_snag(
+        &ledger,
+        Some(SnagDestination { tracker: &linear_project_tracker(&linear), priorities: SnagPriorities::default() }),
+        &support::path_snag(),
+    )
+    .expect_err("unknown project");
 
     // Assert
     assert!(err.to_string().contains("Linear project `Tech Debt` was not found"), "{err}");

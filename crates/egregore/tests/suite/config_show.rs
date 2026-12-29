@@ -68,7 +68,7 @@ fn show_names_the_aeon_chain_and_where_each_value_comes_from() {
     assert!(aeon_out.contains("resolved.roles.aeon[0] = claude/sonnet, effort low"), "{aeon_out}");
     let review_out = String::from_utf8_lossy(&review.stdout);
     assert!(review_out.contains("manifest.review.max_diff_lines = 900"), "{review_out}");
-    assert!(review_out.contains("manifest.review.thorough_priorities = [\"p0\"]"), "{review_out}");
+    assert!(!review_out.contains("thorough_priorities"), "its default depends on the project: {review_out}");
     assert!(!review_out.contains("machine."), "a namespaced prefix keeps to its namespace: {review_out}");
 }
 

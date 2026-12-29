@@ -36,7 +36,8 @@ pub(crate) struct CreateArgs {
     /// File containing the issue body Markdown.
     #[arg(long)]
     body_file: PathBuf,
-    /// Priority label (`p0`..`p3`).
+    /// Priority, by its name in the project's `[labels] priority` (`p0` to `p3` by default), or on Linear `Urgent`,
+    /// `High`, `Medium`, or `Low`.
     #[arg(long)]
     priority: Option<String>,
     /// Issue type (`Feature`, `Enhancement`, `Bug`, `Decision`, `Docs`, `Research`).
@@ -82,10 +83,10 @@ fn handle_create(args: CreateArgs) -> Result<ExitCode> {
     let tracker = build_tracker(&repo_id, &config, None)?;
     let body = fs::read_to_string(&args.body_file)?;
     let parsed_priority = match args.priority.as_deref() {
-        Some(p) => config
-            .labels
-            .from_name(p)
-            .ok_or_else(|| Error::Validation(format!("invalid priority `{p}`; expected p0..p3")))?,
+        Some(p) => config.labels.from_name(p).ok_or_else(|| {
+            let accepted = config.labels.priorities().join(", ");
+            Error::Validation(format!("invalid priority `{p}`; expected one of {accepted}"))
+        })?,
         None => Priority::Unset,
     };
     let created_id = create_issue(
