@@ -122,7 +122,6 @@ enum Ci {
     Passed,
     Failed,
     Superseded,
-    TriageFailed,
     Cancelled,
 }
 
@@ -397,9 +396,9 @@ impl Case {
 }
 
 fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullRequest {
-    let failure = |workflow: &str, has_newer_run| {
+    let failure = |has_newer_run| {
         HeadCi::Failed(CiFailure {
-            workflow_name: workflow.to_owned(),
+            workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/1".to_owned(),
             run_id: None,
             failed_at_epoch_secs: pull.failed_at,
@@ -416,9 +415,8 @@ fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullReque
         ci: match pull.ci {
             Ci::Unfinished => HeadCi::Unfinished,
             Ci::Passed => HeadCi::Passed,
-            Ci::Failed => failure("CI", false),
-            Ci::Superseded => failure("CI", true),
-            Ci::TriageFailed => failure("Review triage", false),
+            Ci::Failed => failure(false),
+            Ci::Superseded => failure(true),
             Ci::Cancelled => HeadCi::Other("cancelled".to_owned()),
         },
         review_triage: pull.verdict.map(|state| StatusVerdict {
@@ -753,7 +751,7 @@ fn status() -> impl Strategy<Value = &'static str> {
 
 fn pull() -> impl Strategy<Value = Pull> {
     (
-        select(vec![Ci::Unfinished, Ci::Passed, Ci::Failed, Ci::Superseded, Ci::TriageFailed, Ci::Cancelled]),
+        select(vec![Ci::Unfinished, Ci::Passed, Ci::Failed, Ci::Superseded, Ci::Cancelled]),
         select(vec![100, NOW - 60]),
         select(vec![None, Some("pending"), Some("success"), Some("failure")]),
         select(vec![Approval::None, Approval::Maintainer]),

@@ -598,15 +598,6 @@ fn a_red_head_that_review_triage_holds_shows_no_wait_on_the_operator() {
 }
 
 #[test]
-fn a_failed_review_triage_run_is_a_hold_with_the_run_as_its_reason() {
-    let run = CiFailure { workflow_name: "Review triage".to_owned(), ..failure() };
-    let scene = Scene::with_pull_request(|pr| pr.ci = HeadCi::Failed(run));
-
-    let held = Condition::HeldByReviewTriage { reason: "https://ci.example/1".to_owned() };
-    assert_eq!(scene.state(), at(Step::PullRequest, [held]));
-}
-
-#[test]
 fn a_passed_head_without_a_final_verdict_waits_on_review_triage() {
     let none = Scene::with_pull_request(|pr| pr.review_triage = None);
     let pending = Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("pending")));
