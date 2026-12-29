@@ -45,7 +45,7 @@ An `on_demand` archon runs as a stdio worker instead of a Herdr terminal, so the
 
 - **Window:** Twice the `stall_minutes` of the candidate's harness (the window before a nudge plus the window after it).
 - **Progress:** Only a line that decodes to at least one harness event resets the timer. Non-protocol lines do not count as progress.
-- **Stop:** Writing the prompt, waiting for events, and sending any abort frame all share the same window. When the window expires with no event, the worker is shut down and the batch fails with an error naming the harness and quiet duration. No nudge is sent because a hung turn cannot process one and a second response frame would confuse turn parsing.
+- **Stop:** Writing the prompt and each wait for a decodable event each have a window of `stall_after` (twice `stall_minutes`). Writing any abort frame uses a 5-second timeout (capped at `stall_after` when shorter). When a window expires with no event, the worker is shut down and the batch fails with an error naming the harness and quiet duration. No nudge is sent because a hung turn cannot process one and a second response frame would confuse turn parsing.
 - **Retry:** A stopped turn is a failed batch and retries under the normal backoff and `max_retry_attempts`. The next wake envelope includes a `previous_error:` line explaining why the prior batch failed.
 
 The [[Aeon|aeon]] and an archon attached with `egregore archon attach` stay outside this check.

@@ -641,12 +641,17 @@ impl WakeEvaluator {
                 let mut waking = classified.operator_items.clone();
                 waking.extend(classified.fresh_non_operator.iter().cloned());
                 waking.extend(classified.reoffered_or_retried.iter().cloned());
+                let source = if manual.source == WakeSource::OtherAgent && all_other_agents(&waking) {
+                    WakeSource::OtherAgent
+                } else {
+                    WakeSource::Exempt
+                };
                 candidate_plan = Some(build_plan(
                     ctx,
                     &classified,
                     PlanSeed {
                         trigger: TriggerKind::Manual,
-                        source: manual.source,
+                        source,
                         waking_items: waking,
                         retry_attempt: 1,
                         reoffer_batch_id: None,
@@ -725,9 +730,7 @@ impl WakeEvaluator {
         {
             let mut waking = classified.fresh_non_operator.clone();
             waking.extend(classified.reoffered_or_retried.iter().cloned());
-            let source = if !waking.is_empty()
-                && waking.iter().all(|item| item.peer_role.is_some_and(PeerRole::is_other_agent))
-            {
+            let source = if !waking.is_empty() && all_other_agents(&waking) {
                 WakeSource::OtherAgent
             } else {
                 WakeSource::Exempt
@@ -890,6 +893,10 @@ struct ClassifiedItems {
 
 const fn agent_wake_limit_reached(ctx: &AgentWakeContext<'_>) -> bool {
     ctx.spec.agent_wakes_per_day > 0 && ctx.wake_usage.agent_wakes_today >= ctx.spec.agent_wakes_per_day
+}
+
+fn all_other_agents(items: &[MailboxItem]) -> bool {
+    items.iter().all(|item| item.peer_role.is_some_and(PeerRole::is_other_agent))
 }
 
 fn classify_pending_items(ctx: &AgentWakeContext<'_>) -> ClassifiedItems {
@@ -1619,43 +1626,169 @@ mod tests {
         assert_eq!(plan.waking_items.len(), 1);
     }
 
+    #[test]
+    fn manual_wake_from_other_agent_is_exempt_when_carrying_operator_or_event_item() {
+        // Setup
+        let spec = test_spec();
+        let quiet = BTreeSet::new();
+        let agent_manual = ManualWakeRequest { reason: "from archon".to_owned(), source: WakeSource::OtherAgent };
+
+        // Execute
+        let mut empty_ctx = base_ctx(&spec, &[], &quiet, 10_000);
+        empty_ctx.manual_wake = Some(&agent_manual);
+        let empty = WakeEvaluator::evaluate(&empty_ctx);
+
+        let agent_items = [waking_item("m-agent", "peer-a", PeerRole::Archon, "t-1", 10_000)];
+        let mut agent_ctx = base_ctx(&spec, &agent_items, &quiet, 10_000);
+        agent_ctx.manual_wake = Some(&agent_manual);
+        let only_agent = WakeEvaluator::evaluate(&agent_ctx);
+
+        let op_items = [waking_item("m-op", "xarillian", PeerRole::Operator, "t-2", 10_000)];
+        let mut op_ctx = base_ctx(&spec, &op_items, &quiet, 10_000);
+        op_ctx.manual_wake = Some(&agent_manual);
+        let with_operator = WakeEvaluator::evaluate(&op_ctx);
+
+        let evt_items = [
+            waking_item("m-agent", "peer-a", PeerRole::Archon, "t-1", 10_000),
+            waking_item("m-evt", "memory", PeerRole::System, "t-3", 10_000),
+        ];
+        let mut evt_ctx = base_ctx(&spec, &evt_items, &quiet, 10_000);
+        evt_ctx.manual_wake = Some(&agent_manual);
+        let with_event = WakeEvaluator::evaluate(&evt_ctx);
+
+        // Assert
+        assert!(matches!(
+            empty,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Manual && plan.source == WakeSource::OtherAgent
+        ));
+        assert!(matches!(
+            only_agent,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Manual && plan.source == WakeSource::OtherAgent
+        ));
+        assert!(matches!(
+            with_operator,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Manual && plan.source == WakeSource::Exempt
+        ));
+        assert!(matches!(
+            with_event,
+            WakeDecision::Wake(plan) if plan.trigger == TriggerKind::Manual && plan.source == WakeSource::Exempt
+        ));
+    }
+
+    fn peer_role_strategy() -> impl Strategy<Value = PeerRole> {
+        prop::sample::select(vec![
+            PeerRole::Operator,
+            PeerRole::Servitor,
+            PeerRole::Aeon,
+            PeerRole::Archon,
+            PeerRole::Bridge,
+            PeerRole::System,
+            PeerRole::Unknown,
+        ])
+    }
+
     proptest! {
         #[test]
-        fn at_the_limit_no_plan_carries_a_fresh_agent_message_and_an_operator_message_always_wakes(
-            roles in prop::collection::vec(
-                prop::sample::select(vec![
-                    PeerRole::Operator,
-                    PeerRole::Servitor,
-                    PeerRole::Aeon,
-                    PeerRole::Archon,
-                    PeerRole::Bridge,
-                    PeerRole::System,
-                    PeerRole::Unknown,
-                ]),
-                1..=12,
-            )
+        fn combined_wake_states_never_carry_fresh_agent_mail_at_limit_and_count_only_pure_agent_wakes(
+            roles in prop::collection::vec(peer_role_strategy(), 0..=10),
+            failed_roles in prop::collection::vec(peer_role_strategy(), 0..=4),
+            limit in prop_oneof![Just(0_u32), 1_u32..=25],
+            offset in -5_i32..=5,
+            manual_choice in prop::sample::select(vec![None, Some(WakeSource::Exempt), Some(WakeSource::OtherAgent)]),
+            schedule_due in any::<bool>(),
+            alarm_due in any::<bool>(),
         ) {
             // Setup
-            let spec = test_spec();
+            let mut spec = test_spec();
+            spec.agent_wakes_per_day = limit;
+            let agent_wakes_today = if limit == 0 {
+                offset.unsigned_abs()
+            } else {
+                u32::try_from((i64::from(limit) + i64::from(offset)).max(0)).expect("non-negative")
+            };
+            let limit_reached = limit > 0 && agent_wakes_today >= limit;
             let quiet = BTreeSet::new();
-            let has_operator = roles.iter().any(|role| role.is_operator());
-            let items: Vec<MailboxItem> = roles
-                .into_iter()
+            let now = 10_000_u64;
+
+            let mut items: Vec<MailboxItem> = roles
+                .iter()
                 .enumerate()
-                .map(|(i, role)| waking_item(&format!("m-{i}"), &format!("peer-{i}"), role, &format!("t-{i}"), 1_000))
+                .map(|(i, &role)| waking_item(&format!("m-{i}"), &format!("peer-{i}"), role, &format!("t-{i}"), 1_000))
                 .collect();
-            let mut ctx = base_ctx(&spec, &items, &quiet, 10_000);
-            ctx.wake_usage = WakeUsage { agent_wakes_today: spec.agent_wakes_per_day, reoffers_today: 0 };
+            let has_failed_items = !failed_roles.is_empty();
+            for (i, &role) in failed_roles.iter().enumerate() {
+                let mut item =
+                    waking_item(&format!("f-{i}"), &format!("fpeer-{i}"), role, &format!("ft-{i}"), 1_000);
+                item.batch_id = Some("b-fail".to_owned());
+                items.push(item);
+            }
+            let failed_batch = WakeBatchRecord {
+                batch_id: "b-fail".to_owned(),
+                agent_name: "delvetown".to_owned(),
+                trigger_kind: TriggerKind::Mailbox,
+                source: WakeSource::OtherAgent,
+                fired_at: 1_000,
+                finished_at: Some(1_010),
+                outcome: BatchOutcome::Failed,
+                attempt: 1,
+                answered_count: 0,
+                dismissed_count: 0,
+                untouched_count: u32::try_from(failed_roles.len()).expect("len"),
+                input_tokens: 0,
+                cache_read_tokens: 0,
+                output_tokens: 0,
+                cost_microusd: 0,
+                error_text: Some("failed".to_owned()),
+            };
+            let alarm = AgentAlarm {
+                id: "alm-1".to_owned(),
+                agent_name: "delvetown".to_owned(),
+                fire_at: now,
+                reason: "check".to_owned(),
+                created_by: "delvetown".to_owned(),
+                status: AlarmStatus::Pending,
+                created_at: 1_000,
+            };
+            let alarms: Vec<AgentAlarm> = if alarm_due { vec![alarm] } else { Vec::new() };
+            let manual = manual_choice.map(|source| ManualWakeRequest { reason: "req".to_owned(), source });
+            let has_exempt_fresh = roles.iter().any(|role| !role.is_other_agent());
+            let must_wake = has_exempt_fresh
+                || schedule_due
+                || alarm_due
+                || has_failed_items
+                || manual_choice == Some(WakeSource::Exempt);
+
+            let mut ctx = base_ctx(&spec, &items, &quiet, now);
+            ctx.wake_usage = WakeUsage { agent_wakes_today, reoffers_today: 0 };
+            ctx.manual_wake = manual.as_ref();
+            ctx.schedule_next_due_at = schedule_due.then_some(now);
+            ctx.pending_alarms = &alarms;
+            ctx.latest_batch = has_failed_items.then_some(&failed_batch);
 
             // Execute
             let decision = WakeEvaluator::evaluate(&ctx);
 
             // Assert
-            if has_operator {
-                prop_assert!(matches!(decision, WakeDecision::Wake(_)));
+            if must_wake {
+                prop_assert!(matches!(decision, WakeDecision::Wake(_)), "expected wake, got {decision:?}");
             }
             if let WakeDecision::Wake(plan) = decision {
-                prop_assert!(plan.waking_items.iter().all(|item| !item.peer_role.is_some_and(PeerRole::is_other_agent)));
+                if limit_reached {
+                    prop_assert!(
+                        plan.waking_items
+                            .iter()
+                            .filter(|item| item.batch_id.is_none())
+                            .all(|item| !item.peer_role.is_some_and(PeerRole::is_other_agent)),
+                        "fresh agent message leaked at limit: {plan:?}"
+                    );
+                }
+                if plan.source == WakeSource::OtherAgent {
+                    prop_assert!(matches!(plan.trigger, TriggerKind::Mailbox | TriggerKind::Manual));
+                    prop_assert!(
+                        plan.waking_items.iter().all(|item| item.peer_role.is_some_and(PeerRole::is_other_agent)),
+                        "non-agent item counted as OtherAgent: {plan:?}"
+                    );
+                }
             }
         }
     }

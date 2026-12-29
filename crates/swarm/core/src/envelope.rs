@@ -229,11 +229,7 @@ fn push_quoted_body(lines: &mut Vec<String>, body: &str) {
 }
 
 fn format_timestamp(epoch_secs: u64, tz: &TimeZone) -> String {
-    let Ok(secs) = i64::try_from(epoch_secs) else {
-        let label = tz.iana_name().unwrap_or("local");
-        return format!("{epoch_secs} ({label})");
-    };
-    let Ok(ts) = Timestamp::from_second(secs) else {
+    let Some(ts) = i64::try_from(epoch_secs).ok().and_then(|secs| Timestamp::from_second(secs).ok()) else {
         let label = tz.iana_name().unwrap_or("local");
         return format!("{epoch_secs} ({label})");
     };
