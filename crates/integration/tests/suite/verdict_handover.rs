@@ -250,7 +250,7 @@ fn a_bypass_reaches_the_waiting_agent_once_and_a_later_hold_reaches_it_again() -
             "t10p Review triage on acme/app pull request #106 at {HEAD_SHA} is now success: Bypassed by the \
              maintainer. Triage run: {TRIAGE_RUN} If the verdict is a classifier hold (such as `Requires maintainer \
              review: Classifier held diff`) or a size hold, wait on maintainer review and make no code changes unless \
-             it names a failing lint or fixed-rule failure."
+             it names a fixed-rule failure."
         )
     );
     let messages = factory.log_messages()?;

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 use egregore_contracts::{Cooldown, board_name};
-use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
@@ -12,11 +12,13 @@ use egregore_factory_rules::daemon::effect::{
     reapproval_new_head,
 };
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
+use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
-    LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
-    StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
+    LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet,
+    SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    watched_state,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, QueuedIssue};
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -27,6 +29,8 @@ use egregore_factory_rules::ports::{
     Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase,
     StatusVerdict, StopRequest, TerminalInfo, WorktreeManager,
 };
+use egregore_factory_rules::triage::classifiers::load_lints;
+use egregore_factory_rules::triage::lints::{is_lint_failure, is_lint_hold, report_on_head, trusted_reports};
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 use super::{DaemonDeps, ProjectHandle};
@@ -259,6 +263,7 @@ fn read_project(
     resources: ResourceSet,
 ) -> ProjectReadResult {
     let mut errors = Vec::new();
+    let lints = lint_requirement(project, &mut errors);
     let default_branch_failure =
         read_slice(resources, Resource::BranchCi, "read default branch CI", &mut errors, || {
             project.forge.default_branch_failure(&project.config.default_branch)
@@ -307,12 +312,18 @@ fn read_project(
         Observed::Skipped
     };
     let merge_state = match open_prs.as_ref() {
-        Some(open) if resources.includes(Resource::MergeState) => read_merge_state(project, open, &mut errors),
+        Some(open) if resources.includes(Resource::MergeState) => read_merge_state(project, lints, open, &mut errors),
         Some(_) | None => Observed::Skipped,
     };
     let failed_runs = read_slice(resources, Resource::FailedRuns, "list failed triage runs", &mut errors, || {
         project.forge.list_failed_triage_runs()
     });
+    let lint_reports = match open_prs.as_ref() {
+        Some(open) if resources.includes(Resource::LintReports) => {
+            Observed::Fresh(read_lint_reports(project, open, &mut errors))
+        }
+        Some(_) | None => Observed::Skipped,
+    };
 
     ProjectReadResult {
         world: ProjectWorld {
@@ -327,6 +338,8 @@ fn read_project(
             comments,
             merge_state,
             failed_runs,
+            lints,
+            lint_reports,
             ..unread_world(project)
         },
         errors,
@@ -358,7 +371,58 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
         triage_statuses: Observed::Skipped,
+        lints: LintRequirement::Required,
+        lint_reports: Observed::Skipped,
     }
+}
+
+/// Returns whether the project's merges wait for `Lints`: it has an enabled lint and runs lints in CI. Reads the manifest
+/// without `[defaults]`, as the `Lints` job does. Lints that cannot load are waited for, since the job fails on them.
+fn lint_requirement(project: &ProjectHandle<'_>, errors: &mut Vec<(&'static str, Error)>) -> LintRequirement {
+    let posted = ProjectConfig::load_or_default(&project.path)
+        .and_then(|manifest| Ok(manifest.lint.run.runs_in_ci() && !load_lints(&project.path)?.is_empty()));
+    match posted {
+        Ok(false) => LintRequirement::NotRequired,
+        Ok(true) => LintRequirement::Required,
+        Err(err) => {
+            errors.push(("load lints", err));
+            LintRequirement::Required
+        }
+    }
+}
+
+/// Reads the lint report on each open pull request head whose lints failed or hold it. A head whose comments could not be
+/// read gets no entry, so its repair and hold wait a pass.
+fn read_lint_reports(
+    project: &ProjectHandle<'_>,
+    open_prs: &[OpenPullRequest],
+    errors: &mut Vec<(&'static str, Error)>,
+) -> BTreeMap<u64, Option<String>> {
+    let mut reports = BTreeMap::new();
+    let forge = project.config.forge.kind;
+    let maintainer = project.config.tracker.effective_maintainer(&project.repo);
+    for pr in open_prs {
+        let reported = uncleared_lints(pr, forge, maintainer)
+            .is_some_and(|status| is_lint_failure(&status.verdict) || is_lint_hold(&status.verdict));
+        if !reported {
+            continue;
+        }
+        match lint_report_on_head(project, pr) {
+            Ok(report) => {
+                reports.insert(pr.number, report);
+            }
+            Err(err) => errors.push(("read lint report", err)),
+        }
+    }
+    reports
+}
+
+/// Returns what the newest trusted lint report on `pr`'s head says, or `None` when no comment is one.
+fn lint_report_on_head(project: &ProjectHandle<'_>, pr: &OpenPullRequest) -> Result<Option<String>> {
+    let forge = project.config.forge.kind;
+    let maintainer = project.config.tracker.effective_maintainer(&project.repo);
+    let comments = trusted_reports(project.forge, forge, maintainer, pr.number)?;
+    Ok(comments.iter().find_map(|comment| report_on_head(&comment.body, &pr.head_sha)).map(str::to_owned))
 }
 
 /// Looks up the pull request whose head is the recorded base of each stacked pull request that is still open.
@@ -410,6 +474,7 @@ fn read_comments(
 /// pull request conflicts with the default branch. Otherwise nothing needs them, and the forge is not asked.
 fn read_merge_state(
     project: &ProjectHandle<'_>,
+    lints: LintRequirement,
     open_prs: &[OpenPullRequest],
     errors: &mut Vec<(&'static str, Error)>,
 ) -> Observed<MergeState> {
@@ -424,6 +489,7 @@ fn read_merge_state(
                     default_branch,
                     project.config.forge.kind,
                     project.config.tracker.effective_maintainer(&project.repo),
+                    lints,
                 )
         })
         .collect();

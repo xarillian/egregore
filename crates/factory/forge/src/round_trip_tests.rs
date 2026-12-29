@@ -1,0 +1,243 @@
+//! What each code forge adapter writes and reads back for the lints and for triage feedback.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
+use egregore_factory_rules::error::Result;
+use egregore_factory_rules::ports::{
+    CodeForge, CommitStatus, CommitStatusRequest, IssueId, IssueTracker, RepoId, ReportComment, SentBackBy, StageStore,
+    StatusState, StatusVerdict,
+};
+use egregore_factory_rules::stage::Stage;
+use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
+
+use crate::forgejo::{ForgejoAdapter, StagedForgejoTracker};
+use crate::github::GitHubAdapter;
+use crate::gitlab::GitLabAdapter;
+
+const OPENING: &str = "<!-- egregore:lints ";
+
+fn repo() -> RepoId {
+    RepoId::parse("acme/app").expect("repo")
+}
+
+/// Starts a forge that answers each GET whose path starts as one of `reads` says and accepts every write.
+fn serving(reads: &'static [(&'static str, &'static str)]) -> MockHttpServer {
+    MockHttpServer::with_handler(move |request| {
+        if request.method != "GET" && request.path != "/graphql" {
+            return MockResponse::json(200, r#"{"id":1,"status":"success","created_at":"2026-12-13T01:00:00Z"}"#);
+        }
+        let read = reads.iter().find(|(path, _)| request.path.starts_with(path));
+        read.map_or_else(|| MockResponse::json(404, "{}"), |(_, body)| MockResponse::json(200, *body))
+    })
+    .expect("mock forge")
+}
+
+/// Returns the method, path, and parsed body of every write `server` took.
+fn writes(server: &MockHttpServer) -> Vec<(String, String, serde_json::Value)> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method != "GET" && request.path != "/graphql")
+        .map(|RecordedRequest { method, path, body, .. }| {
+            (method, path, serde_json::from_str(&body).unwrap_or(serde_json::Value::Null))
+        })
+        .collect()
+}
+
+fn written(server: &MockHttpServer) -> Vec<String> {
+    writes(server)
+        .into_iter()
+        .map(|(method, path, body)| format!("{method} {path} {}", body["body"].as_str().unwrap_or_default()))
+        .collect()
+}
+
+fn lints_status(state: StatusState) -> CommitStatusRequest {
+    CommitStatusRequest {
+        sha: "abc".to_owned(),
+        context: "Lints".to_owned(),
+        state,
+        description: "Lints failed: comments".to_owned(),
+        target_url: "https://ci.example/1".to_owned(),
+    }
+}
+
+fn report(id: u64, author: &str) -> ReportComment {
+    ReportComment { id, author: author.to_owned(), body: format!("{OPENING}abc -->") }
+}
+
+fn read_status(state: &str, creator: Option<&str>) -> CommitStatus {
+    CommitStatus {
+        verdict: StatusVerdict {
+            state: state.to_owned(),
+            description: "Lints failed: comments".to_owned(),
+            creator: creator.map(str::to_owned),
+        },
+        target_url: "https://ci.example/1".to_owned(),
+        created_at_epoch_secs: 1_797_123_600,
+    }
+}
+
+const GITHUB_OPEN: &str = r#"{"data":{"repository":{"pullRequests":{"nodes":[{
+    "number":7,"title":"Seven","body":"","headRefOid":"abc","headRefName":"egregore/7","baseRefName":"main",
+    "isDraft":false,"mergeable":"MERGEABLE","reviewThreads":{"totalCount":0,"nodes":[]},"labels":{"nodes":[]},
+    "labeled":{"nodes":[]},"unlabeled":{"nodes":[]},
+    "commits":{"nodes":[{"commit":{"checkSuites":{"nodes":[]},"status":{"contexts":[
+        {"context":"Review triage","state":"SUCCESS","description":"May merge on its own",
+         "creator":{"__typename":"Bot","login":"github-actions"}},
+        {"context":"Lints","state":"FAILURE","description":"Lints failed: comments",
+         "targetUrl":"https://ci.example/1","createdAt":"2026-12-13T01:00:00Z",
+         "creator":{"__typename":"Bot","login":"github-actions"}}
+    ]}}}]}
+}]}}}}"#;
+
+#[test]
+fn github_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedback() {
+    // Setup
+    let server = serving(&[
+        ("/graphql", GITHUB_OPEN),
+        (
+            "/repos/acme/app/issues/7/comments",
+            r#"[{"id":11,"body":"<!-- egregore:lints abc -->","user":{"login":"github-actions[bot]"}},
+                {"id":12,"body":"unrelated","user":{"login":"dev"}},
+                {"id":13,"body":"<!-- egregore:triage-feedback -->\nold","user":{"login":"dev"}}]"#,
+        ),
+    ]);
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+
+    // Execute
+    let open = github.list_open_pull_requests().expect("open pull requests");
+    let reports = github.report_comments(7, OPENING).expect("reports");
+    github.edit_pull_request_comment(7, 11, "new report").expect("edit");
+    github.create_commit_status(&lints_status(StatusState::Failure)).expect("status");
+    github.mark_ready(&IssueId::GitHub(7), Some("note")).expect("ready");
+
+    // Assert
+    let [pr] = open.as_slice() else { panic!("one pull request, got {open:?}") };
+    assert_eq!(pr.review_triage.as_ref().map(|v| v.state.as_str()), Some("success"));
+    assert_eq!(pr.lints, Some(read_status("failure", Some("github-actions[bot]"))));
+    assert_eq!(reports, [report(11, "github-actions[bot]")]);
+    assert_eq!(github.pull_request_url(7), format!("{base}/acme/app/pull/7"));
+    let [edit, status, unlabel, feedback] = writes(&server).try_into().expect("four writes");
+    assert_eq!((edit.0.as_str(), edit.1.as_str()), ("PATCH", "/repos/acme/app/issues/comments/11"));
+    assert_eq!((status.1.as_str(), &status.2["state"]), ("/repos/acme/app/statuses/abc", &"failure".into()));
+    assert_eq!(unlabel.0, "DELETE");
+    assert_eq!((feedback.0.as_str(), feedback.1.as_str()), ("PATCH", "/repos/acme/app/issues/comments/13"));
+}
+
+#[test]
+fn gitlab_keeps_only_reports_by_members_who_may_write_and_writes_statuses_in_its_own_words() {
+    // Setup
+    let server = serving(&[
+        (
+            "/api/v4/projects/acme%2Fapp/merge_requests/7/discussions",
+            r#"[{"individual_note":true,"notes":[
+                {"id":11,"body":"<!-- egregore:lints abc -->","system":false,"author":{"id":1,"username":"writer"},
+                 "created_at":"2026-12-13T01:00:00Z"},
+                {"id":12,"body":"unrelated","system":false,"author":{"id":1,"username":"writer"},"created_at":"2026-12-13T01:00:00Z"},
+                {"id":13,"body":"<!-- egregore:lints abc -->","system":false,"author":{"id":2,"username":"guest"},
+                 "created_at":"2026-12-13T01:00:00Z"}
+            ]}]"#,
+        ),
+        ("/api/v4/projects/acme%2Fapp/members/all/1", r#"{"access_level":30}"#),
+        (
+            "/api/v4/projects/acme%2Fapp/merge_requests?state=opened",
+            r#"[{"iid":7,"title":"Seven","sha":"abc","source_branch":"egregore/7","target_branch":"main",
+                "merge_status":"can_be_merged"}]"#,
+        ),
+        ("/api/v4/projects/acme%2Fapp/pipelines", "[]"),
+        (
+            "/api/v4/projects/acme%2Fapp/repository/commits/abc/statuses?name=Lints",
+            r#"[{"id":1,"name":"Lints","status":"failed","description":"Lints failed: comments",
+                "target_url":"https://ci.example/1","created_at":"2026-12-13T01:00:00Z"}]"#,
+        ),
+        ("/api/v4/projects/acme%2Fapp/repository/commits/abc/statuses", "[]"),
+    ]);
+    let base = server.base_url();
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{base}/api/v4"), "tok");
+
+    // Execute
+    let open = gitlab.list_open_pull_requests().expect("open merge requests");
+    let reports = gitlab.report_comments(7, OPENING).expect("reports");
+    gitlab.edit_pull_request_comment(7, 11, "new report").expect("edit");
+    gitlab.create_commit_status(&lints_status(StatusState::Failure)).expect("status");
+
+    // Assert
+    let [mr] = open.as_slice() else { panic!("one merge request, got {open:?}") };
+    assert_eq!(mr.lints, Some(read_status("failed", None)));
+    assert_eq!(reports, [report(11, "writer")]);
+    assert_eq!(gitlab.pull_request_url(7), format!("{base}/acme/app/-/merge_requests/7"));
+    let [edit, status] = writes(&server).try_into().expect("two writes");
+    assert_eq!(edit.1, "/api/v4/projects/acme%2Fapp/merge_requests/7/notes/11");
+    assert_eq!((&status.2["name"], &status.2["state"]), (&"Lints".into(), &"failed".into()));
+}
+
+/// Stages kept in memory, standing in for the ledger.
+#[derive(Default)]
+struct Stages(Mutex<BTreeMap<IssueId, Stage>>);
+
+impl StageStore for Stages {
+    fn stages(&self, _: &RepoId, _: TrackerKind) -> Result<BTreeMap<IssueId, Stage>> {
+        Ok(self.0.lock().map_or_else(|poisoned| poisoned.into_inner().clone(), |stages| stages.clone()))
+    }
+
+    fn set_stage(&self, _: &RepoId, issue: &IssueId, stage: Stage) -> Result<()> {
+        if let Ok(mut stages) = self.0.lock() {
+            stages.insert(issue.clone(), stage);
+        }
+        Ok(())
+    }
+
+    fn clear_stage(&self, _: &RepoId, issue: &IssueId) -> Result<()> {
+        if let Ok(mut stages) = self.0.lock() {
+            stages.remove(issue);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn forgejo_reads_lint_statuses_and_reports_and_writes_them_and_the_triage_feedback() {
+    // Setup
+    let server = serving(&[
+        (
+            "/api/v1/repos/acme/app/issues/7/comments",
+            r#"[{"id":11,"body":"<!-- egregore:lints abc -->","created_at":"2026-12-13T01:00:00Z",
+                 "user":{"login":"maintainer"}},
+                {"id":12,"body":"unrelated","created_at":"2026-12-13T01:00:00Z","user":{"login":"dev"}},
+                {"id":13,"body":"<!-- egregore:triage-feedback -->\nold","created_at":"2026-12-13T01:00:00Z",
+                 "user":{"login":"dev"}}]"#,
+        ),
+        (
+            "/api/v1/repos/acme/app/commits/abc/status",
+            r#"{"statuses":[{"id":1,"status":"failure","context":"Lints","description":"Lints failed: comments",
+                "target_url":"https://ci.example/1","created_at":"2026-12-13T01:00:00Z"}]}"#,
+        ),
+    ]);
+    let base = server.base_url();
+    let forgejo = ForgejoAdapter::new(repo(), format!("{base}/api/v1"), "tok");
+
+    // Execute
+    let status = forgejo.commit_status("abc", "Lints").expect("status");
+    let reports = forgejo.report_comments(7, OPENING).expect("reports");
+    forgejo.edit_pull_request_comment(7, 11, "new report").expect("edit");
+    forgejo.create_commit_status(&lints_status(StatusState::Pending)).expect("status");
+    let url = forgejo.pull_request_url(7);
+    let tracker = StagedForgejoTracker::new(forgejo, Arc::new(Stages::default()));
+    let reasons = ["no acceptance criteria".to_owned()];
+    tracker
+        .mark_not_ready(&IssueId::Forgejo(7), SentBackBy::IssueTriage, &reasons, TriageOnFail::MoveAndComment)
+        .expect("sent back");
+
+    // Assert
+    assert_eq!(status, Some(read_status("failure", None)));
+    assert_eq!(reports, [report(11, "maintainer")]);
+    assert_eq!(url, format!("{base}/acme/app/pulls/7"));
+    let [edit, posted, feedback] = writes(&server).try_into().expect("three writes");
+    assert_eq!(edit.1, "/api/v1/repos/acme/app/issues/comments/11");
+    assert_eq!((posted.1.as_str(), &posted.2["state"]), ("/api/v1/repos/acme/app/statuses/abc", &"pending".into()));
+    assert_eq!(feedback.1, "/api/v1/repos/acme/app/issues/comments/13");
+    assert!(written(&server)[2].contains("no acceptance criteria"));
+}

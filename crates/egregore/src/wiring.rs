@@ -508,8 +508,17 @@ pub(crate) fn triage_decision(
     machine_config: Option<&Path>,
     project: &ProjectConfig,
 ) -> Result<DecisionChoice> {
+    choose_on_this_machine(flag, machine_config, &project.classifier)
+}
+
+/// Chooses the model that answers for `classifier` from the flag and the machine config's `[decision]` table.
+fn choose_on_this_machine(
+    flag: Option<&str>,
+    machine_config: Option<&Path>,
+    classifier: &ClassifierConfig,
+) -> Result<DecisionChoice> {
     let machine = load_optional_daemon_config(machine_config)?;
-    choose_decision_model(flag, &project.classifier, machine.as_ref().and_then(|m| m.decision.as_ref()))
+    choose_decision_model(flag, classifier, machine.as_ref().and_then(|m| m.decision.as_ref()))
 }
 
 pub(crate) fn build_classifier(choice: &DecisionChoice) -> Result<Option<Box<dyn ClassifierBackend>>> {
@@ -542,7 +551,17 @@ fn build_manifest_classifier(classifier: &ClassifierConfig) -> Result<Option<Box
     }
 }
 
-/// Returns a connector to the decision model that judges a project's triage and lints.
+/// Returns a connector to the model that judges a project's lints.
+pub(crate) fn lint_judge<'a>(
+    flag: Option<&'a str>,
+    machine_config: Option<&'a Path>,
+) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a {
+    move |config| {
+        build_classifier(&choose_on_this_machine(flag, machine_config, config.lint.judge(&config.classifier))?)
+    }
+}
+
+/// Returns a connector to the decision model that judges a project's triage.
 pub(crate) fn decision_model<'a>(
     flag: Option<&'a str>,
     machine_config: Option<&'a Path>,
@@ -559,7 +578,7 @@ pub(crate) fn lint_fallback<'a>(
     move |config| {
         let machine = load_optional_daemon_config(machine_config)?;
         let decision = machine.as_ref().and_then(|m| m.decision.as_ref());
-        match choose_lint_fallback(config.lint.fallback, flag, &config.classifier, decision) {
+        match choose_lint_fallback(config.lint.fallback, flag, config.lint.judge(&config.classifier), decision) {
             Some(choice) => build_classifier(&choice),
             None => Ok(None),
         }

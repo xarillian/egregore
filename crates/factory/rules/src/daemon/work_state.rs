@@ -33,6 +33,7 @@ use crate::ports::{
     AgentStage, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId, RequestKind,
     SpecReview, SpecVerdict, TerminalInfo,
 };
+use crate::triage::lints::is_lint_failure;
 use crate::triage::review_rules::linked_issue_number;
 
 /// Where one issue is, and everything it waits for.
@@ -333,17 +334,24 @@ impl<'p, 'w> Pass<'p, 'w> {
         let held =
             |fingerprint: &Fingerprint, branch: &str| self.slots.hand_over_hold(world, repo, fingerprint, branch);
         let mut conditions = Vec::new();
+        let repair = ci_repair(world, project, pr, &self.busy_branches);
         match &pr.ci {
+            // Failed lints are repaired without waiting for a CI run that goes again.
+            HeadCi::Unfinished if matches!(repair, Some(Ok(_))) => {}
             HeadCi::Unfinished => conditions.push(Condition::Ci),
-            HeadCi::Failed(_) => conditions.extend(ci_repair(world, project, pr, &self.busy_branches).map(|repair| {
-                repair
-                    .map_or_else(|hold| hold, |due| held(&due.fingerprint, &pr.head_ref).unwrap_or(Condition::FixingCi))
-            })),
+            HeadCi::Failed(_) => {}
             HeadCi::Passed => conditions.extend(passed_conditions(world, project, pr)),
             HeadCi::Other(conclusion) => {
                 conditions.push(Condition::CiInconclusive { conclusion: conclusion.clone() });
             }
         }
+        // The lints wait for CI to pass, so CI that did not says nothing of them until they posted a status.
+        if pr.lints.is_some() && matches!(pr.ci, HeadCi::Failed(_) | HeadCi::Other(_)) {
+            conditions.extend(lints_condition(world, project, pr));
+        }
+        conditions.extend(repair.map(|repair| {
+            repair.map_or_else(|hold| hold, |due| held(&due.fingerprint, &pr.head_ref).unwrap_or(Condition::FixingCi))
+        }));
         match conflict_repair(world, project, pr) {
             Some(repair) => conditions.push(repair.map_or_else(
                 |hold| hold,
@@ -490,7 +498,7 @@ fn busy_condition(
 
 /// Returns what keeps a pull request whose CI passed from merging, and the merge itself once nothing does.
 fn passed_conditions(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Vec<Condition> {
-    let holds = merge_holds(pr, &project.default_branch, project.forge, &project.maintainer);
+    let holds = merge_holds(pr, &project.default_branch, project.forge, &project.maintainer, project.lints);
     // Count mergeability the forge still computes as egregore's wait for the merge.
     let mergeable = matches!(pr.mergeable, Mergeability::Clean | Mergeability::Unknown);
     if mergeable && holds.iter().all(|hold| *hold == MergeHold::Mergeability) {
@@ -501,6 +509,7 @@ fn passed_conditions(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPul
         .filter_map(|hold| match hold {
             MergeHold::Base => Some(Condition::StackedOn { base: pr.base_ref.clone() }),
             MergeHold::ReviewTriage => Some(review_triage_condition(world, project, pr)),
+            MergeHold::Lints => lints_condition(world, project, pr),
             MergeHold::UnresolvedThreads => Some(Condition::AnsweringReview),
             MergeHold::Mergeability => (pr.mergeable == Mergeability::Blocked).then_some(Condition::MergeBlocked),
             MergeHold::Ci => None,
@@ -508,9 +517,20 @@ fn passed_conditions(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPul
         .collect()
 }
 
+/// Returns what `pr`'s lints wait for, or `None` when they hold nothing up or CI repair takes their failure.
+fn lints_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Option<Condition> {
+    match project.uncleared_lints(pr) {
+        None => (!project.lints_clear(pr) || project.lints_hold_pipeline(pr)).then_some(Condition::Lints),
+        Some(status) if is_lint_failure(&status.verdict) => {
+            world.awaits_reapproval(&project.repo, pr).then_some(Condition::AwaitsReapproval)
+        }
+        Some(status) => Some(Condition::HeldByLints { reason: status.verdict.description.clone() }),
+    }
+}
+
 fn review_triage_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Condition {
     let ruled = pr.review_triage.as_ref().filter(|verdict| {
-        verdict.state != "pending" && verdict.is_trusted_review_triage(project.forge, &project.maintainer)
+        verdict.state != "pending" && verdict.is_trusted_triage_status(project.forge, &project.maintainer)
     });
     match ruled {
         None => Condition::ReviewTriage,

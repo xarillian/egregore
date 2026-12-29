@@ -314,7 +314,7 @@ fn doctor_passes_a_repository_without_lints() {
     let finding = doctor_finding("lints", |_| Ok(())).expect("lints finding");
 
     assert_eq!(finding.status, CheckStatus::Pass);
-    assert_eq!(finding.detail, "no .agents/lints/ directory, so `egregore lint` has nothing to judge");
+    assert_eq!(finding.detail, "no lint in .agents/lints/, so `egregore lint` has nothing to judge");
 }
 
 #[test]

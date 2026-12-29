@@ -12,16 +12,16 @@ use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFai
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld,
-    REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
+    ProjectWorld, REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, ForgeComment, HeadCi,
-    IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview,
-    SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
+    AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus, ForgeComment,
+    HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind,
+    SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 const NOW: u64 = 10_000;
@@ -35,6 +35,7 @@ enum Action {
     HandOver,
     ReturnDenied,
     AskReview,
+    PutLintHoldOnBoard,
     RepairCi,
     ResolveConflict,
     Merge,
@@ -60,6 +61,14 @@ impl Action {
             Self::AskReview => {
                 state.step == Step::SpecReview
                     && (holds(&Condition::SpecWithAeon) || holds(&Condition::SpecWithOperator))
+            }
+            // While CI goes again, the issue waits for it and not yet for the lints.
+            Self::PutLintHoldOnBoard => {
+                state.step == Step::PullRequest
+                    && state
+                        .conditions
+                        .iter()
+                        .any(|condition| matches!(condition, Condition::HeldByLints { .. } | Condition::Ci))
             }
             Self::RepairCi => {
                 state.step == Step::PullRequest
@@ -139,6 +148,32 @@ enum Attempts {
     UsedUp,
 }
 
+/// The `Lints` status on the head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lints {
+    Unposted,
+    Passed,
+    Failed,
+    Held,
+}
+
+impl Lints {
+    fn status(self) -> Option<CommitStatus> {
+        let (state, description) = match self {
+            Self::Unposted => return None,
+            Self::Passed => ("success", "Lints pass"),
+            Self::Failed => ("failure", "Lints failed: comments"),
+            Self::Held => ("pending", "Held for the operator: comments"),
+        };
+        let verdict = StatusVerdict {
+            state: state.to_owned(),
+            description: description.to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        };
+        Some(CommitStatus { verdict, target_url: "https://ci.example/2".to_owned(), created_at_epoch_secs: 100 })
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Pull {
     ci: Ci,
@@ -150,6 +185,7 @@ struct Pull {
     base: Base,
     tip: Tip,
     attempts: Attempts,
+    lints: Lints,
 }
 
 impl Default for Pull {
@@ -164,6 +200,7 @@ impl Default for Pull {
             base: Base::Default,
             tip: Tip::Contained,
             attempts: Attempts::Left,
+            lints: Lints::Passed,
         }
     }
 }
@@ -373,6 +410,7 @@ fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullReque
         mergeable: pull.mergeable,
         approval: pull.approval,
         unresolved_threads: pull.threads == Threads::Unresolved,
+        lints: pull.lints.status(),
     }
 }
 
@@ -437,6 +475,8 @@ impl Setting {
             merge_state: Observed::Skipped,
             failed_runs: Observed::Skipped,
             triage_statuses: Observed::Skipped,
+            lints: LintRequirement::Required,
+            lint_reports: Observed::Skipped,
         }
     }
 
@@ -445,6 +485,7 @@ impl Setting {
         let mut terminals = Vec::new();
         let (mut issues, mut open_prs, mut comments) = (Vec::new(), Vec::new(), Vec::new());
         let (mut checkouts, mut worktrees, mut current) = (Vec::new(), Vec::new(), BTreeSet::new());
+        let mut reports = BTreeMap::new();
         let numbers: Vec<(u64, IssueId)> = (1..).zip(&self.cases).map(|(n, _)| (n, self.id(n))).collect();
         for ((number, id), case) in numbers.iter().cloned().zip(&self.cases) {
             let key = (repo(), id.clone());
@@ -477,6 +518,7 @@ impl Setting {
                 ledger.open_requests.push(question(number));
             }
             if let Some(pull) = pull {
+                reports.insert(PULL_REQUEST + number, None);
                 if pull.attempts == Attempts::UsedUp {
                     let head = (repo(), PULL_REQUEST + number, format!("sha-{number}"));
                     ledger.ci_repair_attempts.insert(head.clone(), CiConfig::default().max_repair_attempts);
@@ -496,6 +538,7 @@ impl Setting {
         let project = ProjectWorld {
             issues: Observed::Fresh(issues),
             open_prs: Observed::Fresh(open_prs),
+            lint_reports: Observed::Fresh(reports),
             worktrees: Observed::Fresh(worktrees),
             checkouts: Observed::Fresh(checkouts),
             comments: Observed::Fresh(comments),
@@ -591,6 +634,7 @@ impl Built {
             Effect::ClaimIssue { issue_id } | Effect::TriageIssue { issue_id } => {
                 Some((number(issue_id), Action::Claim))
             }
+            Effect::PostLintHold { pr_number, .. } => Some((issue_of(*pr_number), Action::PutLintHoldOnBoard)),
             Effect::RevertReadyStage { issue_id, .. } => Some((number(issue_id), Action::RevertReady)),
             Effect::SendSpecToOperator { issue_id } => Some((number(issue_id), Action::AskReview)),
             Effect::MergePullRequest { pr_number, .. } | Effect::UpdatePullRequestBranch { pr_number, .. } => {
@@ -656,7 +700,9 @@ fn planned(setting: &Setting) -> Vec<(u64, Action, WorkState)> {
     let built = setting.build();
     let changes_no_step = |(number, action, _): &(u64, Action, WorkState)| {
         let case = &setting.cases[usize::try_from(number - 1).expect("index")];
-        matches!(action, Action::Merge | Action::DispatchTriage) && case.has_hand_opened_pull_request()
+        let about_the_pull_request =
+            matches!(action, Action::Merge | Action::DispatchTriage | Action::PutLintHoldOnBoard);
+        about_the_pull_request && case.has_hand_opened_pull_request()
     };
     let planned = DEFAULT_RECONCILERS.into_iter().flat_map(|reconciler| built.planned(reconciler));
     planned.filter(|planned| !changes_no_step(planned)).collect()
@@ -677,8 +723,9 @@ fn pull() -> impl Strategy<Value = Pull> {
         select(vec![Base::Default, Base::Stacked]),
         select(vec![Tip::Contained, Tip::Behind]),
         select(vec![Attempts::Left, Attempts::UsedUp]),
+        select(vec![Lints::Unposted, Lints::Passed, Lints::Failed, Lints::Held]),
     )
-        .prop_map(|(ci, failed_at, verdict, approval, threads, mergeable, base, tip, attempts)| Pull {
+        .prop_map(|(ci, failed_at, verdict, approval, threads, mergeable, base, tip, attempts, lints)| Pull {
             ci,
             failed_at,
             verdict,
@@ -688,6 +735,7 @@ fn pull() -> impl Strategy<Value = Pull> {
             base,
             tip,
             attempts,
+            lints,
         })
 }
 
@@ -790,6 +838,8 @@ fn every_action_the_property_judges_is_planned_in_some_world() {
         (Action::AskReview, specced(Spec::WithAeon)),
         (Action::AskReview, Setting { aeon: Aeon::Unconfigured, ..specced(Spec::WithAeon) }),
         (Action::RepairCi, pulled(failed)),
+        (Action::RepairCi, pulled(Pull { lints: Lints::Failed, ..Pull::default() })),
+        (Action::PutLintHoldOnBoard, pulled(Pull { lints: Lints::Held, ..Pull::default() })),
         (Action::RepairCi, one(Case { pull: Some(failed), ..Case::default() })),
         (Action::ResolveConflict, pulled(conflicting)),
         (Action::ResolveConflict, one(Case { pull: Some(conflicting), ..Case::default() })),
