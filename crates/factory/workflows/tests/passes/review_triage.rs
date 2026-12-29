@@ -14,7 +14,7 @@ use egregore_factory_rules::triage::review_rules::HoldReason;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ReviewTools, run_pass};
 use egregore_factory_workflows::status::collect_status;
 
-use crate::world::{AutoMerge, Factory, TestResult, red};
+use crate::world::{AutoMerge, Factory, TestResult, project_lines, red};
 
 const MANIFEST: &str = "[review]\nauto_merge = \"squash\"\n";
 const HEAD: &str = "abc1234";
@@ -417,8 +417,7 @@ fn a_model_that_cannot_answer_stores_and_posts_nothing_and_is_asked_again() -> T
 /// Returns what `egregore status` says of the review triage that failed in `acme/app`.
 fn failures_in_status(factory: &Factory, now: u64) -> Result<Vec<String>> {
     let lines = collect_status(&factory.config, &factory.projects(), &factory.deps(), 14, now)?.lines();
-    let project = lines.into_iter().skip_while(|line| !line.starts_with("acme/app (")).skip(1);
-    Ok(project.take_while(|line| line.starts_with(' ')).filter(|line| line.contains("Review triage failed")).collect())
+    Ok(project_lines(&lines, "acme/app").filter(|line| line.contains("Review triage failed")).cloned().collect())
 }
 
 #[test]
@@ -441,6 +440,28 @@ fn a_missing_key_is_named_in_the_log_and_in_status_until_the_head_is_judged() ->
     assert!(matches!(logged.as_slice(), [line] if line.contains("[app]")), "{logged:?}");
     assert_eq!(without_the_key, [format!("  Review triage failed on #7: Configuration error: {MISSING_KEY}")]);
     assert_eq!(with_the_key, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn a_missing_key_that_only_the_default_branch_needs_sends_the_operator_to_the_checkout() -> TestResult {
+    // Setup
+    let factory = open_for_review()?;
+    let bench = Bench::new("stale-checkout", Answer::LacksItsKey)?;
+    let default_branch = bench.clones.join("acme__app/.agents/egregore.toml");
+    fs::write(default_branch, "[tracker]\nkind = \"gitlab\"\n[classifier]\nmodel = \"jev-next\"\n")?;
+
+    // Execute
+    bench.pass(&factory, 1_000)?;
+    let failures = failures_in_status(&factory, 1_030)?;
+
+    // Assert
+    assert!(
+        matches!(failures.as_slice(), [line] if line.contains(MISSING_KEY)
+            && line.contains("First update the checkout at ")
+            && line.ends_with("its [classifier] differs from the one on `main`.")),
+        "{failures:?}"
+    );
     Ok(())
 }
 
