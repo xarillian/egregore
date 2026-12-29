@@ -183,6 +183,7 @@ fn held_change_reaches_the_board_once_and_waits_to_merge_until_approval() -> Tes
     assert_eq!(holds[0].url, "https://forge.example/acme/app/pull/7");
     assert!(holds[0].report.as_deref().is_some_and(|report| report.contains("Judge the comments.")));
     assert!(!merged_while_held);
+    assert_eq!(factory.log.with("put on the board").len(), 1);
     assert!(asked_to_merge(&factory), "{:?}", factory.writes());
     Ok(())
 }
