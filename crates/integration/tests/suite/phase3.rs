@@ -69,7 +69,7 @@ esac
     let [body_21, body_22, body_23, body_24] =
         [21, 22, 23, 24].map(|number| factory_body(&ledger, number).expect("factory body"));
     let github_server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
