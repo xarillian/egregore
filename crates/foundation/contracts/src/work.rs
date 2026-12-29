@@ -98,7 +98,7 @@ pub struct WorkIssue {
     /// The issue as its tracker writes it, such as `#12` or `OPS-7`.
     pub issue: String,
     pub title: Option<String>,
-    /// `p0` through `p3`.
+    /// The project's own name for the priority, such as `p0`.
     pub priority: Option<String>,
     pub step: Step,
     /// Ordered by who they wait on.

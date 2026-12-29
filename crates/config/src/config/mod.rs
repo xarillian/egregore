@@ -11,7 +11,7 @@ pub use review_passes::{ReviewPasses, is_slash_command};
 #[cfg(test)]
 mod tests;
 
-use crate::labels::LabelNames;
+use crate::labels::{LabelNames, Priority};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -485,7 +485,7 @@ impl Default for ReviewConfig {
             auto_merge: AutoMergeMode::Off,
             self_review: true,
             passes: ReviewPasses::default(),
-            thorough_priorities: review_passes::default_thorough_priorities(),
+            thorough_priorities: review_passes::default_thorough_priorities(&LabelNames::default()),
         }
     }
 }
@@ -606,7 +606,35 @@ impl Default for SpecConfig {
     }
 }
 
-/// Destination for issues filed by `egregore report`, from `[snags]` in `.agents/egregore.toml`.
+/// Where and at which priorities `egregore snag` files issues, from `[snags]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SnagsConfig {
+    pub target: SnagTarget,
+    pub priorities: SnagPriorities,
+}
+
+/// The priority of each kind of snag, as a position in the list of the place the snag goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnagPriorities {
+    pub repair: Priority,
+    pub improvement: Priority,
+}
+
+impl SnagPriorities {
+    /// Returns the second and the third priority of `names`, or its last one where the list is shorter.
+    #[must_use]
+    pub fn defaults_in(names: &LabelNames) -> Self {
+        Self { repair: names.priority_at(1), improvement: names.priority_at(2) }
+    }
+}
+
+impl Default for SnagPriorities {
+    fn default() -> Self {
+        Self::defaults_in(&LabelNames::default())
+    }
+}
+
+/// Destination for issues filed by `egregore snag`, from `[snags]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SnagTarget {
     /// Files snags in the project's own `[tracker]`, so a snag never leaves the place the project's issues live.
@@ -634,13 +662,13 @@ pub struct ProjectConfig {
     pub lint: LintConfig,
     pub worktree: WorktreeConfig,
     pub triage: TriageConfig,
-    pub snags: SnagTarget,
+    pub snags: SnagsConfig,
     pub spec: SpecConfig,
     pub ci: CiConfig,
     pub graph: GraphConfig,
     /// What each agent role receives on top of the baseline.
     pub agents: AgentsConfig,
-    /// The names the project gives the priority and duplicate labels.
+    /// The project's priorities, highest first, and the name of its duplicate label.
     pub labels: LabelNames,
     /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.
     pub pickup: Option<PickupFilter>,

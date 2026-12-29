@@ -242,7 +242,8 @@ export interface WorkIssue {
   /** "#12" or "OPS-7", which is also the key of its node in `graph`. */
   issue: string;
   title: string | null;
-  priority: "p0" | "p1" | "p2" | "p3" | null;
+  /** The project's own name for the priority, such as "p0" or "urgent". */
+  priority: string | null;
   step: WorkStep;
   /** Ordered by who they wait on, the operator's first. */
   conditions: WorkCondition[];
