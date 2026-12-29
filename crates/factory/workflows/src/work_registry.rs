@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use egregore_contracts::graph::{GraphNode, NodeMembership};
-use egregore_contracts::work::{WorkAgent, WorkCondition, WorkIssue, WorkItem, WorkPullRequest};
+use egregore_contracts::work::{WorkAgent, WorkCondition, WorkIssue, WorkPullRequest};
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::daemon::QueuedIssue;
-use egregore_factory_rules::daemon::reconciler::forecast_dispatch;
-use egregore_factory_rules::daemon::work_state::{WorkState, issue_of_agent, work_states};
+use egregore_factory_rules::daemon::work_state::{WorkState, issue_of_agent};
 use egregore_factory_rules::daemon::world::{HARNESS_LABEL, MODEL_LABEL, ProjectWorld, STAGE_LABEL, WorldView};
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{DaemonPollingState, IssueId, RepoId, TerminalInfo};
@@ -39,7 +38,7 @@ struct PublishedIssue {
     rank: Rank,
 }
 
-/// Where an issue sorts: listed issues first, by priority and then creation time, as dispatch takes them.
+/// Where an issue sorts: listed issues first, by [`QueuedIssue::dispatch_order`].
 type Rank = (Listing, Priority, String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,8 +62,9 @@ impl PublishedIssue {
 pub struct FoundWork {
     pub repo: RepoId,
     pub issue_id: IssueId,
-    /// The issue without its spec, questions, and history, which the registry does not hold.
-    pub item: WorkItem,
+    pub issue: WorkIssue,
+    pub pull_request: Option<WorkPullRequest>,
+    pub agents: Vec<WorkAgent>,
 }
 
 impl WorkRegistry {
@@ -91,15 +91,13 @@ impl WorkRegistry {
         self.read(|published| {
             let mut issues = published.iter().flat_map(|(repo, issues)| issues.iter().map(move |issue| (repo, issue)));
             let (repo, found) = issues.find(|(_, issue)| issue.summary.id == id)?;
-            let item = WorkItem {
+            Some(FoundWork {
+                repo: repo.clone(),
+                issue_id: found.issue_id.clone(),
                 issue: found.issue(polling),
                 pull_request: found.pull_request.clone(),
                 agents: found.agents.clone(),
-                spec: None,
-                questions: Vec::new(),
-                history: Vec::new(),
-            };
-            Some(FoundWork { repo: repo.clone(), issue_id: found.issue_id.clone(), item })
+            })
         })
     }
 
@@ -108,34 +106,36 @@ impl WorkRegistry {
         self.published.read().unwrap_or_else(PoisonError::into_inner).as_ref().map(read)
     }
 
-    /// Publishes the work `view` shows of `projects`, taking titles and links from `graphs`.
+    /// Publishes `states`, the work `view` shows of `projects`, taking titles and links from `graphs`.
     ///
     /// A project whose issues or open pull requests `view` could not read keeps what it last published. A project not
     /// in `projects` is dropped.
-    pub fn publish(&self, view: &WorldView<'_>, projects: &[ProjectHandle<'_>], graphs: Option<&GraphRegistry>) {
-        let forecast = forecast_dispatch(view);
-        let states = |polling| work_states(view, &forecast, polling);
-        let (polling, paused) = (states(DaemonPollingState::Polling), states(DaemonPollingState::Paused));
-        let mut published = self.published.write().unwrap_or_else(PoisonError::into_inner);
-        let mut previous = published.take().unwrap_or_default();
+    pub fn publish(
+        &self,
+        (view, states): (&WorldView<'_>, &BTreeMap<(RepoId, IssueId), WorkState>),
+        projects: &[ProjectHandle<'_>],
+        graphs: Option<&GraphRegistry>,
+    ) {
+        // Only the pass publishes, so what it reads here stays the last publication while it builds the next one. It
+        // takes the write lock only to swap that in, so a client never waits for the build.
+        let mut previous = self.read(Published::clone).unwrap_or_default();
+        let mut agents = agents_by_issue(view);
         let next = projects.iter().map(|handle| {
             let kept = previous.remove(&handle.repo).unwrap_or_default();
             let read = view.project(&handle.repo).filter(|project| was_read(project));
             let issues = read.map(|project| {
                 let graph = graphs.and_then(|graphs| graphs.get(&handle.repo.to_string()));
                 let nodes = graph.map_or_else(Vec::new, |graph| graph.nodes);
-                let source = ProjectSource { view, handle, project, nodes, kept: &kept };
-                let of_project = polling.iter().filter(|((repo, _), _)| *repo == handle.repo);
+                let source = ProjectSource { handle, project, nodes, kept: &kept };
+                let of_project = states.iter().filter(|((repo, _), _)| *repo == handle.repo);
                 of_project
-                    .map(|(key, state)| {
-                        let paused = paused.get(key).map_or_else(Vec::new, conditions);
-                        source.issue(&key.1, state, paused)
-                    })
+                    .map(|(key, state)| source.issue(&key.1, state, agents.remove(key).unwrap_or_default()))
                     .collect()
             });
             (handle.repo.clone(), issues.unwrap_or(kept))
         });
-        *published = Some(next.collect());
+        let next = next.collect();
+        *self.published.write().unwrap_or_else(PoisonError::into_inner) = Some(next);
     }
 }
 
@@ -145,7 +145,6 @@ fn was_read(project: &ProjectWorld) -> bool {
 
 /// What one project's published issues are built from.
 struct ProjectSource<'a> {
-    view: &'a WorldView<'a>,
     handle: &'a ProjectHandle<'a>,
     project: &'a ProjectWorld,
     /// The nodes of the project's dependency graph.
@@ -155,7 +154,7 @@ struct ProjectSource<'a> {
 }
 
 impl ProjectSource<'_> {
-    fn issue(&self, issue_id: &IssueId, state: &WorkState, paused: Vec<WorkCondition>) -> PublishedIssue {
+    fn issue(&self, issue_id: &IssueId, state: &WorkState, agents: Vec<WorkAgent>) -> PublishedIssue {
         let listed = self.project.listed_issue(issue_id);
         let pull_request = state
             .pull_request
@@ -163,10 +162,10 @@ impl ProjectSource<'_> {
         PublishedIssue {
             issue_id: issue_id.clone(),
             summary: self.summary(issue_id, listed, state),
-            polling: conditions(state),
-            paused,
+            polling: conditions(state, DaemonPollingState::Polling),
+            paused: conditions(state, DaemonPollingState::Paused),
             pull_request,
-            agents: self.agents(issue_id),
+            agents,
             rank: rank(listed),
         }
     }
@@ -196,14 +195,17 @@ impl ProjectSource<'_> {
             url,
         }
     }
+}
 
-    fn agents(&self, issue_id: &IssueId) -> Vec<WorkAgent> {
-        let repo = &self.handle.repo;
-        let on_issue = |terminal: &&TerminalInfo| {
-            issue_of_agent(self.view, terminal).is_some_and(|(of, issue)| of == *repo && issue == *issue_id)
-        };
-        self.view.active_terminals().filter(on_issue).filter_map(work_agent).collect()
+/// Returns the agents working on each issue.
+fn agents_by_issue(view: &WorldView<'_>) -> BTreeMap<(RepoId, IssueId), Vec<WorkAgent>> {
+    let mut agents: BTreeMap<_, Vec<WorkAgent>> = BTreeMap::new();
+    for terminal in view.active_terminals() {
+        if let Some((issue, agent)) = issue_of_agent(view, terminal).zip(work_agent(terminal)) {
+            agents.entry(issue).or_default().push(agent);
+        }
     }
+    agents
 }
 
 /// Returns the agent in `terminal`, or `None` for a terminal that runs no harness.
@@ -229,13 +231,16 @@ fn work_id(repo: &RepoId, issue: &IssueId) -> String {
 fn rank(listed: Option<&QueuedIssue>) -> Rank {
     listed.map_or_else(
         || (Listing::Unlisted, Priority::Unset, String::new()),
-        |listed| (Listing::Listed, listed.priority, listed.created_at.clone()),
+        |listed| {
+            let (priority, created_at) = listed.dispatch_order();
+            (Listing::Listed, priority, created_at.to_owned())
+        },
     )
 }
 
-fn conditions(state: &WorkState) -> Vec<WorkCondition> {
+fn conditions(state: &WorkState, polling: DaemonPollingState) -> Vec<WorkCondition> {
     state
-        .conditions
+        .conditions_while(polling)
         .iter()
         .map(|condition| WorkCondition {
             name: condition.name().to_owned(),

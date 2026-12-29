@@ -548,7 +548,7 @@ fn a_pass_publishes_the_step_links_and_agents_of_each_issue() -> TestResult {
 
     // Assert
     let find = |id| published.work.find(id, DaemonPollingState::Polling).flatten().ok_or("not published");
-    let (reviewed, implemented) = (find("acme/app#41")?.item, find("acme/app#42")?.item);
+    let (reviewed, implemented) = (find("acme/app#41")?, find("acme/app#42")?);
     assert_eq!(reviewed.issue.step, Step::PullRequest);
     assert_eq!(reviewed.issue.url.as_deref(), Some("https://tracker.example/acme/app/#41"));
     let page = "https://forge.example/acme/app/pull/7".to_owned();

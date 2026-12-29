@@ -10,14 +10,14 @@ use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
-    STAGE_LABEL, SourceFailure, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, AskedQuestion, BranchUpdate, Checkout, CiFailure, ClosedPullRequest, CommentKind,
-    CommentTarget, CommitStatus, DaemonPollingState, ForgeComment, HeadCi, IssueId, Letter, Mergeability,
+    AnswerFrom, Approval, AskedQuestion, BranchPullRequest, BranchPullRequestState, BranchUpdate, Checkout, CiFailure,
+    ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment, HeadCi, IssueId, Letter, Mergeability,
     OpenPullRequest, OpenRequest, PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict,
     StatusVerdict, TerminalActivity, TerminalInfo,
 };
@@ -240,6 +240,15 @@ impl Scene {
         Self::with_pull_request(|pr| pr.ci = HeadCi::Failed(failure()))
     }
 
+    /// A pull request that review triage held, whose verdict its agent has yet to hear.
+    fn held_by_triage() -> Self {
+        let mut scene = Self::with_pull_request(|pr| pr.review_triage = Some(verdict("failure")));
+        let status =
+            CommitStatus { verdict: verdict("failure"), target_url: String::new(), created_at_epoch_secs: 900 };
+        scene.project.triage_statuses = Observed::Fresh(BTreeMap::from([(50, status)]));
+        scene
+    }
+
     fn specced(review: SpecReview) -> Self {
         let mut scene = Self::claimed();
         scene.project.spec_enabled = true;
@@ -286,15 +295,19 @@ impl Scene {
         })
     }
 
+    /// Returns the state of issue #5 without what it waits for while paused, which [`Scene::paused`] reads.
     fn state_at(&self, now_epoch_secs: u64) -> Option<WorkState> {
-        self.view_at(now_epoch_secs, |view| state_of(view, &repo(), &IssueId::GitHub(5), DaemonPollingState::Polling))
+        let state = self.full_state_at(now_epoch_secs)?;
+        Some(WorkState { paused_conditions: Vec::new(), ..state })
+    }
+
+    fn full_state_at(&self, now_epoch_secs: u64) -> Option<WorkState> {
+        self.view_at(now_epoch_secs, |view| state_of(view, &repo(), &IssueId::GitHub(5)))
     }
 
     /// Returns the conditions of issue #5 while the daemon is paused.
     fn paused(&self) -> Vec<Condition> {
-        let paused = DaemonPollingState::Paused;
-        let state = self.view_at(NOW, |view| state_of(view, &repo(), &IssueId::GitHub(5), paused));
-        state.expect("issue #5 has a state").conditions
+        self.full_state_at(NOW).expect("issue #5 has a state").paused_conditions
     }
 
     fn spec_handover(&self) -> Vec<Intent> {
@@ -308,7 +321,7 @@ impl Scene {
 
 fn at(step: Step, conditions: impl IntoIterator<Item = Condition>) -> WorkState {
     let pull_request = (step == Step::PullRequest).then_some(50);
-    WorkState { step, conditions: conditions.into_iter().collect(), pull_request }
+    WorkState { step, conditions: conditions.into_iter().collect(), paused_conditions: Vec::new(), pull_request }
 }
 
 fn question(with: AnswerFrom) -> RequestKind {
@@ -982,7 +995,7 @@ fn an_unlisted_issue_that_still_owes_a_spec_has_a_state() {
     scene.ledger.unspecced.insert((repo(), IssueId::GitHub(7)), 1);
 
     // Execute
-    let states = scene.view_at(NOW, |view| work_states(view, &forecast_dispatch(view), DaemonPollingState::Polling));
+    let states = scene.view_at(NOW, |view| work_states(view, &forecast_dispatch(view)));
 
     // Assert
     assert_eq!(states.into_keys().collect::<Vec<_>>(), [(repo(), IssueId::GitHub(7))]);
@@ -1151,6 +1164,41 @@ fn work_that_nothing_holds_waits_for_a_resume_in_place_of_what_would_start_it() 
 }
 
 #[test]
+fn a_pull_request_closed_unmerged_or_stacked_on_a_merged_one_waits_for_a_resume() {
+    // Setup
+    let mut closed = Scene::claimed().agent("implement", "working");
+    closed.project.closed_prs = Observed::Fresh(vec![ClosedPullRequest {
+        number: 50,
+        head_ref: BRANCH.to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        merged: false,
+        closed_at_epoch_secs: 900,
+        body: "Closes #5".to_owned(),
+    }]);
+    let mut stacked = Scene::with_pull_request(|pr| pr.base_ref = "egregore/issue-4".to_owned());
+    stacked.project.stacked_prs = Observed::Fresh(vec![StackedPullRequest {
+        pr_number: 50,
+        recorded_base: "egregore/issue-4".to_owned(),
+        underneath: Some(BranchPullRequest {
+            number: 40,
+            base_ref: "main".to_owned(),
+            state: BranchPullRequestState::Merged { merge_commit_sha: "merged".to_owned() },
+        }),
+    }]);
+
+    // Execute
+    let paused = [closed, stacked].map(|scene| scene.paused());
+
+    // Assert
+    let stacked_on = Condition::StackedOn { base: "egregore/issue-4".to_owned() };
+    assert_eq!(
+        paused,
+        [vec![Condition::PollingPaused, Condition::Implementing], vec![Condition::PollingPaused, stacked_on]]
+    );
+}
+
+#[test]
 fn an_issue_that_something_else_holds_or_whose_agent_works_does_not_wait_for_a_resume() {
     // Setup
     let mut blocked = Scene::queued();
@@ -1188,9 +1236,7 @@ fn a_verdict_a_branch_update_and_news_from_the_board_for_a_resting_agent_wait_fo
         scene.project.auto_merge = AutoMergeMode::Off;
         scene.agent("implement", "idle")
     };
-    let mut verdict_due = by_hand(Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("failure"))));
-    let status = CommitStatus { verdict: verdict("failure"), target_url: String::new(), created_at_epoch_secs: 900 };
-    verdict_due.project.triage_statuses = Observed::Fresh(BTreeMap::from([(50, status)]));
+    let verdict_due = by_hand(Scene::held_by_triage());
     let mut update_due = by_hand(Scene::with_pull_request(|_| {}));
     let update = BranchUpdate {
         pr_number: 50,

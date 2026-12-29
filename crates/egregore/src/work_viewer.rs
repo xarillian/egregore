@@ -76,14 +76,12 @@ fn not_read() -> capnp::Error {
 impl WorkSources {
     /// Returns the item of `found` with what the registry does not hold.
     async fn complete(&self, found: FoundWork) -> Result<WorkItem> {
-        let FoundWork { repo, issue_id, item } = found;
+        let FoundWork { repo, issue_id, issue: published, pull_request, agents } = found;
         let (project, issue) = (repo.to_string(), issue_id.to_string());
         let spec = self.divining.latest_spec(project.clone(), issue.clone(), None).await?.map(work_spec);
-        let asked = self.divining.questions().await?.into_iter();
-        let questions =
-            asked.filter(|asked| asked.repo == project && asked.issue == issue).map(work_question).collect();
+        let questions = self.divining.questions_about(project, issue).await?.into_iter().map(work_question).collect();
         let history = self.history(repo, issue_id).await?;
-        Ok(WorkItem { spec, questions, history, ..item })
+        Ok(WorkItem { issue: published, pull_request, agents, spec, questions, history })
     }
 
     async fn history(&self, repo: RepoId, issue: IssueId) -> Result<Vec<WorkChange>> {
@@ -139,6 +137,8 @@ mod tests {
     use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::daemon::QueuedIssue;
+    use egregore_factory_rules::daemon::reconciler::forecast_dispatch;
+    use egregore_factory_rules::daemon::work_state::work_states;
     use egregore_factory_rules::daemon::world::{
         LedgerSnapshot, Observed, PassOverlay, ProjectWorld, WorldDiff, WorldSnapshot, WorldView,
     };
@@ -177,7 +177,8 @@ mod tests {
             ledger: &LedgerSnapshot::default(),
             overlay: &PassOverlay::default(),
         };
-        registry.publish(&view, &[project], None);
+        let states = work_states(&view, &forecast_dispatch(&view));
+        registry.publish((&view, &states), &[project], None);
     }
 
     fn listing(repo: &RepoId) -> ProjectWorld {

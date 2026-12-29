@@ -5,6 +5,7 @@
 //! is not polling, work that nothing holds waits for the operator to resume instead.
 
 mod condition;
+mod resume;
 mod wait;
 
 #[cfg(test)]
@@ -37,40 +38,45 @@ use crate::ports::{
 };
 use crate::triage::review_rules::linked_issue_number;
 
+use resume::ResumeWork;
 use wait::{Wait, resolved};
 
 /// Where one issue is, and everything it waits for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkState {
     pub step: Step,
-    /// Ordered by who they wait on. A queued issue with none is the next dispatch.
+    /// What it waits for while the daemon polls, ordered by who it waits on. A queued issue with none is the next
+    /// dispatch.
     pub conditions: Vec<Condition>,
+    /// What it waits for while the daemon is paused: work that nothing else holds waits for a resume instead.
+    pub paused_conditions: Vec<Condition>,
     /// The open pull request of an issue at [`Step::PullRequest`].
     pub pull_request: Option<u64>,
 }
 
-/// Returns the state of `issue` in `repo` while the daemon is in `polling`, or `None` when `world` shows nothing of it.
+impl WorkState {
+    /// Returns what the issue waits for while the daemon is in `polling`.
+    #[must_use]
+    pub fn conditions_while(&self, polling: DaemonPollingState) -> &[Condition] {
+        match polling {
+            DaemonPollingState::Polling => &self.conditions,
+            DaemonPollingState::Paused => &self.paused_conditions,
+        }
+    }
+}
+
+/// Returns the state of `issue` in `repo`, or `None` when `world` shows nothing of it.
 #[must_use]
-pub fn state_of(
-    world: &WorldView<'_>,
-    repo: &RepoId,
-    issue: &IssueId,
-    polling: DaemonPollingState,
-) -> Option<WorkState> {
+pub fn state_of(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> Option<WorkState> {
     let forecast = forecast_dispatch(world);
-    let pass = Pass::new(world, &forecast, polling);
+    let pass = Pass::new(world, &forecast);
     pass.state_of(&ProjectIssues::read(world, world.project(repo)?), issue)
 }
 
-/// Returns the state of every issue `world` shows while the daemon is in `polling`. `forecast` divides the free slots
-/// between the queued ones.
+/// Returns the state of every issue `world` shows. `forecast` divides the free slots between the queued ones.
 #[must_use]
-pub fn work_states(
-    world: &WorldView<'_>,
-    forecast: &DispatchForecast,
-    polling: DaemonPollingState,
-) -> BTreeMap<(RepoId, IssueId), WorkState> {
-    let pass = Pass::new(world, forecast, polling);
+pub fn work_states(world: &WorldView<'_>, forecast: &DispatchForecast) -> BTreeMap<(RepoId, IssueId), WorkState> {
+    let pass = Pass::new(world, forecast);
     let mut states = BTreeMap::new();
     for project in &world.snapshot.projects {
         let issues = ProjectIssues::read(world, project);
@@ -138,7 +144,7 @@ struct Pass<'p, 'w> {
     forecast: &'p DispatchForecast,
     slots: Slots,
     busy_branches: BTreeSet<(RepoId, String)>,
-    polling: DaemonPollingState,
+    resume_work: ResumeWork,
 }
 
 /// One project's pull requests and comments, sorted out by issue once for all of its issues.
@@ -182,8 +188,9 @@ impl<'w> ProjectIssues<'w> {
 }
 
 impl<'p, 'w> Pass<'p, 'w> {
-    fn new(world: &'p WorldView<'w>, forecast: &'p DispatchForecast, polling: DaemonPollingState) -> Self {
-        Self { world, forecast, slots: Slots::from_world(world), busy_branches: world.busy_branches(), polling }
+    fn new(world: &'p WorldView<'w>, forecast: &'p DispatchForecast) -> Self {
+        let (slots, busy_branches) = (Slots::from_world(world), world.busy_branches());
+        Self { world, forecast, slots, busy_branches, resume_work: ResumeWork::planned(world) }
     }
 
     fn state_of(&self, issues: &ProjectIssues<'_>, issue: &IssueId) -> Option<WorkState> {
@@ -217,50 +224,11 @@ impl<'p, 'w> Pass<'p, 'w> {
             let requests = issue_agents(world, repo, issue).filter_map(|agent| request_condition(world, agent));
             waits.extend(requests.map(Wait::Now));
         }
-        waits.extend(self.is_resume_due(issues, issue).then_some(Wait::Due(None)));
-        Some(WorkState { step, conditions: ordered(resolved(waits, self.polling)), pull_request })
-    }
-
-    /// Returns whether the daemon owes `issue` something at any step: a new comment that can reach an agent, news from
-    /// the board for a resting agent, or the revert of a `Ready` stage someone else set.
-    fn is_resume_due(&self, issues: &ProjectIssues<'_>, issue: &IssueId) -> bool {
-        self.is_comment_due(issues, issue)
-            || self.is_news_due(issues.project, issue)
-            || self.is_revert_due(issues, issue)
-    }
-
-    /// Returns whether comment hand-over takes a new comment on `issue` to an agent now.
-    fn is_comment_due(&self, issues: &ProjectIssues<'_>, issue: &IssueId) -> bool {
-        let repo = &issues.project.repo;
-        // Comment hand-over holds back the comments on an issue whose spec awaits handover.
-        if self.world.awaiting_handover(repo, issue).is_some() {
-            return false;
-        }
-        let branch = issues.pull_requests.get(issue).map(|pr| pr.head_ref.as_str());
-        let mut batches =
-            issues.comments.iter().filter(|batch| is_about(batch, issue) || branch == Some(batch.branch.as_str()));
-        batches.any(|batch| match reach(self.world, repo, &batch.fingerprint, &batch.branch) {
-            Ok(Some(Reach::Deliver(terminal))) => self.slots.delivery_hold(self.world, terminal).is_none(),
-            Ok(Some(Reach::Launch(Some(_)))) => {
-                self.slots.launch_hold(self.world, Role::Implementation, repo).is_none()
-            }
-            Ok(Some(Reach::Launch(None)) | None) | Err(_) => false,
-        })
-    }
-
-    fn is_news_due(&self, project: &ProjectWorld, issue: &IssueId) -> bool {
-        let world = self.world;
-        issue_agents(world, &project.repo, issue).any(|agent| {
-            !world.letters_for(agent).is_empty()
-                && !world.is_terminal_busy(agent)
-                && self.slots.delivery_hold(world, agent).is_none()
-        })
-    }
-
-    fn is_revert_due(&self, issues: &ProjectIssues<'_>, issue: &IssueId) -> bool {
-        let project = issues.project;
-        let untrusted = |listed: &QueuedIssue| listed.untrusted_ready_marker(&project.maintainer).is_some();
-        project.listed_issue(issue).is_some_and(untrusted) && !self.world.is_issue_reverted(&project.repo, issue)
+        let resumed = self.resume_work.includes(repo, issue, issues.pull_requests.get(issue).copied());
+        waits.extend(resumed.then_some(Wait::Due(None)));
+        let conditions = ordered(resolved(waits.clone(), DaemonPollingState::Polling));
+        let paused_conditions = ordered(resolved(waits, DaemonPollingState::Paused));
+        Some(WorkState { step, conditions, paused_conditions, pull_request })
     }
 
     fn queued_waits(&self, project: &ProjectWorld, issue: &QueuedIssue) -> Vec<Wait> {
@@ -268,7 +236,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         if let Some(waiting) = self.forecast.waiting.iter().find(|waiting| same(&waiting.issue)) {
             return waiting.conditions.iter().cloned().map(Wait::Now).collect();
         }
-        vec![pickup_hold(self.world, project, issue).map_or(Wait::Due(None), Wait::Now)]
+        vec![Wait::unless_held(pickup_hold(self.world, project, issue), None)]
     }
 
     /// Returns what a claimed issue with no pull request waits for while its agent does `working`.
@@ -293,7 +261,7 @@ impl<'p, 'w> Pass<'p, 'w> {
 
     /// Returns the wait of work that `working` names and the resting agent in `agent` has yet to hear of.
     fn delivery_wait(&self, agent: &TerminalInfo, working: Condition) -> Wait {
-        self.slots.delivery_hold(self.world, agent).map_or(Wait::Due(Some(working)), Wait::Now)
+        Wait::unless_held(self.slots.delivery_hold(self.world, agent), Some(working))
     }
 
     /// Returns what comment hand-over's launch of an agent for `issue` waits for, `working` once nothing holds it, or
@@ -310,7 +278,7 @@ impl<'p, 'w> Pass<'p, 'w> {
 
     /// Returns the wait of work that `working` names and a new agent for `role` starts.
     fn launch_wait(&self, role: Role, repo: &RepoId, working: Condition) -> Wait {
-        self.slots.launch_hold(self.world, role, repo).map_or(Wait::Due(Some(working)), Wait::Now)
+        Wait::unless_held(self.slots.launch_hold(self.world, role, repo), Some(working))
     }
 
     fn spec_state(&self, repo: &RepoId, issue: &IssueId, spec: &SubmittedSpec) -> (Step, Vec<Wait>) {
@@ -325,11 +293,10 @@ impl<'p, 'w> Pass<'p, 'w> {
             Err(hold) => vec![Wait::Now(hold)],
             Ok(fingerprint) => match &spec.review {
                 SpecReview::Ruled(ruling) if denied => {
-                    self.denial_waits(spec, &denial(repo, issue, spec, ruling), fingerprint)
+                    self.denial_wait(spec, &denial(repo, issue, spec, ruling), fingerprint).into_iter().collect()
                 }
                 SpecReview::Ruled(_) => {
-                    let hold = self.slots.launch_hold(world, Role::Implementation, repo);
-                    vec![hold.map_or(Wait::Due(None), Wait::Now)]
+                    vec![Wait::unless_held(self.slots.launch_hold(world, Role::Implementation, repo), None)]
                 }
                 SpecReview::WithAeon | SpecReview::WithOperator => {
                     self.review_wait(repo, issue, spec).into_iter().collect()
@@ -353,21 +320,20 @@ impl<'p, 'w> Pass<'p, 'w> {
         Some(if unsent { Wait::Due(Some(hold)) } else { Wait::Now(hold) })
     }
 
-    fn denial_waits(&self, spec: &SubmittedSpec, denial: &SpecDenial, fingerprint: &Fingerprint) -> Vec<Wait> {
+    fn denial_wait(&self, spec: &SubmittedSpec, denial: &SpecDenial, fingerprint: &Fingerprint) -> Option<Wait> {
         let world = self.world;
-        let wait = match denial_route(world, spec, denial, fingerprint) {
+        Some(match denial_route(world, spec, denial, fingerprint) {
             DenialRoute::Message(agent) if world.open_request(agent).is_some() => {
                 let held = self.slots.delivery_hold(world, agent).is_some();
-                return (!held).then_some(Wait::Due(None)).into_iter().collect();
+                return (!held).then_some(Wait::Due(None));
             }
-            DenialRoute::Told(agent) if world.open_request(agent).is_some() => return Vec::new(),
+            DenialRoute::Told(agent) if world.open_request(agent).is_some() => return None,
             DenialRoute::Message(agent) => self.delivery_wait(agent, Condition::WritingSpec),
             DenialRoute::Told(_) | DenialRoute::Busy => Wait::Now(Condition::WritingSpec),
             DenialRoute::Launch => self.launch_wait(Role::Spec, &denial.repo, Condition::WritingSpec),
             DenialRoute::Gone => Wait::Now(Condition::no_agent(world)),
             DenialRoute::Errored(agent) => Wait::Now(Condition::agent_errored(world, agent)),
-        };
-        vec![wait]
+        })
     }
 
     /// Returns whether `issue`'s pull request merged and no agent still works under its fingerprint, as one does on a
@@ -454,7 +420,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         let due = !world.letters_for(agent).is_empty()
             || unheard_verdict(world, project, pr).is_some()
             || updates.iter().any(|update| update.has_landed_on(pr));
-        due.then(|| self.slots.delivery_hold(world, agent).map_or(Wait::Due(None), Wait::Now))
+        due.then(|| Wait::unless_held(self.slots.delivery_hold(world, agent), None))
     }
 }
 
@@ -565,7 +531,7 @@ fn passed_waits(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequ
     // Count mergeability the forge still computes as egregore's wait for the merge.
     let mergeable = matches!(pr.mergeable, Mergeability::Clean | Mergeability::Unknown);
     if mergeable && holds.iter().all(|hold| *hold == MergeHold::Mergeability) {
-        return vec![queue_hold(project).map_or(Wait::Due(Some(Condition::Merge)), Wait::Now)];
+        return vec![Wait::unless_held(queue_hold(project), Some(Condition::Merge))];
     }
     holds
         .into_iter()
