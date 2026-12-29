@@ -1,7 +1,8 @@
 /// A page's mod. Its counting copy counts 3, then records what `pages()` lists.
 const INBOX: &str = r#"
 import { View, div } from "gpui-kit";
-import { pages, props, setPageCount, setShared } from "herdr";
+import { pages, setPageCount } from "egregore";
+import { props, setShared } from "herdr";
 export default class Inbox extends View {
   init() {
     if (props()?.part !== "count") return;

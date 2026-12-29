@@ -1727,14 +1727,22 @@ fn mod_modules(inst: Instance, copy: u64, machine: Option<String>) -> (HostModul
         copies.retain(|_, reads| reads.strong_count() > 0);
         copies.insert(copy, Rc::downgrade(&reads));
     });
-    (herdr_module(inst, copy, reads.clone()), egregore_module(reads, machine))
+    let egregore = egregore_module(inst.name.clone(), reads.clone(), machine);
+    (herdr_module(inst, copy, reads), egregore)
 }
 
-fn egregore_module(reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> HostModule {
+fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> HostModule {
     HostModule::new("egregore")
         .function("resolvedConfig", {
             let reads = reads.clone();
             move |a| Ok(resolved_config(&reads, a.string(0)?))
+        })
+        .function("pages", reader(reads.clone(), "pages", |s| &s.pages))
+        .function("setPageCount", move |a| {
+            if set_page_count(&page, page_count(a.get(0))?) {
+                request(Request::Refresh);
+            }
+            Ok(HostValue::Null)
         })
         .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
         .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
@@ -1746,7 +1754,6 @@ fn egregore_module(reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> Ho
 
 fn herdr_module(inst: Instance, copy: u64, reads: Rc<RefCell<LiveReads>>) -> HostModule {
     let props = inst.props.clone();
-    let counted = inst.name.clone();
     let settings_frame = inst.name == "frame-settings";
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
     COMMANDS.with_borrow_mut(|commands| {
@@ -1854,13 +1861,6 @@ fn herdr_module(inst: Instance, copy: u64, reads: Rc<RefCell<LiveReads>>) -> Hos
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
-        .function("pages", reader(reads.clone(), "pages", |s| &s.pages))
-        .function("setPageCount", move |a| {
-            if set_page_count(&counted, page_count(a.get(0))?) {
-                request(Request::Refresh);
-            }
-            Ok(HostValue::Null)
-        })
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)

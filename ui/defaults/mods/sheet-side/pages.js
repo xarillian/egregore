@@ -2,7 +2,8 @@
 // the running agents, and settings. Folded, it shows each one's icon alone.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, focused, layout, nextCommand, pages, panes, run, setAgentOrder, spaces, terminals, window } from "herdr";
+import { pages } from "egregore";
+import { agents, checking, focused, layout, nextCommand, panes, run, setAgentOrder, spaces, terminals, window } from "herdr";
 import { icon, iconButton, openMachines, paletteHint, stopPress } from "./menus.js";
 import { current, shownName, spaceMark, SpaceList } from "./spaces.js";
 import { findNode, toggleSidebar } from "./sidebar.js";

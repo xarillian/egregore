@@ -1396,7 +1396,7 @@ All of it is in `herdr.d.ts`. In short:
   `agents()` (status, app, space, tab, pinned, focused and `since`, which is
   null when the initial time is unknown and stays the same when looking at a
   "done" agent on any Herdr client turns it "idle"), `terminals()` (every core
-  terminal), `pages()` (`{mod, name, icon, count}` for each page mods add),
+  terminal),
   `focused()`, `layout()`, `theme()` (every color by
   name: background (the terminals', cards), canvas (behind cards), chrome
   (sidebars, bars), surface, popover, raised, hover, selected, border,
@@ -1489,8 +1489,10 @@ Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch
 ### The `egregore` module
 
 What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. All of
-it is read-only, and a mod draws again when a value changes.
+it but `setPageCount` is read-only, and a mod draws again when a value changes.
 
+- `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of
+  the mod's own page.
 - `resolvedConfig(spaceId)`: the egregore config that applies to a space, as every setting in force by its dotted
   key, from the project's manifest and this computer's config.
 - `daemon()` (`polling`: "polling" or "paused"), `inbox()` (`threads`: the open threads of egregore's Inbox in
