@@ -1497,6 +1497,66 @@ sandbox = "read_only"
     }
 
     #[test]
+    fn a_turn_that_ends_while_polling_is_paused_is_settled_and_reported() {
+        // Setup
+        use egregore_swarm_core::{CooldownState, ManualWakeRequest, SlotAvailability};
+        use egregore_swarm_daemon::{PrepareOutcome, RouteOutcome, WakeRouter, sync_archon_registry};
+
+        let dir = std::env::temp_dir().join(format!("egregore-runner-settle-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let strata = StrataServer::new(dir.clone(), "pi", dir.clone(), std::time::Duration::ZERO, || Ok(0));
+        let mut runner = super::PersistentRunner::new(
+            super::PersistentPoolHandle::new().expect("pool"),
+            SandboxHost::for_machine().expect("host"),
+            super::ManualWakeQueue::default(),
+            strata,
+            ShutdownSignal::detached(),
+        )
+        .expect("runner");
+        let config = DaemonConfig::parse("[archons.herald]\n").expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_archon_registry(&store, &config, 100, &jiff::tz::TimeZone::UTC).expect("sync");
+        let wake = ManualWakeRequest { reason: "manual".to_owned() };
+        let open = (SlotAvailability::Open, CooldownState::Ready);
+        let prepared = WakeRouter::new("UTC")
+            .prepare_agent(&store, &specs[0], open, Some("claude"), Some(&wake), 100)
+            .expect("prepare");
+        let PrepareOutcome::Ready(prepared) = prepared else {
+            panic!("expected a prepared wake");
+        };
+        let (delivery, rx) = std::sync::mpsc::channel();
+        delivery
+            .send(super::WakeTurnDelivery {
+                session_id: None,
+                terminal_address: None,
+                harness: Some("claude".to_owned()),
+                model: Some("sonnet".to_owned()),
+                usage: egregore_harness_core::stdio::TurnUsage::default(),
+                context_tokens: 0,
+                cost_microusd: 0,
+                outcome: egregore_harness_core::stdio::TurnOutcome::Success,
+                error_text: None,
+                rate_limit_resets_at: None,
+                handoff_captured: None,
+            })
+            .expect("send");
+        let turn = super::InFlightTurn { spec: specs[0].clone(), prepared: *prepared, rx };
+        runner.in_flight.insert("herald".to_owned(), turn);
+        let divining = DiviningSpecStore::in_memory();
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        ledger.set_daemon_polling_state(DaemonPollingState::Paused, 100).expect("pause");
+
+        // Execute
+        let outcomes = runner.tick(&config, &store, &divining, &ledger, &InMemorySwarmState::new(), 120).expect("tick");
+
+        // Assert
+        assert!(matches!(outcomes.as_slice(), [(agent, RouteOutcome::Dispatched { .. })] if agent == "herald"));
+        runner.shutdown();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn execute_background_turn_and_drain_in_flight_settle_outcomes_and_shutdown_clears_pool() {
         // Setup
         use std::collections::BTreeMap;

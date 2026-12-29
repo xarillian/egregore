@@ -714,7 +714,7 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         }
         let routed =
             self.persistent_runner.tick(&cfg, self.store, self.specs, self.ledger, self.deps.runtime_state, now);
-        self.report_routed(routed, now);
+        report_routed(self.structured_log, self.deps.log, routed, now);
         self.factory.tick(inhibitor);
     }
 
@@ -731,27 +731,21 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         let cfg = self.config.current();
         let now = now_epoch_secs();
         let settled = self.persistent_runner.settle_turns(&cfg, self.store, self.specs, self.deps.runtime_state, now);
-        self.report_routed(settled, now);
+        report_routed(self.structured_log, self.deps.log, settled, now);
         self.factory.stand_by();
     }
 }
 
-impl<C> SwarmAeonController<'_, C> {
-    /// Publishes what the persistent agents did to the daemon log, or why they could not be supervised.
-    fn report_routed(&self, routed: Result<Vec<(String, RouteOutcome)>>, now: u64) {
-        match routed {
-            Ok(outcomes) => {
-                for (agent_name, outcome) in outcomes {
-                    emit_persistent_outcome(self.structured_log, &agent_name, &outcome, now);
-                }
+/// Publishes what the persistent agents did to the daemon log, or why they could not be supervised.
+fn report_routed(structured_log: &FaceLog, log: &dyn DaemonLog, routed: Result<Vec<(String, RouteOutcome)>>, now: u64) {
+    match routed {
+        Ok(outcomes) => {
+            for (agent_name, outcome) in outcomes {
+                emit_persistent_outcome(structured_log, &agent_name, &outcome, now);
             }
-            Err(err) => {
-                drop(self.deps.log.record(&DaemonEvent::CallFailed {
-                    repo: None,
-                    call: "route persistent agents",
-                    error: &err,
-                }));
-            }
+        }
+        Err(err) => {
+            drop(log.record(&DaemonEvent::CallFailed { repo: None, call: "route persistent agents", error: &err }));
         }
     }
 }
@@ -1085,6 +1079,31 @@ mod tests {
 
         // Assert
         assert!(waited.is_err());
+    }
+
+    #[test]
+    fn what_persistent_agents_did_and_why_they_could_not_be_supervised_both_reach_the_log() {
+        // Setup
+        use crate::interface::FaceLog;
+        use egregore_factory_rules::daemon_log::StructuredDaemonLog;
+        use egregore_swarm_daemon::RouteOutcome;
+        use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
+        use std::io;
+        use std::sync::Arc;
+
+        let hub = Arc::new(LogHub::new(16));
+        let log = FaceLog::Interface(StructuredLogWriter::console_only(io::sink()).with_hub(Arc::clone(&hub)));
+        let lines = StructuredDaemonLog::new(&log);
+        let held = RouteOutcome::Held { reason: egregore_swarm_core::HoldReason::HarnessCooling, retry_at: 300 };
+
+        // Execute
+        super::report_routed(&log, &lines, Ok(vec![("herald".to_owned(), held)]), 100);
+        super::report_routed(&log, &lines, Err(Error::Config("the mailbox is gone".to_owned())), 101);
+
+        // Assert
+        let [outcome, failure] = hub.recent_after(0, 10).try_into().expect("two records");
+        assert_eq!(outcome.verb, "agent-held");
+        assert!(format!("{failure:?}").contains("the mailbox is gone"), "{failure:?}");
     }
 
     #[test]

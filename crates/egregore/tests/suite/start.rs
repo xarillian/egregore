@@ -113,13 +113,24 @@ impl Setup {
     }
 
     fn run_cli(&self, args: &[&str]) -> io::Result<Output> {
-        isolated::egregore(&self.0)
+        self.cli_command(args).output()
+    }
+
+    fn cli_command(&self, args: &[&str]) -> Command {
+        let mut command = isolated::egregore(&self.0);
+        command
             .args(args)
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
             .env_remove("HC_TERMINAL_ID")
             .current_dir(&self.0)
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Returns what `daemon log` prints, or `None` while no daemon serves it.
+    fn daemon_log(&self) -> Option<String> {
+        let output = self.run_cli(&["daemon", "log"]).ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     /// Returns each recorded `hc run` as its arguments.
@@ -415,5 +426,47 @@ fn a_once_run_launches_the_aeon_only_while_the_factory_is_neither_paused_nor_sto
         assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
         assert_eq!(setup.hc_runs()?.len(), launches, "after {before:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn bare_egregore_in_its_terminal_runs_the_daemon_in_standby() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?;
+
+    // Execute
+    let mut daemon = setup.start_command(Some("t-shell")).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let paused = wait_for(|| setup.status().ok().filter(|status| status.contains("Daemon: paused")));
+    daemon.kill()?;
+    daemon.wait()?;
+
+    // Assert
+    assert!(paused.is_some(), "{:?}", setup.status()?);
+    Ok(())
+}
+
+#[test]
+fn daemon_run_without_a_daemon_terminal_serves_until_quit_and_logs_a_stop_set_meanwhile() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?;
+    let (config, ledger) = (setup.0.join("config.toml"), setup.0.join("egregore.db"));
+    let (config, ledger) = (config.display().to_string(), ledger.display().to_string());
+    let mut run = setup.cli_command(&["daemon", "run", "--config", &config, "--ledger", &ledger]);
+    let mut daemon = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let served = wait_for(|| setup.daemon_log());
+
+    // Execute
+    let stop = setup.run_cli(&["daemon", "stop", "--ledger", &ledger])?;
+    let stopped = |log: &String| log.contains("asks working agents to end their turns");
+    let logged = wait_for(|| setup.daemon_log().filter(stopped));
+    let quit = setup.run_cli(&["daemon", "quit"])?;
+    let ended = wait_for(|| daemon.try_wait().transpose());
+    daemon.kill()?;
+
+    // Assert
+    assert!(served.is_some(), "no daemon served: {ended:?}");
+    assert!(stop.status.success() && quit.status.success());
+    assert!(logged.is_some(), "{:?}", setup.daemon_log());
+    assert!(matches!(&ended, Some(Ok(status)) if status.success()), "{ended:?}");
     Ok(())
 }
