@@ -6,7 +6,7 @@ use egregore_contracts::error::Result;
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::stdio::{StdioCodec, StdioLaunchSpec, TurnOutcome, TurnUsage, WorkerEvent};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
-use egregore_harness_env::identity::{AgentIdentityConfig, wrap_with_identity};
+use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, wrap_with_identity};
 
 use crate::launch::{push_flag_if_set, resolve_antigravity_model_and_mode, start};
 
@@ -31,7 +31,8 @@ pub fn build_stdio_command(
     machine: &Machine,
 ) -> Result<Vec<String>> {
     let inner = harness_stdio_command(spec, machine)?;
-    wrap_with_identity(inner, identity)
+    let attribution = AttributionCheck::for_setting(spec.environment.declared.model_attribution())?;
+    wrap_with_identity(inner, identity, &attribution)
 }
 
 /// Returns the argv that starts `spec.harness` in persistent stdio mode without identity wrapping.
@@ -580,8 +581,10 @@ fn looks_rate_limited(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
+    use egregore_contracts::model_attribution::ModelAttribution;
     use egregore_harness_core::environment::{
         CodeIntelligence, Compaction, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
@@ -589,11 +592,12 @@ mod tests {
         StdioCodec, StdioConfinement, StdioLaunchSpec, TurnOutcome, TurnUsage, WorkerEvent,
     };
     use egregore_harness_core::{HarnessKind, HookEvent};
-    use egregore_harness_env::environment::LaunchEnvironment;
+    use egregore_harness_env::environment::{LaunchEnvironment, Machine};
+    use egregore_harness_env::identity::AgentIdentityConfig;
 
     use super::{
-        AntigravityStdioCodec, ClaudeStdioCodec, PiStdioCodec, antigravity_stdio_command, claude_stdio_command,
-        codec_for, pi_stdio_command, usd_to_microusd,
+        AntigravityStdioCodec, ClaudeStdioCodec, PiStdioCodec, antigravity_stdio_command, build_stdio_command,
+        claude_stdio_command, codec_for, pi_stdio_command, usd_to_microusd,
     };
 
     fn sample_spec(harness: HarnessKind) -> StdioLaunchSpec {
@@ -623,6 +627,30 @@ mod tests {
             max_turn_secs: Some(300),
             confinement: StdioConfinement::ReadOnlyOffline,
         }
+    }
+
+    #[test]
+    fn every_harness_checks_commits_for_model_attribution_in_stdio_mode_until_its_archon_allows_it() {
+        // Setup
+        let root = std::env::temp_dir().join(format!("egregore-stdio-attribution-{}", std::process::id()));
+        let machine = Machine::new(&root.join("home"), &root.join("state"));
+        let identity = AgentIdentityConfig::operator(["TYPESAFE_API_KEY"]);
+        let script = |harness, model_attribution| {
+            let mut spec = sample_spec(harness);
+            spec.environment.declared.model_attribution = model_attribution;
+            build_stdio_command(&spec, &identity, &machine).expect("cmd").swap_remove(2)
+        };
+
+        for harness in HarnessKind::ALL {
+            // Execute
+            let refused = script(harness, None);
+            let allowed = script(harness, Some(ModelAttribution::Allowed));
+
+            // Assert
+            assert!(refused.contains("hook commit-attribution"), "{refused}");
+            assert!(!allowed.contains("hook commit-attribution"), "{allowed}");
+        }
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]

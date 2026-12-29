@@ -16,6 +16,7 @@ use egregore_contracts::ContextLimit;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::model_attribution::MODEL_ATTRIBUTION_ENV;
 use egregore_factory_rules::ports::{
     AeonLaunchSpec, ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
 };
@@ -338,6 +339,9 @@ impl TempRepo {
             .args(args)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            // An agent running these tests carries a git hook that refuses the attributed commits they make.
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove(MODEL_ATTRIBUTION_ENV)
             .current_dir(&self.path)
             .output()?;
         if !output.status.success() {

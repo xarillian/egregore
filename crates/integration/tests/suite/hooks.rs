@@ -7,6 +7,7 @@ use crate::support::{
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::hooks::{HookVerdict, validate_commit_message};
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::ClassifierBackend;
 use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
@@ -31,8 +32,11 @@ fn commit_msg_and_pre_pr_enforce_conventions_and_humanize_rules() {
     let repo = TempRepo::new("hook-preflight").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
 
-    assert_eq!(validate_commit_message("feat(hooks): enforce humanize checks"), HookVerdict::Allow);
-    assert!(matches!(validate_commit_message("bad commit message"), HookVerdict::Refuse(_)));
+    assert_eq!(
+        validate_commit_message("feat(hooks): enforce humanize checks", ModelAttribution::Refused),
+        HookVerdict::Allow
+    );
+    assert!(matches!(validate_commit_message("bad commit message", ModelAttribution::Refused), HookVerdict::Refuse(_)));
 
     let valid_pr = "\
 Closes #19
@@ -49,13 +53,14 @@ Revert the merge commit.
     let git = LocalGit::default();
     let lints = lint_deps_without_model(&git);
     assert_eq!(
-        run_preflight(&repo.path, valid_pr, "egregore/19-commit-hook", None, &lints).expect("preflight"),
+        run_preflight(&repo.path, valid_pr, "egregore/19-commit-hook", None, ModelAttribution::Refused, &lints)
+            .expect("preflight"),
         HookVerdict::Allow
     );
 
     let ai_slop_pr = valid_pr.replace("Add", "Delve into and leverage");
     assert!(matches!(
-        run_preflight(&repo.path, &ai_slop_pr, "egregore/19-commit-hook", None, &lints).expect("preflight"),
+        run_preflight(&repo.path, &ai_slop_pr, "egregore/19-commit-hook", None, ModelAttribution::Refused, &lints).expect("preflight"),
         HookVerdict::Refuse(msg) if msg.contains("delve") && msg.contains("leverage")
     ));
 }
@@ -68,7 +73,7 @@ fn preflight_judged_by(repo: &TempRepo, model: &FixedModel, body: &str) -> Resul
     let connect =
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
     let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback };
-    run_preflight(&repo.path, body, "egregore/9-feature", None, &lints)
+    run_preflight(&repo.path, body, "egregore/9-feature", None, ModelAttribution::Refused, &lints)
 }
 
 #[test]
@@ -120,8 +125,14 @@ fn preflight_without_lints_never_reaches_a_decision_model() {
     let repo = linted_repo_with_change("preflight-no-lints").expect("repo");
     std::fs::remove_dir_all(repo.path.join(".agents/lints")).expect("remove lints");
 
-    let verdict =
-        run_preflight(&repo.path, VALID_PR, "egregore/9-feature", None, &lint_deps_without_model(&LocalGit::default()));
+    let verdict = run_preflight(
+        &repo.path,
+        VALID_PR,
+        "egregore/9-feature",
+        None,
+        ModelAttribution::Refused,
+        &lint_deps_without_model(&LocalGit::default()),
+    );
 
     assert_eq!(verdict.expect("preflight"), HookVerdict::Allow);
 }
@@ -130,8 +141,14 @@ fn preflight_without_lints_never_reaches_a_decision_model() {
 fn preflight_allows_when_its_lints_cannot_run_saying_why() {
     let repo = linted_repo_with_change("preflight-lint-error").expect("linted repo");
 
-    let verdict =
-        run_preflight(&repo.path, VALID_PR, "egregore/9-feature", None, &lint_deps_without_model(&LocalGit::default()));
+    let verdict = run_preflight(
+        &repo.path,
+        VALID_PR,
+        "egregore/9-feature",
+        None,
+        ModelAttribution::Refused,
+        &lint_deps_without_model(&LocalGit::default()),
+    );
 
     let HookVerdict::AllowWithNotice(notice) = verdict.expect("preflight") else {
         panic!("lints that cannot run must only advise")
