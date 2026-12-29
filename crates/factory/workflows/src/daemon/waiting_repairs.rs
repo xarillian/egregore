@@ -15,14 +15,9 @@ use super::DaemonDeps;
 /// Returns an error if the ledger cannot be read or written, or the log cannot be written.
 pub(super) fn log_waiting_repairs(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Result<()> {
     for repair in waiting_repairs(view) {
-        let repo = &repair.repo;
-        let key = repair_wait_key(repo, repair.pr_number, &repair.head_sha);
-        if deps.check(Some(repo), "read applied effects", deps.ledger.is_effect_applied(&key))? {
-            continue;
-        }
-        deps.log.record(&DaemonEvent::RepairWaiting { repair: &repair })?;
-        let recorded = deps.ledger.record_effect(&key, view.snapshot.now_epoch_secs);
-        deps.check(Some(repo), "record waiting repair", recorded)?;
+        let key = repair_wait_key(&repair.repo, repair.pr_number, &repair.head_sha);
+        let event = DaemonEvent::RepairWaiting { repair: &repair };
+        deps.record_once(&repair.repo, &key, &event, view.snapshot.now_epoch_secs)?;
     }
     Ok(())
 }

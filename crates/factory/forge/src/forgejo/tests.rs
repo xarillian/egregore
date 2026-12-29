@@ -530,10 +530,8 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
 #[test]
 fn finished_workflow_runs_keeps_the_pull_requests_own_runs_that_passed_or_failed() {
     // Setup
-    use egregore_factory_rules::ports::{
-        Approval, CodeForge as _, FinishedRun, HeadCi, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId,
-        RunOutcome,
-    };
+    use crate::testing::open_pull_request;
+    use egregore_factory_rules::ports::{CodeForge as _, FinishedRun, RepoId, RunOutcome};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
 
     let run = |status: &str, pull_request: u64, workflow_id: &str| {
@@ -561,23 +559,7 @@ fn finished_workflow_runs_keeps_the_pull_requests_own_runs_that_passed_or_failed
     .expect("server");
     let adapter =
         ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url()), "tok");
-    let pr = OpenPullRequest {
-        number: 7,
-        title: "Seven".to_owned(),
-        head_sha: "sha-7".to_owned(),
-        head_ref: "feat/7".to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci: HeadCi::Unfinished,
-        review_triage: None,
-        lints: None,
-        body: String::new(),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Clean,
-        approval: Approval::None,
-        origin: PullRequestOrigin::SameRepository,
-        unresolved_threads: false,
-    };
+    let pr = open_pull_request(7, "feat/7");
 
     // Execute
     let finished = adapter.finished_workflow_runs(&pr, "CI").expect("runs");

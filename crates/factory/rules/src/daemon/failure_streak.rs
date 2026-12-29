@@ -1,7 +1,7 @@
 //! The consecutive failures of a workflow on a pull request, which decide when the delay before a CI repair starts.
 
 use crate::config::CiConfig;
-use crate::ports::{CiFailure, FinishedRun, HeadCi, OpenPullRequest, PullRequestOrigin, RunOutcome};
+use crate::ports::{CiFailure, FinishedRun, RunOutcome};
 
 /// Returns when the consecutive failures that end in `failure` began (Unix epoch seconds), given the `runs` of its
 /// workflow on every head of the pull request.
@@ -19,19 +19,6 @@ pub fn failing_since(failure: &CiFailure, runs: &[FinishedRun]) -> u64 {
         .fold(failure.failed_at_epoch_secs, u64::min)
 }
 
-/// Returns the failure on `pr`'s head whose earlier runs can start its repair sooner.
-///
-/// Returns `None` when the repair waits for a newer run, when the head comes from a fork, which the daemon does not
-/// repair, and when the failure outlived the repair delay on its own.
-#[must_use]
-pub fn needs_run_history<'a>(pr: &'a OpenPullRequest, ci: &CiConfig, now_epoch_secs: u64) -> Option<&'a CiFailure> {
-    let HeadCi::Failed(failure) = &pr.ci else {
-        return None;
-    };
-    let waits = now_epoch_secs < repair_starts_at(ci, failure.failed_at_epoch_secs);
-    (waits && !failure.has_newer_run && pr.origin == PullRequestOrigin::SameRepository).then_some(failure)
-}
-
 /// Returns when the repair of a check that fails since `failing_since_epoch_secs` starts (Unix epoch seconds).
 pub(crate) fn repair_starts_at(ci: &CiConfig, failing_since_epoch_secs: u64) -> u64 {
     failing_since_epoch_secs.saturating_add(ci.repair_delay_minutes.saturating_mul(60))
@@ -41,10 +28,8 @@ pub(crate) fn repair_starts_at(ci: &CiConfig, failing_since_epoch_secs: u64) -> 
 mod tests {
     use proptest::prelude::*;
 
-    use super::{failing_since, needs_run_history};
-    use crate::config::CiConfig;
-    use crate::daemon::world::testing::passed_pr;
-    use crate::ports::{CiFailure, FinishedRun, HeadCi, OpenPullRequest, PullRequestOrigin, RunOutcome};
+    use super::failing_since;
+    use crate::ports::{CiFailure, FinishedRun, RunOutcome};
 
     fn failure(failed_at_epoch_secs: u64) -> CiFailure {
         CiFailure {
@@ -96,29 +81,6 @@ mod tests {
 
         // Assert
         assert_eq!(since, 300);
-    }
-
-    #[test]
-    fn only_a_young_failure_with_no_newer_run_on_the_repositorys_own_branch_needs_its_history() {
-        // Setup
-        let ci = CiConfig { repair_delay_minutes: 10, ..CiConfig::default() };
-        let failed = OpenPullRequest { ci: HeadCi::Failed(failure(1_000)), ..passed_pr(7, "egregore/7") };
-        let rerunning = CiFailure { has_newer_run: true, ..failure(1_000) };
-        let others = [
-            OpenPullRequest { ci: HeadCi::Failed(rerunning), ..failed.clone() },
-            OpenPullRequest { origin: PullRequestOrigin::Fork, ..failed.clone() },
-            passed_pr(7, "egregore/7"),
-        ];
-
-        // Execute
-        let young = needs_run_history(&failed, &ci, 1_599);
-        let due = needs_run_history(&failed, &ci, 1_600);
-        let without_need: Vec<_> = others.iter().map(|pr| needs_run_history(pr, &ci, 1_599)).collect();
-
-        // Assert
-        assert_eq!(young, Some(&failure(1_000)));
-        assert_eq!(due, None);
-        assert_eq!(without_need, [None, None, None]);
     }
 
     fn any_run() -> impl Strategy<Value = FinishedRun> {

@@ -213,8 +213,8 @@ pub struct ProjectWorld {
     /// have heard the verdict, and `Skipped` otherwise.
     pub triage_statuses: Observed<BTreeMap<u64, CommitStatus>>,
     /// When the consecutive failures of the failed workflow on each open pull request began (Unix epoch seconds), by
-    /// pull request number. A pull request has an entry only while its own failure is younger than the repair delay and
-    /// its runs could be read.
+    /// pull request number, read after the ledger. A pull request has an entry only while its repair would otherwise
+    /// wait out the repair delay and its runs could be read.
     pub failing_since: Observed<BTreeMap<u64, u64>>,
     /// Whether the project's merges wait for `Lints`, from its lints and `[lint] run`.
     pub lints: LintRequirement,

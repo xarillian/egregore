@@ -18,7 +18,7 @@ mod worktree_cleanup;
 mod tests;
 
 pub use board_mail::{BoardMail, BoardMailDelivery, join_letters, letter_key};
-pub use ci_repair::{CiRepair, WaitingRepair, waiting_repairs};
+pub use ci_repair::{CiRepair, WaitingRepair, delayed_ci_failures, waiting_repairs};
 pub(crate) use ci_repair::{ci_repair, has_failed_check};
 pub use claim_release::ClaimRelease;
 pub(crate) use dispatch::pickup_hold;

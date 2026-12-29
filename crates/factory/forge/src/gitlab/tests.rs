@@ -267,10 +267,8 @@ fn gitlab_adapter_exercises_mr_pipeline_merge_and_branch_endpoints() {
 #[test]
 fn finished_workflow_runs_keeps_the_merge_request_pipelines_that_passed_or_failed() {
     // Setup
-    use egregore_factory_rules::ports::{
-        Approval, CodeForge as _, FinishedRun, HeadCi, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId,
-        RunOutcome,
-    };
+    use crate::testing::open_pull_request;
+    use egregore_factory_rules::ports::{CodeForge as _, FinishedRun, RepoId, RunOutcome};
     use egregore_test_support::http::{MockHttpServer, MockResponse};
 
     let pipeline = |status: &str, updated_at: Option<&str>| {
@@ -297,23 +295,7 @@ fn finished_workflow_runs_keeps_the_merge_request_pipelines_that_passed_or_faile
     .expect("server");
     let adapter =
         super::GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), server.base_url(), "tok");
-    let pr = OpenPullRequest {
-        number: 7,
-        title: "Seven".to_owned(),
-        head_sha: "sha-7".to_owned(),
-        head_ref: "feat/7".to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci: HeadCi::Unfinished,
-        review_triage: None,
-        lints: None,
-        body: String::new(),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Clean,
-        approval: Approval::None,
-        origin: PullRequestOrigin::SameRepository,
-        unresolved_threads: false,
-    };
+    let pr = open_pull_request(7, "feat/7");
 
     // Execute
     let finished = adapter.finished_workflow_runs(&pr, "CI").expect("pipelines");
