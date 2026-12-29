@@ -297,6 +297,25 @@ mod tests {
     }
 
     #[test]
+    fn each_source_names_its_password_manager_and_the_place_the_operator_knows() {
+        // Setup
+        let text = "GITLAB_TOKEN=glpat-x\nTYPESAFE_API_KEY=op://Private/Typesafe/credential\n\
+                    LINEAR_CLIENT_SECRET=bw://linear-app\n";
+        let file = SecretsFile::parse(text).expect("parses");
+
+        // Execute
+        let kept: Vec<_> = file.entries().map(|(_, source)| (source.manager(), source.kind())).collect();
+
+        // Assert
+        let (one_password, bitwarden) = (PasswordManager::OnePassword, PasswordManager::Bitwarden);
+        assert_eq!(
+            kept,
+            [(None, "the secrets file"), (Some(one_password), "1Password"), (Some(bitwarden), "Bitwarden")]
+        );
+        assert_eq!([one_password, bitwarden].map(|manager| manager.to_string()), ["1Password", "Bitwarden"]);
+    }
+
+    #[test]
     fn an_alias_names_the_secret_it_stands_for() {
         // Setup
         let text = "GITHUB_TOKEN=ghp_x\nGL_TOKEN=glpat-y";

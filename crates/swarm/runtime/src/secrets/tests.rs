@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use egregore_config::secrets::{Credential, Secret, SecretsFile};
+use egregore_config::secrets::{Credential, PasswordManager, Secret, SecretsFile};
 use egregore_contracts::error::Error;
 use egregore_test_support::write_executable;
 
 use super::broker::{DaemonBuild, Startup, daemon_build, is_serving, request, serve, startup_warnings};
 use super::{
-    Found, Keyring, LockedManager, OpSignIn, Resolved, SecretTools, Terminal, Unread, WhyUnread, look_up,
-    look_up_together, read_secrets_file, resolve_file,
+    Found, Keyring, LockedManager, OpSignIn, Resolved, SecretTools, Terminal, Unread, WhyUnread, locked_managers,
+    look_up, look_up_together, read_secrets_file, resolve_file,
 };
 use crate::build_stamp::BuildStamp;
 
@@ -191,6 +191,48 @@ fn skipping_1password_never_starts_op_and_leaves_only_its_secrets_unset() {
     assert_eq!(resolved.unread, [skipped]);
     assert_eq!(resolved.values.get(Secret::ResendApiKey), Some("pw-resend"));
     assert!(!dir.join("op-runs").exists(), "op never started");
+}
+
+#[test]
+fn a_manager_is_locked_only_for_wanted_secrets_and_bitwarden_only_without_an_open_session() {
+    // Setup
+    let dir = scratch("locked");
+    let file = SecretsFile::parse(
+        "RESEND_API_KEY=bw://resend\nFORGEJO_TOKEN=bw://forgejo\nTYPESAFE_API_KEY=op://Private/Typesafe/credential",
+    )
+    .expect("parses");
+    let wanted = [Secret::ResendApiKey, Secret::TypesafeApiKey];
+    let closed = tools(&dir);
+    let open = SecretTools { session: Some("s3".to_owned()), ..tools(&dir) };
+
+    // Execute
+    let [without_session, with_session] = [closed, open].map(|tools| locked_managers(&file, &wanted, &tools));
+
+    // Assert
+    let one_password = LockedManager { manager: PasswordManager::OnePassword, secrets: vec![Secret::TypesafeApiKey] };
+    let bitwarden = LockedManager { manager: PasswordManager::Bitwarden, secrets: vec![Secret::ResendApiKey] };
+    assert_eq!(without_session, [one_password.clone(), bitwarden]);
+    assert_eq!(with_session, [one_password]);
+}
+
+#[test]
+fn op_signs_in_unattended_only_with_a_service_account_or_connect_variable_that_holds_a_value() {
+    // Setup
+    let set = |name: &'static str, value: &'static str| {
+        OpSignIn::from_variables(move |asked| (asked == name).then(|| value.into()))
+    };
+
+    // Execute
+    let signed_in = [
+        set("OP_SERVICE_ACCOUNT_TOKEN", "x"),
+        set("OP_CONNECT_TOKEN", "x"),
+        set("OP_SERVICE_ACCOUNT_TOKEN", ""),
+        set("PATH", "/bin"),
+    ];
+
+    // Assert
+    let expected = [OpSignIn::Unattended, OpSignIn::Unattended, OpSignIn::Operator, OpSignIn::Operator];
+    assert_eq!(signed_in, expected);
 }
 
 #[test]
