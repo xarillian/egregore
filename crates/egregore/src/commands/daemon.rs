@@ -64,7 +64,7 @@ use crate::interface::{
     subscribe_logs,
 };
 use crate::issue_command::command_log;
-use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder};
+use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder, relimit_archons};
 use crate::memory_limit::MemoryLimitWatcher;
 use crate::memory_stops::MemoryStopWatcher;
 use crate::needed_secrets::{needed_secrets, unset_optional_secrets};
@@ -924,9 +924,15 @@ fn sandbox_host(startup: &mut Steps<'_>, own_egregore: &Path, daemon_cfg: &Daemo
     Ok(host)
 }
 
-/// Has `host` start agents in the limited slice, or warns why they run without limits.
+/// Has `host` start agents in the limited slice, or warns why they run without limits. Archons that an earlier daemon
+/// started get their limits too.
 fn limit_agents(startup: &mut Steps<'_>, host: &mut SandboxHost, daemon_cfg: &DaemonConfig) -> Result<()> {
     let Some(reason) = host.limit_agents(Shares::of_machine(daemon_cfg)) else {
+        if host.systemd_run.is_some() {
+            for warning in relimit_archons(daemon_cfg) {
+                startup.warn(&warning)?;
+            }
+        }
         return Ok(());
     };
     startup.alarm_on_record("limits", &format!("agents run without CPU and memory limits, because {reason}"))

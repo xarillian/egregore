@@ -335,6 +335,9 @@ pub struct SliceMemory {
 }
 
 impl SliceMemory {
+    /// The memory of a slice that does not run. A slice that starts after this reading counts `oom` from zero.
+    pub const NOT_RUNNING: Self = Self { unreclaimable: 0, limit: None, oom: 0 };
+
     /// Returns whether the slice is at its memory limit: at least 90% of the limit is memory that the kernel cannot
     /// reclaim, or an allocation failed at the limit since the `previous` reading. A slice without a limit never is.
     #[must_use]
