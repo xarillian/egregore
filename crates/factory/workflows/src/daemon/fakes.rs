@@ -207,6 +207,9 @@ impl HarnessLauncher for CountingLauncher {
     fn kill_and_remove(&self, _: &str) -> Result<()> {
         Ok(())
     }
+    fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }

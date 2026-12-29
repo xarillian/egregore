@@ -78,6 +78,7 @@ Two conditions can carry the time at which the wait ends. `ci_repair_delay` give
 ## Where states appear
 
 - **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, `lints`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row.
+- **`issue_steps` and `step_changes` tables:** after each pass, the daemon records each issue's step and the party that its first condition waits on, and adds a row when the step differs from the last one. It skips a project whose issues, open or closed pull requests, or worktrees it could not read, since the step would be computed from part of them. It still records a merge of such a project when the pass read its open pull requests, because no later pass reads that merge. These tables are for metrics, and nothing reads them to decide work. See [[SQLite ledger]].
 - **Other rows:** a held message has the condition `message_held`. A write that the daemon put off because the branch moved has the condition `branch_moved`.
 - **`egregore status`:** the `In progress` section lists each issue past `queued` with its step and conditions. See [[status]].
 

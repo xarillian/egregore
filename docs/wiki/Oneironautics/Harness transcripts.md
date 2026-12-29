@@ -19,6 +19,18 @@ Each harness writes transcripts differently. The shared parsers live in `crates/
 
 No adapter keeps the agent's thinking.
 
+## Tool outcomes
+
+A `tool_result` event has the outcome that its harness reports for the call:
+
+| Harness | `failed` | `succeeded` |
+|---|---|---|
+| Claude Code | The result block has `is_error: true` | Any other result block |
+| pi | The record has `isError: true` | `isError: false` |
+| Antigravity | The step's status is `ERROR` or `INVALID`, or its command exits non-zero | The status is `DONE` |
+
+A result that gives neither has no outcome.
+
 ## Claude Code
 
 | Item | Value |

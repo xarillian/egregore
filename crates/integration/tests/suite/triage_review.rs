@@ -17,9 +17,9 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
-    DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord, PullRequestObservation,
+    DaemonPollingState, DigestSnapshot, FinishedTerminal, IssueId, LedgerStore, OverrideRecord, PullRequestObservation,
     PullRequestOrigin, RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StateStore, StatusVerdict,
-    TriageVerdict, TriageVerdictRecord, WaitObservation,
+    StepObservation, TriageVerdict, TriageVerdictRecord, UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1053,7 +1053,16 @@ fn unused_ledger_method() -> Error {
 }
 
 impl StateStore for VerdictLedger {
-    fn observe_agents(&self, _: &[AgentObservation], _: u64) -> Result<Vec<Change>, Error> {
+    fn observe_agents(&self, _: &[AgentObservation], _: &[FinishedTerminal], _: u64) -> Result<Vec<Change>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn open_run_terminals(&self) -> Result<Vec<String>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn observe_steps(&self, _: &RepoId, _: &[StepObservation], _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_usage_limit(&self, _: &UsageLimitObservation, _: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
     fn record_run_start(&self, _: &AgentObservation, _: u64) -> Result<Change, Error> {

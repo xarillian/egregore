@@ -17,8 +17,9 @@ use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
-    ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, Mergeability, OpenPullRequest,
-    PullRequestObservation, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict, UsageLimit, WaitObservation,
+    FinishedTerminal, ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
+    Mergeability, OpenPullRequest, PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StateStore,
+    StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation, WaitObservation,
 };
 use crate::triage::IssueTriageOutcome;
 
@@ -413,6 +414,36 @@ fn a_polling_stop_names_when_agents_can_start_and_its_end_gets_its_own_line() {
 }
 
 #[test]
+fn each_usage_limit_a_harness_reports_is_stored_with_only_the_reset_time_it_gave() {
+    // Setup
+    let aeon = |harness: Option<&str>| AeonPause {
+        terminal: "t-aeon".to_owned(),
+        harness: harness.map(str::to_owned),
+        limit: UsageLimit { notice: "Usage limit reached".to_owned(), resets_at: Some(1_800) },
+        rested_at: 100,
+    };
+    let (known, unknown) = (aeon(Some("claude")), aeon(None));
+    let refused =
+        |harness, cause| DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at: 7, reason: "no", cause };
+    let events = [
+        DaemonEvent::AeonPausedAtUsageLimit { pause: &known, cooldown_ends_at: 1_800 },
+        DaemonEvent::AeonPausedAtUsageLimit { pause: &unknown, cooldown_ends_at: 1_800 },
+        refused("pi", RefusalCause::UsageLimit),
+        refused("antigravity", RefusalCause::StartTimeout),
+        DaemonEvent::AeonModelRateLimited { harness: "codex", model: "fable", cooldown_ends_at: 7, reason: "429" },
+    ];
+    let (ledger, records) = (Ledger::default(), Records::default());
+    let daemon_log = StructuredDaemonLog::new(&records);
+
+    // Execute
+    events.iter().try_for_each(|event| LedgerLog::new(&ledger, &daemon_log, 100).record(event)).expect("record");
+
+    // Assert
+    let stored = |harness: &str, resets_at| UsageLimitObservation { harness: harness.to_owned(), resets_at };
+    assert_eq!(*ledger.limits.borrow(), [stored("claude", Some(1_800)), stored("pi", None), stored("codex", None)]);
+}
+
+#[test]
 fn a_limit_names_when_it_ends() {
     // Setup
     let pause = UsageLimitPause {
@@ -429,7 +460,12 @@ fn a_limit_names_when_it_ends() {
 
     // Execute
     let agent = line(&DaemonEvent::AgentPausedAtUsageLimit { pause: &pause, cooldown_ends_at: 7_000 });
-    let harness = line(&DaemonEvent::HarnessRateLimited { harness: "claude", cooldown_ends_at: 7, reason: "429" });
+    let harness = line(&DaemonEvent::HarnessRateLimited {
+        harness: "claude",
+        cooldown_ends_at: 7,
+        reason: "429",
+        cause: RefusalCause::UsageLimit,
+    });
     let model = line(&DaemonEvent::AeonModelRateLimited {
         harness: "claude",
         model: "fable",
@@ -582,11 +618,12 @@ fn a_spec_review_reads_as_its_outcome_and_the_reason_given() {
     );
 }
 
-/// A ledger that names one agent, and keeps changes unless it is broken.
+/// A ledger that names one agent, and keeps changes and usage limits unless it is broken.
 #[derive(Default)]
 struct Ledger {
     broken: bool,
     changes: RefCell<Vec<Change>>,
+    limits: RefCell<Vec<UsageLimitObservation>>,
 }
 
 impl Ledger {
@@ -601,8 +638,26 @@ impl Ledger {
 }
 
 impl StateStore for Ledger {
-    fn observe_agents(&self, _agents: &[AgentObservation], _at: u64) -> Result<Vec<Change>> {
+    fn observe_agents(
+        &self,
+        _agents: &[AgentObservation],
+        _finished: &[FinishedTerminal],
+        _at: u64,
+    ) -> Result<Vec<Change>> {
         Ok(Vec::new())
+    }
+
+    fn open_run_terminals(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn observe_steps(&self, _repo: &RepoId, _steps: &[StepObservation], _at: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn record_usage_limit(&self, limit: &UsageLimitObservation, _at: u64) -> Result<()> {
+        self.limits.borrow_mut().push(limit.clone());
+        Ok(())
     }
 
     fn record_run_start(&self, agent: &AgentObservation, _at: u64) -> Result<Change> {
