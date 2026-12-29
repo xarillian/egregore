@@ -73,7 +73,6 @@ impl SwarmHandle {
 
 #[cfg(test)]
 impl SwarmHandle {
-    /// Returns the handle of a daemon that runs no agent.
     pub(crate) fn idle() -> Self {
         Self {
             state: InMemorySwarmState::new(),

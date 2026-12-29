@@ -1111,7 +1111,6 @@ fn migrating_refuses_conflicting_demiurge_and_aeon_tables() {
     assert!(agents_err.contains("both [agents.demiurge] and [agents.aeon]"), "{agents_err}");
 }
 
-/// A machine config from before the first removal, with every key that one of them reads.
 const OLDEST_MACHINE: &str = r#"digest_hour = 6
 worktree_base_dir = "/worktrees"
 ci_repair_delay_minutes = 20
@@ -1166,7 +1165,6 @@ max_wakes_per_day = 9
 max_turn_secs = 60
 "#;
 
-/// A manifest from before the first removal, with every key that one of them reads.
 const OLDEST_MANIFEST: &str = r#"[tracker]
 project = "acme/1"
 assignee = "@daemon"
