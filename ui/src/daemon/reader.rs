@@ -17,6 +17,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
     io::ErrorKind,
+    ops::ControlFlow,
     time::Duration,
 };
 use tokio::{sync::watch, task::LocalSet};
@@ -84,13 +85,21 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>) {
         if silent.is_some() {
             specs.clear();
         }
-        tokio::select! {
-            changed = wanted.changed() => if changed.is_err() {
-                return;
-            },
-            () = tokio::time::sleep(READ_EVERY) => {}
+        if let ControlFlow::Break(()) = next_round(&mut wanted).await {
+            return;
         }
     }
+}
+
+/// Waits [`READ_EVERY`], or until the asked keys change. Breaks once nothing asks any more.
+async fn next_round(wanted: &mut watch::Receiver<BTreeSet<Key>>) -> ControlFlow<()> {
+    tokio::select! {
+        changed = wanted.changed() => if changed.is_err() {
+            return ControlFlow::Break(());
+        },
+        () = tokio::time::sleep(READ_EVERY) => {}
+    }
+    ControlFlow::Continue(())
 }
 
 /// Reads the work and graphs that loaded mods ask for, again after [`READ_EVERY`] or when the asked keys change. It
@@ -112,11 +121,8 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
             silent = unanswered(&read);
             sent.publish(key, read);
         }
-        tokio::select! {
-            changed = wanted.changed() => if changed.is_err() {
-                return;
-            },
-            () = tokio::time::sleep(READ_EVERY) => {}
+        if let ControlFlow::Break(()) = next_round(&mut wanted).await {
+            return;
         }
     }
 }
