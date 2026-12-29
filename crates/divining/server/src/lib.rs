@@ -667,7 +667,7 @@ mod tests {
         let local = LocalSet::new();
 
         // Execute
-        let (search_len, reply_body, saved_rev, latest_body, revised_rev, verdict_ok) = local
+        let (search_len, reply_body, saved_rev, fetched_body, latest_body, revised_rev, verdict_ok) = local
             .run_until(async {
                 let server = spawn_divining_uds_server(&sock, handle.clone(), unopened(&handle)).expect("spawn server");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
@@ -792,7 +792,8 @@ mod tests {
                     hits.len(),
                     reply.body,
                     saved.revision,
-                    fetched_spec.map(|s| s.body).unwrap_or(latest.body),
+                    fetched_spec.map(|spec| spec.body),
+                    latest.body,
                     revised.revision,
                     verdict.verdict == VerdictKind::Approve,
                 )
@@ -803,6 +804,7 @@ mod tests {
         assert_eq!(search_len, 1);
         assert_eq!(reply_body, "Ack reply");
         assert_eq!(saved_rev, 1);
+        assert_eq!(fetched_body.as_deref(), Some("# Spec v1"));
         assert_eq!(latest_body, "# Spec v1");
         assert_eq!(revised_rev, 2);
         assert!(verdict_ok);
