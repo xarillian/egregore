@@ -310,7 +310,6 @@ impl ForgejoAdapter {
         Ok(matches!(permission.permission.as_str(), "write" | "admin" | "owner"))
     }
 
-    /// Returns the newest status named `context` on `sha`.
     /// Reads the statuses of every context on `sha`.
     fn head_statuses(&self, sha: &str) -> Result<Vec<ForgejoCommitStatus>> {
         let path = format!("{}/commits/{sha}/status", self.encoded_repo());
