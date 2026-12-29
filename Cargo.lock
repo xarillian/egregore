@@ -618,6 +618,7 @@ dependencies = [
  "egregore-divining-store",
  "egregore-ipc",
  "egregore-test-support",
+ "rusqlite",
  "tokio",
 ]
 
