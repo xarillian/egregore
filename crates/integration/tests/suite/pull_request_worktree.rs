@@ -137,3 +137,37 @@ fn a_worktree_whose_directory_was_deleted_is_not_listed_and_opens_again() -> Tes
     assert_eq!(LocalWorktreeManager.list_managed(&pushed.repo.path)?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn a_local_branch_ahead_of_the_pushed_head_is_refused_and_keeps_its_commit() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-ahead")?;
+    pushed.repo.git(&["checkout", "--quiet", "feature/x"])?;
+    let unpushed = commit_on(&pushed.repo, "feature/x", "local.txt", "never pushed\n")?;
+    pushed.repo.git(&["checkout", "--quiet", "main"])?;
+
+    // Execute
+    let refused = pushed.open().expect_err("a branch with unpushed commits is refused");
+
+    // Assert
+    assert!(refused.to_string().contains("has unpushed commits"), "{refused}");
+    assert!(!pushed.repo.path.join(".agents/worktrees/pr-7").exists());
+    assert_eq!(pushed.repo.git(&["rev-parse", "feature/x"])?, unpushed);
+    Ok(())
+}
+
+#[test]
+fn a_branch_opens_for_its_pull_request_after_the_directory_of_its_issue_worktree_was_deleted() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-issue-deleted")?;
+    let issue = pushed.repo.path.join(".agents/worktrees/issue-7");
+    pushed.repo.git(&["worktree", "add", "--quiet", &issue.display().to_string(), "feature/x"])?;
+    std::fs::remove_dir_all(&issue)?;
+
+    // Execute
+    let opened = pushed.open()?;
+
+    // Assert
+    assert_eq!(git_in(&opened, &["rev-parse", "HEAD"])?, pushed.head);
+    Ok(())
+}
