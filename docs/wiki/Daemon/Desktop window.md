@@ -26,7 +26,7 @@ The `egregore` layout's sidebar holds search, the pages, the spaces and the runn
 - **Pages.** A mod adds one with `page` in its `mod.json`, and it appears only while the mod's folder exists. `page.open` shows it in a tab.
 - **Search.** `ctrl-shift-p` finds pages, spaces, agents and commands.
 - **Agents.** Each row names an agent's work from its terminal's `egregore.stage` label and `egregore.issue` or `egregore.pull_request`, such as `impl-528`. The aeon comes first. The daemon has no row, and a helper has one only while it is blocked.
-- **Banner.** The pane of the terminal labelled `egregore.role=aeon` carries the name of egregore. It is hidden in a window 860 px wide or narrower. Its yellow band shows while the daemon runs, and its red band while a page has a count.
+- **Banner.** The pane of the terminal labelled `egregore.role=aeon` carries the name of egregore. It is hidden in a window 860 px wide or narrower. Its yellow band shows while the daemon polls, and its red band while a page has a count.
 
 The layout the window had before is `egregore-classic`, "Classic" in Settings > Look. A layout file the operator edited stays on screen under `<name>-edited`.
 

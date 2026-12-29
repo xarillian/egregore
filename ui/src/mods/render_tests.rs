@@ -184,10 +184,13 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     values
 }
 
-/// The `egregore` module of the mods that list the fixture's pages.
-fn pages_module(values: &BTreeMap<String, Value>) -> HostModule {
+/// The `egregore` module of the shipped mods: the fixture's pages, and a daemon that polls.
+fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
     let pages = values["pages"].clone();
-    HostModule::new("egregore").function("pages", move |_| Ok(to_host(&pages)))
+    let daemon = json!({ "running": true, "error": null, "polling": "polling" });
+    HostModule::new("egregore")
+        .function("pages", move |_| Ok(to_host(&pages)))
+        .function("daemon", move |_| Ok(to_host(&daemon)))
 }
 
 fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
@@ -640,7 +643,7 @@ fn describe_with_values(
     let policy = Policy::new()
         .with_storage_path(staged.0.join(format!("store-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
-        .with_host_module(pages_module(&values))?
+        .with_host_module(egregore_module(&values))?
         .with_host_module(module(values, calls.clone()))?;
     let runtime = ShellRuntime::new_isolated()?;
     let root = setup.map(|s| staged.wrapper(entry, s)).unwrap_or_else(|| staged.0.join(entry));
@@ -1559,7 +1562,7 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
     let policy = Policy::new()
         .with_storage_path(staged.0.join("store-palette.json"))
         .with_capabilities(capabilities_at(home, staged.0.clone(), true))
-        .with_host_module(pages_module(&values))
+        .with_host_module(egregore_module(&values))
         .unwrap()
         .with_host_module(module(values, calls.clone()))
         .unwrap();
