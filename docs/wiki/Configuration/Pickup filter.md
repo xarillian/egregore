@@ -67,7 +67,7 @@ GitHub resolves `@daemon` to a login once per adapter, through the forge's authe
 
 On Linear, a triage pass assigns an unassigned issue to the credentials' user only when the manifest sets `assignee` itself and lists both `"@daemon"` and `"@none"`. Under the default nobody is assigned.
 
-To check issues for a repair, the GitLab query names them with `iids[]`, and the Linear filter with `number.in`. GitHub search has no qualifier for an issue number, so the daemon reads the pages of one search per assignee until it has found every issue it asks about. GitHub search returns at most 1,000 results, and an issue that changed moments ago can be missing from them until a later pass.
+To check issues for a repair, the GitLab query names them with `iids[]`, and the Linear filter with `number.in`. GitHub search has no qualifier for an issue number, so the daemon reads the pages of one search per assignee until it has found every issue it asks about. GitHub search returns at most 1,000 results, and an issue that changed moments ago can be missing from them until a later pass. An issue past the first 1,000 results counts as outside the filter, so its pull request gets no repair.
 
 Each listing call returns at most 100 issues. GitHub makes one search for claimed issues and one for each assignee and status pair. GitLab makes one call for each unclaimed stage label, assignee and priority, plus one for the claimed label.
 

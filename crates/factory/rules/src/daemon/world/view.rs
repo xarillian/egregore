@@ -365,12 +365,14 @@ impl<'a> WorldView<'a> {
     }
 
     /// Returns whether an open pull request in `repo` other than `pr` carries `fingerprint` in its body. Unread pull
-    /// requests may.
+    /// requests may. One from a fork never counts, or anyone could copy a marker and stop the work on `pr`.
     pub(crate) fn is_marked_elsewhere(&self, repo: &RepoId, pr: &OpenPullRequest, fingerprint: &Fingerprint) -> bool {
         let open_prs = self.project(repo).and_then(|project| project.open_prs.as_ref());
         open_prs.is_none_or(|open_prs| {
             open_prs.iter().any(|other| {
-                other.number != pr.number && Fingerprint::in_body(&other.body).as_ref() == Some(fingerprint)
+                other.number != pr.number
+                    && other.origin == PullRequestOrigin::SameRepository
+                    && Fingerprint::in_body(&other.body).as_ref() == Some(fingerprint)
             })
         })
     }

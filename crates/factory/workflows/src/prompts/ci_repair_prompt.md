@@ -1,6 +1,6 @@
 # Repair Failed CI on PR #{{pr_number}} ({{repo}})
 
-You are in `{{worktree}}` on branch `{{branch}}` (`{{head_sha}}`).
+You are in `{{worktree}}` on branch `{{branch}}`. The pull request's pushed head is `{{head_sha}}`. If `git log` does not show that commit, someone pushed after this worktree opened: run `git pull --ff-only` before you change anything.
 {{failure}}
 
 {{inspect}}, fix the root cause on branch `{{branch}}`, verify locally, and push commits to update PR #{{pr_number}}. Do not open a duplicate pull request.
