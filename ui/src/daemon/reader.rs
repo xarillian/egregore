@@ -103,10 +103,11 @@ async fn read_state(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                 sent.publish(Key::State, Ok(state(&agents)));
                 if stopped {
                     let counted = swarm.call(async |client| rpc_swarm_snapshot(&client).await).await;
-                    if let Ok(snapshot) = &counted {
-                        agents = snapshot.agents.clone();
+                    // Keep the last counts without an answer. The next read of the state reports a daemon that is gone.
+                    if let Ok(snapshot) = counted {
+                        agents = snapshot.agents;
+                        sent.publish(Key::State, Ok(state(&agents)));
                     }
-                    sent.publish(Key::State, counted.map(|_| state(&agents)));
                 }
             }
             Err(failure) => sent.publish(Key::State, Err(failure)),

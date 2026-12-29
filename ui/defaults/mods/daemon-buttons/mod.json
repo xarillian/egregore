@@ -1,9 +1,4 @@
 {
   "place": "none",
-  "title": "Daemon buttons",
-  "palette": [
-    { "title": "Stop the daemon and ask all agents to stop", "command": "daemon-buttons.stop", "group": "Daemon" },
-    { "title": "Start the daemon", "command": "daemon-buttons.play", "group": "Daemon", "words": "play resume" },
-    { "title": "Pause the daemon", "command": "daemon-buttons.pause", "group": "Daemon" }
-  ]
+  "title": "Daemon buttons"
 }

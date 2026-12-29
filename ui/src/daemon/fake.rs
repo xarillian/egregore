@@ -250,6 +250,9 @@ impl sc::daemon_control::Server for Server {
             answers.polling_undo.take_if(|undo| undo.waits());
             return Ok(());
         }
+        if to == DaemonPollingState::Polling && answers.polling_undo.is_some_and(|undo| undo.waits()) {
+            return Ok(());
+        }
         let id = answers.asked.iter().filter(|asked| asked.starts_with("change_polling")).count();
         let id = u64::try_from(id).unwrap();
         let undo_ms = answers.polling_undo_ms.unwrap_or(3_600_000);
