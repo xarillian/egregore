@@ -21,7 +21,7 @@ On GitHub, for a project on `"ci"`, the daemon's merge queue and verdict hand-ov
 3. `[defaults.review] runs` in the [[Machine config#Defaults for every project|machine config]].
 4. `"daemon"`.
 
-`egregore diagnose` prints the result, and what decided it, as the `review-runs` check. The daemon reads the setting before each pass, so adding or removing the workflow file changes it without a restart.
+The `review-runs` check of `egregore diagnose` prints where review triage runs. `egregore config show` prints what decided it. The daemon reads the setting before each pass, so adding or removing the workflow file changes it without a restart.
 
 | | `"daemon"` | `"ci"` |
 |---|---|---|
