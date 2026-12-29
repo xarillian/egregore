@@ -878,7 +878,7 @@
         },
         "snags": {
           "additionalProperties": false,
-          "description": "Where `egregore snag` files issues met in a repository.",
+          "description": "Where `egregore snag` files issues met in this repository.",
           "properties": {
             "project": {
               "description": "Linear project, by name, that snags go to when `target` is `linear`.",

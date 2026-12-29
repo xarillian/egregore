@@ -21,8 +21,17 @@ pub(crate) fn manifest_schema(generator: &mut schemars::SchemaGenerator) -> sche
     generator.root_schema_for::<RawProjectConfig>()
 }
 
+/// Returns the schema of the machine config's `[defaults]`: the manifest's, without what belongs to one project.
+pub(crate) fn defaults_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = RawProjectConfig::json_schema(generator);
+    if let Some(properties) = schema.get_mut("properties").and_then(serde_json::Value::as_object_mut) {
+        properties.retain(|name, _| super::defaults::refusal(name).is_none());
+    }
+    schema
+}
+
 /// A repository's project manifest, `.agents/egregore.toml`.
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawProjectConfig {
     /// Branch that pull requests target and agents branch from.
@@ -64,40 +73,6 @@ struct RawProjectConfig {
     agents: AgentsConfig,
     /// Which issues the daemon may pick up. `egregore daemon run` refuses a project without it.
     pickup: Option<RawPickupConfig>,
-}
-
-/// The manifest tables `[defaults]` of the machine config accepts. Each key comes from the project's manifest, then from
-/// here, then from egregore. Review triage never reads them.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DefaultTables {
-    /// Where the repository and its pull requests live.
-    forge: Option<RawForgeConfig>,
-    /// The classifier that triages issues and pull requests.
-    classifier: Option<RawClassifierConfig>,
-    /// Review triage, merging, and the review passes agents run.
-    review: Option<RawReviewConfig>,
-    /// How the decision model judges `.agents/lints/`.
-    lint: Option<RawLintConfig>,
-    /// How agent worktrees share build output, and what the daemon runs before it removes one.
-    worktree: Option<RawWorktreeConfig>,
-    /// The triage workflow and what a failed issue verdict does.
-    triage: Option<RawTriageConfig>,
-    /// Where `egregore snag` files issues met in a repository.
-    snags: Option<RawSnagsConfig>,
-    /// The spec stage that runs before an implementing agent starts.
-    spec: Option<RawSpecConfig>,
-    /// When and how often the daemon repairs failed CI.
-    ci: Option<RawCiConfig>,
-    /// What the dependency graph from `egregore graph` shows.
-    graph: Option<RawGraphConfig>,
-}
-
-impl From<DefaultTables> for RawProjectConfig {
-    fn from(tables: DefaultTables) -> Self {
-        let DefaultTables { forge, classifier, review, lint, worktree, triage, snags, spec, ci, graph } = tables;
-        Self { forge, classifier, review, lint, worktree, triage, snags, spec, ci, graph, ..Self::default() }
-    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -336,18 +311,14 @@ impl ProjectConfig {
     /// Returns [`Error::Config`] when the manifest fails to parse on its own. Defaults never repair an invalid manifest,
     /// since CI reads it without them.
     pub fn layered(toml_str: &str, defaults: &ManifestDefaults) -> Result<Self> {
-        let alone = Self::parse(toml_str)?;
-        if defaults.is_empty() {
-            return Ok(alone);
-        }
+        Self::parse(toml_str)?;
         let manifest: toml::Table = toml::from_str(toml_str).map_err(|err| invalid_manifest(&err))?;
         Self::from_raw(reparsed(&defaults.under(manifest))?)
     }
 
     /// Checks `tables`, those of `[defaults]`, by the manifest's own rules.
     pub(super) fn check_defaults(tables: &toml::Table) -> Result<()> {
-        let tables: DefaultTables = reparsed(tables)?;
-        Self::from_raw(tables.into()).map(drop)
+        Self::from_raw(reparsed(tables)?).map(drop)
     }
 
     /// Loads `.agents/egregore.toml` from `repo_path`, or returns default configuration when the manifest is absent.
