@@ -381,9 +381,9 @@ mod tests {
 
     use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_domain::{
-        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, MessageId, NewAttachment, NewReply,
-        NewSpec, NewThread, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadStatus, Urgency,
-        VerdictKind,
+        AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, HeldAction, HeldState, MessageId, NewAttachment,
+        NewEngagementEvent, NewReply, NewSpec, NewThread, NewVerdict, ReactionKind, ReactionTarget, RequestedFile,
+        ThreadDetail, ThreadStatus, Urgency, VerdictKind,
     };
     use proptest::prelude::*;
     use proptest::sample::Index;
@@ -507,6 +507,91 @@ mod tests {
 
         // Assert
         assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&(PERIOD.now_ms / 1000)));
+    }
+
+    #[test]
+    fn a_thread_the_operator_opens_during_the_undo_time_stays_read_from_then_once_the_answer_is_applied() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request()).summary.id;
+        let held = store.hold(&reply(&thread, "Yes"), PERIOD).expect("hold");
+        let opened_at = PERIOD.now_ms / 1000 + 3;
+        let opened = NewEngagementEvent {
+            kind: EngagementKind::ThreadOpened,
+            thread_id: Some(thread.clone()),
+            board_id: None,
+            dwell_ms: 0,
+            metadata_json: "{}".to_owned(),
+            created_at: opened_at,
+        };
+        store.record_engagement(&[opened]).expect("open");
+
+        // Execute
+        store.apply_held(held, PERIOD.now_ms + PERIOD.undo_ms).expect("apply");
+
+        // Assert
+        assert_eq!(store.operator_reads().expect("reads").get(&thread), Some(&opened_at));
+    }
+
+    #[test]
+    fn an_applied_answer_is_dated_in_seconds_at_the_time_it_was_applied() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request());
+        let answers = [reply(&thread.summary.id, "Yes"), verdict(&thread.attachments[0].id, VerdictKind::Approve)];
+        let held = answers.map(|answer| store.hold(&answer, PERIOD).expect("hold"));
+
+        // Execute
+        for id in held {
+            store.apply_held(id, 20_000_500).expect("apply");
+        }
+
+        // Assert
+        let detail = board_of(&store, &thread.summary.id).0;
+        let resolved_at = detail.attachments[0].verdict.as_ref().map(|verdict| verdict.resolved_at);
+        assert_eq!((detail.messages[0].created_at, resolved_at), (20_000, Some(20_000)));
+    }
+
+    #[test]
+    fn an_answer_to_an_attachment_that_got_a_verdict_during_the_undo_time_is_not_applied_and_says_why() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request());
+        let attachment = &thread.attachments[0].id;
+        let id = store.hold(&verdict(attachment, VerdictKind::Approve), PERIOD).expect("hold");
+        let elsewhere = NewVerdict::by_operator(attachment.clone(), VerdictKind::Refuse, 10_003);
+        let given = store.submit_verdict(&elsewhere).expect("verdict");
+
+        // Execute
+        let applied = store.apply_held(id, 20_000_000).expect("apply");
+        let held = store.held_answers().expect("held");
+        let again = store.send_again(id, PERIOD);
+
+        // Assert
+        let reason = format!("attachment `{attachment}` already has a verdict");
+        assert_eq!(applied, Application::Refused { thread_id: thread.summary.id.clone(), reason: reason.clone() });
+        assert_eq!((held[0].state, &held[0].reason), (HeldState::NotApplied, &reason));
+        assert!(again.is_err());
+        assert_eq!(board_of(&store, &thread.summary.id).0.attachments[0].verdict, Some(given));
+    }
+
+    #[test]
+    fn the_waiting_ids_are_those_of_waiting_answers_only_in_the_order_their_undo_times_end() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, file_request()).summary.id;
+        store.hold(&reply(&thread, "Not applied"), PERIOD).expect("hold");
+        store.mark_not_applied("restarted").expect("mark");
+        let pin = HeldAction::Reaction { target: ReactionTarget::Thread(thread.clone()), reaction: ReactionKind::Pin };
+        store.hold(&pin, PERIOD).expect("pin");
+        let last = store.hold(&reply(&thread, "Last"), PERIOD).expect("hold");
+        let first = store.hold(&reply(&thread, "First"), UndoPeriod { undo_ms: 5_000, ..PERIOD }).expect("hold");
+
+        // Execute
+        let waiting = store.waiting_ids().expect("waiting");
+
+        // Assert
+        assert_eq!(waiting, [first, last]);
     }
 
     #[test]
