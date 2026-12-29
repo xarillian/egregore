@@ -511,6 +511,7 @@ fn pull_request_line(pr: &OpenPullRequest) -> String {
 mod tests {
     use std::path::PathBuf;
 
+    use egregore_contracts::ContextLimit;
     use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
     use egregore_factory_rules::daemon::slots::{HarnessSlots, RoleSlots};
     use egregore_factory_rules::daemon::{
@@ -661,6 +662,7 @@ mod tests {
                     model: "opus".to_owned(),
                     effort: "high".to_owned(),
                     mode: None,
+                    context_limit: ContextLimit::Default,
                     daytime_slots: 1,
                     nighttime_slots: 1,
                     implicit: false,

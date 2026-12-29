@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::support::TestResult;
 use crate::support::{PlainBuilder, TempRepo, aeon_spec, create_executable_script};
 use egregore_config::share::{CpuShare, MemoryShare};
+use egregore_contracts::ContextLimit;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
@@ -82,6 +83,7 @@ impl Lab {
             harness: "claude".to_owned(),
             model: String::new(),
             effort: String::new(),
+            context_limit: ContextLimit::Default,
             work: AgentWork::Implement(IssueId::GitHub(421)).to_work_ref(),
             worktree: self.dir.path.clone(),
             branch: "main".to_owned(),
