@@ -227,8 +227,7 @@ pub struct ProjectWorld {
     /// The Egregore workflow runs that finished as failed, newest first.
     pub failed_runs: Observed<Vec<FailedTriageRun>>,
     /// `Review triage` verdicts by pull request number, from the forge in CI and from the ledger in the daemon, read only
-    /// on heads whose ready agent may not
-    /// have heard the verdict, and `Skipped` otherwise.
+    /// on heads whose ready agent may not have heard the verdict, and `Skipped` otherwise.
     pub triage_statuses: Observed<BTreeMap<u64, CommitStatus>>,
     /// What the forge shows of each open pull request's head, by number, where review triage runs in the daemon.
     pub head_reviews: Observed<BTreeMap<u64, HeadReview>>,
