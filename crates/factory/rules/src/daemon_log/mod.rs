@@ -192,6 +192,12 @@ pub enum DaemonEvent<'a> {
         outcome: &'a IssueTriageOutcome,
         on_fail: TriageOnFail,
     },
+    /// The daemon judged a pull request head and stored the verdict.
+    ReviewJudged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        verdict: &'a StatusVerdict,
+    },
     ProjectPaused {
         repo: &'a RepoId,
         failed_run_url: &'a str,

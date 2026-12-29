@@ -3,7 +3,6 @@
 //! An agent cannot see that itself, because a servitor's sandbox mounts no `/sys`, so the running daemon reads the
 //! scopes' `memory.events` for it.
 
-use std::io::{self, Write as _};
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,7 +12,6 @@ use egregore_contracts::{
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
-use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog as _, StructuredDaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::LedgerStore as _;
 use egregore_swarm_core::{MailboxPriority, PeerRole};
@@ -22,6 +20,7 @@ use egregore_swarm_runtime::agent_slice::{Agent, StoppedProcesses};
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 
 use crate::live_machine::Live;
+use crate::repeated_failure::log_new_failure;
 
 /// How often the running daemon looks for stopped processes. A scope's count ends with the scope, so a longer interval
 /// would miss more of them.
@@ -106,12 +105,8 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
             if !keep_running() {
                 return;
             }
-            let error = stopped().and_then(|stopped| self.round(&stopped, now())).err();
-            let failure = error.as_ref().map(ToString::to_string);
-            if let Some(error) = error.as_ref().filter(|_| failure != failing) {
-                self.report(error);
-            }
-            failing = failure;
+            let told = stopped().and_then(|stopped| self.round(&stopped, now()));
+            log_new_failure(self.log, "tell agents about stopped processes", &told, &mut failing);
         }
     }
 
@@ -199,13 +194,6 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryStopWatcher<'a, L, G> {
 
     fn log_told(&self, sentence: String) -> Result<()> {
         self.log.emit(&LogRecord::sentence(LogTone::Warning, "memory-stop", sentence))
-    }
-
-    fn report(&self, error: &Error) {
-        let event = DaemonEvent::CallFailed { repo: None, call: "tell agents about stopped processes", error };
-        if let Err(err) = StructuredDaemonLog::new(self.log).record(&event) {
-            drop(writeln!(io::stderr().lock(), "Daemon log write failed: {err}"));
-        }
     }
 }
 

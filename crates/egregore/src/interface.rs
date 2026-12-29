@@ -30,7 +30,7 @@ use egregore_divining_domain::{
 use egregore_divining_rank::RankedThread;
 use egregore_divining_server::{HeldAnswers, HeldFailure, StoreHandle, spawn_divining_uds_server};
 use egregore_divining_store::DiviningStore;
-use egregore_factory_graph::{GraphRegistry, spawn_factory_uds_server};
+use egregore_factory_graph::{CallerViewers, GraphRegistry, spawn_factory_uds_server};
 use egregore_factory_rules::aeon::InterfaceMode;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
@@ -47,6 +47,7 @@ use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server, spawn_swarm_uds_server};
+use oneironautics::usage::RoleOutput;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, LocalSet};
@@ -59,6 +60,7 @@ use crate::live_machine::Live;
 use crate::needed_secrets::SecretNeed;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::rpc::{call, call_if_live};
+use crate::usage_viewer::{UsageSources, usage_viewer_client};
 use crate::wiring::{daemon_config_path, now_epoch_secs};
 use crate::work_viewer::{WorkSources, work_viewer_client};
 
@@ -107,6 +109,14 @@ impl RpcSockets {
 /// A subsystem's answer to the interface, or why it could not give one, as the interface shows it.
 type Answer<T> = std::result::Result<T, String>;
 
+/// What the daemon last read, for the viewers that `factory.sock` hands out.
+pub(crate) struct FactoryReadings {
+    pub(crate) graphs: GraphRegistry,
+    pub(crate) work: WorkRegistry,
+    /// What each role wrote in the last week.
+    pub(crate) output: Live<Vec<RoleOutput>>,
+}
+
 /// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, and `factory.sock`,
 /// plus the board's timed work.
 pub(crate) struct DaemonRpcHost {
@@ -128,8 +138,7 @@ impl DaemonRpcHost {
         issue_config: Live<DaemonConfig>,
         bridge: Live<Option<OperatorBridge>>,
         swarm: SwarmHandle,
-        graphs: GraphRegistry,
-        work: WorkRegistry,
+        readings: FactoryReadings,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
         let sockets = RpcSockets::in_runtime_dir()?;
@@ -142,6 +151,8 @@ impl DaemonRpcHost {
             Arc::clone(&swarm.list_terminals),
             Arc::<FaceLog>::clone(log),
         ));
+        let FactoryReadings { graphs, work, output } = readings;
+        let usage = UsageSources { config: issue_config.clone(), state: swarm.state.clone(), output };
         let work = WorkSources {
             registry: work,
             state: swarm.state.clone(),
@@ -156,6 +167,7 @@ impl DaemonRpcHost {
             swarm,
             graphs,
             work,
+            usage,
             mint_requests,
             log: Arc::clone(log),
         };
@@ -204,6 +216,7 @@ struct RpcThread {
     swarm: SwarmHandle,
     graphs: GraphRegistry,
     work: WorkSources,
+    usage: UsageSources,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
 }
@@ -221,10 +234,16 @@ impl RpcThread {
         };
         LocalSet::new().block_on(&rt, async move {
             let held = held_answers(self.divining.clone(), self.config.clone(), Arc::clone(&self.log));
-            let services = AgentServices { store: self.divining.clone(), desks: self.desks, config: self.config };
+            let services = AgentServices {
+                store: self.divining.clone(),
+                desks: self.desks,
+                config: self.config,
+                state: self.swarm.state.clone(),
+            };
             let workers = Workers::spawn(services, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
-            let factory = (self.graphs, self.work);
+            let viewers = CallerViewers { work: work_viewer_client(self.work), usage: usage_viewer_client(self.usage) };
+            let factory = (self.graphs, viewers);
             let bound = servers.bind(&self.sockets, self.divining, held.clone(), self.swarm, factory);
             if bound.is_ok() {
                 // The bound `divining.sock` shows that no other daemon runs, so what waits is left by one that is gone.
@@ -272,12 +291,12 @@ impl Servers {
         divining: StoreHandle,
         held: HeldAnswers,
         swarm: SwarmHandle,
-        (graphs, work): (GraphRegistry, WorkSources),
+        (graphs, viewers): (GraphRegistry, CallerViewers),
     ) -> Result<()> {
         self.0.push(spawn_divining_uds_server(&sockets.divining, divining, held)?);
         self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm.clone())?);
         self.0.push(spawn_agent_swarm_uds_server(&sockets.aeon_swarm, swarm, AgentSwarmIdentity::aeon())?);
-        self.0.push(spawn_factory_uds_server(&sockets.factory, graphs, work_viewer_client(work))?);
+        self.0.push(spawn_factory_uds_server(&sockets.factory, graphs, viewers)?);
         Ok(())
     }
 

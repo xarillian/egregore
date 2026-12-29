@@ -656,7 +656,6 @@ dependencies = [
  "egregore-contracts",
  "egregore-factory-rules",
  "egregore-test-support",
- "jiff",
  "proptest",
  "ring",
  "serde",
@@ -732,6 +731,7 @@ dependencies = [
  "egregore-harness-core",
  "egregore-harness-env",
  "egregore-test-support",
+ "proptest",
  "serde_json",
 ]
 

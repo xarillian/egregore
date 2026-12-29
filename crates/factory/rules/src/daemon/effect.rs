@@ -6,15 +6,16 @@ use crate::config::MergeMethod;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
-use crate::daemon::reconciler::{BoardMail, VerdictNotice, format_verdict_message};
+use crate::daemon::reconciler::{BoardMail, JudgementCause, VerdictNotice, format_verdict_message};
 use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause, stall_key};
+use crate::daemon::world::HoldRelease;
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
     Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId,
-    SpecRuling, Stage,
+    SpecRuling, Stage, StatusVerdict,
 };
 use crate::template::fill;
 
@@ -59,6 +60,10 @@ pub enum EffectKind {
     Repair,
     /// A pull request closed unmerged and returned its issue to implementation, counted per pull request.
     Return,
+    /// The daemon judged a pull request head, or last failed to.
+    ReviewJudgement,
+    /// The daemon logged why it could not post a review verdict it stored.
+    ReviewPost,
     /// The daemon asked an aeon to review an issue's submitted spec.
     SpecReviewRequest,
     /// A denied spec went back to a spec agent.
@@ -393,6 +398,18 @@ pub enum Effect {
     DispatchTriage {
         pr_number: u64,
         head_sha: String,
+    },
+    /// Runs review triage on a pull request head on this machine, stores its verdict, and posts it.
+    JudgeReview {
+        pr_number: u64,
+        head_sha: String,
+        cause: JudgementCause,
+    },
+    /// Posts the stored review verdict on a head where the forge shows another one, or none.
+    PostReviewVerdict {
+        pr_number: u64,
+        head_sha: String,
+        verdict: StatusVerdict,
     },
     RecordPause {
         failed_run_url: String,
@@ -786,6 +803,27 @@ impl Intent {
         Self { repo, key: Some(key), effect: Effect::DispatchTriage { pr_number, head_sha } }
     }
 
+    /// Constructs the intent judging `pr_number`'s head, keyed by that head and what released a hold on it, so the
+    /// decision model answers once about a head.
+    #[must_use]
+    pub fn judge_review(repo: RepoId, pr_number: u64, head_sha: String, cause: JudgementCause) -> Self {
+        let event = match cause {
+            JudgementCause::CiPassed => head_sha.clone(),
+            JudgementCause::Released(HoldRelease::Approved) => format!("{head_sha} approved"),
+            JudgementCause::Released(HoldRelease::Labelled) => format!("{head_sha} labelled"),
+        };
+        let key = EffectKey { kind: EffectKind::ReviewJudgement, subject: pr_subject(&repo, pr_number), event };
+        Self { repo, key: Some(key), effect: Effect::JudgeReview { pr_number, head_sha, cause } }
+    }
+
+    /// Constructs the unkeyed intent posting `verdict` on `pr_number`'s head.
+    ///
+    /// It carries no key because the post ends it: the next pass reads the status back. A failed post is tried again.
+    #[must_use]
+    pub fn post_review_verdict(repo: RepoId, pr_number: u64, head_sha: String, verdict: StatusVerdict) -> Self {
+        Self { repo, key: None, effect: Effect::PostReviewVerdict { pr_number, head_sha, verdict } }
+    }
+
     /// Constructs the unkeyed intent triaging the offered issue `issue_id`.
     ///
     /// It carries no key because triage moves the issue on: a pass claims an issue that passes, and a failing one leaves
@@ -824,6 +862,26 @@ pub fn triage_run_key(repo: &RepoId, run_id: u64) -> EffectKey {
 #[must_use]
 pub fn triage_runs_unsupported_key(repo: &RepoId) -> EffectKey {
     EffectKey { kind: EffectKind::TriageRun, subject: repo.to_string(), event: "unsupported".to_owned() }
+}
+
+/// Returns the key recording when the daemon last failed to judge `head_sha`.
+#[must_use]
+pub fn failed_judgement_key(repo: &RepoId, pr_number: u64, head_sha: &str) -> EffectKey {
+    EffectKey {
+        kind: EffectKind::ReviewJudgement,
+        subject: pr_subject(repo, pr_number),
+        event: format!("{head_sha} failed"),
+    }
+}
+
+/// Returns the key recording that the daemon logged `reason`, why it could not post the review verdict on `head_sha`.
+#[must_use]
+pub fn failed_review_post_key(repo: &RepoId, pr_number: u64, head_sha: &str, reason: &str) -> EffectKey {
+    EffectKey {
+        kind: EffectKind::ReviewPost,
+        subject: pr_subject(repo, pr_number),
+        event: format!("{head_sha}: {reason}"),
+    }
 }
 
 /// Formats `repo` and `issue_id` as the ledger subject string for issue-scoped effects.
@@ -1039,6 +1097,7 @@ mod tests {
 
     #[test]
     fn a_spec_review_request_names_the_issue_and_the_commands_take_its_bare_number() {
+        // Setup
         let request = SpecReviewRequest {
             repo: RepoId::parse("acme/app").expect("repo"),
             issue_id: IssueId::GitHub(21),
@@ -1048,14 +1107,20 @@ mod tests {
             aeon: "t-aeon".to_owned(),
         };
 
+        // Execute
         let message = MessagePurpose::SpecReview(Box::new(request)).message();
 
+        // Assert
+        assert!(!message.contains('\n'), "{message}");
         assert_eq!(
             message,
             "Spec submitted for acme/app #21 (Add a {{title}} flag, episode 2). No implementing agent starts until it is \
-             approved. Check the spec against the acceptance criteria and Decided section, then run \
-             `egregore spec review 21 --approve`, `egregore spec review 21 --revise <file>`, or \
-             `egregore spec review 21 --deny \"<reason>\"`. When the operator should rule on it, run \
+             approved. Follow your Spec review duty: check the spec against the acceptance criteria and Decided \
+             section, the design documents of acme/app, and everything the issue's purpose needs. It may go beyond \
+             the acceptance criteria when the purpose or the design needs it and the spec says why. In the checkout \
+             of acme/app, run `egregore spec review 21 --approve` if it passes. If it does not, run \
+             `egregore spec review 21 --revise <file>` with the whole corrected spec, which also approves it, or \
+             `egregore spec review 21 --deny \"<reason>\"`. Only when the choice is the operator's to make, run \
              `egregore divine post --spec 21 \"<why>\"` instead."
         );
     }

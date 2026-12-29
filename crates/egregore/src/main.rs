@@ -21,12 +21,18 @@ mod interface;
 mod issue_command;
 mod issue_desk;
 mod live_machine;
+#[cfg(test)]
+mod logged_lines;
 mod memory_stops;
 mod needed_secrets;
 mod operator_bridge;
 mod persistent_runner;
 mod projects;
+mod repeated_failure;
 mod rpc;
+mod usage_desk;
+mod usage_viewer;
+mod usage_watcher;
 mod window;
 mod wiring;
 mod work_viewer;

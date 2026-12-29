@@ -165,6 +165,7 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
         };
         let summary =
             run_pass(&config, &projects, &deps, 14, NOW, &PassContext { reconcilers, ..PassContext::default() })?;

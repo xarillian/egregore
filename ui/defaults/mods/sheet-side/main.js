@@ -6,10 +6,12 @@ import { SidebarMenu, icon, iconButton, openMachines, paletteHint } from "./menu
 import { PagesSidebar } from "./pages.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, defaultWidth, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+import { UsageCard } from "./usage.js";
 
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
+    if (options?.menu === "usage") { this.menu = new UsageCard(options.harness, cx); return; }
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
     const persist = !checking();

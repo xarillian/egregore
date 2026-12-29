@@ -524,6 +524,8 @@ mod tests {
             | Effect::MoveIssueStage(_)
             | Effect::TriageIssue { .. }
             | Effect::DispatchTriage { .. }
+            | Effect::JudgeReview { .. }
+            | Effect::PostReviewVerdict { .. }
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }

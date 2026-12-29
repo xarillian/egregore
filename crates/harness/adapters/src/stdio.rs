@@ -8,6 +8,7 @@ use egregore_harness_core::stdio::{StdioCodec, StdioLaunchSpec, TurnOutcome, Tur
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
 use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, wrap_with_identity};
 
+use crate::allowance::claude_stream_limits;
 use crate::launch::{push_flag_if_set, resolve_antigravity_model_and_mode, start};
 
 /// Returns the wire-protocol codec for `harness`.
@@ -224,16 +225,22 @@ fn decode_claude_rate_limit(doc: &Value) -> Vec<WorkerEvent> {
     let Some(info) = doc.get("rate_limit_info") else {
         return Vec::new();
     };
+    let limits = claude_stream_limits(info);
+    let mut events = Vec::new();
+    if !limits.is_empty() {
+        events.push(WorkerEvent::AllowanceRead { limits });
+    }
     let status = info.get("status").and_then(Value::as_str).unwrap_or("");
     if status == "allowed" || status.is_empty() {
-        return Vec::new();
+        return events;
     }
     let resets_at = info.get("resetsAt").and_then(Value::as_u64);
     let detail = info
         .get("rateLimitType")
         .and_then(Value::as_str)
         .map_or_else(|| status.to_owned(), |kind| format!("{status} ({kind})"));
-    vec![WorkerEvent::RateLimited { resets_at, detail }]
+    events.push(WorkerEvent::RateLimited { resets_at, detail });
+    events
 }
 
 fn decode_claude_result(doc: &Value) -> Vec<WorkerEvent> {
@@ -588,6 +595,7 @@ mod tests {
         AntigravityStdioCodec, ClaudeStdioCodec, PiStdioCodec, antigravity_stdio_command, build_stdio_command,
         claude_stdio_command, codec_for, pi_stdio_command, usd_to_microusd,
     };
+    use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
 
     fn sample_spec(harness: HarnessKind) -> StdioLaunchSpec {
         StdioLaunchSpec {
@@ -745,6 +753,27 @@ mod tests {
             ]
         );
         assert!(matches!(result_events[2], WorkerEvent::TurnCompleted { .. }), "{result_events:?}");
+    }
+
+    #[test]
+    fn a_rate_limit_event_gives_its_limits_and_warns_only_when_the_status_is_not_allowed() {
+        // Setup
+        let frame = |status: &str| {
+            format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":90,"rateLimitType":"five_hour","unifiedWindows":{{"five_hour":{{"utilization":0.31,"resetsAt":90}}}}}}}}"#
+            )
+        };
+
+        // Execute
+        let [allowed, rejected] = ["allowed", "rejected"].map(|status| ClaudeStdioCodec.decode_line(&frame(status)));
+
+        // Assert
+        let limit =
+            AllowanceLimit { window: LimitWindow::FiveHour, group: None, used_percent: 31, resets_at: Some(90) };
+        let read = WorkerEvent::AllowanceRead { limits: vec![limit] };
+        let warned = WorkerEvent::RateLimited { resets_at: Some(90), detail: "rejected (five_hour)".to_owned() };
+        assert_eq!(allowed, std::slice::from_ref(&read));
+        assert_eq!(rejected, [read, warned]);
     }
 
     #[test]
