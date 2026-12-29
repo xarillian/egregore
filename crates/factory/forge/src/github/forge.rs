@@ -310,6 +310,10 @@ impl CodeForge for GitHubAdapter {
         Ok(out)
     }
 
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        Ok(pr.unresolved_threads)
+    }
+
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
         let mut comments = self.conversation_comments(since, watched)?;
         if !watched.pull_requests.is_empty() {
