@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item};
 
-use crate::config::{ManifestDefaults, ProjectConfig};
+use crate::config::{LintThresholds, ManifestDefaults, ProjectConfig};
 use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::library::{LibraryEntry, Shelf, user_servers};
@@ -185,6 +185,7 @@ fn machine_place(machine: &MachineFiles, text: &str, listing: Listing<'_>) -> Pl
     });
     settings.extend(defaults);
     hide_server_definitions(&mut settings);
+    join_lint_thresholds(&mut settings, "defaults.lint.thresholds");
     let shelf = Shelf::Home(&machine.home);
     let mut place = Place {
         path: machine.config.clone(),
@@ -218,11 +219,13 @@ fn project_place(
     let mut settings =
         placed(&checkout_fields(&path, &text, layer).unwrap_or_else(|_| Vec::new()), ConfigFile::Manifest);
     hide_server_definitions(&mut settings);
+    join_lint_thresholds(&mut settings, LINT_THRESHOLDS);
     let runs_in_ci = settings.get("review.runs").is_some_and(|runs| runs.value == "ci");
     let ci = runs_in_ci.then(|| checkout_fields(&path, &text, None)).transpose().unwrap_or(None);
     let ci = ci.map(|fields| {
         let mut settings = placed(&fields, ConfigFile::Manifest);
         hide_server_definitions(&mut settings);
+        join_lint_thresholds(&mut settings, LINT_THRESHOLDS);
         settings.into_iter().map(|(key, placed)| (key, placed.value)).collect()
     });
     let mut place = Place {
@@ -306,6 +309,24 @@ fn hide_server_definitions(settings: &mut BTreeMap<String, PlacedValue>) {
     settings.extend(names.into_iter().map(|(key, names)| {
         (key, PlacedValue { value: Value::Array(names), source: ValueSource::File, allowed: Vec::new() })
     }));
+}
+
+const LINT_THRESHOLDS: &str = "lint.thresholds";
+
+/// Puts the thresholds at `key` in place of their entries as one list, or the default list when no file sets one.
+fn join_lint_thresholds(settings: &mut BTreeMap<String, PlacedValue>, key: &str) {
+    let mut source = ValueSource::Egregore;
+    let mut thresholds: Vec<Value> = Vec::new();
+    for index in 0.. {
+        let field = |name: &str| format!("{key}[{index}].{name}");
+        let (at_least, result) = (settings.remove(&field("at_least")), settings.remove(&field("result")));
+        let (Some(at_least), Some(result)) = (at_least, result) else { break };
+        source = at_least.source;
+        thresholds.push(json!({ "at_least": at_least.value, "result": result.value }));
+    }
+    let value =
+        if thresholds.is_empty() { json!(Vec::from(LintThresholds::default())) } else { Value::Array(thresholds) };
+    settings.insert(key.to_owned(), PlacedValue { value, source, allowed: Vec::new() });
 }
 
 /// Returns the name at the start of `definition`, a dotted key below `mcp_servers`.

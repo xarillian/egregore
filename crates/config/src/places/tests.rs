@@ -173,3 +173,23 @@ fn instruction_files_are_the_ones_git_lists_without_links_to_another() {
     let texts: Vec<_> = places[1].documents.iter().map(|document| document.text.as_str()).collect();
     assert_eq!(texts, ["rules", "window"]);
 }
+
+#[test]
+fn lint_thresholds_are_one_list_in_every_place() {
+    // Setup
+    let dir = scratch("thresholds");
+    let strict = "[lint]\nthresholds = [{ at_least = 0.9, result = \"pass\" }, { at_least = 0, result = \"hold\" }]";
+    let machine = machine_with_a_project(&dir, "", strict);
+
+    // Execute
+    let places = read(&machine);
+
+    // Assert
+    let defaults = &places[0].settings["defaults.lint.thresholds"];
+    let own = &places[1].settings["lint.thresholds"];
+    let default_list = json!([{ "at_least": 0.8, "result": "pass" }, { "at_least": 0.0, "result": "fail" }]);
+    assert_eq!((&defaults.value, defaults.source), (&default_list, ValueSource::Egregore));
+    let own_list = json!([{ "at_least": 0.9, "result": "pass" }, { "at_least": 0, "result": "hold" }]);
+    assert_eq!((&own.value, own.source), (&own_list, ValueSource::File));
+    assert!(!places[1].settings.contains_key("lint.thresholds[0].result"));
+}

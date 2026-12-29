@@ -80,7 +80,11 @@ impl ResolvedProject {
 /// for a folder that does not exist.
 ///
 /// This reads git's files instead of running git, because the window resolves a folder while it draws.
-pub(crate) fn main_checkout(folder: &Path) -> Result<Option<PathBuf>> {
+///
+/// # Errors
+///
+/// Returns [`crate::Error::Io`] when git's own files cannot be read.
+pub fn main_checkout(folder: &Path) -> Result<Option<PathBuf>> {
     let Some(folder) = present(fs::canonicalize(folder))? else { return Ok(None) };
     let Some(checkout) = folder.ancestors().find(|dir| dir.join(".git").exists()) else { return Ok(None) };
     let git = checkout.join(".git");
