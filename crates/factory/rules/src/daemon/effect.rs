@@ -1039,6 +1039,7 @@ mod tests {
 
     #[test]
     fn a_spec_review_request_names_the_issue_and_the_commands_take_its_bare_number() {
+        // Setup
         let request = SpecReviewRequest {
             repo: RepoId::parse("acme/app").expect("repo"),
             issue_id: IssueId::GitHub(21),
@@ -1048,14 +1049,20 @@ mod tests {
             aeon: "t-aeon".to_owned(),
         };
 
+        // Execute
         let message = MessagePurpose::SpecReview(Box::new(request)).message();
 
+        // Assert
+        assert!(!message.contains('\n'), "{message}");
         assert_eq!(
             message,
             "Spec submitted for acme/app #21 (Add a {{title}} flag, episode 2). No implementing agent starts until it is \
-             approved. Check the spec against the acceptance criteria and Decided section, then run \
-             `egregore spec review 21 --approve`, `egregore spec review 21 --revise <file>`, or \
-             `egregore spec review 21 --deny \"<reason>\"`. When the operator should rule on it, run \
+             approved. Follow your Spec review duty: check the spec against the acceptance criteria and Decided \
+             section, the design documents of acme/app, and everything the issue's purpose needs. It may go beyond \
+             the acceptance criteria when the purpose or the design needs it and the spec says why. In the checkout \
+             of acme/app, run `egregore spec review 21 --approve` if it passes. If it does not, run \
+             `egregore spec review 21 --revise <file>` with the whole corrected spec, which also approves it, or \
+             `egregore spec review 21 --deny \"<reason>\"`. Only when the choice is the operator's to make, run \
              `egregore divine post --spec 21 \"<why>\"` instead."
         );
     }

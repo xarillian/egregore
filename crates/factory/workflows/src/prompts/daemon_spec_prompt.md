@@ -10,9 +10,14 @@ Write the implementation spec for this issue. Read the issue description below a
 - A file tree holding the files the change touches and any related files you judge important to it. Give each file a line that says why it is there and names the functions, types, or tests involved. The tree is a starting point, and the implementing agent reads beyond it when the work needs it.
 - The steps in order.
 - The tests that prove the behavior.
+- What the spec adds beyond the acceptance criteria, and why the issue's purpose or the project's design needs each addition. If it adds nothing, say so.
 - Any risks.
 
-Stay within the issue's scope. Do not edit code, commit, or open a pull request.
+Before you design the change, read the project's design documents: its `AGENTS.md` or `CLAUDE.md`, and the wiki or architecture notes they name. Keep the spec to the project's architecture, boundaries, and vocabulary.
+
+Cover everything the issue's purpose needs, including work that the acceptance criteria miss. Go beyond the acceptance criteria only when the issue's purpose or the project's design needs it. Never add what the issue puts out of scope, and never contradict a `## Decided` item.
+
+Do not edit code, commit, or open a pull request.
 
 ## Submitting or blocking
 

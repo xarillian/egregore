@@ -13,11 +13,12 @@ A project opts in with `[spec] enabled = true` in its manifest. Without the tabl
 
 ## What a spec holds
 
-A spec lays out a concrete implementation pathway for the implementing agent:
+The spec agent reads the project's design documents before it designs the change. The spec keeps to that design and covers everything the issue's purpose needs. It lays out a concrete implementation pathway for the implementing agent:
 
 - A file tree holding the files the change touches and any related files important to it, with a line for each file naming the functions, types, or tests involved.
 - The steps in order.
 - The tests that prove the behavior.
+- What the spec adds beyond the acceptance criteria, and why the issue's purpose or the project's design needs each addition.
 - Any risks.
 
 Both the spec prompt and the implementing agent's kickoff prompt state that the file tree is a starting point, and that the implementing agent reads beyond it when the work needs it. The issue's acceptance criteria remain the source of truth for done.
