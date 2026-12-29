@@ -158,10 +158,25 @@ fn the_manifests_value_wins_even_when_it_is_egregores_own_default() {
 #[test]
 fn a_list_in_the_manifest_replaces_the_default_list() {
     // Execute
-    let config = layered("[review]\npasses = [\"/b\"]\n", "[defaults.review]\npasses = [\"/a\"]\n");
+    let config = layered("[lint]\nexclude = [\"b\"]\n", "[defaults.lint]\nexclude = [\"a\"]\n");
 
     // Assert
-    assert_eq!(config.review.passes, ["/b"]);
+    assert_eq!(config.lint.exclude, ["b"]);
+}
+
+#[test]
+fn a_manifest_with_steps_for_one_harness_inherits_the_steps_of_the_others() {
+    // Setup
+    let machine = "[defaults.review.passes]\nclaude = [\"/a\"]\npi = [\"A.\"]\n";
+
+    // Execute
+    let config = layered("[review.passes]\npi = [\"B.\"]\n", machine);
+
+    // Assert
+    let egregores = ProjectConfig::parse("").expect("empty manifest").review.passes.antigravity;
+    assert_eq!(config.review.passes.claude, ["/a"]);
+    assert_eq!(config.review.passes.pi, ["B."]);
+    assert_eq!(config.review.passes.antigravity, egregores);
 }
 
 #[test]
@@ -223,8 +238,8 @@ fn a_default_backend_beats_the_machines_decision_model_and_the_manifests_beats_b
     assert_eq!(chosen, [ClassifierBackendKind::None, ClassifierBackendKind::Jev]);
 }
 
-/// Keys of the accepted tables, each with values that are valid on their own.
-const KEYS: [(&str, &str, &[&str]); 20] = [
+/// Keys of the accepted tables, by dotted table, each with values that are valid on their own.
+const KEYS: [(&str, &str, &[&str]); 23] = [
     ("forge", "kind", &["github", "gitlab", "forgejo"]),
     ("forge", "host", &["https://h.example"]),
     ("classifier", "backend", &["jev", "harness", "local", "none"]),
@@ -232,7 +247,10 @@ const KEYS: [(&str, &str, &[&str]); 20] = [
     ("classifier", "samples", &["1", "5"]),
     ("review", "max_diff_lines", &["0", "10"]),
     ("review", "min_probability", &["0.5", "1.0"]),
-    ("review", "passes", &["[]", "[\"/a\"]"]),
+    ("review", "self", &["true", "false"]),
+    ("review.passes", "claude", &["[]", "[\"/a\"]"]),
+    ("review.passes", "antigravity", &["[]", "[\"A.\"]"]),
+    ("review.passes", "pi", &["[]", "[\"A.\", \"B.\"]"]),
     ("lint", "fallback", &["local", "none"]),
     ("worktree", "shared_target_dir", &["false", "true"]),
     ("triage", "environment", &["Prod"]),
@@ -256,8 +274,11 @@ fn tables() -> impl Strategy<Value = toml::Table> {
                 continue;
             };
             let value = value.parse::<toml::Value>().ok().unwrap_or_else(|| (*value).into());
-            let entry = tables.entry(*table).or_insert_with(|| toml::Table::new().into());
-            entry.as_table_mut().expect("table").insert((*key).to_owned(), value);
+            let holder = table.split('.').fold(&mut tables, |holder, name| {
+                let entry = holder.entry(name).or_insert_with(|| toml::Table::new().into());
+                entry.as_table_mut().expect("table")
+            });
+            holder.insert((*key).to_owned(), value);
         }
         tables
     })
@@ -299,10 +320,16 @@ proptest! {
 
         // Assert
         for field in fields {
-            let [Step::Key(table), Step::Key(key)] = field.steps.as_slice() else {
+            let (Some(Step::Key(first)), 2..) = (field.steps.first(), field.steps.len()) else {
                 continue;
             };
-            let run = run_by.get(table).and_then(|table| table.get(key));
+            let run = field.steps.iter().skip(1).try_fold(run_by.get(first), |value, step| match step {
+                Step::Key(name) => Some(value.and_then(|value| value.get(name))),
+                Step::Index(_) => None,
+            });
+            let Some(run) = run else {
+                continue;
+            };
             let reported = field.setting.value.parse::<toml::Value>().ok();
             match field.setting.source {
                 Source::Default => prop_assert_eq!(run, None, "{}", field.setting.key),

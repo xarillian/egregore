@@ -1109,3 +1109,42 @@ fn an_issue_the_tracker_stops_listing_keeps_the_title_and_link_it_last_published
     assert_eq!(kept, [(Some("Name the store"), Some("https://tracker.example/acme/app/#41"))]);
     Ok(())
 }
+
+/// Returns the prompt of the implementing agent that a pass launches on pi, with `machine` added to the machine config.
+fn pi_kickoff(machine: &str, manifest: &str) -> TestResult<String> {
+    let pi = "[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"llama.cpp/qwen\"\n\
+              [[role_slots]]\nrole = \"implementation\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+    let factory = Factory::new(&format!("{pi}{machine}"), manifest)?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let kickoff = factory.herdr.prompts().into_iter().find(|prompt| prompt.starts_with("# Implement #42"));
+    Ok(kickoff.ok_or("no implementing agent launched")?)
+}
+
+#[test]
+fn an_implementing_agent_gets_only_the_steps_of_its_own_harness_with_and_without_an_aeon() -> TestResult {
+    // Setup
+    let manifest = "[review.passes]\nclaude = [\"/for-claude\"]\nantigravity = [\"For antigravity.\"]\n\
+                    pi = [\"For pi.\", \"/for-pi\"]\n";
+
+    // Execute
+    let prompts = [pi_kickoff("", manifest)?, pi_kickoff("[aeon]\n", manifest)?];
+
+    // Assert
+    for prompt in prompts {
+        assert!(prompt.contains("- For pi.\n- `/for-pi`\n"), "{prompt}");
+        assert!(!prompt.contains("/for-claude") && !prompt.contains("For antigravity."), "{prompt}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_implementing_agent_gets_no_self_review_section_while_self_review_is_off() -> TestResult {
+    // Execute
+    let prompt = pi_kickoff("", "[review]\nself = false\npasses.pi = [\"For pi.\"]\n")?;
+
+    // Assert
+    assert!(!prompt.contains("## Self-review") && !prompt.contains("For pi."), "{prompt}");
+    assert!(prompt.contains("## Issue description"), "{prompt}");
+    Ok(())
+}

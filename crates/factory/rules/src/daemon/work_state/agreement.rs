@@ -9,9 +9,10 @@ use proptest::sample::select;
 
 use super::{Condition, Repair, Step, WaitsOn, WorkState, state_of};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
+use crate::daemon::world::testing::{ci_verdict, empty_project};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay,
     ProjectWorld, REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
@@ -22,8 +23,8 @@ use crate::labels::Priority;
 use crate::ports::{
     AnswerFrom, Approval, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus,
     DaemonPollingState, ForgeComment, HeadCi, IssueId, Mergeability, OpenPullRequest, OpenRequest,
-    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
-    TerminalActivity, TerminalInfo,
+    PullRequestBranchState, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 
 const NOW: u64 = 10_000;
@@ -121,7 +122,6 @@ enum Ci {
     Passed,
     Failed,
     Superseded,
-    TriageFailed,
     Cancelled,
 }
 
@@ -167,11 +167,7 @@ impl Lints {
             Self::Failed => ("failure", "Lints failed: comments"),
             Self::Held => ("pending", "Held for the operator: comments"),
         };
-        let verdict = StatusVerdict {
-            state: state.to_owned(),
-            description: description.to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
-        };
+        let verdict = ci_verdict(state, description);
         Some(CommitStatus { verdict, target_url: "https://ci.example/2".to_owned(), created_at_epoch_secs: 100 })
     }
 }
@@ -396,9 +392,9 @@ impl Case {
 }
 
 fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullRequest {
-    let failure = |workflow: &str, has_newer_run| {
+    let failure = |has_newer_run| {
         HeadCi::Failed(CiFailure {
-            workflow_name: workflow.to_owned(),
+            workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/1".to_owned(),
             run_id: None,
             failed_at_epoch_secs: pull.failed_at,
@@ -415,16 +411,11 @@ fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullReque
         ci: match pull.ci {
             Ci::Unfinished => HeadCi::Unfinished,
             Ci::Passed => HeadCi::Passed,
-            Ci::Failed => failure("CI", false),
-            Ci::Superseded => failure("CI", true),
-            Ci::TriageFailed => failure("Review triage", false),
+            Ci::Failed => failure(false),
+            Ci::Superseded => failure(true),
             Ci::Cancelled => HeadCi::Other("cancelled".to_owned()),
         },
-        review_triage: pull.verdict.map(|state| StatusVerdict {
-            state: state.to_owned(),
-            description: "Classifier held diff".to_owned(),
-            creator: Some("github-actions[bot]".to_owned()),
-        }),
+        review_triage: pull.verdict.map(|state| ci_verdict(state, "Classifier held diff")),
         body: with_marker("", &fingerprint(number)),
         label_actors: Vec::new(),
         mergeable: pull.mergeable,
@@ -474,29 +465,15 @@ impl Setting {
     fn project(&self) -> ProjectWorld {
         let red = (self.branch == Branch::Red).then(|| "https://ci.example/9".to_owned());
         ProjectWorld {
-            repo: repo(),
             spec_enabled: self.spec_stage == SpecStage::On,
             ci: CiConfig { repair_delay_minutes: self.delay_minutes, ..CiConfig::default() },
             auto_merge: self.auto_merge,
-            default_branch: "main".to_owned(),
             forge: self.forge,
             tracker: self.tracker,
-            triage_on_fail: TriageOnFail::default(),
-            maintainer: "acme".to_owned(),
             default_branch_failure: Observed::Fresh(red),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
-            open_prs: Observed::Fresh(Vec::new()),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
-            checkouts: Observed::Fresh(Vec::new()),
-            comments: Observed::Fresh(Vec::new()),
-            stacked_prs: Observed::Skipped,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
             lints: LintRequirement::Required,
             lint_reports: Observed::Skipped,
+            ..empty_project(repo())
         }
     }
 
@@ -766,7 +743,7 @@ fn status() -> impl Strategy<Value = &'static str> {
 
 fn pull() -> impl Strategy<Value = Pull> {
     (
-        select(vec![Ci::Unfinished, Ci::Passed, Ci::Failed, Ci::Superseded, Ci::TriageFailed, Ci::Cancelled]),
+        select(vec![Ci::Unfinished, Ci::Passed, Ci::Failed, Ci::Superseded, Ci::Cancelled]),
         select(vec![100, NOW - 60]),
         select(vec![None, Some("pending"), Some("success"), Some("failure")]),
         select(vec![Approval::None, Approval::Maintainer]),

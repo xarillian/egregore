@@ -19,7 +19,6 @@ pub mod identity;
 pub mod ids;
 pub mod log;
 pub mod model_attribution;
-pub mod rank_weights;
 pub mod session;
 pub mod sigil;
 pub mod spec_review;

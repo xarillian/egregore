@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use egregore_factory_rules::config::is_slash_command;
 use egregore_factory_rules::daemon::CiRepairCandidate;
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentBatch, format_comment_entries};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
@@ -51,11 +52,16 @@ fn render_denied_spec_section(spec_ref: &str, spec: &str, denial: &SpecDenial) -
     fill(DENIED_SPEC_SECTION, &values)
 }
 
-/// Renders the `## Review passes` section for `passes` diffed against `default_branch`.
+/// Renders the `## Self-review` section for the steps in `passes`, done on the change against `default_branch`.
 #[must_use]
 pub(crate) fn render_review_passes_section(default_branch: &str, passes: &[String]) -> String {
-    let list = passes.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n");
+    let list = passes.iter().map(|step| render_review_step(step)).collect::<Vec<_>>().join("\n");
     fill(KICKOFF_REVIEW_PASSES_SECTION, &[("default_branch", default_branch), ("passes", &list)])
+}
+
+/// Renders one self-review step as a list item, with a slash command in code font and an instruction in words as it is.
+fn render_review_step(step: &str) -> String {
+    if is_slash_command(step) { format!("- `{step}`") } else { format!("- {step}") }
 }
 
 /// Assembles the implementing agent kickoff prompt from `ctx`.
@@ -260,7 +266,7 @@ mod tests {
     }
 
     impl Issue {
-        /// Returns the kickoff of this issue in a worktree off `trunk`, with no review passes or spec.
+        /// Returns the kickoff of this issue in a worktree off `trunk`, with no self-review steps or spec.
         fn kickoff<'a>(&'a self, description: &'a str) -> KickoffContext<'a> {
             KickoffContext {
                 repo: &self.repo,
@@ -281,7 +287,10 @@ mod tests {
     fn named_dispatch_sections_render_without_unfilled_placeholders() {
         // Execute
         let spec = render_spec_section("spec-1 rev 1", "1. Step one.");
-        let passes = render_review_passes_section("main", &["/simplify".to_owned(), "/code-review".to_owned()]);
+        let passes = render_review_passes_section(
+            "main",
+            &["/simplify".to_owned(), "Review the change for bugs.".to_owned(), "/code-review".to_owned()],
+        );
 
         // Assert
         assert!(DECISIONS_SECTION.contains("egregore divine ask"), "{DECISIONS_SECTION}");
@@ -293,9 +302,9 @@ mod tests {
         assert!(spec.contains("1. Step one."), "{spec}");
         assert!(!spec.contains("{{"), "{spec}");
 
-        assert!(passes.starts_with("## Review passes"), "{passes}");
+        assert!(passes.starts_with("## Self-review"), "{passes}");
         assert!(passes.contains("`main`"), "{passes}");
-        assert!(passes.contains("- `/simplify`\n- `/code-review`"), "{passes}");
+        assert!(passes.contains("- `/simplify`\n- Review the change for bugs.\n- `/code-review`"), "{passes}");
         assert!(!passes.contains("{{"), "{passes}");
 
         assert!(SPEC_LANDING.contains("egregore.db"), "{SPEC_LANDING}");
@@ -481,8 +490,8 @@ mod tests {
         let spec = assemble_spec_prompt(&quiet);
 
         // Assert
-        assert!(prompts[0].contains("## Review passes"), "{}", prompts[0]);
-        assert!(!prompts[1].contains("## Review passes"), "{}", prompts[1]);
+        assert!(prompts[0].contains("## Self-review"), "{}", prompts[0]);
+        assert!(!prompts[1].contains("## Self-review"), "{}", prompts[1]);
         assert!(!prompts[0].contains("`@") && !spec.contains("`@"), "no prompt mentions an agent");
         assert!(spec.contains("only once the spec is approved"), "{spec}");
     }
@@ -495,8 +504,7 @@ mod tests {
 
         let prompt = assemble_kickoff_prompt(&kickoff);
 
-        let lead_in =
-            prompt.find("Before you open the pull request, run these review passes in order").expect("lead-in");
+        let lead_in = prompt.find("Before you open the pull request, do these steps in order").expect("lead-in");
         let simplify = prompt.find("- `/simplify`").expect("simplify pass");
         let code_review = prompt.find("- `/code-review xhigh`").expect("code-review pass");
         let reopen = prompt.find("then open the pull request.").expect("open after passes");

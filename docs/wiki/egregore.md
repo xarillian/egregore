@@ -150,7 +150,7 @@ The orchestrator agent.
 
 - [[Aeon]]: The long-lived orchestrator agent between the maintainer and the servitors, and its duties.
 - [[Aeon configuration]]: The `[aeon]` table and the model fallback chain.
-- [[Spec review gate]]: How the aeon reviews a spec in `egregore.db` before hand-over, and the review passes implementing prompts carry.
+- [[Spec review gate]]: How the aeon reviews a spec in `egregore.db` before hand-over, and the self-review steps that implementing prompts carry.
 - [[Daemon interface]]: The full-screen terminal interface drawn with ratatui, with swappable log, board, and dependency graph panels.
 
 ### Chorus

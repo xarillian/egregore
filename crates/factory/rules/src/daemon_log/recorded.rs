@@ -14,6 +14,7 @@ use crate::ports::{
     ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StateStore,
     UsageLimitObservation,
 };
+use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
 
 use super::{ChangeLine, DaemonEvent, DaemonLog};
@@ -475,7 +476,7 @@ impl DaemonEvent<'_> {
 
 /// Keeps `line` on one line when an error in it spans several.
 fn notice(verb: &'static str, tone: LogTone, line: String) -> Recorded {
-    let line = if line.contains('\n') { line.split_whitespace().collect::<Vec<_>>().join(" ") } else { line };
+    let line = if line.contains('\n') { one_line(&line) } else { line };
     Recorded::LogOnly(Notice { verb, tone, line })
 }
 
