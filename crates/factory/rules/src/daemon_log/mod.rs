@@ -215,6 +215,11 @@ pub enum DaemonEvent<'a> {
         terminal: &'a str,
         letter: &'a Letter,
     },
+    /// A reply or an answer the daemon held is not on the board, and nothing adds it unless the operator sends it again.
+    AnswerNotApplied {
+        thread: &'a str,
+        reason: &'a str,
+    },
     CallFailed {
         repo: Option<&'a RepoId>,
         call: &'a str,

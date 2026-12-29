@@ -9,13 +9,14 @@ use egregore_contracts::wire::{
 };
 use egregore_divining_domain::wire::{
     from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, read_new_engagement, read_new_spec,
-    read_new_thread_request, write_detail, write_event, write_message, write_question, write_spec, write_summary,
-    write_verdict,
+    read_new_thread_request, write_detail, write_event, write_held_answer, write_message, write_question, write_spec,
+    write_summary, write_verdict,
 };
 use egregore_divining_domain::{
-    Answer, AttachmentId, AttachmentVerdict, AuthorRole, EngagementKind, Message, NewEngagementEvent, NewQuestion,
-    NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail,
-    ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
+    Answer, AttachmentId, AttachmentVerdict, AuthorRole, EngagementKind, HeldAction, HeldAnswer, HeldState, Message,
+    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
+    Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency,
+    VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_rank::wire::write_ranked;
@@ -131,6 +132,19 @@ fn question() -> Question {
         why: "Both fit.".to_owned(),
         thread_id: Some("thr-1".to_owned()),
         answer: Some(Answer { text: "Forks.".to_owned(), by: "aeon".to_owned(), at: 12 }),
+    }
+}
+
+fn held() -> HeldAnswer {
+    HeldAnswer {
+        id: 3,
+        thread_id: thread_id(),
+        thread_title: "Title".to_owned(),
+        action: HeldAction::Reply { thread_id: thread_id(), parent_message_id: None, body: "Yes".to_owned() },
+        state: HeldState::Waiting,
+        reason: String::new(),
+        undo_until_ms: 8_000,
+        undo_ms: 8_000,
     }
 }
 
@@ -362,6 +376,43 @@ impl dc::feed_viewer::Server for FakeBoard {
         Ok(())
     }
 
+    async fn hold(
+        self: Rc<Self>,
+        params: dc::feed_viewer::HoldParams,
+        mut results: dc::feed_viewer::HoldResults,
+    ) -> capnp::Result<()> {
+        self.record_hold(text_str(params.get()?.get_action_json()?)?)?;
+        results.get().set_id(3);
+        Ok(())
+    }
+
+    async fn undo(
+        self: Rc<Self>,
+        params: dc::feed_viewer::UndoParams,
+        _results: dc::feed_viewer::UndoResults,
+    ) -> capnp::Result<()> {
+        self.record(format!("undo {}", params.get()?.get_id()));
+        Ok(())
+    }
+
+    async fn send_again(
+        self: Rc<Self>,
+        params: dc::feed_viewer::SendAgainParams,
+        _results: dc::feed_viewer::SendAgainResults,
+    ) -> capnp::Result<()> {
+        self.record(format!("send again {}", params.get()?.get_id()));
+        Ok(())
+    }
+
+    async fn waiting_answers(
+        self: Rc<Self>,
+        _params: dc::feed_viewer::WaitingAnswersParams,
+        mut results: dc::feed_viewer::WaitingAnswersResults,
+    ) -> capnp::Result<()> {
+        write_held_answer(results.get().init_answers(1).get(0), &held())?;
+        Ok(())
+    }
+
     async fn record_engagement(
         self: Rc<Self>,
         params: dc::feed_viewer::RecordEngagementParams,
@@ -371,6 +422,13 @@ impl dc::feed_viewer::Server for FakeBoard {
             self.record(format!("engagement {:?}", read_new_engagement(event)?));
         }
         write_seq(results.get().init_last_seq(), Seq::new(18));
+        Ok(())
+    }
+}
+
+impl FakeBoard {
+    fn record_hold(&self, action: &str) -> capnp::Result<()> {
+        self.record(format!("hold {:?}", HeldAction::from_json(action)?));
         Ok(())
     }
 }
@@ -653,6 +711,29 @@ async fn feed_calls_send_reactions_and_engagement() {
             format!("engagement {skipped:?}"),
         ]
     );
+}
+
+#[tokio::test]
+async fn held_answer_calls_send_the_action_or_its_id_and_return_what_the_daemon_holds() {
+    // Setup
+    let board = FakeBoard::default();
+    let service = board.client();
+    let action = held().action;
+
+    // Execute
+    let (id, listed) = LocalSet::new()
+        .run_until(async {
+            let id = rpc_hold(&service, &action).await.expect("hold");
+            rpc_undo(&service, id).await.expect("undo");
+            rpc_send_again(&service, id).await.expect("send again");
+            (id, rpc_waiting_answers(&service).await.expect("list"))
+        })
+        .await;
+
+    // Assert
+    assert_eq!(id, 3);
+    assert_eq!(listed, [held()]);
+    assert_eq!(*board.asked.borrow(), [format!("hold {action:?}"), "undo 3".to_owned(), "send again 3".to_owned()]);
 }
 
 #[tokio::test]
