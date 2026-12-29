@@ -177,3 +177,41 @@ pub struct WorkItem {
     /// Oldest first.
     pub history: Vec<WorkChange>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Step, WaitsOn};
+
+    #[test]
+    fn each_step_shows_in_the_words_that_status_prints_and_the_ledger_stores() {
+        // Setup
+        let steps = [Step::Queued, Step::Spec, Step::SpecReview, Step::Implementation, Step::PullRequest, Step::Merged];
+
+        // Execute
+        let shown = steps.map(|step| (step.as_str(), step.to_string()));
+
+        // Assert
+        let words = ["queued", "spec", "spec review", "implementation", "pull request", "merged"];
+        assert_eq!(shown, words.map(|word| (word, word.to_owned())));
+    }
+
+    #[test]
+    fn the_word_the_waits_table_stores_parses_back_to_who_it_names() {
+        // Setup
+        let everyone = [WaitsOn::Operator, WaitsOn::Aeon, WaitsOn::Agent, WaitsOn::Egregore];
+
+        // Execute
+        let read = everyone.map(|who| (who.as_str(), WaitsOn::parse(who.as_str()), who.to_string()));
+        let unknown = WaitsOn::parse("nobody");
+
+        // Assert
+        let expected = [
+            ("operator", Some(WaitsOn::Operator), "the operator".to_owned()),
+            ("aeon", Some(WaitsOn::Aeon), "the aeon".to_owned()),
+            ("agent", Some(WaitsOn::Agent), "an agent".to_owned()),
+            ("egregore", Some(WaitsOn::Egregore), "egregore".to_owned()),
+        ];
+        assert_eq!(read, expected);
+        assert_eq!(unknown, None);
+    }
+}

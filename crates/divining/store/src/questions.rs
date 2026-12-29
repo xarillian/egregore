@@ -178,6 +178,22 @@ mod tests {
     }
 
     #[test]
+    fn the_questions_about_an_issue_leave_out_those_of_other_issues_and_repositories() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let first = store.ask(&asked()).expect("ask");
+        store.ask(&NewQuestion { issue: "#7".to_owned(), ..asked() }).expect("ask about another issue");
+        store.ask(&NewQuestion { repo: "acme/web".to_owned(), ..asked() }).expect("ask in another repository");
+        let second = store.ask(&NewQuestion { at: 120, ..asked() }).expect("ask again");
+
+        // Execute
+        let about = store.questions_about("acme/app", "#42").expect("questions");
+
+        // Assert
+        assert_eq!(about, [first, second]);
+    }
+
+    #[test]
     fn a_question_without_words_is_refused() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");

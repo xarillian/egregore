@@ -940,6 +940,7 @@ fn a_pass_publishes_the_step_links_and_agents_of_each_issue() -> TestResult {
     let page = "https://forge.example/acme/app/pull/7".to_owned();
     assert_eq!(reviewed.pull_request, Some(WorkPullRequest { number: 7, url: page }));
     assert_eq!(implemented.issue.step, Step::Implementation);
+    assert_eq!(implemented.issue.url.as_deref(), Some("https://tracker.example/acme/app/#42"));
     assert_eq!(implemented.issue.priority.as_deref(), Some("p1"));
     let stages: Vec<_> = implemented.agents.iter().map(|agent| (agent.stage.as_deref(), &*agent.harness)).collect();
     assert_eq!(stages, [(Some("implement"), "claude")]);
