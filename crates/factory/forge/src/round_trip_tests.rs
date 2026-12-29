@@ -483,3 +483,84 @@ fn every_forge_lists_a_pull_request_as_a_fork_unless_it_names_this_repository_as
     let expected = [(7, PullRequestOrigin::SameRepository), (8, PullRequestOrigin::Fork), (9, PullRequestOrigin::Fork)];
     assert_eq!(listed, [expected; 3]);
 }
+
+/// Returns a forge whose default branch had one run of each of `outcomes`, newest first. Each outcome is the word that
+/// GitHub and Forgejo use for it, then the word that GitLab uses.
+fn serving_default_branch_runs(outcomes: &[(&str, &str)]) -> MockHttpServer {
+    let newest_first = || (1..=outcomes.len()).rev().zip(outcomes);
+    let at = |id: usize| format!("2026-12-07T{id:02}:00:00Z");
+    let url = |id: usize| format!("https://ci.example/{id}");
+    let github = newest_first()
+        .map(|(id, (word, _))| {
+            serde_json::json!({ "name": "CI", "html_url": url(id), "conclusion": word, "created_at": at(id) })
+        })
+        .collect::<Vec<_>>();
+    let gitlab = newest_first()
+        .map(
+            |(id, (_, word))| serde_json::json!({ "id": id, "status": word, "web_url": url(id), "created_at": at(id) }),
+        )
+        .collect::<Vec<_>>();
+    let forgejo = newest_first()
+        .map(|(id, (word, _))| serde_json::json!({ "id": id, "status": word, "html_url": url(id), "created": at(id) }))
+        .collect::<Vec<_>>();
+    let github = serde_json::json!({ "workflow_runs": github }).to_string();
+    let gitlab = serde_json::Value::from(gitlab).to_string();
+    let forgejo = serde_json::json!({ "workflow_runs": forgejo }).to_string();
+    MockHttpServer::with_handler(move |request| match request.path.as_str() {
+        "/repos/acme/app/actions/runs?branch=main&per_page=100" => MockResponse::json(200, github.clone()),
+        path if path.starts_with("/api/v4/projects/acme%2Fapp/pipelines?ref=main") => {
+            MockResponse::json(200, gitlab.clone())
+        }
+        path if path.starts_with("/api/v1/repos/acme/app/actions/runs?ref=main") => {
+            MockResponse::json(200, forgejo.clone())
+        }
+        path => MockResponse::text(404, format!("unhandled {path}")),
+    })
+    .expect("mock forge")
+}
+
+/// Returns the failed run each forge reports on a default branch that had runs of `outcomes`, newest first.
+fn default_branch_failures(outcomes: &[(&str, &str)]) -> [Option<String>; 3] {
+    let server = serving_default_branch_runs(outcomes);
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{base}/api/v4"), "tok");
+    let forgejo = ForgejoAdapter::new(repo(), format!("{base}/api/v1"), "tok");
+    let forges: [&dyn CodeForge; 3] = [&github, &gitlab, &forgejo];
+    forges.map(|forge| forge.default_branch_failure("main").expect("default branch runs"))
+}
+
+const PASSED: (&str, &str) = ("success", "success");
+const FAILED: (&str, &str) = ("failure", "failed");
+const CANCELLED: (&str, &str) = ("cancelled", "canceled");
+
+#[test]
+fn every_forge_judges_the_default_branch_by_its_newest_run_that_passed_or_failed() {
+    // Setup
+    let oldest_run = Some("https://ci.example/1".to_owned());
+
+    // Execute
+    let cancelled_after_a_pass = default_branch_failures(&[CANCELLED, PASSED, FAILED]);
+    let cancelled_after_a_failure = default_branch_failures(&[CANCELLED, CANCELLED, FAILED]);
+    let only_cancelled = default_branch_failures(&[CANCELLED]);
+
+    // Assert
+    assert_eq!(cancelled_after_a_pass, [None, None, None]);
+    assert_eq!(cancelled_after_a_failure, [oldest_run.clone(), oldest_run.clone(), oldest_run]);
+    assert_eq!(only_cancelled, [None, None, None]);
+}
+
+#[test]
+fn github_reports_a_default_branch_run_that_timed_out_or_could_not_start_as_failed() {
+    // Setup
+    let conclusions = ["timed_out", "startup_failure"];
+
+    // Execute
+    let failures = conclusions.map(|conclusion| {
+        let [on_github, ..] = default_branch_failures(&[(conclusion, "failed"), PASSED]);
+        on_github
+    });
+
+    // Assert
+    assert_eq!(failures, [Some("https://ci.example/2".to_owned()), Some("https://ci.example/2".to_owned())]);
+}

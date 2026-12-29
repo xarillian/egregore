@@ -456,6 +456,21 @@ pub(super) struct GitLabPipeline {
 }
 
 impl GitLabPipeline {
+    /// Returns whether the pipeline passed, failed, or was cancelled. One in `canceling` counts, since it can only end
+    /// cancelled.
+    pub(super) fn has_ended(&self) -> bool {
+        matches!(self.status.as_str(), "success" | "failed" | "canceled" | "canceling")
+    }
+
+    /// Returns whether the pipeline can still end on its own. One that waits for a person, such as in `manual`, does not
+    /// count.
+    pub(super) fn is_active(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "created" | "waiting_for_resource" | "preparing" | "waiting_for_callback" | "pending" | "running"
+        )
+    }
+
     /// Returns when the pipeline last changed, which is when it ended for one that ended.
     pub(super) fn finished_at_epoch_secs(&self) -> Result<u64> {
         self.epoch_secs(self.updated_at.as_deref().unwrap_or(&self.created_at))

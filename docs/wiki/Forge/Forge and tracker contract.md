@@ -28,6 +28,16 @@ GitHub links a pull request only to `pull_request_review` runs. `workflow_run` a
 
 A project whose review triage runs in the daemon gets no line for a failed run.
 
+The daemon judges the default branch by its newest run that passed, failed, or timed out. It passes over cancelled, skipped, and unfinished runs. A branch with no judged run on the page counts as green.
+
+| Forge | Request | Runs that count as failed |
+|---|---|---|
+| GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={branch}&per_page=100`, of which only the `CI` workflow is judged | `failure`, `timed_out`, and `startup_failure` |
+| GitLab | `GET /projects/{id}/pipelines?ref={branch}&per_page=20` | `failed`, which includes a timeout |
+| Forgejo | `GET /repos/{owner}/{repo}/actions/runs?ref={branch}&limit=50`, without the `Egregore` workflow | `failure`, which includes a timeout |
+
+On a pull request's head, a cancelled run or job never counts as passed. GitLab and Forgejo report a cancelled run as a failure, and GitHub reports it as `cancelled`. GitHub and GitLab can pass a run although one of its jobs was cancelled, so Egregore reads the jobs of a passed run there and reports `cancelled`. Forgejo never passes such a run.
+
 On a GitLab project with `[review] runs = "ci"`, triage runs in `.gitlab-ci.yml` pipelines, and Egregore does not read their jobs yet, so the GitLab adapter lists no failed triage runs.
 
 ## Review triage on each forge
@@ -52,7 +62,7 @@ For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_
 |---|---|---|
 | GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={head}&created=>={opened}&per_page=100`, after `GET /repos/{owner}/{repo}/pulls/{number}` for the opening time. `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}` for each earlier attempt of a re-run | Those of the named workflow whose head repository is this one |
 | GitLab | `GET /projects/{id}/merge_requests/{iid}/pipelines?per_page=100`, then what failed each failed pipeline (see [[CI repair#A held head on GitLab]]) | All, since a pipeline counts as the one workflow `CI` |
-| Forgejo | `GET /repos/{owner}/{repo}/actions/runs?event=pull_request&limit=50` | Those whose payload names the pull request and whose workflow file is the one of the head's newest finished run. A run has no start or end time, so its creation time stands for both |
+| Forgejo | `GET /repos/{owner}/{repo}/actions/runs?event=pull_request&limit=50` | Those whose payload names the pull request and whose workflow file is the one of the run that the head's CI state names: the newest failed run among each workflow's newest finished run, or else the newest cancelled one. A run has no start or end time, so its creation time stands for both |
 
 ## Stage
 

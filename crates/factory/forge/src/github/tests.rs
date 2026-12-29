@@ -297,3 +297,71 @@ fn finished_workflow_runs_counts_each_attempt_of_a_re_run_with_its_own_times() {
         ]
     );
 }
+
+/// Returns the CI state of a head with the completed runs `(workflow, conclusion, job conclusions, updated_at)`.
+fn ci_with_jobs(runs: &[(&str, &str, &[&str], &str)]) -> HeadCi {
+    let nodes: Vec<serde_json::Value> = runs
+        .iter()
+        .map(|(workflow, conclusion, jobs, at)| {
+            let jobs: Vec<_> = jobs.iter().map(|job| serde_json::json!({ "conclusion": job })).collect();
+            serde_json::json!({
+                "status": "COMPLETED",
+                "conclusion": conclusion,
+                "createdAt": "2026-12-08T10:00:00Z",
+                "updatedAt": at,
+                "workflowRun": { "url": format!("https://ci.example/{workflow}"), "workflow": { "name": workflow } },
+                "checkRuns": { "nodes": jobs },
+            })
+        })
+        .collect();
+    let commit: GraphQlPrHeadCommit =
+        serde_json::from_value(serde_json::json!({ "checkSuites": { "nodes": nodes } })).expect("head commit");
+    parse_graphql_head_ci(Some(&commit)).expect("head CI")
+}
+
+#[test]
+fn a_cancelled_run_newer_than_a_passed_one_of_its_workflow_leaves_the_head_cancelled() {
+    // Setup
+    let suites = [
+        ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:00:00Z"),
+        ("CI", "COMPLETED", Some("CANCELLED"), "2026-12-08T11:10:00Z"),
+        ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:20:00Z"),
+    ];
+
+    // Execute
+    let head_ci = ci(&suites);
+
+    // Assert
+    assert_eq!(head_ci, HeadCi::Other("cancelled".to_owned()));
+}
+
+#[test]
+fn a_run_that_succeeded_with_a_cancelled_job_leaves_the_head_cancelled_until_a_later_run_passes() {
+    // Setup
+    let tolerated: (&str, &str, &[&str], &str) = ("CI", "SUCCESS", &["SUCCESS", "CANCELLED"], "2026-12-08T11:00:00Z");
+    let passed: (&str, &str, &[&str], &str) = ("CI", "SUCCESS", &["SUCCESS", "SKIPPED"], "2026-12-08T11:10:00Z");
+
+    // Execute
+    let cancelled = ci_with_jobs(&[tolerated]);
+    let passed_later = ci_with_jobs(&[tolerated, passed]);
+
+    // Assert
+    assert_eq!(cancelled, HeadCi::Other("cancelled".to_owned()));
+    assert_eq!(passed_later, HeadCi::Passed);
+}
+
+#[test]
+fn a_failed_workflow_is_reported_over_one_with_a_cancelled_job() {
+    // Setup
+    let runs: [(&str, &str, &[&str], &str); 2] = [
+        ("CI", "FAILURE", &["FAILURE", "CANCELLED"], "2026-12-08T11:00:00Z"),
+        ("Docs", "SUCCESS", &["CANCELLED"], "2026-12-08T11:05:00Z"),
+    ];
+
+    // Execute
+    let head_ci = ci_with_jobs(&runs);
+
+    // Assert
+    let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
+    assert_eq!(failure.workflow_name, "CI");
+}

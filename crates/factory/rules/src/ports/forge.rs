@@ -237,8 +237,11 @@ pub struct JobLog {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadCi {
     Unfinished,
+    /// Every workflow's latest run on the head passed, no job of those runs was cancelled, and no run is active.
     Passed,
+    /// A workflow's latest run failed. On GitLab and Forgejo, a cancelled run counts as failed.
     Failed(CiFailure),
+    /// CI ended another way, such as `cancelled` for a run that passed although one of its jobs was cancelled.
     Other(String),
 }
 
@@ -745,8 +748,10 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn head_pushed_by(&self, sha: &str) -> Result<Option<String>>;
 
-    /// Returns the URL of the latest completed CI run on `branch` when it failed, or `None` when it passed or no CI
-    /// workflow exists.
+    /// Returns the URL of the newest CI run on `branch` that passed, failed, or timed out, when it did not pass.
+    ///
+    /// Passes over cancelled, skipped, and unfinished runs. Returns `None` when that run passed, and when the newest
+    /// page of runs has no such run.
     ///
     /// # Errors
     ///
