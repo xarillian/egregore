@@ -143,8 +143,8 @@ impl CodeForge for GitLabAdapter {
         let enc_branch = crate::http::encode_path_segment(branch);
         let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=20");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        let latest = pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed"));
-        Ok(latest.filter(|p| p.status == "failed").map(|p| p.web_url))
+        let latest = pipelines.into_iter().find(|p| p.outcome().is_some());
+        Ok(latest.filter(|p| p.outcome() == Some(RunOutcome::Failed)).map(|p| p.web_url))
     }
 
     /// Reads the merge request's pipelines, which are all runs of the one workflow that `head_ci` names.

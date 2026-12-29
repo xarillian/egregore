@@ -403,7 +403,8 @@ fn a_pipeline_that_passed_with_a_cancelled_job_leaves_the_head_cancelled() {
     let held = ci_of_pipelines(&["failed"], &held);
 
     // Assert
-    assert_eq!([passed, held], [(); 2].map(|()| HeadCi::Other("cancelled".to_owned())));
+    let cancelled = HeadCi::Other("cancelled".to_owned());
+    assert_eq!((&passed, &held), (&cancelled, &cancelled));
 }
 
 #[test]

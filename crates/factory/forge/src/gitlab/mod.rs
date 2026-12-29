@@ -261,48 +261,33 @@ impl GitLabAdapter {
         let Some(latest) = pipelines.into_iter().find(GitLabPipeline::has_ended) else {
             return Ok(HeadCi::Unfinished);
         };
-        if self.pipeline_outcome(sha, &latest)? == Some(RunOutcome::Passed) {
-            return if has_newer_run {
-                Ok(HeadCi::Unfinished)
-            } else if self.has_cancelled_job(sha, latest.id)? {
-                Ok(HeadCi::Other("cancelled".to_owned()))
-            } else {
-                Ok(HeadCi::Passed)
-            };
+        let jobs = if latest.outcome().is_some() { self.pipeline_jobs(sha, latest.id)? } else { Vec::new() };
+        if latest.outcome_without_hold(&jobs) != Some(RunOutcome::Passed) {
+            let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
+            return Ok(HeadCi::Failed(CiFailure {
+                workflow_name: "CI".to_owned(),
+                run_url: latest.web_url,
+                run_id: None,
+                failed_at_epoch_secs,
+                has_newer_run,
+            }));
         }
-        let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
-        Ok(HeadCi::Failed(CiFailure {
-            workflow_name: "CI".to_owned(),
-            run_url: latest.web_url,
-            run_id: None,
-            failed_at_epoch_secs,
-            has_newer_run,
-        }))
+        if has_newer_run {
+            return Ok(HeadCi::Unfinished);
+        }
+        // GitLab passes a pipeline whose cancelled job has `allow_failure`.
+        if jobs.iter().any(|job| job.status == "canceled") {
+            return Ok(HeadCi::Other("cancelled".to_owned()));
+        }
+        Ok(HeadCi::Passed)
     }
 
     /// Returns whether `pipeline` on commit `sha` passed or failed, and `None` when it ended another way or still runs.
     /// A pipeline that only a `Review triage` hold failed counts as passed.
     fn pipeline_outcome(&self, sha: &str, pipeline: &GitLabPipeline) -> Result<Option<RunOutcome>> {
-        match pipeline.status.as_str() {
-            "success" => Ok(Some(RunOutcome::Passed)),
-            "failed" if self.failed_only_on_review_triage(sha, pipeline.id)? => Ok(Some(RunOutcome::Passed)),
-            "failed" => Ok(Some(RunOutcome::Failed)),
-            _ => Ok(None),
-        }
-    }
-
-    /// Returns whether a `Review triage` status is all that failed pipeline `id` on commit `sha`. GitLab lists the
-    /// statuses posted on a pipeline among its jobs, and fails the pipeline on either.
-    fn failed_only_on_review_triage(&self, sha: &str, id: u64) -> Result<bool> {
-        let jobs = self.pipeline_jobs(sha, id)?;
-        let mut failed = jobs.iter().filter(|job| job.fails_its_pipeline()).peekable();
-        Ok(failed.peek().is_some() && failed.all(|job| job.name == REVIEW_TRIAGE))
-    }
-
-    /// Returns whether a job of pipeline `id` on commit `sha` was cancelled. GitLab passes a pipeline whose cancelled job
-    /// has `allow_failure`.
-    fn has_cancelled_job(&self, sha: &str, id: u64) -> Result<bool> {
-        Ok(self.pipeline_jobs(sha, id)?.iter().any(|job| job.status == "canceled"))
+        let failed = pipeline.outcome() == Some(RunOutcome::Failed);
+        let jobs = if failed { self.pipeline_jobs(sha, pipeline.id)? } else { Vec::new() };
+        Ok(pipeline.outcome_without_hold(&jobs))
     }
 
     /// Lists the newest attempt of each job of pipeline `id` on commit `sha`, and the statuses posted on the pipeline.
