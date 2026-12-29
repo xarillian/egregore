@@ -7,7 +7,7 @@ use crate::config::TrackerKind;
 pub struct LabelSpec {
     pub name: String,
     pub color: &'static str,
-    pub description: &'static str,
+    pub description: String,
 }
 
 /// Lifecycle and review state labels owned by Egregore.
@@ -72,104 +72,64 @@ impl EgregoreLabel {
     /// Returns the label specification with its default name.
     #[must_use]
     pub fn spec(self) -> LabelSpec {
-        LabelSpec { name: self.name().to_owned(), color: self.color(), description: self.description() }
+        LabelSpec { name: self.name().to_owned(), color: self.color(), description: self.description().to_owned() }
     }
 
     /// Returns the label specification with the name `names` gives it.
     #[must_use]
     pub fn spec_with(self, names: &LabelNames) -> LabelSpec {
         match self {
-            Self::Duplicate => {
-                LabelSpec { name: names.duplicate().to_owned(), color: self.color(), description: self.description() }
-            }
+            Self::Duplicate => LabelSpec {
+                name: names.duplicate().to_owned(),
+                color: self.color(),
+                description: self.description().to_owned(),
+            },
             Self::Triage | Self::UnderSpecified | Self::Implementation | Self::InProgress | Self::Review => self.spec(),
         }
     }
 }
 
-/// Issue scheduling priority ordered from highest (`P0`) to unlabelled (`Unset`).
+/// The names Linear gives its own priorities, highest first.
+pub(crate) const LINEAR_PRIORITIES: [&str; 4] = ["Urgent", "High", "Medium", "Low"];
+
+const DEFAULT_PRIORITIES: [&str; 4] = ["p0", "p1", "p2", "p3"];
+
+/// Colors of the priority labels, from the highest priority to the lowest.
+const PRIORITY_COLORS: [&str; 4] = ["b60205", "d93f0b", "fbca04", "0e8a16"];
+
+/// An issue's scheduling priority. The derived order puts the highest priority first and `Unset` last, also between
+/// projects whose lists differ in length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Priority {
-    P0,
-    P1,
-    P2,
-    P3,
+    /// Position in the project's list of priorities, where 0 is the highest. [`LabelNames`] holds the names.
+    Position(usize),
     Unset,
 }
 
-impl Priority {
-    /// All explicit priority labels ordered from highest to lowest.
-    pub const EXPLICIT: [Self; 4] = [Self::P0, Self::P1, Self::P2, Self::P3];
-
-    /// Parses a priority label name (`p0` through `p3`), returning `None` for other labels.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::EXPLICIT.into_iter().find(|priority| priority.name() == Some(name))
-    }
-
-    /// Resolves the highest priority present across an issue's labels, defaulting to `Unset`.
-    pub fn from_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Self {
-        labels.into_iter().filter_map(Self::from_name).min().unwrap_or(Self::Unset)
-    }
-
-    /// Returns the GitHub label name, or `None` for `Unset`.
-    #[must_use]
-    pub const fn name(self) -> Option<&'static str> {
-        match self {
-            Self::P0 => Some("p0"),
-            Self::P1 => Some("p1"),
-            Self::P2 => Some("p2"),
-            Self::P3 => Some("p3"),
-            Self::Unset => None,
-        }
-    }
-
-    /// Returns the six-character hex color without a leading `#`, or `None` for `Unset`.
-    #[must_use]
-    pub const fn color(self) -> Option<&'static str> {
-        match self {
-            Self::P0 => Some("b60205"),
-            Self::P1 => Some("d93f0b"),
-            Self::P2 => Some("fbca04"),
-            Self::P3 => Some("0e8a16"),
-            Self::Unset => None,
-        }
-    }
-
-    /// Returns the GitHub label description, or `None` for `Unset`.
-    #[must_use]
-    pub const fn description(self) -> Option<&'static str> {
-        match self {
-            Self::P0 => Some("Priority: urgent."),
-            Self::P1 => Some("Priority: high."),
-            Self::P2 => Some("Priority: medium."),
-            Self::P3 => Some("Priority: low."),
-            Self::Unset => None,
-        }
-    }
-}
-
-/// The label names a project gives the priority and duplicate labels, which the manifest may rename.
+/// The names a project gives its priorities, highest first, and its duplicate label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelNames {
     duplicate: String,
-    priorities: [String; 4],
+    priorities: Vec<String>,
 }
 
 impl Default for LabelNames {
     fn default() -> Self {
-        Self {
-            duplicate: "duplicate".to_owned(),
-            priorities: ["p0".to_owned(), "p1".to_owned(), "p2".to_owned(), "p3".to_owned()],
-        }
+        Self::new("duplicate".to_owned(), DEFAULT_PRIORITIES.map(str::to_owned).to_vec())
     }
 }
 
 impl LabelNames {
-    /// Builds the names from a project's `[labels]` table.
+    /// Builds the names from a project's `[labels]` table, with `priorities` highest first.
     #[must_use]
-    pub fn new(duplicate: String, priorities: [String; 4]) -> Self {
+    pub fn new(duplicate: String, priorities: Vec<String>) -> Self {
         Self { duplicate, priorities }
+    }
+
+    /// Builds the names of a project on Linear, whose priorities are Linear's own.
+    #[must_use]
+    pub fn on_linear(duplicate: String) -> Self {
+        Self::new(duplicate, LINEAR_PRIORITIES.map(str::to_owned).to_vec())
     }
 
     /// Returns the name of the label marking an already-solved issue.
@@ -178,22 +138,34 @@ impl LabelNames {
         &self.duplicate
     }
 
-    /// Returns the name of `priority`'s label, or `None` for `Unset`.
+    /// Returns the name of every priority, highest first.
+    #[must_use]
+    pub fn priorities(&self) -> &[String] {
+        &self.priorities
+    }
+
+    /// Returns the name of `priority`, or the last name when its position is past the end of the list. Returns `None`
+    /// for `Unset`.
     #[must_use]
     pub fn priority(&self, priority: Priority) -> Option<&str> {
         match priority {
-            Priority::P0 => self.priorities.first().map(String::as_str),
-            Priority::P1 => self.priorities.get(1).map(String::as_str),
-            Priority::P2 => self.priorities.get(2).map(String::as_str),
-            Priority::P3 => self.priorities.get(3).map(String::as_str),
+            Priority::Position(position) => {
+                self.priorities.get(position).or_else(|| self.priorities.last()).map(String::as_str)
+            }
             Priority::Unset => None,
         }
     }
 
-    /// Parses one of the project's priority labels.
+    /// Returns the priority at `position`, or the lowest priority when the list is shorter.
+    #[must_use]
+    pub fn priority_at(&self, position: usize) -> Priority {
+        Priority::Position(position.min(self.priorities.len().saturating_sub(1)))
+    }
+
+    /// Parses the name of one of the project's priorities.
     #[must_use]
     pub fn from_name(&self, name: &str) -> Option<Priority> {
-        Priority::EXPLICIT.into_iter().find(|priority| self.priority(*priority) == Some(name))
+        self.priorities.iter().position(|priority| priority == name).map(Priority::Position)
     }
 
     /// Resolves the highest priority present across an issue's labels, defaulting to `Unset`.
@@ -203,17 +175,25 @@ impl LabelNames {
 
     /// Returns the label specification of every priority, under the names the project gives them.
     fn priority_specs(&self) -> impl Iterator<Item = LabelSpec> + '_ {
-        Priority::EXPLICIT.into_iter().filter_map(|priority| {
+        let count = self.priorities.len();
+        self.priorities.iter().enumerate().filter_map(move |(position, name)| {
             Some(LabelSpec {
-                name: self.priority(priority)?.to_owned(),
-                color: priority.color()?,
-                description: priority.description()?,
+                name: name.clone(),
+                color: priority_color(position, count)?,
+                description: format!("Priority {} of {count}, where 1 is the highest.", position + 1),
             })
         })
     }
 }
 
-/// Returns the canonical labels that `egregore sync` manages on a repository whose issues `tracker` holds.
+/// Returns the color of the priority at `position` in a list of `count`, spreading [`PRIORITY_COLORS`] over the list.
+fn priority_color(position: usize, count: usize) -> Option<&'static str> {
+    let lowest = count.saturating_sub(1).max(1);
+    PRIORITY_COLORS.get(position * (PRIORITY_COLORS.len() - 1) / lowest).copied()
+}
+
+/// Returns the canonical labels that `egregore sync` manages on a repository whose issues `tracker` holds. Linear has
+/// priorities of its own, so a project there gets no priority labels.
 #[must_use]
 pub fn canonical_labels(tracker: TrackerKind, names: &LabelNames) -> Vec<LabelSpec> {
     let retired = |label: &EgregoreLabel| {
@@ -224,33 +204,19 @@ pub fn canonical_labels(tracker: TrackerKind, names: &LabelNames) -> Vec<LabelSp
     };
     let mut specs: Vec<LabelSpec> =
         EgregoreLabel::ALL.into_iter().filter(|label| !retired(label)).map(|label| label.spec_with(names)).collect();
-    specs.extend(names.priority_specs());
+    if tracker != TrackerKind::Linear {
+        specs.extend(names.priority_specs());
+    }
     specs
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
-    use super::{LabelNames, Priority, canonical_labels};
+    use super::{LabelNames, canonical_labels};
     use crate::config::TrackerKind;
 
     fn names(tracker: TrackerKind) -> Vec<String> {
         canonical_labels(tracker, &LabelNames::default()).into_iter().map(|spec| spec.name).collect()
-    }
-
-    #[test]
-    fn priority_orders_p0_before_p3_and_unset_last() {
-        assert!(Priority::P0 < Priority::P1);
-        assert!(Priority::P1 < Priority::P2);
-        assert!(Priority::P2 < Priority::P3);
-        assert!(Priority::P3 < Priority::Unset);
-    }
-
-    #[test]
-    fn priority_picks_highest_when_multiple_labels_exist() {
-        assert_eq!(Priority::from_labels(["egregore:implementation", "p3", "p1"]), Priority::P1);
-        assert_eq!(Priority::from_labels(["egregore:triage", "area: parity"]), Priority::Unset);
     }
 
     #[test]
@@ -270,66 +236,110 @@ mod tests {
     #[test]
     fn canonical_labels_take_the_names_the_project_chose() {
         // Setup
-        let names = LabelNames::new(
-            "already-solved".to_owned(),
-            ["u0".to_owned(), "u1".to_owned(), "u2".to_owned(), "u3".to_owned()],
-        );
+        let names =
+            LabelNames::new("already-solved".to_owned(), ["urgent", "soon", "later"].map(str::to_owned).to_vec());
 
         // Execute
         let specs = canonical_labels(TrackerKind::Forgejo, &names);
         let listed: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
 
         // Assert
-        assert_eq!(listed, ["already-solved", "u0", "u1", "u2", "u3"]);
+        assert_eq!(listed, ["already-solved", "urgent", "soon", "later"]);
     }
 
     #[test]
-    fn canonical_labels_have_unique_names_and_valid_colors() {
-        let specs = canonical_labels(TrackerKind::GitLab, &LabelNames::default());
-        assert_eq!(specs.len(), 10);
+    fn a_project_on_linear_syncs_no_priority_label() {
+        // Setup
+        let labels = LabelNames::on_linear("already-solved".to_owned());
 
-        let names: HashSet<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
-        assert_eq!(names.len(), specs.len());
+        // Execute
+        let specs = canonical_labels(TrackerKind::Linear, &labels);
 
-        for spec in specs {
-            assert_eq!(spec.color.len(), 6);
-            assert!(spec.color.bytes().all(|byte| byte.is_ascii_hexdigit()));
-            assert!(!spec.description.is_empty());
-            assert!(spec.description.len() <= 100, "GitHub refuses descriptions over 100 characters: {}", spec.name);
-        }
+        // Assert
+        assert!(specs.iter().any(|spec| spec.name == "already-solved"), "{specs:?}");
+        assert!(!specs.iter().any(|spec| labels.priorities().contains(&spec.name)), "{specs:?}");
+    }
+
+    #[test]
+    fn four_priorities_run_from_red_to_green() {
+        // Execute
+        let specs = canonical_labels(TrackerKind::Forgejo, &LabelNames::default());
+
+        // Assert
+        let colors: Vec<&str> = specs.iter().skip(1).map(|spec| spec.color).collect();
+        assert_eq!(colors, ["b60205", "d93f0b", "fbca04", "0e8a16"]);
     }
 }
 
 #[cfg(test)]
 mod properties {
+    use std::collections::{BTreeSet, HashSet};
+
     use proptest::prelude::*;
 
-    use super::Priority;
+    use super::{LabelNames, Priority, canonical_labels};
+    use crate::config::TrackerKind;
 
-    fn label() -> impl Strategy<Value = &'static str> {
-        prop::sample::select(vec!["p0", "p1", "p2", "p3", "p4", "P1", "bug", "enhancement", "egregore:triage"])
+    /// Returns lists of one to twelve different names.
+    fn priorities() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::btree_set("[a-z]{1,3}", 1..=12)
+            .prop_map(|names: BTreeSet<String>| names.into_iter().collect::<Vec<_>>())
+            .prop_shuffle()
+    }
+
+    fn issue_labels() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec("[a-z]{1,3}|egregore:triage", 0..8)
+    }
+
+    /// Returns a list and an issue's labels, some of which the list names.
+    fn listed_and_labelled() -> impl Strategy<Value = (Vec<String>, Vec<String>)> {
+        (priorities(), issue_labels()).prop_flat_map(|(listed, others)| {
+            let count = listed.len();
+            (prop::sample::subsequence(listed.clone(), 0..=count), Just(listed), Just(others))
+                .prop_flat_map(|(named, listed, others)| (Just(listed), Just([named, others].concat()).prop_shuffle()))
+        })
+    }
+
+    fn names(priorities: Vec<String>) -> LabelNames {
+        LabelNames::new("duplicate".to_owned(), priorities)
     }
 
     proptest! {
         #[test]
-        fn the_priority_ignores_label_order(labels in prop::collection::vec(label(), 0..8).prop_shuffle()) {
-            let mut reversed = labels.clone();
-            reversed.reverse();
+        fn the_priority_ignores_label_order((listed, labels) in listed_and_labelled()) {
+            let names = names(listed);
 
-            prop_assert_eq!(Priority::from_labels(labels), Priority::from_labels(reversed));
+            let forward = names.from_labels(labels.iter().map(String::as_str));
+            let backward = names.from_labels(labels.iter().rev().map(String::as_str));
+
+            prop_assert_eq!(forward, backward);
         }
 
         #[test]
-        fn the_priority_is_the_highest_priority_label_present(labels in prop::collection::vec(label(), 0..8)) {
-            let priority = Priority::from_labels(labels.iter().copied());
-            let present: Vec<Priority> = labels.iter().filter_map(|name| Priority::from_name(name)).collect();
+        fn the_priority_is_the_first_listed_name_that_the_issue_carries((listed, labels) in listed_and_labelled()) {
+            let first = listed.iter().find(|name| labels.contains(name)).cloned();
+            let names = names(listed);
 
-            match priority.name() {
-                None => prop_assert!(present.is_empty(), "{labels:?}"),
-                Some(name) => {
-                    prop_assert!(labels.contains(&name), "{labels:?}");
-                    prop_assert!(present.iter().all(|other| priority <= *other), "{labels:?}");
-                }
+            let priority = names.from_labels(labels.iter().map(String::as_str));
+
+            prop_assert_eq!(names.priority(priority), first.as_deref());
+            prop_assert_eq!(priority == Priority::Unset, first.is_none());
+        }
+
+        #[test]
+        fn a_list_of_any_length_gives_labels_that_github_accepts(listed in priorities()) {
+            let expected = listed.clone();
+
+            let specs = canonical_labels(TrackerKind::GitLab, &names(listed));
+
+            let unique: HashSet<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+            prop_assert_eq!(unique.len(), specs.len());
+            prop_assert!(expected.iter().all(|name| unique.contains(name.as_str())));
+            for spec in specs {
+                prop_assert_eq!(spec.color.len(), 6);
+                prop_assert!(spec.color.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                prop_assert!(!spec.description.is_empty());
+                prop_assert!(spec.description.len() <= 100, "{}", spec.description);
             }
         }
     }

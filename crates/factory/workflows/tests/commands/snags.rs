@@ -2,8 +2,9 @@
 
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::config::{ProjectConfig, SnagPriorities};
 use egregore_factory_rules::ports::{RepoId, SnagInput, SnagKind};
-use egregore_factory_workflows::snags::{report_snag, snag_fingerprint};
+use egregore_factory_workflows::snags::{SnagDestination, report_snag, snag_fingerprint};
 use egregore_test_support::http::{MockHttpServer, MockResponse};
 
 #[test]
@@ -42,7 +43,12 @@ fn the_issue_of_a_snag_has_the_summary_on_one_line_and_cut_to_72_characters_as_i
     };
 
     // Execute
-    report_snag(&SqliteLedger::open_in_memory().expect("ledger"), Some(&tracker), &snag).expect("snag");
+    report_snag(
+        &SqliteLedger::open_in_memory().expect("ledger"),
+        Some(SnagDestination { tracker: &tracker, priorities: SnagPriorities::default() }),
+        &snag,
+    )
+    .expect("snag");
 
     // Assert
     let filed: serde_json::Value = serde_json::from_str(&gitlab.requests()[0].body).expect("the filed issue");
@@ -50,4 +56,38 @@ fn the_issue_of_a_snag_has_the_summary_on_one_line_and_cut_to_72_characters_as_i
         filed["title"],
         "[self-repair] cargo is not on PATH in shells that the daemon launches, so every bui..."
     );
+}
+
+#[test]
+fn a_snag_carries_the_label_that_the_manifest_gives_its_kind() {
+    // Setup
+    let manifest = "[labels]\npriority = [\"urgent\", \"soon\", \"later\"]\n[snags]\nrepair_priority = \"urgent\"\n";
+    let config = ProjectConfig::parse(manifest).expect("manifest");
+    let created = [r#"{"iid":7}"#, r#"{"iid":8}"#].map(|body| MockResponse::json(201, body));
+    let gitlab = MockHttpServer::with_responses(created).expect("mock GitLab");
+    let tracker = GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), gitlab.base_url(), "tok")
+        .with_labels(config.labels.clone());
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    // Execute
+    for kind in [SnagKind::Repair, SnagKind::Improvement] {
+        let snag = SnagInput {
+            kind,
+            repo: "acme/app".to_owned(),
+            model: "claude-sonnet".to_owned(),
+            summary: "cargo is not on PATH".to_owned(),
+            hypothesis: None,
+        };
+        report_snag(&ledger, Some(SnagDestination { tracker: &tracker, priorities: config.snags.priorities }), &snag)
+            .expect("snag");
+    }
+
+    // Assert
+    let labels: Vec<String> = gitlab
+        .requests()
+        .iter()
+        .map(|request| serde_json::from_str::<serde_json::Value>(&request.body).expect("issue")["labels"].to_string())
+        .collect();
+    assert!(labels[0].contains("urgent"), "{labels:?}");
+    assert!(labels[1].contains("later"), "{labels:?}");
 }

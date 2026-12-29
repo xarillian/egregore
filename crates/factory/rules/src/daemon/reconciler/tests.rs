@@ -18,9 +18,9 @@ use crate::daemon::world::{
     WorldSnapshot, WorldView,
 };
 use crate::daemon::world::{HeadReview, HoldRelease};
-use crate::daemon::{DaemonConfig, FailedLints, QueuedIssue, Stage};
+use crate::daemon::{DaemonConfig, FailedLints, QueuedIssue, Stage, select_next_dispatch};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
-use crate::labels::{EgregoreLabel, Priority};
+use crate::labels::{EgregoreLabel, LabelNames, Priority};
 use crate::ports::Mergeability;
 use crate::ports::{
     AnswerFrom, Approval, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue,
@@ -35,7 +35,7 @@ use super::{
     WorktreeCleanup, delayed_ci_failures, forecast_dispatch, waiting_repairs,
 };
 use crate::daemon::merge_queue::MergeQueue;
-use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
+use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, Slots};
 use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
 use crate::fingerprint::Fingerprint;
 
@@ -159,7 +159,7 @@ fn labelled_issue(issue_id: IssueId, labels: &[EgregoreLabel]) -> QueuedIssue {
         issue_id,
         stage: Stage::from_labels(labels.iter().map(String::as_str)).expect("stage label"),
         title: "Returned work".to_owned(),
-        priority: Priority::P1,
+        priority: Priority::Position(1),
         issue_type: None,
         labels,
         created_at: "2026-12-07T00:00:00Z".to_owned(),
@@ -588,7 +588,7 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                     issue_id: IssueId::GitHub(1),
                     stage: Stage::Ready,
                     title: "Ignored on red".to_owned(),
-                    priority: Priority::P0,
+                    priority: Priority::Position(0),
                     issue_type: None,
                     labels: Vec::new(),
                     created_at: "2026-12-07T00:00:00Z".to_owned(),
@@ -607,7 +607,7 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                     issue_id: IssueId::GitHub(8),
                     stage: Stage::Ready,
                     title: "Ship mirror".to_owned(),
-                    priority: Priority::P1,
+                    priority: Priority::Position(1),
                     issue_type: None,
                     labels: Vec::new(),
                     created_at: "2026-12-07T00:00:00Z".to_owned(),
@@ -646,7 +646,7 @@ fn issue_at(repo: &RepoId, number: u64, stage: Stage) -> QueuedIssue {
         issue_id: IssueId::GitHub(number),
         stage,
         title: format!("Issue {number}"),
-        priority: Priority::P2,
+        priority: Priority::Position(2),
         issue_type: None,
         labels: Vec::new(),
         created_at: "2026-12-07T00:00:00Z".to_owned(),
@@ -855,7 +855,7 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                     issue_id: IssueId::GitHub(1),
                     stage: Stage::Ready,
                     title: "Blocked by red".to_owned(),
-                    priority: Priority::P0,
+                    priority: Priority::Position(0),
                     issue_type: None,
                     labels: Vec::new(),
                     created_at: "2026-12-07T00:00:00Z".to_owned(),
@@ -875,7 +875,7 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                     issue_id: IssueId::GitHub(9),
                     stage: Stage::Ready,
                     title: "Blocked issue".to_owned(),
-                    priority: Priority::P1,
+                    priority: Priority::Position(1),
                     issue_type: None,
                     labels: Vec::new(),
                     created_at: "2026-12-07T00:00:00Z".to_owned(),
@@ -2353,7 +2353,7 @@ fn a_linear_issue_awaiting_triage_is_left_to_linear() {
 #[test]
 fn with_one_slot_only_the_higher_priority_todo_issue_is_triaged() {
     let green = repo("acme/green");
-    let urgent = QueuedIssue { priority: Priority::P0, ..issue_at(&green, 9, Stage::Triage) };
+    let urgent = QueuedIssue { priority: Priority::Position(0), ..issue_at(&green, 9, Stage::Triage) };
     let world = SlotWorld::new(
         claude_slots(1),
         github_project(&green, vec![issue_at(&green, 8, Stage::Triage), urgent]),
@@ -2366,9 +2366,46 @@ fn with_one_slot_only_the_higher_priority_todo_issue_is_triaged() {
 }
 
 #[test]
+fn issues_of_projects_with_different_priority_lists_dispatch_by_position_and_then_by_age() {
+    // Setup
+    let (short, long) = (repo("acme/short"), repo("acme/long"));
+    let names =
+        |list: &[&str]| LabelNames::new("duplicate".to_owned(), list.iter().map(|name| (*name).to_owned()).collect());
+    let short_names = names(&["now", "later"]);
+    let long_names = names(&["a", "b", "c", "d", "e", "f"]);
+    let labelled = |repo: &RepoId, names: &LabelNames, number: u64, label: &str, day: u8| QueuedIssue {
+        priority: names.from_labels([label]),
+        created_at: format!("2026-12-{day:02}T00:00:00Z"),
+        ..issue_at(repo, number, Stage::Ready)
+    };
+    let mut queued = vec![
+        labelled(&short, &short_names, 1, "bug", 1),
+        labelled(&long, &long_names, 2, "f", 2),
+        labelled(&long, &long_names, 3, "b", 3),
+        labelled(&short, &short_names, 4, "later", 4),
+        labelled(&short, &short_names, 5, "now", 5),
+    ];
+    let world = SlotWorld::new(claude_slots(1), plain_project(&short, Vec::new()), Vec::new());
+    let slots = Slots::from_world(&world.view());
+    let green = BTreeSet::from([short, long]);
+
+    // Execute
+    let mut dispatched = Vec::new();
+    while let Some(plan) = select_next_dispatch(&world.config, &slots, &green, &BTreeSet::new(), &queued, 14, |_| {
+        fingerprint("fxbg-aaaaaa")
+    }) {
+        queued.retain(|issue| issue.issue_id != plan.issue.issue_id);
+        dispatched.push(plan.issue.issue_id);
+    }
+
+    // Assert
+    assert_eq!(dispatched, [5, 3, 4, 2, 1].map(IssueId::GitHub));
+}
+
+#[test]
 fn an_issue_triage_sent_back_leaves_the_queue_and_frees_its_slot_for_the_next() {
     let green = repo("acme/green");
-    let urgent = QueuedIssue { priority: Priority::P0, ..issue_at(&green, 9, Stage::Triage) };
+    let urgent = QueuedIssue { priority: Priority::Position(0), ..issue_at(&green, 9, Stage::Triage) };
     let mut world = SlotWorld::new(
         claude_slots(1),
         github_project(&green, vec![issue_at(&green, 8, Stage::Triage), urgent]),

@@ -1,6 +1,7 @@
 use super::{ConfigFile, ConfigText, Migration, MissingManifest};
 use crate::config::{LintFallback, LintResult, ProjectConfig, ReviewPasses};
 use crate::error::Result;
+use crate::labels::Priority;
 use crate::machine::DaemonConfig;
 use crate::roles::Role;
 
@@ -1372,6 +1373,187 @@ proptest::proptest! {
         proptest::prop_assert_eq!(&passes.claude, &steps);
         proptest::prop_assert_eq!(&passes.pi, &others);
         proptest::prop_assert_eq!(&passes.antigravity, &others);
+        proptest::prop_assert_eq!(second.text, first.text);
+        proptest::prop_assert!(second.changes.is_empty(), "{:?}", second.changes);
+    }
+}
+
+#[test]
+fn the_four_priority_keys_become_one_list_in_place_and_keep_their_comments() {
+    // Setup
+    let old = "default_branch = \"trunk\"\n\n# Ours.\n[labels]\nduplicate = \"solved\"\n\n# Agreed in March.\n\
+               priority_0 = \"urgent\" # drop everything\n# Rarely used.\npriority_2 = \"later\"\n\n[review]\n\
+               thorough_priorities = [\"P0\", \"security\", \"p1\"] # both\n\n[pickup]\npriority = [\"urgent\", \"p1\"]\n";
+    let refused = ProjectConfig::parse(old).expect_err("old keys").to_string();
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migrates");
+
+    // Assert
+    assert!(refused.contains("labels.priority_0") && refused.contains("egregore config migrate"), "{refused}");
+    assert_eq!(
+        migration.text,
+        format!(
+            "{MANIFEST_SCHEMA_LINE}default_branch = \"trunk\"\n\n# Ours.\n[labels]\nduplicate = \"solved\"\n\n\
+             # Agreed in March.\n# urgent: drop everything\n# Rarely used.\n\
+             priority = [\"urgent\", \"p1\", \"later\", \"p3\"]\n\n[review]\n\
+             thorough_priorities = [\"urgent\", \"security\", \"p1\"] # both\n\n[pickup]\npriority = [\"urgent\", \"p1\"]\n"
+        )
+    );
+    assert_eq!(
+        migration.changes[..2],
+        [
+            "Replaced labels.priority_0, labels.priority_2 with [labels] priority = [\"urgent\", \"p1\", \"later\", \"p3\"].",
+            "Replaced P0 with urgent in [review] thorough_priorities.",
+        ]
+    );
+}
+
+#[test]
+fn a_manifest_on_linear_drops_the_priority_keys_and_takes_linears_names() {
+    // Setup
+    let old = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n\n[labels]\npriority_0 = \"now\"\npriority_1 = \"next\"\n\n\
+               [pickup]\npriority = [\"now\", \"p3\"]\n\n[review]\nthorough_priorities = [\"p0\", \"p1\"]\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migrates");
+
+    // Assert
+    assert_eq!(
+        migration.text,
+        format!(
+            "{MANIFEST_SCHEMA_LINE}[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n\n\
+             [pickup]\npriority = [\"Urgent\", \"Low\"]\n\n[review]\nthorough_priorities = [\"Urgent\", \"High\"]\n"
+        )
+    );
+    assert_eq!(
+        migration.changes[..3],
+        [
+            "Deleted labels.priority_0, labels.priority_1, because a project on Linear uses Linear's own priorities.",
+            "Replaced now with Urgent, p3 with Low in [pickup] priority.",
+            "Replaced p0 with Urgent, p1 with High in [review] thorough_priorities.",
+        ]
+    );
+}
+
+#[test]
+fn a_manifest_on_linear_without_priority_keys_still_swaps_the_default_names() {
+    for (table, key) in [("pickup", "priority"), ("review", "thorough_priorities")] {
+        // Setup
+        let old = format!("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[{table}]\n{key} = [\"p1\"]\n");
+        let refused = ProjectConfig::parse(&old).expect_err("an old name").to_string();
+
+        // Execute
+        let migration = migrate(ConfigFile::Manifest, &old).expect("migrates");
+
+        // Assert
+        assert!(refused.contains(&format!("\"p1\" in {table}.{key} on Linear")), "{refused}");
+        assert!(migration.text.ends_with(&format!("{key} = [\"High\"]\n")), "{}", migration.text);
+    }
+}
+
+#[test]
+fn a_priority_key_beside_the_list_is_only_deleted() {
+    // Setup
+    let old = "[labels]\npriority = [\"urgent\", \"later\"]\npriority_3 = \"low\"\n[review]\nthorough_priorities = [\"p0\"]\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migrates");
+
+    // Assert
+    let config = ProjectConfig::parse(&migration.text).expect("manifest");
+    assert_eq!(config.labels.priorities(), ["urgent", "later"]);
+    assert_eq!(config.review.thorough_priorities, ["p0"]);
+    assert_eq!(migration.changes[0], "Deleted labels.priority_3, because [labels] priority already sets the list.");
+}
+
+#[test]
+fn a_priority_key_that_is_not_a_string_cannot_migrate() {
+    // Execute
+    let refused = migrate(ConfigFile::Manifest, "[labels]\npriority_2 = 2\n").expect_err("a number").to_string();
+
+    // Assert
+    assert!(refused.contains("labels.priority_2 is not a string"), "{refused}");
+}
+
+#[test]
+fn priorities_moved_from_the_machine_config_take_the_names_of_each_manifest() {
+    // Setup
+    let machine = "[demiurge]\nharness = \"claude\"\nthorough_priorities = [\"p1\", \"security\"]\n\n\
+                   [harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"opus\"\n";
+    let manifests = [
+        "[labels]\npriority_1 = \"soon\"\n",
+        "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n",
+        "default_branch = \"trunk\"\n",
+    ];
+    let files: Vec<ConfigText<'_>> =
+        std::iter::once(ConfigText { file: ConfigFile::Machine, name: "machine", text: machine })
+            .chain(manifests.map(|text| ConfigText { file: ConfigFile::Manifest, name: "manifest", text }))
+            .collect();
+
+    // Execute
+    let migrations = super::migrate(&files, &[]).expect("migrates");
+
+    // Assert
+    let thorough: Vec<Vec<String>> = migrations[1..]
+        .iter()
+        .map(|migration| ProjectConfig::parse(&migration.text).expect("manifest").review.thorough_priorities)
+        .collect();
+    assert_eq!(thorough, [["soon", "security"], ["High", "security"], ["p1", "security"]]);
+}
+
+proptest::proptest! {
+    #[test]
+    fn priority_keys_migrate_once_from_any_table_form_and_keep_their_positions(
+        // The prefix keeps the names of the four keys and `p0` to `p3` different, as the old manifest required.
+        set in proptest::array::uniform4(proptest::option::of("[a-z ]{0,5}[a-z]")),
+        on_linear in proptest::sample::select(vec![true, false]),
+        form in 0_usize..3,
+        picked in proptest::sample::subsequence(vec![0_usize, 1, 2, 3], 1..=4),
+        thorough in proptest::sample::subsequence(vec![0_usize, 1, 2, 3], 0..=4),
+    ) {
+        // Setup
+        let own: Vec<String> = set
+            .iter()
+            .enumerate()
+            .map(|(position, name)| name.as_ref().map_or_else(|| format!("p{position}"), |name| format!("{position}{name}")))
+            .collect();
+        let keys: Vec<String> = set
+            .iter()
+            .zip(&own)
+            .enumerate()
+            .filter(|(_, (set, _))| set.is_some())
+            .map(|(position, (_, name))| format!("priority_{position} = {name:?}"))
+            .collect();
+        let labels = match form {
+            0 => format!("[labels]\n{}\n", keys.join("\n")),
+            1 => keys.iter().map(|key| format!("labels.{key}\n")).collect(),
+            _ => format!("labels = {{ {} }}\n", keys.join(", ")),
+        };
+        let tracker = if on_linear { "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n" } else { "" };
+        let named = |positions: &[usize], names: &[String]| -> Vec<String> {
+            positions.iter().map(|position| names[*position].clone()).collect()
+        };
+        let canonical: Vec<String> = (0..4).map(|position| format!("p{position}")).collect();
+        let old = format!(
+            "{labels}{tracker}[pickup]\npriority = {:?}\n[review]\nthorough_priorities = {:?}\n",
+            named(&picked, &own),
+            named(&thorough, &canonical),
+        );
+
+        // Execute
+        let first = migrate(ConfigFile::Manifest, &old).expect("first migration");
+        let second = migrate(ConfigFile::Manifest, &first.text).expect("second migration");
+
+        // Assert
+        let config = ProjectConfig::parse(&first.text).expect("manifest");
+        let expected: Vec<String> =
+            if on_linear { ["Urgent", "High", "Medium", "Low"].map(str::to_owned).to_vec() } else { own };
+        proptest::prop_assert_eq!(config.labels.priorities(), &expected[..]);
+        let picked: Vec<Priority> = picked.into_iter().map(Priority::Position).collect();
+        let filter = config.pickup_filter();
+        proptest::prop_assert_eq!(filter.priorities(), &picked[..]);
+        proptest::prop_assert_eq!(config.review.thorough_priorities, named(&thorough, &expected));
         proptest::prop_assert_eq!(second.text, first.text);
         proptest::prop_assert!(second.changes.is_empty(), "{:?}", second.changes);
     }
