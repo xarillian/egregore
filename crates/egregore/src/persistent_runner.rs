@@ -1030,8 +1030,8 @@ mod tests {
     use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::ports::{
-        ClosedObservation, DaemonPollingState, LedgerStore as _, PullRequestEnding, PullRequestObservation, RepoId,
-        StateStore as _,
+        ClosedObservation, DaemonPollingState, IssueId, LedgerStore as _, PullRequestEnding, PullRequestObservation,
+        RepoId, StateStore as _,
     };
     use egregore_swarm_core::{AgentLifecycle, InMemorySwarmState, MailboxPriority, MailboxStatus, TriggerKind};
     use egregore_swarm_runtime::sandbox::SandboxHost;
@@ -1199,7 +1199,7 @@ priority = "waking"
                     &app,
                     &[PullRequestObservation {
                         number: 1,
-                        issue: Some(10),
+                        issue: Some(IssueId::GitHub(10)),
                         head_sha: "aaa".to_owned(),
                         ci: "passed".to_owned(),
                         ci_run: None,
@@ -1231,7 +1231,7 @@ priority = "waking"
                     &app,
                     &[PullRequestObservation {
                         number: 2,
-                        issue: Some(20),
+                        issue: Some(IssueId::GitHub(20)),
                         head_sha: "bbb".to_owned(),
                         ci: "passed".to_owned(),
                         ci_run: None,
@@ -1248,7 +1248,7 @@ priority = "waking"
                     &other,
                     &[PullRequestObservation {
                         number: 3,
-                        issue: Some(30),
+                        issue: Some(IssueId::GitHub(30)),
                         head_sha: "ccc".to_owned(),
                         ci: "passed".to_owned(),
                         ci_run: None,
@@ -1654,7 +1654,7 @@ sandbox = "read_only"
         use egregore_swarm_runtime::strata::StrataServer;
         use egregore_test_support::write_executable;
 
-        let dir = std::env::temp_dir().join(format!("egregore-runner-context-limit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("egregore-runner-prompt-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         // Stands in for `systemd-run`, which starts the harness, and keeps the prompt that the harness would get.
         let launcher = dir.join("fake-systemd-run.sh");

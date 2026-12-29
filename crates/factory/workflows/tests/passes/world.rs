@@ -394,7 +394,7 @@ impl IssueTracker for Tracker {
                 status: "Ready".to_owned(),
                 progress: Progress::NotStarted,
                 membership: Membership::Inside,
-                url: None,
+                url: Some(format!("https://tracker.example/{}/{}", issue.repo, issue.issue_id)),
                 blocked_by: Vec::new(),
             })
             .collect())

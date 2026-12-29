@@ -1151,7 +1151,7 @@ fn resolved_config(reads: &RefCell<LiveReads>, space: &str) -> HostValue {
     })
 }
 
-/// Returns what `daemon()`, `inbox()`, or `thread(id)` gives a copy in a space on `machine`, or outside every space.
+/// Returns what a daemon function gives a copy in a space on `machine`, or outside every space.
 fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::Key) -> HostValue {
     match machine {
         // Records nothing: the answer never changes, so no change in the daemon redraws this copy.
@@ -1197,13 +1197,22 @@ impl Drop for ForgetReads {
     }
 }
 
-/// The host function of `daemon()` or `inbox()`, which take no argument.
+/// The host function of `daemon()`, `inbox()`, or `work()`, which take no argument.
 fn daemon_reader(
     reads: Rc<RefCell<LiveReads>>,
     machine: Option<String>,
     key: daemon::Key,
 ) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
     move |_| Ok(read_daemon(&reads, machine.as_deref(), key.clone()))
+}
+
+/// The host function of `thread(id)`, `workItem(id)`, or `graph(project)`, which make their key from their argument.
+fn daemon_lookup(
+    reads: Rc<RefCell<LiveReads>>,
+    machine: Option<String>,
+    key: fn(String) -> daemon::Key,
+) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    move |a| Ok(read_daemon(&reads, machine.as_deref(), key(a.string(0)?.to_owned())))
 }
 
 /// What a change to the board resolves with.
@@ -1772,10 +1781,10 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
         .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
         .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
         .function("waitingAnswers", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Waiting))
-        .function("thread", {
-            let machine = machine.clone();
-            move |a| Ok(read_daemon(&reads, machine.as_deref(), daemon::Key::Thread(a.string(0)?.to_owned())))
-        })
+        .function("thread", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Thread))
+        .function("work", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Work))
+        .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
+        .function("graph", daemon_lookup(reads, machine.clone(), daemon::Key::Graph))
         .async_function(
             "reply",
             board_change(machine.clone(), |a| {

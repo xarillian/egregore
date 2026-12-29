@@ -137,7 +137,8 @@ import {
   watchFolder,
 } from "herdr";
 import {
-  resolvedConfig, daemon, inbox, thread, pages, setPageCount, waitingAnswers, reply, answer, react, undo, sendAgain,
+  resolvedConfig, daemon, inbox, thread, work, workItem, graph, pages, setPageCount, waitingAnswers, reply, answer,
+  react, undo, sendAgain,
 } from "egregore";
 
 class ChildCard extends View {
@@ -441,6 +442,9 @@ export default class KitchenSink extends View {
     void inbox();
     void thread("thr-1");
     void waitingAnswers();
+    void work();
+    void workItem("acme/app#4");
+    void graph("acme/app");
     void terminalRows("t1", 0, 5);
     void focused();
     void layout();

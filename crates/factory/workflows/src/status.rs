@@ -164,15 +164,15 @@ pub fn collect_status(
         overlay: &overlay,
     };
     let forecast = forecast_dispatch(&view);
-    let states = work_states(&view, &forecast);
     let daemon_polling = deps.check(None, "read daemon polling state", deps.ledger.daemon_polling_state())?;
+    let states = work_states(&view, &forecast);
     let projects = observed
         .snapshot
         .projects
         .iter()
         .map(|project| {
             let config = projects.iter().find(|handle| handle.repo == project.repo).map(|handle| &handle.config);
-            project_status(project, config, &view, (&forecast, &states), deps)
+            project_status(project, config, &view, (&forecast, &states, daemon_polling), deps)
         })
         .collect::<Result<_>>()?;
     Ok(FactoryStatus {
@@ -188,24 +188,25 @@ fn project_status(
     project: &ProjectWorld,
     config: Option<&ProjectConfig>,
     view: &WorldView<'_>,
-    (forecast, states): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>),
+    (forecast, states, polling): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>, DaemonPollingState),
     deps: &DaemonDeps<'_>,
 ) -> Result<ProjectStatus> {
     let agents: Vec<&TerminalInfo> = view.snapshot.terminals.iter().filter(|t| is_agent_of(t, &project.repo)).collect();
     Ok(ProjectStatus {
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
-        in_progress: in_progress(project, states, view.snapshot.now_epoch_secs),
+        in_progress: in_progress(project, states, polling, view.snapshot.now_epoch_secs),
         stalled: stalled_issues(project, &agents, deps)?,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
         pickup: config.and_then(|config| pickup_line(project, config)),
-        outlook: ProjectOutlook::new(project, agents.into_iter(), view, (forecast, states)),
+        outlook: ProjectOutlook::new(project, agents.into_iter(), view, (forecast, states, polling)),
     })
 }
 
 fn in_progress(
     project: &ProjectWorld,
     states: &BTreeMap<(RepoId, IssueId), WorkState>,
+    polling: DaemonPollingState,
     now_epoch_secs: u64,
 ) -> Vec<IssueProgress> {
     let title = |issue: &IssueId| {
@@ -218,7 +219,7 @@ fn in_progress(
             issue: issue.clone(),
             title: title(issue),
             step: state.step,
-            waits: state.conditions.iter().map(|condition| IssueWait::new(condition, now_epoch_secs)).collect(),
+            waits: state.conditions_while(polling).iter().map(|c| IssueWait::new(c, now_epoch_secs)).collect(),
         })
         .collect()
 }
@@ -251,14 +252,14 @@ impl ProjectOutlook {
         project: &ProjectWorld,
         terminals: impl Iterator<Item = &'a TerminalInfo>,
         view: &WorldView<'_>,
-        (forecast, states): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>),
+        (forecast, states, polling): (&DispatchForecast, &BTreeMap<(RepoId, IssueId), WorkState>, DaemonPollingState),
     ) -> Self {
         let in_repo = |issue: &QueuedIssue| issue.repo == project.repo;
         Self {
             repo: project.repo.clone(),
             agents: terminals
                 .filter(|t| is_agent_of(t, &project.repo))
-                .map(|t| running_agent(t, view, states))
+                .map(|t| running_agent(t, view, (states, polling)))
                 .collect(),
             queue: DispatchForecast {
                 dispatched: forecast.dispatched.iter().filter(|plan| in_repo(&plan.issue)).cloned().collect(),
@@ -322,11 +323,12 @@ fn list_sentence(heading: &str, entries: &[String]) -> Option<String> {
 fn running_agent(
     terminal: &TerminalInfo,
     view: &WorldView<'_>,
-    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+    (states, polling): (&BTreeMap<(RepoId, IssueId), WorkState>, DaemonPollingState),
 ) -> RunningAgent {
     let label = |key: &str| terminal.labels.get(key).cloned();
     let since = |at: Option<u64>| at.map(|at| view.snapshot.now_epoch_secs.saturating_sub(at));
-    let slot = if view.holds_slot(terminal) { AgentSlot::Holds } else { resting_slot(terminal, view, states) };
+    let slot =
+        if view.holds_slot(terminal) { AgentSlot::Holds } else { resting_slot(terminal, view, (states, polling)) };
     RunningAgent {
         issue: label(ISSUE_LABEL),
         pull_request: label(PULL_REQUEST_LABEL),
@@ -348,13 +350,13 @@ fn running_agent(
 fn resting_slot(
     terminal: &TerminalInfo,
     view: &WorldView<'_>,
-    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+    (states, polling): (&BTreeMap<(RepoId, IssueId), WorkState>, DaemonPollingState),
 ) -> AgentSlot {
     let Some(state) = issue_of_agent(view, terminal).and_then(|issue| states.get(&issue)) else {
         return AgentSlot::Free;
     };
     let waits: Vec<IssueWait> = state
-        .conditions
+        .conditions_while(polling)
         .iter()
         .filter(|condition| condition.waits_on() != WaitsOn::Agent)
         .map(|condition| IssueWait::new(condition, view.snapshot.now_epoch_secs))

@@ -65,16 +65,19 @@ The list is a GPUI view that layouts name `egregore:config`, as they name a mod.
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, four functions that read egregore's daemon, and five that change the board:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, seven functions that read egregore's daemon, and five that change the board:
 
 | Function | Value |
 |---|---|
-| `daemon()` | `polling`: `polling` or `paused` |
+| `daemon()` | `polling`: `polling`, `paused`, or `stopped` |
 | `inbox()` | `threads`: the open threads in ranked order, without scores or reasons |
 | `thread(id)` | `thread`: one thread, open or not, with its replies, attachments, and spec text |
+| `work()` | `issues`: the queue and what is in progress in every polled project, each with its step and [[Work state|conditions]] |
+| `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, and history |
+| `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
 | `waitingAnswers()` | `answers`: the replies, answers, and reactions that the daemon holds, each with its state and the time left to undo it |
 
-A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all four while it is paused. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
+A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all seven while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, and `graph()` come from `factory.sock`. Until the daemon has read its projects, `work()` and `workItem()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
 
 A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
 

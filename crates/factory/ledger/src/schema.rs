@@ -231,6 +231,8 @@ CREATE TABLE IF NOT EXISTS changes (
     reason TEXT
 );
 
+CREATE INDEX IF NOT EXISTS changes_subject ON changes (repo, subject);
+
 CREATE TABLE IF NOT EXISTS change_reads (
     reader TEXT PRIMARY KEY,
     last_id INTEGER NOT NULL

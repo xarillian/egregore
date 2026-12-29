@@ -1,4 +1,6 @@
-use crate::daemon::effect::{Intent, MessagePurpose, SpecDenial, SpecReturn, SpecReviewRequest};
+use crate::daemon::effect::{
+    Intent, MessagePurpose, SpecDenial, SpecReturn, SpecReviewRequest, spec_review_request_key,
+};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
@@ -79,7 +81,7 @@ impl Submission<'_> {
     /// Asks the live aeon for a verdict, once per aeon.
     fn ask_for_review(&self, world: &WorldView<'_>, slots: &mut Slots) -> Option<Vec<Intent>> {
         let QueuedIssue { repo, issue_id, title, .. } = self.issue;
-        let aeon = world.active_aeon()?;
+        let aeon = aeon_to_ask(world, repo, issue_id, self.spec)?;
         let request = SpecReviewRequest {
             repo: repo.clone(),
             issue_id: issue_id.clone(),
@@ -88,8 +90,7 @@ impl Submission<'_> {
             revision: self.spec.revision,
             aeon: aeon.address.clone(),
         };
-        let asked = self.spec.delivered.contains(&request.key());
-        (!asked).then(|| vec![slots.deliver(world, aeon, MessagePurpose::SpecReview(Box::new(request)))])
+        Some(vec![slots.deliver(world, aeon, MessagePurpose::SpecReview(Box::new(request)))])
     }
 
     fn hand_over(&self, world: &WorldView<'_>, slots: &mut Slots, fingerprint: &Fingerprint) -> Option<Vec<Intent>> {
@@ -118,6 +119,18 @@ impl Submission<'_> {
             DenialRoute::Told(_) | DenialRoute::Gone | DenialRoute::Busy | DenialRoute::Errored(_) => None,
         }
     }
+}
+
+/// Returns the live aeon while it has yet to be asked for a verdict on `spec`, submitted for `issue_id`.
+pub(crate) fn aeon_to_ask<'a>(
+    world: &WorldView<'a>,
+    repo: &RepoId,
+    issue_id: &IssueId,
+    spec: &SubmittedSpec,
+) -> Option<&'a TerminalInfo> {
+    let aeon = world.active_aeon()?;
+    let key = spec_review_request_key(repo, issue_id, (spec.episode, spec.revision), &aeon.address);
+    (!spec.delivered.contains(&key)).then_some(aeon)
 }
 
 /// Returns who rules on `spec` while it has no verdict, or `None` once it has one. A project with no `[aeon]` puts it

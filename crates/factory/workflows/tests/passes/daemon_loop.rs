@@ -4,37 +4,53 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use egregore_contracts::work::{Step, WorkIssue, WorkPullRequest};
 use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, SleepInhibitor as _, Slept};
+use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{Checkout, HarnessLauncher as _, LedgerStore as _, Stage};
-use egregore_factory_workflows::daemon::{ControllerOptions, FactoryController, FixedRoster, PassContext, run_once};
+use egregore_factory_workflows::daemon::{
+    ControllerOptions, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
+};
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_factory_workflows::stop::resume_agent;
+use egregore_factory_workflows::work_registry::WorkRegistry;
+use egregore_test_support::temp_socket_dir;
 
 use crate::world::{Factory, Inhibitor, TestResult, question, red};
 
 /// Runs `drive` on the controller of `factory`, whose clock moves a minute with each reading, and returns what it
 /// wrote to stderr.
 fn driven(factory: &Factory, drive: impl FnOnce(&mut dyn Controller)) -> TestResult<String> {
+    driven_with(factory, &PassContext::default(), drive)
+}
+
+/// Runs `drive` as [`driven`] does, with a controller whose passes and observations take `context`.
+fn driven_with(
+    factory: &Factory,
+    context: &PassContext<'_>,
+    drive: impl FnOnce(&mut dyn Controller),
+) -> TestResult<String> {
     let mut now = 1_000;
     let minute_per_reading = || {
         now += 60;
         now
     };
-    driven_by(factory, minute_per_reading, drive)
+    driven_by(factory, context, minute_per_reading, drive)
 }
 
 /// Runs `drive` on the controller of `factory`, which reads the clock `now_epoch_secs` and has a one-minute interval,
 /// and returns what it wrote to stderr.
 fn driven_by(
     factory: &Factory,
+    context: &PassContext<'_>,
     now_epoch_secs: impl FnMut() -> u64,
     drive: impl FnOnce(&mut dyn Controller),
 ) -> TestResult<String> {
     let handles = factory.projects();
     let mut projects = FixedRoster { config: &factory.config, projects: &handles };
-    let (deps, context) = (factory.deps(), PassContext::default());
+    let deps = factory.deps();
     let mut stderr = Vec::new();
     let options = ControllerOptions {
         interval_override: Some(Duration::from_secs(60)),
@@ -43,7 +59,7 @@ fn driven_by(
         connect_digest: || None::<DigestDelivery>,
         stderr: &mut stderr,
     };
-    drive(&mut FactoryController::new(&mut projects, &deps, &context, options));
+    drive(&mut FactoryController::new(&mut projects, &deps, context, options));
     Ok(String::from_utf8(stderr)?)
 }
 
@@ -426,6 +442,7 @@ fn a_paused_factory_observes_again_only_once_a_whole_interval_has_passed() -> Te
     // Execute
     driven_by(
         &factory,
+        &PassContext::default(),
         || now.get(),
         |controller| {
             controller.stand_by();
@@ -788,7 +805,7 @@ fn a_pass_already_under_way_at_pause_holds_the_aeons_mail() -> TestResult {
 /// Runs `drive` as [`stepped`] does, on a controller whose clock reads `now`.
 fn stepped_at(factory: &Factory, now: &Cell<u64>, drive: impl FnOnce(&mut dyn Controller) -> Result<()>) -> TestResult {
     let mut outcome = Ok(());
-    driven_by(factory, || now.get(), |controller| outcome = drive(controller))?;
+    driven_by(factory, &PassContext::default(), || now.get(), |controller| outcome = drive(controller))?;
     Ok(outcome?)
 }
 
@@ -863,5 +880,201 @@ fn resuming_an_agent_that_was_not_asked_to_stop_sends_nothing_and_fails() -> Tes
     assert!(resumed.is_err());
     let sent: Vec<Vec<String>> = agents.iter().map(|agent| factory.herdr.take_sent(agent)).collect();
     assert_eq!(sent, [Vec::<String>::new(), Vec::new()]);
+    Ok(())
+}
+
+/// The registries a daemon publishes to, and the folder it draws its graphs in.
+struct Published {
+    work: WorkRegistry,
+    graphs: GraphRegistry,
+    drawings: PathBuf,
+}
+
+impl Published {
+    fn new(label: &str) -> Self {
+        Self { work: WorkRegistry::new(), graphs: GraphRegistry::new(), drawings: temp_socket_dir(label) }
+    }
+
+    fn context(&self) -> PassContext<'_> {
+        PassContext {
+            graph_dir: Some(&self.drawings),
+            graph_registry: Some(&self.graphs),
+            work_registry: Some(&self.work),
+            ..PassContext::default()
+        }
+    }
+
+    /// Returns each published issue with its title and the names of its conditions.
+    fn issues(&self, polling: DaemonPollingState) -> TestResult<Vec<(String, String, Vec<String>)>> {
+        let issues = self.work.issues(polling).ok_or("nothing was published")?;
+        let read = |issue: WorkIssue| {
+            let names = issue.conditions.into_iter().map(|condition| condition.name).collect();
+            (issue.id, issue.title.unwrap_or_default(), names)
+        };
+        Ok(issues.into_iter().map(read).collect())
+    }
+
+    fn ids(&self) -> TestResult<Vec<String>> {
+        Ok(self.issues(DaemonPollingState::Polling)?.into_iter().map(|(id, ..)| id).collect())
+    }
+}
+
+#[test]
+fn a_pass_publishes_the_step_links_and_agents_of_each_issue() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(41, "Name the store");
+    factory.app.open_pull_request(7, 41);
+    factory.app.file(42, "Load the manifest");
+    let published = Published::new("work-links");
+
+    // Execute
+    factory.pass_with(1_000, &published.context())?;
+    factory.pass_with(1_060, &published.context())?;
+
+    // Assert
+    let find = |id| published.work.find(id, DaemonPollingState::Polling).flatten().ok_or("not published");
+    let (reviewed, implemented) = (find("acme/app#41")?, find("acme/app#42")?);
+    assert_eq!(reviewed.issue.step, Step::PullRequest);
+    assert_eq!(reviewed.issue.url.as_deref(), Some("https://tracker.example/acme/app/#41"));
+    let page = "https://forge.example/acme/app/pull/7".to_owned();
+    assert_eq!(reviewed.pull_request, Some(WorkPullRequest { number: 7, url: page }));
+    assert_eq!(implemented.issue.step, Step::Implementation);
+    assert_eq!(implemented.issue.url.as_deref(), Some("https://tracker.example/acme/app/#42"));
+    assert_eq!(implemented.issue.priority.as_deref(), Some("p1"));
+    let stages: Vec<_> = implemented.agents.iter().map(|agent| (agent.stage.as_deref(), &*agent.harness)).collect();
+    assert_eq!(stages, [(Some("implement"), "claude")]);
+    Ok(())
+}
+
+#[test]
+fn a_daemon_paused_before_its_first_pass_publishes_at_each_observation() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    let published = Published::new("work-paused");
+    let mut inhibitor = Inhibitor::default();
+    let (mut first, mut second) = (None, None);
+
+    // Execute
+    driven_with(&factory, &published.context(), |controller| {
+        controller.polling_changed(DaemonPollingState::Paused, &mut inhibitor);
+        controller.stand_by();
+        first = Some(published.issues(DaemonPollingState::Paused));
+        factory.app.file(43, "Draw the graph");
+        controller.stand_by();
+        second = Some(published.issues(DaemonPollingState::Paused));
+    })?;
+
+    // Assert
+    let waits = |id: &str, title: &str| (id.to_owned(), title.to_owned(), vec!["polling_paused".to_owned()]);
+    let manifest = waits("acme/app#42", "Load the manifest");
+    assert_eq!(first.ok_or("the controller never ran")??, std::slice::from_ref(&manifest));
+    assert_eq!(second.ok_or("the controller never ran")??, [manifest, waits("acme/app#43", "Draw the graph")]);
+    let graph = published.graphs.get("acme/app").ok_or("no graph was published")?;
+    assert_eq!(graph.nodes.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_stopped_daemon_publishes_that_an_agent_still_in_its_turn_is_implementing_and_a_rested_one_waits() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agents = implementing(&factory, &[42, 43])?;
+    let published = Published::new("work-stopped");
+    let mut read = Ok(Vec::new());
+
+    // Execute
+    driven_with(&factory, &published.context(), |controller| {
+        read = set_polling(&factory, controller, DaemonPollingState::Stopped).map_err(Into::into).and_then(|()| {
+            controller.stand_by();
+            factory.herdr.turn(&agents[0], "done");
+            controller.stand_by();
+            published.issues(DaemonPollingState::Stopped)
+        });
+    })?;
+
+    // Assert
+    let conditions: Vec<(String, Vec<String>)> = read?.into_iter().map(|(id, _, names)| (id, names)).collect();
+    let waits = |id: &str, name: &str| (id.to_owned(), vec![name.to_owned()]);
+    assert_eq!(conditions, [waits("acme/app#42", "polling_paused"), waits("acme/app#43", "implementing")]);
+    Ok(())
+}
+
+#[test]
+fn published_work_covers_every_polled_project_and_drops_one_no_longer_polled() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.other().file(3, "Draw the graph");
+    let published = Published::new("work-projects");
+    let context = published.context();
+
+    // Execute
+    factory.pass_with(1_000, &context)?;
+    let both = published.ids()?;
+    run_pass(&factory.config, &factory.projects()[..1], &factory.deps(), 14, 1_060, &context)?;
+
+    // Assert
+    assert_eq!(both, ["acme/app#42", "acme/other#3"]);
+    assert_eq!(published.ids()?, ["acme/app#42"]);
+    Ok(())
+}
+
+#[test]
+fn a_project_whose_pull_requests_cannot_be_read_keeps_what_it_last_published() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    let published = Published::new("work-unread");
+    let context = PassContext { policy: ReadPolicy::BestEffort, ..published.context() };
+    factory.pass_with(1_000, &context)?;
+    factory.app.forge.fail_with(Some("HTTP 502"));
+    factory.app.file(43, "Draw the graph");
+
+    // Execute
+    factory.pass_with(1_060, &context)?;
+
+    // Assert
+    assert_eq!(published.ids()?, ["acme/app#42"]);
+    Ok(())
+}
+
+#[test]
+fn a_project_whose_closed_pull_requests_cannot_be_read_keeps_what_it_last_published() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    let published = Published::new("work-unread-closed");
+    let context = PassContext { policy: ReadPolicy::BestEffort, ..published.context() };
+    factory.pass_with(1_000, &context)?;
+    factory.app.forge.fail_closed_listing_with("HTTP 502");
+    factory.app.file(43, "Draw the graph");
+
+    // Execute
+    factory.pass_with(1_060, &context)?;
+
+    // Assert
+    assert_eq!(published.ids()?, ["acme/app#42"]);
+    Ok(())
+}
+
+#[test]
+fn an_issue_the_tracker_stops_listing_keeps_the_title_and_link_it_last_published() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(41, "Name the store");
+    factory.app.open_pull_request(7, 41);
+    let published = Published::new("work-unlisted");
+    factory.pass_with(1_000, &published.context())?;
+    factory.app.tracker.remove(41);
+
+    // Execute
+    factory.pass_with(1_060, &published.context())?;
+
+    // Assert
+    let issues = published.work.issues(DaemonPollingState::Polling).ok_or("nothing was published")?;
+    let kept: Vec<_> = issues.iter().map(|issue| (issue.title.as_deref(), issue.url.as_deref())).collect();
+    assert_eq!(kept, [(Some("Name the store"), Some("https://tracker.example/acme/app/#41"))]);
     Ok(())
 }
