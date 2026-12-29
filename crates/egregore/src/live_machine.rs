@@ -307,12 +307,19 @@ fn relimit(config: &DaemonConfig) -> Vec<String> {
     if let Err(err) = limit_unit(AGENTS_SLICE, Shares::of_machine(config)) {
         warnings.push(format!("the limits of {AGENTS_SLICE} did not change: {err}"));
     }
-    for archon in &config.archons {
-        if let Err(err) = limit_archon_scopes(&archon.name, Shares::of_archon(archon)) {
-            warnings.push(format!("the limits of archon {} did not change: {err}", archon.name));
-        }
-    }
+    warnings.extend(relimit_archons(config));
     warnings
+}
+
+/// Puts the limits of `config` on each archon that already runs, returning a warning for each that could not be.
+pub(crate) fn relimit_archons(config: &DaemonConfig) -> Vec<String> {
+    let archons = config.archons.iter();
+    archons
+        .filter_map(|archon| {
+            let err = limit_archon_scopes(&archon.name, Shares::of_archon(archon)).err()?;
+            Some(format!("the limits of archon {} did not change: {err}", archon.name))
+        })
+        .collect()
 }
 
 #[cfg(test)]

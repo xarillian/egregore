@@ -70,6 +70,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `default_branch_red` | egregore | The default branch is red, so nothing launches or merges |
 | `project_full` | egregore | The project runs its `max_concurrent` |
 | `no_free_slot` | egregore | No entry in the role's pool has a free slot |
+| `at_memory_limit` | egregore | A new agent is due, and agents are at their [[Usage optimization#At the shared memory limit\|shared memory limit]] |
 | `agent_without_slot` | egregore | Its resting agent has work to hear about and no [[Harness slots\|slot]] |
 | `ci` | egregore | CI is unfinished, or a newer run of the failed workflow started |
 | `review_triage` | egregore | CI passed, and review triage has no final verdict |

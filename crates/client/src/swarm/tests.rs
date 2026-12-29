@@ -198,6 +198,8 @@ impl sc::swarm_observer::Server for FakeSwarm {
         snap.set_no_agents_until(100);
         snap.set_has_aeon_limit_until(reached);
         snap.set_aeon_limit_until(200);
+        snap.set_has_memory_limit_since(reached);
+        snap.set_memory_limit_since(70);
         Ok(())
     }
 
@@ -525,9 +527,11 @@ async fn a_snapshot_carries_each_limit_only_when_the_daemon_reports_one() {
         cooldowns: vec![cooldown()],
         no_agents_until: Some(100),
         aeon_limit_until: Some(200),
+        memory_limit_since: Some(70),
     };
     assert_eq!(reached, expected);
-    assert_eq!(clear, SwarmSnapshot { no_agents_until: None, aeon_limit_until: None, ..expected });
+    let none = SwarmSnapshot { no_agents_until: None, aeon_limit_until: None, memory_limit_since: None, ..expected };
+    assert_eq!(clear, none);
 }
 
 #[tokio::test]

@@ -1,5 +1,7 @@
 //! What one pass launches, records, and tells the agents.
 
+use std::iter;
+
 use egregore_factory_ledger::{SqliteLedger, StateReader};
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
@@ -369,6 +371,61 @@ fn a_message_held_for_a_slot_is_recorded_for_its_own_project() -> TestResult {
         "{held:?}"
     );
     assert_eq!(factory.ledger.waits(&factory.other().repo)?, []);
+    Ok(())
+}
+
+#[test]
+fn a_pass_at_the_memory_limit_starts_and_tells_no_agent_and_the_next_one_below_it_does_both() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.rewrite_all("egregore/issue-42", &fingerprint.marker());
+    factory.herdr.turn(&agent, "idle");
+    factory.pass(1_060)?;
+    factory.app.forge.finish_ci(&red());
+    factory.app.file(43, "Watch the manifest");
+    let launched_before = factory.herdr.launched_issues().len();
+    drop(factory.herdr.take_sent(&agent));
+
+    // Execute
+    factory.runtime.read_memory_limit([Some(2_300)]);
+    let writes_before = factory.writes();
+    factory.pass(2_400)?;
+    let at_limit = (factory.herdr.launched_issues().len(), factory.herdr.take_sent(&agent), factory.writes());
+    let waits = factory.ledger.waits(&factory.app.repo)?;
+    factory.runtime.read_memory_limit([None]);
+    factory.pass(2_460)?;
+
+    // Assert
+    assert_eq!(at_limit, (launched_before, Vec::new(), writes_before));
+    let has = |work: &str, condition: &str| waits.iter().any(|wait| wait.work == work && wait.condition == condition);
+    assert!(has("#43", "at_memory_limit"), "{waits:?}");
+    assert!(has("CI repair for pull request #7", "message_held"), "{waits:?}");
+    assert_eq!(factory.herdr.launched_issues().len(), launched_before + 1);
+    assert_eq!(factory.herdr.take_sent(&agent).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_at_whichever_point_that_is() -> TestResult {
+    // Setup
+    let pass_with_free_reads = |free_reads: usize| -> TestResult<(usize, usize)> {
+        let factory = Factory::new("", MANIFEST)?;
+        factory.app.file(42, "Load the manifest");
+        factory.app.file(43, "Watch the manifest");
+        factory.runtime.read_memory_limit(iter::repeat_n(None, free_reads).chain([Some(1_000)]));
+        let launched = factory.pass(1_000)?.launched.len();
+        let waits = factory.ledger.waits(&factory.app.repo)?;
+        Ok((launched, waits.iter().filter(|wait| wait.condition == "at_memory_limit").count()))
+    };
+
+    // Execute
+    let mut passes = (0..40).map(pass_with_free_reads).collect::<TestResult<Vec<_>>>()?;
+
+    // Assert
+    passes.dedup();
+    assert_eq!(passes, [(0, 2), (1, 1), (2, 0)]);
     Ok(())
 }
 

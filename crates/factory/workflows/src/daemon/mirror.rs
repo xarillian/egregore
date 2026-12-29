@@ -805,6 +805,7 @@ fn load_ledger_snapshot(
         letters: load_letters(deps, &snapshot.terminals)?,
         cooling_harnesses: cooldowns.harnesses,
         cooling_models: cooldowns.models,
+        memory_limit_since: deps.check(None, "read memory limit", deps.runtime_state.memory_limit_since())?,
         ci_repair_attempts: pull_requests.ci_repair_attempts,
         claim_episodes: issues.claim_episodes,
         awaiting_handover: issues.spec_stage.awaiting_handover,

@@ -53,6 +53,8 @@ pub struct LedgerSnapshot {
     pub cooling_harnesses: BTreeMap<String, u64>,
     /// When the cooldown of each `(harness, model)` of a cooling role pool entry ends (Unix epoch seconds).
     pub cooling_models: BTreeMap<(String, String), u64>,
+    /// Since when agents are at their shared memory limit (Unix epoch seconds), or `None` while they are below it.
+    pub memory_limit_since: Option<u64>,
     pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
     /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
@@ -120,6 +122,8 @@ pub struct PassOverlay {
     pub sent_back: BTreeSet<(RepoId, IssueId)>,
     /// When each cooldown this pass set ends (Unix epoch seconds), by harness.
     pub cooling_harnesses: BTreeMap<String, u64>,
+    /// Since when agents are at their shared memory limit (Unix epoch seconds), once this pass has seen them there.
+    pub memory_limit_since: Option<u64>,
     pub taken_terminal_names: BTreeSet<String>,
     pub handled_comments: BTreeSet<EffectKey>,
     /// Fingerprints minted for issues whose first agent launched in this pass.
@@ -225,6 +229,12 @@ impl PassOverlay {
     pub fn cool_down(&mut self, harness: &str, until: u64) {
         let end = self.cooling_harnesses.entry(harness.to_owned()).or_default();
         *end = until.max(*end);
+    }
+
+    /// Records since when agents are at their shared memory limit. `None` keeps what the pass saw before, so the hold
+    /// lasts until the pass ends.
+    pub fn hold_at_memory_limit(&mut self, since: Option<u64>) {
+        self.memory_limit_since = self.memory_limit_since.or(since);
     }
 
     /// Records that a terminal was sent a prompt in this pass so later reconcilers treat it as busy.
@@ -485,6 +495,12 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn is_harness_cooling(&self, harness: &str) -> bool {
         self.harness_cooling_until(harness).is_some()
+    }
+
+    /// Returns whether agents are at their shared memory limit, so that none starts or takes a slot.
+    #[must_use]
+    pub fn agents_at_memory_limit(&self) -> bool {
+        self.ledger.memory_limit_since.or(self.overlay.memory_limit_since).is_some()
     }
 
     /// Collects all terminal names currently in use or reserved during this pass.
