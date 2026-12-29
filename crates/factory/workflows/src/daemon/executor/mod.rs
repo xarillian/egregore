@@ -271,8 +271,7 @@ mod tests {
 
         assert!(
             ci.contains(
-                "Keep the `egregore:fingerprint` marker that `egregore pr open` wrote in the pull request body whenever \
-                 you edit it"
+                "When the pull request body has an `egregore:fingerprint` marker, keep it whenever you edit the body"
             ),
             "{ci}"
         );
