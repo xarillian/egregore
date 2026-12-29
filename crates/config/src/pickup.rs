@@ -110,20 +110,20 @@ impl PickupFilter {
     /// Validates `[pickup]` for a tracker of `kind`.
     pub(crate) fn parse(raw: RawPickupConfig, kind: TrackerKind, labels: &LabelNames) -> Result<Self> {
         require_some_filter(&raw)?;
-        let priority_names = optional_names(raw.priority.as_deref(), "priority")?;
+        let priority_names = optional_names(raw.priority.as_deref(), "pickup.priority")?;
         let filter = Self {
             assignees: raw
                 .assignee
-                .map(|entries| names(&entries, "assignee")?.into_iter().map(assignee).collect::<Result<_>>())
+                .map(|entries| names(&entries, "pickup.assignee")?.into_iter().map(assignee).collect::<Result<_>>())
                 .transpose()?,
-            labels: optional_names(raw.labels.as_deref(), "labels")?,
-            excluded_labels: optional_names(raw.exclude_labels.as_deref(), "exclude_labels")?,
-            statuses: optional_names(raw.status.as_deref(), "status")?,
-            project: raw.project.map(|p| name(&p, "project")).transpose()?,
+            labels: optional_names(raw.labels.as_deref(), "pickup.labels")?,
+            excluded_labels: optional_names(raw.exclude_labels.as_deref(), "pickup.exclude_labels")?,
+            statuses: optional_names(raw.status.as_deref(), "pickup.status")?,
+            project: raw.project.map(|p| name(&p, "pickup.project")).transpose()?,
             priorities: priority_names.iter().map(|p| priority(p, labels)).collect::<Result<_>>()?,
             priority_names,
-            creator: raw.creator.map(|c| name(&c, "creator")).transpose()?,
-            raw: raw.raw.map(|r| name(&r, "raw")).transpose()?,
+            creator: raw.creator.map(|c| name(&c, "pickup.creator")).transpose()?,
+            raw: raw.raw.map(|r| name(&r, "pickup.raw")).transpose()?,
             unfiltered: raw.unfiltered.unwrap_or(false),
         };
         check_for_tracker(&filter, kind)?;
@@ -423,10 +423,10 @@ fn optional_names(values: Option<&[String]>, field: &str) -> Result<Vec<String>>
     values.map_or_else(|| Ok(Vec::new()), |values| names(values, field))
 }
 
-/// Trims each entry of a list that must name at least one value, refusing a blank entry.
-fn names(values: &[String], field: &str) -> Result<Vec<String>> {
+/// Trims each entry of the list `field`, which must name at least one value, refusing a blank entry.
+pub(crate) fn names(values: &[String], field: &str) -> Result<Vec<String>> {
     if values.is_empty() {
-        return Err(Error::Config(format!("pickup.{field} must list at least one value; leave it out instead")));
+        return Err(Error::Config(format!("{field} must list at least one value; leave it out instead")));
     }
     values.iter().map(|value| name(value, field)).collect()
 }
@@ -434,7 +434,7 @@ fn names(values: &[String], field: &str) -> Result<Vec<String>> {
 fn name(value: &str, field: &str) -> Result<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(Error::Config(format!("pickup.{field} must not be blank")));
+        return Err(Error::Config(format!("{field} must not be blank")));
     }
     Ok(trimmed.to_owned())
 }

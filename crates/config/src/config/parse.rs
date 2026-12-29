@@ -7,9 +7,9 @@ use serde::Deserialize;
 
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
-use crate::labels::{LabelNames, Priority};
+use crate::labels::{LINEAR_PRIORITIES, LabelNames, Priority};
 use crate::migration::{ConfigFile, reject_removed};
-use crate::pickup::{PickupFilter, RawPickupConfig};
+use crate::pickup::{PickupFilter, RawPickupConfig, names};
 use egregore_contracts::RepoId;
 
 use super::defaults::ManifestDefaults;
@@ -519,14 +519,20 @@ fn parse_forge(raw: Option<RawForgeConfig>) -> Result<ForgeConfig> {
 
 fn parse_labels(raw: Option<RawLabelNames>, tracker: TrackerKind) -> Result<LabelNames> {
     let raw = raw.unwrap_or_default();
-    let duplicate = trimmed_name(raw.duplicate, "labels.duplicate")?;
-    if tracker == TrackerKind::Linear {
-        return linear_labels(duplicate, raw.priority.as_deref());
-    }
     let defaults = LabelNames::default();
-    let duplicate = duplicate.unwrap_or_else(|| defaults.duplicate().to_owned());
+    let duplicate = trimmed_name(raw.duplicate, "labels.duplicate")?.unwrap_or_else(|| defaults.duplicate().to_owned());
+    if tracker == TrackerKind::Linear {
+        if raw.priority.is_some() {
+            return Err(Error::Config(format!(
+                "labels.priority is not allowed when tracker.kind = \"linear\": the project uses Linear's own \
+                 priorities, {}",
+                LINEAR_PRIORITIES.join(", ")
+            )));
+        }
+        return Ok(LabelNames::on_linear(duplicate));
+    }
     let priorities =
-        raw.priority.map_or_else(|| Ok(defaults.priorities().to_vec()), |names| trimmed_priorities(&names))?;
+        raw.priority.map_or_else(|| Ok(defaults.priorities().to_vec()), |list| names(&list, "labels.priority"))?;
     let mut seen = vec![&duplicate];
     for name in &priorities {
         if seen.contains(&name) {
@@ -537,31 +543,6 @@ fn parse_labels(raw: Option<RawLabelNames>, tracker: TrackerKind) -> Result<Labe
         seen.push(name);
     }
     Ok(LabelNames::new(duplicate, priorities))
-}
-
-/// Returns the names of a project on Linear, whose manifest may name its duplicate label but no `priorities`.
-fn linear_labels(duplicate: Option<String>, priorities: Option<&[String]>) -> Result<LabelNames> {
-    let names = LabelNames::on_linear(duplicate.unwrap_or_else(|| LabelNames::default().duplicate().to_owned()));
-    if priorities.is_some() {
-        return Err(Error::Config(format!(
-            "labels.priority is not allowed when tracker.kind = \"linear\": the project uses Linear's own priorities, {}",
-            names.priorities().join(", ")
-        )));
-    }
-    Ok(names)
-}
-
-fn trimmed_priorities(names: &[String]) -> Result<Vec<String>> {
-    if names.is_empty() {
-        return Err(Error::Config("labels.priority must name at least one priority; leave it out instead".to_owned()));
-    }
-    names
-        .iter()
-        .map(|name| match name.trim() {
-            "" => Err(Error::Config("labels.priority must not hold a blank name".to_owned())),
-            trimmed => Ok(trimmed.to_owned()),
-        })
-        .collect()
 }
 
 fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
@@ -654,12 +635,10 @@ fn parse_review(raw: Option<RawReviewConfig>, labels: &LabelNames) -> Result<Rev
         auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off),
         self_review: r.self_review.unwrap_or(true),
         passes: parse_review_passes(r.passes.unwrap_or_default()),
-        thorough_priorities: r.thorough_priorities.unwrap_or_else(|| highest_priority(labels)),
+        thorough_priorities: r
+            .thorough_priorities
+            .unwrap_or_else(|| super::review_passes::default_thorough_priorities(labels)),
     })
-}
-
-fn highest_priority(labels: &LabelNames) -> Vec<String> {
-    labels.priorities().first().cloned().into_iter().collect()
 }
 
 fn parse_review_passes(raw: RawReviewPasses) -> ReviewPasses {
@@ -740,30 +719,30 @@ fn parse_snags(raw: Option<RawSnagsConfig>, tracker: TrackerKind, labels: &Label
         SnagTarget::Tracker => tracker == TrackerKind::Linear,
         SnagTarget::Ledger | SnagTarget::GitHub(_) => false,
     };
-    let own = labels.clone();
-    let lists = if on_linear { vec![LabelNames::on_linear(labels.duplicate().to_owned()), own] } else { vec![own] };
-    let defaults = lists.first().map_or_else(SnagPriorities::default, SnagPriorities::defaults_in);
+    let destination = if on_linear { LabelNames::on_linear(labels.duplicate().to_owned()) } else { labels.clone() };
+    let defaults = SnagPriorities::defaults_in(&destination);
+    let named = |name, field| snag_priority(name, field, &destination, labels);
     let priorities = SnagPriorities {
-        repair: snag_priority(repair_priority, "snags.repair_priority", &lists)?.unwrap_or(defaults.repair),
-        improvement: snag_priority(improvement_priority, "snags.improvement_priority", &lists)?
-            .unwrap_or(defaults.improvement),
+        repair: named(repair_priority, "snags.repair_priority")?.unwrap_or(defaults.repair),
+        improvement: named(improvement_priority, "snags.improvement_priority")?.unwrap_or(defaults.improvement),
     };
     Ok(SnagsConfig { target, priorities })
 }
 
-/// Looks `name` up in each of `lists` in order. A snag for Linear also takes the project's own names, because
-/// `[defaults.snags]` can send the snags of a manifest that names them to Linear.
-fn snag_priority(name: Option<String>, field: &str, lists: &[LabelNames]) -> Result<Option<Priority>> {
+/// Looks `name` up in the list of the place the snag goes to, and then in the project's `own`. The second lookup lets
+/// `[defaults.snags]` send the snags of a manifest that names its own priorities to Linear.
+fn snag_priority(
+    name: Option<String>,
+    field: &str,
+    destination: &LabelNames,
+    own: &LabelNames,
+) -> Result<Option<Priority>> {
     let Some(name) = trimmed_name(name, field)? else {
         return Ok(None);
     };
-    lists.iter().find_map(|list| list.from_name(&name)).map(Some).ok_or_else(|| {
-        let mut accepted: Vec<&str> = Vec::new();
-        for priority in lists.iter().flat_map(LabelNames::priorities) {
-            if !accepted.contains(&priority.as_str()) {
-                accepted.push(priority);
-            }
-        }
+    destination.from_name(&name).or_else(|| own.from_name(&name)).map(Some).ok_or_else(|| {
+        let only_own = own.priorities().iter().filter(|priority| destination.from_name(priority).is_none());
+        let accepted: Vec<&str> = destination.priorities().iter().chain(only_own).map(String::as_str).collect();
         Error::Config(format!("{field} `{name}` is not one of {}", accepted.join(", ")))
     })
 }

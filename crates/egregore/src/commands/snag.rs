@@ -12,7 +12,7 @@ use egregore_factory_rules::config::{
 };
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
-use egregore_factory_workflows::snags::{SnagReportOutcome, report_snag};
+use egregore_factory_workflows::snags::{SnagDestination, SnagReportOutcome, report_snag};
 use egregore_swarm_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
 use crate::wiring::{
@@ -68,7 +68,7 @@ pub(crate) fn handle_snag(args: SnagArgs) -> Result<ExitCode> {
     let ledger = open_ledger(ledger.as_deref())?;
     let input =
         SnagInput { kind: kind.into(), repo: repo.unwrap_or_else(|| project.name()), model, summary, hypothesis };
-    let outcome = report_snag(&ledger, filing.tracker(), filing.priorities(), &input)?;
+    let outcome = report_snag(&ledger, filing.destination(), &input)?;
     write_outcome(&outcome, &filing)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -198,18 +198,12 @@ impl SnagFiling {
         }
     }
 
-    fn tracker(&self) -> Option<&dyn IssueTracker> {
+    fn destination(&self) -> Option<SnagDestination<'_>> {
         match self {
-            Self::File { tracker, .. } => Some(tracker.as_ref()),
+            Self::File { tracker, priorities, .. } => {
+                Some(SnagDestination { tracker: tracker.as_ref(), priorities: *priorities })
+            }
             Self::NotRequested | Self::LedgerOnly(_) | Self::Unavailable { .. } => None,
-        }
-    }
-
-    /// Returns the priority of each kind of snag, or the defaults when nothing is filed.
-    fn priorities(&self) -> SnagPriorities {
-        match self {
-            Self::File { priorities, .. } => *priorities,
-            Self::NotRequested | Self::LedgerOnly(_) | Self::Unavailable { .. } => SnagPriorities::default(),
         }
     }
 

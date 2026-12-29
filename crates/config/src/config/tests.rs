@@ -33,8 +33,8 @@ fn a_project_names_its_priority_and_duplicate_labels() {
 #[test]
 fn a_priority_list_is_refused_when_empty_blank_or_with_a_name_used_twice() {
     for (labels, named) in [
-        ("priority = []", "at least one priority"),
-        ("priority = [\"urgent\", \" \"]", "blank name"),
+        ("priority = []", "at least one value"),
+        ("priority = [\"urgent\", \" \"]", "must not be blank"),
         ("priority = [\"urgent\", \" urgent \"]", "`urgent` is named twice"),
         ("duplicate = \"later\"\npriority = [\"soon\", \"later\"]", "`later` is named twice"),
         ("duplicate = \"p0\"", "`p0` is named twice"),

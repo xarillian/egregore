@@ -1,14 +1,16 @@
 //! Checks which Linear issues egregore sees and assigns once `[pickup]` names a project or assignees.
 
-use crate::support::{ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, write_standard_classifiers};
+use crate::support::{
+    ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, path_snag, write_standard_classifiers,
+};
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon::QueuedIssue;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
-use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, RepoId, SnagInput, SnagKind};
-use egregore_factory_workflows::snags::{SnagReportOutcome, report_snag};
+use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, RepoId};
+use egregore_factory_workflows::snags::{SnagDestination, SnagReportOutcome, report_snag};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use serde_json::{Value, json};
 
@@ -356,20 +358,14 @@ fn triage_reads_a_named_issue_outside_the_configured_project() {
     assert!(sent(&linear, "projects(filter").is_empty(), "triage never filters by project");
 }
 
-fn missing_node() -> SnagInput {
-    SnagInput {
-        kind: SnagKind::Repair,
-        repo: "acme/billing".into(),
-        model: "claude-sonnet".into(),
-        summary: "node is missing from PATH in daemon-launched shells".into(),
-        hypothesis: None,
-    }
-}
-
 /// Reports a new snag to the tracker `manifest` describes, at the priority the manifest gives it.
 fn file_snag(manifest: &str, linear: &MockServer) -> Result<SnagReportOutcome> {
     let priorities = ProjectConfig::parse(manifest)?.snags.priorities;
-    report_snag(&SqliteLedger::open_in_memory()?, Some(&tracker_for(manifest, linear)?), priorities, &missing_node())
+    report_snag(
+        &SqliteLedger::open_in_memory()?,
+        Some(SnagDestination { tracker: &tracker_for(manifest, linear)?, priorities }),
+        &path_snag(),
+    )
 }
 
 fn created_state_ids(linear: &MockServer) -> Vec<Value> {
@@ -405,7 +401,7 @@ fn a_snag_that_a_github_project_sends_to_linear_carries_linears_number() {
         let priorities = ProjectConfig::parse(&manifest).expect("manifest").snags.priorities;
         let tracker = tracker_for(LINEAR_TEAM, &linear).expect("tracker");
         let ledger = SqliteLedger::open_in_memory().expect("ledger");
-        report_snag(&ledger, Some(&tracker), priorities, &missing_node()).expect("snag");
+        report_snag(&ledger, Some(SnagDestination { tracker: &tracker, priorities }), &path_snag()).expect("snag");
         sent(&linear, "issueCreate")[0]["priority"].clone()
     });
 

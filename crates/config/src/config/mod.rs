@@ -441,7 +441,7 @@ impl Default for ReviewConfig {
             auto_merge: AutoMergeMode::Off,
             self_review: true,
             passes: ReviewPasses::default(),
-            thorough_priorities: review_passes::default_thorough_priorities(),
+            thorough_priorities: review_passes::default_thorough_priorities(&LabelNames::default()),
         }
     }
 }

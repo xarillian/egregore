@@ -1,6 +1,7 @@
 //! The self-review steps an implementing agent does before it opens a pull request, from `[review]`.
 
 use super::ReviewConfig;
+use crate::labels::LabelNames;
 
 /// The self-review steps of each harness, from `[review.passes]`. A step is a slash command or an instruction in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,9 +91,9 @@ pub(super) fn default_instructions() -> Vec<String> {
     vec!["Remove duplicated and unneeded code from the change.".to_owned(), "Review the change for bugs.".to_owned()]
 }
 
-/// Returns what `[review] thorough_priorities` defaults to in a project that names no priorities of its own.
-pub(super) fn default_thorough_priorities() -> Vec<String> {
-    vec!["p0".to_owned()]
+/// Returns what `[review] thorough_priorities` defaults to: the highest priority of `names`.
+pub(super) fn default_thorough_priorities(names: &LabelNames) -> Vec<String> {
+    names.priorities().first().cloned().into_iter().collect()
 }
 
 #[cfg(test)]
