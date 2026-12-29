@@ -7,7 +7,7 @@ use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadGuarded,
     IssueEvent, JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel,
-    RepoId, ReportComment, RequiredCheck, RunOutcome, StatusState, StatusVerdict, WatchedTargets,
+    RepoId, ReportComment, RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
 
@@ -153,12 +153,11 @@ impl CodeForge for GitLabAdapter {
         let path = format!("/projects/{project}/merge_requests/{}/pipelines?per_page=100", pr.number);
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
         let mut finished = Vec::new();
-        for pipeline in pipelines {
-            let Some(mut run) = pipeline.finished_run()? else { continue };
-            if run.outcome == RunOutcome::Failed && self.failed_only_on_review_triage(&run.head_sha, pipeline.id)? {
-                run.outcome = RunOutcome::Passed;
+        for pipeline in &pipelines {
+            let sha = pipeline.commit()?;
+            if let Some(outcome) = self.pipeline_outcome(sha, pipeline)? {
+                finished.push(pipeline.finished_run(sha, outcome)?);
             }
-            finished.push(run);
         }
         Ok(finished)
     }

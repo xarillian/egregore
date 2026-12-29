@@ -461,22 +461,17 @@ impl GitLabPipeline {
         self.epoch_secs(self.updated_at.as_deref().unwrap_or(&self.created_at))
     }
 
-    /// Returns the pipeline when it passed or failed, and `None` when it ended another way or still runs.
-    pub(super) fn finished_run(&self) -> Result<Option<FinishedRun>> {
-        let outcome = match self.status.as_str() {
-            "success" => RunOutcome::Passed,
-            "failed" => RunOutcome::Failed,
-            _ => return Ok(None),
-        };
-        let Some(head_sha) = self.sha.clone() else {
-            return Err(Error::Forge(format!("pipeline {} names no commit", self.web_url)));
-        };
-        Ok(Some(FinishedRun {
+    pub(super) fn commit(&self) -> Result<&str> {
+        self.sha.as_deref().ok_or_else(|| Error::Forge(format!("pipeline {} names no commit", self.web_url)))
+    }
+
+    pub(super) fn finished_run(&self, sha: &str, outcome: RunOutcome) -> Result<FinishedRun> {
+        Ok(FinishedRun {
             outcome,
-            head_sha,
+            head_sha: sha.to_owned(),
             started_at_epoch_secs: self.epoch_secs(&self.created_at)?,
             finished_at_epoch_secs: self.finished_at_epoch_secs()?,
-        }))
+        })
     }
 
     fn epoch_secs(&self, at: &str) -> Result<u64> {
