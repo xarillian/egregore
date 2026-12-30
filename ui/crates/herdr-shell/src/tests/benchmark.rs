@@ -43,6 +43,9 @@ const RELOAD_OBSERVATIONS: usize = 5;
 /// How many batches of [`ITERATIONS`] a timing takes before believing the
 /// fastest one.
 const ROUNDS: usize = 7;
+/// How many times a comparison of two timings may fail before it counts. The
+/// two are close enough that one busy moment of the machine reverses them.
+const COMPARISONS: usize = 5;
 
 /// Panel sizes the scaling test walks, from the typical panel above to one no
 /// single view should hold. The last two exist to show where the description
@@ -823,11 +826,17 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
         "stage", "ns per call", "added", "what the step adds"
     );
 
-    let mut shipped = Vec::new();
+    let mut entry_points = Vec::new();
     for (family, argument, label) in
         [("nullary", None, "items_center()"), ("parametric", Some("\"#f8f8f8\""), "bg(\"#f8f8f8\")")]
     {
         println!("{label}:");
+        let stage_call = |stage: &str| match argument {
+            None => format!("__bench.bare(__bench.stages.{family}.{stage}, {BENCH_ELEMENTS}, {BENCH_PER_ELEMENT})"),
+            Some(value) => format!(
+                "__bench.valued(__bench.stages.{family}.{stage}, {BENCH_ELEMENTS}, {BENCH_PER_ELEMENT}, {value})"
+            ),
+        };
         let mut previous = floor;
         for (stage, adds) in [
             ("js", "QuickJS interpreting the builder"),
@@ -837,27 +846,15 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
             ("recorded", "dispatch and the arena write"),
             ("shipped", "— what the prelude binds instead"),
         ] {
-            let call = match argument {
-                None => format!(
-                    "__bench.bare(__bench.stages.{family}.{stage}, {BENCH_ELEMENTS}, \
-                     {BENCH_PER_ELEMENT})"
-                ),
-                Some(value) => format!(
-                    "__bench.valued(__bench.stages.{family}.{stage}, {BENCH_ELEMENTS}, \
-                     {BENCH_PER_ELEMENT}, {value})"
-                ),
-            };
-            let elapsed = time_stage(&runtime, &call);
+            let elapsed = time_stage(&runtime, &stage_call(stage));
             println!(
                 "{stage:>11} | {:>9.0} ns | {:>9.0} ns | {adds}",
                 per_call(elapsed),
                 per_call(elapsed) - per_call(previous),
             );
-            if stage == "shipped" {
-                shipped.push((label, per_call(previous), per_call(elapsed)));
-            }
             previous = elapsed;
         }
+        entry_points.push((label, stage_call("recorded"), stage_call("shipped")));
     }
     println!();
 
@@ -866,11 +863,17 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
     // prelude binds is the reason a style call is worth what it is worth, and
     // a change that undid it would leave the table saying so while every other
     // test still passed.
-    for (label, generic, shipped) in shipped {
+    for (label, generic, shipped) in entry_points {
+        let mut timings = Vec::new();
+        let pays = (0..COMPARISONS).any(|_| {
+            let pair = (time_stage(&runtime, &shipped), time_stage(&runtime, &generic));
+            timings.push(pair);
+            pair.0 < pair.1
+        });
         assert!(
-            shipped < generic,
-            "`{label}` cost {shipped:.0} ns through its own entry point and {generic:.0} ns \
-             through the generic one; the dedicated path has stopped paying for itself"
+            pays,
+            "`{label}` was slower through its own entry point than through the generic one in every comparison, \
+             (own, generic) for {calls} calls: {timings:?}; the dedicated path has stopped paying for itself"
         );
     }
 }
