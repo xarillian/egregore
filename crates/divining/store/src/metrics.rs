@@ -49,7 +49,7 @@ impl DiviningStore {
         })
     }
 
-    /// Returns every verdict on an attachment, and every answer to a question that no thread put before the operator.
+    /// Returns every verdict on an attachment, and every answer to a question that no such verdict gave.
     ///
     /// # Errors
     ///
@@ -83,10 +83,12 @@ impl DiviningStore {
         })
     }
 
-    /// Returns the answers to questions that no thread holds. The verdict on a thread's attachment answers the others.
+    /// Returns the answers to questions whose thread, if they have one, holds no verdict. A verdict answers the others.
     fn direct_answers(&self) -> Result<Vec<GivenAnswer>> {
         let sql = "SELECT answered_by, repo, issue, at, answered_at FROM questions
-                   WHERE thread_id IS NULL AND answered_by IS NOT NULL AND answered_at IS NOT NULL";
+                   WHERE answered_by IS NOT NULL AND answered_at IS NOT NULL
+                     AND NOT EXISTS (SELECT 1 FROM attachments a JOIN attachment_verdicts v ON v.attachment_id = a.id
+                                     WHERE a.thread_id = questions.thread_id)";
         self.rows(sql, |row| {
             let name: String = row.get(0)?;
             let role = if is_aeon_name(&name) { AuthorRole::Aeon } else { AuthorRole::Operator };
@@ -126,6 +128,35 @@ mod tests {
             question: "Which format?".to_owned(),
             why: "The issue names none.".to_owned(),
         }
+    }
+
+    #[test]
+    fn a_question_on_the_board_that_is_answered_directly_counts_once() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let raised = store.ask(&question()).expect("ask");
+        let thread = NewThread {
+            tags: Vec::new(),
+            id: None,
+            board_id: BoardId::parse("general").expect("board"),
+            author_id: "aeon".to_owned(),
+            author_role: AuthorRole::Aeon,
+            title: "Which format?".to_owned(),
+            body: String::new(),
+            urgency: Urgency::Normal,
+            parent_ref: Some(raised.id.clone()),
+            attachments: Vec::new(),
+            created_at: 120,
+        };
+        store.post_thread(&thread).expect("raise");
+        store.answer_question(&raised.id, "aeon", "JSON.", 160).expect("answer");
+
+        // Execute
+        let answers = store.given_answers().expect("answers");
+
+        // Assert
+        let given: Vec<_> = answers.iter().map(|given| (given.answered_by.as_str(), given.answered_at)).collect();
+        assert_eq!(given, [("aeon", 160)]);
     }
 
     #[test]
