@@ -24,7 +24,7 @@ tags: [egregore/divining]
 |---|---|
 | `specs` | Versioned factory issue specs indexed by `(repo, issue, episode, revision DESC)`, each with its verdict, who gave it, why, and when |
 | `boards` | Named boards (for example per-project boards and `general`) |
-| `threads` | Top-level posts with `status` (`open`, `resolved`, `archived`) and `urgency` (`normal`, `blocking`, `urgent`) |
+| `threads` | Top-level posts with `status` (`open`, `resolved`, `archived`), `urgency` (`normal`, `blocking`, `urgent`), and `parent_ref` with its `parent_kind` (`issue`, `pull_request`, or null). See [[#What a thread is about]] |
 | `messages` | Nested comment tree linked by `parent_message_id` |
 | `attachments` | Typed JSON payloads (`file_request`, `spec_draft`, `poll`, `note`) on a thread or message |
 | `thread_tags` | Tags on a thread, each with `set_by` `author` or `board` |
@@ -40,6 +40,28 @@ tags: [egregore/divining]
 | `questions` | Questions servitors asked the aeon, with the work, why they ask, the thread that carries the question to the operator, and the answer. See [[divine#Questions]] |
 | `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark. The approval writer keeps its place here. The row `mentions` marks the last event before the upgrade to [[Divining bridges#Mentions|mentions]] |
 | `schema_migrations` | Shared per-component schema version table |
+
+## What a thread is about
+
+A thread can have a reference, `ParentRef`, to the issue or pull request it is about. `parent_ref` holds its text and `parent_kind` what the text names.
+
+| Subject | Text |
+|---|---|
+| An issue on GitHub, GitLab, or Forgejo | `acme/app#12` |
+| An issue on Linear | `acme/appOPS-7` |
+| A pull request | `acme/app#12` |
+| A servitor's question that a poll carries | `q-3`, without a kind |
+
+The text alone is not enough on GitLab, nor when the tracker and the forge are different systems: an issue and a pull request can have the same number there. `ProjectConfig::has_unique_issue_keys` says whether they can in a project, and `WorkIssue.unique_key` carries the answer to the window.
+
+| Thread | Kind |
+|---|---|
+| A pull request that the lints hold | `pull_request` |
+| A spec, and the question whether to start an issue | `issue` |
+| A decision or spec review that `egregore divine migrate` copied | `issue` |
+| A thread from `egregore divine post` or `record` | What `--parent-kind` gives, else unknown |
+
+Version 11 of the `divining` schema added the kind. A reference from before it keeps its text, and its kind is unknown. The window treats such a reference as described in [[Desktop window#Inbox page]].
 
 ## Tags
 
