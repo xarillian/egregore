@@ -7,7 +7,7 @@ use egregore_factory_rules::labels::EgregoreLabel;
 
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue, TrackerIssue,
+    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 
 use super::types::*;
@@ -205,6 +205,23 @@ impl IssueTracker for GitLabAdapter {
             "left this issue's labels as they are. Address these and re-apply `egregore:triage`"
         };
         self.upsert_feedback_note(iid, &crate::feedback::sent_back(by, action, reasons))
+    }
+
+    fn under_specified_status(&self) -> &str {
+        EgregoreLabel::UnderSpecified.name()
+    }
+
+    fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>> {
+        let Some(note) = self.feedback_note(Self::require_gitlab_iid(id)?)? else {
+            return Ok(None);
+        };
+        let Some((by, reasons)) = crate::feedback::read_sent_back(&note.body) else {
+            return Ok(None);
+        };
+        // A later verdict edits the note in place.
+        let written_at = note.updated_at.as_deref().unwrap_or(&note.created_at);
+        let sent_back_at = crate::http::forge_epoch_secs(&format_args!("note {} on {id}", note.id), written_at)?;
+        Ok(Some(TriageFeedback { by, reasons, sent_back_at }))
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {

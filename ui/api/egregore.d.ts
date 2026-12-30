@@ -355,8 +355,8 @@ export type BoardAnswer = { note?: string } & (
 /** Replies to a thread as the operator, or to one of its messages with `parent`. The daemon holds the reply for the
  *  undo time, `undo_secs` in the machine config, and resolves with its id in `waitingAnswers()`. It rejects with the
  *  reason when the daemon does not take it, such as when no daemon runs, in a space on another machine, or in
- *  `egregore-ui check`. `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `undo`, `sendAgain`, and
- *  `recordEngagement` reject for the same reasons. */
+ *  `egregore-ui check`. `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `reactToWork`,
+ *  `removeWorkReaction`, `undo`, `sendAgain`, and `recordEngagement` reject for the same reasons. */
 export function reply(thread: string, body: string, options?: { parent?: string }): Promise<{ id: string }>;
 
 /** Answers an attachment. The daemon holds the answer as it holds a reply, and takes no second one while it waits. */
@@ -384,7 +384,8 @@ export type EngagementKind =
  *  `thread_opened` sets the thread's `read_at`. It adds no reaction, reply, dismissal, or reminder. */
 export function recordEngagement(events: { thread: string; kind: EngagementKind }[]): Promise<null>;
 
-/** Takes back a held answer, a reaction, a reminder, or a change of the daemon, or drops an answer that was not applied. */
+/** Takes back a held answer or reaction, a reminder, a reaction to work, or a change of the daemon, or drops an answer
+ *  that was not applied. */
 export function undo(id: string): Promise<null>;
 
 /** Holds an answer that was not applied for a new undo time. */
@@ -584,6 +585,48 @@ export interface MergedPullRequest {
  *  those that egregore saw open and that merged since it began to keep their titles. Each `count` is a read of its own,
  *  empty until the daemon has answered it. Mods re-render when the list changes. */
 export function mergedPullRequests(count: number): DaemonRead & { pull_requests: MergedPullRequest[] };
+
+/** A pull request or an issue that waits for the operator and is no thread. */
+export interface WorkForOperator {
+  id: string;
+  /** `held_pull_request`: open, its CI passed, and held for the operator's approval. `under_specified_issue`: issue triage
+   *  sent it back, and no agent started it. */
+  kind: "held_pull_request" | "under_specified_issue";
+  /** The project's owner/repo. */
+  project: string;
+  /** Such as "#12". */
+  key: string;
+  title: string;
+  /** Its web page. */
+  url: string | null;
+  /** Why a pull request is held, or null for an issue. `awaits_reapproval`: egregore updated it after the operator
+   *  approved it. */
+  hold: "review_triage" | "awaits_reapproval" | null;
+  /** What triage said about it. */
+  reasons: string[];
+  /** The lines a pull request adds and removes, or null when they are unknown. */
+  size: { added: number; removed: number } | null;
+  /** What `reactToWork` takes. A dismissal ends when it changes. */
+  revision: string;
+  pinned: boolean;
+  dismissed: boolean;
+  /** The last reaction while `undo` can take it back. `undo_until` is in milliseconds since the epoch, and `undo_ms` is the
+   *  full undo time. */
+  undo: { id: string; action: "pin" | "dismiss"; undo_until: number; undo_ms: number } | null;
+}
+
+/** What waits for the operator in every project egregore polls and is no thread: held pull requests, then
+ *  under-specified issues, with the dismissed ones. An item leaves once it no longer waits. Mods re-render when the list
+ *  changes. */
+export function workForOperator(): DaemonRead & { work: WorkForOperator[] };
+
+/** Pins or dismisses an item of `workForOperator()`. `undo` takes it back during the undo time. A pin stands until
+ *  `removeWorkReaction` removes it, and a dismissal while the item keeps its `revision`. */
+export function reactToWork(work: { id: string; revision: string }, reaction: "pin" | "dismiss"): Promise<{ id: string }>;
+
+/** Removes the operator's reaction from an item of `workForOperator()` by its `id`, whenever it was added. It removes
+ *  nothing when there is none. */
+export function removeWorkReaction(id: string, reaction: "pin" | "dismiss"): Promise<null>;
 
 /** One issue by its `id`. null until the daemon has answered, and for an id that `work` does not list. Mods re-render
  *  when it changes. */

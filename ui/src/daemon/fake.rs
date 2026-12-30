@@ -2,9 +2,10 @@
 //! Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
 use egregore_client::{
-    AttachmentPayload, DaemonPollingState, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState, MentionName,
-    MergedPullRequest, MetricsAnswer, PollingUndo, ReactionKind, ReactionTarget, RemindWhen, Reminder, ThreadId,
-    WorkIssue, WorkItem, divining_capnp as dc, factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
+    AttachmentPayload, DaemonPollingState, Dismissal, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState,
+    MentionName, MergedPullRequest, MetricsAnswer, PollingUndo, ReactionKind, ReactionTarget, RemindWhen, Reminder,
+    ThreadId, WorkForOperator, WorkIssue, WorkItem, WorkReactionKind, WorkReactionUndo, WorkReactions,
+    divining_capnp as dc, factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
 };
 use egregore_contracts::wire::{
     graph::write_snapshot,
@@ -12,7 +13,9 @@ use egregore_contracts::wire::{
     metrics::{read_query, write_answer},
     text_str,
     usage::write_usage,
-    work::{write_issue, write_item, write_mention_name, write_merged},
+    work::{
+        work_reaction_from_wire, write_issue, write_item, write_mention_name, write_merged, write_work_for_operator,
+    },
     write_list,
 };
 use egregore_contracts::xdg::runtime_socket_path;
@@ -160,12 +163,15 @@ pub(crate) struct Answers {
     pub(crate) metrics: VecDeque<Result<MetricsAnswer, String>>,
     /// Newest first.
     pub(crate) merged: Vec<MergedPullRequest>,
+    /// What waits for the operator, or `None` while the factory has not read its projects.
+    pub(crate) for_operator: Option<Vec<WorkForOperator>>,
     /// The text of each spec by id. Any other spec reads `# Spec`.
     pub(crate) specs: HashMap<String, String>,
     /// Each change of the daemon and each call on the board and the factory so far, such as `ranked_feed`,
     /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `swarm_snapshot`, `undo 1`,
     /// `remove_reaction thr-1 Pin`, `remove_reminder thr-1`, `engage thr-1 ThreadOpened`, `work`,
-    /// `item acme/app#4`, `graph acme/app`, `merged 14`, `mention_names`, `usage`, or
+    /// `item acme/app#4`, `graph acme/app`, `merged 14`, `for_operator`, `mention_names`, `react_to_work issue:acme/app#4 1 Pin`,
+    /// `undo_work_reaction 1`, `remove_work_reaction issue:acme/app#4 Pin`, `usage`, or
     /// `metrics SELECT 1 since None project None`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     /// When each engagement took place, in seconds since the epoch.
@@ -206,6 +212,10 @@ impl Answers {
             ReactionKind::Dismiss => thread.dismissed_at = 0,
             _ => {}
         }
+    }
+
+    fn work_reactions(&mut self) -> impl Iterator<Item = (&str, &mut WorkReactions)> {
+        self.for_operator.iter_mut().flatten().map(|work| (&*work.id, &mut work.reactions))
     }
 
     /// Ends the undo time of a change of the daemon that is past it, as the real daemon's timer does.
@@ -612,6 +622,62 @@ impl dc::feed_viewer::Server for Server {
         Ok(())
     }
 
+    async fn react_to_work(
+        self: Rc<Self>,
+        params: dc::feed_viewer::ReactToWorkParams,
+        mut results: dc::feed_viewer::ReactToWorkResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let (work, revision) = (text_str(params.get_work()?)?, text_str(params.get_revision()?)?);
+        let kind = work_reaction_from_wire(params.get_kind()?);
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("react_to_work {work} {revision} {kind:?}"));
+        let id = answers.asked.iter().filter(|asked| asked.starts_with("react_to_work")).count();
+        let id = u64::try_from(id).unwrap();
+        let undo_ms = 3_600_000;
+        let undo = WorkReactionUndo { id, kind, undo_until_ms: crate::model::now_ms() + undo_ms, undo_ms };
+        for (_, reactions) in answers.work_reactions().filter(|(id, _)| *id == work) {
+            set_work_reaction(reactions, kind, FlagState::Present);
+            reactions.undo = Some(undo);
+        }
+        results.get().set_id(id);
+        Ok(())
+    }
+
+    async fn undo_work_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::UndoWorkReactionParams,
+        _results: dc::feed_viewer::UndoWorkReactionResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("undo_work_reaction {id}"));
+        let undone = answers.work_reactions().find_map(|(_, reactions)| {
+            let undo = reactions.undo.take_if(|undo| undo.id == id)?;
+            Some((reactions, undo.kind))
+        });
+        let (reactions, kind) = undone.ok_or_else(|| refused("This can no longer be undone."))?;
+        set_work_reaction(reactions, kind, FlagState::Absent);
+        Ok(())
+    }
+
+    async fn remove_work_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveWorkReactionParams,
+        _results: dc::feed_viewer::RemoveWorkReactionResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let work = text_str(params.get_work()?)?;
+        let kind = work_reaction_from_wire(params.get_kind()?);
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("remove_work_reaction {work} {kind:?}"));
+        for (_, reactions) in answers.work_reactions().filter(|(id, _)| *id == work) {
+            set_work_reaction(reactions, kind, FlagState::Absent);
+            reactions.undo.take_if(|undo| undo.kind == kind);
+        }
+        Ok(())
+    }
+
     async fn remove_reminder(
         self: Rc<Self>,
         params: dc::feed_viewer::RemoveReminderParams,
@@ -639,6 +705,15 @@ impl dc::feed_viewer::Server for Server {
             answers.engaged_at.push(event.get_created_at());
         }
         Ok(())
+    }
+}
+
+fn set_work_reaction(reactions: &mut WorkReactions, kind: WorkReactionKind, set: FlagState) {
+    match kind {
+        WorkReactionKind::Pin => reactions.pinned = set.is_present(),
+        WorkReactionKind::Dismiss => {
+            reactions.dismissal = if set.is_present() { Dismissal::Standing } else { Dismissal::None };
+        }
     }
 }
 
@@ -777,9 +852,12 @@ impl Server {
     fn issues(&self, read: String) -> capnp::Result<Vec<WorkIssue>> {
         let mut answers = self.0.lock().unwrap();
         answers.asked.push(read);
-        let not_read = || capnp::Error::failed("the daemon has not read its projects yet".into());
         answers.issues.clone().ok_or_else(not_read)
     }
+}
+
+fn not_read() -> capnp::Error {
+    capnp::Error::failed("the daemon has not read its projects yet".into())
 }
 
 /// Returns the item of an issue that nothing else is known about.
@@ -844,6 +922,18 @@ impl fc::work_viewer::Server for Server {
         answers.asked.push("mention_names".into());
         let names = &answers.mention_names;
         write_list(results.get().init_names(list_len(names.len())), names, write_mention_name);
+        Ok(())
+    }
+
+    async fn for_operator(
+        self: Rc<Self>,
+        _params: fc::work_viewer::ForOperatorParams,
+        mut results: fc::work_viewer::ForOperatorResults,
+    ) -> capnp::Result<()> {
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push("for_operator".into());
+        let work = answers.for_operator.as_ref().ok_or_else(not_read)?;
+        write_list(results.get().init_work(list_len(work.len())), work, write_work_for_operator);
         Ok(())
     }
 }

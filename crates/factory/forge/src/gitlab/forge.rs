@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use egregore_contracts::git::added_and_removed;
+use egregore_contracts::work::LinesChanged;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
@@ -77,6 +79,21 @@ impl CodeForge for GitLabAdapter {
             labels: raw.labels,
             auto_merge_enabled: raw.merge_when_pipeline_succeeds,
         })
+    }
+
+    fn pull_request_size(&self, number: u64) -> Result<Option<LinesChanged>> {
+        let path = format!("/projects/{}/merge_requests/{number}/diffs", self.encoded_project());
+        let files: Vec<GitLabFileDiff> = self.rest_pages(&path)?;
+        if files.iter().any(GitLabFileDiff::is_left_out) {
+            return Ok(None);
+        }
+        let mut size = LinesChanged { added: 0, removed: 0 };
+        for file in &files {
+            let (added, removed) = added_and_removed(&file.diff);
+            size.added += line_count(added)?;
+            size.removed += line_count(removed)?;
+        }
+        Ok(Some(size))
     }
 
     fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {
@@ -413,4 +430,8 @@ impl CodeForge for GitLabAdapter {
         let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
         Ok(())
     }
+}
+
+fn line_count(lines: usize) -> Result<u64> {
+    u64::try_from(lines).map_err(|err| Error::Forge(format!("a diff of {lines} lines: {err}")))
 }

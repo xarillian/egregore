@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use egregore_contracts::work::LinesChanged;
 use serde::Deserialize;
 
 use crate::config::{ForgeKind, MergeMethod};
@@ -716,6 +717,14 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn get_pull_request(&self, number: u64) -> Result<PullRequest>;
+
+    /// Returns how many lines pull request `number` adds and removes, or `None` when the forge leaves a file out of the
+    /// diff that it serves, as GitLab does for a large one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn pull_request_size(&self, number: u64) -> Result<Option<LinesChanged>>;
 
     /// Finds the open pull request whose head commit matches `sha`.
     ///

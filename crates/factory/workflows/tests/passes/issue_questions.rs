@@ -215,7 +215,7 @@ fn an_issue_judged_by_hand_after_it_changed_keeps_only_the_new_question() -> Tes
     let stores = TriageStores { ledger: &bench.factory.ledger, board: &bench.factory.specs, now_epoch_secs: 1_060 };
 
     // Execute
-    run_issue_triage(app.tracker, Some(&judge), &app.repo, &IssueId::GitLab(42), project, Some(stores))?;
+    run_issue_triage(app.tracker, Some(&judge), &app.repo, &IssueId::GitHub(42), project, Some(stores))?;
 
     // Assert
     assert_eq!(bench.factory.specs.issue_answer("thr-1")?, IssueAnswer::Withdrawn);
@@ -290,7 +290,7 @@ fn a_triage_with_no_board_sends_the_issue_back_for_the_operator_to_decide() -> T
     let judge = Judge { asked: Arc::default() };
 
     // Execute
-    let outcome = run_issue_triage(app.tracker, Some(&judge), &app.repo, &IssueId::GitLab(42), project, None)?;
+    let outcome = run_issue_triage(app.tracker, Some(&judge), &app.repo, &IssueId::GitHub(42), project, None)?;
 
     // Assert
     let IssueTriageOutcome::NotReady(reasons) = outcome else { return Err(format!("{outcome:?}").into()) };

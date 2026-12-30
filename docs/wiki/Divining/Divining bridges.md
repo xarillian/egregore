@@ -35,12 +35,12 @@ A name after `@` in a reply of the operator brings that reply to an agent on any
 | `@issue-528`, or `@issue-OPS-7` on Linear | The agent that works on the issue |
 | `@pr-12` | The agent that works on the pull request, which is its issue's agent when it has an issue. For a pull request of an archon, the archon, through its mailbox |
 
-- **By work:** the ledger records a hearing under the issue or the pull request, not under the agent. A reply that no agent heard goes to the next agent on that work, and a reply that one agent heard goes to no later one.
+- **By work:** the ledger records a hearing under the issue or the pull request, not under the agent or the project. A change of the projects in the config therefore repeats no reply and no notice. A reply that no agent heard goes to the next agent on that work, and a reply that one agent heard goes to no later one.
 - **Specs:** from the time a spec is submitted, a mention of its issue waits for the implementing agent.
 - **Which project:** the project of the thread comes first, and then the others in the order of the config. The mention goes to the first one where an agent does the work or where the work is open.
 - **Work of an archon:** a mention of an issue whose open pull request belongs to an archon also reaches that archon, unless another agent works on the issue. If the archon may no longer change the project, the reply waits, and the thread gets the notice for a reply that waits. See [[Archons]].
 - **No agent:** egregore replies once in the thread, for example `No agent is working on #77. The next one gets this reply.` For closed work it replies `#494 is closed. No agent received this.`, and no agent hears the reply after the issue reopens. While the tracker cannot be read, egregore posts nothing and asks again in the next pass.
-- **Replying:** a servitor still replies only on threads it started, so it answers a mention on another thread through its work.
+- **Replying:** a servitor still replies only on threads it started, so it answers a mention on another thread through its work. An archon replies on any thread with `egregore divine reply`.
 - **Other names:** a name that is not in the table reaches no one and gets no notice.
 - **Undo:** a reply reaches the board when its undo time ends, so an undone reply mentions no one.
 - **Older replies:** a reply from before the upgrade to mentions is not delivered.

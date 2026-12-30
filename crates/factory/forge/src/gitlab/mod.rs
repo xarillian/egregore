@@ -153,15 +153,18 @@ impl GitLabAdapter {
         self.rest_get(&format!("/projects/{project}/issues?state={state}&{query}&per_page=100"))
     }
 
-    fn upsert_feedback_note(&self, iid: u64, body: &str) -> Result<()> {
-        let project = self.encoded_project();
-        let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
+    /// Returns the note that holds the triage feedback on issue `iid`.
+    fn feedback_note(&self, iid: u64) -> Result<Option<GitLabNote>> {
+        let notes_path = format!("/projects/{}/issues/{iid}/notes?per_page=100", self.encoded_project());
         let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
-        let found_id = existing.into_iter().rev().find(|n| n.body.contains(crate::feedback::MARKER)).map(|n| n.id);
-        let Some(note_id) = found_id else {
+        Ok(existing.into_iter().rev().find(|note| note.body.contains(crate::feedback::MARKER)))
+    }
+
+    fn upsert_feedback_note(&self, iid: u64, body: &str) -> Result<()> {
+        let Some(note) = self.feedback_note(iid)? else {
             return self.post_note(iid, body);
         };
-        let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
+        let patch_path = format!("/projects/{}/issues/{iid}/notes/{}", self.encoded_project(), note.id);
         let _: serde_json::Value = self.rest_put(&patch_path, Some(&serde_json::json!({ "body": body })))?;
         Ok(())
     }
