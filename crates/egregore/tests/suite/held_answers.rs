@@ -4,7 +4,7 @@ use std::error::Error;
 use std::thread;
 use std::time::Duration;
 
-use egregore_client::{rpc_hold, rpc_send_again, rpc_waiting_answers};
+use egregore_client::{rpc_hold, rpc_send_again, rpc_undo, rpc_waiting_answers};
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::ids::{BoardId, Cursor};
 use egregore_divining_domain::{
@@ -138,4 +138,45 @@ fn a_start_after_a_kill_reports_the_waiting_answers_as_not_applied_until_they_ar
     daemon.wait_for_lines("Did not apply the operator's answer on thr-1", 2)?;
     assert!(applied, "sending them again did not apply them: {:?}", held(&daemon)?);
     Ok(())
+}
+
+#[test]
+fn a_held_reply_mentions_no_one_until_it_is_applied_and_an_undone_one_never_does() -> TestResult {
+    // Setup
+    let mut daemon = Daemon::new("held-mention")?;
+    let thread = file_request(&daemon)?;
+    daemon.start(CONFIG)?;
+    let reply = |body: &str| HeldAction::Reply {
+        thread_id: thread.summary.id.clone(),
+        parent_message_id: None,
+        body: body.to_owned(),
+    };
+
+    // Execute
+    ask(&daemon, async |service| {
+        let undone = rpc_hold(&service, &reply("@aeon wait")).await?;
+        rpc_undo(&service, undone).await?;
+        rpc_hold(&service, &reply("@aeon go")).await?;
+        Ok(())
+    })?;
+    let while_held = mentions(&daemon)?;
+    let stopped = daemon.terminate()?;
+
+    // Assert
+    assert!(stopped, "the daemon did not stop cleanly");
+    assert_eq!(while_held, Vec::<String>::new());
+    assert_eq!(mentions(&daemon)?, ["@aeon go"]);
+    Ok(())
+}
+
+/// Returns the text of each reply on the board that names an agent.
+fn mentions(daemon: &Daemon) -> TestResult<Vec<String>> {
+    let naming = DiviningStore::open(&daemon.database())?.operator_replies_naming_agents()?;
+    Ok(naming
+        .into_iter()
+        .filter_map(|event| match event.body {
+            ThreadEventBody::ReplyPosted(reply) => Some(reply.body),
+            ThreadEventBody::ThreadPosted(_) | ThreadEventBody::AttachmentResolved(_) => None,
+        })
+        .collect())
 }
