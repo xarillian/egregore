@@ -186,7 +186,7 @@ fn the_feedback_of_issue_triage_gives_the_reasons_where_triage_runs_in_ci() -> T
         let factory = Factory::new("", "")?;
         factory.app.file(42, "Load the manifest");
         factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
-        let feedback = TriageFeedback { by, reasons: vec!["No criteria".to_owned()], sent_back_at: 900 };
+        let feedback = TriageFeedback::SentBack { by, reasons: vec!["No criteria".to_owned()], at: 900 };
         *lock(&factory.app.tracker.triage_feedback) = Some(Ok(feedback));
         let published = Published::new("ask-feedback");
 
@@ -212,7 +212,7 @@ fn feedback_that_cannot_be_read_is_logged_and_read_again_on_the_next_pass() -> T
     // Execute
     factory.pass_with(1_000, &published.context())?;
     let without = listed_ids(&published)?;
-    let feedback = TriageFeedback { by: SentBackBy::IssueTriage, reasons: Vec::new(), sent_back_at: 900 };
+    let feedback = TriageFeedback::SentBack { by: SentBackBy::IssueTriage, reasons: Vec::new(), at: 900 };
     *lock(&factory.app.tracker.triage_feedback) = Some(Ok(feedback));
     factory.pass_with(1_060, &published.context())?;
 
@@ -230,8 +230,7 @@ fn the_tracker_is_asked_for_feedback_once_an_hour_and_its_last_answer_stands_whe
     factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
     let published = Published::new("ask-feedback-again");
     let answer = |answer| *lock(&factory.app.tracker.triage_feedback) = answer;
-    let sent_back =
-        |sent_back_at| Some(Ok(TriageFeedback { by: SentBackBy::IssueTriage, reasons: Vec::new(), sent_back_at }));
+    let sent_back = |at| Some(Ok(TriageFeedback::SentBack { by: SentBackBy::IssueTriage, reasons: Vec::new(), at }));
     let after = |now| -> TestResult<(Vec<String>, usize)> {
         factory.pass_with(now, &published.context())?;
         let revisions = listed(&published)?.into_iter().map(|work| work.revision).collect();
@@ -260,18 +259,20 @@ fn the_tracker_is_asked_for_feedback_once_an_hour_and_its_last_answer_stands_whe
 #[test]
 fn the_newer_of_the_stored_verdict_and_the_comment_counts_where_triage_runs_in_ci() -> TestResult {
     let newer = u64::MAX;
-    for (by, sent_back_at, reasons) in [
-        (SentBackBy::IssueTriage, 0, vec!["Stored"]),
-        (SentBackBy::IssueTriage, newer, vec!["Written"]),
-        (SentBackBy::SpecAgent, newer, vec![]),
+    let sent_back = |by, at| TriageFeedback::SentBack { by, reasons: vec!["Written".to_owned()], at };
+    for (feedback, reasons) in [
+        (sent_back(SentBackBy::IssueTriage, 0), vec!["Stored"]),
+        (sent_back(SentBackBy::IssueTriage, newer), vec!["Written"]),
+        (sent_back(SentBackBy::SpecAgent, newer), vec![]),
+        (TriageFeedback::Passed { at: 0 }, vec!["Stored"]),
+        (TriageFeedback::Passed { at: newer }, vec![]),
     ] {
         // Setup
         let factory = Factory::new("", "")?;
         factory.app.file(42, "Load the manifest");
         factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
         judge(&factory, 42, IssueReadiness::NotReady, &["Stored"])?;
-        let feedback = TriageFeedback { by, reasons: vec!["Written".to_owned()], sent_back_at };
-        *lock(&factory.app.tracker.triage_feedback) = Some(Ok(feedback));
+        *lock(&factory.app.tracker.triage_feedback) = Some(Ok(feedback.clone()));
         let published = Published::new("ask-newer");
 
         // Execute
@@ -279,7 +280,7 @@ fn the_newer_of_the_stored_verdict_and_the_comment_counts_where_triage_runs_in_c
 
         // Assert
         let read: Vec<String> = listed(&published)?.into_iter().flat_map(|work| work.reasons).collect();
-        assert_eq!(read, reasons, "{by:?} at {sent_back_at}");
+        assert_eq!(read, reasons, "{feedback:?}");
     }
     Ok(())
 }

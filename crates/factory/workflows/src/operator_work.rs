@@ -16,7 +16,7 @@ use egregore_factory_rules::ports::{
 use crate::daemon::{ProjectHandle, logged, tolerated};
 use crate::work_registry::work_id;
 
-/// How long the answer of the tracker about who sent an issue back stands before the daemon asks it again.
+/// How long the answer of the tracker about the last verdict on an issue stands before the daemon asks it again.
 const ASK_AGAIN_SECS: u64 = 3600;
 
 /// Where the verdicts of triage are read from, and where a failed read is logged.
@@ -49,8 +49,8 @@ type Sizes = BTreeMap<(u64, String), Option<LinesChanged>>;
 #[derive(Debug, Clone)]
 struct Feedback {
     asked_at: u64,
-    /// `None` when nothing on the issue says that it was sent back.
-    sent_back: Option<TriageFeedback>,
+    /// `None` when no comment on the issue states a verdict.
+    verdict: Option<TriageFeedback>,
 }
 
 /// What the [`OperatorWork`] of one project is read from.
@@ -149,16 +149,16 @@ impl OperatorWorkSource<'_> {
         let mut sent_back = self.logged("read the issues that triage sent back", sent_back)?;
         let mut issues = Vec::new();
         for (issue, node) in marked {
-            let recorded = sent_back.remove(&issue.telemetry_number()).map(|verdict| TriageFeedback {
+            let recorded = sent_back.remove(&issue.telemetry_number()).map(|verdict| TriageFeedback::SentBack {
                 by: SentBackBy::IssueTriage,
                 reasons: verdict.reasons,
-                sent_back_at: verdict.recorded_at_epoch_secs,
+                at: verdict.recorded_at_epoch_secs,
             });
             // The ledger can hold the verdict of an older `egregore triage issue` where triage runs in CI.
             let written = self.feedback(&issue, feedback)?;
-            let newest = [recorded, written].into_iter().flatten().max_by_key(|sent_back| sent_back.sent_back_at);
-            let judged = newest.filter(|sent_back| sent_back.by == SentBackBy::IssueTriage);
-            issues.extend(judged.map(|TriageFeedback { reasons, sent_back_at, .. }| WorkForOperator {
+            let newest = [recorded, written].into_iter().flatten().max_by_key(TriageFeedback::at);
+            let Some(TriageFeedback::SentBack { by: SentBackBy::IssueTriage, reasons, at }) = newest else { continue };
+            issues.push(WorkForOperator {
                 id: format!("issue:{}", work_id(&self.handle.repo, &issue)),
                 project: self.handle.repo.to_string(),
                 key: node.key.clone(),
@@ -166,9 +166,9 @@ impl OperatorWorkSource<'_> {
                 url: node.url.clone(),
                 ask: OperatorAsk::UnderSpecifiedIssue,
                 reasons,
-                revision: sent_back_at.to_string(),
+                revision: at.to_string(),
                 reactions: WorkReactions::default(),
-            }));
+            });
         }
         Ok(issues)
     }
@@ -190,7 +190,7 @@ impl OperatorWorkSource<'_> {
         self.agents.contains_key(&key) || state.is_some_and(|state| state.step != Step::Queued)
     }
 
-    /// Returns what the tracker says about who sent `issue` back, and keeps the answer in `answers` for
+    /// Returns the last verdict on `issue` that the tracker shows, and keeps the answer in `answers` for
     /// [`ASK_AGAIN_SECS`]. After a failed read, the last answer stands. Returns `None` for a project whose issues the daemon
     /// triages, since the ledger of this machine has each of their verdicts.
     fn feedback(&self, issue: &IssueId, answers: &mut BTreeMap<IssueId, Feedback>) -> Result<Option<TriageFeedback>> {
@@ -203,13 +203,13 @@ impl OperatorWorkSource<'_> {
             Some(kept) => Some(kept.clone()),
             None => self
                 .tolerated("read the feedback of issue triage", self.handle.tracker.triage_feedback(issue))?
-                .map(|sent_back| Feedback { asked_at: now, sent_back })
+                .map(|verdict| Feedback { asked_at: now, verdict })
                 .or_else(|| kept.cloned()),
         };
         let Some(answer) = answer else { return Ok(None) };
-        let sent_back = answer.sent_back.clone();
+        let verdict = answer.verdict.clone();
         answers.insert(issue.clone(), answer);
-        Ok(sent_back)
+        Ok(verdict)
     }
 
     fn logged<T>(&self, call: &str, read: Result<T>) -> Result<T> {

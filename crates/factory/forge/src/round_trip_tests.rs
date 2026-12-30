@@ -700,7 +700,7 @@ fn gitlab_reads_the_marked_note_back_as_what_issue_triage_said_when_it_last_edit
 
     // Assert
     let reasons = vec!["No criteria".to_owned()];
-    let expected = TriageFeedback { by: SentBackBy::IssueTriage, reasons, sent_back_at: 1_797_123_600 };
+    let expected = TriageFeedback::SentBack { by: SentBackBy::IssueTriage, reasons, at: 1_797_123_600 };
     assert_eq!(feedback, Some(expected));
 }
 
@@ -771,7 +771,7 @@ fn linear_lists_the_issues_of_every_page_and_each_blocker_from_another_team() {
 
 /// Returns a Linear server that answers every read with issue `OPS-7`, which has `comments`, and takes every write.
 fn linear_with(comments: &serde_json::Value) -> MockHttpServer {
-    let states = [("s-1", "Backlog"), ("s-2", "Parked")]
+    let states = [("s-1", "Backlog"), ("s-2", "Parked"), ("s-3", "Agent Queue")]
         .map(|(id, name)| serde_json::json!({ "id": id, "name": name, "type": "backlog" }));
     let issue = serde_json::json!({
         "id": "i-7", "identifier": "OPS-7", "title": "Seven", "state": { "name": "Backlog" },
@@ -806,8 +806,46 @@ fn linear_reads_the_newest_comment_that_sent_the_issue_back() {
 
     // Assert
     let reasons = vec!["Two features".to_owned()];
-    let expected = TriageFeedback { by: SentBackBy::IssueTriage, reasons, sent_back_at: 1_797_123_600 };
+    let expected = TriageFeedback::SentBack { by: SentBackBy::IssueTriage, reasons, at: 1_797_123_600 };
     assert_eq!(feedback, Some(expected));
+}
+
+#[test]
+fn linear_says_that_an_issue_passed_only_when_its_last_verdict_sent_it_back() {
+    let comment = |body: &str, created_at: &str| serde_json::json!({ "body": body, "createdAt": created_at });
+    let sent_back = comment("Issue triage moved this issue back to Backlog:\n\n* No criteria", "2026-12-12T01:00:00Z");
+    let passed = comment("Issue triage passed this issue.", "2026-12-13T01:00:00Z");
+    let issue = IssueId::Linear("OPS-7".to_owned());
+    for (comments, last, said) in [
+        (serde_json::json!([]), None, None),
+        (
+            serde_json::json!([sent_back]),
+            Some(TriageFeedback::SentBack {
+                by: SentBackBy::IssueTriage,
+                reasons: vec!["No criteria".to_owned()],
+                at: 1_797_037_200,
+            }),
+            Some("Issue triage passed this issue."),
+        ),
+        (serde_json::json!([passed, sent_back]), Some(TriageFeedback::Passed { at: 1_797_123_600 }), None),
+    ] {
+        // Setup
+        let server = linear_with(&comments);
+        let linear = linear(&server);
+
+        // Execute
+        let feedback = linear.triage_feedback(&issue).expect("feedback");
+        linear.mark_ready(&issue, None).expect("ready");
+
+        // Assert
+        let sent = server.requests();
+        let commented = sent.iter().filter_map(|request| {
+            let request: serde_json::Value = serde_json::from_str(&request.body).ok()?;
+            request["variables"]["body"].as_str().map(str::to_owned)
+        });
+        assert_eq!(feedback, last);
+        assert_eq!(commented.collect::<Vec<_>>(), said.into_iter().collect::<Vec<_>>(), "{comments}");
+    }
 }
 
 #[test]
@@ -859,6 +897,42 @@ fn gitlab_edits_the_marked_note_when_triage_sends_the_issue_back_again() {
     let [note] = written.as_slice() else { panic!("one write, got {written:?}") };
     assert!(note.starts_with("PUT /api/v4/projects/acme%2Fapp/issues/7/notes/2 "), "{note}");
     assert!(note.contains("No criteria"), "{note}");
+}
+
+#[test]
+fn gitlab_says_in_the_marked_note_that_an_issue_passed_only_when_the_note_sent_it_back() {
+    const ISSUE: (&str, &str) =
+        ("/api/v4/projects/acme%2Fapp/issues/7", r#"{"iid":7,"title":"Seven","state":"opened","labels":[]}"#);
+    const SENT_BACK: &[(&str, &str)] = &[
+        (
+            "/api/v4/projects/acme%2Fapp/issues/7/notes",
+            r#"[{"id":2,"body":"<!-- egregore:triage-feedback -->\nIssue triage moved this issue:\n\n- No criteria",
+                 "system":false,"author":{"username":"egregore"},"created_at":"2026-12-12T01:00:00Z"}]"#,
+        ),
+        ISSUE,
+    ];
+    const PASSED: &[(&str, &str)] = &[
+        (
+            "/api/v4/projects/acme%2Fapp/issues/7/notes",
+            r#"[{"id":2,"body":"<!-- egregore:triage-feedback -->\nIssue triage passed this issue.",
+                 "system":false,"author":{"username":"egregore"},"created_at":"2026-12-12T01:00:00Z"}]"#,
+        ),
+        ISSUE,
+    ];
+    for (reads, edits) in [(SENT_BACK, 1), (PASSED, 0)] {
+        // Setup
+        let server = serving(reads);
+        let gitlab = GitLabAdapter::with_api_base(repo(), format!("{}/api/v4", server.base_url()), "tok");
+
+        // Execute
+        gitlab.mark_ready(&IssueId::GitLab(7), None).expect("ready");
+
+        // Assert
+        let written = written(&server);
+        let edited: Vec<&String> = written.iter().filter(|write| write.contains("/issues/7/notes/2 ")).collect();
+        assert_eq!(edited.len(), edits, "{written:?}");
+        assert!(edited.iter().all(|note| note.contains("Issue triage passed this issue.")), "{edited:?}");
+    }
 }
 
 #[test]
