@@ -95,7 +95,9 @@ impl ArchonFolder {
         match fs::remove_dir_all(&self.0) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
                 let folder = self.0.display();
-                Err(Error::Config(format!("{folder} cannot be emptied: {err}. Delete it and try again")))
+                Err(Error::Config(format!(
+                    "{folder} cannot be emptied: {err}. Run `chmod -R u+rwX` on it, delete it, and try again"
+                )))
             }
             _ => Ok(()),
         }
@@ -247,6 +249,9 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     for worktree in room.worktrees {
         mount_worktree(&mut args, worktree)?;
     }
+    if let SharedAccess::Hidden { sign_in } = room.shared_access {
+        mask_other_sign_ins(&mut args, &host.home, sign_in, &[&linked, room.read_only_paths].concat());
+    }
     for path in &host.masked {
         args.mount_at("--ro-bind", Path::new("/dev/null"), path);
     }
@@ -265,6 +270,25 @@ fn mount_environments(args: &mut Args, host: &SandboxHost, room: &ArchonRoom<'_>
             if let Some(bash_env) = room.env_allowlist.get(BASH_ENV) {
                 args.mount("--ro-bind-try", Path::new(bash_env));
             }
+        }
+    }
+}
+
+/// Covers the sign-in of every harness but `sign_in` where one of the `mounted` paths holds it, such as a dotfiles
+/// directory that a link names, or a project that is a harness's configuration directory.
+fn mask_other_sign_ins(args: &mut Args, home: &Path, sign_in: HarnessKind, mounted: &[PathBuf]) {
+    let real_sign_ins = |harness| {
+        let files = SharedAccess::Hidden { sign_in: harness }.sign_in_files();
+        files.into_iter().filter_map(|file| fs::canonicalize(home.join(file)).ok()).collect::<Vec<_>>()
+    };
+    let own = real_sign_ins(sign_in);
+    let others = HarnessKind::ALL.into_iter().filter(|harness| *harness != sign_in).flat_map(real_sign_ins);
+    let roots: Vec<PathBuf> = mounted.iter().filter_map(|path| fs::canonicalize(path).ok()).collect();
+    for path in others.filter(|path| !own.contains(path) && roots.iter().any(|root| path.starts_with(root))) {
+        if path.is_dir() {
+            args.at("--tmpfs", &path);
+        } else {
+            args.mount_at("--ro-bind", Path::new("/dev/null"), &path);
         }
     }
 }
