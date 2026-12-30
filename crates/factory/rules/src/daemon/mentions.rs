@@ -102,7 +102,7 @@ pub enum Reception<'a> {
     /// The archon that owns the branch of the pull request, which reads the reply in its mailbox.
     Archon(&'a ArchonWorktree),
     Unheard(Unheard),
-    /// The tracker has not said whether the project has the issue, or whether it is closed.
+    /// The state of the issue in the thread's project was not read.
     Unread,
 }
 
@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(name, "issue-OPS-7");
     }
 
-    /// Returns a world whose projects share a Linear team, where `state` is what the tracker of `acme/app` says of OPS-7.
+    /// Returns a world whose projects share a Linear team, where the lookup of OPS-7 in `acme/app` returned `state`.
     fn sharing_a_linear_team(state: Option<MentionedIssue>, terminals: Vec<TerminalInfo>) -> WorldSnapshot {
         let mut snapshot = world(terminals);
         snapshot.projects.iter_mut().for_each(|project| project.tracker = TrackerKind::Linear);
