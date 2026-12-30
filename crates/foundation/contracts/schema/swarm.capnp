@@ -58,6 +58,12 @@ struct TerminalSnapshot {
   hasUsageLimitResetsAt @17 :Bool;
 }
 
+# Time in which memory pressure held an agent back, in Unix epoch seconds.
+struct PressureSpanRecord {
+  from @0 :UInt64;
+  until @1 :UInt64;
+}
+
 struct ActivityMarkRecord {
   terminal @0 :Text;
   state @1 :Text;
@@ -66,6 +72,7 @@ struct ActivityMarkRecord {
   hasForeground @4 :Bool;
   foreground @5 :Text;
   since @6 :UInt64;
+  pressure @7 :List(PressureSpanRecord);
 }
 
 struct HeldMessageRecord {

@@ -8,7 +8,7 @@ use capnp::capability::Rc;
 use egregore_contracts::common_capnp::thread_id;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::factory_capnp::{issue_desk, snag_desk, usage_desk, worktree_desk};
+use egregore_contracts::factory_capnp::{issue_desk, snag_desk, transcript_desk, usage_desk, worktree_desk};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::wire::{
@@ -166,6 +166,8 @@ pub struct AgentDesks {
     pub worktree: Option<worktree_desk::Client>,
     /// Records and files the snags of the agent.
     pub snag: Option<snag_desk::Client>,
+    /// Takes the sessions that the agent runs.
+    pub transcript: Option<transcript_desk::Client>,
 }
 
 impl fmt::Debug for AgentDesks {
@@ -175,6 +177,7 @@ impl fmt::Debug for AgentDesks {
             .field("usage", &self.usage.is_some())
             .field("worktree", &self.worktree.is_some())
             .field("snag", &self.snag.is_some())
+            .field("transcript", &self.transcript.is_some())
             .finish()
     }
 }
@@ -344,6 +347,15 @@ impl dc::divining_service::Server for AgentServiceServer {
         mut results: dc::divining_service::SnagDeskResults,
     ) -> capnp::Result<()> {
         results.get().set_desk(self.desks.snag.clone().ok_or_else(|| Self::refuse("SnagDesk"))?);
+        Ok(())
+    }
+
+    async fn transcript_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::TranscriptDeskParams,
+        mut results: dc::divining_service::TranscriptDeskResults,
+    ) -> capnp::Result<()> {
+        results.get().set_desk(self.desks.transcript.clone().ok_or_else(|| Self::refuse("TranscriptDesk"))?);
         Ok(())
     }
 }

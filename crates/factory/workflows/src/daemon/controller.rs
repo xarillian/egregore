@@ -230,10 +230,11 @@ where
     }
 }
 
-/// Advances the saved activity marks to what `terminals` show at `now`.
+/// Advances the saved activity marks to what `terminals` and the agents' readings show at `now`.
 fn sample_activity(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo], now: u64) -> Result<()> {
     let stored = deps.runtime_state.load_agent_activity()?;
-    deps.runtime_state.save_agent_activity(&advance_activity(&stored, terminals, now))
+    let readings = deps.runtime_state.agent_readings()?;
+    deps.runtime_state.save_agent_activity(&advance_activity(&stored, terminals, &readings, now))
 }
 
 impl<N, W> Controller for FactoryController<'_, N, W>

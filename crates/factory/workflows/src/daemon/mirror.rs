@@ -1318,10 +1318,12 @@ fn delivered_about_spec(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId
     Ok(delivered)
 }
 
-/// Advances the activity marks the last pass saved to what the agent terminals show now.
+/// Advances the activity marks the last pass saved to what the agents show now.
 fn load_activity(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<BTreeMap<String, ActivityMark>> {
     let stored = deps.check(None, "load agent activity", deps.runtime_state.load_agent_activity())?;
-    let advanced = advance_activity(&stored, &snapshot.terminals, snapshot.now_epoch_secs);
+    let readings =
+        deps.check(None, "read agent transcripts and memory pressure", deps.runtime_state.agent_readings())?;
+    let advanced = advance_activity(&stored, &snapshot.terminals, &readings, snapshot.now_epoch_secs);
     Ok(advanced.into_iter().map(|mark| (mark.terminal.clone(), mark)).collect())
 }
 

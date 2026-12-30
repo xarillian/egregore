@@ -1,8 +1,8 @@
 //! The `divining` socket each servitor posts through. A socket is bound to one agent's attenuated capabilities: a
 //! `BoardPoster` pinned to its name, a `ThreadSubscription`, the `UsageDesk` that takes the limits its harness shows,
-//! the `SnagDesk` that records its snags, and, for a servitor, the `IssueDesk` that runs its issue commands. An archon
-//! gets the `WorktreeDesk` that makes its worktrees instead. The launcher mints one before `hc run`, and the daemon
-//! retires it once the agent's terminal is gone.
+//! the `SnagDesk` that records its snags, the `TranscriptDesk` that takes its sessions, and, for a servitor, the
+//! `IssueDesk` that runs its issue commands. An archon gets the `WorktreeDesk` that makes its worktrees instead. The launcher
+//! mints one before `hc run`, and the daemon retires it once the agent's terminal is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -29,6 +29,7 @@ use crate::interface::FaceLog;
 use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
 use crate::snag_desk::SnagDesks;
+use crate::transcript_desk::transcript_desk_client;
 use crate::usage_desk::usage_desk_client;
 use crate::worktree_desk::WorktreeDesks;
 
@@ -68,7 +69,7 @@ pub(crate) struct AgentServices {
     pub(crate) worktrees: Arc<WorktreeDesks>,
     pub(crate) snags: Arc<SnagDesks>,
     pub(crate) config: Live<DaemonConfig>,
-    /// Keeps the limits that agents report.
+    /// Keeps the limits and the sessions that agents report.
     pub(crate) state: InMemorySwarmState,
 }
 
@@ -189,7 +190,7 @@ async fn sync_persistent_sockets(
 }
 
 /// Mints the socket of an agent that is about to start, and restarts its [`START_GRACE`]. A relaunched agent can take
-/// the name, and so the socket, of one that was just stopped.
+/// the name, and so the socket, of one that was just stopped, but not its sessions.
 fn mint_for_launch(
     served: &mut BTreeMap<String, Served>,
     services: &AgentServices,
@@ -197,6 +198,7 @@ fn mint_for_launch(
     socket_path: &SocketPath<'_>,
 ) -> Result<PathBuf> {
     let path = mint(served, services, agent_id, socket_path)?;
+    services.state.forget_sessions(agent_id)?;
     if let Some(socket) = served.get_mut(agent_id) {
         socket.minted_at = Instant::now();
     }
@@ -222,6 +224,7 @@ fn mint(
             worktree,
             usage: Some(usage_desk_client(services.state.clone())),
             snag: Some(services.snags.desk_for(identity.clone())),
+            transcript: Some(transcript_desk_client(services.state.clone(), agent_id)),
         };
         let server = spawn_agent_uds_server(&path, services.store.clone(), identity, desks)?;
         served.insert(agent_id.to_owned(), Served { server, minted_at: Instant::now() });
@@ -251,6 +254,9 @@ async fn tidy_sockets(
     for agent_id in gone {
         if let Some(socket) = served.remove(&agent_id) {
             socket.server.shutdown().await;
+        }
+        if let Err(err) = services.state.forget_sessions(&agent_id) {
+            report("forget the sessions of an agent", &err);
         }
     }
     for agent_id in &live {
@@ -311,8 +317,9 @@ mod tests {
     use egregore_contracts::divining_capnp as dc;
     use egregore_divining_server::BoardIdentity;
     use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_harness_core::HarnessKind;
     use egregore_ipc::rpc::connect_uds;
-    use egregore_swarm_core::InMemorySwarmState;
+    use egregore_swarm_core::{InMemorySwarmState, ReportedSession};
     use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
     use egregore_test_support::temp_socket_dir;
 
@@ -321,6 +328,7 @@ mod tests {
     use crate::issue_desk::IssueDesks;
     use crate::live_machine::Live;
     use crate::snag_desk::SnagDesks;
+    use crate::transcript_desk::report_session;
     use crate::usage_desk::report_limits;
     use crate::worktree_desk::WorktreeDesks;
     use egregore_factory_ledger::SqliteLedger;
@@ -532,6 +540,54 @@ mod tests {
 
         // Assert
         assert_eq!(kept, [10, 20, 30]);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn every_agent_reports_its_sessions_and_a_relaunched_or_departed_one_leaves_none() {
+        // Setup
+        let dir = temp_socket_dir("transcript-desks");
+        let socket_path = |agent_id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{agent_id}.sock"))) };
+        let machine = DaemonConfig::parse("[archons.herald]\n").expect("machine config");
+        let services = AgentServices { config: Live::new(machine), ..services() };
+        let agents_with_sessions = || {
+            let sessions = services.state.reported_sessions().expect("sessions");
+            sessions.into_iter().map(|(agent, _)| agent).collect::<Vec<_>>()
+        };
+
+        // Execute
+        let (reported, relaunched, tidied) = LocalSet::new()
+            .run_until(async {
+                let mut served = BTreeMap::new();
+                for agent in ["aeon", "herald", "issue-21", "issue-42"] {
+                    let path = mint_for_launch(&mut served, &services, agent, &socket_path).expect("mint");
+                    let session = ReportedSession {
+                        harness: HarnessKind::Claude,
+                        session_id: "s1".to_owned(),
+                        transcript: PathBuf::from("/s1.jsonl"),
+                    };
+                    tokio::task::spawn_blocking(move || report_session(&path, &session))
+                        .await
+                        .expect("report thread")
+                        .expect("report");
+                }
+                let reported = agents_with_sessions();
+                mint_for_launch(&mut served, &services, "issue-21", &socket_path).expect("relaunch");
+                let relaunched = agents_with_sessions();
+                let long_ago = Instant::now().checked_sub(Duration::from_secs(600)).expect("instant");
+                served.get_mut("issue-42").expect("socket").minted_at = long_ago;
+                tidy_sockets(&mut served, &services, &[], &socket_path, &no_failures).await;
+                for (_, socket) in served {
+                    socket.server.shutdown().await;
+                }
+                (reported, relaunched, agents_with_sessions())
+            })
+            .await;
+
+        // Assert
+        assert_eq!(reported, ["aeon", "herald", "issue-21", "issue-42"]);
+        assert_eq!(relaunched, ["aeon", "herald", "issue-42"]);
+        assert_eq!(tidied, ["aeon", "herald"]);
         drop(fs::remove_dir_all(&dir));
     }
 

@@ -258,6 +258,12 @@ interface UsageDesk {
   report @0 (limits :List(AllowanceLimit)) -> ();
 }
 
+# Takes the sessions that one agent runs, so that the daemon can read when each last got an entry.
+interface TranscriptDesk {
+  # `transcript` is the absolute path of the session's transcript, which may not exist yet.
+  report @0 (harness :Text, sessionId :Text, transcript :Text) -> ();
+}
+
 # Makes the worktrees of one archon. Its socket names the archon, so no call does.
 interface WorktreeDesk {
   # Makes a worktree of `repo` on the new branch `branch`. The archon can write to it from its next turn on.
