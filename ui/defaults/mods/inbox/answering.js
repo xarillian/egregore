@@ -12,7 +12,7 @@ const LISTED_WITHIN = 3000;
 export const minuteOf = (time) => Math.floor(time / 60_000);
 export const zoomed = (size) => size / (settings().zoom || 1);
 
-// The part that the pages that answer threads share. A page sets `now`, `threads`, `failure`, and `ready` at each read, and
+// The part that the pages that answer threads share. A page sets `threads`, `failure`, and `ready` at each read, and
 // overrides the members that come first where it differs.
 export class AnsweringPage {
   constructor(cx) {
@@ -26,7 +26,6 @@ export class AnsweringPage {
     this.answers = [];
     this.refusing = null;
     this.pausedUntil = 0;
-    this.lastAsked = null;
   }
 
   // The operator worked with a thread.
@@ -82,12 +81,6 @@ export class AnsweringPage {
   // Drops the next press if it comes soon, since it may be meant for the item that has just left.
   pauseAnswers(now) {
     this.pausedUntil = now + PAUSE;
-  }
-
-  // Pauses the answers when the thread with this id takes the place of the one on screen.
-  followAsked(id) {
-    if (this.lastAsked && id !== this.lastAsked) this.pauseAnswers(this.now);
-    this.lastAsked = id;
   }
 
   // Pauses the answers when the next question of a thread takes the place of one just answered.
