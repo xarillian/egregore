@@ -12,6 +12,7 @@ use egregore_contracts::time::rfc3339_utc;
 use egregore_contracts::{AEON_TERMINAL_NAME, operator_name};
 use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig, SpecApproval};
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work, format_duration};
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -160,7 +161,7 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
                 revision: spec.revision,
                 episode: spec.episode,
                 agent: spec_agent(&agents, spec),
-                reviewer: reviewer(&review.review, approval),
+                reviewer: reviewer(&review.review, approval).as_str(),
                 submitted_at: rfc3339_utc(spec.created_at)?,
                 seconds_waited: now.saturating_sub(spec.created_at),
             })
@@ -170,8 +171,12 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
 }
 
 /// Returns who rules next on a spec whose review stands at `review`, where `approval` says who approves specs.
-fn reviewer(review: &SpecReview, approval: SpecApproval) -> &'static str {
-    if *review == SpecReview::WithOperator || approval == SpecApproval::Operator { "operator" } else { "aeon" }
+fn reviewer(review: &SpecReview, approval: SpecApproval) -> WaitsOn {
+    if *review == SpecReview::WithOperator || approval == SpecApproval::Operator {
+        WaitsOn::Operator
+    } else {
+        WaitsOn::Aeon
+    }
 }
 
 fn readable_project(path: &Path, defaults: &ManifestDefaults) -> Option<ProjectLinks> {

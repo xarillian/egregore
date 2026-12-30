@@ -49,7 +49,7 @@ fn operator_rules(factory: &Factory, verdict: SpecVerdict, reason: &str, at: u64
 #[test]
 fn a_spec_waits_for_the_aeon_with_no_time_limit() -> TestResult {
     // Setup
-    let (factory, _) = submitted("[aeon]\nwatch_minutes = 60000\n")?;
+    let (factory, _) = submitted(AEON)?;
 
     // Execute
     factory.pass(1_060)?;
@@ -88,7 +88,7 @@ fn a_blocked_issue_goes_back_with_the_signed_reason_and_a_blank_reason_changes_n
 #[test]
 fn a_denied_spec_goes_back_to_its_agent_and_an_approved_one_on_to_an_implementing_agent() -> TestResult {
     // Setup
-    let (factory, writer) = submitted("[aeon]\nwatch_minutes = 60000\n")?;
+    let (factory, writer) = submitted(AEON)?;
     let repo = &factory.app.repo;
 
     // Execute
@@ -114,7 +114,7 @@ fn a_denied_spec_goes_back_to_its_agent_and_an_approved_one_on_to_an_implementin
 #[test]
 fn a_denial_reaches_a_new_spec_agent_when_the_writer_is_gone() -> TestResult {
     // Setup
-    let (factory, writer) = submitted("[aeon]\nwatch_minutes = 60000\n")?;
+    let (factory, writer) = submitted(AEON)?;
     factory.desk().review_deny(&factory.app.repo, &ISSUE, "Say which file.", "aeon", 1_020)?;
 
     // Execute
@@ -137,8 +137,7 @@ fn with_no_aeon_the_operator_rules_on_the_spec() -> TestResult {
     factory.pass(1_060)?;
 
     // Assert
-    let spec = factory.specs.latest_spec(&factory.app.repo, &ISSUE, None)?.ok_or("no spec")?;
-    assert_eq!(factory.specs.spec_review(&spec)?, SpecReview::WithOperator);
+    assert_eq!(review(&factory)?, SpecReview::WithOperator);
     Ok(())
 }
 
@@ -171,7 +170,7 @@ fn a_spec_under_the_operators_eyes_or_approved_takes_no_new_revision() -> TestRe
     let (factory, _) = submitted("")?;
     let repo = &factory.app.repo;
     let submit = |at| factory.desk().submit(repo, &ISSUE, "2. Another plan.", "abc1234", at);
-    let spec = factory.specs.latest_spec(repo, &ISSUE, None)?.ok_or("no spec")?;
+    let spec = latest(&factory)?;
 
     // Execute
     factory.specs.send_spec_to_operator(&spec, "aeon", "It changes the board.", 1_020)?;
@@ -182,7 +181,7 @@ fn a_spec_under_the_operators_eyes_or_approved_takes_no_new_revision() -> TestRe
     // Assert
     assert!(with_operator.is_err_and(|error| error.to_string().contains("waits for the operator")));
     assert!(approved.is_err_and(|error| error.to_string().contains("austin already approved")));
-    let kept = factory.specs.latest_spec(repo, &ISSUE, None)?.ok_or("no spec")?;
+    let kept = latest(&factory)?;
     assert_eq!(kept.revision, 1);
     assert!(matches!(
         factory.specs.spec_review(&kept)?,

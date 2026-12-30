@@ -671,16 +671,6 @@ impl SpecApproval {
     pub const fn on_machine(self, aeon: Option<&AeonConfig>) -> Self {
         if aeon.is_none() { Self::Operator } else { self }
     }
-
-    /// Returns the value as the manifest spells it.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Aeon => "aeon",
-            Self::Operator => "operator",
-            Self::Both => "both",
-        }
-    }
 }
 
 impl Default for SpecConfig {
