@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Engagement } from "../defaults/mods/inbox/engagement.js";
 import {
   ageOf, bodyOf, choicesOf, countOf, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
-  openAttachments, openCount, replacementOf, subjectOf,
+  openAttachments, openCount, pagesFor, replacementOf, subjectOf,
 } from "../defaults/mods/inbox/items.js";
 
 const thread = (id: string, more = {}) => ({
@@ -116,6 +116,20 @@ test("only issues of the thread's project with a page become links, and none in 
     expect(linked(text)).toBe(text);
   expect(linked("```\n#4\n```\n#4")).toBe("```\n#4\n```\n[#4](https://x/4)");
   expect(issuePages(issues).has(undefined)).toBe(false);
+});
+
+test("a thread of the factory links its issue only when it asks about that issue's spec", () => {
+  const pages = issuePages([{ project: "acme/app", issue: "#7", url: "https://x/7" }]);
+  const spec = { attachments: [{ kind: "spec_draft", repo: "acme/app", issue: "#7" }] };
+  const linked = (author_role: string, info: object | null, parent_ref: string | null = "acme/app#7") =>
+    pagesFor(thread("one", { author_role, parent_ref }), info, pages).has("#7");
+
+  expect(linked("factory", spec)).toBe(true);
+  expect(linked("factory", { attachments: [] })).toBe(false);
+  expect(linked("factory", null)).toBe(false);
+  expect(linked("aeon", { attachments: [] })).toBe(true);
+  expect(linked("aeon", null, "acme/other#7")).toBe(false);
+  expect(linked("aeon", null, null)).toBe(false);
 });
 
 test("a title becomes Markdown only for a link, with its own marks kept as text", () => {

@@ -93,6 +93,14 @@ export function subjectOf(thread, info) {
   return issue ? { project, issue } : null;
 }
 
+// The issue pages that a thread links its issue numbers to. The factory's own threads are about a pull request, and on
+// GitLab an issue can have the same number, so none of them links except one that asks about the spec of an issue.
+export function pagesFor(thread, info, pages) {
+  const hasSpec = info?.attachments.some(({ kind }) => kind === "spec_draft");
+  if (thread.author_role === "factory" && !hasSpec) return new Map();
+  return pages.get(subjectOf(thread, info)?.project) ?? new Map();
+}
+
 // The web page of each issue that the factory lists, by the issue's key, for each project.
 export function issuePages(issues) {
   const pages = new Map();

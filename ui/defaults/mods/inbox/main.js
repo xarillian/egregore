@@ -11,8 +11,8 @@ import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, itemPage } from "./item.js";
 import {
-  choicesOf, countOf, hasChanged, holdAnswers, issuePages, keptMerged, listedThreads, openAttachments, replacementOf,
-  subjectOf,
+  choicesOf, countOf, hasChanged, holdAnswers, issuePages, keptMerged, listedThreads, openAttachments, pagesFor,
+  replacementOf, subjectOf,
 } from "./items.js";
 import { listRows } from "./list.js";
 
@@ -130,14 +130,12 @@ class InboxPage {
 
   itemOf(listed) {
     const { thread: info, error } = thread(listed.id);
-    const subject = subjectOf(listed, info);
     return {
       thread: listed,
       info,
       error,
-      subject,
-      // A thread of the factory is about a pull request, and on GitLab an issue can have the same number.
-      pages: (listed.author_role !== "factory" && this.pages.get(subject?.project)) || new Map(),
+      subject: subjectOf(listed, info),
+      pages: pagesFor(listed, info, this.pages),
       open: openAttachments(info, this.held),
       asks: listed.unresolved_attachments > 0,
       replies: this.answers.filter((row) => row.thread === listed.id && row.action === "reply" && row.state === "waiting"),
