@@ -330,6 +330,24 @@ pub async fn rpc_set_reaction(
     Ok(())
 }
 
+/// Requests a `FeedViewer` capability and takes every `kind` reaction off a thread. Succeeds when there is none.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails.
+pub async fn rpc_remove_reaction(
+    service: &dc::divining_service::Client,
+    thread_id: &ThreadId,
+    kind: ReactionKind,
+) -> Result<()> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.remove_reaction_request();
+    write_thread_id(req.get().init_thread_id(), thread_id);
+    req.get().set_kind(to_capnp_reaction_kind(kind));
+    req.send().promise.await?;
+    Ok(())
+}
+
 /// Requests a `FeedViewer` capability and appends a batch of engagement events.
 ///
 /// # Errors

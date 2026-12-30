@@ -11,12 +11,13 @@ mod swarm;
 
 pub use divining::{
     rpc_ack_events, rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_hold, rpc_latest_spec,
-    rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_reply,
-    rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_send_again, rpc_set_reaction, rpc_set_tags,
+    rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_remove_reaction,
+    rpc_reply, rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_send_again, rpc_set_reaction, rpc_set_tags,
     rpc_submit_verdict, rpc_subscribe_since, rpc_undo, rpc_waiting_answers,
 };
 pub use factory::{
-    rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_usage, rpc_work, rpc_work_item,
+    rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_merged_pull_requests, rpc_usage,
+    rpc_work, rpc_work_item,
 };
 pub use swarm::{
     SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_change_polling, rpc_clear_briefing,
@@ -32,8 +33,8 @@ pub use egregore_contracts::graph::{
 };
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{
-    Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkPullRequest,
-    WorkQuestion, WorkSpec,
+    MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
+    WorkPullRequest, WorkQuestion, WorkSpec,
 };
 pub use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone,
@@ -46,7 +47,7 @@ pub use egregore_divining_domain::{
     RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadId, ThreadStatus,
     ThreadSummary, Urgency, VerdictKind,
 };
-pub use egregore_divining_rank::RankedThread;
+pub use egregore_divining_rank::{FlagState, RankedThread};
 pub use egregore_swarm_core::{
     AgentAlarm, AlarmStatus, ArchonSummary, AttachPreparation, ItemClosure, MailboxPriority, MuteAction, PeerRole,
     RpcEnqueueOutcome, RpcMailboxItemRequest,

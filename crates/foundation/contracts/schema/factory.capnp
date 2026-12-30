@@ -152,10 +152,20 @@ struct WorkItem {
   history @7 :List(WorkChange);
 }
 
-# The issues in the queue and in progress, as the daemon last read them. Both calls fail until it has read its projects.
+struct MergedPullRequest {
+  project @0 :Text;
+  number @1 :UInt64;
+  title @2 :Text;
+  url @3 :Text;
+  mergedAt @4 :UInt64;
+}
+
+# The issues in the queue and in progress, as the daemon last read them, and what it saw merge, the newest first. `work`
+# and `item` fail until it has read its projects.
 interface WorkViewer {
   work @0 () -> (issues :List(WorkIssue));
   item @1 (id :Text) -> (item :WorkItem, found :Bool);
+  merged @2 (limit :UInt32) -> (pullRequests :List(MergedPullRequest));
 }
 
 # Runs the issue commands of one servitor. `issue` is the identifier as the servitor typed it, and each result carries

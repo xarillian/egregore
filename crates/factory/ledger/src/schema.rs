@@ -207,6 +207,9 @@ CREATE TABLE IF NOT EXISTS pull_requests (
     review TEXT,
     state TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    title TEXT,
+    url TEXT,
+    merged_at TEXT,
     PRIMARY KEY (repo, number)
 );
 
@@ -327,6 +330,9 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
         tx.execute_batch("DROP TABLE IF EXISTS waits;").db()?;
     }
     tx.execute_batch(STATE_SQL).db()?;
+    for column in ["title", "url", "merged_at"] {
+        ensure_column(&tx, "pull_requests", column, "TEXT")?;
+    }
     if has_legacy_runs {
         tx.execute_batch(COPY_LEGACY_RUNS_SQL).db()?;
     }
