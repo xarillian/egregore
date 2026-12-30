@@ -128,6 +128,7 @@ Each pass, and each observation of a paused or stopped daemon, also publishes th
 - An issue that the spec agent or the stall watch sent back is left out, because issue triage found nothing wrong with it.
 - An issue that triage left in place without a comment (`[triage] on_fail`) is left out when triage runs in CI, because nothing records what it found.
 - The daemon asks the forge for the size of a pull request once for each head.
+- Where issue triage runs in CI, the daemon asks the tracker once for the comment on a marked issue. When there is none, it asks again after an hour.
 - The operator's pins and dismissals are in `egregore.db`. See [[divining#Reactions to work]].
 
 ## What `egregore status` leaves out

@@ -362,19 +362,15 @@ pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
     /// The comments on every issue alike.
     pub(crate) comments: Mutex<Vec<IssueComment>>,
-    writes: Journal,
-    /// The error every listing of open issues answers with, while set.
-    down: Mutex<Option<String>>,
     /// The feedback of triage on every issue alike, or the error every read of it answers with.
     pub(crate) triage_feedback: Mutex<Option<std::result::Result<TriageFeedback, String>>>,
     feedback_reads: Mutex<usize>,
+    writes: Journal,
+    /// The error every listing of open issues answers with, while set.
+    down: Mutex<Option<String>>,
 }
 
 impl Tracker {
-    pub(crate) fn feedback_reads(&self) -> usize {
-        *lock(&self.feedback_reads)
-    }
-
     pub(crate) fn fail_with(&self, error: Option<&str>) {
         *lock(&self.down) = error.map(str::to_owned);
     }
@@ -387,6 +383,10 @@ impl Tracker {
 
     pub(crate) fn remove(&self, number: u64) {
         lock(&self.issues).retain(|issue| issue.issue_id.telemetry_number() != number);
+    }
+
+    pub(crate) fn feedback_reads(&self) -> usize {
+        *lock(&self.feedback_reads)
     }
 }
 
