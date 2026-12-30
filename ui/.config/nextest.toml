@@ -1,8 +1,8 @@
 # The mutation tests retry a failing test, so one that fails under load does not count as a caught mutant.
 [profile.mutants]
-# A caught mutant fails one test, so neither the tests still running nor a wait before each retry can change its result.
+# A mutant is caught once a test has failed every retry, so the tests still running cannot change the result.
 fail-fast = { max-fail = 1, terminate = "immediate" }
 flaky-result = "pass"
-retries = 2
+retries = { backoff = "exponential", count = 2, delay = "1s", jitter = true }
 # `notices` checks the hash of `Cargo.toml`, where cargo-mutants makes the path dependencies absolute.
 default-filter = "not binary(notices)"
