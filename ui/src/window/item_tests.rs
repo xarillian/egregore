@@ -449,6 +449,43 @@ fn item_typed_text(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn the_reply_field_of_an_issue_lists_the_agents_and_escape_closes_the_list_before_the_field() {
+    with_a_runtime_dir("item_names");
+}
+
+#[gpui::test]
+fn item_names(cx: &mut gpui::TestAppContext) {
+    if !running_alone("item_names") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_item(cx, work_item(528, Step::Implementation), vec![question_thread("thr-1")]);
+    daemon.answers().mention_names = mention_names();
+    // An input tells of its focus only in an active window.
+    cx.update(|window, _| window.activate_window());
+    after_reads(cx, &daemon, 1);
+    let send = once_drawn(cx, "send-thr-1");
+    tick(cx);
+
+    // Execute
+    cx.simulate_click(gpui::point(send.left() - gpui::px(60.), send.center().y), gpui::Modifiers::default());
+    tick(cx);
+    cx.simulate_input("@fuzz");
+    once_drawn(cx, "inbox-names");
+    cx.simulate_keystrokes("enter");
+    once_gone(cx, "inbox-names");
+    cx.simulate_input("@");
+    once_drawn(cx, "inbox-names");
+    cx.simulate_keystrokes("escape");
+    once_gone(cx, "inbox-names");
+    cx.simulate_input(" go");
+    cx.simulate_keystrokes("enter");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [reply_to("thr-1", "@fuzzing @ go")]);
+}
+
+#[test]
 fn without_a_daemon_the_page_of_an_issue_says_so_and_answers_nothing() {
     with_a_runtime_dir("item_no_daemon");
 }
