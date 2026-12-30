@@ -319,6 +319,20 @@ fn a_paused_daemon_wakes_its_archons_and_a_stopped_one_only_settles_their_turns(
 }
 
 #[test]
+fn a_daemon_that_quits_leaves_a_due_wake_to_the_next_one() {
+    // Setup
+    let mut herdr = Terminals::of("[archons.herald]\n");
+    herdr.runner.shutdown.request();
+
+    // Execute
+    let sent = herdr.wake("herald", "errand", NOW);
+
+    // Assert
+    assert_eq!(sent, []);
+    assert_eq!(herdr.store.recent_batches("herald", 1).expect("batches"), []);
+}
+
+#[test]
 fn a_wake_waits_while_the_operator_has_a_draft_in_the_terminal_and_no_turn_fails() {
     // Setup
     let mut herdr = Terminals::of("[archons.herald]\n");
