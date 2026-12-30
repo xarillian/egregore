@@ -419,7 +419,7 @@ impl IssueTracker for Tracker {
             readiness_state: match issue.stage {
                 Stage::Triage => IssueReadinessState::ReadyForTriage,
                 Stage::UnderSpecified | Stage::Ready | Stage::InProgress | Stage::InReview | Stage::Closed => {
-                    IssueReadinessState::Other(format!("is at {}", issue.stage.as_str()))
+                    IssueReadinessState::OutsideTriageStage(format!("is at {}", issue.stage.as_str()))
                 }
             },
             labels: issue.labels.clone(),
