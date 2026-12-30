@@ -754,7 +754,9 @@ dependencies = [
  "jiff",
  "proptest",
  "ring",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

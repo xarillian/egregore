@@ -73,7 +73,7 @@ fn guardrails_and_git_locks_stay_read_only_over_the_writable_worktree() {
     write(&checkout.join(".git/config"), "");
     write(&worktree.join("target/AGENTS.md"), "");
     let sandbox = Sandbox::new(host(&home));
-    let room = AgentRoom { worktree: &worktree, checkout: &checkout, cargo_target: None, board_socket: None };
+    let room = AgentRoom { worktree: &worktree, checkout: &checkout, shared_target: None, board_socket: None };
 
     // Execute
     let args = sandbox.wrap(&room).expect("args");
@@ -117,7 +117,7 @@ fn without_bubblewrap_a_servitor_does_not_start_at_all() {
     // Setup
     let dir = scratch("no-bwrap");
     let sandbox = Sandbox::new(SandboxHost { bwrap: None, ..host(&dir) });
-    let room = AgentRoom { worktree: &dir, checkout: &dir, cargo_target: None, board_socket: None };
+    let room = AgentRoom { worktree: &dir, checkout: &dir, shared_target: None, board_socket: None };
 
     // Execute
     let refused = sandbox.wrap(&room);
@@ -137,7 +137,7 @@ fn a_symlinked_directory_above_a_guardrail_gets_no_writable_mount_of_its_own() {
     symlink(dir.join("home"), worktree.join("linked")).expect("link");
     let sandbox = Sandbox::new(host(&dir.join("home")));
     let checkout = dir.join("repo");
-    let room = AgentRoom { worktree: &worktree, checkout: &checkout, cargo_target: None, board_socket: None };
+    let room = AgentRoom { worktree: &worktree, checkout: &checkout, shared_target: None, board_socket: None };
 
     // Execute
     let args = sandbox.wrap(&room).expect("args");
@@ -194,7 +194,7 @@ fn a_servitor_reads_the_handed_over_defaults_from_the_mounted_environments() {
     // Setup
     let dir = scratch("defaults");
     let sandbox = Sandbox::new(host(&dir));
-    let room = AgentRoom { worktree: &dir, checkout: &dir, cargo_target: None, board_socket: None };
+    let room = AgentRoom { worktree: &dir, checkout: &dir, shared_target: None, board_socket: None };
 
     // Execute
     let args = sandbox.wrap(&room).expect("args");
@@ -221,7 +221,7 @@ fn the_machines_templates_and_the_files_they_link_to_are_mounted_read_only_witho
     symlink(&first_hop, config.join("templates/comment-signature.md")).expect("link");
     let read_only = with_linked_files(config.join("templates"));
     let sandbox = Sandbox::new(SandboxHost { read_only, ..host(&dir.join("home")) });
-    let room = AgentRoom { worktree: &dir, checkout: &dir, cargo_target: None, board_socket: None };
+    let room = AgentRoom { worktree: &dir, checkout: &dir, shared_target: None, board_socket: None };
 
     // Execute
     let args = sandbox.wrap(&room).expect("args");

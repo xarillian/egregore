@@ -974,14 +974,13 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     assert!(claude_hook("Stop", 1).is_some_and(|hook| hook.ends_with(" hook claude stop")));
     let hooks: Value =
         serde_json::from_str(&fs::read_to_string(agy.join("config/hooks.json")).expect("hooks")).expect("hooks json");
-    let agy_hook =
-        |event: &str, at: usize| hooks["egregore"][event][at]["hooks"][0]["command"].as_str().map(str::to_owned);
-    assert!(agy_hook("SessionStart", 0).is_some_and(|hook| hook.ends_with(" hook antigravity start")));
-    assert!(agy_hook("PreToolUse", 0).is_some_and(|hook| hook.ends_with(" hook antigravity guard")));
-    assert!(agy_hook("PreToolUse", 1).is_some_and(|hook| hook.ends_with(" hook antigravity secrets")));
-    assert!(agy_hook("PostToolUse", 0).is_some_and(|hook| hook.ends_with(" hook antigravity filter")));
+    let agy_hook = |pointer: &str| hooks["egregore"].pointer(pointer).and_then(Value::as_str).map(str::to_owned);
+    assert!(agy_hook("/SessionStart/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity start")));
+    assert!(agy_hook("/PreToolUse/0/hooks/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity guard")));
+    assert!(agy_hook("/PreToolUse/1/hooks/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity secrets")));
+    assert!(agy_hook("/PostToolUse/0/hooks/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity filter")));
     assert_eq!(hooks["egregore"]["PostToolUse"][0]["matcher"], "run_command");
-    assert!(agy_hook("Stop", 0).is_some_and(|hook| hook.ends_with(" hook antigravity stop")));
+    assert!(agy_hook("/Stop/0/command").is_some_and(|hook| hook.ends_with(" hook antigravity stop")));
     assert_eq!(hooks["memory"]["Stop"][0]["command"], "memory ingest");
     let extension = pi.join("egregore-hooks.ts");
     let source = fs::read_to_string(&extension).expect("extension");
