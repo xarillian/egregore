@@ -1,130 +1,102 @@
 name: CI
 
+# Measurements for #759. This branch is never merged.
 on:
-  pull_request:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "LICENSE"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 env:
-  CARGO_TERM_COLOR: always
-  # rust-cache hashes this into its key, so ui.yml, mutants-pr.yml, and mutants.yml set the same value to share caches.
+  CARGO_TERM_COLOR: never
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  lint:
-    name: Lint
+  threads:
+    name: Threads (${{ matrix.workspace }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace: [ui, egregore]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-
+        with:
+          fetch-depth: 0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Pull requests only restore. Their caches together exceed the 10 GB that GitHub keeps, and evict this one.
-          save-if: ${{ github.event_name != 'pull_request' }}
-
-      - name: Install Cap'n Proto
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
-
-      - name: Run the pre-commit hook
-        run: .githooks/pre-commit
-
-  test:
-    name: Test
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: egregore-tests
-          save-if: ${{ github.event_name != 'pull_request' }}
-
-      - name: Install Cap'n Proto and bubblewrap
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto bubblewrap
-          # Ubuntu 24.04 denies the unprivileged user namespaces that bubblewrap needs.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
-        with:
-          tool: cargo-nextest@0.9.151
-
-      - name: Run the project's verify_cmd
-        run: cargo run --package egregore --locked -- verify
-
-  diagnose:
-    name: Diagnose
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: egregore-tests
+          workspaces: ${{ matrix.workspace == 'ui' && 'ui' || '.' }}
+          shared-key: ${{ matrix.workspace }}-tests
           save-if: false
-
-      - name: Install Cap'n Proto
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
-
-      # diagnose fails without betterleaks, which the secret guard scans with.
-      - name: Install pinned betterleaks
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
+      - run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto bubblewrap time
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: matrix.workspace == 'ui'
+        run: ui/scripts/ci-apt
+      - name: Time the suite at several thread counts
         env:
-          VERSION: 1.10.1
-          SHA256: c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e
+          WORKSPACE: ${{ matrix.workspace }}
         run: |
-          curl -fsSLo betterleaks.tar.gz "https://github.com/betterleaks/betterleaks/releases/download/v${VERSION}/betterleaks_${VERSION}_linux_x64.tar.gz"
-          echo "${SHA256}  betterleaks.tar.gz" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/betterleaks"
-          tar -xzf betterleaks.tar.gz -C "$RUNNER_TEMP/betterleaks" betterleaks
-          echo "$RUNNER_TEMP/betterleaks" >> "$GITHUB_PATH"
-
-      - name: Verify self-hosting factory config
-        run: cargo run --package egregore --locked -- diagnose
-
-  window:
-    name: Window
-    uses: ./.github/workflows/ui.yml
+          unset CARGO_INCREMENTAL
+          manifest=Cargo.toml; package=egregore; source=crates/egregore/src/wiring.rs
+          if [ "$WORKSPACE" = ui ]; then manifest=ui/Cargo.toml; package=egregore-ui; source=ui/src/window.rs; fi
+          suite() { cargo nextest run --manifest-path "$manifest" --package "$package" --locked --cargo-quiet "$@"; }
+          echo "MEASURE cpus $(nproc)"
+          command time -f "MEASURE first build %es cpu %Us+%Ss" cargo nextest run --manifest-path "$manifest" --package "$package" --locked --no-run
+          for round in 1 2; do
+            for threads in 4 8 12 16; do
+              code=0
+              command time -o t.txt -f "%es user %U sys %S mem %MkB" cargo nextest run --manifest-path "$manifest" --package "$package" --locked --cargo-quiet --profile mutants --no-fail-fast --test-threads "$threads" --status-level retry --final-status-level flaky > out.txt 2>&1 || code=$?
+              echo "MEASURE round $round threads $threads exit $code: $(tail -1 t.txt) | $(grep -E 'Summary' out.txt | tail -1)"
+              grep -E 'TRY [0-9] FAIL|FLAKY|FAIL \[' out.txt | sort | uniq | head -20 | sed 's/^/MEASURE   /' || true
+            done
+          done
+          for change in 1 2; do
+            echo "// $change" >> "$source"
+            command time -f "MEASURE rebuild $change %es cpu %Us+%Ss" cargo nextest run --manifest-path "$manifest" --package "$package" --locked --no-run
+          done
+          echo "// passes" >> "$source"
+          RUSTC_BOOTSTRAP=1 cargo rustc --manifest-path "$manifest" --package "$package" --locked --profile test --bin "$package" -- -Ztime-passes 2>&1 | grep -E '^time: +([1-9]|[0-9]{2,})\.' | sed 's/^/MEASURE pass /' || true
 
   mutants:
-    name: Mutation testing
-    if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/mutants-pr.yml
-
-  ci:
-    name: CI
-    if: always()
-    needs: [lint, test, diagnose, window, mutants]
+    name: Mutants (${{ matrix.workspace }}, ${{ matrix.threads }} threads)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace: [ui, egregore]
+        threads: [4, 12]
     steps:
-      - name: Require every CI job to pass
-        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Only a pull request has a diff to mutate.
-          allowed-skips: ${{ github.event_name != 'pull_request' && 'mutants' || '' }}
-          jobs: ${{ toJSON(needs) }}
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ matrix.workspace == 'ui' && 'ui' || '.' }}
+          shared-key: ${{ matrix.workspace }}-tests
+          save-if: false
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
+      - run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto bubblewrap time
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: matrix.workspace == 'ui'
+        run: ui/scripts/ci-apt
+      - name: Run the same mutants at each thread count
+        env:
+          WORKSPACE: ${{ matrix.workspace }}
+          NEXTEST_TEST_THREADS: ${{ matrix.threads }}
+        run: |
+          unset CARGO_INCREMENTAL
+          results=mutants.out; wanted=45; list=(--package egregore)
+          if [ "$WORKSPACE" = ui ]; then results=ui/mutants.out; wanted=14; list=(--dir ui); fi
+          count=$(cargo-mutants mutants "${list[@]}" --list | wc -l)
+          echo "MEASURE $count mutants, shard 0/$((count / wanted))"
+          cargo xtask mutants-subsystem "$WORKSPACE" --shard "0/$((count / wanted))"
+          python3 .github/scripts/mutant_times.py "$results"
