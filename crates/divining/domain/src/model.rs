@@ -100,6 +100,12 @@ impl ParentRef {
     pub const fn of_unknown_kind(name: String) -> Self {
         Self { name, kind: None }
     }
+
+    /// Returns the name that the kind persists as, or `None` when the kind is unknown.
+    #[must_use]
+    pub fn kind_name(&self) -> Option<&'static str> {
+        self.kind.map(ParentKind::as_str)
+    }
 }
 
 /// Thread metadata with aggregate counts for feed and list views.

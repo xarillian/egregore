@@ -214,26 +214,14 @@ mod tests {
     fn a_thread_keeps_what_its_reference_names_in_every_read() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        let sample = sample_thread(&store, "general", "Bump ureq?").summary;
         let name = "acme/app#7".to_owned();
         let kinds = [Some(ParentKind::Issue), Some(ParentKind::PullRequest), None];
         let references = kinds.map(|kind| Some(ParentRef { name: name.clone(), kind })).into_iter().chain([None]);
 
         for parent_ref in references {
             // Execute
-            let request = NewThread {
-                id: None,
-                board_id: BoardId::parse("references").expect("board"),
-                author_id: sample.author_id.clone(),
-                author_role: sample.author_role,
-                title: "Zebra".to_owned(),
-                body: String::new(),
-                urgency: Urgency::Normal,
-                parent_ref: parent_ref.clone(),
-                attachments: Vec::new(),
-                tags: Vec::new(),
-                created_at: 1_000,
-            };
+            let request =
+                NewThread { title: "Zebra".to_owned(), parent_ref: parent_ref.clone(), ..aeon_thread(Vec::new()) };
             let id = store.post_thread(&request).expect("post").summary.id;
             let listed = store.list_threads(Some(&request.board_id), ThreadFilter::All).expect("list");
             let found = store.search_threads("zebra", 10).expect("search");

@@ -111,10 +111,9 @@ export function subjectOf(thread, info) {
   return issue ? { project, issue, kind: thread.parent_kind ?? null } : null;
 }
 
-// The issue pages that a thread links its issue numbers to. Unless it is about an issue, a number in it can be that of a
-// pull request, so it links only the issues in `uniquePages`, whose numbers no pull request has.
-export function pagesFor(thread, info, pages, uniquePages) {
-  const subject = subjectOf(thread, info);
+// The issue pages that a thread about `subject` links its issue numbers to. Unless that is an issue, a number in the
+// thread can be that of a pull request, so it links only the issues in `uniquePages`, whose numbers no pull request has.
+export function pagesFor(subject, pages, uniquePages) {
   return (subject?.kind === "issue" ? pages : uniquePages).get(subject?.project) ?? new Map();
 }
 
