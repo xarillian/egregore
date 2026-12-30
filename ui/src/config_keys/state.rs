@@ -106,10 +106,17 @@ impl ConfigKeys {
             self.is_changing = false;
             self.finish(done, window, cx);
         }
-        self.follow_startup(window, cx);
-        self.follow_locked(cx);
+        if self.tells_what_is_locked() {
+            self.follow_startup(window, cx);
+            self.follow_locked(cx);
+        }
         self.follow_change(cx);
         cx.notify();
+    }
+
+    /// Whether the last read says what is locked. One that failed while a daemon runs does not, so the request stays.
+    fn tells_what_is_locked(&self) -> bool {
+        self.read.as_ref().err().is_none_or(|failure| *failure == desk::not_running())
     }
 
     fn finish(&mut self, done: Done, window: &mut Window, cx: &mut Context<Self>) {
