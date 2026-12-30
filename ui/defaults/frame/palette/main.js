@@ -230,6 +230,9 @@ function issuePage({ id, issue, title }) {
   return { name: "page.open", args, group: "Issue", title: title ? `${issue} ${title}` : issue, words: "issue" };
 }
 
+// The issues of `work()`, unless the operator removed the mod that shows them.
+const knownIssues = () => (pages().some((p) => p.mod === "item") ? work().issues : []);
+
 // The places to go: every listed page, issue, space and running agent.
 function places() {
   const listedPanes = panes();
@@ -240,7 +243,7 @@ function places() {
     : { name: "terminal.keep", args: { terminal, place: "tab" } };
   return [
     ...pages().filter((p) => p.listed).map((p) => ({ name: "page.open", args: { name: p.name, mod: p.mod }, group: "Page", title: p.name, words: "page" })),
-    ...work().issues.map(issuePage),
+    ...knownIssues().map(issuePage),
     ...listedSpaces.map((s) => ({ name: "space.select", args: { id: s.id }, group: "Space", title: s.name, words: "space" })),
     ...workRows(terminals(), agents(), listedPanes, listedSpaces)
       .map((a) => ({ ...open(a.address), group: "Agent", title: a.name, words: `agent ${a.title ?? ""}` })),

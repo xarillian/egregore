@@ -3,6 +3,7 @@ import { div } from "gpui-kit";
 import { InputState } from "gpui-base";
 import { answer, react, reply, thread, undo, waitingAnswers, work } from "egregore";
 import { checking, notify, settings } from "herdr";
+import { knownIssues } from "./item.js";
 import { holdAnswers, issuePages, openAttachments, subjectOf } from "./items.js";
 
 const PAUSE = 500;
@@ -48,9 +49,8 @@ export class AnsweringPage {
     this.answers = waitingAnswers().answers;
     this.held = holdAnswers(this.held, this.answers, now, (row) => this.isOnBoard(row));
     for (const attachment of this.held.keys()) this.locked.delete(attachment);
-    const { issues } = work();
-    this.pages = issuePages(issues);
-    this.known = new Map(issues.filter(({ url }) => url).map((issue) => [issue.url, issue]));
+    this.pages = issuePages(work().issues);
+    this.known = new Map(knownIssues().filter(({ url }) => url).map((issue) => [issue.url, issue]));
   }
 
   isOnBoard(row) {

@@ -3520,7 +3520,10 @@ impl AppWindow {
         };
         if *props != new {
             *props = new;
-            title.trim().clone_into(&mut tab.name);
+            // A split tab is named for more than the page in it.
+            if tab.root.panes().len() == 1 {
+                title.trim().clone_into(&mut tab.name);
+            }
         }
         Ok(())
     }

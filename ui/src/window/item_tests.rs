@@ -173,7 +173,7 @@ fn item_picked_tab(cx: &mut gpui::TestAppContext) {
         return;
     }
     // Setup
-    let spec = WorkSpec { revision: 2, author: "scribe".into(), text: "# Spec".into(), created_at: 1 };
+    let spec = WorkSpec { revision: 2, author: "scribe".into(), text: "# Spec".into(), created_at: 1, ruling: None };
     let item = WorkItem { spec: Some(spec), ..work_item(528, Step::Implementation) };
     let (_view, daemon, cx) = open_item(cx, item, vec![question_thread("thr-1")]);
     once_drawn(cx, "bar-att-thr-1-0");
@@ -220,6 +220,97 @@ fn item_session_keys(cx: &mut gpui::TestAppContext) {
     // Assert
     assert_eq!(super::TerminalView::typed_input(frames), "ab");
     assert_eq!(page_terminals(&view, cx).len(), 1);
+}
+
+#[test]
+fn a_thread_that_comes_first_does_not_take_the_place_of_the_one_typed_in() {
+    with_a_runtime_dir("item_typing_holds");
+}
+
+#[gpui::test]
+fn item_typing_holds(cx: &mut gpui::TestAppContext) {
+    if !running_alone("item_typing_holds") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_item(cx, work_item(528, Step::Implementation), vec![question_thread("thr-1")]);
+    // An input tells of its focus only in an active window.
+    cx.update(|window, _| window.activate_window());
+    let send = once_drawn(cx, "send-thr-1");
+    tick(cx);
+
+    // Execute
+    cx.simulate_click(gpui::point(send.left() - gpui::px(60.), send.center().y), gpui::Modifiers::default());
+    tick(cx);
+    cx.simulate_input("Use ");
+    daemon.answers().threads.insert(0, question_thread("thr-2"));
+    after_reads(cx, &daemon, 2);
+    tick(cx);
+    cx.simulate_input("forks");
+    cx.simulate_keystrokes("enter");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [reply_to("thr-1", "Use forks")]);
+}
+
+#[test]
+fn a_press_meant_for_a_question_does_not_answer_the_one_that_took_its_place() {
+    with_a_runtime_dir("item_swap_pauses");
+}
+
+#[gpui::test]
+fn item_swap_pauses(cx: &mut gpui::TestAppContext) {
+    if !running_alone("item_swap_pauses") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_item(cx, work_item(528, Step::Implementation), vec![question_thread("thr-1")]);
+    once_drawn(cx, "bar-att-thr-1-0");
+
+    // Execute
+    daemon.answers().threads.insert(0, question_thread("thr-2"));
+    once_drawn(cx, "bar-att-thr-2-0");
+    click(cx, "bar-att-thr-2-0");
+    wait_out_the_pause(cx);
+    click(cx, "bar-att-thr-2-0");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-thr-2", "ack", None, "")]);
+}
+
+#[test]
+fn an_issue_that_is_no_longer_listed_waits_for_nobody_and_has_no_live_session() {
+    with_a_runtime_dir("item_unlisted_ends");
+}
+
+#[gpui::test]
+fn item_unlisted_ends(cx: &mut gpui::TestAppContext) {
+    if !running_alone("item_unlisted_ends") {
+        return;
+    }
+    // Setup
+    let mut item = WorkItem { agents: vec![agent("repair", "t2")], ..work_item(528, Step::PullRequest) };
+    item.issue.conditions = vec![WorkCondition {
+        name: "held_by_review_triage".into(),
+        reason: "too large".into(),
+        waits_on: WaitsOn::Operator,
+        until: None,
+    }];
+    let (view, daemon, cx) = open_item(cx, item, Vec::new());
+    once_drawn(cx, "item-tab-review");
+
+    // Execute
+    {
+        let mut answers = daemon.answers();
+        answers.issues = Some(Vec::new());
+        answers.items.clear();
+    }
+    once_gone(cx, "item-tab-review");
+
+    // Assert
+    assert!(drawn(cx, "item-condition").is_none());
+    assert!(drawn(cx, "item-tab-session").is_some());
+    assert!(page_terminals(&view, cx).is_empty());
 }
 
 #[test]
@@ -277,7 +368,7 @@ fn item_follows_steps(cx: &mut gpui::TestAppContext) {
         return;
     }
     // Setup
-    let spec = WorkSpec { revision: 1, author: "scribe".into(), text: "# Spec".into(), created_at: 1 };
+    let spec = WorkSpec { revision: 1, author: "scribe".into(), text: "# Spec".into(), created_at: 1, ruling: None };
     let at = |step| WorkItem { spec: Some(spec.clone()), ..work_item(528, step) };
     let (_view, daemon, cx) = open_item(cx, at(Step::SpecReview), Vec::new());
     once_drawn(cx, "item-spec");
@@ -444,7 +535,7 @@ fn items_of_the_prototype(now: u64) -> Vec<WorkItem> {
                     files read-only.\n\n### Files\n\n```\ncrates/factory/workflows/src/\n  conflict_repair.rs     writes \
                     the guarded files before the hand-over\n```\n\n### Steps\n\n1. Read the list of guarded files from \
                     `main`, and not from the branch.\n2. Write each file that differs from `main` into the worktree.\n";
-        Some(WorkSpec { revision, author: "spec-528".into(), text: text.into(), created_at: ago(minutes) })
+        Some(WorkSpec { revision, author: "spec-528".into(), text: text.into(), created_at: ago(minutes), ruling: None })
     };
     let title = "Let servitors merge the default branch when it changed guarded files";
     let question = condition("question", "question q-12", WaitsOn::Operator);

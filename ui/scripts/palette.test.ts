@@ -133,6 +133,20 @@ test("search finds a page, an issue by its number or its title, a space, and an 
   world = { pages: [], issues: [], spaces: [], panes: [], agents: [], terminals: [] };
 });
 
+test("search leaves out the issues when no page shows them", () => {
+  // Setup
+  world = { ...running, pages: [] };
+  const view = new Palette();
+  view.query = "547"; view.recent = [];
+
+  // Execute
+  const groups = view.rows().map((row: any) => row.e?.group);
+
+  // Assert
+  expect(groups).not.toContain("Issue");
+  world = { pages: [], issues: [], spaces: [], panes: [], agents: [], terminals: [] };
+});
+
 test("search leaves out a page that only a command shows", () => {
   // Setup
   world = running;

@@ -62,10 +62,12 @@ export function needsOf(item, threads, held, infoOf) {
     asked.has(thread.id) || (!isAboutOther(item, thread) && isAbout(item, thread, infoOf(thread.id))));
 }
 
-// The item with the spec that waits for the operator, and the other items.
-export function specAndQuestions(items) {
+// The item with the spec that waits for the operator, and the other items, with that of the thread `first` first.
+export function specAndQuestions(items, first) {
   const spec = items.find(({ open }) => open.some(({ kind }) => kind === "spec_draft")) ?? null;
-  return { spec, questions: items.filter((item) => item !== spec) };
+  const others = items.filter((item) => item !== spec);
+  const isFirst = ({ thread }) => thread.id === first;
+  return { spec, questions: [...others.filter(isFirst), ...others.filter((item) => !isFirst(item))] };
 }
 
 const HOLDS = ["held_by_review_triage", "held_by_lints"];
@@ -97,14 +99,8 @@ export function viewShown(views, step, picked, mark) {
   return waiting ?? (step === "spec_review" && has("spec") ? "spec" : views[0]?.id ?? null);
 }
 
-// Who judged the spec in the review that the issue left with `change`.
-export const reviewerOf = (change) => (change.waited_on === "operator" ? "operator" : "aeon");
-
-// Who approved the spec: "operator" or "aeon", or null when the steps do not tell.
-export function approverOf(steps) {
-  const left = steps.findLastIndex(({ step }) => step === "spec_review") + 1;
-  return left && steps[left] ? reviewerOf(steps[left]) : null;
-}
+// Only the aeon and the operator rule on a spec or answer a question, and the operator goes by the name of their account.
+export const actorOf = (by) => (by === "aeon" ? "aeon" : "operator");
 
 // The name of the agent that a change is about, or null when it is about the work itself.
 export const nameIn = (subject) => (subject.includes("/") ? subject.slice(subject.indexOf("/") + 1) : null);
