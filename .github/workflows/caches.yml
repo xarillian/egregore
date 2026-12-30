@@ -1,0 +1,19 @@
+name: Caches
+
+# Pull requests into an epic restore the caches of its branch, and the `CI` workflow saves those of `main` alone.
+on:
+  push:
+    branches: ["epic/**"]
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - rust-toolchain.toml
+      - .github/workflows/caches.yml
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
