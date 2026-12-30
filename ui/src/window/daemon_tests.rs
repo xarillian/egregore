@@ -1,8 +1,8 @@
 /// Reads each daemon function, and writes what each one gave under its own `at` prop. It reads the factory only for the
-/// `work`, `usage`, `items`, `projects`, and `merged` counts its props name.
+/// `work`, `usage`, `mentions`, `items`, `projects`, and `merged` counts its props name.
 const DAEMON_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
-    import { daemon, graph, inbox, mergedPullRequests, thread, usage, work, workItem } from "egregore";
+    import { daemon, graph, inbox, mentionNames, mergedPullRequests, thread, usage, work, workItem } from "egregore";
     import { props, setShared } from "herdr";
     export default class Probe extends View {
       render() {
@@ -16,6 +16,7 @@ const DAEMON_PROBE: &str = r#"
         setShared(`${at}.inbox`, inbox());
         for (const id of props()?.threads ?? ["thr-1", "thr-2"]) setShared(`${at}.${id}`, thread(id));
         if (props()?.work) setShared(`${at}.work`, work());
+        if (props()?.mentions) setShared(`${at}.mentions`, mentionNames());
         if (props()?.usage) setShared(`${at}.usage`, usage());
         for (const id of props()?.items ?? []) setShared(`${at}.item.${id}`, workItem(id));
         for (const project of props()?.projects ?? []) setShared(`${at}.graph.${project}`, graph(project));
@@ -669,6 +670,43 @@ fn mod_reads_usage(cx: &mut gpui::TestAppContext) {
         "tokens": [{ "role": "archon", "archon": "herald", "output": 41_000 }],
     });
     assert_eq!(usage, json!({ "running": true, "error": null, "harnesses": [claude] }));
+}
+
+#[test]
+fn a_mod_reads_who_a_reply_can_mention() {
+    with_a_runtime_dir("mod_reads_mention_names");
+}
+
+#[gpui::test]
+fn mod_reads_mention_names(cx: &mut gpui::TestAppContext) {
+    use egregore_client::{MentionKind, MentionName};
+    use serde_json::json;
+    if !running_alone("mod_reads_mention_names") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    let name = |name: &str, kind, about: &str, project: Option<&str>| MentionName {
+        name: name.into(),
+        kind,
+        about: about.into(),
+        project: project.map(str::to_owned),
+    };
+    daemon.answers().mention_names = vec![
+        name("aeon", MentionKind::Aeon, "Watches every agent", None),
+        name("issue-4", MentionKind::Agent, "Store the tags", Some("acme/app")),
+    ];
+
+    // Execute
+    let (_view, cx) = open_probe(cx, probe_block(json!({ "threads": [], "mentions": true })));
+    let read = until(cx, "probe.mentions", "/running", json!(true));
+
+    // Assert
+    let names = json!([
+        { "name": "aeon", "kind": "aeon", "about": "Watches every agent", "project": null },
+        { "name": "issue-4", "kind": "agent", "about": "Store the tags", "project": "acme/app" },
+    ]);
+    assert_eq!(read, json!({ "running": true, "error": null, "names": names }));
 }
 
 #[test]

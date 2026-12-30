@@ -112,6 +112,17 @@ impl IssueTracker for StagedForgejoTracker {
             .collect())
     }
 
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let mut closed = BTreeSet::new();
+        for id in issues {
+            let issue = self.inner.known_issue(ForgejoAdapter::require_number(id)?)?;
+            if issue.is_some_and(|issue| issue.is_closed() && issue.pull_request.is_none()) {
+                closed.insert(id.clone());
+            }
+        }
+        Ok(closed)
+    }
+
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         let stages = self.recorded()?;
         Ok(self

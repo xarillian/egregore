@@ -1580,6 +1580,8 @@ functions that change the board write anything.
   egregore would act on while the daemon is paused or stopped has the condition `polling_paused`.
 - `usage()` (`harnesses`: each harness that a role runs on or that was used in the last 7 days, with its `limits`, its
   running `cooldowns`, and the output `tokens` of each role). A harness whose limits nothing reports has none.
+- `mentionNames()` (`names`: who a reply can reach with `@`, which is the aeon when the machine config turns it on, the agents that run, and the archons.
+  Each has its `name` without the `@`, its `kind`, what it is `about`, and the `project` of an agent).
 - `mergedPullRequests(count)` (`pull_requests`: the newest merged pull requests of the projects egregore polls, at most
   `count`). Each `count` is a read of its own, so keep the rows of the smaller one on screen until the larger one has
   some.

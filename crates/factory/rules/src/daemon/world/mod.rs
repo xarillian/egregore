@@ -43,6 +43,7 @@ pub enum Resource {
     LintReports,
     PickupIssues,
     FailingSince,
+    MentionedIssues,
 }
 
 /// Resource slices requested when refreshing the central mirrors.
@@ -66,6 +67,7 @@ impl ResourceSet {
         Resource::LintReports,
         Resource::PickupIssues,
         Resource::FailingSince,
+        Resource::MentionedIssues,
     ]);
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -180,6 +182,14 @@ pub struct HeadReview {
     pub release: Option<HoldRelease>,
 }
 
+/// What the tracker says of an issue the operator mentioned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MentionedIssue {
+    Closed,
+    /// Open, or unknown to the tracker.
+    NotClosed,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
@@ -229,6 +239,9 @@ pub struct ProjectWorld {
     /// pull request number, read after the ledger. A pull request has an entry only while its repair would otherwise
     /// wait out the repair delay and its runs could be read.
     pub failing_since: Observed<BTreeMap<u64, u64>>,
+    /// Whether each issue that the operator mentioned is closed, for the issues that no agent works on and the open listing
+    /// leaves out, read after the ledger.
+    pub mentioned_issues: Observed<BTreeMap<IssueId, MentionedIssue>>,
     /// What the forge shows of each open pull request's head, by number, where review triage runs in the daemon.
     pub head_reviews: Observed<BTreeMap<u64, HeadReview>>,
     /// Whether the project's merges wait for `Lints`, from its lints and `[lint] run`.
@@ -258,6 +271,12 @@ impl ProjectWorld {
     #[must_use]
     pub fn listed_issue(&self, issue_id: &IssueId) -> Option<&QueuedIssue> {
         self.issues.as_ref()?.iter().find(|listed| &listed.issue_id == issue_id)
+    }
+
+    /// Returns the open pull request `number` names.
+    #[must_use]
+    pub fn open_pull_request(&self, number: u64) -> Option<&OpenPullRequest> {
+        self.open_prs.as_ref()?.iter().find(|pr| pr.number == number)
     }
 
     /// Returns the open pull requests whose head branch has a managed worktree.
