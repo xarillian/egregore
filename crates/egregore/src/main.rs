@@ -41,7 +41,6 @@ mod projects;
 mod repeated_failure;
 mod rounds;
 mod rpc;
-mod setup_agent;
 mod snag_desk;
 mod snag_filing;
 mod transcript_desk;
@@ -100,8 +99,8 @@ enum Commands {
     State(commands::state::StateArgs),
     /// Draw each project's dependency graph from its tracker.
     Graph(commands::graph::GraphArgs),
-    /// Rewrite configuration files that still use removed or reshaped keys, print their schemas and keys, and have an
-    /// agent propose a project's settings (migrate, show, schema, explain, propose).
+    /// Rewrite configuration files that still use removed or reshaped keys, and print their schemas and keys (migrate,
+    /// schema, explain).
     Config {
         #[command(subcommand)]
         action: commands::config::ConfigAction,

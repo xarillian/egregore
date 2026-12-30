@@ -16,8 +16,6 @@ pub enum Reader {
     SessionsWithHook(&'static str),
     /// The model that judges classifiers and lints.
     DecisionModel,
-    /// The agent that proposes a project's settings on the Config page.
-    SetupAgent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,16 +524,6 @@ pub const PROMPTS: &[Prompt] = &[
         "Gives a model the questions from one triage rule or lint, and the issue or change to judge. The model \
          returns one answer to each question. egregore uses it if the project's judge is a harness instead of Jev."
     ),
-    prompt!(
-        "crates/factory/workflows/src/prompts/setup_prompt.md",
-        Reader::SetupAgent,
-        "The operator opens Setup for a project on the Config page",
-        "Asks for a proposed answer, with its evidence, to each open question of Setup",
-        None,
-        "Asks an agent to read a project and propose answers to the questions of Setup on the Config page, each with a \
-         reason. The agent cannot change the project or your settings. It leaves out a question that the project shows \
-         no evidence for."
-    ),
 ];
 
 /// What stands in place of each `{{placeholder}}` when egregore sends a prompt, for the operator.
@@ -562,7 +550,6 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("failed_job_logs", "The end of the log of each failed CI job. Empty if there are no logs."),
     ("failed_run", "The text of ci_repair_failed_run. Empty if the failed run has no URL."),
     ("failure", "The text of ci_repair_workflow_failure, ci_repair_lint_failure, or ci_repair_sent_back."),
-    ("files", "The files of the project that git tracks, up to a limit, and how many are left out."),
     ("findings", "What each failed lint found, or each rule of review triage that sent the change back."),
     ("head_ref", "The branch of the pull request."),
     ("head_sha", "The newest commit on the pull request's branch."),
@@ -594,14 +581,11 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("question", "The question that the agent asks."),
     ("questions", "The question and the possible answers of each rule or lint."),
     ("reason", "Why the spec was denied, or a sentence that says that no reason was given."),
-    ("recent_commits", "The newest commits of the project, each with its parents."),
     ("recorded_base", "The branch that the stacked pull request still targets."),
-    ("remotes", "The name and address of each git remote of the project, without passwords or tokens."),
     ("repo", "The repository, such as xarillian/egregore."),
     ("report", "When and why the earlier agent stalled, and its last message."),
     ("role", "The kind of agent: spec agent, implementing agent, or CI repair agent."),
     ("run_url", "The link to the failed CI run."),
-    ("setup_questions", "The open questions of Setup, each with its ID and its possible answers."),
     ("spec", "The full text of the spec."),
     ("spec_landing", "The text of spec_landing, which says where egregore stores the spec."),
     ("spec_ref", "The ID of the stored spec."),

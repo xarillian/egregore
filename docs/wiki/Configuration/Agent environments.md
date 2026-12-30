@@ -173,6 +173,14 @@ Egregore starts `agy` with `--gemini_dir <env>`, which replaces `~/.gemini` for 
 
 `agy --help` does not list `--gemini_dir`. An `agy` release without the flag refuses to start, so egregore launches no agent without its hooks. A session that `egregore archon attach` resumes gets no environment on any harness, so it runs without them. `agy` updates itself, so run `egregore diagnose` when agents on Antigravity stop starting. Its `agy-hooks` check starts the installed `agy` in a new environment and fails when `agy` does not list egregore's hooks. The variable `ANTIGRAVITY_CONFIG_REL_DIR` is no alternative: `agy` 1.5.32, 1.6.5, and 1.6.6 ignored it.
 
+An `agy` session that finds one mistake in its `hooks.json` refuses the whole file and runs none of the hooks in it, egregore's included. `agy --print /hooks` reads the file less strictly and still lists them, so the `agy-hooks` check cannot find such a mistake. Egregore therefore checks both files that it merges, the user's `~/.gemini/config/hooks.json` and the role's `antigravity.hooks`, before the agent starts. The launch fails when a session would refuse either one. The error names the file, the hook, the event, and what is wrong:
+
+```text
+agy refuses /home/me/hooks.json: `notify` holds a group at Stop[0], and agy groups only the handlers of PreToolUse and PostToolUse
+```
+
+A launch on claude or pi reads neither file, so it does not check them. `egregore diagnose` runs the same check. The rules are egregore's own copy of what `agy` 1.6.6 does, in `antigravity_hooks.rs`. When a later `agy` changes its rules, update that file.
+
 On a new machine, sign in to `agy` and finish one conversation before you run agents on it. `agy` creates `~/.gemini/config/projects` in its first conversation. Without that directory, the environment has no link to it, and a servitor cannot create it because the sandbox mounts the environment read-only.
 
 Claude Code namespaces plugin skills, so an agent sees `egregore:implementation-flow`. It still resolves a prompt's "Follow `implementation-flow`" to it.
