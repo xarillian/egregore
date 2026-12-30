@@ -188,7 +188,7 @@ impl<'a> ConfigPage<'a> {
     #[track_caller]
     fn write(&mut self, id: &str, text: &str) {
         self.press(id);
-        self.cx.simulate_keystrokes("ctrl-a");
+        self.cx.simulate_keystrokes("secondary-a");
         self.cx.simulate_input(text);
         self.cx.run_until_parked();
     }
