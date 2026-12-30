@@ -571,7 +571,7 @@ fn an_agent_paused_at_its_usage_limit_stores_the_harness_and_the_reset_time_once
 }
 
 #[test]
-fn an_agent_that_does_not_start_in_time_stores_no_usage_limit() {
+fn an_agent_that_does_not_start_in_time_neither_cools_its_harness_down_nor_stores_a_usage_limit() {
     let factory = Factory::new("stall-slow-start", "default_branch = \"main\"\n").expect("factory");
     let never_working = FAKE_HC.replace(r#""state":"working""#, r#""state":"idle""#);
     create_executable_script(&factory.work.path, "fake_hc.sh", &never_working).expect("stub hc");
@@ -580,10 +580,11 @@ fn an_agent_that_does_not_start_in_time_stores_no_usage_limit() {
     with_recording_pass(&factory, &ready, |pass, _, state| {
         let summary = pass(T0).expect("pass");
 
-        assert_eq!(summary.rate_limited_harnesses, ["claude"], "the harness still cools down");
-        assert_eq!(rows(state, "SELECT harness FROM usage_limits").expect("limits"), Vec::<String>::new());
+        let none = Vec::<String>::new();
+        assert_eq!(summary.rate_limited_harnesses, none);
+        assert_eq!(rows(state, "SELECT harness FROM usage_limits").expect("limits"), none);
         let cooled = rows(state, "SELECT subject, field FROM changes WHERE field = 'rate limit'").expect("changes");
-        assert_eq!(cooled, ["claude rate limit"]);
+        assert_eq!(cooled, none);
         Ok(())
     })
     .expect("factory pass");
