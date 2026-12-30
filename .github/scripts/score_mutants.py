@@ -114,11 +114,15 @@ def subsystem_package_args(policy: Policy, subsystem: str, metadata: dict[str, o
     return [item for package in packages for item in ("-p", package)]
 
 
+def sampling_divisor(policy: Policy, workspace: str, mutant_count: int) -> int:
+    """Returns `n` when a run takes one mutant in `n`, which keeps it within the budget of `workspace`."""
+    return max(1, math.ceil(mutant_count / policy.pr_max_mutants[workspace]))
+
+
 def plan_pr_run(policy: Policy, workspace: str, mutant_count: int, shard: str = "0/1") -> dict[str, object]:
     """Plans one `shard` of the run, such as `2/4`. Together, the shards run the mutants that `0/1` would."""
     index, shards = (int(part) for part in shard.split("/"))
-    max_mutants = policy.pr_max_mutants[workspace]
-    divisor = max(1, math.ceil(mutant_count / max_mutants))
+    divisor = sampling_divisor(policy, workspace, mutant_count)
     if index * divisor >= mutant_count:
         return {
             "run": False,
@@ -127,7 +131,7 @@ def plan_pr_run(policy: Policy, workspace: str, mutant_count: int, shard: str = 
             "capped_warning": "",
         }
     capped_warning = (
-        f"Diff matched {mutant_count} mutants, exceeding the budget ({max_mutants}); sampling shard 0/{divisor}."
+        f"Diff matched {mutant_count} mutants, exceeding the budget ({policy.pr_max_mutants[workspace]}); sampling shard 0/{divisor}."
         if divisor > 1
         else ""
     )
@@ -143,7 +147,7 @@ def pr_shards(policy: Policy, mutant_counts: dict[str, int]) -> list[dict[str, o
     """Returns one matrix entry for each job that a pull request needs, and none for a workspace without mutants."""
     entries: list[dict[str, object]] = []
     for workspace, mutant_count in mutant_counts.items():
-        run = min(mutant_count, policy.pr_max_mutants[workspace])
+        run = math.ceil(mutant_count / sampling_divisor(policy, workspace, mutant_count))
         shards = math.ceil(run / policy.pr_mutants_per_shard[workspace])
         entries.extend({"workspace": workspace, "shard": shard, "shards": shards} for shard in range(shards))
     return entries

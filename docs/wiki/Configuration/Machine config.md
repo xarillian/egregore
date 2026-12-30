@@ -131,8 +131,8 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `decision.models.<name>.path` | string |  | Absolute path to the model file, passed to `command` as its last argument. |
 | `default_cooldown_minutes` | integer | `30` | Minutes the daemon avoids a harness after a rate limit that names no reset time. |
 | `defaults` | table |  | Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage in CI never reads them. |
-| `defaults.ci` | table |  | When and how often the daemon repairs failed CI. |
-| `defaults.ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
+| `defaults.ci` | table |  | When and how often the daemon hands a pull request to an agent for repair. |
+| `defaults.ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. Also limits how often review triage sends one pull request back, over all its heads. |
 | `defaults.ci.repair_delay_minutes` | integer | `10` | Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon hands it to an agent to repair. |
 | `defaults.classifier` | table |  | The classifier that triages issues and pull requests. |
 | `defaults.classifier.backend` | string |  | Which classifier runs. Naming one beats the machine's `[decision] default`. Allowed: `jev`, `harness`, `none`, `local`. |
