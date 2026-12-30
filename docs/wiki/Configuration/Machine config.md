@@ -55,7 +55,7 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 
 ## Archons in files of their own
 
-An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, with the keys of `[archons.<name>]` at the top level. A project can define archons in `.agents/archons/`. `[projects."<owner>/<repo>".archons.<name>]` approves what such a file may ask for beyond the project. See [[Archons#Where an archon is defined]] and [[Archons#What a project's archon may reach]].
+An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, with the keys of `[archons.<name>]` at the top level. A project can define archons in `.agents/archons/`. `[projects."<owner>/<repo>".archons.<name>]` approves what such a file may ask for beyond the project. See [[Archons#Where an archon is defined]] and [[Archons#What a project's archon may reach]]. [[Desktop window#The Archons page]] edits these files and writes the approvals.
 
 ## Keeping the computer awake
 
