@@ -57,7 +57,7 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
     let reply = match serde_json::from_str::<Value>(&line) {
         // The daemon stops when this connection ends, so hold it until the daemon hangs up or this process ends.
         Ok(cmd) if cmd.get("daemon").is_some() => {
-            if (&stream).write_all(b"{\"ok\":true}\n").is_ok() {
+            if (&stream).write_all(b"{\"ok\":true,\"unlocks\":true}\n").is_ok() {
                 let _ = std::io::copy(&mut reader, &mut std::io::sink());
             }
             return;
@@ -230,7 +230,7 @@ mod tests {
         let held = std::io::Read::read(&mut daemon, &mut [0]).unwrap_err();
         drop(daemon);
 
-        assert_eq!(reply, "{\"ok\":true}\n");
+        assert_eq!(reply, "{\"ok\":true,\"unlocks\":true}\n");
         assert!(matches!(held.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "{held}");
         serving.join().unwrap();
     }

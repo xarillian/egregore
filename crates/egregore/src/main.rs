@@ -19,9 +19,11 @@ mod commands;
 mod credentials;
 mod divining_adapter;
 mod github_token;
+mod held_secrets;
 mod interface;
 mod issue_command;
 mod issue_desk;
+mod key_desk;
 mod live_machine;
 #[cfg(test)]
 mod logged_lines;

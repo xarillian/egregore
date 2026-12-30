@@ -17,6 +17,14 @@ pub(crate) enum Failure {
     Unanswered(String),
 }
 
+impl Failure {
+    pub(crate) fn reason(&self) -> &str {
+        match self {
+            Self::Refused(reason) | Self::Unanswered(reason) => reason,
+        }
+    }
+}
+
 /// What one read of the daemon found.
 pub struct Update {
     pub(super) key: Key,
@@ -54,9 +62,17 @@ pub(crate) fn last(key: &Key) -> HostValue {
             return unavailable(key, Some(error));
         }
         let Some(read) = watched.reads.get(key) else { return unavailable(key, None) };
-        let error = read.failure.as_ref().map(|(Failure::Refused(error) | Failure::Unanswered(error))| error.as_str());
+        let error = read.failure.as_ref().map(Failure::reason);
         let running = HostValue::Bool(!matches!(read.failure, Some(Failure::Unanswered(_))));
         answer(key, running, error, to_host(&read.value))
+    })
+}
+
+/// Whether the daemon polls, as far as a mod has read it.
+pub(crate) fn is_polling() -> bool {
+    WATCHED.with_borrow(|watched| {
+        let state = watched.reads.get(&Key::State).filter(|state| state.failure.is_none());
+        state.is_some_and(|state| state.value["polling"] == "polling")
     })
 }
 

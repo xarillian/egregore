@@ -9,6 +9,11 @@ Mods can also run programs on connected machines.
 There is no permission prompt for each program or network request. Read a mod before installing it, and treat it like a shell script you would run yourself.
 Layouts can load mods. Check those references too.
 
+## Keys and passwords
+
+The Keys page and the request to unlock a password manager are native parts of the window. What you type there does not reach a mod, the shared state, or a log, and egregore's daemon saves it.
+This protects against accidents, not against a mod. A mod can read a saved key, and it can draw a request that looks like egregore's. Type a password only in a window whose mods you trust.
+
 ## What stays on disk
 
 The default app home is `~/.config/egregore-ui`, including on macOS and Windows (under your user home).

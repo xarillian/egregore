@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use egregore_contracts::window::{WINDOW_ENV, window_program, window_socket};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
+use serde::Deserialize;
 
 /// How long a window may take to open and answer. A first start on macOS also copies the app bundle.
 const OPENING: Duration = Duration::from_secs(60);
@@ -22,7 +23,18 @@ const ACCEPTING: Duration = Duration::from_secs(5);
 const TERMINAL_ENV: [&str; 4] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", WINDOW_ENV];
 
 /// A connection to the window this terminal runs in, which stays open as long as that window.
-pub(crate) struct WindowLink(BufReader<UnixStream>);
+pub(crate) struct WindowLink {
+    stream: BufReader<UnixStream>,
+    can_unlock: bool,
+}
+
+/// How the window answers a daemon that connects.
+#[derive(Deserialize)]
+struct Accepted {
+    /// Whether the window asks the operator to unlock a password manager. An earlier version does not.
+    #[serde(default)]
+    unlocks: bool,
+}
 
 impl WindowLink {
     /// Connects to the window that started this terminal. Returns `None` outside egregore's window, and in a terminal
@@ -49,7 +61,13 @@ impl WindowLink {
             return Ok(None);
         }
         reader.get_ref().set_read_timeout(None)?;
-        Ok(Some(Self(reader)))
+        let can_unlock = serde_json::from_str::<Accepted>(&answer).is_ok_and(|accepted| accepted.unlocks);
+        Ok(Some(Self { stream: reader, can_unlock }))
+    }
+
+    /// Returns whether the window can ask the operator to unlock a password manager.
+    pub(crate) const fn can_unlock(&self) -> bool {
+        self.can_unlock
     }
 
     /// Requests a stop through `shutdown` when the window closes, however it ends.
@@ -59,7 +77,7 @@ impl WindowLink {
     /// Returns an I/O error when the watching thread cannot start.
     pub(crate) fn stop_with_window(mut self, shutdown: ShutdownSignal) -> io::Result<()> {
         thread::Builder::new().name("egregore-window".to_owned()).spawn(move || {
-            while self.0.read(&mut [0]).is_ok_and(|read| read > 0) {}
+            while self.stream.read(&mut [0]).is_ok_and(|read| read > 0) {}
             shutdown.request();
         })?;
         Ok(())
@@ -146,12 +164,12 @@ mod tests {
     }
 
     /// Accepts one daemon as the window does, and returns the held connection.
-    fn accept(listener: &UnixListener) -> UnixStream {
+    fn accept(listener: &UnixListener, answer: &str) -> UnixStream {
         let (stream, _) = listener.accept().expect("a daemon connects");
         let mut asked = String::new();
         BufReader::new(&stream).read_line(&mut asked).expect("a request");
         assert_eq!(asked, "{\"daemon\":true}\n");
-        (&stream).write_all(b"{\"ok\":true}\n").expect("answer");
+        (&stream).write_all(answer.as_bytes()).expect("answer");
         stream
     }
 
@@ -160,7 +178,7 @@ mod tests {
         // Setup
         let path = socket("held");
         let listener = UnixListener::bind(&path).expect("bind");
-        let window = thread::spawn(move || accept(&listener));
+        let window = thread::spawn(move || accept(&listener, "{\"ok\":true}\n"));
         let shutdown = ShutdownSignal::install().expect("signals");
         let link = WindowLink::connect(&path).expect("connect").expect("the window is open");
         let held = window.join().expect("the window accepts");
@@ -176,6 +194,24 @@ mod tests {
         assert!(!while_open);
         assert!(shutdown.requested());
         drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn only_a_window_that_says_so_can_unlock_a_password_manager() {
+        for (answer, expected) in [("{\"ok\":true,\"unlocks\":true}\n", true), ("{\"ok\":true}\n", false)] {
+            // Setup
+            let path = socket("unlocks");
+            let listener = UnixListener::bind(&path).expect("bind");
+            let window = thread::spawn(move || accept(&listener, answer));
+
+            // Execute
+            let link = WindowLink::connect(&path).expect("connect").expect("the window is open");
+
+            // Assert
+            assert_eq!(link.can_unlock(), expected, "{answer}");
+            drop(window.join().expect("the window accepts"));
+            drop(std::fs::remove_file(&path));
+        }
     }
 
     #[test]

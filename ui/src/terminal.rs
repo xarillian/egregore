@@ -2973,7 +2973,7 @@ fn row_decorations(row: &[vt::Cell], ops: &mut Vec<RowOp>) {
 }
 
 /// The find field's editor colors, following the theme at open time.
-fn find_input_style() -> InputEditorStyle {
+pub(crate) fn find_input_style() -> InputEditorStyle {
     InputEditorStyle {
         foreground: crate::settings::color("foreground"),
         muted_foreground: crate::settings::color("muted"),
