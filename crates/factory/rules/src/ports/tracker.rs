@@ -17,7 +17,6 @@ pub enum IssueReadinessState {
     /// The issue sits outside the stage triage reads from, and a verdict would move it out of a stage the maintainer
     /// chose. Triage refuses it without writing to the tracker.
     OutsideTriageStage(String),
-    Other(String),
 }
 
 /// Author classification used to exclude automated triage comments from classifier input.
