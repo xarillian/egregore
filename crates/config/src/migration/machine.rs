@@ -35,13 +35,6 @@ pub(super) const ROUTING: Removal = Removal {
     rewrite: Rewrite::InPlace(comment_out_routing),
 };
 
-pub(super) const DIGEST_HOUR: Removal = Removal {
-    file: ConfigFile::Machine,
-    found: |table| table.contains_key("digest_hour").then(|| "digest_hour".to_owned()),
-    replacement: "set [digest].hour",
-    rewrite: Rewrite::InPlace(move_digest_hour),
-};
-
 pub(super) const WORKTREE_BASE_DIR: Removal = Removal {
     file: ConfigFile::Machine,
     found: |table| table.contains_key("worktree_base_dir").then(|| "worktree_base_dir".to_owned()),
@@ -158,22 +151,6 @@ fn comment_out_routing(document: &mut DocumentMut) -> Result<Vec<String>> {
     Ok(vec![format!(
         "Commented out {count} [[routing]] {entries} at the end of the file. Rewrite them as [[role_slots]] pools by hand."
     )])
-}
-
-fn move_digest_hour(document: &mut DocumentMut) -> Result<Vec<String>> {
-    let Some(hour) = document.remove("digest_hour") else {
-        return Ok(Vec::new());
-    };
-    let digest = document
-        .entry("digest")
-        .or_insert_with(|| Item::Table(Table::new()))
-        .as_table_like_mut()
-        .ok_or_else(|| Error::Config("digest is not a table, so digest_hour cannot move into it".to_owned()))?;
-    if digest.contains_key("hour") {
-        return Ok(vec!["Deleted digest_hour, because [digest].hour already sets the hour.".to_owned()]);
-    }
-    digest.insert("hour", hour);
-    Ok(vec!["Moved digest_hour to [digest].hour.".to_owned()])
 }
 
 /// Deletes `[notify.discord]`, and `[notify]` with it when nothing else is left in it.
