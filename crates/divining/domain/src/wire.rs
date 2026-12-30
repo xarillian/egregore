@@ -707,7 +707,8 @@ mod properties {
         let file = (any::<[String; 2]>(), prop::option::of(change))
             .prop_map(|([path, reason], change)| RequestedFile { path, reason, change });
         prop_oneof![
-            prop::collection::vec(file, 0..3).prop_map(|files| AttachmentPayload::FileRequest { files }),
+            prop::collection::vec(file, 0..3)
+                .prop_map(|files| AttachmentPayload::FileRequest { files, fingerprint: None }),
             (any::<[String; 5]>(), any::<u64>(), any::<u32>()).prop_map(
                 |([repo, issue, spec_id, spec_path, commit_sha], episode, revision)| AttachmentPayload::SpecDraft {
                     repo,

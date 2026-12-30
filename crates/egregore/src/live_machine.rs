@@ -76,8 +76,7 @@ pub(crate) struct MachineBuilder {
 
 impl MachineBuilder {
     pub(crate) fn build(&self, config: &DaemonConfig) -> Result<Machine> {
-        let sandbox =
-            SandboxHost { locked: config.sandbox.read_only.clone(), ..self.sandbox.with_machine_shares(config) };
+        let sandbox = self.sandbox.with_machine_config(config);
         let limits = agent_limits_context(&sandbox, None)?;
         let herdr = build_herdr_launcher(config, self.config_path.as_deref(), limits)?
             .with_aeon_place(self.aeon_place)

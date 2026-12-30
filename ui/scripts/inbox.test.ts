@@ -118,13 +118,14 @@ test("only issues of the thread's project with a page become links, and none in 
   expect(issuePages(issues).has(undefined)).toBe(false);
 });
 
-test("a thread of the factory links its issue only when it asks about that issue's spec", () => {
+test("a thread of the factory links its issue only when it asks about that issue's spec or whether to start it", () => {
   const pages = issuePages([{ project: "acme/app", issue: "#7", url: "https://x/7" }]);
   const spec = { attachments: [{ kind: "spec_draft", repo: "acme/app", issue: "#7" }] };
   const linked = (author_role: string, info: object | null, parent_ref: string | null = "acme/app#7") =>
     pagesFor(thread("one", { author_role, parent_ref }), info, pages).has("#7");
 
   expect(linked("factory", spec)).toBe(true);
+  expect(linked("factory", { attachments: [{ kind: "poll" }] })).toBe(true);
   expect(linked("factory", { attachments: [] })).toBe(false);
   expect(linked("factory", null)).toBe(false);
   expect(linked("aeon", { attachments: [] })).toBe(true);

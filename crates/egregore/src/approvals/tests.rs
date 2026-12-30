@@ -13,6 +13,8 @@ use egregore_divining_server::StoreHandle;
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
+use egregore_factory_rules::fingerprint::Fingerprint;
+use egregore_factory_rules::ports::{ArchonWorktree, RepoId};
 use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
@@ -55,6 +57,17 @@ fn servitor_in(worktree: &Path) -> TerminalInfo {
 
 /// Posts ldthmrgp's request to change `.github/ci.yml` from `before` to `after`.
 async fn request(store: &StoreHandle, before: &str, after: &str) -> ThreadDetail {
+    request_as(store, ("ldthmrgp", AuthorRole::Servitor), None, before, after).await
+}
+
+/// Posts the request that `author` makes from the worktree carrying `fingerprint`, as [`request`] does.
+async fn request_as(
+    store: &StoreHandle,
+    (author, role): (&str, AuthorRole),
+    fingerprint: Option<&str>,
+    before: &str,
+    after: &str,
+) -> ThreadDetail {
     let change = FileChange { before: Some(before.to_owned()), after: after.to_owned() };
     let file =
         RequestedFile { path: ".github/ci.yml".to_owned(), reason: "run on PRs".to_owned(), change: Some(change) };
@@ -63,15 +76,18 @@ async fn request(store: &StoreHandle, before: &str, after: &str) -> ThreadDetail
             tags: Vec::new(),
             id: None,
             board_id: BoardId::parse("general").expect("board id"),
-            author_id: "ldthmrgp".to_owned(),
-            author_role: AuthorRole::Servitor,
+            author_id: author.to_owned(),
+            author_role: role,
             title: "Run CI on pull requests".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
             parent_ref: None,
             attachments: vec![NewAttachment {
                 id: None,
-                payload: AttachmentPayload::FileRequest { files: vec![file] },
+                payload: AttachmentPayload::FileRequest {
+                    files: vec![file],
+                    fingerprint: fingerprint.map(str::to_owned),
+                },
             }],
             created_at: 100,
         })
@@ -82,6 +98,17 @@ async fn request(store: &StoreHandle, before: &str, after: &str) -> ThreadDetail
 /// Records the operator's `verdict` on `thread`, runs the writer until it has handled it, and returns the thread's
 /// replies by author.
 async fn resolve(store: &StoreHandle, thread: &ThreadDetail, verdict: VerdictKind, worktree: &Path) -> Vec<String> {
+    resolve_beside(store, thread, verdict, worktree, Vec::new()).await
+}
+
+/// Resolves as [`resolve`] does on a machine whose archons own `archon_worktrees`.
+async fn resolve_beside(
+    store: &StoreHandle,
+    thread: &ThreadDetail,
+    verdict: VerdictKind,
+    worktree: &Path,
+    archon_worktrees: Vec<ArchonWorktree>,
+) -> Vec<String> {
     let resolved = store
         .submit_verdict(NewVerdict {
             attachment_id: thread.attachments[0].id.clone(),
@@ -96,7 +123,12 @@ async fn resolve(store: &StoreHandle, thread: &ThreadDetail, verdict: VerdictKin
         .await
         .expect("verdict");
     let terminals = vec![servitor_in(worktree)];
-    let writer = ApprovalWriter::new(store.clone(), Arc::new(move || Ok(terminals.clone())), Arc::new(QuietLog));
+    let writer = ApprovalWriter::new(
+        store.clone(),
+        Arc::new(move || Ok(terminals.clone())),
+        Arc::new(move || Ok(archon_worktrees.clone())),
+        Arc::new(QuietLog),
+    );
     let (stop, stopped) = oneshot::channel();
     let task = tokio::task::spawn_local(writer.run(stopped));
     for _ in 0..200 {
@@ -196,4 +228,49 @@ fn a_write_that_fails_after_an_earlier_one_landed_says_which_was_written() {
         "Wrote the approved `new.txt`.\nDid not write `new.txt`, because `new.txt` changed since the request."
     );
     drop(fs::remove_dir_all(&dir));
+}
+
+fn owned_by(archon: &str, path: &Path, fingerprint: &str) -> ArchonWorktree {
+    ArchonWorktree {
+        repo: RepoId::parse("acme/app").expect("repo"),
+        branch: format!("fix/{fingerprint}"),
+        archon: archon.to_owned(),
+        path: path.to_path_buf(),
+        fingerprint: Fingerprint::parse(fingerprint).expect("fingerprint"),
+    }
+}
+
+#[tokio::test]
+async fn an_archons_approved_file_goes_into_its_own_worktree_with_the_requests_fingerprint_and_nowhere_else() {
+    // Setup
+    let (first, second, other) = (worktree("herald-1"), worktree("herald-2"), worktree("gardener"));
+    let owned = vec![
+        owned_by("herald", &first, "first-aaaaaa"),
+        owned_by("herald", &second, "scnd-aaaaaa"),
+        owned_by("gardener", &other, "grdnr-aaaaaa"),
+    ];
+    let mut answers = Vec::new();
+
+    // Execute
+    for fingerprint in [Some("scnd-aaaaaa"), Some("grdnr-aaaaaa"), None] {
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let answered = LocalSet::new()
+            .run_until(async {
+                let herald = ("herald", AuthorRole::Archon);
+                let thread = request_as(&store, herald, fingerprint, "on: push\n", "on: pull_request\n").await;
+                resolve_beside(&store, &thread, VerdictKind::Approve, &first, owned.clone()).await
+            })
+            .await;
+        answers.extend(answered);
+    }
+
+    // Assert
+    let ci = |dir: &Path| fs::read_to_string(dir.join(".github/ci.yml")).expect("ci");
+    assert_eq!([ci(&first), ci(&second), ci(&other)], ["on: push\n", "on: pull_request\n", "on: push\n"]);
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert_eq!(answers[0], "egregore: Wrote the approved `.github/ci.yml`.");
+    assert!(answers[1..].iter().all(|answer| answer.starts_with("egregore: Nothing was written")), "{answers:?}");
+    for dir in [first, second, other] {
+        drop(fs::remove_dir_all(dir));
+    }
 }

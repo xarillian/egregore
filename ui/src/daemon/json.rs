@@ -3,8 +3,8 @@ use egregore_client::{
     AgentCounts, AllowanceLimit, Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState,
     EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState,
     MergedPullRequest, Message, NodeMembership, NodePlacement, PollingUndo, RankedThread, RequestedFile, Result,
-    RoleTokens, ThreadDetail, ThreadSummary, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkQuestion,
-    WorkSpec,
+    RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem,
+    WorkQuestion, WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -130,7 +130,7 @@ fn message(message: &Message) -> Value {
 
 fn attachment(attachment: &Attachment, specs: &HashMap<String, String>) -> Result<Value> {
     let mut value = match attachment.decode_payload()? {
-        AttachmentPayload::FileRequest { files } => json!({ "files": files.iter().map(file).collect::<Value>() }),
+        AttachmentPayload::FileRequest { files, .. } => json!({ "files": files.iter().map(file).collect::<Value>() }),
         AttachmentPayload::SpecDraft { repo, issue, spec_id, revision, .. } => {
             json!({ "repo": repo, "issue": issue, "revision": revision, "text": specs.get(&spec_id) })
         }
@@ -179,6 +179,7 @@ pub(super) fn work_item(item: &WorkItem) -> Value {
     value["spec"] = item.spec.as_ref().map_or(Value::Null, work_spec);
     value["questions"] = item.questions.iter().map(work_question).collect();
     value["history"] = item.history.iter().map(work_change).collect();
+    value["steps"] = item.steps.iter().map(work_step_change).collect();
     value
 }
 
@@ -189,9 +190,21 @@ fn work_issue(issue: &WorkIssue) -> Value {
         "issue": issue.issue,
         "title": issue.title,
         "priority": issue.priority,
-        "step": issue.step.as_str().replace(' ', "_"),
+        "step": step_name(issue.step),
         "conditions": issue.conditions.iter().map(condition).collect::<Value>(),
         "url": issue.url,
+    })
+}
+
+fn step_name(step: Step) -> String {
+    step.as_str().replace(' ', "_")
+}
+
+fn work_step_change(change: &WorkStepChange) -> Value {
+    json!({
+        "step": step_name(change.step),
+        "at": millis(change.at),
+        "waited_on": change.waited_on.map(WaitsOn::as_str),
     })
 }
 
@@ -220,6 +233,12 @@ fn work_spec(spec: &WorkSpec) -> Value {
         "author": spec.author,
         "text": spec.text,
         "created_at": millis(spec.created_at),
+        "ruling": spec.ruling.as_ref().map(|ruling| json!({
+            "verdict": ruling.verdict.as_str(),
+            "by": ruling.by,
+            "reason": ruling.reason,
+            "at": millis(ruling.at),
+        })),
     })
 }
 

@@ -89,7 +89,7 @@ mod tests {
 
     fn file_request() -> NewAttachment {
         let file = RequestedFile { path: ".github/ci.yml".to_owned(), reason: "run on PRs".to_owned(), change: None };
-        NewAttachment { id: None, payload: AttachmentPayload::FileRequest { files: vec![file] } }
+        NewAttachment { id: None, payload: AttachmentPayload::FileRequest { files: vec![file], fingerprint: None } }
     }
 
     #[test]

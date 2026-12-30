@@ -440,6 +440,16 @@ pub const PROMPTS: &[Prompt] = &[
          it starts a new session."
     ),
     prompt!(
+        "crates/swarm/runtime/src/prompts/archon_projects.md",
+        Reader::Roles(EVERY_ROLE),
+        "At the launch of an archon that `implement_in` lets change a project",
+        "Tells the archon how to make a worktree, open a pull request, and finish it",
+        None,
+        "Tells an archon which projects it can change, and how: it makes a worktree with egregore worktree create, \
+         opens the pull request with egregore pr open, and finishes it. egregore gives it only to an archon that has \
+         projects in implement_in."
+    ),
+    prompt!(
         "crates/swarm/runtime/src/prompts/memory_stop.md",
         Reader::Roles(EVERY_ROLE),
         "The system stops a process in an agent's scope because memory ran out",
@@ -492,6 +502,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("agent", "The label of the agent that asks, such as 42-ldthmrgp."),
     ("agent_marker", "The comment signature, and then a hidden tag that tells egregore which agent wrote the comment."),
     ("agent_wakes_per_day", "The number of times a day that other agents can wake the archon."),
+    ("allowed_projects", "The projects that the archon can change, from its implement_in setting."),
     ("branch", "The branch that the agent works on, such as egregore/issue-12."),
     ("by", "Who denied the spec."),
     ("comments", "The new comments, oldest first, as their authors wrote them."),
@@ -525,6 +536,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("new_head_sha", "The newest commit on the branch after the update."),
     ("next_step", "The step that the stalled agent should take now. It is the text of one of the other nudge prompts."),
     ("old_head_sha", "The newest commit on the branch before the update."),
+    ("open_pull_requests", "The number of pull requests that the archon can have open at the same time."),
     ("own_scope", "The archon's own part of the CPU and memory. Empty if it has none."),
     ("passes", "The steps of self-review, as a list."),
     ("pr_number", "The number of the pull request, without #."),
