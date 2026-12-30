@@ -160,3 +160,76 @@ fn bless_api_baseline() {
     }
     println!("Blessed api/ and api/released/ baselines");
 }
+
+/// The daemon runs on Unix alone, and so does the crate that lists the published tables.
+#[cfg(unix)]
+mod metrics {
+    use super::declarations;
+    use egregore_contracts::metrics::{ColumnKind, MAX_ROWS, PUBLISHED_TABLES, QUERY_TIME_LIMIT};
+
+    /// Returns the names that `source` declares at `indent`, each with whether a comment stands right above it and what
+    /// follows its colon.
+    fn commented_members<'a>(source: &'a str, indent: &str) -> Vec<(&'a str, bool, &'a str)> {
+        let mut after_comment = false;
+        let mut members = Vec::new();
+        for line in source.lines() {
+            let at_indent = line.strip_prefix(indent).filter(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()));
+            if let Some((name, declared)) = at_indent.and_then(|rest| rest.split_once(": ")) {
+                members.push((name, after_comment, declared));
+            }
+            after_comment = line.ends_with("*/");
+        }
+        members
+    }
+
+    #[test]
+    fn metrics_tables_declares_every_published_table_and_column_with_a_comment() {
+        // Setup
+        let declarations = declarations("egregore.d.ts");
+        let (_, tables) = declarations.split_once("export interface MetricsTables {\n").expect("MetricsTables");
+        let (tables, _) = tables.split_once("\n}\n").expect("the end of MetricsTables");
+        let published: Vec<(&str, Vec<(&str, bool, &str)>)> = PUBLISHED_TABLES
+            .iter()
+            .map(|table| {
+                let columns = table.columns.iter().map(|column| match column.kind {
+                    ColumnKind::Text => (column.name, true, "string"),
+                    ColumnKind::Integer | ColumnKind::Real => (column.name, true, "number"),
+                });
+                (table.name, columns.collect())
+            })
+            .collect();
+
+        // Execute
+        let names = commented_members(tables, "  ");
+        let columns = tables.split_inclusive("\n  };").map(|table| commented_members(table, "    "));
+        let declared: Vec<(&str, Vec<(&str, bool, &str)>)> = names
+            .iter()
+            .zip(columns)
+            .map(|((name, _, _), columns)| {
+                let columns = columns.into_iter().map(|(name, commented, declared)| {
+                    (name, commented, declared.trim_end_matches(';').trim_end_matches(" | null"))
+                });
+                (*name, columns.collect())
+            })
+            .collect();
+
+        // Assert
+        assert_eq!(declared, published);
+        assert!(names.iter().all(|(_, commented, _)| *commented), "each table has a comment: {names:?}");
+    }
+
+    #[test]
+    fn the_documentation_of_query_metrics_names_its_limits() {
+        // Setup
+        let declarations = declarations("egregore.d.ts");
+
+        // Execute
+        let (above, _) = declarations.split_once("export function queryMetrics(").expect("queryMetrics");
+        let documentation = above.rsplit_once("/**").expect("its comment").1;
+
+        // Assert
+        let seconds = format!("longer than {} seconds", QUERY_TIME_LIMIT.as_secs());
+        assert!(documentation.contains(&seconds), "{documentation}");
+        assert!(documentation.contains(&format!("{MAX_ROWS} rows")), "{documentation}");
+    }
+}

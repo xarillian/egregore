@@ -7,12 +7,14 @@ use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue, TriageFeedback,
+    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
 use super::types::*;
 use super::*;
+use crate::updated_issue::UpdatedIssue;
+use egregore_contracts::time::rfc3339_utc;
 
 impl IssueTracker for GitHubAdapter {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
@@ -163,6 +165,29 @@ impl IssueTracker for GitHubAdapter {
         let transition = self.set_stage(id, to)?;
         self.post_comment(number, note)?;
         Ok(transition)
+    }
+
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        let query = r"
+            query($owner: String!, $name: String!, $filter: IssueFilters, $after: String) {
+              repository(owner: $owner, name: $name) {
+                issues(first: 100, after: $after, filterBy: $filter, orderBy: { field: UPDATED_AT, direction: ASC }) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes { number title state createdAt closedAt updatedAt }
+                }
+              }
+            }
+        ";
+        let since = since.map(rfc3339_utc).transpose()?;
+        let variables = serde_json::json!({
+            "owner": self.repo.owner,
+            "name": self.repo.name,
+            "filter": since.map(|since| serde_json::json!({ "since": since })),
+        });
+        let nodes = self.graphql_pages(query, variables, |data: GraphQlUpdatedIssuesData| {
+            data.repository.map(|repository| repository.issues).ok_or_else(|| self.repository_not_found())
+        })?;
+        nodes.into_iter().map(|issue: UpdatedIssue| issue.tracked(IssueId::GitHub)).collect()
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {

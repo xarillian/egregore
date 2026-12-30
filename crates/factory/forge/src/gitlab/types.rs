@@ -318,6 +318,8 @@ pub(super) struct GitLabBranchMr {
 pub(super) struct GitLabOpenMr {
     pub(super) iid: u64,
     pub(super) title: String,
+    #[serde(default)]
+    pub(super) created_at: Option<String>,
     pub(super) sha: String,
     pub(super) source_branch: String,
     #[serde(default)]

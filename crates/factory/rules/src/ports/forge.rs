@@ -431,6 +431,8 @@ pub struct CommitStatus {
 pub struct OpenPullRequest {
     pub number: u64,
     pub title: String,
+    /// Unix epoch seconds, or `None` when the forge gave no time.
+    pub opened_at: Option<u64>,
     pub head_sha: String,
     pub head_ref: String,
     pub base_ref: String,

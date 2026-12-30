@@ -1457,6 +1457,8 @@ priority = "waking"
                 .observe_pull_requests(
                     &app,
                     &[PullRequestObservation {
+                        opened_at: None,
+                        title: "Load the manifest".to_owned(),
                         number: 1,
                         issue: Some(IssueId::GitHub(10)),
                         head_sha: "aaa".to_owned(),
@@ -1480,6 +1482,8 @@ priority = "waking"
                 .observe_pull_requests(
                     &app,
                     &[PullRequestObservation {
+                        opened_at: None,
+                        title: "Load the manifest".to_owned(),
                         number: 2,
                         issue: Some(IssueId::GitHub(20)),
                         head_sha: "bbb".to_owned(),
@@ -1497,6 +1501,8 @@ priority = "waking"
                 .observe_pull_requests(
                     &other,
                     &[PullRequestObservation {
+                        opened_at: None,
+                        title: "Load the manifest".to_owned(),
                         number: 3,
                         issue: Some(IssueId::GitHub(30)),
                         head_sha: "ccc".to_owned(),

@@ -454,6 +454,11 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         found.borrow_mut().called.insert("projectAt".into());
         Ok(std::future::ready(Ok(to_host(&json!({ "root": "/app", "project": "acme/app" })))))
     });
+    let queried = state.clone();
+    module = module.async_function("queryMetrics", move |_| {
+        queried.borrow_mut().called.insert("queryMetrics".into());
+        Ok(std::future::ready(Ok(to_host(&json!({ "columns": ["n"], "rows": [[1]], "cut_short": false })))))
+    });
     for name in ["previewConfig", "saveConfig"] {
         let state = state.clone();
         module = module.async_function(name, move |_| {

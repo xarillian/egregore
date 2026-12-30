@@ -90,6 +90,8 @@ pub(super) struct ForgejoPullRequest {
     pub(super) number: u64,
     pub(super) title: String,
     #[serde(default)]
+    pub(super) created_at: Option<String>,
+    #[serde(default)]
     pub(super) body: Option<String>,
     pub(super) state: String,
     #[serde(default)]
