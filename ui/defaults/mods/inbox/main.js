@@ -5,7 +5,7 @@ import { h_flex, ScrollHandle, v_flex } from "gpui-base";
 import {
   inbox, mergedPullRequests, react, recordEngagement, removeReaction, setFloatClearance, setPageCount, waitingAnswers,
 } from "egregore";
-import { checking, focused, nextCommand, panes, props, theme, window } from "herdr";
+import { checking, focused, nextCommand, panes, props, shared, theme, window } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
 import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
@@ -58,6 +58,8 @@ class InboxPage extends AnsweringPage {
       if (!this.failure) recordEngagement(events).catch(() => {});
     });
     this.order = [];
+    // The thread that another page asked for, until the page shows it.
+    this.opening = null;
     this.merged = [];
     this.current = null;
     this.mergedCount = MERGED_ROWS;
@@ -110,6 +112,7 @@ class InboxPage extends AnsweringPage {
     this.follow(threads.map(({ id }) => id), now);
     this.items = threads.map((listed) => this.itemOf(listed));
     this.followQuestions(now);
+    this.followOpen();
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
   }
 
@@ -121,6 +124,33 @@ class InboxPage extends AnsweringPage {
       this.show(replacementOf(this.current, this.order, ids) ?? ids[0] ?? HISTORY);
     }
     this.order = ids;
+  }
+
+  // Takes the thread that another page asked for, once for each time it asks.
+  followOpen() {
+    const open = shared("inbox.open");
+    if (!open || !this.ready || String(open.at) === localStorage.getItem("opened")) return;
+    localStorage.setItem("opened", String(open.at));
+    this.opening = { thread: open.thread, refuse: open.refuse, isShown: false };
+  }
+
+  // Shows the thread that another page asked for, and its field for the reason once the attachment to refuse is read.
+  showOpening(cx) {
+    const { thread, refuse, isShown } = this.opening ?? {};
+    const item = this.items?.find((item) => item.thread.id === thread);
+    if (!item || (isShown && this.current !== thread)) {
+      this.opening = null;
+      return;
+    }
+    if (!isShown) {
+      this.choose(item.thread, cx);
+      this.opening.isShown = true;
+    }
+    if (refuse && !item.info) return;
+    this.opening = null;
+    if (!refuse || !item.open.length) return;
+    this.askReason(item.thread, item.open[0], cx);
+    cx.notify();
   }
 
   show(id) {
@@ -263,6 +293,7 @@ class InboxPage extends AnsweringPage {
     const now = Date.now();
     const pane = this.shownPane();
     this.takeKeyboard(pane);
+    this.showOpening(cx);
     if (this.item) this.fieldOf(this.item.thread.id, cx);
     this.releaseFields();
     this.clearFloats();
