@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # The mutation tests leave out drafts, so marking one as ready starts them.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
     paths-ignore:
@@ -112,7 +114,8 @@ jobs:
 
   mutants:
     name: Mutation testing
-    if: github.event_name == 'pull_request'
+    # A draft cannot merge. That of an epic took 30% of a day's runner time with mutants that its pull requests had tested.
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     uses: ./.github/workflows/mutants-pr.yml
 
   ci:
@@ -125,6 +128,6 @@ jobs:
       - name: Require every CI job to pass
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          # Only a pull request has a diff to mutate.
-          allowed-skips: ${{ github.event_name != 'pull_request' && 'mutants' || '' }}
+          # Only a pull request that can merge has its diff mutated.
+          allowed-skips: ${{ (github.event_name != 'pull_request' || github.event.pull_request.draft) && 'mutants' || '' }}
           jobs: ${{ toJSON(needs) }}
