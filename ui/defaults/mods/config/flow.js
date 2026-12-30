@@ -51,6 +51,7 @@ export class Flow {
       .absolute().left(x).top(y).w(NODE.width).h(NODE.height).px(12).flex().items_center().gap(10).text_color(color).aria_selected(isShown)
       .bg(isShown ? t.solid : isOff ? t.background : t.raised).when(!isShown, el => el.hover(s => s.bg(t.hover)))
       .when(isOff && !isShown, el => el.child(this.canvas(outline(NODE.width, NODE.height), t.border, NODE.width, NODE.height)))
+      .when(step.who === null, el => el.child(div().w(10).flex_none()))
       .when(step.who !== null, el => el.child(div().flex_none().when(isOff, m => m.opacity(0.4)).child(mark(t, step.who, { isOnSolid: isShown }))))
       .child(div().flex_1().min_w(0).truncate().child(name))
       .when(waiting > 0, el => el.child(div().font_semibold().child(String(waiting))));

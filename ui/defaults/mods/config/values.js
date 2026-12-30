@@ -35,6 +35,8 @@ export class Values {
     this.live = [];
     this.error = null;
     this.draft = new Map();
+    // What each drafted text replaces: the text of its file when the person began to change it.
+    this.bases = new Map();
     // The projects that a change adds, as the first preview after it reads them.
     this.added = [];
     // What the last preview says of the draft at its `version`. Its `ids` are those of the changes.
@@ -63,6 +65,12 @@ export class Values {
     return this.known().find(place => place.project === project) ?? null;
   }
 
+  // The project whose checkout holds a file: the nearest one, when one checkout is in another.
+  ownerOf(path) {
+    const holders = this.known().filter(({ root }) => root !== null && path.startsWith(`${root}/`));
+    return holders.sort((a, b) => b.root.length - a.root.length)[0] ?? null;
+  }
+
   known() {
     return [...this.live, ...this.added];
   }
@@ -83,6 +91,8 @@ export class Values {
 
   textOnDisk(path) {
     for (const place of this.known()) {
+      // A rule is read as fields, and only a delete of its file asks for its text.
+      if (place.rules.some(rule => rule.path === path)) return "";
       const file = [...place.documents, ...place.lists].find(file => file.path === path);
       if (file) return file.text;
       const template = place.templates.find(template => template.path === path);
@@ -111,7 +121,10 @@ export class Values {
   put(change) {
     const id = idOf(change);
     if (same(changed(change), this.onDisk(change)) && !this.isNewRule(change.path)) this.draft.delete(id);
-    else this.draft.set(id, change);
+    else {
+      if (isText(change) && !this.draft.has(id)) this.bases.set(id, this.onDisk(change));
+      this.draft.set(id, change);
+    }
     this.touch();
   }
 
@@ -129,6 +142,15 @@ export class Values {
 
   discard() {
     this.draft.clear();
+    this.touch();
+  }
+
+  // Takes the changes of a save out of the draft. What the person changed while it ran stays.
+  settle(sent) {
+    for (const [id, change] of sent) {
+      if (this.draft.get(id) === change) this.draft.delete(id);
+      else if (isText(change) && this.draft.has(id)) this.bases.set(id, change.text);
+    }
     this.touch();
   }
 
@@ -154,7 +176,10 @@ export class Values {
   }
 
   refusals() {
-    return (this.preview?.refusals ?? []).map(refusal => ({ ...refusal, id: this.preview.ids[refusal.change] ?? null }));
+    // A drafted text replaces its whole file, so it would undo what someone else wrote there meanwhile.
+    const overtaken = [...this.draft].filter(([id, change]) => isText(change) && this.bases.get(id) !== this.onDisk(change))
+      .map(([id, { path }]) => ({ id, path, reason: `${path} changed since you began to edit it. Copy what you need, and discard your changes to see the new text.` }));
+    return [...overtaken, ...(this.preview?.refusals ?? []).map(refusal => ({ ...refusal, id: this.preview.ids[refusal.change] ?? null }))];
   }
 
   refusal(path, key) {
@@ -187,6 +212,9 @@ export class Values {
     if (change && changed(change) !== null) return { ...shown, value: changed(change), own: true, fromGlobal: false };
     const isOwn = setting?.source === "file" && !change;
     const fromGlobal = setting?.source === "defaults" && !(inCi && place.ci);
+    // Each role gets the table of this computer's config under the project's own. Lists of the two join, so rows show both.
+    const global = project !== null && !isOwn && key[0] === "agents" ? this.read(null, key) : null;
+    if (global?.own && !Array.isArray(global.value)) return { ...shown, value: global.value, own: false, fromGlobal: true };
     const value = setting?.source === "defaults" && inCi && place.ci ? place.ci[dotted(target.key)] : setting?.value;
     return { ...shown, value: value ?? null, own: isOwn, fromGlobal };
   }
@@ -348,7 +376,7 @@ export class Values {
     const place = this.livePlace(project);
     if (!place) return [];
     const known = place.documents.map(file => ({ path: file.path, text: this.text(file.path) ?? "" }));
-    const added = this.changes().filter(change => isText(change) && change.text !== null && change.path.startsWith(`${place.root}/`)
+    const added = this.changes().filter(change => isText(change) && change.text !== null && this.ownerOf(change.path) === place
       && isDocument(change.path) && !known.some(file => file.path === change.path));
     return [...known, ...added.map(({ path, text }) => ({ path, text }))];
   }
@@ -408,9 +436,34 @@ export function withLevel(levels, result) {
 
 // Text ------------------------------------------------------------------------
 
-// The words of a command as it is typed, where quotes hold spaces.
-export const words = text => (text.match(/"[^"]*"|\S+/g) ?? []).map(word => word.replace(/^"|"$/g, ""));
-export const commandText = command => (command ?? []).map(word => /\s/.test(word) || !word ? `"${word}"` : word).join(" ");
+// A part of a word: in double quotes, in single quotes, or bare. A backslash takes the character after it as it is, and in
+// double quotes only a quote or a backslash. A quote that is not closed holds the rest.
+const PART = /"((?:\\["\\]|[^"])*)(?:"|$)|'([^']*)(?:'|$)|((?:\\.|[^\s"'\\]|\\$)+)/gsy;
+
+// The words of a command as a person types it in a shell.
+export function words(text) {
+  const found = [];
+  let isInWord = false;
+  PART.lastIndex = 0;
+  for (let at = 0; at < text.length;) {
+    if (/\s/.test(text[at])) {
+      isInWord = false;
+      at++;
+      continue;
+    }
+    PART.lastIndex = at;
+    const [all, double, single, bare] = PART.exec(text);
+    const part = double?.replace(/\\(["\\])/g, "$1") ?? single ?? bare.replace(/\\(.)/gs, "$1");
+    if (isInWord) found[found.length - 1] += part;
+    else found.push(part);
+    isInWord = true;
+    at += all.length;
+  }
+  return found;
+}
+
+// A command as `words` reads it back.
+export const commandText = command => (command ?? []).map(word => /^[^\s"'\\]+$/.test(word) ? word : `"${word.replace(/["\\]/g, "\\$&")}"`).join(" ");
 
 const inline = value => {
   if (Array.isArray(value)) return `[${value.map(inline).join(", ")}]`;

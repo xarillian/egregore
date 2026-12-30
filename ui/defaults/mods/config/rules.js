@@ -41,7 +41,7 @@ export class Rules {
   open(file) {
     const { v, controls, place } = this.page;
     const { question, answers } = file.rule;
-    const text = (id, value, key, rows, label) => controls.lines(id, { value, rows, grows: 16, live: true, placeholder: label, commit: (next, cx) => { v.setRule(file, key, next.trim()); this.page.changed(cx); } });
+    const text = (id, value, key, rows, label) => controls.lines(id, { value, rows, grows: 16, live: true, placeholder: label, commit: next => { v.setRule(file, key, next.trim()); } });
     return [
       text(`ask-${file.path}`, question, ["instructions"], 4, "Question"),
       ...answers.map(({ name, text: meaning, passes }) => h_flex().w_full().items_start().gap(12)

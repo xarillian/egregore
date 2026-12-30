@@ -22,7 +22,7 @@ export class Documents {
       files.length > 1 ? controls.picks(files.map(file => controls.choice(`doc-${short(file.path)}`, short(file.path), file === shown, () => { ui.doc = file.path; })))
         : div().text_color(t.muted).child(short(shown.path)),
       div().w_full().mt(10).child(controls.lines(`document-${shown.path}`, { value: shown.text, isCode: true, live: true, rows: 20, grows: null, height,
-        commit: (text, cx) => { v.setText(shown.path, text); this.page.changed(cx); } })),
+        commit: text => { v.setText(shown.path, text); } })),
       ...(v.refusal(shown.path) ? [div().mt(6).text_color(t.red_text).child(v.refusal(shown.path))] : []),
     ];
   }

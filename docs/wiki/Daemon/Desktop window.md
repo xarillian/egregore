@@ -63,8 +63,8 @@ The **Config** page edits every setting of this computer and of each project tha
 - The **Workflow** page draws the steps that an issue passes through. A step that is turned off is dashed.
 - Edits collect in a draft that closes with the window. The bar at the bottom counts the changes and lists the lines that each file gains and loses.
 - egregore's own parsers check the draft. A value that they refuse shows the reason, and nothing can be saved until you change it.
-- **Save** writes every changed file, or none when a file changed since the page read it. Comments stay. **Undo** puts back the old files and the draft.
-- **Save** never commits. When a project's files changed, **Commit** commits those files alone and leaves other staged files staged.
+- **Save** writes every changed file, or none when a file changed since the page read it. An instruction file, a list, or a template that someone else changed during your edit cannot be saved over. Comments stay. **Undo** puts back the old files and the draft.
+- **Save** never commits. When a project's files changed, **Commit** commits those files alone and leaves other staged files staged. It leaves out a file that git ignores, and names it.
 
 The space's folder decides its project. A worktree's settings come from its main checkout ([[Project boundary]]). The config of a space on another machine can be read only on that machine.
 

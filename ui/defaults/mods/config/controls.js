@@ -43,7 +43,7 @@ export class Controls {
     if (isOff) return el;
     return el.role("button").tab_index(0).cursor_pointer()
       .when(this.page.byKeyboard, el => el.focus(s => s.bg(this.page.t[GOLD])))
-      .on_click((_e, cx) => this.page.act(act, cx));
+      .on_click((_e, cx) => this.page.press(act, cx));
   }
 
   button(id, label, act, more = {}) {
@@ -104,12 +104,12 @@ export class Controls {
       .on_mouse_down("left", (_e, cx) => {
         // The press closed the open menu already.
         if (this.closedAt?.id === id && Date.now() - this.closedAt.time < 300) return;
-        this.page.act(() => this.open(id, options, value, choose), cx);
+        this.page.press(() => this.open(id, options, value, choose), cx);
       })
       .on_key_down((e, cx) => {
         if (isOpen || !["enter", "space", "down"].includes(e.key)) return;
         cx.stop_propagation();
-        this.page.act(() => this.open(id, options, value, choose), cx);
+        this.page.press(() => this.open(id, options, value, choose), cx);
       })
       .child(div().flex_1().min_w(0).truncate().child(shown)).child(icon("down", 14));
     return Popup.new(`${id}-menu`, trigger).when(isOpen, el => el.content(this.options(options, value)));
@@ -130,7 +130,7 @@ export class Controls {
     const { options, choose } = this.menu;
     this.menu = null;
     this.page.handle.focus();
-    this.page.act(() => choose(options[index][0]), cx);
+    this.page.press(() => choose(options[index][0]), cx);
   }
 
   step(by) {
@@ -226,7 +226,7 @@ export class Controls {
     const { fields, t } = this.page;
     const commit = text => { if (text.trim()) add(text.trim()); };
     return h_flex().w_full().max_w(420).gap(4)
-      .child(this.text(id, { value: "", placeholder: hint ?? "", commit: (text, cx) => this.page.act(() => commit(text), cx), adds: true }, el => el.flex_1().min_w(150)))
+      .child(this.text(id, { value: "", placeholder: hint ?? "", commit, adds: true }, el => el.flex_1().min_w(150)))
       .child(this.press(`${id}-add`, () => {}, { label: `Add to ${name}` }).px(10).h(35).flex().items_center().bg(t.raised).text_color(this.color).hover(s => s.bg(t.hover))
         .on_mouse_down("left", (_e, cx) => fields.submit(id, cx)).child("Add"));
   }
@@ -310,7 +310,7 @@ export class Controls {
       const isUrl = /^https?:\/\//.test(how);
       v.set(place, defined([called, isUrl ? "url" : "command"]), isUrl ? how : words(how));
     };
-    const box = (box, placeholder, width) => this.text(box, { value: "", placeholder, adds: true, commit: (_text, cx) => this.page.act(add, cx) }, el => el.w(width));
+    const box = (box, placeholder, width) => this.text(box, { value: "", placeholder, adds: true, commit: add }, el => el.w(width));
     return v_flex().gap(4).child(h_flex().flex_wrap().gap(4).child(box(name, "Name", 130)).child(box(run, "URL or command", 260))
       .child(this.choice(`${id}-save`, "Add", true, add)).child(this.button(`${id}-cancel`, "Cancel", () => { ui.server = ui.serverError = null; })))
       .when(Boolean(ui.serverError), el => el.child(div().text_color(this.page.t.red_text).child(ui.serverError)));
@@ -362,12 +362,12 @@ export class Controls {
       case "order": return this.ordered(id, row, shown ?? [], set, true);
       case "skills": return this.skills(id, row, shown ?? [], items => set(items.length ? items : null), held);
       case "servers": return this.servers(id, row, shown ?? [], items => set(items.length ? items : null), held);
-      case "cmd": return mono(div().w_full()).child(this.text(id, { value: commandText(shown), placeholder: row.hint, isCode: true, color: this.color, live: true, commit: (text, cx) => { set(text.trim() ? words(text) : null); this.page.changed(cx); } }));
-      case "toml": return this.lines(id, { value: tomlText(shown), isCode: true, live: true, placeholder: "key = \"value\"", commit: (text, cx) => { set(text.trim() ? text : null); this.page.changed(cx); } });
+      case "cmd": return mono(div().w_full()).child(this.text(id, { value: commandText(shown), placeholder: row.hint, isCode: true, color: this.color, live: true, commit: text => { set(text.trim() ? words(text) : null); } }));
+      case "toml": return this.lines(id, { value: tomlText(shown), isCode: true, live: true, placeholder: "key = \"value\"", commit: text => { set(text.trim() ? text : null); } });
       case "go": return h_flex().gap(8).items_center().child(v.value(null, ["decision", "default"]) ?? "Not set").child(this.button(`${id}-go`, "Change in Global", () => this.page.go(null, row.to)));
-      case "named": return this.adder(id, { name: row.name, hint: row.hint, add: name => { v.set(null, row.first(name), row.first(name).at(-1) === "serve" ? [] : ""); } });
+      case "named": return this.adder(id, { name: row.name, hint: row.hint, add: name => { if (!v.names(null, row.key).includes(name)) v.set(null, row.first(name), row.first(name).at(-1) === "serve" ? [] : ""); } });
       case "file": return this.fileLines(id, row);
-      default: return this.text(id, { value: String(shown ?? ""), placeholder: row.hint, color: this.color, live: true, commit: (text, cx) => { set(text.trim() || null); this.page.changed(cx); } });
+      default: return this.text(id, { value: String(shown ?? ""), placeholder: row.hint, color: this.color, live: true, commit: text => { set(text.trim() || null); } });
     }
   }
 
@@ -385,7 +385,7 @@ export class Controls {
   }
 
   heading(text) {
-    return div().mt(26).mb(4).text_size(18).font_semibold().child(text);
+    return div().mt(20).mb(4).text_size(18).font_semibold().child(text);
   }
 
   help(id, text) {
@@ -448,7 +448,7 @@ export class Controls {
     const at = row.on === "computer" ? null : place;
     const setting = v.read(at, row.key, row.inCi);
     const key = dotted(setting.key);
-    const global = at === null ? null : v.place(null)?.settings[`defaults.${dotted(row.key)}`];
+    const global = at === null ? null : v.place(null)?.settings[row.key[0] === "agents" ? dotted(row.key) : `defaults.${dotted(row.key)}`];
     const held = at !== null && row.key[0] === "agents" ? v.value(null, row.key) ?? [] : [];
     return {
       ...setting, id: key, title: `${key}\n${setting.path}`, held: Array.isArray(held) ? held : [],
@@ -469,10 +469,13 @@ export class Controls {
   // A model belongs to one harness, so an entry that changes harness keeps its model only if the new one has it.
   slot(row, value) {
     const { v, models } = this.page;
+    // Once the entry is on the new harness, the menu counts the entry's own model as one of that harness.
+    const offered = row.field === "harness" ? models.of(value) : [];
     v.setSlot(row.slot, row.field, value);
     if (row.field !== "harness") return;
     const slot = v.slots().find(slot => slot.index === row.slot.index);
-    const written = v.entry(v.livePlace(null), ["role_slots", slot.index])?.model ?? null;
-    v.setSlot(slot, "model", written && models.of(value).includes(written) ? written : null);
+    const written = v.entry(v.livePlace(null), ["role_slots", slot.index]);
+    const isKept = written?.model && (written.harness === value || offered.includes(written.model));
+    v.setSlot(slot, "model", isKept ? written.model : null);
   }
 }
