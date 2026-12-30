@@ -1,6 +1,7 @@
 //! Runs `egregore template show` as a subprocess against a project, a worktree of it, and a machine.
 
 use crate::isolated;
+use crate::support::{stderr, stdout};
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,10 +13,6 @@ use egregore_test_support::git::TempRepo;
 /// Prints the template `name` of the checkout at `repo_path`, on a machine whose home is `home`.
 fn show(home: &Path, repo_path: &Path, name: &str) -> io::Result<Output> {
     isolated::egregore(home).args(["template", "show", name, "--repo-path"]).arg(repo_path).output()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn home_of(project: &TempRepo) -> PathBuf {
@@ -35,10 +32,10 @@ fn show_prints_the_template_alone_on_stdout_and_its_source_on_stderr() {
     let machine = show(&home, &project.path, "snag").expect("run egregore");
 
     // Assert
-    assert_eq!(text(&shipped.stdout), SNAG.shipped());
-    assert_eq!(text(&shipped.stderr), "From the template that egregore ships\n");
-    assert_eq!(text(&machine.stdout), "{{summary}}\n");
-    assert!(text(&machine.stderr).ends_with("egregore/templates/snag.md\n"), "{machine:?}");
+    assert_eq!(stdout(&shipped), SNAG.shipped());
+    assert_eq!(stderr(&shipped), "From the template that egregore ships\n");
+    assert_eq!(stdout(&machine), "{{summary}}\n");
+    assert!(stderr(&machine).ends_with("egregore/templates/snag.md\n"), "{machine:?}");
 }
 
 #[test]
@@ -62,7 +59,7 @@ fn a_worktree_gives_its_own_pull_request_template_and_the_main_checkouts_snag_te
         .map(|name| show(&home_of(&project), &project.path.join("wt"), name).expect("run egregore"));
 
     // Assert
-    assert_eq!(shown.map(|output| text(&output.stdout)), ["branch", "main"]);
+    assert_eq!(shown.map(|output| stdout(&output)), ["branch", "main"]);
 }
 
 #[test]
@@ -78,7 +75,7 @@ fn a_subdirectory_gives_the_template_of_its_checkout() {
     let shown = show(&home_of(&project), &project.path.join("src"), "pull-request").expect("run egregore");
 
     // Assert
-    assert_eq!(text(&shown.stdout), "# Ours\n", "{shown:?}");
+    assert_eq!(stdout(&shown), "# Ours\n", "{shown:?}");
 }
 
 #[test]
@@ -94,7 +91,7 @@ fn a_worktree_without_the_manifest_reads_the_template_of_the_forge_that_the_main
     let shown = show(&home_of(&project), &project.path.join("wt"), "pull-request").expect("run egregore");
 
     // Assert
-    assert_eq!(text(&shown.stdout), "# Ours\n", "{shown:?}");
+    assert_eq!(stdout(&shown), "# Ours\n", "{shown:?}");
 }
 
 #[test]
@@ -113,7 +110,7 @@ fn diagnose_names_the_file_that_each_template_comes_from() {
         .expect("run egregore");
 
     // Assert
-    let printed = text(&diagnosed.stdout);
+    let printed = stdout(&diagnosed);
     let line = |check: &str| printed.lines().find(|line| line.contains(check)).unwrap_or_default().to_owned();
     assert!(line("template:pull-request").contains("the template that egregore ships"), "{printed}");
     assert!(line("template:comment-signature").contains("the template that egregore ships"), "{printed}");
@@ -131,6 +128,6 @@ fn an_unknown_name_is_refused_with_the_names_there_are() {
 
     // Assert
     assert!(!refused.status.success());
-    assert!(text(&refused.stderr).contains("pull-request, snag, comment-signature"), "{refused:?}");
+    assert!(stderr(&refused).contains("pull-request, snag, comment-signature"), "{refused:?}");
     assert!(PULL_REQUEST.name() == "pull-request" && refused.stdout.is_empty(), "{refused:?}");
 }

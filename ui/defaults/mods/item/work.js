@@ -29,7 +29,7 @@ const SHORT = {
   held_by_review_triage: "Held by review triage",
   held_by_lints: "Held by the lints",
 };
-const ASKING = ["question", "file_request", "spec_with_operator", "start_with_operator"];
+const ASKING = ["question", "spec_with_operator", "start_with_operator"];
 
 export const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -98,6 +98,9 @@ export function viewShown(views, step, picked, mark) {
 
 // Only the aeon and the operator rule on a spec or answer a question, and the operator goes by the name of their account.
 export const actorOf = (by) => (by === "aeon" ? "aeon" : "operator");
+
+// Who approved the spec that the page shows, or null while nobody has. An issue can have a pull request before that.
+export const approverOf = ({ spec }) => (spec?.ruling?.verdict === "approved" ? actorOf(spec.ruling.by) : null);
 
 // The name of the agent that a change is about, or null when it is about the work itself.
 export const nameIn = (subject) => (subject.includes("/") ? subject.slice(subject.indexOf("/") + 1) : null);

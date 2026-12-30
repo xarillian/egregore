@@ -1,7 +1,7 @@
 //! Runs `egregore snag` as a subprocess to check where each project's snags are filed.
 
 use crate::isolated;
-use crate::support;
+use crate::support::{self, stderr, stdout};
 
 use std::env;
 use std::fs;
@@ -149,10 +149,6 @@ fn read_request(stream: &TcpStream) -> io::Result<String> {
     reader.read_exact(&mut body)?;
     request.push_str(&String::from_utf8_lossy(&body));
     Ok(request)
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 #[test]
@@ -452,10 +448,6 @@ impl TwoProjects {
     fn report(&self, extra: &[&str]) -> io::Result<Output> {
         self.current.report_from_inside(extra)
     }
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn gitlab_manifest(host: &str) -> String {

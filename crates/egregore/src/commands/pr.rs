@@ -109,7 +109,8 @@ fn describe(outcome: &MergeOutcome, commit: &str) -> String {
 fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     let repo_id = RepoId::parse(&args.repo)?;
     let config = ProjectConfig::load_layered(&args.repo_path, &manifest_defaults(None)?)?;
-    let asked = agent_socket().map(|socket| ask_open_pull_requests(&socket)).transpose()?.flatten();
+    let asked =
+        agent_socket().map(|socket| ask_open_pull_requests(&socket, &args.repo, &args.head)).transpose()?.flatten();
     if let Some(archon) = &asked {
         archon.require_room()?;
     }

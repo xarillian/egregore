@@ -2,7 +2,7 @@
 //! `egregore` binary.
 
 use crate::isolated;
-use crate::support::write_stand_in;
+use crate::support::{stderr, stdout, write_stand_in};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -53,9 +53,9 @@ impl Checkout {
     fn git(&self, args: &[&str]) -> io::Result<String> {
         let output = self.command("git").args(args).output()?;
         if !output.status.success() {
-            return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).into_owned()));
+            return Err(io::Error::other(stderr(&output)));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        Ok(stdout(&output).trim().to_owned())
     }
 
     /// Returns the two terminals egregore launches agents in.
@@ -95,10 +95,6 @@ fn git_commit() -> Vec<String> {
 
 fn refusing() -> AttributionCheck {
     AttributionCheck::Installed { egregore_bin: PathBuf::from(EGREGORE) }
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 #[test]
@@ -250,7 +246,7 @@ fn diagnose_names_the_version_of_the_git_that_runs_the_commit_check() {
     let output = checkout.command(EGREGORE).arg("diagnose").output().expect("diagnose runs");
 
     // Assert
-    let printed = String::from_utf8_lossy(&output.stdout);
+    let printed = stdout(&output);
     let line = printed.lines().find(|line| line.contains("git-version")).expect("a git-version line");
     assert!(line.contains(&version), "{line}");
 }
