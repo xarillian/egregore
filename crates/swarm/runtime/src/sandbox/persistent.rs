@@ -25,6 +25,10 @@ const HARNESS_AUTH_READ_ONLY: [&str; 10] = [
     ".config/antigravity",
 ];
 
+/// Directories that `agy` keeps its sign-in, history, and projects in. An environment links to them, and `agy` does not
+/// start when these links lead nowhere.
+const ANTIGRAVITY_STATE: [&str; 2] = [".gemini/antigravity-cli", ".gemini/config/projects"];
+
 /// Host environment variables forwarded into a `--clearenv` sandbox when set.
 const BASE_ENV_ALLOWLIST: [&str; 9] = [
     "HOME",
@@ -156,6 +160,11 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     }
 
     args.mount_at("--bind", &folder.home(), &host.home);
+    // Create these inside the sandbox. An archon can write its home, and a link planted there would send a `mkdir` on the
+    // host elsewhere.
+    for relative in ANTIGRAVITY_STATE {
+        args.at("--dir", &host.home.join(relative));
+    }
     for shared in ["environments", "pi"] {
         args.mount("--ro-bind-try", &host.state_dir.join(shared));
     }

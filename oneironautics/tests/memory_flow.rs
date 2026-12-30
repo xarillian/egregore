@@ -603,6 +603,33 @@ fn a_tool_result_is_stored_with_the_outcome_its_harness_reported() {
 }
 
 #[test]
+fn an_antigravity_transcript_named_through_two_environments_logs_each_event_once() {
+    // Setup
+    let machine = Machine::new("agy-environments").expect("machine");
+    let history = machine.dir.join("antigravity-cli");
+    fs::create_dir_all(&history).expect("history");
+    let said = json!({ "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hello" });
+    fs::write(history.join("transcript.jsonl"), format!("{said}\n")).expect("transcript");
+    let hooks = ["first", "second"].map(|environment| {
+        let dir = machine.dir.join(environment);
+        fs::create_dir_all(&dir).expect("environment");
+        std::os::unix::fs::symlink(&history, dir.join("antigravity-cli")).expect("link");
+        let transcript = dir.join("antigravity-cli/transcript.jsonl");
+        json!({ "conversationId": "agy", "transcriptPath": transcript, "cwd": machine.dir }).to_string()
+    });
+
+    // Execute
+    for payload in &hooks {
+        let ingested = machine.memory(&["ingest", "antigravity"], payload).expect("run memory");
+        assert!(ingested.status.success(), "{}", stderr(&ingested));
+    }
+
+    // Assert
+    let events = machine.query("SELECT content FROM events").expect("query");
+    assert_eq!(events, [json!({ "content": "hello" })]);
+}
+
+#[test]
 fn upgrading_a_version_4_log_keeps_its_dream_notes_and_gives_past_sessions_their_issue() {
     // Setup
     let machine = Machine::new("version-4").expect("machine");
