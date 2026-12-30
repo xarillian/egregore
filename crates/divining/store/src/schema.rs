@@ -350,9 +350,6 @@ fn replace_snoozes(conn: &Connection) -> Result<()> {
          GROUP BY t.id HAVING t.last_activity_at <= MAX(r.created_at);
          DELETE FROM held_answers WHERE json_extract(action_json, '$.reaction') = 'snooze';
          DELETE FROM reactions WHERE kind = 'snooze';
-         -- An empty index spares each later open a scan of the whole log.
-         CREATE INDEX IF NOT EXISTS attention_log_snoozes ON attention_log(kind) WHERE kind = 'thread_snoozed';
-         UPDATE attention_log SET kind = 'reminder_set' WHERE kind = 'thread_snoozed';
          INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 9, 0);",
     )
     .db()?;

@@ -89,13 +89,13 @@ These changes end a reminder that waits for one. They do not end a reminder that
 
 - Someone other than the operator replies.
 - A new version comes: a later spec for the same repository and issue, or a later `file_request` of the same author for one of the same files.
-- The thread starts to block work, which means that it holds an issue in the [[Work state]]. After each pass and each observation, the daemon records in `threads.blocks_work` which open threads do. A thread that already blocked work when the reminder was set ends it only after it has stopped and starts again. A pass that could not read every project in full records nothing.
+- The thread starts to block work, which means that it holds an issue in the [[Work state]]. After each pass and each observation, the daemon records in `threads.blocks_work` which open threads do, and a thread starts to block work when that changes. A thread recorded as blocking when the reminder was set ends it only after it has stopped and starts again. A daemon that polls some of the projects records the threads of the others as not blocking, so their reminders can end when it polls them again. A pass that could not read every project in full records nothing.
 
 A change of rank ends no reminder.
 
 `FeedViewer.hold` sets a reminder at once, and `undo` takes it back during the undo time. The end time is in `reminders`, so a restart keeps it. Nothing runs when it comes: each read of the ranked feed compares it with the clock. The feed still lists a thread with a reminder and says when it ends. The window lists it under **Reminders**, the terminal interface leaves it out, and `egregore divine list --ranked` marks it.
 
-Version 9 of the `divining` schema replaced the `snooze` reaction, which only lowered a thread's rank. A snooze on an open thread became a reminder that waits for a change. A thread with activity after its snooze returned to the feed.
+Version 9 of the `divining` schema replaced the `snooze` reaction, which only lowered a thread's rank. A snooze on an open thread became a reminder that waits for a change. A thread with activity after its snooze returned to the feed. `attention_log` keeps the kind `thread_snoozed`, which reads as `reminder_set`.
 
 ## Ranked feed
 
