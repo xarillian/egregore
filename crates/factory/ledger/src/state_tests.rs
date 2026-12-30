@@ -509,16 +509,19 @@ fn an_issue_closed_and_reopened_keeps_one_row_and_the_newest_update_is_read_from
                FROM issues";
 
     // Execute
-    let before = ledger.issues_read_until(&repo()).expect("nothing read");
-    ledger.observe_issues(&repo(), &[open]).expect("open");
-    ledger.observe_issues(&repo(), &[closed]).expect("closed");
+    let before = ledger.issues_read_until(&repo(), "linear, OPS").expect("nothing read");
+    ledger.observe_issues(&repo(), "linear, OPS", &[open]).expect("open");
+    ledger.observe_issues(&repo(), "linear, OPS", &[closed]).expect("closed");
     let while_closed = column(&ledger, row);
-    ledger.observe_issues(&repo(), &[reopened]).expect("reopened");
-    let read_until = ledger.issues_read_until(&repo()).expect("read until");
-    let of_another = ledger.issues_read_until(&RepoId::parse("acme/other").expect("repo")).expect("other");
+    ledger.observe_issues(&repo(), "linear, OPS", &[reopened]).expect("reopened");
+    let read_until = ledger.issues_read_until(&repo(), "linear, OPS").expect("read until");
+    let of_another =
+        ledger.issues_read_until(&RepoId::parse("acme/other").expect("repo"), "linear, OPS").expect("other");
+    let of_another_team = ledger.issues_read_until(&repo(), "linear, WEB").expect("other team");
 
     // Assert
-    assert_eq!((before, read_until, of_another), (None, Some(T0 + 120), None));
+    assert_eq!((before, read_until), (None, Some(T0 + 120)));
+    assert_eq!((of_another, of_another_team), (None, None));
     let expected = "#42 Load the manifest closed 2026-12-22T20:00:00Z 2026-12-22T20:01:00Z";
     assert_eq!(while_closed, [Some(expected.to_owned())]);
     assert_eq!(column(&ledger, row), [Some("#42 Load it lazily open 2026-12-22T20:00:00Z -".to_owned())]);

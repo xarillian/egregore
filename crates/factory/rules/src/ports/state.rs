@@ -190,20 +190,21 @@ pub trait StateStore {
         at: u64,
     ) -> Result<Vec<Change>>;
 
-    /// Records `issues` as the tracker of `repo` holds them. An issue it recorded before keeps one row.
+    /// Records `issues` as the tracker of `repo` holds them, read from `source`. An issue it recorded before keeps one
+    /// row.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on storage failure, after which nothing was written.
-    fn observe_issues(&self, repo: &RepoId, issues: &[TrackedIssue]) -> Result<()>;
+    fn observe_issues(&self, repo: &RepoId, source: &str, issues: &[TrackedIssue]) -> Result<()>;
 
     /// Returns the newest update time (Unix epoch seconds) among the recorded issues of `repo`, or `None` before the
-    /// first one.
+    /// first one and when the last read had another `source`, whose times say nothing about this one.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
-    fn issues_read_until(&self, repo: &RepoId) -> Result<Option<u64>>;
+    fn issues_read_until(&self, repo: &RepoId, source: &str) -> Result<Option<u64>>;
 
     /// Replaces what waits in `repo`.
     ///

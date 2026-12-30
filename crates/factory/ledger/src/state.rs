@@ -80,18 +80,21 @@ impl StateStore for SqliteLedger {
         })
     }
 
-    fn observe_issues(&self, repo: &RepoId, issues: &[TrackedIssue]) -> Result<()> {
+    fn observe_issues(&self, repo: &RepoId, source: &str, issues: &[TrackedIssue]) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).db()?;
         issues.iter().try_for_each(|issue| record_issue(&tx, repo, issue))?;
+        tx.execute("INSERT OR REPLACE INTO issue_sources (repo, source) VALUES (?1, ?2)", [&repo.to_string(), source])
+            .db()?;
         tx.commit().db()
     }
 
-    fn issues_read_until(&self, repo: &RepoId) -> Result<Option<u64>> {
+    fn issues_read_until(&self, repo: &RepoId, source: &str) -> Result<Option<u64>> {
         let newest: Option<i64> = self
             .conn
             .query_row(
-                "SELECT CAST(strftime('%s', MAX(updated_at)) AS INTEGER) FROM issues WHERE repo = ?1",
-                [repo.to_string()],
+                "SELECT CAST(strftime('%s', MAX(updated_at)) AS INTEGER) FROM issues JOIN issue_sources USING (repo)
+                 WHERE repo = ?1 AND source = ?2",
+                [&repo.to_string(), source],
                 |row| row.get(0),
             )
             .db()?;

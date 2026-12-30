@@ -55,7 +55,7 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 
 `usage_limits` holds one row for each harness and reset time, so two agents on one limit add one row. A report without a reset time adds a row each time. The cooldown end that `default_cooldown_minutes` gives is not a reset time, so it is never stored. An agent that does not start in time adds no row.
 
-Each pass and each observation asks the tracker for the issues updated since the newest `updated_at` in `issues`. The first one reads every issue.
+Each pass and each observation asks the tracker for the issues updated since the newest `updated_at` in `issues`. The first one reads every issue, and so does the first one after the project's tracker, team, or Linear project changes. `issue_sources` holds which of these the last read used.
 
 ## Other factory tables (`ledger` component)
 
