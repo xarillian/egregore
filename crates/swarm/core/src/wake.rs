@@ -1529,6 +1529,20 @@ mod tests {
     }
 
     #[test]
+    fn a_hold_that_only_looks_again_later_gives_no_time_of_a_wake() {
+        // Setup
+        let wakes = [HoldReason::Settling, HoldReason::Paced, HoldReason::HarnessCooling, HoldReason::ModelCooling];
+        let looks_again =
+            [HoldReason::AgentBusy, HoldReason::SlotUnavailable, HoldReason::AtMemoryLimit, HoldReason::AgentWakeLimit];
+
+        // Execute
+        let ends = [wakes, looks_again].map(|reasons| reasons.map(HoldReason::ends_with_a_wake));
+
+        // Assert
+        assert_eq!(ends, [[true; 4], [false; 4]]);
+    }
+
+    #[test]
     fn at_the_memory_limit_a_due_wake_is_held_in_either_slot_mode_and_an_archon_with_nothing_due_sleeps() {
         // Setup
         let holds_slot = test_spec();

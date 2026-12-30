@@ -278,3 +278,35 @@ fn an_archon_file_with_a_name_that_no_archon_can_have_is_refused() {
         assert!(plans.iter().all(|plan| plan.refusals.len() == 1 && plan.files.is_empty()), "{name}");
     }
 }
+
+#[test]
+fn a_removed_archon_that_a_role_slot_still_names_is_the_file_that_is_refused() {
+    // Setup
+    let setup = Setup::new("archon-still-named");
+    let plan = setup.plan(&added(&setup));
+    plan.write(&before(&plan)).expect("writes");
+    let path = machine_archon(&setup, "docs.toml");
+
+    // Execute
+    let plan = setup.plan(&[text(&path, None)]);
+
+    // Assert
+    assert_eq!(plan.refusals.iter().map(|refusal| &refusal.path).collect::<Vec<_>>(), [&path]);
+}
+
+#[test]
+fn an_instruction_file_of_a_project_is_written_after_a_new_archon() {
+    // Setup
+    let setup = Setup::new("archon-and-document");
+    let document = setup.root.join("AGENTS.md");
+    let archon = project_archon(&setup, "docs.toml");
+    let plan = setup.plan(&[text(&document, Some("Be brief.\n")), text(&archon, Some(""))]);
+
+    // Execute
+    let mut files: Vec<_> = plan.files.iter().collect();
+    files.sort_by_key(|file| WriteTurn::of(file));
+
+    // Assert
+    assert_eq!(refusals(&plan), []);
+    assert_eq!(files.iter().map(|file| &file.path).collect::<Vec<_>>(), [&archon, &document]);
+}

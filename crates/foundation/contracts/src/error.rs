@@ -235,4 +235,17 @@ mod tests {
             assert!(err.to_string().starts_with("IPC error: "), "{err}");
         }
     }
+
+    #[test]
+    fn the_reason_of_an_error_is_the_same_for_one_that_stays_in_use() {
+        // Setup
+        let errors = [Error::Config("no such key".to_owned()), Error::Validation("no such archon".to_owned())];
+
+        // Execute
+        let reasons = errors.each_ref().map(Error::reason);
+
+        // Assert
+        assert_eq!(reasons[0], "no such key");
+        assert_eq!(reasons, errors.map(Error::into_reason));
+    }
 }

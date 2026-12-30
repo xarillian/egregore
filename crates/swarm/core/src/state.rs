@@ -591,7 +591,7 @@ pub(crate) mod tests {
     use proptest::prelude::*;
     use proptest::sample::select;
 
-    use super::{InMemorySwarmState, MAX_SESSIONS, PollingMark, ReportedSession};
+    use super::{ArchonAct, InMemorySwarmState, MAX_SESSIONS, PollingMark, ReportedSession};
 
     pub(crate) const POLLING_STATES: [DaemonPollingState; 3] =
         [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
@@ -985,5 +985,67 @@ pub(crate) mod tests {
         // Assert
         assert_eq!(entries, [Some(50), Some(50)]);
         assert_eq!((forgotten, last_entry()), (None, None));
+    }
+
+    fn dismissal(item: &str) -> ArchonAct {
+        ArchonAct::Dismiss { item: item.to_owned() }
+    }
+
+    #[test]
+    fn an_archon_has_one_wake_that_waits_and_any_number_of_other_changes() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let add = |agent: &str, act| state.add_archon_change(agent, act, 9_000, 5_000).expect("state");
+
+        // Execute
+        let ids = [
+            add("herald", dismissal("item-1")),
+            add("herald", ArchonAct::Wake),
+            add("herald", ArchonAct::Wake),
+            add("scribe", ArchonAct::Wake),
+            add("herald", dismissal("item-2")),
+        ];
+
+        // Assert
+        assert_eq!(ids, [Some(1), Some(2), None, Some(3), Some(4)]);
+        let kept = state.archon_changes().expect("state");
+        assert_eq!(
+            kept.iter().map(|change| (change.id, change.agent.as_str())).collect::<Vec<_>>(),
+            [(1, "herald"), (2, "herald"), (3, "scribe"), (4, "herald")]
+        );
+    }
+
+    #[test]
+    fn a_change_of_an_archon_is_taken_once_and_by_its_own_id() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        for item in ["item-1", "item-2"] {
+            state.add_archon_change("herald", dismissal(item), 9_000, 5_000).expect("state");
+        }
+
+        // Execute
+        let taken =
+            [2, 2, 7].map(|id| state.take_archon_change(id).expect("state").map(|(change, act)| (change.id, act)));
+
+        // Assert
+        assert_eq!(taken, [Some((2, dismissal("item-2"))), None, None]);
+        assert_eq!(state.archon_changes().expect("state").len(), 1);
+    }
+
+    #[test]
+    fn a_dropped_dismissal_leaves_every_other_change() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let acts = [ArchonAct::Message { item: "item-1".to_owned() }, dismissal("item-1"), dismissal("item-2")];
+        for act in acts {
+            state.add_archon_change("herald", act, 9_000, 5_000).expect("state");
+        }
+
+        // Execute
+        state.drop_archon_dismissal("item-1").expect("state");
+
+        // Assert
+        let kept = state.archon_changes().expect("state");
+        assert_eq!(kept.iter().map(|change| change.id).collect::<Vec<_>>(), [1, 3]);
     }
 }
