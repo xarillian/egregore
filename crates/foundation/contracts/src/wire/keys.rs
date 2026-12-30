@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 use crate::keys::{
-    KeyChange, KeyChangeKind, KeyLoss, KeyManager, KeyNeed, KeyPage, KeyRow, KeySource, KeyState, Unlocking,
+    KeyChange, KeyChangeKind, KeyLoss, KeyNeed, KeyPage, KeyRow, KeySource, KeyState, PasswordManager, Unlocking,
 };
 use crate::keys_capnp as kc;
 use crate::keys_capnp::key_source::Which;
@@ -72,16 +72,16 @@ fn write_source(mut builder: kc::key_source::Builder<'_>, source: &KeySource) {
     }
 }
 
-impl From<KeyManager> for kc::PasswordManager {
-    fn from(manager: KeyManager) -> Self {
+impl From<PasswordManager> for kc::PasswordManager {
+    fn from(manager: PasswordManager) -> Self {
         match manager {
-            KeyManager::OnePassword => Self::OnePassword,
-            KeyManager::Bitwarden => Self::Bitwarden,
+            PasswordManager::OnePassword => Self::OnePassword,
+            PasswordManager::Bitwarden => Self::Bitwarden,
         }
     }
 }
 
-impl From<kc::PasswordManager> for KeyManager {
+impl From<kc::PasswordManager> for PasswordManager {
     fn from(manager: kc::PasswordManager) -> Self {
         match manager {
             kc::PasswordManager::OnePassword => Self::OnePassword,
@@ -187,8 +187,8 @@ mod properties {
 
     use super::*;
 
-    fn manager() -> impl Strategy<Value = KeyManager> {
-        prop_oneof![Just(KeyManager::OnePassword), Just(KeyManager::Bitwarden)]
+    fn manager() -> impl Strategy<Value = PasswordManager> {
+        prop_oneof![Just(PasswordManager::OnePassword), Just(PasswordManager::Bitwarden)]
     }
 
     fn source() -> impl Strategy<Value = KeySource> {

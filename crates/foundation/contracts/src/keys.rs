@@ -5,12 +5,12 @@ use std::fmt;
 
 /// A program that keeps secrets and asks the operator before it gives one out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyManager {
+pub enum PasswordManager {
     OnePassword,
     Bitwarden,
 }
 
-impl KeyManager {
+impl PasswordManager {
     const ONE_PASSWORD: &str = "1Password";
     const BITWARDEN: &str = "Bitwarden";
 
@@ -24,7 +24,7 @@ impl KeyManager {
     }
 }
 
-impl fmt::Display for KeyManager {
+impl fmt::Display for PasswordManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -38,7 +38,7 @@ pub enum KeySource {
     SecretsFile,
     /// In a password manager, which `secrets.env` names by the reference `text`.
     Reference {
-        manager: KeyManager,
+        manager: PasswordManager,
         text: String,
     },
     Keyring,
@@ -120,7 +120,7 @@ pub struct KeyChange {
 pub struct KeyPage {
     pub rows: Vec<KeyRow>,
     /// The password manager that the daemon's start waits for.
-    pub request: Option<KeyManager>,
+    pub request: Option<PasswordManager>,
     pub change: Option<KeyChange>,
 }
 

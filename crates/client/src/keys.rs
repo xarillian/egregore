@@ -1,7 +1,7 @@
 //! The calls egregore's window makes on `keys.sock`, through [`kc::key_desk::Client`].
 
 use egregore_contracts::error::Result;
-use egregore_contracts::keys::{KeyManager, KeyPage, Password, Unlocking};
+use egregore_contracts::keys::{KeyPage, Password, PasswordManager, Unlocking};
 use egregore_contracts::keys_capnp as kc;
 use egregore_contracts::wire::keys::{read_page, read_unlocking};
 
@@ -58,7 +58,7 @@ pub async fn rpc_undo_key(desk: &kc::key_desk::Client, id: u64) -> Result<()> {
 /// # Errors
 ///
 /// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
-pub async fn rpc_unlock(desk: &kc::key_desk::Client, manager: KeyManager, typed: &Password) -> Result<Unlocking> {
+pub async fn rpc_unlock(desk: &kc::key_desk::Client, manager: PasswordManager, typed: &Password) -> Result<Unlocking> {
     let mut req = desk.unlock_request();
     req.get().set_manager(manager.into());
     req.get().set_password(typed.expose());
@@ -71,7 +71,7 @@ pub async fn rpc_unlock(desk: &kc::key_desk::Client, manager: KeyManager, typed:
 /// # Errors
 ///
 /// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure.
-pub async fn rpc_skip_unlock(desk: &kc::key_desk::Client, manager: KeyManager) -> Result<()> {
+pub async fn rpc_skip_unlock(desk: &kc::key_desk::Client, manager: PasswordManager) -> Result<()> {
     let mut req = desk.skip_request();
     req.get().set_manager(manager.into());
     req.send().promise.await?;

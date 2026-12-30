@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+pub use egregore_contracts::keys::PasswordManager;
+
 use crate::error::{Error, Result};
 
 /// A secret Egregore reads, known by the environment variable that can also hold it.
@@ -79,33 +81,6 @@ impl Secret {
 impl fmt::Display for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
-    }
-}
-
-/// A program that keeps secrets and asks the operator before it gives one out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasswordManager {
-    OnePassword,
-    Bitwarden,
-}
-
-impl PasswordManager {
-    const ONE_PASSWORD: &str = "1Password";
-    const BITWARDEN: &str = "Bitwarden";
-
-    /// Returns the name the operator knows the password manager by.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::OnePassword => Self::ONE_PASSWORD,
-            Self::Bitwarden => Self::BITWARDEN,
-        }
-    }
-}
-
-impl fmt::Display for PasswordManager {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 

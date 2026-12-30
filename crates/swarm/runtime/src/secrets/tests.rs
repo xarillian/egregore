@@ -8,12 +8,13 @@ use std::thread;
 
 use egregore_config::secrets::{Credential, PasswordManager, Secret, SecretsFile};
 use egregore_contracts::error::Error;
+use egregore_contracts::keys::Password;
 use egregore_test_support::write_executable;
 
 use super::broker::{DaemonBuild, Startup, daemon_build, is_serving, request, serve, startup_warnings};
 use super::{
-    Found, Keyring, LockedManager, OpSignIn, Resolved, SecretTools, Terminal, Unread, WhyUnread, locked_managers,
-    look_up, look_up_together, read_secrets_file, resolve_file,
+    Found, Keyring, LockedManager, OpSignIn, Resolved, SecretTools, Terminal, UnlockFailure, Unread, WhyUnread,
+    locked_managers, look_up, look_up_together, read_secrets_file, resolve_file, unlock,
 };
 use crate::build_stamp::BuildStamp;
 
@@ -289,6 +290,154 @@ fn without_a_terminal_no_password_manager_starts_and_each_is_a_failure() {
     );
     assert_eq!(bw_calls(&dir), None);
     assert!(!dir.join("op-runs").exists(), "op never started");
+}
+
+/// A fake `bw` that opens its vault for the text `sesame`, and records what each call was handed: its arguments, its
+/// environment, and what `unlock` read from standard input.
+fn asking_bw(dir: &Path) -> PathBuf {
+    let body = r#"
+cd 'DIR'
+echo "$*" >> bw-calls
+env >> bw-environment
+case "$1" in
+  unlock)
+    cat > bw-typed
+    [ "$(cat bw-typed)" = sesame ] || { echo 'The decryption operation failed' >&2; exit 1; }
+    echo s3 ;;
+  get) [ "$BW_SESSION" = s3 ] || exit 4; echo "pw-$3" ;;
+esac
+"#;
+    script(dir, "bw-asking", &body.replace("DIR", &dir.display().to_string()))
+}
+
+fn forgejo_in_bitwarden() -> SecretsFile {
+    SecretsFile::parse("FORGEJO_TOKEN=bw://forgejo\nRESEND_API_KEY=bw://resend").expect("parses")
+}
+
+/// Unlocks Bitwarden with `typed` and reads the Forgejo token from it.
+fn unlock_forgejo(file: &SecretsFile, bw: PathBuf, dir: &Path, typed: &str) -> Result<Option<String>, UnlockFailure> {
+    let tools = SecretTools { bw, ..tools(dir) };
+    let typed = Password::new(typed.to_owned());
+    unlock(file, PasswordManager::Bitwarden, &[Secret::ForgejoToken], &typed, &tools)
+        .map(|values| values.get(Secret::ForgejoToken).map(str::to_owned))
+}
+
+#[test]
+fn what_the_operator_types_reaches_bitwarden_on_standard_input_and_in_no_argument_or_variable() {
+    // Setup
+    let dir = scratch("typed");
+
+    // Execute
+    let read = unlock_forgejo(&forgejo_in_bitwarden(), asking_bw(&dir), &dir, "sesame");
+
+    // Assert
+    assert_eq!(read, Ok(Some("pw-forgejo".to_owned())));
+    assert_eq!(fs::read_to_string(dir.join("bw-typed")).expect("typed"), "sesame\n");
+    assert_eq!(bw_calls(&dir).as_deref(), Some("unlock --raw\nget password forgejo\nlock\n"));
+    let environment = fs::read_to_string(dir.join("bw-environment")).expect("environment");
+    assert!(!environment.contains("sesame"), "{environment}");
+}
+
+#[test]
+fn a_refused_unlock_is_told_apart_from_a_bitwarden_that_fails_and_neither_quotes_it() {
+    // Setup
+    let dir = scratch("refused");
+    let logged_out = script(&dir, "bw-logged-out", "echo 'You are not logged in.' >&2\nexit 1\n");
+    let repeating = script(&dir, "bw-repeating", "echo \"cannot use $(cat)\" >&2\nexit 1\n");
+
+    // Execute
+    let refused = unlock_forgejo(&forgejo_in_bitwarden(), asking_bw(&dir), &dir, "guess");
+    let logged_out = unlock_forgejo(&forgejo_in_bitwarden(), logged_out, &dir, "sesame");
+    let repeated = unlock_forgejo(&forgejo_in_bitwarden(), repeating, &dir, "sesame");
+    let missing = unlock_forgejo(&forgejo_in_bitwarden(), dir.join("no-bw"), &dir, "sesame");
+
+    // Assert
+    let failed = |reason: &str| Err(UnlockFailure::Failed(reason.to_owned()));
+    assert_eq!(refused, Err(UnlockFailure::Refused));
+    assert_eq!(logged_out, failed("Bitwarden is not logged in; run `bw login` in a terminal"));
+    assert_eq!(repeated, failed("Bitwarden did not unlock; run `bw unlock` in a terminal to see why"));
+    assert!(matches!(missing, Err(UnlockFailure::Failed(reason)) if reason.contains("is not installed")));
+}
+
+#[test]
+fn unlocking_1password_reads_only_its_own_secrets_and_starts_no_bitwarden() {
+    // Setup
+    let dir = scratch("approve");
+    let file = SecretsFile::parse("TYPESAFE_API_KEY=op://Private/Typesafe/credential\nFORGEJO_TOKEN=bw://forgejo")
+        .expect("parses");
+    let wanted = [Secret::TypesafeApiKey, Secret::ForgejoToken];
+    let nothing = Password::new(String::new());
+
+    // Execute
+    let read = unlock(&file, PasswordManager::OnePassword, &wanted, &nothing, &tools(&dir)).expect("reads");
+
+    // Assert
+    assert_eq!(read.get(Secret::TypesafeApiKey), Some("value-credential"));
+    assert_eq!(read.get(Secret::ForgejoToken), None);
+    assert_eq!(bw_calls(&dir), None);
+}
+
+/// Fakes of `secret-tool`, whose arguments the macOS keyring program does not take.
+#[cfg(not(target_os = "macos"))]
+mod keyring {
+    use super::*;
+
+    /// A fake that keeps each entry in a file, and records its arguments.
+    fn fake(dir: &Path) -> Keyring {
+        let body = r#"
+cd 'DIR'
+echo "$*" >> keyring-calls
+for name; do :; done
+case "$1" in
+  store) cat > "entry-$name" ;;
+  lookup) cat "entry-$name" ;;
+  clear) rm -f "entry-$name" ;;
+esac
+"#;
+        Keyring::Program(script(dir, "secret-tool", &body.replace("DIR", &dir.display().to_string())))
+    }
+
+    #[test]
+    fn a_stored_entry_reaches_the_keyring_on_standard_input_and_in_no_argument() {
+        // Setup
+        let dir = scratch("keyring");
+        let keyring = fake(&dir);
+
+        // Execute
+        keyring.store("ENTRY", "kept-text").expect("stores");
+        let stored = keyring.lookup("ENTRY");
+        keyring.remove("ENTRY").expect("removes");
+        let removed = keyring.lookup("ENTRY");
+
+        // Assert
+        assert_eq!((stored.as_deref(), removed), (Some("kept-text"), None));
+        let calls = fs::read_to_string(dir.join("keyring-calls")).expect("calls");
+        assert!(calls.contains("store --label=egregore ENTRY service egregore key ENTRY\n"), "{calls}");
+        assert!(!calls.contains("kept-text"), "{calls}");
+    }
+
+    #[test]
+    fn a_keyring_that_does_not_keep_an_entry_is_an_error_that_never_repeats_it() {
+        // Setup
+        let dir = scratch("keyring-refusing");
+        let locked = "[ \"$1\" = store ] && echo \"no: $(cat)\" >&2\nexit 1\n";
+        let locked = Keyring::Program(script(&dir, "locked", locked));
+        let forgetful = Keyring::Program(script(&dir, "forgetful", "cat > /dev/null\n"));
+
+        // Execute
+        let errors = [&locked, &forgetful, &Keyring::Absent]
+            .map(|keyring| keyring.store("ENTRY", "kept-text").expect_err("not kept").into_reason());
+
+        // Assert
+        assert_eq!(
+            errors,
+            [
+                "the system keyring did not keep ENTRY: no: [REDACTED]",
+                "the system keyring did not keep ENTRY",
+                "this machine has no keyring",
+            ]
+        );
+    }
 }
 
 #[test]
