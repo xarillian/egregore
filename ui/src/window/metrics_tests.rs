@@ -158,14 +158,15 @@ impl<'a> MetricsPage<'a> {
 
     #[track_caller]
     fn save(&mut self) {
+        once_drawn(self.cx, "metrics-editor");
         self.until("the save", |page| {
             // Do not wait for the button to be drawn again: an earlier click can close the editor by then.
             if let Some(button) = drawn(page.cx, "metrics-save") {
                 page.cx.simulate_click(button.center(), gpui::Modifiers::default());
             }
-            drawn(page.cx, "metrics-undo").is_some()
+            // The undo bar does not show that the save is over, because the change before it can still have one.
+            drawn(page.cx, "metrics-editor").is_none()
         });
-        self.hides("metrics-editor");
     }
 
     /// Returns the queries with parameters that the daemon got from the one at `from` on, once there are `count`.
