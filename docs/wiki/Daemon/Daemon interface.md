@@ -11,7 +11,7 @@ Bare `egregore` runs the paused daemon in a terminal of the [[Desktop window]], 
 From its first frame, the interface shows the Bauhaus composition and `[egregore: initializing]`. Each startup step prints one line while it runs and updates that line when it finishes:
 
 1. `config` reads the machine config. The manifests of the projects to poll load after this step, so a broken manifest stops the start before any question about secrets.
-2. `secrets` reads the entries of `secrets.env` that those projects and the enabled features need. When a password manager has to be unlocked and the daemon runs in the [[Desktop window]], the window asks. Otherwise the interface hands the terminal back and asks first, and Enter skips the password manager. See [[Secrets#What the daemon reads]].
+2. `secrets` opens `keys.sock`, on which the window answers for a password manager, and reads the entries of `secrets.env` that those projects and the enabled features need. When a password manager has to be unlocked and the daemon runs in the [[Desktop window]], the window asks. Otherwise the interface hands the terminal back and asks first, and Enter skips the password manager. See [[Secrets#What the daemon reads]].
 3. `projects` connects each project to poll and names them.
 4. `socket` opens the credential socket (`broker.sock`).
 5. `ledger` opens `egregore.db`, initializes the in-memory `swarm` state and mirror store, and starts `DaemonRpcHost` serving `divining.sock`, `swarm.sock`, and `factory.sock`. See [[Capabilities and IPC]].

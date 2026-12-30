@@ -77,7 +77,7 @@ The daemon never asks again by itself. When a config or manifest edit needs a se
 
 Egregore cannot see every use of a credential. For example, a role's MCP server can call `egregore token linear` in a project that needs no Linear secret. If only a password manager keeps that secret, the daemon does not read it, and the agent gets no credential. Set the value in the environment or as a literal in `secrets.env`.
 
-A looping daemon reads `secrets.env` again before each pass, and at once after a change in the window. When a key changed, it connects every project again with the new keys and logs `Reloaded the keys.` A file that it cannot read, or keys that do not work, leave the earlier keys in force. A key that changed in the keyring outside Egregore reaches a waiting project before the next pass, and a connected project after a restart.
+A looping daemon reads `secrets.env` again before each pass, and at once after a change in the window. When a key changed, it connects every project again with the new keys and logs `Reloaded the keys.` A file that it cannot read, or keys that do not work, leave the earlier keys in force. A key that changed in the keyring outside Egregore, or a changed `gh` login, reaches a waiting project before the next pass, and a connected project after a restart.
 
 ## The Keys page
 
@@ -121,7 +121,7 @@ Without `identity`, a machine with `[github_app]` uses `"servitor"`, and any oth
 
 ## The credential socket
 
-The daemon keeps the secrets it read in memory (see [[#What the daemon reads]]). A password manager therefore prompts at most once per daemon start, and never again for a new agent.
+The daemon keeps the secrets it read in memory (see [[#What the daemon reads]]). A password manager therefore prompts at most once as the daemon starts, and never again for a new agent. It asks again when the operator unlocks it or saves a reference on the Keys page.
 
 Once every project is connected or waits for a key, the daemon listens on `$XDG_RUNTIME_DIR/egregore/broker/broker.sock`. Without `XDG_RUNTIME_DIR`, the socket is `~/.cache/egregore/broker/broker.sock`. The socket's directory has mode 700, and the socket has mode 600.
 

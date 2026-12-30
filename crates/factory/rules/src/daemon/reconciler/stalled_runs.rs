@@ -30,7 +30,7 @@ impl Reconciler for StalledRuns {
     }
 }
 
-/// Returns what moves `stalled` on in this pass, or `None` while it waits. `Slots::stall_hold` reports what holds it.
+/// Returns what moves `stalled` on in this pass, or `None` while it waits. `Slots::follow_up_hold` reports what holds it.
 fn advance<'a>(world: &WorldView<'a>, slots: &mut Slots, stalled: &'a StalledRun) -> Option<Intent> {
     let effect = match follow_up(world, stalled)? {
         StallFollowUp::WaitForOperator => return None,
