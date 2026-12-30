@@ -183,7 +183,7 @@ fn the_daemons_log_says_why_a_recorded_snag_has_no_issue() -> TestResult {
     let logged = |project: &str, why: &str| {
         log.lines().any(|line| [project, "file a snag", why].iter().all(|part| line.contains(part)))
     };
-    assert!(logged("acme/app", "403") && logged("acme/other", "templates/snag.md"), "{log}");
+    assert!(logged("[app]", "403") && logged("[other]", "templates/snag.md"), "{log}");
     Ok(())
 }
 
