@@ -1,12 +1,12 @@
 // The page of one issue: its step, what waits for the operator, its spec, the agent's session, and what happened to it.
 // The prop `item` is the issue's id in `work()`. `page.open` shows another issue in the same tab.
 import { View, div } from "gpui-kit";
-import { h_flex, Link, v_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { inbox, setFloatClearance, Terminal, thread, workItem } from "egregore";
-import { checking, nextCommand, props, settings, theme } from "herdr";
-import { AnsweringPage } from "./answering.js";
+import { checking, nextCommand, props, theme } from "herdr";
+import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
 import { historyOf } from "./history.js";
-import { answerBar, authorMark, itemBody, markdown, pressable } from "./item.js";
+import { answerBar, authorMark, COPY_WIDTH, forgeLink, itemBody, markdown, monospace, pressable } from "./item.js";
 import { ageOf } from "./items.js";
 import {
   agentOf, approverOf, capitalized, conditionText, firstCondition, holdOf, lastAgentOf, needsOf, pickMark, placeOf,
@@ -17,23 +17,17 @@ const TICK = 250;
 const NARROW = 900;
 const NARROW_SECTION = 0.8;
 const PADDING = 32;
-const TEXT_WIDTH = 646;
 // The window and the undo bar leave 21 px below a float, and the page wants 10 above its answer bar.
 const EXTRA_FLOAT_GAP = 11;
-// How wide each step is beside the others.
-const STEP_SHARES = [1, 0.8, 0.9, 1.9, 1, 1];
-const ALL_SHARES = STEP_SHARES.reduce((sum, share) => sum + share, 0);
+const ALL_SHARES = STEPS.reduce((sum, { share }) => sum + share, 0);
 const APPROVED_BY = { operator: "Approved by you", aeon: "Approved by the aeon" };
 
-const minuteOf = (time) => Math.floor(time / 60_000);
-const zoomed = (size) => size / (settings().zoom || 1);
-const monospace = () => settings().font_family ?? "JetBrains Mono";
 const infoOf = (id) => thread(id).thread;
 
 // The mark of who acts. The Inbox names an agent by its role.
 const markOf = (t, who) => authorMark(t, who === "agent" ? "servitor" : who);
 
-const forgeLink = (id, url, text) => Link.new(id).href(url).flex_none().cursor_pointer().underline().child(text);
+const pullRequestLink = (id, { url, number }) => forgeLink(id, url, `Pull request #${number}`);
 
 class IssuePage extends AnsweringPage {
   constructor(cx) {
@@ -80,7 +74,7 @@ class IssuePage extends AnsweringPage {
     if (this.items.some(({ thread }) => !needs.some(({ id }) => id === thread.id))) this.pauseAnswers(this.now);
     this.items = needs.map((listed) => this.itemOf(listed));
     this.followQuestions(this.now);
-    this.needs = specAndQuestions(needs, this.held, infoOf);
+    this.needs = specAndQuestions(this.items);
     this.mark = pickMark(this.item, needs);
     this.views = viewsOf(this.item, this.needs);
     this.shown = viewShown(this.views, this.item.step, this.picked, this.mark);
@@ -89,8 +83,7 @@ class IssuePage extends AnsweringPage {
   // The thread that the shown view answers.
   get asked() {
     const { spec, questions: [question] } = this.needs;
-    const wanted = { spec, question }[this.shown];
-    return this.items.find(({ thread }) => thread.id === wanted?.id) ?? null;
+    return { spec, question }[this.shown] ?? null;
   }
 
   pick(view, cx) {
@@ -138,15 +131,15 @@ class IssuePage extends AnsweringPage {
         .child(markOf(t, first.waits_on))
         .child(div().min_w(0).when(first.waits_on === "operator", (el) => el.text_color(t.red_text)).child(conditionText(first)))))
       .child(url ? forgeLink("item-issue", url, `Issue ${issue}`) : div().child(`Issue ${issue}`))
-      .when(Boolean(pull_request), (el) => el.child(forgeLink("item-pull-request", pull_request.url, `Pull request #${pull_request.number}`)))
+      .when(Boolean(pull_request), (el) => el.child(pullRequestLink("item-pull-request", pull_request)))
       .when(name !== "egregore", (el) => el.child(name));
   }
 
   steps(t) {
     const now = placeOf(this.item.step);
     return h_flex().id("item-steps").w_full().items_start().mt(20).gap(4).text_size(14).line_height(1.2)
-      .children(STEPS.map(({ step, name }, at) => div().id(`item-step-${step}`).min_w(0).flex_shrink(1)
-        .w(`${(100 * STEP_SHARES[at]) / ALL_SHARES}%`).pt(5).border_t(6)
+      .children(STEPS.map(({ step, name, share }, at) => div().id(`item-step-${step}`).min_w(0).flex_shrink(1)
+        .w(`${(100 * share) / ALL_SHARES}%`).pt(5).border_t(6)
         .border_color(at < now ? t.solid : at === now ? t.yellow : t.border)
         .text_color(at === now ? t.foreground : t.muted)
         .when(at === now, (el) => el.font_semibold())
@@ -203,9 +196,9 @@ class IssuePage extends AnsweringPage {
 
   review() {
     const { pull_request } = this.item;
-    return this.text("review", [v_flex().id("item-review").w_full().max_w(TEXT_WIDTH).gap(10).items_start()
+    return this.text("review", [v_flex().id("item-review").w_full().max_w(COPY_WIDTH).gap(10).items_start()
       .child(capitalized(holdOf(this.item).reason))
-      .when(Boolean(pull_request), (el) => el.child(forgeLink("item-review-link", pull_request.url, `Pull request #${pull_request.number}`)))]);
+      .when(Boolean(pull_request), (el) => el.child(pullRequestLink("item-review-link", pull_request)))]);
   }
 
   approval(t) {
@@ -221,7 +214,7 @@ class IssuePage extends AnsweringPage {
     const pages = this.pages.get(this.item.project) ?? new Map();
     return this.text(`spec-${asked?.thread.id ?? ""}`, [
       h_flex().id("item-revision").w_full().items_center().gap(8).text_size(14).text_color(t.muted).children(about),
-      ...(asked ? itemBody(t, asked, this) : [div().id("item-spec").w_full().max_w(TEXT_WIDTH).mt(14).text_size(16).child(markdown("item-spec-text", spec.text, pages))]),
+      ...(asked ? itemBody(t, asked, this) : [div().id("item-spec").w_full().max_w(COPY_WIDTH).mt(14).text_size(16).child(markdown("item-spec-text", spec.text, pages))]),
     ]);
   }
 
@@ -268,11 +261,13 @@ class IssuePage extends AnsweringPage {
   }
 
   visit(t, { name, took, entries }, at) {
+    const rows = entries.map((entry) => this.entry(t, entry));
+    if (!name) return rows;
     const heading = h_flex().w_full().justify_between().gap(12).mt(18).mb(4).pt(5).border_t(5)
       .border_color(at === 0 ? t.yellow : t.solid)
-      .child(div().font_semibold().child(name ?? ""))
-      .child(div().text_color(t.muted).child(ageOf(0, took ?? 0)));
-    return [...(name ? [heading] : []), ...entries.map((entry) => this.entry(t, entry))];
+      .child(div().font_semibold().child(name))
+      .child(div().text_color(t.muted).child(ageOf(0, took)));
+    return [heading, ...rows];
   }
 
   history(t) {
@@ -299,19 +294,10 @@ class IssuePage extends AnsweringPage {
     return this.unlisted ? [this.quiet(t, "egregore does not list this issue.")] : [];
   }
 
-  error(t) {
-    return div().id("item-error").w_full().flex_none().px(PADDING).py(10).border_b(1).border_color(t.border)
-      .text_color(t.red_text).child(this.failure);
-  }
-
   render(cx) {
     this.now = Date.now();
     this.read();
-    if (!checking()) cx.spawn(async (cx) => {
-      // A task starts during the draw, which can neither focus nor ask for another draw.
-      await cx.sleep(0);
-      this.afterDraw(cx);
-    });
+    this.followDraw(cx);
     const t = theme();
     return v_flex().id("item").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4)
       .track_focus(this.handle)
@@ -325,7 +311,7 @@ class IssuePage extends AnsweringPage {
         this.height = zoomed(height);
         cx.notify();
       })
-      .when(Boolean(this.failure), (el) => el.child(this.error(t)))
+      .when(Boolean(this.failure), (el) => el.child(this.errorBar(t, "item-error")))
       .children(this.content(t));
   }
 }

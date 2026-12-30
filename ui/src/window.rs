@@ -428,6 +428,11 @@ const SWAP: &str = "#swap";
 /// Between the slot of a mod and the id of a terminal it draws (`<slot>#terminal:<id>`).
 const EMBEDDED: &str = "#terminal:";
 
+/// Returns the slot of the terminal that the element `id` draws in the mod of `slot`.
+fn embedded_slot(slot: &str, id: &str) -> String {
+    format!("{slot}{EMBEDDED}{id}")
+}
+
 /// Returns the pane or block that the terminal slot `block` is drawn in.
 fn holder_of(block: &str) -> &str {
     let embedded = || block.split_once(EMBEDDED).map(|(slot, _)| slot);
@@ -447,17 +452,6 @@ fn out_of_memory(error: &anyhow::Error) -> bool {
         let message = cause.to_string();
         message.contains("out of memory") || message.contains("Allocation failed while creating object")
     })
-}
-
-/// A terminal that a mod draws inside its own view.
-struct EmbeddedSlot {
-    /// Its slot among the window's terminals.
-    term: String,
-    /// The slot of the mod.
-    holder: String,
-    /// The id of the element that draws it.
-    id: String,
-    address: String,
 }
 
 struct Copy {
@@ -1634,36 +1628,32 @@ impl AppWindow {
                 }
             }
         }
-        terms.extend(self.embedded_slots(&mods).map(|slot| (slot.term, slot.address)));
+        terms.extend(self.embedded_terms(&mods));
         mods.extend(self.count_copies());
         (terms, mods)
     }
 
-    /// Returns the terminals that the copies in `mods` draw inside their views.
-    fn embedded_slots<'a>(&'a self, mods: &'a [(String, Instance)]) -> impl Iterator<Item = EmbeddedSlot> + 'a {
+    /// Returns the slot and address of each terminal that the copies in `mods` draw inside their views.
+    fn embedded_terms<'a>(&'a self, mods: &'a [(String, Instance)]) -> impl Iterator<Item = (String, String)> + 'a {
         let copies = mods
             .iter()
             .filter_map(|(slot, inst)| Some((slot, self.copies.get(slot).filter(|copy| copy.inst == *inst)?.id)));
         copies.flat_map(|(slot, copy)| {
-            mods::embedded_terminals(copy).into_iter().map(move |(id, address)| EmbeddedSlot {
-                term: format!("{slot}{EMBEDDED}{id}"),
-                holder: slot.clone(),
-                id,
-                address,
-            })
+            mods::embedded_terminals(copy).into_iter().map(move |(id, address)| (embedded_slot(slot, &id), address))
         })
     }
 
     /// Gives each mod the views of the terminals it draws, and draws a mod again that had not all of them.
     fn show_embedded(&self, cx: &mut Context<Self>) {
-        let (_, mods) = self.visible();
-        for EmbeddedSlot { term, holder, id, .. } in self.embedded_slots(&mods) {
-            let (Some(term), Some(copy)) = (self.terms.get(&term), self.copies.get(&holder)) else { continue };
-            if mods::set_embedded_view(copy.id, &id, &term.view)
-                && let Some(root) = &copy.root
-            {
-                let content = root.read(cx).content().entity_id();
-                App::notify(cx, content);
+        for (slot, copy) in &self.copies {
+            for (id, _) in mods::embedded_terminals(copy.id) {
+                if let Some(term) = self.terms.get(&embedded_slot(slot, &id))
+                    && mods::set_embedded_view(copy.id, &id, &term.view)
+                    && let Some(root) = &copy.root
+                {
+                    let content = root.read(cx).content().entity_id();
+                    App::notify(cx, content);
+                }
             }
         }
     }
@@ -6258,7 +6248,7 @@ impl AppWindow {
         let copy = self.copies.get(slot);
         // A mod's cached view does not build its terminals again in each frame that they are on screen.
         for (id, _) in copy.map(|copy| mods::embedded_terminals(copy.id)).unwrap_or_default() {
-            if let Some(term) = self.terms.get(&format!("{slot}{EMBEDDED}{id}")) {
+            if let Some(term) = self.terms.get(&embedded_slot(slot, &id)) {
                 term.view.read(cx).mark_shown();
             }
         }

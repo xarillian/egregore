@@ -706,6 +706,13 @@ impl TerminalView {
         frames
     }
 
+    /// Returns what was typed, out of what a program behind the terminal is sent.
+    #[cfg(test)]
+    pub(crate) fn typed_input(frames: impl Iterator<Item = (u32, u8, Vec<u8>)>) -> String {
+        let sent = frames.filter(|(channel, kind, _)| (*channel, *kind) == (7, crate::hc::DATA));
+        String::from_utf8(sent.flat_map(|(_, _, bytes)| bytes).collect()).unwrap()
+    }
+
     #[cfg(test)]
     pub(crate) fn ingest_test_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         assert!(self.ingest([Stream::Data(bytes.to_vec())], cx));

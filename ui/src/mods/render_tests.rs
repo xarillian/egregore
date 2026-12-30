@@ -230,6 +230,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
             Ok(to_host(&json!({ "running": true, "error": null, "thread": thread })))
         })
         .function("work", move |_| Ok(to_host(&json!({ "running": true, "error": null, "issues": [issue] }))))
+        .function("workItem", |_| Ok(to_host(&json!({ "running": true, "error": null, "item": null }))))
+        .component("Terminal", super::embedded_terminals::terminal_component(0))
         .function("mergedPullRequests", |_| {
             Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))
         })

@@ -5,8 +5,8 @@ import { h_flex, ScrollHandle, v_flex } from "gpui-base";
 import {
   inbox, mergedPullRequests, react, recordEngagement, removeReaction, setFloatClearance, setPageCount, waitingAnswers,
 } from "egregore";
-import { checking, focused, nextCommand, panes, props, settings, theme, window } from "herdr";
-import { AnsweringPage } from "./answering.js";
+import { checking, focused, nextCommand, panes, props, theme, window } from "herdr";
+import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
 import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, itemPage } from "./item.js";
@@ -24,9 +24,6 @@ const LIST_HEIGHT = 230;
 const ONE_ROW_BAR = 60;
 // The window and the undo bar leave 21 px below a float, and the page wants 10 above its answer bar.
 const EXTRA_FLOAT_GAP = 11;
-
-const minuteOf = (time) => Math.floor(time / 60_000);
-const zoomed = (size) => size / (settings().zoom || 1);
 
 class PageCount {
   constructor() {
@@ -324,7 +321,7 @@ class InboxPage extends AnsweringPage {
     const item = this.item;
     const content = item
       ? itemPage(t, item, this)
-      : historyPage(t, this.merged, { empty: this.order.length === 0 && !this.failure, narrow: this.narrow, now: this.now });
+      : historyPage(t, this.merged, this, { empty: this.order.length === 0 && !this.failure });
     return v_flex().relative().flex_1().min_w(0).min_h(0)
       .child(div().id("inbox-item").w_full().flex_1().min_h(0).child(v_flex().id("inbox-scroll").size_full()
         .overflow_y_scrollbar().mode("hover").track_scroll(this.itemScroll)
@@ -347,11 +344,6 @@ class InboxPage extends AnsweringPage {
         .children(listRows(t, this.items, this)));
   }
 
-  error(t) {
-    return div().id("inbox-error").w_full().flex_none().px(this.narrow ? 20 : 32).py(10).border_b(1).border_color(t.border)
-      .text_color(t.red_text).child(this.failure);
-  }
-
   render(cx) {
     this.now = Date.now();
     this.read();
@@ -359,11 +351,7 @@ class InboxPage extends AnsweringPage {
       this.revealRow = false;
       this.listScroll.scroll_to_item(this.order.indexOf(this.current));
     }
-    if (!checking()) cx.spawn(async (cx) => {
-      // A task starts during the draw, which can neither focus nor ask for another draw.
-      await cx.sleep(0);
-      this.afterDraw(cx);
-    });
+    this.followDraw(cx);
     const t = theme();
     const body = this.narrow ? v_flex() : h_flex().items_stretch();
     return v_flex().id("inbox").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4)
@@ -373,7 +361,7 @@ class InboxPage extends AnsweringPage {
         this.width = zoomed(width);
         cx.notify();
       })
-      .when(Boolean(this.failure), (el) => el.child(this.error(t)))
+      .when(Boolean(this.failure), (el) => el.child(this.errorBar(t, "inbox-error")))
       .when(this.ready, (el) => el.child(body.w_full().flex_1().min_h(0).child(this.feed(t)).child(this.list(t))));
   }
 }

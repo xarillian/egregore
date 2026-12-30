@@ -438,9 +438,7 @@ fn page_terminal_keys(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("b");
 
     // Assert
-    let typed: Vec<u8> =
-        frames.filter(|(_, kind, _)| *kind == crate::hc::DATA).flat_map(|(_, _, bytes)| bytes).collect();
-    assert_eq!(String::from_utf8(typed).unwrap(), "ab");
+    assert_eq!(super::TerminalView::typed_input(frames), "ab");
     cx.update(|window, cx| {
         assert!(term.read(cx).on_screen_this_frame());
         assert!(term.read(cx).owns_keyboard_focus(window, cx));
