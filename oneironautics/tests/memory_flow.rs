@@ -9,6 +9,7 @@ use std::{env, fs, iter};
 
 use egregore_test_support::{checkout_commit, write_executable};
 use oneironautics::log::open_log;
+use oneironautics::usage::{RoleOutput, role_output_since};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -32,6 +33,25 @@ const OLDER_LOG_SQL: &str = "
     INSERT INTO notes VALUES (7, 'proj', 'an old note', '2026-12-02T12:00:00Z', NULL);
     INSERT INTO note_sources VALUES (7, 42);
     INSERT INTO pins VALUES (7, '2026-12-02T12:00:00Z', NULL);";
+
+/// A version 4 log: dream notes, and sessions and events without the columns version 5 adds.
+const VERSION_4_LOG_SQL: &str = "
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, harness TEXT NOT NULL, project TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT, role TEXT, parent_session_id TEXT, started_at TEXT, ended_at TEXT);
+    CREATE TABLE events (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, tool TEXT, call_id TEXT, content TEXT NOT NULL, UNIQUE (session_id, seq));
+    CREATE TABLE dreams (id INTEGER PRIMARY KEY, session_id TEXT, started_at TEXT NOT NULL, ended_at TEXT);
+    CREATE TABLE notes (id INTEGER PRIMARY KEY, dream_id INTEGER NOT NULL REFERENCES dreams(id), note TEXT NOT NULL, written_at TEXT NOT NULL);
+    CREATE TABLE note_sources (note_id INTEGER NOT NULL REFERENCES notes(id), event_id INTEGER NOT NULL REFERENCES events(id), PRIMARY KEY (note_id, event_id));
+    CREATE TABLE schema_migrations (component TEXT NOT NULL, version INTEGER NOT NULL, applied_at TEXT, PRIMARY KEY (component, version));
+    INSERT INTO schema_migrations (component, version) VALUES ('oneironautics', 4);
+    INSERT INTO sessions (id, harness, project, cwd) VALUES
+      ('s1', 'claude', '/repo', '/repo/.agents/worktrees/issue-607'),
+      ('s2', 'claude', '/repo', '/repo/.agents/worktrees/issue-607/crates'),
+      ('s3', 'claude', '/repo', '/repo/.agents/worktrees/slop-audit'),
+      ('s4', 'claude', '/repo', '/repo');
+    INSERT INTO events VALUES (1, 's1', 0, '2026-12-01T10:00:00Z', 'tool_result', 'Bash', 'c1', 'ok');
+    INSERT INTO dreams VALUES (1, NULL, '2026-12-02T12:00:00Z', '2026-12-02T12:01:00Z');
+    INSERT INTO notes VALUES (7, 1, 'a dream note', '2026-12-02T12:00:00Z');
+    INSERT INTO note_sources VALUES (7, 1);";
 
 /// A home for one test: a database, a transcript directory, and a scanner that finds no secrets.
 struct Machine {
@@ -73,7 +93,14 @@ impl Machine {
             .env_remove("XDG_STATE_HOME")
             .env_remove("ONEIRONAUTICS_DB")
             .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("PI_SESSION_ID");
+            .env_remove("PI_SESSION_ID")
+            // What marks a session's issue and origin, which the terminal running these tests may have set.
+            .env_remove("EGREGORE_ISSUE")
+            .env_remove("EGREGORE_ARCHON")
+            .env_remove("EGREGORE_BOARD_SOCKET")
+            .env_remove("EGREGORE_WINDOW")
+            .env_remove("TERM_PROGRAM")
+            .env_remove("HC_TERMINAL_ID");
         Ok(command)
     }
 
@@ -361,7 +388,7 @@ fn upgrading_an_older_log_keeps_its_events_drops_thinking_and_notes_and_saves_a_
         Vec::<Value>::new()
     );
 
-    let copy = Connection::open(machine.dir.join("insights/memory.db.before-v4")).expect("open the copy");
+    let copy = Connection::open(machine.dir.join("insights/memory.db.before-v5")).expect("open the copy");
     let saved: (i64, i64) = copy
         .query_row("SELECT (SELECT COUNT(*) FROM events), (SELECT COUNT(*) FROM notes)", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -398,10 +425,201 @@ fn processes_that_open_an_older_log_together_all_succeed_and_leave_one_whole_cop
         .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains("before"))
         .collect();
-    assert_eq!(copies, ["memory.db.before-v4"]);
-    let copy = Connection::open(machine.dir.join("insights/memory.db.before-v4")).expect("open the copy");
+    assert_eq!(copies, ["memory.db.before-v5"]);
+    let copy = Connection::open(machine.dir.join("insights/memory.db.before-v5")).expect("open the copy");
     let thinking: i64 = copy
         .query_row("SELECT COUNT(*) FROM events WHERE kind = 'thinking'", [], |r| r.get(0))
         .expect("the copy predates the upgrade");
     assert_eq!(thinking, 1);
+}
+
+#[test]
+fn a_session_launched_for_an_issue_is_logged_with_its_issue_origin_and_start_time() {
+    // Setup
+    let machine = Machine::new("launched").expect("machine");
+    let payload = machine.transcript("s1", &[said("user", &json!("hello"))]).expect("transcript");
+    let mut context = machine.command().expect("command");
+    context.arg("--db").arg(machine.db()).args(["context", "claude"]);
+    context.env("EGREGORE_ISSUE", "#632").env("EGREGORE_BOARD_SOCKET", "/run/fxbg.sock");
+
+    // Execute
+    let started = machine.run(&mut context, &payload).expect("run memory");
+
+    // Assert
+    assert!(started.status.success());
+    let sessions =
+        machine.query("SELECT issue, origin, started_at IS NOT NULL AS stamped FROM sessions").expect("query");
+    assert_eq!(sessions, [json!({ "issue": "#632", "origin": "egregore", "stamped": 1 })]);
+    assert_eq!(machine.hook_errors(), "");
+}
+
+#[test]
+fn an_archons_session_gets_its_role_and_the_tokens_of_its_subagent() {
+    // Setup
+    let machine = Machine::new("archon").expect("machine");
+    let wrote = |id: &str, output_tokens: u64| {
+        let message = json!({ "id": id, "model": "m", "role": "assistant", "content": "done",
+                              "usage": { "input_tokens": 1, "output_tokens": output_tokens } });
+        json!({ "type": "assistant", "timestamp": "2026-12-04T10:00:02Z", "message": message })
+    };
+    let payload =
+        machine.transcript("s1", &[said("user", &json!("a mail arrived")), wrote("m1", 40)]).expect("transcript");
+    let subagents = machine.dir.join("s1/subagents");
+    fs::create_dir_all(&subagents).expect("subagents");
+    let lines = [said("user", &json!("look it up")), wrote("m2", 2)].map(|line| format!("{line}\n")).concat();
+    fs::write(subagents.join("agent-a1.jsonl"), lines).expect("subagent transcript");
+    let mut ingest = machine.command().expect("command");
+    ingest.arg("--db").arg(machine.db()).args(["ingest", "claude"]).env("EGREGORE_ARCHON", "herald");
+
+    // Execute
+    let ingested = machine.run(&mut ingest, &payload).expect("run memory");
+    let since = |at: &str| role_output_since(&open_log(&machine.db()).expect("log"), at).expect("output");
+
+    // Assert
+    assert!(ingested.status.success(), "{}", stderr(&ingested));
+    let herald = RoleOutput { harness: "claude".to_owned(), role: "archon:herald".to_owned(), output_tokens: 42 };
+    assert_eq!(since("2026-12-04T10:00:00Z"), [herald]);
+    assert_eq!(since("2026-12-05T10:00:00Z"), []);
+    assert_eq!(machine.hook_errors(), "");
+}
+
+#[test]
+fn a_start_hook_that_runs_after_a_sessions_first_events_leaves_the_time_of_the_first() {
+    // Setup
+    let machine = Machine::new("resumed").expect("machine");
+    let payload = machine.transcript("s1", &[said("user", &json!("hello"))]).expect("transcript");
+    let started = machine.memory(&["context", "claude"], &payload).expect("run memory");
+
+    // Execute
+    let ingested = machine.memory(&["ingest", "claude"], &payload).expect("run memory");
+
+    // Assert
+    assert!(started.status.success() && ingested.status.success());
+    let sessions = machine.query("SELECT started_at FROM sessions").expect("query");
+    assert_eq!(sessions, [json!({ "started_at": "2026-12-04T10:00:01Z" })]);
+}
+
+#[test]
+fn a_session_in_an_issue_worktree_outside_egregore_gets_the_issue_and_the_outside_origin() {
+    // Setup
+    let machine = Machine::new("outside").expect("machine");
+    let worktree = machine.dir.join("worktrees/issue-607");
+    fs::create_dir_all(&worktree).expect("worktree");
+    let payload = machine.transcript("s1", &[said("user", &json!("hello"))]).expect("transcript");
+    let mut payload: Value = serde_json::from_str(&payload).expect("payload");
+    payload["cwd"] = json!(worktree);
+
+    // Execute
+    let ingested = machine.memory(&["ingest", "claude"], &payload.to_string()).expect("run memory");
+
+    // Assert
+    assert!(ingested.status.success(), "{}", stderr(&ingested));
+    let sessions = machine.query("SELECT issue, origin, started_at FROM sessions").expect("query");
+    assert_eq!(sessions, [json!({ "issue": "#607", "origin": "outside", "started_at": "2026-12-04T10:00:01Z" })]);
+}
+
+#[test]
+fn a_tool_result_is_stored_with_the_outcome_its_harness_reported() {
+    // Setup
+    let machine = Machine::new("outcome").expect("machine");
+    let claude_result = |content: &str, is_error: Option<bool>| {
+        let mut block = json!({ "type": "tool_result", "tool_use_id": content, "content": content });
+        if let Some(is_error) = is_error {
+            block["is_error"] = json!(is_error);
+        }
+        said("user", &json!([block]))
+    };
+    let claude = [
+        claude_result("claude failed", Some(true)),
+        claude_result("claude said no error", Some(false)),
+        claude_result("claude said nothing", None),
+    ];
+    let pi_result = |content: &str, is_error: Option<bool>| {
+        let mut message = json!({ "role": "toolResult", "content": content });
+        if let Some(is_error) = is_error {
+            message["isError"] = json!(is_error);
+        }
+        json!({ "type": "message", "timestamp": "2026-12-04T10:00:01Z", "message": message })
+    };
+    let pi = [
+        pi_result("pi failed", Some(true)),
+        pi_result("pi succeeded", Some(false)),
+        pi_result("pi said nothing", None),
+    ];
+    let step = |index: u64, content: &str, status: &str, exit_code: Option<i64>| {
+        let mut step = json!({ "step_index": index, "source": "MODEL", "type": "RUN_COMMAND", "status": status,
+                               "content": content });
+        if let Some(exit_code) = exit_code {
+            step["exit_code"] = json!(exit_code);
+        }
+        step
+    };
+    let antigravity = [
+        step(1, "agy errored", "ERROR", None),
+        step(2, "agy was invalid", "INVALID", None),
+        step(3, "agy exited with 2", "DONE", Some(2)),
+        step(4, "agy finished", "DONE", Some(0)),
+        step(5, "agy is running", "RUNNING", None),
+        step(6, "agy was cancelled", "CANCELED", None),
+    ];
+    let antigravity_path = machine.dir.join("agy.jsonl");
+    let lines: String = antigravity.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(&antigravity_path, lines).expect("transcript");
+    let antigravity_hook =
+        json!({ "conversationId": "agy", "transcriptPath": antigravity_path, "cwd": machine.dir }).to_string();
+    let hooks = [
+        ("claude", machine.transcript("claude", &claude).expect("transcript")),
+        ("pi", machine.transcript("pi", &pi).expect("transcript")),
+        ("antigravity", antigravity_hook),
+    ];
+
+    // Execute
+    for (harness, payload) in &hooks {
+        let ingested = machine.memory(&["ingest", harness], payload).expect("run memory");
+        assert!(ingested.status.success(), "{}", stderr(&ingested));
+    }
+
+    // Assert
+    let outcomes = machine.query("SELECT content, outcome FROM events ORDER BY id LIMIT 20").expect("query");
+    let row = |content: &str, outcome: Option<&str>| json!({ "content": content, "outcome": outcome });
+    let (ok, failed) = (Some("succeeded"), Some("failed"));
+    assert_eq!(
+        outcomes,
+        [
+            row("claude failed", failed),
+            row("claude said no error", ok),
+            row("claude said nothing", ok),
+            row("pi failed", failed),
+            row("pi succeeded", ok),
+            row("pi said nothing", None),
+            row("agy errored", failed),
+            row("agy was invalid", failed),
+            row("agy exited with 2", failed),
+            row("agy finished", ok),
+            row("agy is running", None),
+            row("agy was cancelled", None),
+        ]
+    );
+}
+
+#[test]
+fn upgrading_a_version_4_log_keeps_its_dream_notes_and_gives_past_sessions_their_issue() {
+    // Setup
+    let machine = Machine::new("version-4").expect("machine");
+    let older = Connection::open(machine.db()).expect("older log");
+    older.execute_batch(VERSION_4_LOG_SQL).expect("version 4");
+    drop(older);
+
+    // Execute
+    drop(open_log(&machine.db()).expect("upgrade"));
+
+    // Assert
+    let notes = machine.query("SELECT note, event_id FROM notes JOIN note_sources ON note_id = id").expect("query");
+    assert_eq!(notes, [json!({ "note": "a dream note", "event_id": 1 })]);
+    let sessions = machine.query("SELECT id, issue, origin, started_at FROM sessions ORDER BY id").expect("query");
+    let past = |id: &str, issue: Option<&str>| json!({ "id": id, "issue": issue, "origin": null, "started_at": null });
+    assert_eq!(sessions, [past("s1", Some("#607")), past("s2", Some("#607")), past("s3", None), past("s4", None)]);
+    let outcomes = machine.query("SELECT outcome FROM events").expect("query");
+    assert_eq!(outcomes, [json!({ "outcome": null })]);
+    assert!(machine.dir.join("insights/memory.db.before-v5").exists());
 }

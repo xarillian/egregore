@@ -1,0 +1,380 @@
+//! Works out which secrets the polled projects and the enabled features need, and what stops working without each.
+
+use std::fmt;
+
+use egregore_factory_rules::config::{ClassifierBackendKind, ForgeKind, ReviewRuns, SnagTarget, TrackerKind};
+use egregore_factory_rules::daemon::{DaemonConfig, Identity};
+use egregore_factory_rules::decision::{DecisionChoice, choose_decision_model};
+use egregore_factory_rules::error::Result;
+use egregore_factory_rules::secrets::Secret;
+
+use crate::credentials::{github_secrets, linear_secrets, missing_secret};
+use crate::wiring::{LoadedProject, digest_addresses};
+
+/// A secret that a polled project or an enabled feature needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SecretNeed {
+    pub(crate) secret: Secret,
+    /// The project or feature that needs the secret, as a clause: `acme/widgets is on Forgejo`.
+    pub(crate) reason: String,
+    pub(crate) without: Without,
+}
+
+/// What stops working without a secret. Displays as a clause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Without {
+    NoStart,
+    GhLoginOrNoStart,
+    GhLoginOrNoSnags,
+    NoSnags,
+    NoTriage,
+    NoDigest,
+}
+
+impl Without {
+    /// Returns whether egregore runs without the secret, and nothing else can stand in for it.
+    const fn is_worth_a_warning(self) -> bool {
+        match self {
+            Self::NoSnags | Self::NoTriage | Self::NoDigest => true,
+            Self::NoStart | Self::GhLoginOrNoStart | Self::GhLoginOrNoSnags => false,
+        }
+    }
+}
+
+impl fmt::Display for Without {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoStart => "egregore does not start",
+            Self::GhLoginOrNoStart => "egregore uses the `gh` login, and does not start if there is none",
+            Self::GhLoginOrNoSnags => "its agents' snags are not filed unless `gh` is logged in",
+            Self::NoSnags => "its agents' snags are not filed",
+            Self::NoTriage => "its triage will fail",
+            Self::NoDigest => "no digest is emailed",
+        })
+    }
+}
+
+/// Returns each secret that `projects` and the features `daemon_cfg` enables need, once per project or feature.
+pub(crate) fn needed_secrets(daemon_cfg: &DaemonConfig, projects: &[LoadedProject]) -> Vec<SecretNeed> {
+    let mut needs = Vec::new();
+    // A digest goes out only at its hour.
+    if daemon_cfg.digest.enabled
+        && daemon_cfg.digest.hour.is_some()
+        && digest_addresses(Some(daemon_cfg), None, None).0.is_some()
+    {
+        needs.push(SecretNeed {
+            secret: Secret::ResendApiKey,
+            reason: "[digest] has a recipient".to_owned(),
+            without: Without::NoDigest,
+        });
+    }
+    for project in projects {
+        needs.extend(project_needs(daemon_cfg, project));
+    }
+    needs
+}
+
+/// Returns each secret that `project` needs, once.
+pub(crate) fn project_needs(daemon_cfg: &DaemonConfig, project: &LoadedProject) -> Vec<SecretNeed> {
+    ProjectNeeds::of(project, daemon_cfg).needs
+}
+
+/// The secrets one project needs, each for the first reason found.
+struct ProjectNeeds<'p> {
+    project: &'p LoadedProject,
+    identity: Identity,
+    needs: Vec<SecretNeed>,
+}
+
+impl<'p> ProjectNeeds<'p> {
+    fn of(project: &'p LoadedProject, daemon_cfg: &DaemonConfig) -> Self {
+        let mut needs = Self { project, identity: daemon_cfg.identity(), needs: Vec::new() };
+        needs.add_forge();
+        needs.add_tracker();
+        needs.add_snags();
+        if triages_in_daemon(project) && decides_with_jev(daemon_cfg, project) {
+            needs.add(&[Secret::TypesafeApiKey], "triages with Jev", Without::NoTriage);
+        }
+        needs
+    }
+
+    fn add_forge(&mut self) {
+        match self.project.config.forge.kind {
+            ForgeKind::GitHub => self.add(github_secrets(self.identity), "is on GitHub", Without::GhLoginOrNoStart),
+            ForgeKind::GitLab => self.add(&[Secret::GitLabToken], "is on GitLab", Without::NoStart),
+            ForgeKind::Forgejo => self.add(&[Secret::ForgejoToken], "is on Forgejo", Without::NoStart),
+        }
+    }
+
+    fn add_tracker(&mut self) {
+        match self.project.config.tracker.kind {
+            TrackerKind::GitHub => self.add(github_secrets(self.identity), "is on GitHub", Without::GhLoginOrNoStart),
+            TrackerKind::GitLab => self.add(&[Secret::GitLabToken], "is on GitLab", Without::NoStart),
+            TrackerKind::Linear => self.add(linear_secrets(self.identity), "tracks issues in Linear", Without::NoStart),
+            TrackerKind::Forgejo => self.add(&[Secret::ForgejoToken], "is on Forgejo", Without::NoStart),
+        }
+    }
+
+    fn add_snags(&mut self) {
+        match self.project.config.snags.target {
+            // The project's tracker already needs its secret, and the ledger needs none.
+            SnagTarget::Tracker | SnagTarget::Ledger => {}
+            SnagTarget::GitHub(_) => {
+                self.add(github_secrets(self.identity), "files snags on GitHub", Without::GhLoginOrNoSnags)
+            }
+            SnagTarget::Linear { .. } => {
+                self.add(linear_secrets(self.identity), "files snags in Linear", Without::NoSnags)
+            }
+        }
+    }
+
+    fn add(&mut self, secrets: &[Secret], does: &str, without: Without) {
+        for &secret in secrets {
+            if self.needs.iter().all(|need| need.secret != secret) {
+                self.needs.push(SecretNeed { secret, reason: format!("{} {does}", self.project.repo), without });
+            }
+        }
+    }
+}
+
+fn triages_in_daemon(project: &LoadedProject) -> bool {
+    project.config.tracker.kind.triages_at_pickup() || project.config.review.runs == ReviewRuns::Daemon
+}
+
+fn decides_with_jev(daemon_cfg: &DaemonConfig, project: &LoadedProject) -> bool {
+    let choice = choose_decision_model(None, &project.config.classifier, daemon_cfg.decision.as_ref());
+    matches!(choice, Ok(DecisionChoice::Classifier(classifier)) if classifier.backend == ClassifierBackendKind::Jev)
+}
+
+/// Returns a warning for each of `needs` that egregore starts without but `look_up` cannot get, naming what goes
+/// without it. These secrets are optional, so the operator sets only the ones their machine uses.
+pub(crate) fn unset_optional_secrets(
+    needs: &[SecretNeed],
+    look_up: impl Fn(Secret) -> Result<Option<String>>,
+) -> Vec<String> {
+    needs
+        .iter()
+        .filter(|need| need.without.is_worth_a_warning())
+        .filter_map(|SecretNeed { secret, reason, without }| match look_up(*secret) {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(format!("{reason}, but {without}: {}", missing_secret(*secret))),
+            Err(err) => Some(format!("{reason}, but {without}: {err}")),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use egregore_factory_rules::config::ProjectConfig;
+    use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::error::{Error, Result};
+    use egregore_factory_rules::ports::RepoId;
+    use egregore_factory_rules::secrets::Secret;
+
+    use super::{needed_secrets, unset_optional_secrets};
+    use crate::wiring::LoadedProject;
+
+    const SERVITOR: &str = "identity = \"servitor\"\n";
+    const NO_JEV: &str = "\n[classifier]\nbackend = \"harness\"\n";
+
+    fn machine(toml: &str) -> DaemonConfig {
+        DaemonConfig::parse(toml).expect("machine config parses")
+    }
+
+    fn project(manifest: &str) -> LoadedProject {
+        LoadedProject {
+            repo: RepoId::parse("acme/widgets").expect("repo"),
+            path: PathBuf::from("/tmp/widgets"),
+            config: ProjectConfig::parse(&format!("default_branch = \"main\"\n{manifest}")).expect("manifest parses"),
+        }
+    }
+
+    fn only(held: &'static [Secret]) -> impl Fn(Secret) -> Result<Option<String>> {
+        move |secret| Ok(held.contains(&secret).then(|| "value".to_owned()))
+    }
+
+    /// Returns each need of a project with `manifest`, which does not triage with Jev, as `NAME: reason; without`.
+    fn needs_of(cfg: &DaemonConfig, manifest: &str) -> Vec<String> {
+        needed_secrets(cfg, &[project(&format!("{manifest}{NO_JEV}"))])
+            .into_iter()
+            .map(|need| format!("{}: {}; {}", need.secret, need.reason, need.without))
+            .collect()
+    }
+
+    #[test]
+    fn a_github_project_needs_only_the_github_token_and_only_as_the_operator() {
+        // Execute
+        let operator = needs_of(&machine(""), "");
+        let servitor = needs_of(&machine(SERVITOR), "");
+
+        // Assert
+        assert_eq!(
+            operator,
+            ["GH_TOKEN: acme/widgets is on GitHub; egregore uses the `gh` login, and does not start if there is \
+                 none"]
+        );
+        assert_eq!(servitor, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_project_on_gitlab_or_forgejo_needs_that_hosts_token_once_under_either_identity() {
+        for identity in ["", SERVITOR] {
+            for (kind, need) in [
+                ("gitlab", "GITLAB_TOKEN: acme/widgets is on GitLab; egregore does not start"),
+                ("forgejo", "FORGEJO_TOKEN: acme/widgets is on Forgejo; egregore does not start"),
+            ] {
+                // Setup
+                let manifest = format!(
+                    "[forge]\nkind = \"{kind}\"\nhost = \"https://git.example.com\"\n[tracker]\nkind = \"{kind}\"\n"
+                );
+
+                // Execute
+                let needs = needs_of(&machine(identity), &manifest);
+
+                // Assert
+                assert_eq!(needs, [need], "{identity}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_linear_tracker_and_linear_snags_need_the_secrets_of_the_identity() {
+        // Setup
+        let forge = "[forge]\nkind = \"gitlab\"\n";
+        let tracker = format!("{forge}[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n");
+        let snags = format!("{forge}[tracker]\nkind = \"gitlab\"\n[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\n");
+
+        // Execute
+        let [tracked, tracked_as_servitor, filed, filed_as_servitor] =
+            [("", &tracker), (SERVITOR, &tracker), ("", &snags), (SERVITOR, &snags)]
+                .map(|(identity, manifest)| needs_of(&machine(identity), manifest).split_off(1));
+
+        // Assert
+        assert_eq!(tracked, ["LINEAR_API_KEY: acme/widgets tracks issues in Linear; egregore does not start"]);
+        assert_eq!(
+            tracked_as_servitor,
+            [
+                "LINEAR_CLIENT_ID: acme/widgets tracks issues in Linear; egregore does not start",
+                "LINEAR_CLIENT_SECRET: acme/widgets tracks issues in Linear; egregore does not start",
+            ]
+        );
+        assert_eq!(filed, ["LINEAR_API_KEY: acme/widgets files snags in Linear; its agents' snags are not filed"]);
+        assert_eq!(
+            filed_as_servitor,
+            [
+                "LINEAR_CLIENT_ID: acme/widgets files snags in Linear; its agents' snags are not filed",
+                "LINEAR_CLIENT_SECRET: acme/widgets files snags in Linear; its agents' snags are not filed",
+            ]
+        );
+    }
+
+    #[test]
+    fn snags_on_github_need_the_operators_token_and_none_as_the_servitor() {
+        // Setup
+        let manifest = "[forge]\nkind = \"gitlab\"\n[tracker]\nkind = \"gitlab\"\n[snags]\ntarget = \"github\"\n\
+                        repo = \"acme/snags\"\n";
+
+        // Execute
+        let operator = needs_of(&machine(""), manifest).split_off(1);
+        let servitor = needs_of(&machine(SERVITOR), manifest).split_off(1);
+
+        // Assert
+        assert_eq!(
+            operator,
+            ["GH_TOKEN: acme/widgets files snags on GitHub; its agents' snags are not filed unless `gh` is logged in"]
+        );
+        assert_eq!(servitor, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_digest_needs_the_resend_key_only_when_enabled_with_a_recipient_and_an_hour() {
+        // Setup
+        let sent = "[digest]\nhour = 7\nto = \"me@example.com\"\n";
+        let unsent = [
+            "[digest]\nto = \"me@example.com\"\n",
+            "[digest]\nhour = 7\n",
+            "[digest]\nenabled = false\nhour = 7\nto = \"me@example.com\"\n",
+        ];
+
+        // Execute
+        let needed = needed_secrets(&machine(sent), &[]);
+        let unneeded = unsent.map(|digest| needed_secrets(&machine(digest), &[]));
+
+        // Assert
+        assert_eq!(needed.iter().map(|need| need.secret).collect::<Vec<_>>(), [Secret::ResendApiKey]);
+        assert!(unneeded.iter().all(Vec::is_empty), "{unneeded:?}");
+    }
+
+    #[test]
+    fn a_feature_the_machine_does_not_use_needs_no_secret() {
+        // Setup
+        let needs = needed_secrets(&machine(""), &[project(NO_JEV)]);
+
+        // Execute
+        let warnings = unset_optional_secrets(&needs, only(&[]));
+
+        // Assert
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn each_configured_feature_without_its_secret_is_named_in_one_warning() {
+        // Setup
+        let needs = needed_secrets(&machine("[digest]\nhour = 7\nto = \"me@example.com\"\n"), &[project("")]);
+
+        // Execute
+        let warnings = unset_optional_secrets(&needs, only(&[]));
+
+        // Assert
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("[digest] has a recipient, but no digest is emailed: RESEND_API_KEY is not set"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[1]
+                .starts_with("acme/widgets triages with Jev, but its triage will fail: TYPESAFE_API_KEY is not set"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn jevs_key_is_needed_only_for_the_triage_that_the_daemon_runs() {
+        // Setup
+        let linear = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
+        let gitlab = "[tracker]\nkind = \"gitlab\"\n";
+        let asks_for_the_key = |forge: &str, tracker: &str, runs: &str| {
+            let manifest = format!("[forge]\nkind = \"{forge}\"\n{tracker}[review]\nruns = \"{runs}\"\n");
+            let needs = needed_secrets(&machine(""), &[project(&manifest)]);
+            needs.iter().any(|need| need.secret == Secret::TypesafeApiKey)
+        };
+
+        // Execute
+        let review_in_ci = [asks_for_the_key("gitlab", gitlab, "ci"), asks_for_the_key("github", linear, "ci")];
+        let review_in_daemon =
+            [asks_for_the_key("gitlab", gitlab, "daemon"), asks_for_the_key("github", linear, "daemon")];
+        let issues_at_pickup = asks_for_the_key("github", "", "ci");
+
+        // Assert
+        assert_eq!(review_in_ci, [false, false]);
+        assert_eq!(review_in_daemon, [true, true]);
+        assert!(issues_at_pickup, "the daemon triages the issues of a GitHub tracker");
+    }
+
+    #[test]
+    fn a_secret_that_cannot_be_read_is_a_warning_too() {
+        // Setup
+        let needs = needed_secrets(&machine("[digest]\nhour = 7\nto = \"me@example.com\"\n"), &[]);
+
+        // Execute
+        let warnings = unset_optional_secrets(&needs, |_| Err(Error::Config("the keyring is locked".to_owned())));
+
+        // Assert
+        assert_eq!(
+            warnings,
+            ["[digest] has a recipient, but no digest is emailed: Configuration error: the keyring is locked"]
+        );
+    }
+}

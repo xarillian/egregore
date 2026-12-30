@@ -13,16 +13,25 @@ tags: [egregore/commands]
 |---|---|
 | `runs` | One row for each agent run, with its work, stage, state, and how it ended |
 | `pull_requests` | Each factory pull request's head, CI, review triage, and state |
-| `waits` | Work that cannot start or go on yet, why, and since when |
+| `waits` | Each thing that work waits for, who it waits on, since when, and until when if known |
 | `faults` | Calls that failed, how often, and when each worked again |
-| `changes` | Every change to the tables above, and every other daemon action on agent work, oldest first |
+| `changes` | Every change to the four tables above, and every other daemon action on agent work, oldest first |
+| `issue_steps` | Each issue's last recorded step, who it waits on, and since when. A closed issue keeps its row |
+| `step_changes` | Each change of step, oldest first |
+| `usage_limits` | Each usage limit a harness reported, with its reset time if it gave one |
 | `questions` | Questions servitors asked the aeon, and their answers |
 | `open_approvals` | Approvals the operator has not ruled on |
 
-The first five tables hold times as UTC text, and the last two as epoch seconds. For example, this statement lists the live agents:
+`questions` and `open_approvals` hold times as epoch seconds, and the other tables as UTC text. [[SQLite ledger]] describes the empty values in `step_changes` and `usage_limits`. For example, this statement lists the live agents:
 
 ```sh
 egregore state "SELECT agent, issue, stage, state FROM runs WHERE ended_at IS NULL"
+```
+
+To list what waits on the operator, select by `waits_on`:
+
+```sh
+egregore state "SELECT repo, work, reason FROM waits WHERE waits_on = 'operator'"
 ```
 
 `egregore state --new` prints the changes since the reader's last `--new`, one line each, in the form the daemon log uses. The aeon and the operator each have their own place, so neither consumes the other's changes. A servitor's sandbox does not show it `egregore.db`, so servitors cannot run this command.
@@ -33,3 +42,4 @@ egregore state "SELECT agent, issue, stage, state FROM runs WHERE ended_at IS NU
 - [[Daemon log and console]]
 - [[Aeon]]
 - [[status]]
+- [[Work state]]

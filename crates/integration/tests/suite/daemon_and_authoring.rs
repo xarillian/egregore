@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::support::shipped_body_rules;
 use crate::support::{
     ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time,
     lint_deps_without_model, linted_repo_with_change, logged_messages, no_fallback, stamped_lines,
@@ -17,16 +18,20 @@ use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
+use egregore_factory_rules::hooks::BodyRules;
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, LaunchOutcome, NamedTab,
+    AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, KeepAwake, LaunchOutcome, NamedTab,
     PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
+use egregore_factory_rules::templates::{PULL_REQUEST, TemplateScope};
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::daemon::{
     DaemonDeps, PassContext, ProjectHandle, WaitOptions, WakeReason, run_once, run_pass, update_sleep_inhibitor,
     wait_for_next_pass,
 };
 use egregore_factory_workflows::lint::LintDeps;
+use egregore_harness_core::HarnessKind;
 use egregore_swarm_runtime::git::LocalGit;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
@@ -44,12 +49,14 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     );
 
     let checkout = TempRepo::new("create-pr").expect("checkout without lints");
+    let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
     let git = LocalGit::default();
     let lints = lint_deps_without_model(&git);
 
     let bad = create_pr(
         &forge,
         &checkout.path,
+        &config,
         &PullRequestDraft {
             title: "Bad PR".into(),
             body: "No issue link and an em dash \u{2014} oops".into(),
@@ -58,22 +65,21 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
         },
         &lints,
         None,
+        &shipped_body_rules(ModelAttribution::Refused),
     );
     assert!(bad.is_err());
     assert!(github_server.requests().is_empty());
 
     let fingerprint = Fingerprint::parse("fxbg-3f9a2c").expect("fingerprint");
-    let ok = create_pr(
-        &forge,
-        &checkout.path,
-        &PullRequestDraft {
+    let ok = create_pr(&forge, &checkout.path, &config, &PullRequestDraft {
             title: "Good PR".into(),
-            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         },
         &lints,
         Some(&fingerprint),
+        &shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("opens valid PR");
     assert_eq!(ok.pull_request.number, 9);
@@ -88,6 +94,157 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
 }
 
 #[test]
+fn create_pr_requires_the_headings_of_the_projects_template_and_no_others_before_it_calls_the_forge() {
+    // Setup
+    let github_server =
+        MockServer::start(|_| (201, r#"{"number":9,"html_url":"https://github.com/acme/app/pull/9"}"#.to_owned()))
+            .expect("mock");
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("acme/app").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let checkout = TempRepo::new("create-pr-template").expect("checkout");
+    checkout.write(".github/PULL_REQUEST_TEMPLATE.md", "# Why\n\n# Rollout\n").expect("template");
+    let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
+    let scope = TemplateScope {
+        checkout: checkout.path.clone(),
+        main_checkout: checkout.path.clone(),
+        forge: config.forge.kind,
+        machine_dir: None,
+    };
+    let rules =
+        BodyRules { template: PULL_REQUEST.find(&scope).expect("template"), attribution: ModelAttribution::Refused };
+    let git = LocalGit::default();
+    let open = |body: &str| {
+        let draft = PullRequestDraft {
+            title: "Add a feature".into(),
+            body: body.into(),
+            head_branch: "egregore/9-feature".into(),
+            base_branch: "main".into(),
+        };
+        create_pr(&forge, &checkout.path, &config, &draft, &lint_deps_without_model(&git), None, &rules)
+    };
+
+    // Execute
+    let refused = open("Closes #9\n\n# Why\nIt was slow.\n");
+    let calls_when_refused = github_server.requests().len();
+    let opened = open("Closes #9\n\n# Rollout\nAt once.\n\n# Why\nIt was slow.\n");
+
+    // Assert
+    let reason = refused.expect_err("no Rollout heading").to_string();
+    assert!(reason.contains("`Rollout`") && reason.contains(".github/PULL_REQUEST_TEMPLATE.md"), "{reason}");
+    assert_eq!(calls_when_refused, 0);
+    assert_eq!(opened.expect("opens without a Reversion heading").pull_request.number, 9);
+}
+
+#[test]
+fn create_pr_marks_the_body_only_while_model_attribution_is_allowed() {
+    // Setup
+    let github_server =
+        MockServer::github(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+            .expect("mock");
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let checkout = TempRepo::new("create-pr-attribution").expect("checkout without lints");
+    let git = LocalGit::default();
+    let lints = lint_deps_without_model(&git);
+    let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
+    let fingerprint = Fingerprint::parse("fxbg-3f9a2c").expect("fingerprint");
+    let body = "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n";
+    let typed = format!("{body}\n<!-- egregore:model-attribution allowed -->\n");
+    let open = |body: &str, attribution| {
+        let draft = PullRequestDraft {
+            title: "Good PR".into(),
+            body: body.to_owned(),
+            head_branch: "egregore/9-feature".into(),
+            base_branch: "main".into(),
+        };
+        create_pr(&forge, &checkout.path, &config, &draft, &lints, Some(&fingerprint), &shipped_body_rules(attribution))
+            .expect("opens")
+    };
+
+    // Execute
+    open(body, ModelAttribution::Allowed);
+    open(&typed, ModelAttribution::Refused);
+
+    // Assert
+    let sent: Vec<String> = github_server
+        .requests()
+        .iter()
+        .map(|request| {
+            let sent: serde_json::Value = serde_json::from_str(&request.body).expect("json body");
+            sent["body"].as_str().expect("body").to_owned()
+        })
+        .collect();
+    let [allowed, refused] = sent.as_slice() else { panic!("expected two pull requests, got {}", sent.len()) };
+    let marked = "\n\n<!-- egregore:model-attribution allowed -->\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->";
+    assert!(allowed.ends_with(marked), "{allowed}");
+    assert!(!refused.contains("model-attribution"), "{refused}");
+    assert!(refused.ends_with("\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->"), "{refused}");
+}
+
+#[test]
+fn create_pr_with_self_review_off_opens_the_pull_request_as_given_without_a_notice() {
+    // Setup
+    let github_server =
+        MockServer::github(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+            .expect("mock");
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let checkout = TempRepo::new("create-pr-self-review-off").expect("checkout without lints");
+    let git = LocalGit::default();
+    let config = ProjectConfig::parse("[review]\nself = false\n").expect("manifest");
+    let body = "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n";
+    let draft = PullRequestDraft {
+        title: "Good PR".into(),
+        body: body.to_owned(),
+        head_branch: "egregore/9-feature".into(),
+        base_branch: "main".into(),
+    };
+
+    // Execute
+    let lints = lint_deps_without_model(&git);
+    let opened = create_pr(
+        &forge,
+        &checkout.path,
+        &config,
+        &draft,
+        &lints,
+        None,
+        &shipped_body_rules(ModelAttribution::Refused),
+    );
+
+    // Assert
+    assert_eq!(opened.expect("opens").notice, None);
+    let requests = github_server.requests();
+    let sent: serde_json::Value = serde_json::from_str(&requests[0].body).expect("json body");
+    assert_eq!(sent["body"], body);
+}
+
+#[test]
+fn every_supported_harness_has_default_self_review_steps() {
+    // Setup
+    let passes = ProjectConfig::parse("").expect("empty manifest").review.passes;
+
+    // Execute
+    let without_steps: Vec<&str> =
+        HarnessKind::ALL.map(HarnessKind::as_str).into_iter().filter(|name| passes.of(name).is_empty()).collect();
+
+    // Assert
+    assert!(without_steps.is_empty(), "{without_steps:?}");
+}
+
+#[test]
 fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
     let github_server =
         MockServer::github(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
@@ -99,21 +256,20 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
         "tok",
     );
     let checkout = linted_repo_with_change("create-pr-lint").expect("linted checkout");
+    let config = ProjectConfig::load_or_default(&checkout.path).expect("manifest");
     let model = FixedModel::answering("comments", "restates", 0.9, "clean");
     let connect =
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
 
-    let opened = create_pr(
-        &forge,
-        &checkout.path,
-        &PullRequestDraft {
+    let opened = create_pr(&forge, &checkout.path, &config, &PullRequestDraft {
             title: "Good PR".into(),
-            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         },
         &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback },
         None,
+        &shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("lints never refuse");
 
@@ -181,11 +337,11 @@ esac
         }
         match (req.method.as_str(), req.path.as_str()) {
         // Default branch CI checks
-        ("GET", "/repos/xarillian/green/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/xarillian/green/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
-        ("GET", "/repos/xarillian/red/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/xarillian/red/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.com/xarillian/red/actions/runs/7", "conclusion": "failure", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -331,6 +487,8 @@ default_effort = "high"
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     let mut clock = [1_700_000_000, 1_700_000_004].into_iter();
@@ -372,6 +530,14 @@ default_effort = "high"
         "{runs}"
     );
 
+    // Without an aeon, each launch carries the self-review steps of its own harness.
+    assert!(daemon_cfg.aeon.is_none());
+    let in_words = ["- Remove duplicated and unneeded code from the change.", "- Review the change for bugs."];
+    assert!(launches[0].contains("- `/code-review medium`"), "{runs}");
+    assert!(!in_words.iter().any(|step| launches[0].contains(step)), "{runs}");
+    assert!(in_words.iter().all(|step| launches[1].contains(step)), "{runs}");
+    assert!(!launches[1].contains("/code-review"), "{runs}");
+
     // Cooldown persisted in daemon runtime state for claude
     use egregore_contracts::SwarmRuntimeState;
     assert!(test_swarm.is_harness_in_cooldown("claude", 1_700_000_100).expect("cooldown"));
@@ -399,6 +565,7 @@ default_effort = "high"
             "#11/lgbp-2 implement: working (antigravity gemini-4-neon high) [green]",
             "#11 stage: In progress [green]",
             "#10 wait: blocked by #99 [green]",
+            "#12 wait: it is not ready for pickup at stage under-specified [green]",
         ]
     );
 
@@ -569,7 +736,7 @@ fn linear_pass(
 
     let github_server = MockServer::github(|req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/billing/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/billing/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/3", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -631,6 +798,8 @@ fn linear_pass(
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?;
@@ -796,6 +965,8 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     let error = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())
@@ -815,23 +986,36 @@ fn sleep_inhibitor_tracks_active_runs_and_releases_child_process() {
     assert!(!inhibitor.is_active());
 
     // Zero active runs leaves sleep uninhibited.
-    update_sleep_inhibitor(&mut inhibitor, 0).expect("release when idle");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 0).expect("release when idle");
     assert!(!inhibitor.is_active());
 
     // Active run spawns inhibitor process and holds it across subsequent ticks.
-    update_sleep_inhibitor(&mut inhibitor, 2).expect("acquire on active runs");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 2).expect("acquire on active runs");
     assert!(inhibitor.is_active());
-    update_sleep_inhibitor(&mut inhibitor, 1).expect("keep holding while still busy");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 1).expect("keep holding while still busy");
     assert!(inhibitor.is_active());
 
     // Zero active runs terminates and reaps the inhibitor subprocess.
-    update_sleep_inhibitor(&mut inhibitor, 0).expect("release once finished");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 0).expect("release once finished");
     assert!(!inhibitor.is_active());
 
     // Drop also releases an active inhibitor without panicking.
-    update_sleep_inhibitor(&mut inhibitor, 1).expect("re-acquire");
+    update_sleep_inhibitor(&mut inhibitor, KeepAwake::Computer, 1).expect("re-acquire");
     assert!(inhibitor.is_active());
     drop(inhibitor);
+}
+
+#[test]
+fn keep_awake_off_starts_no_inhibitor_while_a_run_is_active() {
+    // Setup
+    let mut inhibitor = SystemSleepInhibitor::with_command(vec!["/no/such/inhibitor".to_owned()]);
+
+    // Execute
+    let updated = update_sleep_inhibitor(&mut inhibitor, KeepAwake::Off, 1);
+
+    // Assert
+    assert!(updated.is_ok(), "{updated:?}");
+    assert!(!inhibitor.is_active());
 }
 
 struct MockWaitLauncher {
@@ -870,6 +1054,10 @@ impl HarnessLauncher for MockWaitLauncher {
 
     fn kill_and_remove(&self, _address: &str) -> Result<()> {
         Ok(())
+    }
+
+    fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+        Ok(None)
     }
 
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
@@ -911,7 +1099,7 @@ fn wait_for_next_pass_wakes_on_slot_freed_and_releases_inhibitor() {
     let swarm = egregore_swarm_core::InMemorySwarmState::new();
     let launcher = MockWaitLauncher::new(vec![vec![active_terminal()], Vec::new()]);
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
-    inhibitor.acquire("active").expect("acquire");
+    inhibitor.acquire(KeepAwake::Computer, "active").expect("acquire");
     let mut sleeps = Vec::new();
     let mut failures: Vec<&str> = Vec::new();
 
@@ -1057,7 +1245,7 @@ fn wait_for_next_pass_goes_on_after_a_failed_step_and_wakes_on_slot_freed() {
     let swarm = egregore_swarm_core::InMemorySwarmState::new();
     let launcher = MockWaitLauncher { fail_on_call: Some(0), ..MockWaitLauncher::new(vec![Vec::new()]) };
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
-    inhibitor.acquire("active").expect("acquire");
+    inhibitor.acquire(KeepAwake::Computer, "active").expect("acquire");
     let mut sleeps = Vec::new();
     let mut failures: Vec<(&str, String)> = Vec::new();
 

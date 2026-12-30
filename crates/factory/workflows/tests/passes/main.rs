@@ -1,8 +1,12 @@
 //! Daemon passes and spec reviews over a factory whose tracker, forge, terminals, and worktrees live in memory.
 
+mod ci_repair_delay;
 mod conflict;
 mod daemon_loop;
 mod daemon_pass;
+mod factory_status;
+mod lints;
+mod review_triage;
 mod spec_reviews_pending;
 mod spec_stage;
 mod spec_store;

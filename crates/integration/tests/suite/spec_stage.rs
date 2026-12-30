@@ -12,8 +12,9 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::{LinearStates, ProjectConfig};
+use egregore_factory_rules::config::{LinearStates, ProjectConfig, SpecApproval};
 use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SpecReview, SpecStore as _};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
@@ -62,11 +63,12 @@ fn submit_twice_then_block(
     let specs = MemorySpecStore::new();
     let logs = TempRepo::new("spec-log")?;
     let log = daemon_log_in(&logs.path)?;
-    let desk = SpecDesk { tracker, ledger: &ledger, specs: &specs, log: &log };
+    let desk = SpecDesk { tracker, ledger: &ledger, specs: &specs, log: &log, approval: SpecApproval::Aeon };
 
     assert_eq!(desk.submit(repo, issue, "1. Old plan.", "aaa111", 1_700_000_000)?, 0);
     assert_eq!(desk.submit(repo, issue, "1. Add `--flag`.\n2. Test it.", "bbb222", 1_700_000_000)?, 0);
-    desk.block(repo, issue, "The flag's default contradicts the config schema.")?;
+    let signature = CommentSignature::new("Written by {{model}}.", Some("opus"), AgentMarker::for_issue(issue));
+    desk.block(repo, issue, "The flag's default contradicts the config schema.", &signature)?;
 
     let messages = logged_messages(&logs.path)?;
     assert!(messages.iter().any(|m| m.contains("spec: submitted (claim episode 0, against bbb222)")), "{messages:?}");
@@ -131,7 +133,10 @@ fn a_github_spec_saves_in_spec_store_leaving_the_issue_untouched_and_blocked_sen
     let comment = written_field(comment, "/body").expect("comment body");
     assert!(comment.contains("The spec agent moved this issue to Backlog and `egregore:under-specified`"), "{comment}");
     assert!(comment.contains("- The flag's default contradicts the config schema."), "{comment}");
-    assert!(comment.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "the watcher knows its own agent: {comment}");
+    assert!(
+        comment.ends_with("\n\nWritten by opus.\n\n<!-- egregore:agent issue-21 -->"),
+        "the watcher knows its own agent: {comment}"
+    );
     assert_eq!(
         requests.iter().filter(|r| r.method == "PATCH").count(),
         0,
@@ -252,7 +257,7 @@ fn a_spec_for_an_issue_the_daemon_never_claimed_is_refused_before_the_tracker_is
     let specs = MemorySpecStore::new();
     let logs = TempRepo::new("spec-unclaimed").expect("log dir");
     let log = daemon_log_in(&logs.path).expect("daemon log");
-    let desk = SpecDesk { tracker: &tracker, ledger: &ledger, specs: &specs, log: &log };
+    let desk = SpecDesk { tracker: &tracker, ledger: &ledger, specs: &specs, log: &log, approval: SpecApproval::Aeon };
 
     let error = desk.submit(&repo, &IssueId::GitHub(21), "1. Plan.", "aaa111", 1_700_000_000).expect_err("no claim");
 
@@ -295,6 +300,12 @@ fn daemon_messages(work: &TempRepo) -> std::io::Result<Vec<String>> {
     logged_messages(&work.path)
 }
 
+/// Gives the spec and implementation roles different context limits.
+const ROLE_LIMITS: &str = "[[role_slots]]\nrole = \"spec\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\
+                           context_limit = 210000\n\n\
+                           [[role_slots]]\nrole = \"implementation\"\nharness = \"claude\"\ndaytime_slots = 1\n\
+                           nighttime_slots = 1\ncontext_limit = 220000\n";
+
 /// What a daemon run of the spec stage leaves behind.
 struct SpecFlow {
     spec_prompt: String,
@@ -326,7 +337,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
             return reply;
         }
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -365,7 +376,7 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
     })?;
 
     let daemon_cfg = DaemonConfig::parse(&format!(
-        "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
+        "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n\n{ROLE_LIMITS}",
         work.path.display()
     ))?;
     let repo = RepoId::parse("acme/app")?;
@@ -395,6 +406,8 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
             board: &specs,
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            machine_templates: None,
         };
         Ok::<_, Box<dyn Error>>(run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())?)
     };
@@ -419,7 +432,8 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
     // The spec agent submits and goes idle.
     let logs = TempRepo::new("spec-flow-cli")?;
     let cli_log = daemon_log_in(&logs.path)?;
-    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log };
+    let desk =
+        SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log, approval: SpecApproval::Aeon };
     let issue = IssueId::GitHub(21);
     desk.submit(&repo, &issue, "1. Add a flag somewhere.", "abc123", 1_700_000_000)?;
     work.write(
@@ -497,6 +511,8 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_reaches_the_implement
     let flow = spec_flow(DESCRIPTION)?;
 
     assert_eq!(flow.issue_description, DESCRIPTION, "the issue stays as the maintainer wrote it");
+    assert!(flow.spec_prompt.contains("--autocompact\n210000\n"), "{}", flow.spec_prompt);
+    assert!(flow.implement_prompt.contains("--autocompact\n220000\n"), "{}", flow.implement_prompt);
     assert!(flow.spec_prompt.contains("egregore.db"), "{}", flow.spec_prompt);
     assert!(flow.spec_prompt.contains("leaving the issue description as it is"), "{}", flow.spec_prompt);
     assert!(!flow.implement_prompt.contains("<summary>Spec</summary>"), "{}", flow.implement_prompt);

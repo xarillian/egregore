@@ -17,7 +17,7 @@ Transient swarm working state, such as servitor activity marks, held messages, a
 |---|---|
 | `archons` | Each archon's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID, context token count, latest shift handoff note and session ID, idle deadline, failure counter, and daily refused-wake counter. |
 | `archon_mailbox` | Durable deduplicated mailbox items (`waking` or `passive`), peer identity and role, thread ID, reply channel command, status (`pending`, `in_flight`, `answered`, `dismissed`, `expired`), batch assignment, and reoffer count. |
-| `archon_wake_batches` | Wake batch history, trigger kind, disposition counts, token counts, cost in micro-USD, and error text. |
+| `archon_wake_batches` | Wake batch history, trigger kind, `wake_source` (`other_agent` or `exempt`, added in `swarm` schema v2 with older rows defaulting to `exempt`), disposition counts, token counts, cost in micro-USD, and error text. |
 | `archon_schedules` | Durable schedule watermarks (`launched_at`, `last_fired_at`, `last_boundary`, `next_due_at`) for `aeon` and scheduled archons. |
 | `archon_alarms` | Self-scheduled one-shot alarms (`fire_at`, `reason`, `status`) that wake archons when due. |
 | `archon_pacing` | Pairwise exponential backoff state per `(agent_name, peer_id, thread_id)`. |
@@ -33,36 +33,52 @@ These hold the factory as the daemon last saw it. [[state]] reads them. Times ar
 |---|---|
 | `runs` | One row for each agent run: its repository, issue or pull request, stage, agent, terminal, harness, model, worktree, state and since when, status message, start, end, and outcome. |
 | `pull_requests` | Each factory pull request's issue, head SHA, CI, review triage verdict, and state. |
-| `waits` | Work that cannot start or go on yet, why, and since when. A row is deleted when the wait ends. |
+| `waits` | One row for each work and condition: the reason, who it waits on, since when, and until when if known. A row is deleted when the wait ends. See [[Work state]]. |
 | `faults` | Calls that failed, with the error, when it was first and last seen, in how many passes, and when it cleared. |
 | `changes` | Every change to the tables above, and every other daemon action on agent work, with the old and new values and the reason. |
 | `change_reads` | The last change each reader of `egregore state --new` has seen. |
+| `issue_steps` | Each issue's [[Work state\|step]], who it waits on, and since when, as last recorded. A closed issue keeps its row. |
+| `step_changes` | One row for each change of step: the issue, the old and new step, who the issue waited on in the step it left, and when the pass saw the change. |
+| `usage_limits` | Each usage limit that a harness reported: the harness, the reset time it gave, and when egregore recorded it. |
 
 The daemon writes a state row and its `changes` row in one transaction, then prints the [[Daemon log and console|daemon log]] line from the committed row.
+
+A run ends when Herdr says its terminal finished. It ends at the time of the pass that found it gone when Herdr gives no finish time, or gives one before the run started or after that pass.
+
+`step_changes` needs care in a query:
+
+- A row without `old` is the first time egregore saw the issue. Upgrading writes one such row for each issue on the first pass, so leave these rows out of time-in-step figures.
+- `waited_on` is empty when the issue waited on no one, and on a row without `old`.
+- An issue that leaves the queue without a merged pull request gets no last row.
+- An issue that stays open after its pull request merges goes from `merged` back to `implementation`, as `egregore status` shows it.
+
+`usage_limits` holds one row for each harness and reset time, so two agents on one limit add one row. A report without a reset time adds a row each time. The cooldown end that `default_cooldown_minutes` gives is not a reset time, so it is never stored. An agent that does not start in time adds no row.
 
 ## Other factory tables (`ledger` component)
 
 | Table | Holds |
 |---|---|
-| `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, and fixed-rule hold reasons. Lints hold nothing. |
+| `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, fixed-rule hold reasons, and the status description of a review verdict. Where [[triage review#Where it runs\|review triage runs in the daemon]], the latest row of a head is the verdict that merges and hand-overs read. Lint results are not recorded. |
 | `overrides` | Head SHAs where `Review triage` posted `action_required` and the maintainer approved the same SHA without new commits. |
 | `ci_failures` | Failing PR head SHAs, workflow names, timestamps, and repair attempt counts. |
-| `verdict_handovers` | Last `Review triage` status handed over to an agent per repository, pull request, and head SHA. |
-| `snags` | Fingerprinted repair and improvement events and linked issue numbers. A snag fingerprint is a hash of the event, unrelated to work fingerprints. |
+| `verdict_handovers` | Last `Review triage` verdict handed over to an agent per repository, pull request, and head SHA, and whether it came from the forge or from this ledger. |
+| `snags` | Fingerprinted repair and improvement events, the project each is about, and linked issue numbers. `reporter` names the agent whose socket the snag came through, and is empty for a snag recorded without the daemon. A snag fingerprint is a hash of the event, unrelated to work fingerprints. |
 | `digests` | Timestamp and cursor of sent morning digests. |
-| `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, and comment hand-overs, so no effect runs twice across restarts. |
+| `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, logged CI repair waits, and comment hand-overs, the failed status posts it logged, and when and why it last failed to judge a pull request's head, until that head gets a verdict, so no effect runs twice across restarts. |
 | `fingerprints` | The [[Fingerprints|fingerprint]] of each issue the daemon launched work for, one row per repository, tracker kind, and issue. |
+| `pull_request_fingerprints` | The [[Fingerprints#Pull request fingerprints|fingerprint]] of each pull request that a repair took and no issue's fingerprint covers, one row per repository and pull request, added in `ledger` schema v6. |
 | `resolutions` | Issues closed with `egregore issue resolve`, one row per repository, issue, and claim episode, with the worktree branch. |
 | `branch_updates` | Branch updates requested from the forge, keyed by repository, pull request, and old head SHA, with the default tip brought in. |
 | `stacked_pull_requests` | Open factory pull requests stacked on another pull request's branch. |
 | `issue_stages` | Stored issue stages for trackers such as Forgejo that keep stage state locally. |
-| `daemon_state` | Single-row polling state (`polling` or `paused`) and update timestamp. |
+| `daemon_state` | Single-row polling state and update timestamp. `polling` is 1 for Play, and `stopped` tells Stop apart from Pause. `Stopped` keeps `polling` at 0, so an older build reads it as paused. |
+| `stop_requests` | One row for each agent that was asked to stop: its terminal, name, and the times it was asked and resumed. Setting the polling state deletes the resumed rows, and each observation deletes the rows of closed terminals. |
 
 ## Retired tables
 
 - **Moved to `divining`:** `decisions`, `decision_notifications`, `notification_cursors`, `spec_reviews`, and `spec_submissions` are replaced by `divining` tables in `egregore.db`. `egregore divine migrate` copies historical rows from older databases.
 - **Dropped in `ledger` schema v2:** `agent_activity`, `observed_prs`, `observed_watch`, `mirror_cursors`, `held_messages`, `harness_state`, and `model_cooldowns`. The state tables above, added in v3, hold what the daemon observes of agents and pull requests. The rest lives in `InMemorySwarmState` (`crates/swarm/core`) and `InMemoryMirrorStore` (`crates/factory/workflows`).
-- **Runs from before v3** have the outcome `unknown`, because earlier releases never recorded how a run ended.
+- **Runs from before v3** have the outcome `unknown`, because earlier releases never recorded how a run ended. For such a run that was still open, `ended_at` is the time of the upgrade.
 
 ## Metrics
 

@@ -2,17 +2,21 @@
 
 use std::path::Path;
 
+use egregore_factory_rules::config::is_slash_command;
 use egregore_factory_rules::daemon::CiRepairCandidate;
-use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentBatch, format_comment_entries};
+use egregore_factory_rules::daemon::comment_handover::{CommentBatch, CommentSignature, format_comment_entries};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::SpecDenial;
 use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 use egregore_factory_rules::template::fill;
+use egregore_factory_rules::text::fence_for;
 
 const DECISIONS_SECTION: &str = include_str!("prompts/decisions_prompt.md").trim_ascii_end();
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_kickoff_prompt.md");
 const DAEMON_SPEC_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_spec_prompt.md");
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/ci_repair_prompt.md");
+const WORKFLOW_REPAIR_FAILURE: &str = include_str!("prompts/ci_repair_workflow_failure.md").trim_ascii_end();
+const LINT_REPAIR_FAILURE: &str = include_str!("prompts/ci_repair_lint_failure.md").trim_ascii_end();
 const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("prompts/comment_handover_prompt.md");
 const CONFLICT_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/conflict_repair_prompt.md");
 const DENIED_SPEC_SECTION: &str = include_str!("prompts/denied_spec_section.md").trim_ascii_end();
@@ -20,6 +24,7 @@ const KICKOFF_SPEC_SECTION: &str = include_str!("prompts/kickoff_spec_section.md
 const KICKOFF_REVIEW_PASSES_SECTION: &str = include_str!("prompts/kickoff_review_passes_section.md").trim_ascii_end();
 /// Tells a spec agent where `egregore spec submit` stores its spec.
 const SPEC_LANDING: &str = include_str!("prompts/spec_landing.md").trim_ascii_end();
+const PULL_REQUEST_MARKERS: &str = include_str!("prompts/pull_request_markers.md").trim_ascii_end();
 
 /// Inputs for rendering an implementing or spec agent kickoff prompt.
 pub(crate) struct KickoffContext<'a> {
@@ -34,6 +39,8 @@ pub(crate) struct KickoffContext<'a> {
     pub spec_ref: Option<(&'a str, &'a str)>,
     /// Ruling a spec agent answers with a new revision of the spec in `spec_ref`.
     pub denial: Option<&'a SpecDenial>,
+    /// What the agent ends each forge comment with.
+    pub signature: &'a CommentSignature,
 }
 
 /// Renders the `## Spec` section for a spec stored in `egregore.db`.
@@ -49,11 +56,16 @@ fn render_denied_spec_section(spec_ref: &str, spec: &str, denial: &SpecDenial) -
     fill(DENIED_SPEC_SECTION, &values)
 }
 
-/// Renders the `## Review passes` section for `passes` diffed against `default_branch`.
+/// Renders the `## Self-review` section for the steps in `passes`, done on the change against `default_branch`.
 #[must_use]
 pub(crate) fn render_review_passes_section(default_branch: &str, passes: &[String]) -> String {
-    let list = passes.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n");
+    let list = passes.iter().map(|step| render_review_step(step)).collect::<Vec<_>>().join("\n");
     fill(KICKOFF_REVIEW_PASSES_SECTION, &[("default_branch", default_branch), ("passes", &list)])
+}
+
+/// Renders one self-review step as a list item, with a slash command in code font and an instruction in words as it is.
+fn render_review_step(step: &str) -> String {
+    if is_slash_command(step) { format!("- `{step}`") } else { format!("- {step}") }
 }
 
 /// Assembles the implementing agent kickoff prompt from `ctx`.
@@ -86,20 +98,38 @@ pub(crate) fn assemble_spec_prompt(ctx: &KickoffContext<'_>) -> String {
 pub(crate) fn assemble_ci_repair_prompt(
     candidate: &CiRepairCandidate,
     worktree: &Path,
-    marker: &AgentMarker,
+    signature: &CommentSignature,
     logs: &[JobLog],
 ) -> String {
-    let failed_job_logs = if logs.is_empty() { String::new() } else { format!("\n\n{}", render_failed_job_logs(logs)) };
+    let (failure, inspect) = match &candidate.lints {
+        Some(lints) => (
+            fill(LINT_REPAIR_FAILURE, &[("run_url", &candidate.run_url), ("findings", &lints.findings())]),
+            "Read what each failed lint names",
+        ),
+        None => (workflow_failure(candidate, logs), "Inspect the workflow failure and repository checks locally"),
+    };
     fill(
         CI_REPAIR_PROMPT_TEMPLATE,
         &[
             ("decisions", DECISIONS_SECTION),
-            ("agent_marker", &marker.to_string()),
+            ("pull_request_markers", PULL_REQUEST_MARKERS),
+            ("agent_marker", &signature.in_code_block()),
             ("pr_number", &candidate.pr_number.to_string()),
             ("repo", &candidate.repo.to_string()),
             ("worktree", &worktree.display().to_string()),
             ("branch", &candidate.head_ref),
             ("head_sha", &candidate.head_sha),
+            ("failure", &failure),
+            ("inspect", inspect),
+        ],
+    )
+}
+
+fn workflow_failure(candidate: &CiRepairCandidate, logs: &[JobLog]) -> String {
+    let failed_job_logs = if logs.is_empty() { String::new() } else { format!("\n\n{}", render_failed_job_logs(logs)) };
+    fill(
+        WORKFLOW_REPAIR_FAILURE,
+        &[
             ("workflow_name", &candidate.workflow_name),
             ("run_url", &candidate.run_url),
             ("failed_job_logs", &failed_job_logs),
@@ -129,31 +159,18 @@ fn render_failed_job_logs(logs: &[JobLog]) -> String {
     out
 }
 
-fn fence_for(text: &str) -> String {
-    let mut longest = 0usize;
-    let mut run = 0usize;
-    for ch in text.chars() {
-        if ch == '`' {
-            run = run.saturating_add(1);
-            longest = longest.max(run);
-        } else {
-            run = 0;
-        }
-    }
-    "`".repeat(longest.saturating_add(1).max(3))
-}
-
 /// Assembles the conflict resolution prompt for `conflict`.
 #[must_use]
 pub(crate) fn assemble_conflict_repair_prompt(
     conflict: &ConflictRepair,
     worktree: &Path,
-    marker: &AgentMarker,
+    signature: &CommentSignature,
 ) -> String {
     fill(
         CONFLICT_REPAIR_PROMPT_TEMPLATE,
         &[
-            ("agent_marker", &marker.to_string()),
+            ("pull_request_markers", PULL_REQUEST_MARKERS),
+            ("agent_marker", &signature.in_code_block()),
             ("pr_number", &conflict.pr_number.to_string()),
             ("repo", &conflict.repo.to_string()),
             ("worktree", &worktree.display().to_string()),
@@ -167,7 +184,11 @@ pub(crate) fn assemble_conflict_repair_prompt(
 
 /// Assembles the comment handover prompt for `batch`.
 #[must_use]
-pub(crate) fn assemble_comment_handover_prompt(batch: &CommentBatch, worktree: &Path) -> String {
+pub(crate) fn assemble_comment_handover_prompt(
+    batch: &CommentBatch,
+    worktree: &Path,
+    signature: &CommentSignature,
+) -> String {
     fill(
         COMMENT_HANDOVER_PROMPT_TEMPLATE,
         &[
@@ -175,7 +196,8 @@ pub(crate) fn assemble_comment_handover_prompt(batch: &CommentBatch, worktree: &
             ("repo", &batch.repo.to_string()),
             ("worktree", &worktree.display().to_string()),
             ("branch", &batch.branch),
-            ("agent_marker", &batch.work.marker().to_string()),
+            ("pull_request_markers", PULL_REQUEST_MARKERS),
+            ("agent_marker", &signature.in_code_block()),
             ("comments", &format_comment_entries(&batch.comments)),
         ],
     )
@@ -189,7 +211,8 @@ fn fill_issue_template(template: &str, ctx: &KickoffContext<'_>) -> String {
         &[
             ("spec_landing", SPEC_LANDING),
             ("decisions", DECISIONS_SECTION),
-            ("agent_marker", &AgentMarker::for_issue(ctx.issue_id).to_string()),
+            ("pull_request_markers", PULL_REQUEST_MARKERS),
+            ("agent_marker", &ctx.signature.in_code_block()),
             ("issue_id", &issue_id),
             ("issue_arg", issue_arg),
             ("repo", &ctx.repo.to_string()),
@@ -219,13 +242,14 @@ fn insert_before_issue_description(rendered: &mut String, extras: &[String]) {
 mod tests {
     use std::path::Path;
 
-    use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentBatch};
+    use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentBatch, CommentSignature};
     use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
+    use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
     use super::{
-        DECISIONS_SECTION, KickoffContext, SPEC_LANDING, assemble_comment_handover_prompt,
+        DECISIONS_SECTION, KickoffContext, PULL_REQUEST_MARKERS, SPEC_LANDING, assemble_comment_handover_prompt,
         assemble_conflict_repair_prompt, assemble_kickoff_prompt, assemble_spec_prompt, render_review_passes_section,
         render_spec_section,
     };
@@ -234,14 +258,29 @@ mod tests {
     struct Issue {
         repo: RepoId,
         id: IssueId,
+        signature: CommentSignature,
+    }
+
+    fn signed_by_opus(marker: AgentMarker) -> CommentSignature {
+        CommentSignature::new("Written by {{model}}.\n", Some("opus"), marker)
+    }
+
+    /// Returns the sentence and code block that ask for the signature of the agent that `marker` names.
+    fn asks_to_sign(marker: &str) -> String {
+        format!(
+            "nd every comment you post on the git forge with this text:\n\n```\nWritten by opus.\n\n<!-- \
+             egregore:agent {marker} -->\n```\n"
+        )
     }
 
     fn issue() -> Issue {
-        Issue { repo: RepoId::parse("acme/factory").expect("slug"), id: IssueId::GitHub(12) }
+        let id = IssueId::GitHub(12);
+        let signature = signed_by_opus(AgentMarker::for_issue(&id));
+        Issue { repo: RepoId::parse("acme/factory").expect("slug"), id, signature }
     }
 
     impl Issue {
-        /// Returns the kickoff of this issue in a worktree off `trunk`, with no review passes or spec.
+        /// Returns the kickoff of this issue in a worktree off `trunk`, with no self-review steps or spec.
         fn kickoff<'a>(&'a self, description: &'a str) -> KickoffContext<'a> {
             KickoffContext {
                 repo: &self.repo,
@@ -254,6 +293,7 @@ mod tests {
                 review_passes: &[],
                 spec_ref: None,
                 denial: None,
+                signature: &self.signature,
             }
         }
     }
@@ -262,7 +302,10 @@ mod tests {
     fn named_dispatch_sections_render_without_unfilled_placeholders() {
         // Execute
         let spec = render_spec_section("spec-1 rev 1", "1. Step one.");
-        let passes = render_review_passes_section("main", &["/simplify".to_owned(), "/code-review".to_owned()]);
+        let passes = render_review_passes_section(
+            "main",
+            &["/simplify".to_owned(), "Review the change for bugs.".to_owned(), "/code-review".to_owned()],
+        );
 
         // Assert
         assert!(DECISIONS_SECTION.contains("egregore divine ask"), "{DECISIONS_SECTION}");
@@ -274,9 +317,9 @@ mod tests {
         assert!(spec.contains("1. Step one."), "{spec}");
         assert!(!spec.contains("{{"), "{spec}");
 
-        assert!(passes.starts_with("## Review passes"), "{passes}");
+        assert!(passes.starts_with("## Self-review"), "{passes}");
         assert!(passes.contains("`main`"), "{passes}");
-        assert!(passes.contains("- `/simplify`\n- `/code-review`"), "{passes}");
+        assert!(passes.contains("- `/simplify`\n- Review the change for bugs.\n- `/code-review`"), "{passes}");
         assert!(!passes.contains("{{"), "{passes}");
 
         assert!(SPEC_LANDING.contains("egregore.db"), "{SPEC_LANDING}");
@@ -296,12 +339,9 @@ mod tests {
             "{prompt}"
         );
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
-        assert!(prompt.contains("review triage in CI judges them"), "{prompt}");
+        assert!(prompt.contains("runs them in its `Lints` job"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");
-        assert!(
-            prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-12 -->`."),
-            "{prompt}"
-        );
+        assert!(prompt.contains(&asks_to_sign("issue-12")), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
@@ -315,7 +355,6 @@ mod tests {
         let implement = prompt.find("Load and follow `implementation-flow`").expect("implementation steps");
         assert!(check < implement, "the check comes before implementing: {prompt}");
         assert!(prompt.contains("Run `git fetch origin trunk` and inspect `origin/trunk`"), "{prompt}");
-        assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
         assert!(prompt.contains("evidence that satisfies it"), "{prompt}");
         assert!(prompt.contains("`egregore issue resolve 12 --file <path>`"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
@@ -353,6 +392,25 @@ mod tests {
     }
 
     #[test]
+    fn the_spec_prompt_asks_for_design_fit_full_coverage_and_named_additions() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = assemble_spec_prompt(&issue.kickoff("Add a flag."));
+
+        // Assert
+        for expected in [
+            "read the project's design documents",
+            "Cover everything the issue's purpose needs",
+            "What the spec adds beyond the acceptance criteria, and why",
+        ] {
+            assert!(prompt.contains(expected), "missing {expected:?} in:\n{prompt}");
+        }
+        assert!(!prompt.contains("Stay within the issue's scope"), "{prompt}");
+    }
+
+    #[test]
     fn the_implementing_agent_treats_the_spec_file_tree_as_a_starting_point() {
         // Setup
         let issue = issue();
@@ -365,8 +423,48 @@ mod tests {
             prompt.contains("Treat its file tree as a starting point, and read beyond it when the work needs it."),
             "{prompt}"
         );
-        assert!(prompt.contains("The issue's acceptance criteria remain the source of truth for done."), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_builds_the_additions_of_the_spec_or_says_why_it_left_one_out() {
+        // Setup
+        let issue = issue();
+        let specced =
+            KickoffContext { spec_ref: Some(("spec-1 rev 1", "1. Step one.")), ..issue.kickoff("Add a flag.") };
+
+        // Execute
+        let prompt = assemble_kickoff_prompt(&specced);
+
+        // Assert
+        for expected in [
+            "The issue is done when it meets its acceptance criteria and has the additions that this spec names.",
+            "Build each addition, or list it in the pull request description, under the heading that the template has for \
+             departures or beside the summary, with the reason",
+            "that the spec names as an addition, or that the change cannot do without",
+        ] {
+            assert!(prompt.contains(expected), "missing {expected:?} in:\n{prompt}");
+        }
+        assert!(!prompt.contains("Avoid adding scope"), "{prompt}");
+    }
+
+    #[test]
+    fn an_issue_whose_spec_names_an_addition_that_is_not_built_is_not_already_solved() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = assemble_kickoff_prompt(&issue.kickoff("Add a flag."));
+
+        // Assert
+        let check = prompt.split_once("## Implementation").map(|(before, _)| before).unwrap_or_default();
+        for expected in [
+            "against every addition that a `## Spec` section below names",
+            "A criterion or an addition that holds only in part is not met.",
+            "listing each acceptance criterion and each addition",
+        ] {
+            assert!(check.contains(expected), "missing {expected:?} in:\n{check}");
+        }
     }
 
     #[test]
@@ -420,6 +518,7 @@ mod tests {
             prompt.contains("`egregore pr open` appends an `egregore:fingerprint` marker to the pull request body"),
             "{prompt}"
         );
+        assert!(prompt.contains(PULL_REQUEST_MARKERS), "{prompt}");
     }
 
     #[test]
@@ -462,8 +561,8 @@ mod tests {
         let spec = assemble_spec_prompt(&quiet);
 
         // Assert
-        assert!(prompts[0].contains("## Review passes"), "{}", prompts[0]);
-        assert!(!prompts[1].contains("## Review passes"), "{}", prompts[1]);
+        assert!(prompts[0].contains("## Self-review"), "{}", prompts[0]);
+        assert!(!prompts[1].contains("## Self-review"), "{}", prompts[1]);
         assert!(!prompts[0].contains("`@") && !spec.contains("`@"), "no prompt mentions an agent");
         assert!(spec.contains("only once the spec is approved"), "{spec}");
     }
@@ -476,8 +575,7 @@ mod tests {
 
         let prompt = assemble_kickoff_prompt(&kickoff);
 
-        let lead_in =
-            prompt.find("Before you open the pull request, run these review passes in order").expect("lead-in");
+        let lead_in = prompt.find("Before you open the pull request, do these steps in order").expect("lead-in");
         let simplify = prompt.find("- `/simplify`").expect("simplify pass");
         let code_review = prompt.find("- `/code-review xhigh`").expect("code-review pass");
         let reopen = prompt.find("then open the pull request.").expect("open after passes");
@@ -541,19 +639,25 @@ mod tests {
             default_tip: "tip-sha".to_owned(),
             checkout: None,
             attempt: 1,
-            fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
+            fingerprint: RepairFingerprint::Stored(Fingerprint::parse("fx-abc123").expect("fingerprint")),
+            issue: None,
         };
-        let marker = AgentMarker::for_issue(&IssueId::GitHub(7));
+        let signature = signed_by_opus(AgentMarker::for_issue(&IssueId::GitHub(7)));
 
         // Execute
-        let prompt = assemble_conflict_repair_prompt(&conflict, Path::new("/wt/issue-7"), &marker);
+        let prompt = assemble_conflict_repair_prompt(&conflict, Path::new("/wt/issue-7"), &signature);
 
         // Assert
         assert!(prompt.starts_with("# Resolve Conflicts on PR #7 (acme/app)"), "{prompt}");
         assert!(prompt.contains("run `egregore pr merge-default tip-sha`"), "{prompt}");
-        assert!(prompt.contains("You are in `/wt/issue-7` on branch `egregore/issue-7` (`sha-7`)."), "{prompt}");
+        assert!(
+            prompt.contains(
+                "You are in `/wt/issue-7` on branch `egregore/issue-7`. The pull request's pushed head is `sha-7`."
+            ),
+            "{prompt}"
+        );
         assert!(prompt.contains("conflicts with `main` at `tip-sha`"), "{prompt}");
-        assert!(prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-7 -->`."));
+        assert!(prompt.contains(&asks_to_sign("issue-7")), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
@@ -578,12 +682,13 @@ mod tests {
             comments: vec![comment],
             fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
         };
+        let signature = signed_by_opus(batch.work.marker());
 
-        let prompt = assemble_comment_handover_prompt(&batch, Path::new("/wt/pr-12"));
+        let prompt = assemble_comment_handover_prompt(&batch, Path::new("/wt/pr-12"), &signature);
 
         assert!(prompt.starts_with("# Answer comments on pull request #12 (acme/app)"), "{prompt}");
         assert!(prompt.contains("You are in `/wt/pr-12` on branch `fix/typo`."), "{prompt}");
-        assert!(prompt.contains("`<!-- egregore:agent pr-12 -->`"), "{prompt}");
+        assert!(prompt.contains(&asks_to_sign("pr-12")), "{prompt}");
         assert!(prompt.contains("> Rename {{branch}}."), "a comment keeps its own braces: {prompt}");
         assert_eq!(prompt.matches("{{").count(), 1, "{prompt}");
     }

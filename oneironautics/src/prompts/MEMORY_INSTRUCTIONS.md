@@ -12,8 +12,8 @@ A query without a `LIMIT` returns 10 rows. The log fills itself, so there is not
 
 ### Tables
 
-- `sessions(id, harness, project, cwd, title, role, parent_session_id, started_at, ended_at)`
-- `events(id, session_id, seq, at, kind, tool, call_id, content)`. `kind` is `user`, `assistant`, `tool_call`, `tool_result`, `skill`, or `harness`. Times are UTC.
+- `sessions(id, harness, project, cwd, title, role, parent_session_id, started_at, ended_at, issue, origin)`. `issue` is such as `#632`, or a Linear identifier such as `OPS-7`, or `NULL`. `origin` is `egregore` or `outside`, or `NULL` when unknown.
+- `events(id, session_id, seq, at, kind, tool, call_id, content, outcome)`. `kind` is `user`, `assistant`, `tool_call`, `tool_result`, `skill`, or `harness`. `outcome` is `succeeded` or `failed` on a `tool_result`, or `NULL` when the harness did not say. Times are UTC.
 - `requests(id, session_id, request_key, at, model, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens)`
 
 ### Search

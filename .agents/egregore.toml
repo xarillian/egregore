@@ -1,5 +1,5 @@
 #:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json
-default_branch = "main"
+default_branch = "epic/agentic-ide"
 verify_cmd = ["cargo", "xtask", "check"]
 
 [tracker]
@@ -18,8 +18,6 @@ min_probability = 0.8
 auto_merge = "squash"
 
 [lint]
-# Benched on 12 past pull requests: no clean one fell below 0.69, and most planted restating comments did.
-min_probability = 0.6
 fallback = "local"
 
 [worktree]

@@ -95,7 +95,7 @@ pub(crate) fn to_u32(value: i64, field: &str) -> Result<u32> {
 mod tests {
     use egregore_swarm_core::{
         ActionStatus, AgentLifecycle, AgentScheduleState, ArchonState, BatchOutcome, ItemClosure, MailboxPriority,
-        MailboxStatus, PacingRecord, PeerRole, TriggerKind,
+        MailboxStatus, PacingRecord, PeerRole, TriggerKind, WakeSource,
     };
 
     use super::{
@@ -162,11 +162,11 @@ mod tests {
         let final_row = store.get_agent("delvetown").expect("get").expect("present");
         let version: i64 = store
             .conn
-            .query_row("SELECT version FROM schema_migrations WHERE component = 'swarm'", [], |r| r.get(0))
+            .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'swarm'", [], |r| r.get(0))
             .expect("migration");
 
         // Assert
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
         assert_eq!(created.state, ArchonState::Sleeping);
         assert_eq!(failures, 1);
         assert_eq!((refused_day1_a, refused_day1_b, refused_day2), (1, 2, 1));
@@ -202,6 +202,7 @@ mod tests {
             .start_batch(&NewWakeBatch {
                 agent_name: "delvetown".to_owned(),
                 trigger_kind: TriggerKind::Mailbox,
+                source: WakeSource::OtherAgent,
                 fired_at: 1_500,
                 attempt: 1,
             })
@@ -246,6 +247,7 @@ mod tests {
         assert_eq!(expired, 1);
         assert_eq!(id3_after.status, MailboxStatus::Expired);
         assert_eq!(store.count_wakes_since("delvetown", 1_000).expect("wakes"), 1);
+        assert_eq!(store.count_agent_wakes_since("delvetown", 1_000).expect("agent wakes"), 1);
         assert_eq!(store.count_reoffers_since("delvetown", 1_000).expect("reoffers"), 0);
         assert_eq!(store.list_items_for_batch(&batch.batch_id).expect("batch items").len(), 2);
         assert_eq!(store.recent_batches("delvetown", 5).expect("recent").len(), 1);
@@ -303,8 +305,6 @@ mod tests {
         let active_at_5500 = store.list_active_briefings("delvetown", 5_500).expect("active 5500");
         let active_at_6000 = store.list_active_briefings("delvetown", 6_000).expect("active 6000");
         let muted_before_remove = store.list_muted_peers("delvetown").expect("muted before remove");
-        let writes = store.count_writes_since("delvetown", 5_000).expect("writes");
-        let writes_future = store.count_writes_since("delvetown", 9_000).expect("writes future");
         let removed_muted = store.remove_muted_peer("delvetown", "bot-9").expect("remove muted");
         let cleared_brief = store.clear_briefing("delvetown", "permanent").expect("clear brief");
         let bad_brief_key = store.set_briefing("delvetown", "  ", "body", None, 5_200);
@@ -315,14 +315,12 @@ mod tests {
         assert_eq!(muted_before_remove[0].peer_id, "bot-9");
         assert!(bad_brief_key.is_err());
         assert!(bad_brief_body.is_err());
-        assert_eq!(writes_future, 0);
         assert_eq!(store.get_schedule("delvetown").expect("get schedule"), Some(schedule));
         assert_eq!(store.get_pacing("delvetown", "peer-1", "thr-1").expect("get pacing"), Some(pacing));
         assert_eq!(store.list_pacing("delvetown").expect("list pacing").len(), 1);
         assert_eq!(brief_a.brief_key, "focus");
         assert_eq!(active_at_5500.len(), 2);
         assert_eq!(active_at_6000.len(), 1);
-        assert_eq!(writes, 1, "dismissals do not count toward outbound write cap");
         assert_eq!(store.list_recent_actions("delvetown", 5).expect("actions").len(), 2);
         assert!(removed_muted);
         assert!(store.list_muted_peers("delvetown").expect("muted empty").is_empty());
@@ -390,6 +388,7 @@ mod tests {
                 .start_batch(&NewWakeBatch {
                     agent_name: "alpha".to_owned(),
                     trigger_kind: TriggerKind::Mailbox,
+                    source: WakeSource::OtherAgent,
                     fired_at: 1_100,
                     attempt: 1,
                 })
@@ -400,12 +399,14 @@ mod tests {
                 .start_batch(&NewWakeBatch {
                     agent_name: "alpha".to_owned(),
                     trigger_kind: TriggerKind::Schedule,
+                    source: WakeSource::Exempt,
                     fired_at: 1_300,
                     attempt: 1,
                 })
                 .expect("b2"),
         );
         let all_wakes = store.count_wakes_since("alpha", 1_000).expect("all wakes");
+        let agent_wakes = store.count_agent_wakes_since("alpha", 1_000).expect("agent wakes");
         let recent_wakes = store.count_wakes_since("alpha", 1_200).expect("recent wakes");
         let future_wakes = store.count_wakes_since("alpha", 2_000).expect("future wakes");
 
@@ -446,6 +447,7 @@ mod tests {
         assert_eq!(alpha_warm.last_wake_at, Some(1_100), "omitting wake_at preserves prior last_wake_at");
         assert_eq!(zero_wakes, 0);
         assert_eq!(all_wakes, 2);
+        assert_eq!(agent_wakes, 1);
         assert_eq!(recent_wakes, 1);
         assert_eq!(future_wakes, 0);
         assert_eq!(recovered_two, 2);
@@ -479,6 +481,7 @@ mod tests {
                 .start_batch(&NewWakeBatch {
                     agent_name: "alpha".to_owned(),
                     trigger_kind: TriggerKind::Reoffer,
+                    source: WakeSource::Exempt,
                     fired_at: 1_640,
                     attempt: 1,
                 })
@@ -515,6 +518,68 @@ mod tests {
         assert!(!unmuted_missing);
 
         drop(store);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn v1_database_gains_wake_source_column_as_exempt_and_reopens_cleanly() {
+        // Setup: build a swarm v1 table layout without `wake_source`.
+        let dir = std::env::temp_dir().join(format!("egregore-swarm-v1-upgrade-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let db_path = dir.join("egregore.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open v1");
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    component TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    applied_at INTEGER NOT NULL,
+                    PRIMARY KEY (component, version)
+                );
+                CREATE TABLE archon_wake_batches (
+                    batch_id TEXT PRIMARY KEY,
+                    agent_name TEXT NOT NULL,
+                    trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('mailbox', 'schedule', 'alarm', 'manual', 'retry', 'reoffer')),
+                    fired_at INTEGER NOT NULL,
+                    finished_at INTEGER,
+                    outcome TEXT NOT NULL CHECK (outcome IN ('running', 'completed', 'failed', 'rate_limited', 'silent')),
+                    attempt INTEGER NOT NULL DEFAULT 1,
+                    answered_count INTEGER NOT NULL DEFAULT 0,
+                    dismissed_count INTEGER NOT NULL DEFAULT 0,
+                    untouched_count INTEGER NOT NULL DEFAULT 0,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cost_microusd INTEGER NOT NULL DEFAULT 0,
+                    error_text TEXT
+                );
+                INSERT INTO schema_migrations (component, version, applied_at) VALUES ('swarm', 1, 0);
+                INSERT INTO archon_wake_batches (batch_id, agent_name, trigger_kind, fired_at, outcome, attempt)
+                VALUES ('batch-old', 'herald', 'mailbox', 1000, 'completed', 1);",
+            )
+            .expect("seed v1");
+        }
+
+        // Execute: open twice to verify migration is idempotent.
+        let store1 = SwarmStore::open(&db_path).expect("upgrade open");
+        let upgraded = store1.get_batch("batch-old").expect("get old").expect("present");
+        let agent_count = store1.count_agent_wakes_since("herald", 0).expect("agent count");
+        let all_count = store1.count_wakes_since("herald", 0).expect("all count");
+        let version: i64 = store1
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'swarm'", [], |r| r.get(0))
+            .expect("version");
+        drop(store1);
+        let store2 = SwarmStore::open(&db_path).expect("second open");
+        let still_there = store2.get_batch("batch-old").expect("get again").expect("present");
+
+        // Assert
+        assert_eq!(version, 2);
+        assert_eq!(upgraded.source, WakeSource::Exempt);
+        assert_eq!(still_there.source, WakeSource::Exempt);
+        assert_eq!(agent_count, 0);
+        assert_eq!(all_count, 1);
         drop(std::fs::remove_dir_all(&dir));
     }
 }

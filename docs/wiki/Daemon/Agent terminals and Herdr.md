@@ -4,7 +4,7 @@ tags: [egregore/daemon]
 ---
 # Agent terminals and Herdr
 
-Agent terminals carry `egregore.repo`, `egregore.harness`, `egregore.model`, and `egregore.stage` labels. `egregore.stage` is `spec`, `implement`, or `repair`. Spec and implementing agents also carry `egregore.issue` with the issue they work on. A repair agent carries `egregore.pull_request` with its pull request number instead. On GitLab, where merge requests and issues share numbers, a repair agent on !47 is never taken for the agent of #47. Every agent the daemon launches carries `egregore.fingerprint`, the [[Fingerprints|fingerprint]] of its work, and the daemon sends work only by that label. The aeon's terminal carries `egregore.role=aeon`, `egregore.model`, and `egregore.aeon-harness`. It never carries `egregore.harness`, which marks a terminal that holds a [[Harness slots|slot]].
+Agent terminals carry `egregore.repo`, `egregore.harness`, `egregore.model`, `egregore.stage`, `egregore.title`, and `egregore.worktree` labels. `egregore.stage` is `spec`, `implement`, or `repair`. Spec and implementing agents also carry `egregore.issue` with the issue they work on. A repair agent carries `egregore.pull_request` with its pull request number instead. On GitLab, where merge requests and issues share numbers, a repair agent on !47 is never taken for the agent of #47. Every agent the daemon launches carries `egregore.fingerprint`, the [[Fingerprints|fingerprint]] of its work, and the daemon sends work only by that label. The aeon's terminal carries `egregore.role=aeon`, `egregore.model`, and `egregore.aeon-harness`. It never carries `egregore.harness`, which marks a terminal that holds a [[Harness slots|slot]].
 
 Herdr's agent list shows two lines for each agent. The first line is the terminal title, which egregore sets to the agent's heading. A spec or implementing agent's heading is its issue key in parentheses and its issue title, such as `(#86) <title>` on GitHub and GitLab or `(VCM-123) <title>` on Linear. A repair agent's heading is `(PR #22) <pull request title>`. Each harness takes the heading differently:
 - Claude Code takes it as the session name with `--name`.
@@ -24,6 +24,8 @@ As the servitor, Egregore first writes `gh` and `glab` wrappers into `$XDG_STATE
 2. It puts the wrapper directory first on `PATH`.
 3. It creates the isolated `GH_CONFIG_DIR`, `$XDG_CONFIG_HOME/egregore/gh` or `~/.config/egregore/gh`, and exports it, so `gh` never reads the operator's login.
 4. It points git at `egregore token --git-credential` through `GIT_CONFIG_COUNT` and clears any credential helper set before it.
+
+Under both identities, the wrapper then exports `EGREGORE_MODEL_ATTRIBUTION` as `allowed` or `refused`. While the agent's [[Agent environments#Model attribution|`model_attribution`]] is off, the wrapper also appends the `commit-attribution` git hook to `GIT_CONFIG_COUNT`. The entries go after the servitor's credential helper entries, or after the entries that an operator's terminal already carries.
 
 No token appears in the terminal's environment, `argv`, `ps`, or `hc get --json`. Each `gh` or `glab` call gets a token that the daemon minted for that call, so an agent that runs longer than the token's hour keeps working.
 

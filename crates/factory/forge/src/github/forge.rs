@@ -5,11 +5,10 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
-    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    JOB_LOG_TAIL_MAX_CHARS, JobLog, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft,
-    RemoteLabel, RepoId, RequiredCheck, WatchedTargets,
+    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadGuarded,
+    IssueEvent, JOB_LOG_TAIL_MAX_CHARS, JobLog, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft,
+    RemoteLabel, RepoId, ReportComment, RequiredCheck, RunOutcome, WatchedTargets,
 };
-use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
 use super::types::*;
 use super::*;
@@ -39,6 +38,29 @@ impl CodeForge for GitHubAdapter {
 
     fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()> {
         self.post_comment(number, body)
+    }
+
+    fn report_comments(&self, number: u64, opening: &str) -> Result<Vec<ReportComment>> {
+        let comments: Vec<RestIssueComment> = self.rest_pages(&format!("{}/comments", self.issue_path(number)))?;
+        Ok(comments
+            .into_iter()
+            .filter(|comment| comment.body.starts_with(opening))
+            .filter_map(|comment| {
+                comment.user.map(|user| ReportComment { id: comment.id, author: user.login, body: comment.body })
+            })
+            .collect())
+    }
+
+    fn edit_pull_request_comment(&self, _number: u64, comment_id: u64, body: &str) -> Result<()> {
+        self.edit_comment(comment_id, body)
+    }
+
+    fn pull_request_url(&self, number: u64) -> String {
+        let web = match self.rest_base_url.as_str() {
+            DEFAULT_REST_URL => "https://github.com",
+            enterprise => enterprise.strip_suffix("/api/v3").unwrap_or(enterprise),
+        };
+        format!("{web}/{}/pull/{number}", self.repo)
     }
 
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
@@ -100,21 +122,54 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>> {
-        let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request&per_page=50", self.repo_path());
-        let raw: RestWorkflowRuns = self.rest_get(&path)?;
-        Ok(raw
-            .workflow_runs
+        let runs = self.pull_request_runs(sha)?;
+        Ok(runs
             .into_iter()
             .find(|run| run.name == "CI")
             .map(|run| CiRun { conclusion: run.conclusion, created_at: run.created_at }))
     }
 
+    /// Reads the oldest run of any workflow, since the label itself can start a newer one.
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.pull_request_runs(sha)?.into_iter().map(|run| run.created_at).min())
+    }
+
+    /// Reads a hundred runs, because the page holds every workflow's runs and a failed `CI` run must not fall off it
+    /// behind cancelled ones.
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let encoded = crate::http::encode_path_segment(branch);
-        let path = format!("{}/actions/runs?branch={encoded}&per_page=20", self.repo_path());
+        let path = format!("{}/actions/runs?branch={encoded}&per_page=100", self.repo_path());
         let raw: RestWorkflowRuns = self.rest_get(&path)?;
-        let latest_ci = raw.workflow_runs.into_iter().find(|run| run.name == "CI" && run.conclusion.is_some());
-        Ok(latest_ci.filter(|run| run.conclusion.as_deref() != Some("success")).map(|run| run.html_url))
+        let ci_runs: Vec<_> = raw.workflow_runs.into_iter().filter(|run| run.name == "CI").collect();
+        let judged = ci_runs.iter().position(|run| run.outcome().is_some());
+        let (newer, judged_on) = ci_runs.split_at(judged.unwrap_or(ci_runs.len()));
+        if let Some(timed_out) = self.newest_timed_out(newer)? {
+            return Ok(Some(timed_out.html_url.clone()));
+        }
+        let failed = judged_on.first().filter(|run| run.outcome() == Some(RunOutcome::Failed));
+        Ok(failed.map(|run| run.html_url.clone()))
+    }
+
+    /// Reads the runs on the head branch since the pull request opened, because a branch name can be reused after an
+    /// earlier pull request closed.
+    fn finished_workflow_runs(&self, pr: &OpenPullRequest, workflow_name: &str) -> Result<Vec<FinishedRun>> {
+        let opened: RestCreatedAt = self.rest_get(&format!("{}/pulls/{}", self.repo_path(), pr.number))?;
+        let branch = crate::http::encode_path_segment(&pr.head_ref);
+        let since = crate::http::encode_path_segment(&format!(">={}", opened.created_at));
+        let path = format!("{}/actions/runs?branch={branch}&created={since}&per_page=100", self.repo_path());
+        let raw: RestBranchRuns = self.rest_get(&path)?;
+        let own = raw.workflow_runs.into_iter();
+        let own = own.filter(|run| run.name.as_deref() == Some(workflow_name) && run.is_from(&self.repo));
+        let mut finished = Vec::new();
+        for run in own {
+            // A re-run replaces the result and times of the attempts before it, so read those on their own.
+            for attempt in 1..run.run_attempt {
+                let path = format!("{}/actions/runs/{}/attempts/{attempt}", self.repo_path(), run.id);
+                finished.extend(self.rest_get::<RestBranchRun>(&path)?.finished_run()?);
+            }
+            finished.extend(run.finished_run()?);
+        }
+        Ok(finished)
     }
 
     /// Lists the newest hundred failed runs of the `Egregore` workflow. A repository without the workflow has none.
@@ -219,6 +274,7 @@ impl CodeForge for GitHubAdapter {
                     headRefName
                     baseRefName
                     isDraft
+                    isCrossRepository
                     mergeable
                     reviewThreads(first: 100) { totalCount nodes { isResolved } }
                     labels(first: 50) { nodes { name } }
@@ -231,7 +287,9 @@ impl CodeForge for GitHubAdapter {
                     commits(last: 1) {
                       nodes {
                         commit {
-                          status { contexts { context state description creator { __typename login } } }
+                          status {
+                            contexts { context state description targetUrl createdAt creator { __typename login } }
+                          }
                           checkSuites(last: 20) {
                             nodes {
                               status
@@ -239,6 +297,7 @@ impl CodeForge for GitHubAdapter {
                               createdAt
                               updatedAt
                               workflowRun { databaseId url workflow { name } }
+                              checkRuns(first: 100, filterBy: { checkType: LATEST }) { nodes { conclusion } }
                             }
                           }
                         }
@@ -255,9 +314,11 @@ impl CodeForge for GitHubAdapter {
 
         let mut out = Vec::with_capacity(nodes.len());
         for pr in nodes {
+            let origin = pr.origin();
             let head_commit = pr.commits.nodes.into_iter().next().map(|n| n.commit);
             let ci = parse_graphql_head_ci(head_commit.as_ref())?;
             let review_triage = head_commit.as_ref().and_then(parse_graphql_review_triage);
+            let lints = head_commit.as_ref().map(parse_graphql_lints).transpose()?.flatten();
             let unresolved_threads = pr.review_threads.has_unresolved();
             out.push(OpenPullRequest {
                 number: pr.number,
@@ -269,13 +330,19 @@ impl CodeForge for GitHubAdapter {
                 labels: pr.labels.nodes.into_iter().map(|l| l.name).collect(),
                 ci,
                 review_triage,
+                lints,
                 body: pr.body,
                 label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes)?,
                 mergeable: if pr.is_draft { Mergeability::Blocked } else { parse_mergeable(pr.mergeable.as_deref()) },
+                origin,
                 unresolved_threads,
             });
         }
         Ok(out)
+    }
+
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        Ok(pr.unresolved_threads)
     }
 
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
@@ -314,6 +381,8 @@ impl CodeForge for GitHubAdapter {
                 let closed_at = pr.closed_at.as_deref().and_then(crate::http::parse_rfc3339_epoch_secs)?;
                 (closed_at >= since).then(|| ClosedPullRequest {
                     number: pr.number,
+                    title: pr.title,
+                    url: self.pull_request_url(pr.number),
                     head_ref: pr.head.ref_name,
                     base_ref: pr.base.ref_name,
                     labels: pr.labels.into_iter().map(|l| l.name).collect(),
@@ -338,12 +407,8 @@ impl CodeForge for GitHubAdapter {
 
     fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
         let path = format!("{}/statuses/{}", self.repo_path(), request.sha);
-        let state = match request.conclusion {
-            CheckConclusion::Success => "success",
-            CheckConclusion::ActionRequired => "failure",
-        };
         let payload = serde_json::json!({
-            "state": state,
+            "state": request.state.as_str(),
             "context": request.context,
             "target_url": Some(&request.target_url).filter(|url| !url.is_empty()),
             "description": request.description,

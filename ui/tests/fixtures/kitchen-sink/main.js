@@ -111,7 +111,6 @@ import {
   panes,
   setAgentOrder,
   terminals,
-  resolvedConfig,
   terminalRows,
   focused,
   layout,
@@ -137,6 +136,10 @@ import {
   nextCommand,
   watchFolder,
 } from "herdr";
+import {
+  resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
+  setFloatClearance, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
+} from "egregore";
 
 class ChildCard extends View {
   /** @param {import("gpui-shell").Props} props */
@@ -431,8 +434,20 @@ export default class KitchenSink extends View {
     void agents();
     void panes();
     setAgentOrder(["t1"]);
+    void pages();
+    setPageCount(1);
+    setFloatClearance({ right: 0, bottom: 0 });
     void terminals();
     void resolvedConfig("s1");
+    void daemon();
+    void inbox();
+    void thread("thr-1");
+    void waitingAnswers();
+    void work();
+    void workItem("acme/app#4");
+    void graph("acme/app");
+    void mergedPullRequests(1);
+    void usage();
     void terminalRows("t1", 0, 5);
     void focused();
     void layout();
@@ -478,6 +493,14 @@ export default class KitchenSink extends View {
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });
       await nextCommand();
+      await reply("thr-1", "Yes");
+      await answer("att-1", { verdict: "approve" });
+      await react({ thread: "thr-1" }, "dismiss");
+      await undo("1");
+      await sendAgain("1");
+      await removeReaction("thr-1", "pin");
+      await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
+      await setDaemon("paused");
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

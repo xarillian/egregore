@@ -1,5 +1,5 @@
-//! Hardened bubblewrap and cgroup v2 command builders for persistent agent sandbox profiles
-//! (`AgentWorkspace`, `ReadOnly`, and `Unsandboxed`).
+//! Hardened bubblewrap command builders for persistent agent sandbox profiles (`AgentWorkspace`, `ReadOnly`, and
+//! `Unsandboxed`).
 
 use std::collections::BTreeMap;
 use std::env;
@@ -7,10 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::xdg::{BOARD_SOCKET_ENV, SWARM_SOCKET_ENV};
+use egregore_contracts::xdg::{BOARD_SOCKET_ENV, MANIFEST_DEFAULTS_ENV, SWARM_SOCKET_ENV};
 use egregore_swarm_core::{NetworkPolicy, SandboxProfile};
 
-use super::{Args, HOME_READ_ONLY, SandboxHost};
+use super::{Args, HOME_READ_ONLY, SandboxHost, manifest_defaults_file};
 
 /// Harness authentication and extension paths mounted read-only into isolated persistent-agent homes.
 const HARNESS_AUTH_READ_ONLY: [&str; 10] = [
@@ -39,22 +39,6 @@ const BASE_ENV_ALLOWLIST: [&str; 9] = [
     "XDG_RUNTIME_DIR",
 ];
 
-/// Optional cgroup v2 limits applied through `systemd-run --user --scope`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ResourceLimits {
-    pub memory_max: Option<String>,
-    pub tasks_max: Option<u32>,
-    pub cpu_quota: Option<String>,
-}
-
-impl ResourceLimits {
-    /// Returns whether no resource limit is set.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.memory_max.is_none() && self.tasks_max.is_none() && self.cpu_quota.is_none()
-    }
-}
-
 /// Runtime room configuration for launching one persistent agent.
 #[derive(Debug, Clone)]
 pub struct ArchonRoom<'a> {
@@ -70,14 +54,12 @@ pub struct ArchonRoom<'a> {
     pub swarm_socket: Option<&'a Path>,
     /// Explicit environment variables passed through `--setenv` after `--clearenv`.
     pub env_allowlist: BTreeMap<String, String>,
-    pub limits: ResourceLimits,
 }
 
-/// Builds the full sandbox wrapper prefix (optional `systemd-run`, then `bwrap ... --`).
+/// Builds the full sandbox wrapper prefix (`bwrap ... --`).
 pub(super) fn build_archon_command(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
-    let mut command = systemd_prefix(host, &room.limits);
     match room.profile {
-        SandboxProfile::Unsandboxed => Ok(command),
+        SandboxProfile::Unsandboxed => Ok(Vec::new()),
         SandboxProfile::Worktree => Err(Error::Config(
             "persistent agent sandbox builder does not wrap `worktree` profiles; use `Sandbox::wrap`".to_owned(),
         )),
@@ -88,32 +70,11 @@ pub(super) fn build_archon_command(host: &SandboxHost, room: &ArchonRoom<'_>) ->
                         .to_owned(),
                 )
             })?;
-            command.push(bwrap.display().to_string());
+            let mut command = vec![bwrap.display().to_string()];
             command.extend(bwrap_archon_args(host, room)?);
             Ok(command)
         }
     }
-}
-
-fn systemd_prefix(host: &SandboxHost, limits: &ResourceLimits) -> Vec<String> {
-    if limits.is_empty() {
-        return Vec::new();
-    }
-    let Some(systemd_run) = &host.systemd_run else {
-        return Vec::new();
-    };
-    let mut prefix = vec![systemd_run.display().to_string(), "--user".to_owned(), "--scope".to_owned()];
-    if let Some(mem) = &limits.memory_max {
-        prefix.extend(["-p".to_owned(), format!("MemoryMax={mem}")]);
-    }
-    if let Some(tasks) = limits.tasks_max {
-        prefix.extend(["-p".to_owned(), format!("TasksMax={tasks}")]);
-    }
-    if let Some(cpu) = &limits.cpu_quota {
-        prefix.extend(["-p".to_owned(), format!("CPUQuota={cpu}")]);
-    }
-    prefix.push("--".to_owned());
-    prefix
 }
 
 fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
@@ -204,6 +165,8 @@ fn apply_env_allowlist(args: &mut Args, host: &SandboxHost, room: &ArchonRoom<'_
         }
     }
     merged.insert("HOME".to_owned(), host.home.display().to_string());
+    let defaults = manifest_defaults_file(&host.state_dir).display().to_string();
+    merged.insert(MANIFEST_DEFAULTS_ENV.to_owned(), defaults);
     if let Some(runtime_dir) = &host.runtime_dir {
         merged.insert("XDG_RUNTIME_DIR".to_owned(), runtime_dir.display().to_string());
     }
@@ -229,7 +192,7 @@ mod tests {
 
     use egregore_swarm_core::{NetworkPolicy, SandboxProfile};
 
-    use super::{ArchonRoom, ResourceLimits};
+    use super::ArchonRoom;
     use crate::sandbox::{Sandbox, SandboxHost};
 
     fn scratch(label: &str) -> PathBuf {
@@ -244,6 +207,7 @@ mod tests {
         SandboxHost {
             bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
             systemd_run: Some(PathBuf::from("/usr/sbin/systemd-run")),
+            slice_shares: crate::agent_slice::Shares::default(),
             memory_dir: home.join(".local/state/oneironautics"),
             runtime_dir: Some(PathBuf::from("/run/user/1000")),
             state_dir: home.join(".local/state/egregore"),
@@ -276,39 +240,21 @@ mod tests {
             board_socket: Some(&board),
             swarm_socket: Some(&swarm),
             env_allowlist: BTreeMap::from([("CUSTOM_FLAG".to_owned(), "1".to_owned())]),
-            limits: ResourceLimits {
-                memory_max: Some("2G".to_owned()),
-                tasks_max: Some(128),
-                cpu_quota: Some("100%".to_owned()),
-            },
         };
 
         // Execute
         let args = sandbox.wrap_archon(&room).expect("wrap");
 
         // Assert
-        assert_eq!(
-            &args[..10],
-            [
-                "/usr/sbin/systemd-run",
-                "--user",
-                "--scope",
-                "-p",
-                "MemoryMax=2G",
-                "-p",
-                "TasksMax=128",
-                "-p",
-                "CPUQuota=100%",
-                "--",
-            ]
-        );
-        assert_eq!(args[10], "/usr/bin/bwrap");
+        assert_eq!(args[0], "/usr/bin/bwrap");
         assert!(args.iter().any(|a| a == "--new-session"));
         assert!(args.iter().any(|a| a == "--unshare-net"));
         assert!(args.iter().any(|a| a == "--clearenv"));
         assert!(args.windows(3).any(|w| w == ["--setenv", "CUSTOM_FLAG", "1"]));
         assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_BOARD_SOCKET", board.to_str().expect("board")]));
         assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_SWARM_SOCKET", swarm.to_str().expect("swarm")]));
+        let defaults = host.state_dir.join("environments/manifest_defaults.toml").display().to_string();
+        assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_MANIFEST_DEFAULTS", defaults.as_str()]));
         let agent_home = host.state_dir.join("archons/herald/home");
         assert!(agent_home.is_dir());
         assert!(workspace.is_dir());
@@ -379,7 +325,6 @@ mod tests {
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
-            limits: ResourceLimits::default(),
         };
 
         // Execute
@@ -410,7 +355,6 @@ mod tests {
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
-            limits: ResourceLimits::default(),
         };
         let worktree = ArchonRoom { profile: SandboxProfile::Worktree, ..unsandboxed.clone() };
 
@@ -421,10 +365,6 @@ mod tests {
         // Assert
         assert!(unsandboxed_args.is_empty());
         assert!(worktree_err.is_err());
-        assert!(ResourceLimits::default().is_empty());
-        assert!(!ResourceLimits { memory_max: Some("1G".to_owned()), ..ResourceLimits::default() }.is_empty());
-        assert!(!ResourceLimits { tasks_max: Some(32), ..ResourceLimits::default() }.is_empty());
-        assert!(!ResourceLimits { cpu_quota: Some("50%".to_owned()), ..ResourceLimits::default() }.is_empty());
 
         let ro_no_overlay = ArchonRoom {
             profile: SandboxProfile::ReadOnly,

@@ -1,26 +1,33 @@
 //! Project manifest (`.agents/egregore.toml`) configuration types and parsing.
 
+mod defaults;
 mod parse;
 
-pub(crate) use parse::manifest_schema;
+pub use defaults::ManifestDefaults;
+pub(crate) use parse::{defaults_schema, manifest_schema};
 mod review_passes;
+pub use review_passes::{ReviewPasses, is_slash_command};
 
 #[cfg(test)]
 mod tests;
 
-use crate::labels::LabelNames;
+use crate::labels::{LabelNames, Priority};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::aeon::AeonConfig;
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
 use crate::pickup::PickupFilter;
 use crate::stage::{FinishedIssues, Stage};
 use egregore_contracts::RepoId;
 
+/// The command a pipeline runs to judge a change.
+const REVIEW_TRIAGE_COMMAND: &str = "egregore triage review";
 pub(super) const DEFAULT_BRANCH: &str = "main";
 pub(super) const DEFAULT_MAX_DIFF_LINES: usize = 500;
 /// `[spec] dir`.
@@ -43,6 +50,9 @@ pub(super) const DEFAULT_LINEAR_CLOSED_STATE: &str = "Done";
 pub(super) const DEFAULT_TRIAGE_ENVIRONMENT: &str = "Triage";
 
 use parse::default_size_exclude;
+
+mod lint;
+pub use lint::{LintConfig, LintFallback, LintResult, LintRun, LintThreshold, LintThresholds};
 
 /// Names the Jev model triage asks for when the manifest names none.
 pub const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
@@ -172,6 +182,70 @@ impl ForgeKind {
             Self::GitHub => ".github/workflows/egregore.yml",
             Self::GitLab => ".gitlab-ci.yml",
             Self::Forgejo => ".forgejo/workflows/egregore.yml",
+        }
+    }
+
+    /// Returns where this forge reads a repository's pull request template.
+    pub(crate) const fn pull_request_template_places(self) -> TemplatePlaces {
+        match self {
+            // GitHub documents these directories and no order among them.
+            Self::GitHub => TemplatePlaces {
+                directories: &[".github", "", "docs"],
+                names: &["pull_request_template.md", "pull_request_template.txt", "pull_request_template"],
+                letter_case: LetterCase::Any,
+            },
+            Self::GitLab => TemplatePlaces {
+                directories: &[".gitlab/merge_request_templates"],
+                names: &["default.md"],
+                letter_case: LetterCase::Any,
+            },
+            // Forgejo also reads YAML forms, which have no Markdown headings.
+            Self::Forgejo => TemplatePlaces {
+                directories: &["", ".forgejo", ".gitea", ".github", "docs"],
+                names: &["PULL_REQUEST_TEMPLATE.md", "pull_request_template.md"],
+                letter_case: LetterCase::Exact,
+            },
+        }
+    }
+
+    /// Returns whether the checkout at `repo_path` holds a CI file that runs review triage. On GitLab every project
+    /// shares the one pipeline file, so the file must run the triage command. A job that an `include:` brings in is not
+    /// seen.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when the CI file exists and cannot be read.
+    pub fn has_review_workflow(self, repo_path: &Path) -> Result<bool> {
+        let path = repo_path.join(self.ci_entry_point());
+        match fs::read_to_string(&path) {
+            Ok(pipeline) => Ok(self != Self::GitLab || pipeline.contains(REVIEW_TRIAGE_COMMAND)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(Error::Config(format!("cannot read {}: {err}", path.display()))),
+        }
+    }
+}
+
+/// Where a forge looks for a template in a repository. An earlier directory wins, and then an earlier name.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TemplatePlaces {
+    /// Paths relative to the repository root, which is the empty path.
+    pub(crate) directories: &'static [&'static str],
+    pub(crate) names: &'static [&'static str],
+    pub(crate) letter_case: LetterCase,
+}
+
+/// How a forge compares a file's name with the names it looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LetterCase {
+    Exact,
+    Any,
+}
+
+impl LetterCase {
+    pub(crate) fn matches(self, name: &str, file_name: &str) -> bool {
+        match self {
+            Self::Exact => name == file_name,
+            Self::Any => name.eq_ignore_ascii_case(file_name),
         }
     }
 }
@@ -335,6 +409,8 @@ impl TrackerConfig {
     }
 }
 
+const CLASSIFIER_TABLE: &str = "classifier";
+
 /// Model classifier backend configured for issue and review triage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -367,6 +443,8 @@ pub struct ClassifierConfig {
     pub samples: NonZeroUsize,
     /// Records whether the manifest named `backend`, since a manifest that does not lets the machine's default decide.
     pub(crate) explicit_backend: bool,
+    /// Manifest table that names the backend, as errors name it.
+    pub(crate) table: &'static str,
 }
 
 impl Default for ClassifierConfig {
@@ -377,11 +455,18 @@ impl Default for ClassifierConfig {
             command: None,
             samples: NonZeroUsize::MIN.saturating_add(DEFAULT_HARNESS_SAMPLES - 1),
             explicit_backend: false,
+            table: CLASSIFIER_TABLE,
         }
     }
 }
 
 impl ClassifierConfig {
+    /// Returns the manifest table that names the backend, such as `classifier` or `lint`.
+    #[must_use]
+    pub const fn table(&self) -> &'static str {
+        self.table
+    }
+
     /// Returns this configuration switched to Jev, keeping the manifest's model only when it already names a Jev model.
     pub(crate) fn as_jev(&self) -> Self {
         let model =
@@ -396,9 +481,33 @@ impl ClassifierConfig {
     }
 }
 
+/// Where review triage runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewRuns {
+    /// The daemon judges each head whose CI passed, and merges by the verdict it stored.
+    #[default]
+    Daemon,
+    /// A workflow in the repository judges, and the daemon merges by the status that workflow posts.
+    Ci,
+}
+
+impl ReviewRuns {
+    /// Returns the setting's value as the manifest spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Daemon => "daemon",
+            Self::Ci => "ci",
+        }
+    }
+}
+
 /// Review triage configuration from `[review]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewConfig {
+    /// Where review triage runs, resolved against the checkout when the configuration was loaded from one.
+    pub runs: ReviewRuns,
     /// Caps the code lines a change may add or remove before review triage holds it. `None`, from
     /// `max_diff_lines = 0`, turns the size hold off.
     pub max_diff_lines: Option<NonZeroUsize>,
@@ -407,21 +516,25 @@ pub struct ReviewConfig {
     pub size_exclude: Vec<String>,
     pub min_probability: ProbabilityFloor,
     pub auto_merge: AutoMergeMode,
-    /// Slash commands an implementing agent runs before it opens a pull request, when the machine runs an aeon.
-    pub passes: Vec<String>,
-    /// Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.
+    /// Whether an implementing agent reviews its own change before it opens a pull request, from `[review] self`.
+    pub self_review: bool,
+    /// The steps of that review, by harness.
+    pub passes: ReviewPasses,
+    /// Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level its steps name.
     pub thorough_priorities: Vec<String>,
 }
 
 impl Default for ReviewConfig {
     fn default() -> Self {
         Self {
+            runs: ReviewRuns::default(),
             max_diff_lines: NonZeroUsize::new(DEFAULT_MAX_DIFF_LINES),
             size_exclude: default_size_exclude(),
             min_probability: ProbabilityFloor::default(),
             auto_merge: AutoMergeMode::Off,
-            passes: review_passes::default_passes(),
-            thorough_priorities: review_passes::default_thorough_priorities(),
+            self_review: true,
+            passes: ReviewPasses::default(),
+            thorough_priorities: review_passes::default_thorough_priorities(&LabelNames::default()),
         }
     }
 }
@@ -429,7 +542,8 @@ impl Default for ReviewConfig {
 /// CI repair configuration from `[ci]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CiConfig {
-    /// Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
+    /// Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon
+    /// hands it to an agent to repair.
     pub repair_delay_minutes: u64,
     /// CI repairs, and separately conflict hand-overs, a pull request's head gets before the maintainer takes over.
     pub max_repair_attempts: u32,
@@ -442,24 +556,6 @@ impl Default for CiConfig {
             max_repair_attempts: DEFAULT_MAX_CI_REPAIR_ATTEMPTS,
         }
     }
-}
-
-/// Decision-model lint configuration from `[lint]` in `.agents/egregore.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct LintConfig {
-    pub min_probability: ProbabilityFloor,
-    pub fallback: LintFallback,
-}
-
-/// Model that judges a project's lints when its own decision model cannot be built or fails a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum LintFallback {
-    /// Leaves the lints unable to run.
-    #[default]
-    None,
-    /// Falls back to the machine's `[decision].default` local model, when the machine names one.
-    Local,
 }
 
 /// Dependency graph configuration from `[graph]` in `.agents/egregore.toml`.
@@ -552,15 +648,66 @@ pub struct SpecConfig {
     pub enabled: bool,
     /// Directory inside the issue's worktree that holds the spec file.
     pub dir: PathBuf,
+    /// Who approves a spec before an implementing agent starts.
+    pub approval: SpecApproval,
+}
+
+/// Who approves each spec before an implementing agent starts, from `[spec] approval`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SpecApproval {
+    /// The aeon approves each spec, or sends it to the operator.
+    #[default]
+    Aeon,
+    /// The operator approves each spec on the board, and the aeon is not asked.
+    Operator,
+    /// The aeon approves each spec first, and the operator then approves it on the board.
+    Both,
+}
+
+impl SpecApproval {
+    /// Returns who approves specs on a machine with this `aeon`. Without one, the operator approves every spec.
+    #[must_use]
+    pub const fn on_machine(self, aeon: Option<&AeonConfig>) -> Self {
+        if aeon.is_none() { Self::Operator } else { self }
+    }
 }
 
 impl Default for SpecConfig {
     fn default() -> Self {
-        Self { enabled: false, dir: PathBuf::from(DEFAULT_SPEC_DIR) }
+        Self { enabled: false, dir: PathBuf::from(DEFAULT_SPEC_DIR), approval: SpecApproval::default() }
     }
 }
 
-/// Destination for issues filed by `egregore report`, from `[snags]` in `.agents/egregore.toml`.
+/// Where and at which priorities `egregore snag` files issues, from `[snags]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SnagsConfig {
+    pub target: SnagTarget,
+    pub priorities: SnagPriorities,
+}
+
+/// The priority of each kind of snag, as a position in the list of the place the snag goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnagPriorities {
+    pub repair: Priority,
+    pub improvement: Priority,
+}
+
+impl SnagPriorities {
+    /// Returns the second and the third priority of `names`, or its last one where the list is shorter.
+    #[must_use]
+    pub fn defaults_in(names: &LabelNames) -> Self {
+        Self { repair: names.priority_at(1), improvement: names.priority_at(2) }
+    }
+}
+
+impl Default for SnagPriorities {
+    fn default() -> Self {
+        Self::defaults_in(&LabelNames::default())
+    }
+}
+
+/// Destination for issues filed by `egregore snag`, from `[snags]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SnagTarget {
     /// Files snags in the project's own `[tracker]`, so a snag never leaves the place the project's issues live.
@@ -588,13 +735,13 @@ pub struct ProjectConfig {
     pub lint: LintConfig,
     pub worktree: WorktreeConfig,
     pub triage: TriageConfig,
-    pub snags: SnagTarget,
+    pub snags: SnagsConfig,
     pub spec: SpecConfig,
     pub ci: CiConfig,
     pub graph: GraphConfig,
     /// What each agent role receives on top of the baseline.
     pub agents: AgentsConfig,
-    /// The names the project gives the priority and duplicate labels.
+    /// The project's priorities, highest first, and the name of its duplicate label.
     pub labels: LabelNames,
     /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.
     pub pickup: Option<PickupFilter>,

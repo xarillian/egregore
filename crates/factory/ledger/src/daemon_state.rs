@@ -2,7 +2,9 @@ use rusqlite::{OptionalExtension as _, params};
 
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{Approval, BranchUpdate, DaemonPollingState, RepoId, StackedBase};
+use egregore_factory_rules::ports::{
+    Approval, BranchUpdate, DaemonPollingState, RepoId, StackedBase, StopRequest, TerminalInfo,
+};
 
 use super::{DbResult as _, SqliteLedger, epoch_to_sql, pr_number_from_sql, pr_number_param, sql_to_epoch};
 
@@ -15,6 +17,29 @@ impl SqliteLedger {
                 |r| r.get(0),
             )
             .db()
+    }
+
+    pub(crate) fn do_renew_effect(&self, key: &EffectKey, applied_at: u64, detail: &str) -> Result<()> {
+        let applied_at = epoch_to_sql(applied_at)?;
+        self.conn
+            .execute(
+                "INSERT INTO daemon_actions (kind, subject, event, applied_at, detail) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (kind, subject, event)
+                 DO UPDATE SET applied_at = excluded.applied_at, detail = excluded.detail",
+                params![effect_kind_label(key.kind), key.subject, key.event, applied_at, detail],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub(crate) fn do_forget_effect(&self, key: &EffectKey) -> Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM daemon_actions WHERE kind = ?1 AND subject = ?2 AND event = ?3",
+                params![effect_kind_label(key.kind), key.subject, key.event],
+            )
+            .db()?;
+        Ok(())
     }
 
     pub(crate) fn do_record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
@@ -32,16 +57,19 @@ impl SqliteLedger {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT event, applied_at FROM daemon_actions WHERE kind = ?1 AND subject = ?2 ORDER BY applied_at, event",
+                "SELECT event, applied_at, detail FROM daemon_actions
+                 WHERE kind = ?1 AND subject = ?2 ORDER BY applied_at, event",
             )
             .db()?;
         let rows = stmt
-            .query_map(params![effect_kind_label(kind), subject], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .query_map(params![effect_kind_label(kind), subject], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?))
+            })
             .db()?;
         let mut effects = Vec::new();
         for row in rows {
-            let (event, applied_at) = row.db()?;
-            effects.push(AppliedEffect { event, applied_at: sql_to_epoch(applied_at)? });
+            let (event, applied_at, detail) = row.db()?;
+            effects.push(AppliedEffect { event, applied_at: sql_to_epoch(applied_at)?, detail });
         }
         Ok(effects)
     }
@@ -149,28 +177,85 @@ impl SqliteLedger {
     }
 
     pub(crate) fn load_daemon_polling_state(&self) -> Result<DaemonPollingState> {
-        let polling: Option<i64> =
-            self.conn.query_row("SELECT polling FROM daemon_state WHERE id = 1", [], |r| r.get(0)).optional().db()?;
-        Ok(match polling {
-            Some(0) => DaemonPollingState::Paused,
+        let row: Option<(i64, i64)> = self
+            .conn
+            .query_row("SELECT polling, stopped FROM daemon_state WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .db()?;
+        Ok(match row {
+            Some((0, 0)) => DaemonPollingState::Paused,
+            Some((0, _)) => DaemonPollingState::Stopped,
             Some(_) | None => DaemonPollingState::Polling,
         })
     }
 
     pub(crate) fn store_daemon_polling_state(&self, state: DaemonPollingState, updated_at: u64) -> Result<()> {
-        let polling: i64 = match state {
-            DaemonPollingState::Polling => 1,
-            DaemonPollingState::Paused => 0,
+        // A stopped daemon keeps `polling` at 0, so a build without `stopped` reads it as paused and starts no work.
+        let (polling, stopped): (i64, i64) = match state {
+            DaemonPollingState::Polling => (1, 0),
+            DaemonPollingState::Paused => (0, 0),
+            DaemonPollingState::Stopped => (0, 1),
         };
         let updated = epoch_to_sql(updated_at)?;
+        let tx = self.conn.unchecked_transaction().db()?;
+        tx.execute(
+            "INSERT INTO daemon_state (id, polling, stopped, updated_at) VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                 polling = excluded.polling, stopped = excluded.stopped, updated_at = excluded.updated_at",
+            params![polling, stopped, updated],
+        )
+        .db()?;
+        tx.execute("DELETE FROM stop_requests WHERE resumed_at IS NOT NULL", []).db()?;
+        tx.commit().db()
+    }
+
+    pub(crate) fn do_stop_requests(&self) -> Result<Vec<StopRequest>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT terminal, agent, asked_at, resumed_at FROM stop_requests ORDER BY asked_at, terminal")
+            .db()?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?))
+            })
+            .db()?;
+        rows.map(|row| {
+            let (terminal, agent, asked_at, resumed_at) = row.db()?;
+            let resumed_at = resumed_at.map(sql_to_epoch).transpose()?;
+            Ok(StopRequest { terminal, agent, asked_at: sql_to_epoch(asked_at)?, resumed_at })
+        })
+        .collect()
+    }
+
+    pub(crate) fn do_record_stop_request(&self, request: &StopRequest) -> Result<()> {
+        let StopRequest { terminal, agent, asked_at, resumed_at } = request;
         self.conn
             .execute(
-                "INSERT INTO daemon_state (id, polling, updated_at) VALUES (1, ?1, ?2)
-                 ON CONFLICT(id) DO UPDATE SET polling = excluded.polling, updated_at = excluded.updated_at",
-                params![polling, updated],
+                "INSERT OR IGNORE INTO stop_requests (terminal, agent, asked_at, resumed_at) VALUES (?1, ?2, ?3, ?4)",
+                params![terminal, agent, epoch_to_sql(*asked_at)?, resumed_at.map(epoch_to_sql).transpose()?],
             )
             .db()?;
         Ok(())
+    }
+
+    pub(crate) fn do_clear_stop_request(&self, terminal: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM stop_requests WHERE terminal = ?1", [terminal]).db()?;
+        Ok(())
+    }
+
+    pub(crate) fn do_mark_stop_request_resumed(&self, terminal: &str, resumed_at: u64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE stop_requests SET resumed_at = ?2 WHERE terminal = ?1",
+                params![terminal, epoch_to_sql(resumed_at)?],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub(crate) fn do_drop_closed_stop_requests(&self, live: &[TerminalInfo]) -> Result<()> {
+        let mut closed = self.do_stop_requests()?.into_iter().filter(|request| !live.iter().any(|t| request.is_for(t)));
+        closed.try_for_each(|request| self.do_clear_stop_request(&request.terminal))
     }
 }
 
@@ -182,11 +267,13 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::AeonWatch => "aeon-watch",
         EffectKind::BoardMail => "board-mail",
         EffectKind::BranchUpdateNotice => "branch-update-notice",
+        EffectKind::LintHold => "lint-hold",
         EffectKind::Claim => "claim",
         EffectKind::Comment => "comment",
         EffectKind::Conflict => "conflict",
         EffectKind::Handover => "handover",
         EffectKind::Launch => "launch",
+        EffectKind::MemoryStop => "memory-stop",
         EffectKind::Merge => "merge",
         EffectKind::Nudge => "nudge",
         EffectKind::Pause => "pause",
@@ -195,11 +282,14 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::RemoveWorktree => "remove-worktree",
         EffectKind::Reopen => "reopen",
         EffectKind::Repair => "repair",
+        EffectKind::RepairWait => "repair-wait",
         EffectKind::Return => "return",
         EffectKind::SpecReviewRequest => "spec-review-request",
         EffectKind::SpecReturn => "spec-return",
         EffectKind::Stack => "stack",
         EffectKind::Stop => "stop",
+        EffectKind::ReviewJudgement => "review-judgement",
+        EffectKind::ReviewPost => "review-post",
         EffectKind::TriageDispatch => "triage-dispatch",
         EffectKind::TriageRun => "triage-run",
         EffectKind::UpdateBranch => "update-branch",

@@ -1,4 +1,4 @@
-//! `egregore daemon stop` and `egregore daemon log`: act on the daemon that serves `swarm.sock`.
+//! `egregore daemon quit` and `egregore daemon log`: act on the daemon that serves `swarm.sock`.
 
 use std::io::{self, Write as _};
 use std::process::ExitCode;
@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use clap::Args;
 
+use egregore_client::{rpc_recent_logs, rpc_request_shutdown};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{LogBlock, LogRecord};
 use egregore_factory_rules::error::Result;
-use egregore_swarm_server::{rpc_recent_logs, rpc_request_shutdown};
 
 use crate::rpc::call_if_live;
 
@@ -27,12 +27,12 @@ pub(crate) struct DaemonLogArgs {
     follow: bool,
 }
 
-/// Asks the running daemon to stop, as `q` in its interface does.
+/// Asks the running daemon to end its process, as `q` in its interface does.
 ///
 /// # Errors
 ///
 /// Returns an error when the runtime socket path cannot be resolved or the daemon refuses the request.
-pub(crate) fn handle_stop() -> Result<ExitCode> {
+pub(crate) fn handle_quit() -> Result<ExitCode> {
     let swarm = resolve_swarm_socket_path()?;
     let asked =
         call_if_live::<sc::swarm_service::Client, _>(
@@ -40,7 +40,7 @@ pub(crate) fn handle_stop() -> Result<ExitCode> {
             |service| async move { rpc_request_shutdown(&service).await },
         )?;
     let message = match asked {
-        Some(()) => "Asked the daemon to stop. It finishes the step in progress first.",
+        Some(()) => "Asked the daemon to quit. It finishes the step in progress first.",
         None => "No daemon is running.",
     };
     writeln!(io::stdout().lock(), "{message}")?;

@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::context_limit::ContextLimit;
 use crate::declared_env::{DeclaredEnvironment, EmbeddedSkill};
 use crate::error::Result;
 use crate::fingerprint::Fingerprint;
@@ -48,12 +52,111 @@ pub const DAEMON_ROLE_VALUE: &str = "daemon";
 /// slot and the aeon holds none.
 pub const AEON_HARNESS_LABEL: &str = "egregore.aeon-harness";
 
-/// Whether the daemon is actively polling or paused in standby.
+/// Whether the daemon works, stands by, or stands by and has asked the servitors to stop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DaemonPollingState {
     #[default]
     Polling,
     Paused,
+    Stopped,
+}
+
+impl DaemonPollingState {
+    /// Returns whether the daemon stands by, as it does while paused or stopped.
+    #[must_use]
+    pub const fn stands_by(self) -> bool {
+        matches!(self, Self::Paused | Self::Stopped)
+    }
+}
+
+/// The newest change of the polling state that can still be undone. A change to [`DaemonPollingState::Polling`] waits
+/// until the undo time ends, and any other change is already in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PollingUndo {
+    pub id: u64,
+    pub from: DaemonPollingState,
+    pub to: DaemonPollingState,
+    /// When the undo time ends, in milliseconds since the epoch.
+    pub undo_until_ms: u64,
+    /// The full undo time, in milliseconds.
+    pub undo_ms: u64,
+}
+
+impl PollingUndo {
+    /// Returns whether the change is not in force yet.
+    #[must_use]
+    pub const fn waits(&self) -> bool {
+        matches!(self.to, DaemonPollingState::Polling)
+    }
+}
+
+/// A request to the agent in `terminal` to finish its step and end its turn. It is open until the agent is told to
+/// continue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopRequest {
+    pub terminal: String,
+    /// The agent's terminal name, or its address when the terminal has none.
+    pub agent: String,
+    /// Unix epoch seconds.
+    pub asked_at: u64,
+    /// When the operator resumed this agent alone (Unix epoch seconds). The ledger keeps a resumed request until the
+    /// polling state is next set, so the daemon does not ask that agent again.
+    pub resumed_at: Option<u64>,
+}
+
+impl StopRequest {
+    /// Returns an open request to the agent in `terminal`, asked at `asked_at`.
+    #[must_use]
+    pub fn of(terminal: &TerminalInfo, asked_at: u64) -> Self {
+        let agent = terminal.name_or_address().to_owned();
+        Self { terminal: terminal.address.clone(), agent, asked_at, resumed_at: None }
+    }
+
+    /// Returns whether the agent has yet to be told to continue.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.resumed_at.is_none()
+    }
+
+    /// Returns whether this request was made to the agent in `terminal`. Herdr may give a closed terminal's address to
+    /// a new agent, so the agent name has to match too.
+    #[must_use]
+    pub fn is_for(&self, terminal: &TerminalInfo) -> bool {
+        self.terminal == terminal.address && self.agent == terminal.name_or_address()
+    }
+
+    /// Returns whether `agent` is this request's terminal address or agent name.
+    #[must_use]
+    pub fn names(&self, agent: &str) -> bool {
+        self.terminal == agent || self.agent == agent
+    }
+}
+
+/// How far an agent that was asked to stop has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopProgress {
+    /// The agent is still on its step.
+    Stopping,
+    Stopped,
+}
+
+impl StopProgress {
+    /// Returns how far the agent in `terminal` has got, or `None` when no open request in `requests` is for it.
+    #[must_use]
+    pub fn of(requests: &[StopRequest], terminal: &TerminalInfo) -> Option<Self> {
+        let asked = requests.iter().any(|request| request.is_open() && request.is_for(terminal));
+        let busy = is_busy_status(&terminal.status_state);
+        asked.then_some(if busy { Self::Stopping } else { Self::Stopped })
+    }
+
+    /// Returns the word `status` and the ledger's `runs` rows show in place of the agent's state.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stopping => "stopping",
+            Self::Stopped => "stopped",
+        }
+    }
 }
 
 /// Opaque reference tying a `swarm` agent launch to higher-level work (such as a factory issue or pull request).
@@ -115,35 +218,51 @@ pub struct TerminalInfo {
     pub activity: TerminalActivity,
 }
 
+impl TerminalInfo {
+    /// Returns the terminal's name, or its address when it has none.
+    #[must_use]
+    pub fn name_or_address(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.address)
+    }
+}
+
 /// Summary counts of active swarm agents reported over `SwarmObserver`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentCounts {
     pub working: usize,
     pub waiting: usize,
     pub aeon: String,
+    /// The `working` agents that were asked to stop.
+    pub stopping: usize,
+    /// The `waiting` agents that were asked to stop.
+    pub stopped: usize,
 }
 
 impl AgentCounts {
-    /// Counts working and waiting agent terminals (those carrying [`HARNESS_LABEL`]) and identifies the aeon address.
+    /// Counts working and waiting agent terminals (those carrying [`HARNESS_LABEL`]), counts those among them that
+    /// `requests` asks to stop, and identifies the aeon address.
     #[must_use]
-    pub fn from_terminals(terminals: &[TerminalInfo]) -> Self {
-        let mut working = 0;
-        let mut waiting = 0;
-        let mut aeon = String::new();
+    pub fn from_terminals(terminals: &[TerminalInfo], requests: &[StopRequest]) -> Self {
+        let mut counts = Self::default();
         for terminal in terminals {
-            if is_aeon_terminal(terminal) && aeon.is_empty() {
-                aeon.clone_from(&terminal.address);
+            if is_aeon_terminal(terminal) && counts.aeon.is_empty() {
+                counts.aeon.clone_from(&terminal.address);
             }
             if !terminal.labels.contains_key(HARNESS_LABEL) {
                 continue;
             }
             if is_busy_status(&terminal.status_state) {
-                working += 1;
+                counts.working += 1;
             } else {
-                waiting += 1;
+                counts.waiting += 1;
+            }
+            match StopProgress::of(requests, terminal) {
+                Some(StopProgress::Stopping) => counts.stopping += 1,
+                Some(StopProgress::Stopped) => counts.stopped += 1,
+                None => {}
             }
         }
-        Self { working, waiting, aeon }
+        counts
     }
 }
 
@@ -284,6 +403,7 @@ pub struct AgentLaunchSpec {
     pub harness: String,
     pub model: String,
     pub effort: String,
+    pub context_limit: ContextLimit,
     pub work: WorkRef,
     pub worktree: PathBuf,
     pub branch: String,
@@ -291,6 +411,8 @@ pub struct AgentLaunchSpec {
     pub cargo_target_dir: Option<PathBuf>,
     pub environment: EnvironmentBundle,
     pub fingerprint: Fingerprint,
+    /// The issue the agent works on, such as `#42`, or `None` for a pull request that belongs to no issue.
+    pub issue: Option<String>,
 }
 
 impl AgentLaunchSpec {
@@ -312,6 +434,7 @@ pub struct AeonLaunchSpec {
     pub model: String,
     pub mode: Option<String>,
     pub effort: String,
+    pub context_limit: ContextLimit,
     pub cwd: PathBuf,
     pub prompt: String,
     pub environment: EnvironmentBundle,
@@ -352,7 +475,16 @@ pub trait HarnessCommandBuilder: fmt::Debug + Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchOutcome {
     Launched { terminal_address: String, tab: TabNaming },
-    RateLimited { reason: String },
+    RateLimited { reason: String, cause: RefusalCause },
+}
+
+/// Why a launch counts as rate-limited, which starts a cooldown either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalCause {
+    /// The harness said it is at a usage or rate limit.
+    UsageLimit,
+    /// The terminal did not start working in time, for a reason egregore does not know.
+    StartTimeout,
 }
 
 /// How naming an agent's Herdr tab went at launch.
@@ -405,6 +537,14 @@ pub trait HarnessLauncher: Sync {
     ///
     /// Returns an error on failure.
     fn kill_and_remove(&self, address: &str) -> Result<()>;
+
+    /// Returns when the process of terminal `address` finished (Unix epoch seconds), or `None` while it runs or once
+    /// the launcher no longer knows the terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the terminal cannot be asked about.
+    fn finished_at(&self, address: &str) -> Result<Option<u64>>;
 
     /// Names the Herdr tab of each agent terminal in `terminals` whose tab still has Herdr's positional name.
     ///
@@ -536,14 +676,28 @@ pub trait WorktreeManager: Sync {
     fn bring_guarded_files(&self, worktree: &Path, default_branch: &str, tip: &str) -> Result<GuardedFiles>;
 }
 
-/// OS power-management inhibitor preventing idle/lid-close sleep while coding agents are active.
+/// What the sleep inhibitor keeps awake while coding agents work, set by `keep_awake` in the machine configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum KeepAwake {
+    /// The computer sleeps and locks as usual.
+    Off,
+    /// The computer stays awake, and the screen can turn off and lock.
+    #[default]
+    Computer,
+    /// The computer and the screen stay on.
+    Screen,
+}
+
+/// OS power-management inhibitor keeping the machine awake while coding agents are active.
 pub trait SleepInhibitor {
-    /// Acquires (or keeps holding) the sleep inhibitor with human-readable `reason`.
+    /// Acquires (or keeps holding) the sleep inhibitor for `keep_awake` with human-readable `reason`. A different
+    /// `keep_awake` replaces what is held, and [`KeepAwake::Off`] releases it.
     ///
     /// # Errors
     ///
-    /// Returns [`crate::error::Error::Io`] if the platform inhibitor command fails to spawn.
-    fn acquire(&mut self, reason: &str) -> Result<()>;
+    /// Returns [`crate::error::Error::Io`] if the platform inhibitor command fails to spawn, leaving what was held.
+    fn acquire(&mut self, keep_awake: KeepAwake, reason: &str) -> Result<()>;
 
     /// Releases the sleep inhibitor if currently held.
     ///
@@ -561,7 +715,7 @@ pub trait SleepInhibitor {
 pub enum Slept {
     /// The whole duration passed.
     Through,
-    /// The operator paused or resumed polling first, so the rest should end now.
+    /// The operator paused, stopped, or resumed polling first, so the rest should end now.
     Interrupted,
 }
 
@@ -588,8 +742,14 @@ pub trait Controller {
         sleep: &mut dyn FnMut(std::time::Duration) -> Slept,
     ) -> Rested;
 
-    /// Reacts to the maintainer pausing or resuming polling. A paused controller should let the machine sleep.
+    /// Reacts to the maintainer pausing, stopping, or resuming polling. A paused or stopped controller should let the
+    /// machine sleep.
     fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor);
+
+    /// Does what is due while the work stands by. It reads and records what the work sees, and while polling is
+    /// stopped it asks working agents to stop. It changes nothing else outside egregore's own records. The loop calls
+    /// it at each standby step while polling is paused or stopped.
+    fn stand_by(&mut self);
 }
 
 /// Pure-RAM swarm runtime state served by the daemon over Cap'n Proto RPC (never stored in SQLite).
@@ -678,6 +838,14 @@ pub trait SwarmRuntimeState: Sync {
     ///
     /// Returns an error if the backing store or RPC fails.
     fn set_launch_stop(&self, until_epoch_secs: Option<u64>) -> Result<()>;
+
+    /// Returns since when agents are at their shared memory limit (Unix epoch seconds), or `None` while they are below
+    /// it. No agent starts at the limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn memory_limit_since(&self) -> Result<Option<u64>>;
 }
 
 #[cfg(test)]
@@ -685,7 +853,23 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::{HARNESS_LABEL, TerminalActivity, TerminalInfo, board_name, is_busy_status, is_known_status};
+    use proptest::prelude::*;
+
+    use super::{
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AgentCounts, DaemonPollingState, HARNESS_LABEL, PollingUndo, StopProgress,
+        StopRequest, TerminalActivity, TerminalInfo, board_name, is_busy_status, is_known_status,
+    };
+
+    fn terminal(address: &str, name: Option<&str>, status: &str) -> TerminalInfo {
+        TerminalInfo {
+            address: address.to_owned(),
+            name: name.map(str::to_owned),
+            cwd: PathBuf::from("/work"),
+            status_state: status.to_owned(),
+            labels: BTreeMap::new(),
+            activity: TerminalActivity::default(),
+        }
+    }
 
     #[test]
     fn only_a_terminal_that_runs_an_agent_has_a_board_name() {
@@ -724,5 +908,125 @@ mod tests {
 
         assert_eq!(thinking, ("thinking", false, false));
         assert_eq!(blocked, ("blocked", true, true));
+    }
+
+    proptest! {
+        #[test]
+        fn stopping_agents_are_among_the_working_and_stopped_ones_among_the_waiting(
+            agents in prop::collection::vec(
+                (prop::sample::select(vec!["working", "blocked", "idle", "done", ""]), any::<Option<Option<u64>>>()),
+                0..8,
+            ),
+        ) {
+            let mut requests = Vec::new();
+            let terminals: Vec<TerminalInfo> = agents
+                .iter()
+                .enumerate()
+                .map(|(number, (state, request))| {
+                    let terminal = TerminalInfo {
+                        address: format!("t{number}"),
+                        name: None,
+                        cwd: PathBuf::from("/work"),
+                        status_state: (*state).to_owned(),
+                        labels: BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]),
+                        activity: TerminalActivity::default(),
+                    };
+                    if let Some(resumed_at) = *request {
+                        requests.push(StopRequest { resumed_at, ..StopRequest::of(&terminal, 100) });
+                    }
+                    terminal
+                })
+                .collect();
+
+            let counts = AgentCounts::from_terminals(&terminals, &requests);
+
+            prop_assert!(counts.stopping <= counts.working);
+            prop_assert!(counts.stopped <= counts.waiting);
+            prop_assert_eq!(counts.stopping + counts.stopped, requests.iter().filter(|r| r.is_open()).count());
+        }
+    }
+
+    #[test]
+    fn only_a_paused_or_stopped_daemon_stands_by() {
+        // Setup
+        let states = [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
+
+        // Execute
+        let standing_by = states.map(DaemonPollingState::stands_by);
+
+        // Assert
+        assert_eq!(standing_by, [false, true, true]);
+    }
+
+    #[test]
+    fn only_a_change_to_polling_waits_for_the_undo_time() {
+        // Setup
+        let from = DaemonPollingState::Paused;
+        let change = |to| PollingUndo { id: 1, from, to, undo_until_ms: 10, undo_ms: 10 };
+        let states = [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
+
+        // Execute
+        let waiting = states.map(|to| change(to).waits());
+
+        // Assert
+        assert_eq!(waiting, [true, false, false]);
+    }
+
+    #[test]
+    fn a_stop_request_is_for_the_agent_it_asked_at_its_address_and_is_named_by_either() {
+        // Setup
+        let asked = terminal("t1", Some("herald"), "working");
+        let unnamed = terminal("t1", None, "working");
+
+        // Execute
+        let request = StopRequest::of(&asked, 100);
+        let resumed = StopRequest { resumed_at: Some(120), ..request.clone() };
+
+        // Assert
+        let others =
+            [terminal("t1", Some("scout"), "working"), terminal("t2", Some("herald"), "working"), unnamed.clone()];
+        assert!(request.is_for(&asked));
+        assert_eq!(others.map(|other| request.is_for(&other)), [false; 3]);
+        assert_eq!(["t1", "herald", "scout"].map(|agent| request.names(agent)), [true, true, false]);
+        assert_eq!([request.is_open(), resumed.is_open()], [true, false]);
+        assert_eq!([asked.name_or_address(), unnamed.name_or_address()], ["herald", "t1"]);
+    }
+
+    #[test]
+    fn an_asked_agent_shows_as_stopping_while_mid_turn_and_as_stopped_once_it_rests() {
+        // Setup
+        let asked = [StopRequest::of(&terminal("t1", None, "idle"), 100)];
+        let resumed = [StopRequest { resumed_at: Some(120), ..asked[0].clone() }];
+        let shown = |requests: &[StopRequest], address: &str, status: &str| {
+            StopProgress::of(requests, &terminal(address, None, status)).map(StopProgress::as_str)
+        };
+
+        // Execute
+        let states = [
+            shown(&asked, "t1", "working"),
+            shown(&asked, "t1", "idle"),
+            shown(&asked, "t2", "working"),
+            shown(&resumed, "t1", "working"),
+        ];
+
+        // Assert
+        assert_eq!(states, [Some("stopping"), Some("stopped"), None, None]);
+    }
+
+    #[test]
+    fn agent_counts_name_the_aeon_by_its_first_terminal_and_no_other() {
+        // Setup
+        let aeon = |address: &str| {
+            let mut aeon = terminal(address, None, "idle");
+            aeon.labels.insert(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned());
+            aeon
+        };
+        let terminals = [terminal("t1", None, "working"), aeon("t2"), terminal("t3", None, "working"), aeon("t4")];
+
+        // Execute
+        let counts = AgentCounts::from_terminals(&terminals, &[]);
+
+        // Assert
+        assert_eq!(counts.aeon, "t2");
     }
 }

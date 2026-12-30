@@ -29,7 +29,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    RepoId, Resolution, SnagInput, SnagRecord, StackedBase, StatusVerdict, TriageVerdictRecord,
+    RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest, TerminalInfo,
+    TriageVerdictRecord,
 };
 
 pub use query::{StateReader, Table};
@@ -124,6 +125,9 @@ impl LedgerStore for SqliteLedger {
     fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()> {
         self.do_record_triage_verdict(record)
     }
+    fn review_verdicts(&self, repo: &RepoId) -> Result<ReviewVerdicts> {
+        self.do_review_verdicts(repo)
+    }
     fn record_override(&self, record: &OverrideRecord) -> Result<()> {
         self.do_record_override(record)
     }
@@ -138,6 +142,17 @@ impl LedgerStore for SqliteLedger {
     }
     fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
         self.do_fingerprints(repo, tracker)
+    }
+    fn record_pull_request_fingerprint(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint> {
+        self.do_record_pull_request_fingerprint(repo, pr_number, fingerprint)
+    }
+    fn pull_request_fingerprints(&self, repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>> {
+        self.do_pull_request_fingerprints(repo)
     }
     fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
         self.do_ci_repair_attempts(repo, pr_number, head_sha)
@@ -175,6 +190,13 @@ impl LedgerStore for SqliteLedger {
     }
     fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
         self.do_record_effect(key, applied_at)
+    }
+
+    fn renew_effect(&self, key: &EffectKey, applied_at: u64, detail: &str) -> Result<()> {
+        self.do_renew_effect(key, applied_at, detail)
+    }
+    fn forget_effect(&self, key: &EffectKey) -> Result<()> {
+        self.do_forget_effect(key)
     }
     fn applied_effects(&self, kind: EffectKind, subject: &str) -> Result<Vec<AppliedEffect>> {
         self.do_applied_effects(kind, subject)
@@ -217,5 +239,20 @@ impl LedgerStore for SqliteLedger {
     }
     fn set_daemon_polling_state(&self, state: DaemonPollingState, updated_at: u64) -> Result<()> {
         self.store_daemon_polling_state(state, updated_at)
+    }
+    fn stop_requests(&self) -> Result<Vec<StopRequest>> {
+        self.do_stop_requests()
+    }
+    fn record_stop_request(&self, request: &StopRequest) -> Result<()> {
+        self.do_record_stop_request(request)
+    }
+    fn clear_stop_request(&self, terminal: &str) -> Result<()> {
+        self.do_clear_stop_request(terminal)
+    }
+    fn mark_stop_request_resumed(&self, terminal: &str, resumed_at: u64) -> Result<()> {
+        self.do_mark_stop_request_resumed(terminal, resumed_at)
+    }
+    fn drop_closed_stop_requests(&self, live: &[TerminalInfo]) -> Result<()> {
+        self.do_drop_closed_stop_requests(live)
     }
 }

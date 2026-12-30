@@ -14,7 +14,7 @@ mod pane_size;
 mod titlebar;
 
 use crate::layout::{
-    Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span,
+    Axis, Background as Paint, Content, Divider, Fit, Header, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span,
 };
 use crate::layout_sync;
 use crate::model::{self, Model, Tab};
@@ -88,7 +88,7 @@ fn file(name: &str) -> PathBuf {
     mods::app_dir().join(name)
 }
 
-fn is_dark(a: gpui::WindowAppearance) -> bool {
+pub(crate) fn is_dark(a: gpui::WindowAppearance) -> bool {
     matches!(a, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
 }
 
@@ -180,10 +180,18 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
 }
 
-/// The shipped layouts (defaults/layouts): `main` is egregore's window (spaces
-/// sidebar, tab bar).
+/// Starts the slot name of the copy that counts for a page.
+const COUNT_SLOT: &str = "count:";
+
+/// How far down the window the command palette hangs, as a share of its height.
+const PALETTE_DROP: f32 = 0.1;
+
+/// The shipped layouts (defaults/layouts): `main` is egregore's window (a
+/// sidebar of pages, spaces and agents, and a tab bar), `egregore-classic` the
+/// one before the pages.
 const LAYOUTS: &[(&str, &str)] = &[
     ("main", include_str!("../defaults/layouts/main.json")),
+    ("egregore-classic", include_str!("../defaults/layouts/egregore-classic.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
     ("win98", include_str!("../defaults/layouts/win98.json")),
 ];
@@ -313,9 +321,19 @@ fn missing_mods(name: &str) -> Vec<String> {
     used
 }
 
+/// Selects the person's copy when the start moved their edits to the shown layout.
+fn show_rescued(rescued: &[mods::Rescued]) {
+    let shared = mods::shared("layout");
+    let shown = shared.as_ref().and_then(Value::as_str).unwrap_or("main");
+    if let Some(layout) = rescued.iter().find(|layout| layout.name == shown) {
+        mods::set_shared("layout".into(), json!(layout.clone));
+    }
+}
+
 fn install_layouts() {
-    if let Err(e) = mods::sync_layouts(&mods::app_dir(), LAYOUTS) {
-        tracing::warn!("cannot install layouts: {e}");
+    match mods::sync_layouts(&mods::app_dir(), LAYOUTS) {
+        Ok(rescued) => show_rescued(&rescued),
+        Err(e) => tracing::warn!("cannot install layouts: {e}"),
     }
     for (name, text) in LAYOUT_PREVIEWS {
         let _ = std::fs::write(file(&format!("layouts/{name}")), text);
@@ -407,6 +425,9 @@ struct PendingTerminalChange {
 /// The slot of a terminal shown in a pane in place of its own (`<pane>#swap`).
 const SWAP: &str = "#swap";
 
+/// The slot of the header the layout puts on a pane (`<pane>#frame`).
+const PANE_HEADER: &str = "#frame";
+
 /// The share of the script VM's heap ceiling past which a mod edit starts a
 /// new VM instead of reloading into the old one (`files_changed`).
 const RESTART_MODS_AT: f64 = 0.75;
@@ -458,7 +479,8 @@ struct Overlay {
     focus: FocusHandle,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
-    /// `at: "top"`: centered, this far below the window's top.
+    /// `at: "top"`: centered, this far below the window's top. Up to 1, a share
+    /// of the window's height.
     top: Option<f32>,
     /// As tall as its content (size.height is the most).
     fit: bool,
@@ -616,6 +638,8 @@ pub struct AppWindow {
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
     _place: Option<Subscription>,
+    /// The window's logical width, which limits some pane headers.
+    window_width: f32,
     place_write: Option<Task<()>>,
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
@@ -743,11 +767,13 @@ impl AppWindow {
             _tasks: Vec::new(),
             _focus_lost: None,
             _place: None,
+            window_width: f32::from(window.viewport_size().width),
             place_write: None,
             _visibility: None,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
+            this.resize_pane_headers(window, cx);
             if let Some(t) = crate::place::changed(window, cx) {
                 this.place_write = Some(t);
             }
@@ -1513,6 +1539,16 @@ impl AppWindow {
 
     // ---- making the screen match the model ---------------------------------
 
+    /// Reloads the pane headers only when the window's width crosses a header's limit.
+    fn resize_pane_headers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = f32::from(window.viewport_size().width);
+        let old = std::mem::replace(&mut self.window_width, width);
+        if self.pane_style().is_some_and(|style| style.crosses_header_limit(old, width)) {
+            self.sync(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Visible slots: terminal blocks (id → address) and mod slots (key → instance).
     fn visible(&self) -> (Vec<(String, String)>, Vec<(String, Instance)>) {
         let mut terms = Vec::new();
@@ -1557,15 +1593,10 @@ impl AppWindow {
         if self.shows_tab()
             && let Some(c) = self.model.active_tab()
         {
-            let header = self.pane_frame().and_then(|f| f.style.header.as_ref()).and_then(|h| match &h.content {
-                HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
-                HeaderContent::Builtin(_) => None,
-            });
+            let style = self.pane_frame().map(|f| f.style);
             for n in c.shown().visible_blocks() {
-                if let Some((name, props)) = &header
-                    && n.is_pane()
-                {
-                    mods.push(pane_header_mod(n, name, props));
+                if let Some(style) = style {
+                    mods.extend(self.pane_header_slot(style, n));
                 }
                 visit(n, &mut terms, &mut mods);
                 if let Some(a) = self.swapped.get(&n.id) {
@@ -1583,7 +1614,21 @@ impl AppWindow {
                 }
             }
         }
+        mods.extend(self.count_copies());
         (terms, mods)
+    }
+
+    /// Returns the copy of each counting page's mod, which the window draws at zero size.
+    fn count_copies(&self) -> impl Iterator<Item = (String, Instance)> + '_ {
+        mods::pages(&self.folders).into_iter().filter(|(_, page)| page.count).map(|(id, _)| {
+            (format!("{COUNT_SLOT}{id}"), Instance { name: id.to_owned(), props: json!({ "part": "count" }) })
+        })
+    }
+
+    /// Draws the page counts, so their copies run like any shown one.
+    fn render_counts(&self, cx: &mut Context<Self>) -> Div {
+        let copies = self.count_copies().map(|(slot, _)| self.render_slot(&slot, cx));
+        div().absolute().size_0().overflow_hidden().children(copies)
     }
 
     /// Mod slots whose copy may stay alive: every one in the layout (hidden
@@ -1608,29 +1653,18 @@ impl AppWindow {
                 }
             }
         }
-        // The layout's pane header, shown or not (`pane_frame` says what's drawn now).
-        let header = self
-            .chrome
-            .walk()
-            .into_iter()
-            .find_map(|n| match n.content() {
-                Some(Content::Context { pane: Some(f), .. }) => f.header.as_ref(),
-                _ => None,
-            })
-            .and_then(|h| match &h.content {
-                HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
-                HeaderContent::Builtin(_) => None,
-            });
+        // The layout's pane style, shown or not (`pane_frame` says what's drawn now).
+        let style = self.chrome.walk().into_iter().find_map(|n| match n.content() {
+            Some(Content::Context { pane, .. }) => pane.as_ref(),
+            _ => None,
+        });
         for c in self.model.tabs() {
             for n in c.root.walk() {
                 if let Some(Content::Mod { name, props }) = n.content() {
                     out.insert(n.id.clone(), inst(name, props));
                 }
-                if let Some((name, props)) = &header
-                    && n.is_pane()
-                {
-                    let (slot, i) = pane_header_mod(n, name, props);
-                    out.insert(slot, i);
+                if let Some(style) = style {
+                    out.extend(self.pane_header_slot(style, n));
                 }
             }
         }
@@ -1646,6 +1680,7 @@ impl AppWindow {
                 }
             }
         }
+        out.extend(self.count_copies());
         out
     }
 
@@ -1670,9 +1705,9 @@ impl AppWindow {
     }
 
     fn remove_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(copy) = self.copies.remove(slot)
-            && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
-        {
+        let Some(copy) = self.copies.remove(slot) else { return };
+        mods::forget_copy(copy.id);
+        if let (Some(runtime), Some(root)) = (&self.runtime, copy.root) {
             runtime.close(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx).detach();
         }
     }
@@ -1932,7 +1967,7 @@ impl AppWindow {
         let want: HashMap<String, Instance> = mods_visible.into_iter().collect();
         for (slot, inst) in want {
             if !self.copies.contains_key(&slot) {
-                let copy = self.load(inst, window, cx);
+                let copy = self.load(&slot, inst, window, cx);
                 if slot.starts_with("float:")
                     && let Some(root) = &copy.root
                 {
@@ -2198,7 +2233,8 @@ impl AppWindow {
         }
     }
 
-    fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
+    /// Loads `inst` into `slot`.
+    fn load(&self, slot: &str, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, panel: None, _watch: None, error: None };
         copy.panel = panels::open(&copy.inst.name, || self.panel_subject(&copy.inst.props), window, cx);
         if copy.panel.is_some() {
@@ -2208,7 +2244,9 @@ impl AppWindow {
             copy.error = Some(format!("no mod folder ~/.config/egregore-ui/mods/{}", copy.inst.name));
             return copy;
         };
-        copy.id = mods::prepare_load(&copy.inst);
+        // A pane header is in the space of its pane.
+        let node = slot.strip_suffix(PANE_HEADER).unwrap_or(slot);
+        copy.id = mods::prepare_load(&copy.inst, self.model.space_of(node).and_then(|space| space.machine.clone()));
         self.mod_stamps
             .borrow_mut()
             .entry(copy.inst.name.clone())
@@ -2380,6 +2418,7 @@ impl AppWindow {
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         changed |= mods::publish_panes(Value::Array(panes));
+        changed |= mods::publish_pages(&self.folders);
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
         if changed {
@@ -2690,6 +2729,9 @@ impl AppWindow {
         let pane = block.strip_suffix(SWAP).unwrap_or(block);
         let tab = self.model.tab_of(pane);
         let space = self.model.space_of(pane).or_else(|| self.model.active_space());
+        // As for a mod drawn there: a handler reads for the space of the clicked pane, and outside every space reads
+        // this computer's daemon.
+        let machine = self.model.space_of(pane).and_then(|space| space.machine.clone());
         let source = json!({
             "terminal": address,
             "machine": address.split_once('/').map(|(machine, _)| machine),
@@ -2712,7 +2754,7 @@ impl AppWindow {
                     this.link_errors.remove(name);
                     let dir = dir.ok_or_else(|| anyhow::anyhow!("no mod folder {name:?}"))?;
                     let payload = json!({ "link": link, "source": source });
-                    Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, window, cx))
+                    Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, machine.clone(), window, cx))
                 });
                 async move {
                     let call = call.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
@@ -2775,7 +2817,12 @@ impl AppWindow {
             }
             obj.remove(crate::hc::AGENT_SINCE);
         }
+        let headers = self.labelled_pane_headers();
         self.live = live;
+        // A label that arrives after its terminal changes the pane's header.
+        if self.labelled_pane_headers() != headers {
+            self.sync(window, cx);
+        }
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
@@ -3378,13 +3425,69 @@ impl AppWindow {
         }
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
-        let (ctx, pane) =
-            (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-        self.add_new_tab(
-            &space,
-            Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Mod { name: m, props })),
-            focus,
-        );
+        let (tab, pane) = self.mod_tab(name, m, props, machine.as_deref());
+        let ctx = tab.id.clone();
+        self.add_new_tab(&space, tab, focus);
+        Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
+    }
+
+    /// Returns a tab whose only pane shows mod `m`, and the pane's id.
+    fn mod_tab(&mut self, name: &str, m: String, props: Value, machine: Option<&str>) -> (Tab, String) {
+        let (ctx, pane) = (self.model.fresh_id_on("tb", machine), self.model.fresh_id_on("p", machine));
+        let block = Node::block(pane.clone(), Content::Mod { name: m, props });
+        (Tab::with_pane(&ctx, name.trim(), block), pane)
+    }
+
+    /// Shows the page called `name`, of mod `owner` when two pages share the
+    /// name: the pane of this computer that already shows it, else a new tab in
+    /// a space of this computer.
+    fn open_page(&mut self, name: &str, owner: Option<&str>) -> Result<Value, String> {
+        let id = mods::pages(&self.folders)
+            .into_iter()
+            .find(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
+            .map(|(id, _)| id.to_owned())
+            .ok_or_else(|| format!("no page {name:?}"))?;
+        if let Some((space, tab, pane)) = self.pane_showing_page(&id) {
+            self.model.focus_pane(&pane);
+            self.focused_pane = None;
+            self.focused_block = None;
+            return Ok(json!({ "space": space, "tab": tab, "pane": pane }));
+        }
+        let space = self.local_spaces().next().map(|space| space.id.clone());
+        match space {
+            Some(space) => self.new_mod_tab(Some(space), name, id, Value::Null, true),
+            None => self.new_page_space(name, id),
+        }
+    }
+
+    /// Returns this computer's spaces, the shown one first.
+    fn local_spaces(&self) -> impl Iterator<Item = &model::Space> {
+        let local = |space: &&model::Space| space.machine.is_none();
+        let shown = self.model.active_space().into_iter().filter(local);
+        let others = self.model.spaces.iter().filter(local);
+        shown.chain(others.filter(|space| self.model.active.as_deref() != Some(space.id.as_str())))
+    }
+
+    fn pane_showing_page(&self, id: &str) -> Option<(String, String, String)> {
+        let shows = |pane: &&Node| matches!(pane.content(), Some(Content::Mod { name, .. }) if name == id);
+        self.local_spaces().find_map(|space| {
+            space.tabs.iter().find_map(|tab| {
+                let pane = tab.root.panes().into_iter().find(shows)?;
+                Some((space.id.clone(), tab.id.clone(), pane.id.clone()))
+            })
+        })
+    }
+
+    /// Makes a space for the home folder whose only tab shows a page.
+    fn new_page_space(&mut self, name: &str, m: String) -> Result<Value, String> {
+        self.require_document(None)?;
+        let space = self.model.fresh_id_on("sp", None);
+        let (tab, pane) = self.mod_tab(name, m, Value::Null, None);
+        let (ctx, folder) = (tab.id.clone(), home());
+        self.model.add_space(&space, "", &folder, tab);
+        if let Some(added) = self.model.space_mut(&space) {
+            added.kind = configs::kind(std::path::Path::new(&folder));
+        }
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
@@ -4143,6 +4246,11 @@ impl AppWindow {
                     }
                 }
             }
+            // ---- pages
+            "page.open" => {
+                let r = self.open_page(Self::arg(a, "name").unwrap_or_default(), Self::arg(a, "mod"));
+                self.answer(r);
+            }
             // ---- panes
             "pane.split" => {
                 let axis = match Self::arg(a, "direction") {
@@ -4636,7 +4744,7 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85 });
+                    let spec = json!({ "mod": "frame-palette", "kind": "dialog", "at": "top", "offset": PALETTE_DROP, "width": 620 });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;
@@ -4798,9 +4906,12 @@ impl AppWindow {
                 || self.model.active_tab().is_some_and(|t| t.shown().visible_blocks().iter().any(|n| n.id == id)))
     }
 
-    /// Its mod.json says `"focusable": true` (`go` asks only of visible blocks).
+    /// Its mod.json or its block's props say `"focusable": true` (`go` asks only
+    /// of visible blocks).
     fn focusable(&self, id: &str) -> bool {
-        self.copies.get(id).and_then(|c| self.view_mod(&c.inst.name)).is_some_and(|f| f.hint.focusable)
+        self.copies.get(id).is_some_and(|c| {
+            c.inst.props["focusable"] == true || self.view_mod(&c.inst.name).is_some_and(|f| f.hint.focusable)
+        })
     }
 
     /// Moves the divider nearest a pane along `dir`'s axis, as a mouse drag would.
@@ -5004,7 +5115,7 @@ impl AppWindow {
             focus.focus(window, cx);
         }
         if layout.is_none() {
-            let copy = self.load(Instance { name, props }, window, cx);
+            let copy = self.load(&slot, Instance { name, props }, window, cx);
             // Popups (menus) are as tall as what's in them; `height` is the most.
             if fit && let Some(root) = &copy.root {
                 root.update(cx, |r, cx| r.set_fit_content(true, cx));
@@ -5077,8 +5188,10 @@ impl AppWindow {
     /// Which copies are on screen, for `<mod>.<command>` (`mods::send_command`).
     fn publish_shown_copies(&self) {
         let (_, shown) = self.visible();
+        // A counting copy is drawn at no size, so a mod's command does not reach it.
+        let on_screen = shown.iter().filter(|(slot, _)| !slot.starts_with(COUNT_SLOT));
         mods::set_shown_copies(
-            shown.iter().filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect(),
+            on_screen.filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect(),
         );
     }
 
@@ -5147,11 +5260,17 @@ impl AppWindow {
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("egregore")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
+            Request::Redraw => cx.notify(),
             Request::ConfigChanged { folder, files } => {
                 if configs::store(&folder, files) {
                     mods::config_changed();
                     self.refresh_snapshot_mods(cx);
                 }
+            }
+            #[cfg(unix)]
+            Request::DaemonRead(update) => {
+                mods::store_daemon_read(update);
+                self.refresh_snapshot_mods(cx);
             }
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
@@ -5338,7 +5457,13 @@ impl AppWindow {
         // saved code: reloading them too would start them twice.
         let loaded: BTreeSet<u64> = self.copies.values().filter(|c| c.root.is_some()).map(|c| c.id).collect();
         let count = self.copies.len();
-        self.copies.retain(|_, c| c.root.is_some() || !edited.contains(&c.inst.name));
+        self.copies.retain(|_, c| {
+            let keep = c.root.is_some() || !edited.contains(&c.inst.name);
+            if !keep {
+                mods::forget_copy(c.id);
+            }
+            keep
+        });
         let retry = self.copies.len() != count;
         self.sync_folders(window, cx);
         if retry {
@@ -5438,7 +5563,7 @@ impl AppWindow {
             focus.focus(window, cx);
         }
         for (slot, inst, fit) in reopen {
-            let copy = self.load(inst, window, cx);
+            let copy = self.load(&slot, inst, window, cx);
             if fit && let Some(root) = &copy.root {
                 root.update(cx, |r, cx| r.set_fit_content(true, cx));
             }
@@ -5471,6 +5596,7 @@ impl AppWindow {
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
         self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
+        let pages_changed = mods::pages(&self.folders) != mods::pages(&found);
         let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
         self.folders = found;
         if added || removed || view_changed {
@@ -5485,7 +5611,9 @@ impl AppWindow {
             .map(|(s, _)| s.clone())
             .collect();
         for slot in &retry {
-            self.copies.remove(slot);
+            if let Some(copy) = self.copies.remove(slot) {
+                mods::forget_copy(copy.id);
+            }
         }
         // A mod seen for the first time goes where it asked (unless the layout already shows it).
         let seen_before = self.seen.len();
@@ -5517,6 +5645,7 @@ impl AppWindow {
             || added
             || removed
             || view_changed
+            || pages_changed
             || layout_changed
             || self.unseen_link_handlers().next().is_some()
         {
@@ -5560,6 +5689,50 @@ impl AppWindow {
         })
     }
 
+    /// Returns whether `pane` shows a page and is its tab's only pane.
+    fn is_lone_page(&self, pane: &Node) -> bool {
+        let Some(Content::Mod { name, .. }) = pane.content() else { return false };
+        self.folders.get(name).is_some_and(|found| found.page.is_some())
+            && self.model.tab_of(&pane.id).is_some_and(|tab| tab.root.panes().len() == 1)
+    }
+
+    /// Returns the header `style` gives a pane: none for a page alone in its tab,
+    /// a labelled one when the pane's terminal matches it in a window this wide,
+    /// else the ordinary one.
+    fn pane_header<'a>(&self, style: &'a PaneFrame, pane: &Node) -> Option<&'a Header> {
+        if self.is_lone_page(pane) {
+            return None;
+        }
+        let record = pane.terminal().and_then(|address| self.live.get(address));
+        let labels = record.map_or(&Value::Null, |record| &record["labels"]);
+        style.header_for(labels, self.window_width)
+    }
+
+    /// Returns `frame` with the header of `pane`, or unchanged without a pane.
+    fn framing<'a>(&self, frame: pane_size::TabFrame<'a>, pane: Option<&Node>) -> pane_size::TabFrame<'a> {
+        match pane {
+            Some(pane) => frame.with_header(self.pane_header(frame.style, pane)),
+            None => frame,
+        }
+    }
+
+    /// Returns the slot and copy of a pane's header mod.
+    fn pane_header_slot(&self, style: &PaneFrame, pane: &Node) -> Option<(String, Instance)> {
+        match &self.pane_header(style, pane).filter(|_| pane.is_pane())?.content {
+            HeaderContent::Mod { name, props } => Some(pane_header_mod(pane, name, props)),
+            HeaderContent::Builtin(_) => None,
+        }
+    }
+
+    /// Returns each pane's header, in the layouts where a terminal's labels choose it.
+    fn labelled_pane_headers(&self) -> Vec<Option<Header>> {
+        let Some(style) = self.pane_style().filter(|style| !style.labelled_headers.is_empty()) else {
+            return Vec::new();
+        };
+        let panes = self.model.tabs().flat_map(|tab| tab.root.panes());
+        panes.map(|pane| self.pane_header(style, pane).cloned()).collect()
+    }
+
     /// The shown tab block's pane frame, if its panes are framed now: when
     /// the tab is split, or always with `lone`.
     fn pane_frame(&self) -> Option<pane_size::TabFrame<'_>> {
@@ -5576,9 +5749,10 @@ impl AppWindow {
         if let Some(tab) = self.model.active_tab().filter(|_| self.shows_tab()) {
             let frame = self.pane_frame();
             let square_frame = frame.is_some_and(|frame| frame.style.radius.unwrap_or(0.) == 0.);
-            let paints_header =
-                frame.and_then(|frame| frame.style.header.as_ref()).is_some_and(|header| header.program_background);
             for pane in tab.shown().visible_blocks().into_iter().filter(|pane| pane.terminal().is_some()) {
+                let paints_header = frame
+                    .and_then(|frame| self.framing(frame, Some(pane)).header)
+                    .is_some_and(|header| header.program_background);
                 if let Some(terminal) = self.pane_term(&pane.id) {
                     let extend = square_frame
                         && pane.radius.unwrap_or(0.) == 0.
@@ -5623,6 +5797,7 @@ impl AppWindow {
         let cover = own_cover.as_ref().or_else(|| scope.active());
         let line = frame.border(on);
         let f = frame.style;
+        let header = self.framing(frame, Some(n)).header;
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
@@ -5638,7 +5813,7 @@ impl AppWindow {
         // program colors the header, that strip takes the program's color too, so nothing
         // shows between the tab, the header and the terminal. Drawn over the border only,
         // and only then: otherwise the frame draws exactly as before.
-        let rim = match (&f.background, &f.border, &f.header, line) {
+        let rim = match (&f.background, &f.border, header, line) {
             (Some(Paint::Color(bg)), Some(border), Some(h), Some(l))
                 if *bg == border.color
                     && l == border
@@ -5713,7 +5888,7 @@ impl AppWindow {
         if let Some(v) = veil {
             body = body.child(veil_layer(v));
         }
-        let Some(h) = &f.header else { return finish(el.child(body)) };
+        let Some(h) = header else { return finish(el.child(body)) };
         let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
         if h.program_background
             && f.radius.unwrap_or(0.) == 0.
@@ -5864,7 +6039,7 @@ impl AppWindow {
             }
         };
         let row = frame
-            .and_then(|f| f.style.header.as_ref())
+            .and_then(|f| self.framing(f, Some(n)).header)
             .filter(|h| !h.bottom() && !h.hover())
             .map(pane_size::header_height);
         let el = el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx));
@@ -6283,6 +6458,7 @@ impl AppWindow {
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            let top = o.top.map(|offset| span(offset, viewport.height));
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
@@ -6296,9 +6472,7 @@ impl AppWindow {
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| {
-                    d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg()
-                })
+                .when(!o.bare, |d| d.bg(c("popover")).border_2().border_color(c("foreground")))
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
@@ -6333,11 +6507,14 @@ impl AppWindow {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(hsla(0.0, 0.0, 0.0, 0.35))
+                        .bg(gpui::rgba(0x1a1a_1888))
                         .occlude()
                         .flex()
-                        .items_center()
                         .justify_center()
+                        .map(|d| match top {
+                            Some(top) => d.items_start().pt(top),
+                            None => d.items_center(),
+                        })
                         .when(!o.modal, |d| {
                             d.on_mouse_down(
                                 MouseButton::Left,
@@ -6348,9 +6525,9 @@ impl AppWindow {
                         .into_any_element(),
                 ),
                 OverlayKind::Popup => {
-                    let at = match o.top {
+                    let at = match top {
                         // Centered, hanging from `offset` px below the top (a drop-down from a bar).
-                        Some(off) => point((viewport.width - w) / 2.0, settings::z(off)),
+                        Some(top) => point((viewport.width - w) / 2.0, top),
                         None => o.at,
                     };
                     overlays.push(
@@ -6379,8 +6556,6 @@ impl AppWindow {
                 }
             }
         }
-        // The padding gives the cards' shadows room while keeping their positions.
-        let shadow = px(16.0);
         windows.push(
             div()
                 .absolute()
@@ -6395,8 +6570,6 @@ impl AppWindow {
                     layer.child(
                         div()
                             .id(TOAST_STACK_ID)
-                            .p(shadow)
-                            .m(-shadow)
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.toast_scroll)
@@ -6786,7 +6959,7 @@ fn pane_header_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
     let mut props = if props.is_object() { props.clone() } else { json!({}) };
     props["pane"] = json!(n.id);
     props["terminal"] = json!(n.terminal());
-    (format!("{}#frame", n.id), Instance { name: name.to_owned(), props })
+    (format!("{}{PANE_HEADER}", n.id), Instance { name: name.to_owned(), props })
 }
 
 /// Every node shown on screen (hidden ones and inactive stack children skipped).
@@ -7077,6 +7250,7 @@ impl Render for AppWindow {
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
+        let counts = self.render_counts(cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
         let tracker = self.float_tracker(cx);
@@ -7169,6 +7343,7 @@ impl Render for AppWindow {
                 }),
             )
             .child(tree)
+            .child(counts)
             .children(overlays)
             .children(tracker)
             .children(win_tracker)
@@ -7889,12 +8064,12 @@ mod tests {
             serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         let context = cx.add_empty_window();
         for (macos, titlebar, width, zoom, expected) in [
-            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 46.0),
-            (true, crate::layout::Titlebar::Layout, 5.0, 2.5, 46.0),
+            (true, crate::layout::Titlebar::Layout, 44.0, 1.0, 42.0),
+            (true, crate::layout::Titlebar::Layout, 90.0, 0.75, 42.0),
+            (true, crate::layout::Titlebar::Layout, 5.0, 2.5, 42.0),
             (true, crate::layout::Titlebar::Layout, 60.0, 1.5, 0.0),
-            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 46.0),
-            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 46.0),
+            (true, crate::layout::Titlebar::Layout, 60.0, 1.0, 42.0),
+            (true, crate::layout::Titlebar::Layout, 76.0, 1.0, 42.0),
             (true, crate::layout::Titlebar::Layout, 268.0, 1.0, 0.0),
             (false, crate::layout::Titlebar::Layout, 44.0, 1.0, 0.0),
             (true, crate::layout::Titlebar::System, 44.0, 1.0, 0.0),
@@ -7985,6 +8160,8 @@ mod tests {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("window::tests::{name}"), "--nocapture", "--test-threads=1"])
             .env("EGREGORE_UI_HOME", &home)
+            // A shipped layout floats the undo bar, which reads the daemon: never the one this machine runs.
+            .env("XDG_RUNTIME_DIR", &home)
             .env("HERDR_TEST_WINDOW", name)
             .envs(env.iter().copied())
             .output()
@@ -8034,6 +8211,8 @@ mod tests {
         layout: serde_json::Value,
     ) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
         use serde_json::json;
+        // The daemon's reader, which a shipped layout starts, calls from its own thread while the window opens.
+        cx.executor().allow_parking();
         let home = crate::mods::app_dir();
         crate::mods::write_workspace().unwrap();
         let folder = home.join("mods").join(mod_name);
@@ -8057,6 +8236,19 @@ mod tests {
         });
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    /// Waits until `done` returns a value that another thread brings about.
+    fn wait_for<T>(cx: &mut gpui::VisualTestContext, wanted: &str, mut done: impl FnMut() -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            if let Some(found) = done() {
+                return found;
+            }
+            assert!(std::time::Instant::now() < deadline, "still waiting for {wanted}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]
@@ -8794,12 +8986,18 @@ export default class TestSettings extends Settings {
         });
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        view.update(cx, |this, _| {
-            (
-                this.copies.values().filter(|c| c.root.is_some()).count(),
-                this.copies.values().filter_map(|c| c.error.clone()).collect(),
-            )
-        })
+        let errors = view.update(cx, |this, _| this.copies.values().filter_map(|c| c.error.clone()).collect());
+        (mounted_mods(view, cx), errors)
+    }
+
+    /// Returns how many mods are mounted, without the copies that count for a page.
+    fn mounted_mods(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> usize {
+        view.update(cx, |this, _| mounted(this))
+    }
+
+    fn mounted(window: &super::AppWindow) -> usize {
+        let counts = |slot: &str| slot.starts_with(super::COUNT_SLOT);
+        window.copies.iter().filter(|(slot, copy)| !counts(slot) && copy.root.is_some()).count()
     }
 
     fn open_heavy(
@@ -8813,11 +9011,7 @@ export default class TestSettings extends Settings {
             serde_json::json!({ "id": "heavy", "type": "block", "content": { "mod": "heavy" } }),
         );
         cx.run_until_parked();
-        assert_eq!(
-            view.update(cx, |this, _| this.copies.values().filter(|c| c.root.is_some()).count()),
-            1,
-            "the mod loads"
-        );
+        assert_eq!(mounted_mods(&view, cx), 1, "the mod loads");
         (view, cx)
     }
 
@@ -8954,10 +9148,7 @@ export default class TestSettings extends Settings {
         });
         cx.run_until_parked();
         let (loaded, errors) = view.update(cx, |this, _| {
-            (
-                this.copies.values().filter(|c| c.root.is_some()).count(),
-                this.copies.values().filter_map(|c| c.error.clone()).collect::<Vec<_>>(),
-            )
+            (mounted(this), this.copies.values().filter_map(|c| c.error.clone()).collect::<Vec<_>>())
         });
         assert_eq!(loaded, 20, "{errors:?}");
         assert!(errors.is_empty());
@@ -9023,7 +9214,7 @@ export default class TestSettings extends Settings {
         cx.run_until_parked();
         view.update(cx, |this, _| {
             assert!(std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()));
-            assert_eq!(this.copies.values().filter(|c| c.root.is_some()).count(), 2);
+            assert_eq!(mounted(this), 2);
             assert_eq!(crate::mods::shared("vmdead.sentinel"), Some(serde_json::json!(42)));
             let errors: Vec<_> = this.copies.values().filter_map(|c| c.error.as_ref()).collect();
             assert_eq!(errors.len(), 1, "the broken mod's error is still reported");
@@ -9111,7 +9302,7 @@ export default class TestSettings extends Settings {
                 );
                 assert!(this.runtime.as_ref().unwrap().memory_share() >= super::RESTART_MODS_AT);
                 assert_eq!(this.copies.values().filter(|c| c.error.is_some()).count(), 1);
-                assert_eq!(this.copies.values().filter(|c| c.root.is_some()).count(), 1);
+                assert_eq!(mounted(this), 1);
             });
         }
         std::fs::write(home.join("mods/broken/main.js"), "throw null;").unwrap();
@@ -9248,11 +9439,7 @@ export default class TestSettings extends Settings {
         assert!(first.upgrade().is_none(), "the old VM is freed");
         assert_eq!(popup(&view, cx), (true, true), "on the new VM the popup shows its mod again");
         assert!(view.update(cx, |this, _| !this.overlays.iter().any(|o| o.id == "note")), "a toast is not shown twice");
-        assert_eq!(
-            view.update(cx, |this, _| this.copies.values().filter(|c| c.root.is_some()).count()),
-            2,
-            "the block and the popup"
-        );
+        assert_eq!(mounted_mods(&view, cx), 2, "the block and the popup");
     }
 
     #[test]
@@ -10745,6 +10932,13 @@ export default class Probe extends View {
     include!("window/command_tests.rs");
     include!("window/gesture_tests.rs");
     include!("window/config_tests.rs");
+    include!("window/page_tests.rs");
+    #[cfg(unix)]
+    include!("window/daemon_tests.rs");
+    #[cfg(unix)]
+    include!("window/daemon_action_tests.rs");
+    #[cfg(unix)]
+    include!("window/inbox_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one
@@ -10933,7 +11127,7 @@ export default class Fixture extends View {
         let completed = Rc::new(RefCell::new(Vec::new()));
         let start = |key, delay, cx: &mut gpui::VisualTestContext| {
             let call = view.update_in(cx, |_, window, cx| {
-                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), window, cx)
+                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), None, window, cx)
             });
             let completed = completed.clone();
             cx.spawn(move |_| async move {
@@ -11382,9 +11576,11 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn shipped_layouts_parse_and_show_what_they_promise() {
-        let main = super::default_layout("main");
-        assert!(main.find("main").is_some() && main.find("sidebar").is_some());
-        assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
+        for name in ["main", "egregore-classic"] {
+            let layout = super::default_layout(name);
+            assert!(layout.find("main").is_some() && layout.find("sidebar").is_some(), "{name}");
+            assert!(layout.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
+        }
         let terminals = super::default_layout("terminals");
         assert!(terminals.find("tabs").is_some());
         assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));

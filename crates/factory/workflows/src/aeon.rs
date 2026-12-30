@@ -80,7 +80,7 @@ pub(crate) fn cool_down_limited_aeon(
     if let Some(harness) = &pause.harness {
         let cooled = deps.runtime_state.set_harness_cooldown(harness, ends_at);
         deps.check(None, "record harness cooldown", cooled)?;
-        overlay.cool_down(harness);
+        overlay.cool_down(harness, ends_at);
     }
     if seen {
         return Ok(());
@@ -92,7 +92,7 @@ pub(crate) fn cool_down_limited_aeon(
 /// Tells the running aeon the questions servitors have put to it and what was said on the threads it started, in one
 /// message.
 ///
-/// A failed send is logged and retried on the next pass.
+/// While polling is paused or stopped, the mail waits. A failed send is logged and retried on the next pass.
 ///
 /// # Errors
 ///
@@ -117,6 +117,11 @@ pub(crate) fn deliver_aeon_mail(
         mail.push((letter_key(AEON_TERMINAL_NAME, &letter.id), letter.clone()));
     }
     if mail.is_empty() {
+        return Ok(());
+    }
+    // Read the state just before the send, so a Pause or Stop that lands during a pass still holds the mail.
+    let polling = deps.check(None, "read daemon polling state", deps.ledger.daemon_polling_state())?;
+    if polling.stands_by() {
         return Ok(());
     }
     let letters: Vec<Letter> = mail.iter().map(|(_, letter)| letter.clone()).collect();
@@ -251,6 +256,7 @@ watch_minutes = 15
             "egregore spec review <issue> --deny \"<reason>\"",
             "egregore divine post --spec <issue> \"<why>\"",
             "every 15 minutes",
+            "egregore config show manifest.review",
             "Follow `issue-authoring`",
             "**No approving pull requests.**",
             "**No merging or pushing to factory branches.**",
@@ -259,5 +265,54 @@ watch_minutes = 15
             assert!(section.contains(expected), "missing {expected:?} in:\n{section}");
         }
         assert!(!section.contains("{{"), "{section}");
+    }
+
+    #[test]
+    fn the_spec_review_duty_checks_the_specs_own_project_design_and_the_whole_purpose() {
+        // Setup & Execute
+        let section = rendered_section();
+
+        // Assert
+        for expected in [
+            "In the checkout of the project the spec belongs to, read its design documents",
+            "read the documents and code at the remote default branch",
+            "never judge another project's spec by them",
+            "including work that the acceptance criteria miss",
+        ] {
+            assert!(section.contains(expected), "missing {expected:?} in:\n{section}");
+        }
+    }
+
+    #[test]
+    fn the_spec_review_duty_describes_each_value_of_the_approval_setting() {
+        // Setup & Execute
+        let section = rendered_section();
+
+        // Assert
+        for expected in [
+            "egregore config show manifest.spec",
+            "- `aeon` (the default):",
+            "- `operator`: the daemon puts each spec on the board",
+            "- `both`: you review each spec first.",
+        ] {
+            assert!(section.contains(expected), "missing {expected:?} in:\n{section}");
+        }
+    }
+
+    #[test]
+    fn the_spec_review_duty_accepts_justified_additions_and_sends_only_the_operators_choices_to_them() {
+        // Setup & Execute
+        let section = rendered_section();
+
+        // Assert
+        for expected in [
+            "Never turn a spec down for such an addition alone",
+            "Turn down an addition that serves neither",
+            "only when the choice is the operator's to make",
+            "An addition is not such a choice by itself",
+        ] {
+            assert!(section.contains(expected), "missing {expected:?} in:\n{section}");
+        }
+        assert!(!section.contains("widens scope"), "{section}");
     }
 }

@@ -16,7 +16,7 @@ use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::guarded_merge::{MergeOutcome, merge_default};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
-use crate::wiring::{build_forge, build_local_git, decision_model, lint_fallback};
+use crate::wiring::{body_rules, build_forge, build_local_git, lint_fallback, lint_judge, manifest_defaults};
 
 #[derive(Subcommand)]
 pub(crate) enum PrAction {
@@ -106,20 +106,23 @@ fn describe(outcome: &MergeOutcome, commit: &str) -> String {
 
 fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     let repo_id = RepoId::parse(&args.repo)?;
-    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let config = ProjectConfig::load_layered(&args.repo_path, &manifest_defaults(None)?)?;
     let forge = build_forge(&repo_id, &config)?;
     let body = fs::read_to_string(&args.body_file)?;
     let base_branch = args.base.unwrap_or_else(|| config.default_branch.clone());
     let git = build_local_git(config.forge.kind, None);
-    let connect = decision_model(None, None);
+    let connect = lint_judge(None, None);
     let fallback = lint_fallback(None, None);
     let fingerprint = LocalWorktreeManager.read_fingerprint(&args.repo_path)?;
+    let rules = body_rules(&args.repo_path, config.forge.kind)?;
     let opened = create_pr(
         forge.as_ref(),
         &args.repo_path,
+        &config,
         &PullRequestDraft { title: args.title, body, head_branch: args.head, base_branch },
         &LintDeps { git: &git, connect: &connect, fallback: &fallback },
         fingerprint.as_ref(),
+        &rules,
     )?;
     let mut out = io::stdout().lock();
     if let Some(notice) = opened.notice {

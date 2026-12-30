@@ -2,9 +2,9 @@
 
 use std::fmt;
 
-use egregore_factory_rules::config::{TrackerKind, TriageOnFail};
-use egregore_factory_rules::daemon::comment_handover::AgentMarker;
-use egregore_factory_rules::daemon::reconciler::handover_issue;
+use egregore_factory_rules::config::{SpecApproval, TrackerKind, TriageOnFail};
+use egregore_factory_rules::daemon::comment_handover::CommentSignature;
+use egregore_factory_rules::daemon::work_state::Condition;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -30,7 +30,7 @@ pub struct SpecReviewProject {
 }
 
 /// Lists the specs of `projects` that wait for the aeon or the operator to rule on them, oldest first, from the
-/// hand-overs the daemon last saw waiting.
+/// issues the daemon last saw waiting for that ruling.
 ///
 /// # Errors
 ///
@@ -40,9 +40,13 @@ pub fn pending_spec_reviews(
     specs: &dyn SpecStore,
     projects: &[SpecReviewProject],
 ) -> Result<Vec<PendingSpecReview>> {
+    let reviews =
+        [Condition::SpecWithAeon, Condition::NoLiveAeon, Condition::SpecWithOperator].map(|condition| condition.name());
     let mut pending = Vec::new();
     for SpecReviewProject { repo, tracker } in projects {
-        for issue in ledger.waits(repo)?.iter().filter_map(|wait| handover_issue(&wait.work, *tracker)) {
+        let waits = ledger.waits(repo)?;
+        let waiting = waits.iter().filter(|wait| reviews.contains(&wait.condition.as_str()));
+        for issue in waiting.filter_map(|wait| IssueId::parse_for_tracker(&wait.work, *tracker).ok()) {
             let Some(spec) = specs.latest_spec(repo, &issue, None)? else { continue };
             let review = specs.spec_review(&spec)?;
             if !matches!(review, SpecReview::Ruled(_)) {
@@ -54,12 +58,14 @@ pub fn pending_spec_reviews(
     Ok(pending)
 }
 
-/// Result of `egregore spec review`, carrying the reviewed episode, outcome, and alignment report.
+/// Result of `egregore spec review`, carrying the reviewed episode, outcome, alignment report, and where the review stands
+/// after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecReviewResult {
     pub episode: u64,
     pub outcome: SpecReviewOutcome,
     pub check: SpecCheckReport,
+    pub review: SpecReview,
 }
 
 /// Ports a spec submission writes through.
@@ -68,6 +74,9 @@ pub struct SpecDesk<'a> {
     pub ledger: &'a dyn LedgerStore,
     pub specs: &'a dyn SpecStore,
     pub log: &'a dyn DaemonLog,
+    /// The project's `[spec] approval` as written, whatever `[aeon]` this machine has. A command may not read the config
+    /// that the daemon runs with.
+    pub approval: SpecApproval,
 }
 
 impl fmt::Debug for SpecDesk<'_> {
@@ -103,29 +112,30 @@ impl SpecDesk<'_> {
         Ok(episode)
     }
 
-    /// Sends the issue back to under-specified with `reason` as the comment, writing no spec.
+    /// Sends the issue back to under-specified with `reason` as the comment, ending in `signature`, and writes no spec.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] for an empty reason, and any tracker or log failure.
-    pub fn block(&self, repo: &RepoId, issue: &IssueId, reason: &str) -> Result<()> {
+    pub fn block(&self, repo: &RepoId, issue: &IssueId, reason: &str, signature: &CommentSignature) -> Result<()> {
         let reason = reason.trim();
         if reason.is_empty() {
             return Err(Error::Validation("--blocked needs a reason".to_owned()));
         }
         // Sign the reason so comment hand-over knows this send-back is the spec agent's own comment.
-        let signed = format!("{reason}\n\n{}", AgentMarker::for_issue(issue));
+        let signed = format!("{reason}\n\n{signature}");
         self.tracker.mark_not_ready(issue, SentBackBy::SpecAgent, &[signed], TriageOnFail::MoveAndComment)?;
         self.log.record(&DaemonEvent::SpecBlocked { repo, issue_id: issue, reason })
     }
 
     /// Approves the submitted spec for `issue`'s current claim episode as `by`, after checking alignment against
-    /// acceptance criteria and `## Decided`.
+    /// acceptance criteria and `## Decided`. With [`SpecApproval::Both`], posts it on the board for the operator to approve
+    /// too.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if no spec was submitted or it is not this reviewer's to rule on, or tracker, ledger,
-    /// spec store, or log failures.
+    /// Returns [`Error::Validation`] if only the operator approves specs, no spec was submitted, or it is not this
+    /// reviewer's to rule on, or tracker, ledger, spec store, or log failures.
     pub fn review_approve(
         &self,
         repo: &RepoId,
@@ -133,20 +143,19 @@ impl SpecDesk<'_> {
         by: &str,
         now_epoch_secs: u64,
     ) -> Result<SpecReviewResult> {
-        let spec = self.submitted_spec(repo, issue)?;
+        let spec = self.spec_to_rule_on(repo, issue)?;
         let body = self.tracker.get_issue(issue)?.body.unwrap_or_default();
         let check = check_spec_alignment(&body, &spec.body);
-        self.specs.rule_on_spec(&spec, &approval(by, now_epoch_secs))?;
-        self.record_review(&spec, SpecReviewOutcome::Approved, None)?;
-        Ok(SpecReviewResult { episode: spec.episode, outcome: SpecReviewOutcome::Approved, check })
+        self.approve(&spec, SpecReviewOutcome::Approved, check, by, now_epoch_secs)
     }
 
-    /// Stores `revised_spec` as a new revision in `egregore.db` and approves it as `by`.
+    /// Stores `revised_spec` as a new revision in `egregore.db` and approves it as `by`. With [`SpecApproval::Both`], posts
+    /// the new revision on the board for the operator to approve too.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if `revised_spec` is empty, no spec was submitted, or it is approved or waits for the
-    /// operator, or tracker, ledger, spec store, or log failures.
+    /// Returns [`Error::Validation`] if only the operator approves specs, `revised_spec` is empty, no spec was submitted,
+    /// or it is approved or waits for the operator, or tracker, ledger, spec store, or log failures.
     pub fn review_revise(
         &self,
         repo: &RepoId,
@@ -155,10 +164,10 @@ impl SpecDesk<'_> {
         by: &str,
         now_epoch_secs: u64,
     ) -> Result<SpecReviewResult> {
+        let submitted = self.spec_to_rule_on(repo, issue)?;
         if revised_spec.trim().is_empty() {
             return Err(Error::Validation("the revised spec is empty".to_owned()));
         }
-        let submitted = self.submitted_spec(repo, issue)?;
         self.refuse_replacing(repo, issue, submitted.episode)?;
         let body = self.tracker.get_issue(issue)?.body.unwrap_or_default();
         let check = check_spec_alignment(&body, revised_spec);
@@ -171,9 +180,7 @@ impl SpecDesk<'_> {
             body: revised_spec.to_owned(),
             created_at: now_epoch_secs,
         })?;
-        self.specs.rule_on_spec(&revised, &approval(by, now_epoch_secs))?;
-        self.record_review(&revised, SpecReviewOutcome::Revised, None)?;
-        Ok(SpecReviewResult { episode: revised.episode, outcome: SpecReviewOutcome::Revised, check })
+        self.approve(&revised, SpecReviewOutcome::Revised, check, by, now_epoch_secs)
     }
 
     /// Denies the submitted spec for `issue`'s current claim episode as `by`, and returns the episode. The daemon takes
@@ -181,8 +188,8 @@ impl SpecDesk<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if `reason` is empty, no spec was submitted, or it is not this reviewer's to rule on,
-    /// or ledger, spec store, or log failures.
+    /// Returns [`Error::Validation`] if only the operator approves specs, `reason` is empty, no spec was submitted, or it
+    /// is not this reviewer's to rule on, or ledger, spec store, or log failures.
     pub fn review_deny(
         &self,
         repo: &RepoId,
@@ -191,7 +198,7 @@ impl SpecDesk<'_> {
         by: &str,
         now_epoch_secs: u64,
     ) -> Result<u64> {
-        let spec = self.submitted_spec(repo, issue)?;
+        let spec = self.spec_to_rule_on(repo, issue)?;
         let ruling = SpecRuling {
             verdict: SpecVerdict::Denied,
             by: by.to_owned(),
@@ -203,12 +210,45 @@ impl SpecDesk<'_> {
         Ok(spec.episode)
     }
 
+    /// Approves `spec` as `by`, or posts it on the board when the operator must approve it too.
+    fn approve(
+        &self,
+        spec: &StoredSpec,
+        outcome: SpecReviewOutcome,
+        check: SpecCheckReport,
+        by: &str,
+        at: u64,
+    ) -> Result<SpecReviewResult> {
+        let review = if self.approval == SpecApproval::Both {
+            let why = format!("{by} approved this spec. `[spec] approval` is `both`, so it needs your approval too.");
+            self.specs.send_spec_to_operator(spec, by, &why, at)?;
+            SpecReview::WithOperator
+        } else {
+            let ruling = SpecRuling { verdict: SpecVerdict::Approved, by: by.to_owned(), reason: String::new(), at };
+            self.specs.rule_on_spec(spec, &ruling)?;
+            SpecReview::Ruled(ruling)
+        };
+        self.record_review(spec, outcome, None)?;
+        if review == SpecReview::WithOperator {
+            self.log.record(&DaemonEvent::SpecSentToOperator { repo: &spec.repo, issue_id: &spec.issue })?;
+        }
+        Ok(SpecReviewResult { episode: spec.episode, outcome, check, review })
+    }
+
     fn record_review(&self, spec: &StoredSpec, outcome: SpecReviewOutcome, reason: Option<&str>) -> Result<()> {
         let StoredSpec { repo, issue, episode, .. } = spec;
         self.log.record(&DaemonEvent::SpecReviewed { repo, issue_id: issue, episode: *episode, outcome, reason })
     }
 
-    fn submitted_spec(&self, repo: &RepoId, issue: &IssueId) -> Result<StoredSpec> {
+    /// Returns the submitted spec of `issue`'s current claim episode, and refuses while only the operator approves specs,
+    /// which they do on the board.
+    fn spec_to_rule_on(&self, repo: &RepoId, issue: &IssueId) -> Result<StoredSpec> {
+        if self.approval == SpecApproval::Operator {
+            return Err(Error::Validation(
+                "`[spec] approval` is `operator`, so only the operator rules on this project's specs, on the board"
+                    .to_owned(),
+            ));
+        }
         let episode = current_episode(self.ledger, repo, issue)?;
         self.specs.latest_spec(repo, issue, Some(episode))?.ok_or_else(|| {
             Error::Validation(format!("{repo} {issue} has no submitted spec in claim episode {episode}"))
@@ -228,8 +268,4 @@ impl SpecDesk<'_> {
             SpecReview::Ruled(_) | SpecReview::WithAeon => Ok(()),
         }
     }
-}
-
-fn approval(by: &str, at: u64) -> SpecRuling {
-    SpecRuling { verdict: SpecVerdict::Approved, by: by.to_owned(), reason: String::new(), at }
 }

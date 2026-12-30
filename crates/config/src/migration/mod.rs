@@ -3,9 +3,14 @@
 
 mod aeon;
 mod agents;
+mod archon_budget;
+mod archon_limits;
+mod handoff_tokens;
 mod machine;
 mod manifest;
 mod mcp;
+mod priorities;
+mod review_passes;
 mod settings;
 mod spec_review;
 
@@ -14,7 +19,7 @@ mod tests;
 
 use std::path::PathBuf;
 
-use toml_edit::DocumentMut;
+use toml_edit::{DocumentMut, InlineTable, Item, Key, Table, Value};
 
 use crate::config::ProjectConfig;
 use crate::error::{Error, Result};
@@ -57,9 +62,10 @@ struct Carried {
 }
 
 /// Every removal, in the order `migrate` applies them. The keyed tables come first, because the aeon rewrite reads
-/// `[harnesses.<name>]`. Legacy `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and
-/// `[agents.demiurge]` renames before machine-path extraction so moved paths carry role `aeon`.
-const REMOVALS: [Removal; 23] = [
+/// `[harnesses.<name>]`, and the handoff keys come last, because their rewrite loads the whole file. Legacy
+/// `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and `[agents.demiurge]` renames before
+/// machine-path extraction so moved paths carry role `aeon`.
+const REMOVALS: [Removal; 31] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
@@ -77,12 +83,20 @@ const REMOVALS: [Removal; 23] = [
     aeon::AGENTS_MACHINE,
     manifest::TRACKER_PROJECT,
     manifest::TRACKER_ASSIGNEE,
+    priorities::PRIORITY_KEYS,
     manifest::SPEC_DESTINATION,
     spec_review::MANIFEST_MINUTES,
     aeon::AGENTS_MANIFEST,
     agents::MACHINE_PATHS,
     mcp::EXCLUDE_MCP_SERVERS_MACHINE,
     mcp::EXCLUDE_MCP_SERVERS_MANIFEST,
+    archon_limits::ARCHON_LIMITS,
+    archon_budget::ARCHON_WAKES,
+    archon_budget::ARCHON_BUDGET,
+    manifest::LINT_MIN_PROBABILITY,
+    review_passes::MANIFEST_LIST,
+    review_passes::MACHINE_LIST,
+    handoff_tokens::HANDOFF_TOKENS,
 ];
 
 /// Starts the first line that Taplo and Tombi read the file's schema URL from.
@@ -248,6 +262,59 @@ fn still_loads(file: ConfigFile, text: &str) -> Result<()> {
         ConfigFile::Manifest => ProjectConfig::parse(text).map(drop),
     };
     loaded.map_err(|err| Error::Config(format!("after migrating, the file still does not load: {err}")))
+}
+
+/// Renames `old_key` to `new_key` in `table` while keeping the entry's position and comments intact.
+fn rename_key_in_place(table: &mut Table, old_key: &str, new_key: &str) {
+    let entries: Vec<(String, toml_edit::Key, Item)> = table
+        .iter()
+        .map(|(k, v)| {
+            let key = table.key(k).cloned().unwrap_or_else(|| toml_edit::Key::new(k));
+            (k.to_owned(), key, v.clone())
+        })
+        .collect();
+    let mut rebuilt = Table::new();
+    rebuilt.set_implicit(table.is_implicit());
+    rebuilt.set_dotted(table.is_dotted());
+    rebuilt.set_position(table.position());
+    *rebuilt.decor_mut() = table.decor().clone();
+    for (name, old_k, item) in entries {
+        if name == old_key {
+            let mut renamed = toml_edit::Key::new(new_key);
+            *renamed.leaf_decor_mut() = old_k.leaf_decor().clone();
+            rebuilt.insert_formatted(&renamed, item);
+        } else {
+            rebuilt.insert_formatted(&old_k, item);
+        }
+    }
+    *table = rebuilt;
+}
+
+/// Renames `old_key` to `new_key` in `item`, a table of either form, while keeping the entry's position.
+fn rename_in_place(item: &mut Item, old_key: &str, new_key: &str) {
+    match item {
+        Item::Table(table) => rename_key_in_place(table, old_key, new_key),
+        Item::Value(Value::InlineTable(table)) => rename_inline_key_in_place(table, old_key, new_key),
+        Item::None | Item::Value(_) | Item::ArrayOfTables(_) => {}
+    }
+}
+
+/// Renames `old_key` to `new_key` in an inline table while keeping the entry's position.
+fn rename_inline_key_in_place(table: &mut InlineTable, old_key: &str, new_key: &str) {
+    let names: Vec<String> = table.iter().map(|(name, _)| name.to_owned()).collect();
+    // Take out and put back every entry in order, so the renamed one keeps its place.
+    for name in names {
+        let Some((key, value)) = table.remove_entry(&name) else {
+            continue;
+        };
+        if name == old_key {
+            let mut renamed = Key::new(new_key);
+            *renamed.leaf_decor_mut() = key.leaf_decor().clone();
+            table.insert_formatted(&renamed, value);
+        } else {
+            table.insert_formatted(&key, value);
+        }
+    }
 }
 
 /// Returns whether `table` holds `key` as an array, the shape `[[key]]` parses to.

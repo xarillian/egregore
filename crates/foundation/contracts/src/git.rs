@@ -1,6 +1,7 @@
 //! Git inspection, unified diff, and deterministic rule-runner contracts shared across `crates/swarm/runtime` and
 //! `factory`.
 
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -40,6 +41,18 @@ impl ChangeDiff {
         })
     }
 
+    /// Returns the change with only the files whose path `keep` accepts, each section unchanged and in order.
+    ///
+    /// A file whose path cannot be read stays, so a misread errs toward judging it.
+    #[must_use]
+    pub fn keeping(&self, keep: impl Fn(&Path) -> bool) -> Self {
+        let authored = file_sections(&self.authored)
+            .filter(|section| section_path(section).is_none_or(|path| keep(Path::new(path))))
+            .collect();
+        let generated = self.generated.iter().filter(|path| keep(path)).cloned().collect();
+        Self { authored, generated }
+    }
+
     /// Names how many generated files the change touches, such as `3 generated files`, or `None` when it touches none.
     #[must_use]
     pub fn generated_files(&self) -> Option<String> {
@@ -71,9 +84,15 @@ pub struct ChangeSize {
     pub all: usize,
 }
 
-/// Splits a unified diff into one section per file.
+/// Splits a unified diff into one section per file. Concatenated, the sections are the diff.
 fn file_sections(diff: &str) -> impl Iterator<Item = &str> {
-    diff.split("\ndiff --git ")
+    let mut rest = diff;
+    iter::from_fn(move || {
+        let end = rest.find("\ndiff --git ").map_or(rest.len(), |newline| newline + 1);
+        let (section, after) = rest.split_at(end);
+        rest = after;
+        (!section.is_empty()).then_some(section)
+    })
 }
 
 /// Reads a file section's path from its `+++ b/` header, or its `--- a/` header when the change deletes the file.
@@ -146,6 +165,15 @@ pub struct CommitMessage {
 
 /// Local git repository inspection port used by review triage and lints.
 pub trait GitInspector {
+    /// Checks out commit `tip` of `branch` in the private clone at `clone`, making the clone when there is none. It
+    /// fetches from the `origin` of the checkout at `repo_path`, removes untracked files, and keeps ignored ones. No git
+    /// hook runs in the clone, now or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if `origin` cannot be fetched or its `branch` does not hold `tip`.
+    fn check_out_tip(&self, clone: &Path, repo_path: &Path, branch: &str, tip: &str) -> Result<()>;
+
     /// Fetches `base_ref` and `refs/pull/<pr_number>/head` from `origin` without storing credentials.
     ///
     /// # Errors
@@ -210,6 +238,8 @@ pub trait RuleRunner {
 
 #[cfg(test)]
 mod properties {
+    use std::path::{Path, PathBuf};
+
     use proptest::prelude::*;
 
     use super::{ChangeDiff, ChangeSize, changed_lines};
@@ -260,6 +290,31 @@ mod properties {
 
             // Assert
             prop_assert_eq!(size, ChangeSize { code: kept_lines, all: kept_lines + excluded_lines });
+        }
+
+        #[test]
+        fn keeping_paths_leaves_every_accepted_section_and_generated_path_unchanged_and_in_order(
+            generated in prop::collection::vec("(src|docs)/[a-z]{1,8}", 0..8),
+            sections in prop::collection::vec(prop_oneof![file_section("src/[a-z]{1,8}"), file_section("docs/[a-z]{1,8}")], 0..8),
+        ) {
+            // Setup
+            let authored: String = sections.iter().map(|(section, _)| section.as_str()).collect();
+            let generated: Vec<PathBuf> = generated.into_iter().map(PathBuf::from).collect();
+            let in_src = |path: &Path| path.starts_with("src");
+            let accepted_paths: Vec<PathBuf> = generated.iter().filter(|path| in_src(path)).cloned().collect();
+            let change = ChangeDiff { authored, generated };
+            let accepted: String = sections
+                .iter()
+                .filter(|(section, _)| section.starts_with("diff --git a/src/"))
+                .map(|(section, _)| section.as_str())
+                .collect();
+
+            // Execute
+            let kept = change.keeping(in_src);
+
+            // Assert
+            prop_assert_eq!(kept.authored, accepted);
+            prop_assert_eq!(kept.generated, accepted_paths);
         }
     }
 }

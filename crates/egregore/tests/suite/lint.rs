@@ -296,13 +296,12 @@ fn checkout_without_lints_exits_zero_saying_so() {
     let output = checkout.lint(&[]).expect("run egregore lint");
 
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
-    assert!(stdout(&output).contains("no .agents/lints/ directory"), "{}", stdout(&output));
+    assert!(stdout(&output).contains("no lint in .agents/lints/"), "{}", stdout(&output));
 }
 
-const CI_JUDGES: &str = "Review triage in CI will judge the lints, so the pull request need not wait";
+const CI_JUDGES: &str = "The lints run in the `Lints` job, so the pull request need not wait";
 
-const VALID_PR: &str =
-    "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Reversion\nRevert the merge commit.\n";
+const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert the merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n";
 
 #[test]
 fn jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built() {
@@ -313,7 +312,7 @@ fn jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built() {
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
     assert!(
         stdout(&output).contains(
-            "1 of 1 lints pass, judged by chorus:fake as the [lint] fallback, because the project's decision model \
+            "1 of 1 lints pass, judged by chorus:fake as the [lint] fallback, because the lints' decision model \
              failed: Configuration error: TYPESAFE_API_KEY is not set"
         ),
         "{}",

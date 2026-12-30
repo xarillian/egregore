@@ -300,7 +300,6 @@ export default class Worktree extends View {
         .h(44)
         .px(10)
         .justify_center()
-        .rounded(7)
         .cursor_pointer()
         .when(on, (el) => el.bg(t.selected))
         .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
@@ -310,11 +309,11 @@ export default class Worktree extends View {
             .gap(8)
             .items_center()
             .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(c.branch ?? "detached"))
-            .when(c.main, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("main checkout")))
-            .when(Boolean(there), (el) => el.child(div().flex_none().text_size(11).text_color(t.accent).child("open")))
-            .when(!there && c.at > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(ago(c.at)))),
+            .when(c.main, (el) => el.child(div().flex_none().text_size(13).text_color(t.dim).child("main checkout")))
+            .when(Boolean(there), (el) => el.child(div().flex_none().text_size(13).text_color(t.accent).child("open")))
+            .when(!there && c.at > 0, (el) => el.child(div().flex_none().text_size(13).text_color(t.dim).child(ago(c.at)))),
         )
-        .child(div().truncate().text_size(11.5).text_color(t.dim).child(tilde(c.path, this.userHome ?? "")));
+        .child(div().truncate().text_size(13).text_color(t.dim).child(tilde(c.path, this.userHome ?? "")));
     };
     const count = rows.length === all.length ? `${all.length} checkouts` : `${rows.length}/${all.length} checkouts`;
     return v_flex()
@@ -325,14 +324,14 @@ export default class Worktree extends View {
       .p(16)
       .gap(10)
       .bg(t.popover)
-      .text_size(13)
-      .child(h_flex().child(div().flex_1().font_semibold().text_color(t.foreground).child(`Open worktree${r ? ` of ${r.name}` : ""}`)).child(div().text_size(11).text_color(t.dim).child(r ? count : "")))
+      .text_size(15)
+      .child(h_flex().child(div().flex_1().font_semibold().text_color(t.foreground).child(`Open worktree${r ? ` of ${r.name}` : ""}`)).child(div().text_size(13).text_color(t.dim).child(r ? count : "")))
       .when(r === undefined || (r && this.list === undefined), (el) => el.child(div().text_color(t.muted).child("\u2026")))
       .when(r === null && !this.error, (el) => el.child(div().text_color(t.muted).child(`${this.folder ? tilde(this.folder, this.userHome ?? "") : "This folder"} is not in a git repository.`)))
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
       .when(Boolean(r && this.list), (el) =>
         el
-          .child(Input.new(this.input).h(32).px(10).items_center().rounded(6).border(1).border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground))
+          .child(Input.new(this.input).h(32).px(10).items_center().border(1).border_color(this.inputFocused ? t.ring : t.input).bg(t.background).text_color(t.foreground))
           .child(
             div()
               .relative()
@@ -349,7 +348,7 @@ export default class Worktree extends View {
               .child(Scrollbar.vertical("wt-list").absolute().inset_0()),
           ),
       )
-      .child(h_flex().justify_end().text_size(11).text_color(t.dim).child("\u2191\u2193 choose \u00b7 \u21b5 open \u00b7 esc close"));
+      .child(h_flex().justify_end().text_size(13).text_color(t.dim).child("\u2191\u2193 choose \u00b7 \u21b5 open \u00b7 esc close"));
   }
 
   render(cx) {
@@ -378,7 +377,7 @@ export default class Worktree extends View {
       .p(16)
       .gap(10)
       .bg(t.popover)
-      .text_size(13)
+      .text_size(15)
       .child(div().font_semibold().text_color(t.foreground).child(title))
       .when(r !== null || !this.error, (el) => el.child(div().text_color(t.muted).child(detail)))
       .when(remove && this.dirty, (el) => el.child(div().text_color(t.blocked).child("It has uncommitted changes: they will be lost.")))
@@ -389,9 +388,8 @@ export default class Worktree extends View {
             .h(32)
             .px(10)
             .items_center()
-            .rounded(6)
             .border(1)
-            .border_color(this.inputFocused ? t.accent : t.input)
+            .border_color(this.inputFocused ? t.ring : t.input)
             .bg(t.background)
             .text_color(t.foreground),
         ),
@@ -401,7 +399,7 @@ export default class Worktree extends View {
       .child(
         h_flex()
           .justify_end()
-          .text_size(11)
+          .text_size(13)
           .text_color(t.dim)
           .gap(6)
           .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))

@@ -79,12 +79,14 @@ fn content() -> impl Strategy<Value = Content> {
 
 /// Puts the fields that a node of any kind can have on `node`.
 fn dressed(node: impl Strategy<Value = Node>) -> impl Strategy<Value = Node> {
-    let float = ("[a-z]{1,8}", place(), any::<bool>()).prop_map(|(name, (edge, align), hidden)| Float {
+    let frame = select(vec![Frame::Drawn, Frame::Omitted]);
+    let float = ("[a-z]{1,8}", place(), frame, any::<bool>()).prop_map(|(name, (edge, align), frame, hidden)| Float {
         id: String::new(),
         content: Content::Mod { name, props: Value::Null },
         edge,
         align,
         peek: None,
+        frame,
         hidden,
     });
     (
@@ -168,6 +170,30 @@ fn with_weights(mut node: Node) -> Node {
 
 fn is_split(node: &Node) -> bool {
     node.axis().is_some()
+}
+
+proptest! {
+    #[test]
+    fn a_pane_without_a_matching_label_keeps_its_ordinary_header(
+        mut frame in pane_frame(),
+        labelled in prop::option::of(0.0f32..4000.0),
+        value in "[a-z]{0,6}",
+        width in 0.0f32..4000.0,
+    ) {
+        let label = TerminalLabel::try_from("egregore.role=aeon".to_owned()).map_err(TestCaseError::fail)?;
+        let header = Header {
+            content: HeaderContent::Mod { name: "banner".into(), props: Value::Null },
+            reveal: None,
+            height: Some(118.0),
+            position: None,
+            program_background: false,
+        };
+        frame.labelled_headers = vec![LabelledHeader { label, wider_than: labelled, header }];
+        prop_assume!(value != "aeon");
+        for labels in [Value::Null, json!({}), json!({ "egregore.role": value }), json!({ "other": "aeon" })] {
+            prop_assert_eq!(frame.header_for(&labels, width), frame.header.as_ref());
+        }
+    }
 }
 
 proptest! {

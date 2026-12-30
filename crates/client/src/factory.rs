@@ -1,0 +1,110 @@
+//! The calls a client makes on `factory.sock`, through [`fc::factory_service::Client`].
+
+use egregore_contracts::error::Result;
+use egregore_contracts::factory_capnp as fc;
+use egregore_contracts::graph::GraphSnapshot;
+use egregore_contracts::usage::HarnessUsage;
+use egregore_contracts::wire::graph::read_snapshot;
+use egregore_contracts::wire::read_texts;
+use egregore_contracts::wire::usage::read_usage;
+use egregore_contracts::wire::work::{read_issue, read_item, read_merged};
+use egregore_contracts::work::{MergedPullRequest, WorkIssue, WorkItem};
+
+/// Lists project keys available from `GraphViewer`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC failure.
+pub async fn rpc_list_graph_projects(service: &fc::factory_service::Client) -> Result<Vec<String>> {
+    let viewer = service.graph_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.list_projects_request().send().promise.await?;
+    read_texts(resp.get()?.get_projects()?)
+}
+
+/// Fetches a single project's [`GraphSnapshot`] from `GraphViewer`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
+pub async fn rpc_graph_snapshot(service: &fc::factory_service::Client, project: &str) -> Result<Option<GraphSnapshot>> {
+    let viewer = service.graph_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.snapshot_request();
+    req.get().set_project(project);
+    let resp = req.send().promise.await?;
+    let body = resp.get()?;
+    if !body.get_found() {
+        return Ok(None);
+    }
+    Ok(Some(read_snapshot(body.get_snapshot()?)?))
+}
+
+/// Fetches all stored [`GraphSnapshot`]s from `GraphViewer`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
+pub async fn rpc_all_graph_snapshots(service: &fc::factory_service::Client) -> Result<Vec<GraphSnapshot>> {
+    let viewer = service.graph_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.all_snapshots_request().send().promise.await?;
+    resp.get()?.get_snapshots()?.iter().map(read_snapshot).collect()
+}
+
+/// Returns every issue in the queue or in progress, in dispatch order, from `WorkViewer`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure, and before the daemon has read its
+/// projects.
+pub async fn rpc_work(service: &fc::factory_service::Client) -> Result<Vec<WorkIssue>> {
+    let viewer = service.work_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.work_request().send().promise.await?;
+    resp.get()?.get_issues()?.iter().map(read_issue).collect()
+}
+
+/// Returns the work item of the issue with `id` from `WorkViewer`, or `None` when the daemon knows no such issue.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure, and before the daemon has read its
+/// projects.
+pub async fn rpc_work_item(service: &fc::factory_service::Client, id: &str) -> Result<Option<WorkItem>> {
+    let viewer = service.work_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.item_request();
+    req.get().set_id(id);
+    let resp = req.send().promise.await?;
+    let body = resp.get()?;
+    if !body.get_found() {
+        return Ok(None);
+    }
+    Ok(Some(read_item(body.get_item()?)?))
+}
+
+/// Returns at most `limit` pull requests that merged, the newest merge first, from `WorkViewer`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
+pub async fn rpc_merged_pull_requests(
+    service: &fc::factory_service::Client,
+    limit: u32,
+) -> Result<Vec<MergedPullRequest>> {
+    let viewer = service.work_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.merged_request();
+    req.get().set_limit(limit);
+    let resp = req.send().promise.await?;
+    resp.get()?.get_pull_requests()?.iter().map(read_merged).collect()
+}
+
+/// Returns how much of each harness's allowance is used, from `UsageViewer`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
+pub async fn rpc_usage(service: &fc::factory_service::Client) -> Result<Vec<HarnessUsage>> {
+    let viewer = service.usage_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.usage_request().send().promise.await?;
+    resp.get()?.get_harnesses()?.iter().map(read_usage).collect()
+}
+
+#[cfg(test)]
+mod tests;

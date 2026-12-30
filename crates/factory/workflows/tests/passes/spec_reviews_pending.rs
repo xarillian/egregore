@@ -1,7 +1,8 @@
-//! Which submitted specs `egregore spec pending` lists: those whose hand-over waits for a verdict.
+//! Which submitted specs `egregore spec pending` lists: those whose issue waits for a verdict.
 
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::TrackerKind;
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
     IssueId, NewStoredSpec, RepoId, SpecReview, SpecRuling, SpecStore, SpecVerdict, StateStore as _, StoredSpec,
@@ -12,7 +13,7 @@ use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
 use crate::spec_store::MemorySpecStore;
 use crate::world::TestResult;
 
-/// Saves a spec for `issue` and records that the daemon saw its hand-over waiting.
+/// Saves a spec for `issue` and records that the daemon saw its issue waiting for a verdict.
 fn submit(specs: &MemorySpecStore, repo: &RepoId, issue: u64, at: u64) -> Result<StoredSpec> {
     specs.save_spec(&NewStoredSpec {
         repo: repo.clone(),
@@ -25,12 +26,15 @@ fn submit(specs: &MemorySpecStore, repo: &RepoId, issue: u64, at: u64) -> Result
     })
 }
 
-fn handovers_waiting(ledger: &SqliteLedger, repo: &RepoId, issues: &[u64]) -> Result<()> {
+fn reviews_waiting(ledger: &SqliteLedger, repo: &RepoId, issues: &[u64]) -> Result<()> {
     let waits: Vec<WaitObservation> = issues
         .iter()
         .map(|issue| WaitObservation {
-            work: format!("spec hand-over for #{issue}"),
+            work: format!("#{issue}"),
+            condition: "spec_with_aeon".to_owned(),
+            waits_on: WaitsOn::Aeon,
             reason: "its spec waits for the aeon's review".to_owned(),
+            until: None,
         })
         .collect();
     ledger.observe_waits(repo, &waits, 1_000).map(drop)
@@ -50,10 +54,10 @@ fn a_spec_is_pending_until_the_aeon_or_the_operator_rules_on_it() -> TestResult 
     submit(&specs, &repo, 7, 300)?;
     let for_the_operator = submit(&specs, &repo, 8, 200)?;
     let approved = submit(&specs, &repo, 9, 100)?;
-    handovers_waiting(&ledger, &repo, &[7, 8, 9])?;
+    reviews_waiting(&ledger, &repo, &[7, 8, 9])?;
 
     // Execute
-    specs.send_spec_to_operator(&for_the_operator, "It changes the board.", 400)?;
+    specs.send_spec_to_operator(&for_the_operator, "aeon", "It changes the board.", 400)?;
     let ruling = SpecRuling { verdict: SpecVerdict::Approved, by: "aeon".to_owned(), reason: String::new(), at: 400 };
     specs.rule_on_spec(&approved, &ruling)?;
     let listed = pending(&ledger, &specs)?;
@@ -73,7 +77,7 @@ fn a_spec_from_a_project_not_configured_is_not_shown() -> TestResult {
     let (ledger, specs) = (SqliteLedger::open_in_memory()?, MemorySpecStore::new());
     let other = RepoId::parse("acme/other")?;
     submit(&specs, &other, 7, 100)?;
-    handovers_waiting(&ledger, &other, &[7])?;
+    reviews_waiting(&ledger, &other, &[7])?;
 
     // Execute
     let listed = pending(&ledger, &specs)?;

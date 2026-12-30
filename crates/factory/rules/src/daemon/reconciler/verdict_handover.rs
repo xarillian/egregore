@@ -23,11 +23,11 @@ impl Reconciler for VerdictHandover {
         let mut slots = Slots::from_world(world);
         let mut intents = Vec::new();
         for project in &world.snapshot.projects {
-            let (Some(open_prs), Some(statuses)) = (project.open_prs.as_ref(), project.triage_statuses.as_ref()) else {
+            let Some(open_prs) = project.open_prs.as_ref() else {
                 continue;
             };
             for pr in open_prs {
-                let Some(status) = statuses.get(&pr.number).filter(|status| is_news(world, project, pr, status)) else {
+                let Some(status) = unheard_verdict(world, project, pr) else {
                     continue;
                 };
                 if let ImplementingAgent::Ready(terminal) = world.pr_agent(&project.repo, pr) {
@@ -40,11 +40,21 @@ impl Reconciler for VerdictHandover {
     }
 }
 
+/// Returns the verdict on `pr` that its agent has yet to hear, as [`is_news`] judges it.
+pub(crate) fn unheard_verdict<'a>(
+    world: &WorldView<'_>,
+    project: &'a ProjectWorld,
+    pr: &OpenPullRequest,
+) -> Option<&'a CommitStatus> {
+    let status = project.triage_statuses.as_ref()?.get(&pr.number)?;
+    is_news(world, project, pr, status).then_some(status)
+}
+
 /// Returns whether `status` on `pr` is a trusted verdict its agent has not heard and can act on. A hold on a head that
 /// came from updating an approved branch waits for the maintainer's fresh approval, not for the agent.
 fn is_news(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest, status: &CommitStatus) -> bool {
     let verdict = &status.verdict;
-    verdict.is_trusted_review_triage(project.forge, &project.maintainer)
+    verdict.is_trusted_triage_status(project.forge, &project.maintainer)
         && world.handed_over_verdict(&project.repo, pr) != Some(verdict)
         && (verdict.passed() || !world.awaits_reapproval(&project.repo, pr))
 }
@@ -92,23 +102,22 @@ pub fn format_verdict_message(notice: &VerdictNotice) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::ports::StatusSource;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::{VerdictHandover, VerdictNotice, format_verdict_message};
-    use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::{HoldReason, SlotUse};
-    use crate::daemon::world::testing::fingerprint_factory_work;
+    use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorldDiff, WorldSnapshot,
         WorldView,
     };
     use crate::ports::{
-        Approval, Checkout, CommitStatus, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusVerdict,
-        TerminalActivity, TerminalInfo,
+        Checkout, CommitStatus, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
     };
 
     const ONE_CLAUDE_SLOT: &str = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
@@ -118,21 +127,7 @@ mod tests {
     }
 
     fn pull_request() -> OpenPullRequest {
-        OpenPullRequest {
-            number: 106,
-            approval: Approval::None,
-            title: "Fix 106".to_owned(),
-            head_sha: "abc123".to_owned(),
-            head_ref: "egregore/issue-106".to_owned(),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci: HeadCi::Passed,
-            review_triage: None,
-            body: String::new(),
-            label_actors: Vec::new(),
-            mergeable: Mergeability::Clean,
-            unresolved_threads: false,
-        }
+        OpenPullRequest { head_sha: "abc123".to_owned(), ..passed_pr(106, "egregore/issue-106") }
     }
 
     fn worktree(number: u64) -> PathBuf {
@@ -144,27 +139,10 @@ mod tests {
         let checkout =
             Checkout { path: worktree(106), branch: pr.head_ref.clone(), head: pr.head_sha.clone(), fingerprint: None };
         ProjectWorld {
-            repo: repo(),
-            spec_enabled: false,
-            ci: CiConfig::default(),
-            triage_on_fail: TriageOnFail::default(),
-            auto_merge: AutoMergeMode::Off,
-            default_branch: "main".to_owned(),
-            forge: ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            maintainer: "acme".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(vec![pr]),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(vec![checkout]),
-            comments: Observed::Fresh(Vec::new()),
-            stacked_prs: Observed::Skipped,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
             triage_statuses: Observed::Fresh(BTreeMap::from([(106, status)])),
+            ..empty_project(repo())
         }
     }
 
@@ -187,7 +165,7 @@ mod tests {
             verdict: StatusVerdict {
                 state: state.to_owned(),
                 description: "Classifier held diff".to_owned(),
-                creator: Some(creator.to_owned()),
+                source: StatusSource::Forge(Some(creator.to_owned())),
             },
             target_url: String::new(),
             created_at_epoch_secs: 0,
@@ -289,11 +267,7 @@ mod tests {
             pr_number: 106,
             head_sha: "abc123".to_owned(),
             status: CommitStatus {
-                verdict: StatusVerdict {
-                    state: state.to_owned(),
-                    description: description.to_owned(),
-                    creator: Some("github-actions[bot]".to_owned()),
-                },
+                verdict: ci_verdict(state, description),
                 target_url: target_url.to_owned(),
                 created_at_epoch_secs: 0,
             },
@@ -313,7 +287,7 @@ mod tests {
             "Review triage on acme/app pull request #106 at abc123 is now success: Approved by the maintainer. Triage \
              run: https://ci.example/runs/9 If the verdict is a classifier hold (such as `Requires maintainer review: \
              Classifier held diff`) or a size hold, wait on maintainer review and make no code changes unless it names \
-             a failing lint or fixed-rule failure."
+             a fixed-rule failure."
         );
         assert!(!unlinked.contains("Triage run"), "{unlinked}");
         assert!(!unlinked.contains("{{"), "{unlinked}");

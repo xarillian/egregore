@@ -1,6 +1,7 @@
 //! The `divining` socket each servitor posts through. A socket is bound to one agent's attenuated capabilities: a
-//! `BoardPoster` pinned to its name, a `ThreadSubscription`, and, for a servitor, the `IssueDesk` that runs its issue
-//! commands. The launcher mints one before `hc run`, and the daemon retires it once the agent's terminal is gone.
+//! `BoardPoster` pinned to its name, a `ThreadSubscription`, the `UsageDesk` that takes the limits its harness shows,
+//! the `SnagDesk` that records its snags, and, for a servitor, the `IssueDesk` that runs its issue commands. The
+//! launcher mints one before `hc run`, and the daemon retires it once the agent's terminal is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -10,11 +11,12 @@ use std::time::Duration;
 
 use egregore_contracts::xdg::{agent_socket_path, agent_swarm_socket_path};
 use egregore_contracts::{AEON_TERMINAL_NAME, HARNESS_LABEL, TerminalInfo, is_aeon_name, is_aeon_terminal};
-use egregore_divining_server::{BoardIdentity, StoreHandle, VerdictPermission, spawn_agent_uds_server};
+use egregore_divining_server::{AgentDesks, BoardIdentity, StoreHandle, VerdictPermission, spawn_agent_uds_server};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_ipc::rpc::UdsServerHandle;
+use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::grants_from_config;
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server};
@@ -25,6 +27,8 @@ use crate::board_follow::list_terminals;
 use crate::interface::FaceLog;
 use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
+use crate::snag_desk::SnagDesks;
+use crate::usage_desk::usage_desk_client;
 
 /// How often the daemon matches agent sockets to live agent terminals.
 const TIDY_EVERY: Duration = Duration::from_secs(30);
@@ -59,7 +63,10 @@ pub(crate) fn channel() -> (BoardSockets, tokio_mpsc::UnboundedReceiver<MintRequ
 pub(crate) struct AgentServices {
     pub(crate) store: StoreHandle,
     pub(crate) desks: Arc<IssueDesks>,
+    pub(crate) snags: Arc<SnagDesks>,
     pub(crate) config: Live<DaemonConfig>,
+    /// Keeps the limits that agents report.
+    pub(crate) state: InMemorySwarmState,
 }
 
 /// One bound agent socket.
@@ -203,10 +210,15 @@ fn mint(
     let path = socket_path(agent_id)?;
     if !served.contains_key(agent_id) {
         let cfg = services.config.current();
-        let is_persistent = is_configured_persistent(agent_id, &cfg);
-        // The aeon and configured persistent agents were not launched for a single issue, so they get no desk.
-        let desk = (!is_aeon_name(agent_id) && !is_persistent).then(|| services.desks.desk_for(agent_id));
-        let server = spawn_agent_uds_server(&path, services.store.clone(), board_identity(agent_id, &cfg), desk)?;
+        let identity = board_identity(agent_id, &cfg);
+        // The aeon and configured persistent agents were not launched for a single issue, so they get no `IssueDesk`.
+        let issue = identity.is_servitor().then(|| services.desks.desk_for(agent_id));
+        let desks = AgentDesks {
+            issue,
+            usage: Some(usage_desk_client(services.state.clone())),
+            snag: Some(services.snags.desk_for(identity.clone())),
+        };
+        let server = spawn_agent_uds_server(&path, services.store.clone(), identity, desks)?;
         served.insert(agent_id.to_owned(), Served { server, minted_at: Instant::now() });
     }
     Ok(path)
@@ -283,6 +295,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
     use egregore_contracts::{HARNESS_LABEL, TerminalActivity, TerminalInfo};
     use egregore_divining_server::StoreHandle;
     use egregore_divining_store::DiviningStore;
@@ -294,6 +307,7 @@ mod tests {
     use egregore_divining_server::BoardIdentity;
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_ipc::rpc::connect_uds;
+    use egregore_swarm_core::InMemorySwarmState;
     use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
     use egregore_test_support::temp_socket_dir;
 
@@ -301,6 +315,10 @@ mod tests {
     use crate::interface::FaceLog;
     use crate::issue_desk::IssueDesks;
     use crate::live_machine::Live;
+    use crate::snag_desk::SnagDesks;
+    use crate::usage_desk::report_limits;
+    use egregore_factory_ledger::SqliteLedger;
+    use egregore_factory_rules::ports::{LedgerStore as _, StopRequest};
 
     fn agent_terminal(name: &str) -> TerminalInfo {
         TerminalInfo {
@@ -315,17 +333,29 @@ mod tests {
 
     /// Returns services over an empty board, whose desks find no terminal.
     fn services() -> AgentServices {
-        let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
-        let machine = Live::new(DaemonConfig::parse("").expect("machine config"));
+        services_on(PathBuf::from("egregore.db"))
+    }
+
+    /// Returns services as [`services`] does, whose desks read the database at `database`.
+    fn services_on(database: PathBuf) -> AgentServices {
+        services_under("", database)
+    }
+
+    /// Returns services as [`services_on`] does, under the machine config `config`.
+    fn services_under(config: &str, database: PathBuf) -> AgentServices {
+        let log = Arc::new(FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink())));
+        let machine = Live::new(DaemonConfig::parse(config).expect("machine config"));
         AgentServices {
             store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
-            desks: Arc::new(IssueDesks::new(
-                PathBuf::from("egregore.db"),
+            snags: Arc::new(SnagDesks::new(
+                database.clone(),
                 machine.clone(),
                 Arc::new(|| Ok(Vec::new())),
-                Arc::new(log),
+                Arc::<FaceLog>::clone(&log),
             )),
+            desks: Arc::new(IssueDesks::new(database, machine.clone(), Arc::new(|| Ok(Vec::new())), log)),
             config: machine,
+            state: InMemorySwarmState::new(),
         }
     }
 
@@ -461,37 +491,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_agent_can_report_the_limits_of_claude_code() {
+        // Setup
+        let dir = temp_socket_dir("usage-desks");
+        let socket_path = |agent_id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{agent_id}.sock"))) };
+        let machine = DaemonConfig::parse("[archons.herald]\n").expect("machine config");
+        let services = AgentServices { config: Live::new(machine), ..services() };
+
+        // Execute
+        let kept = LocalSet::new()
+            .run_until(async {
+                let mut served = BTreeMap::new();
+                let mut kept = Vec::new();
+                for (agent, used_percent) in [("ldthmrgp", 10), ("aeon", 20), ("herald", 30)] {
+                    let path = mint(&mut served, &services, agent, &socket_path).expect("mint");
+                    let limit =
+                        AllowanceLimit { window: LimitWindow::Week, group: None, used_percent, resets_at: None };
+                    tokio::task::spawn_blocking(move || report_limits(&path, &[limit]))
+                        .await
+                        .expect("report thread")
+                        .expect("report");
+                    let limits = services.state.allowance("claude", 0).expect("allowance");
+                    kept.extend(limits.iter().map(|limit| limit.used_percent));
+                }
+                for (_, socket) in served {
+                    socket.server.shutdown().await;
+                }
+                kept
+            })
+            .await;
+
+        // Assert
+        assert_eq!(kept, [10, 20, 30]);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn a_desk_says_stop_was_asked_only_of_the_agent_its_socket_is_bound_to() {
+        // Setup
+        let dir = temp_socket_dir("stop-asked");
+        let socket_path = |agent_id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{agent_id}.sock"))) };
+        let database = dir.join("egregore.db");
+        let ledger = SqliteLedger::open(&database).expect("ledger");
+        for (terminal, agent, resumed_at) in
+            [("t1", "stopping", None), ("t2", "resumed", Some(120)), ("t3", "other", None)]
+        {
+            let (terminal, agent) = (terminal.to_owned(), agent.to_owned());
+            let request = StopRequest { terminal, agent, asked_at: 100, resumed_at };
+            ledger.record_stop_request(&request).expect("request");
+        }
+        let services = services_on(database);
+
+        // Execute
+        let answers = LocalSet::new()
+            .run_until(async {
+                let mut served = BTreeMap::new();
+                let mut answers = Vec::new();
+                for agent in ["stopping", "resumed", "unasked"] {
+                    let path = mint(&mut served, &services, agent, &socket_path).expect("mint");
+                    let (service, task) = connect_uds::<dc::divining_service::Client>(&path).await.expect("connect");
+                    let issued = service.issue_desk_request().send().promise.await.expect("desk");
+                    let desk = issued.get().expect("desk").get_desk().expect("desk");
+                    let answered = desk.stop_asked_request().send().promise.await.expect("answer");
+                    answers.push(answered.get().expect("answer").get_asked());
+                    task.abort();
+                }
+                for (_, socket) in served {
+                    socket.server.shutdown().await;
+                }
+                answers
+            })
+            .await;
+
+        // Assert
+        assert_eq!(answers, [true, false, false]);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
     async fn sync_persistent_sockets_mints_board_and_attenuated_swarm_sockets_for_granted_agents() {
         // Setup
         let dir = temp_socket_dir("persistent-sync");
         let board_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.sock"))) };
         let swarm_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.swarm.sock"))) };
-        let cfg =
-            DaemonConfig::parse("[archons.herald]\nswarm_grants = [\"observe\"]\n[archons.silent]\n").expect("cfg");
-        let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
-        let machine = Live::new(cfg);
-        let services = AgentServices {
-            store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
-            desks: Arc::new(IssueDesks::new(
-                PathBuf::from("egregore.db"),
-                machine.clone(),
-                Arc::new(|| Ok(Vec::new())),
-                Arc::new(log),
-            )),
-            config: machine,
-        };
-        let swarm = egregore_swarm_server::SwarmHandle {
-            state: egregore_swarm_core::InMemorySwarmState::new(),
-            log_hub: Arc::new(egregore_swarm_runtime::daemon_log::LogHub::new(4)),
-            shutdown: egregore_swarm_runtime::shutdown::ShutdownSignal::detached(),
-            list_terminals: Arc::new(|| Ok(Vec::new())),
-            on_polling_change: None,
-            send_terminal: None,
-            kill_terminal: None,
-            launch_stop: Arc::new(|_| Ok(None)),
-            now_epoch_secs: Arc::new(|| 100),
-            persistent: None,
-        };
+        let config = "[archons.herald]\nswarm_grants = [\"observe\"]\n[archons.silent]\n";
+        let services = services_under(config, PathBuf::from("egregore.db"));
+        let swarm = egregore_swarm_server::SwarmHandle::idle();
 
         // Execute
         let (herald_board, herald_swarm, silent_board, silent_swarm, unchanged_rebound, changed_rebound) =

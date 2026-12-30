@@ -2,6 +2,7 @@
 
 use crate::support;
 use crate::support::{TempRepo, TestResult, create_executable_script};
+use egregore_contracts::ContextLimit;
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{AgentLaunchSpec, AgentWork, HarnessLauncher, IssueId, RepoId};
@@ -24,6 +25,7 @@ fn a_launcher_given_no_machine_writes_the_environment_beside_its_fake_hc() -> Te
         harness: "claude".to_owned(),
         model: String::new(),
         effort: String::new(),
+        context_limit: ContextLimit::Default,
         work: AgentWork::Implement(IssueId::GitHub(522)).to_work_ref(),
         worktree: temp.path.clone(),
         branch: "main".to_owned(),
@@ -31,6 +33,7 @@ fn a_launcher_given_no_machine_writes_the_environment_beside_its_fake_hc() -> Te
         cargo_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
         fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
+        issue: None,
     };
 
     // Execute

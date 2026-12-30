@@ -104,6 +104,7 @@ impl Project {
         let sandbox = Sandbox::new(SandboxHost {
             bwrap: Some(bwrap),
             systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             home: self.dir.join("home"),
             runtime_dir: None,
             state_dir: self.dir.join("state"),

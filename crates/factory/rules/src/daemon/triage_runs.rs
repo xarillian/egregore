@@ -41,29 +41,22 @@ pub fn failed_review_runs<'a>(
 #[cfg(test)]
 mod tests {
     use super::{failed_review_runs, run_pull_request, status_supersedes_run, verdict_on_run_head};
-    use crate::ports::{CommitStatus, FailedTriageRun, HeadCi, Mergeability, OpenPullRequest, StatusVerdict};
+    use crate::daemon::world::testing::passed_pr;
+    use crate::ports::StatusSource;
+    use crate::ports::{CommitStatus, FailedTriageRun, OpenPullRequest, StatusVerdict};
 
     const RUN_CREATED: u64 = 1_000;
 
     fn pr(number: u64, head_sha: &str) -> OpenPullRequest {
         OpenPullRequest {
-            number,
-            approval: crate::ports::Approval::None,
             title: String::new(),
             head_sha: head_sha.to_owned(),
-            head_ref: format!("egregore/issue-{number}"),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci: HeadCi::Passed,
             review_triage: Some(StatusVerdict {
                 state: "success".to_owned(),
                 description: "May merge on its own".to_owned(),
-                creator: None,
+                source: StatusSource::Forge(None),
             }),
-            body: String::new(),
-            label_actors: Vec::new(),
-            mergeable: Mergeability::Clean,
-            unresolved_threads: false,
+            ..passed_pr(number, &format!("egregore/issue-{number}"))
         }
     }
 
@@ -81,7 +74,11 @@ mod tests {
 
     fn review_status(target_url: &str, created_at_epoch_secs: u64) -> CommitStatus {
         CommitStatus {
-            verdict: StatusVerdict { state: "success".to_owned(), description: String::new(), creator: None },
+            verdict: StatusVerdict {
+                state: "success".to_owned(),
+                description: String::new(),
+                source: StatusSource::Forge(None),
+            },
             target_url: target_url.to_owned(),
             created_at_epoch_secs,
         }

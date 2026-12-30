@@ -479,6 +479,7 @@ dependencies = [
  "capnp-rpc",
  "clap",
  "egregore-build-commit",
+ "egregore-client",
  "egregore-contracts",
  "egregore-divining-bridge",
  "egregore-divining-domain",
@@ -504,6 +505,7 @@ dependencies = [
  "egregore-test-support",
  "jiff",
  "oneironautics",
+ "proptest",
  "serde",
  "serde_json",
  "tokio",
@@ -523,6 +525,19 @@ name = "egregore-build-commit"
 version = "0.1.0"
 dependencies = [
  "egregore-test-support",
+]
+
+[[package]]
+name = "egregore-client"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnp-rpc",
+ "egregore-contracts",
+ "egregore-divining-domain",
+ "egregore-divining-rank",
+ "egregore-swarm-core",
+ "tokio",
 ]
 
 [[package]]
@@ -574,7 +589,9 @@ dependencies = [
 name = "egregore-divining-domain"
 version = "0.1.0"
 dependencies = [
+ "capnp",
  "egregore-contracts",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -583,6 +600,7 @@ dependencies = [
 name = "egregore-divining-rank"
 version = "0.1.0"
 dependencies = [
+ "capnp",
  "egregore-contracts",
  "egregore-divining-domain",
  "proptest",
@@ -594,12 +612,14 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "capnp-rpc",
+ "egregore-client",
  "egregore-contracts",
  "egregore-divining-domain",
  "egregore-divining-rank",
  "egregore-divining-store",
  "egregore-ipc",
  "egregore-test-support",
+ "rusqlite",
  "tokio",
 ]
 
@@ -611,6 +631,7 @@ dependencies = [
  "egregore-divining-domain",
  "egregore-divining-rank",
  "egregore-fulltext",
+ "proptest",
  "rusqlite",
  "serde_json",
 ]
@@ -635,7 +656,6 @@ dependencies = [
  "egregore-contracts",
  "egregore-factory-rules",
  "egregore-test-support",
- "jiff",
  "proptest",
  "ring",
  "serde",
@@ -649,6 +669,7 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "capnp-rpc",
+ "egregore-client",
  "egregore-contracts",
  "egregore-factory-rules",
  "egregore-ipc",
@@ -710,6 +731,7 @@ dependencies = [
  "egregore-harness-core",
  "egregore-harness-env",
  "egregore-test-support",
+ "proptest",
  "serde_json",
 ]
 
@@ -741,6 +763,7 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "capnp-rpc",
+ "egregore-client",
  "egregore-config",
  "egregore-contracts",
  "egregore-divining-domain",
@@ -806,6 +829,7 @@ dependencies = [
 name = "egregore-swarm-core"
 version = "0.1.0"
 dependencies = [
+ "capnp",
  "egregore-contracts",
  "egregore-harness-core",
  "jiff",
@@ -850,12 +874,13 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "capnp-rpc",
+ "egregore-client",
  "egregore-contracts",
  "egregore-ipc",
  "egregore-swarm-core",
  "egregore-swarm-runtime",
  "egregore-swarm-store",
- "proptest",
+ "egregore-test-support",
  "tokio",
 ]
 

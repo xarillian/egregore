@@ -3,7 +3,7 @@
 
 use toml_edit::{DocumentMut, Item, Key, RawString, Table, Value};
 
-use super::{ConfigFile, Removal, Rewrite, is_array};
+use super::{ConfigFile, Removal, Rewrite, SCHEMA_LINE_PREFIX, is_array};
 use crate::error::{Error, Result};
 
 pub(super) const PROJECTS: Removal = Removal {
@@ -118,13 +118,14 @@ fn take_key(entry: &mut Table, list: &str, key_field: &str) -> Result<String> {
     Ok(name)
 }
 
-/// Returns the comment lines of a key's prefix, each without its indent and ending in a newline.
-fn comment_lines(prefix: Option<&RawString>) -> String {
+/// Returns the comment lines of a key's prefix, each without its indent and ending in a newline. Leaves out the
+/// `#:schema` line, which stays the first line of the file.
+pub(super) fn comment_lines(prefix: Option<&RawString>) -> String {
     raw(prefix)
         .into_iter()
         .flat_map(str::lines)
         .map(str::trim_start)
-        .filter(|line| line.starts_with('#'))
+        .filter(|line| line.starts_with('#') && !line.starts_with(SCHEMA_LINE_PREFIX))
         .map(|line| format!("{line}\n"))
         .collect()
 }

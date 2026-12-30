@@ -14,7 +14,7 @@ use egregore_contracts::SwarmRuntimeState;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, is_aeon_terminal};
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ProjectConfig, SpecApproval};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -187,6 +187,8 @@ fn launch_aeon_with_config(
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let daemon_cfg = DaemonConfig::parse(&format!("{daemon_preamble}\n[projects.\"acme/app\"]\npath = \"{dir}\"\n"))?;
     let ctx = PassContext { daemon_cwd: Some(&work.path), ..PassContext::default() };
@@ -209,6 +211,19 @@ fn launch_aeon_with_agents(
 
 /// An aeon on Claude's fable alone.
 const CLAUDE_AEON: &str = "[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
+#[test]
+fn the_aeon_launches_with_the_context_limit_of_its_role_slots_entry() {
+    // Setup
+    let config = format!("{CLAUDE_AEON}context_limit = 240000\n");
+
+    // Execute
+    let (_work, runs, _messages) =
+        launch_aeon_with_config("aeon-context-limit", "", &config, "working").expect("aeon pass");
+
+    // Assert
+    assert!(runs.contains("--autocompact 240000"), "{runs}");
+}
 
 #[test]
 fn the_aeon_launches_in_the_environment_its_projects_manifest_names() {
@@ -335,6 +350,8 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     // 1. Without [aeon], nothing launches.
@@ -423,6 +440,8 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
@@ -471,6 +490,8 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let pre_store = SwarmStore::open_in_memory().expect("pre store");
     supervise_aeon_for_test(&cfg, &[], &pre_deps, &pre_store, &temp.path, 14, 10_000).expect("pre-cooled pass");
@@ -506,6 +527,8 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let claude_cfg = DaemonConfig::parse(CLAUDE_AEON).expect("claude cfg");
     let slow_store = SwarmStore::open_in_memory().expect("slow store");
@@ -551,6 +574,8 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
 
@@ -682,6 +707,8 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
         board: &specs,
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
 
@@ -697,7 +724,7 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
         )
         .expect("claim");
     ledger.record_fingerprint(&repo, &issue_id, &fingerprint).expect("fingerprint");
-    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &log };
+    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &log, approval: SpecApproval::Aeon };
     desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef", 1_700_000_000).expect("submit");
 
     let sends = || fs::read_to_string(&sends_log).expect("sends");
@@ -792,6 +819,8 @@ fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse(&CLAUDE_AEON.replace("[aeon]\n", "[aeon]\nwatch_minutes = 15\n")).expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -833,6 +862,8 @@ fn a_aeon_first_seen_live_counts_as_launched_then() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -877,6 +908,8 @@ fn a_question_reaches_each_aeon_once_and_the_board_never() {
         board: &store,
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 600\n").expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
@@ -918,6 +951,8 @@ fn without_an_aeon_table_no_watch_prompt_is_sent() {
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("").expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -963,6 +998,8 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");

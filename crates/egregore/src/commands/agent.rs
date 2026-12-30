@@ -9,21 +9,27 @@ use std::process::{Command as Process, ExitCode};
 use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
-use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::xdg::{
-    BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path, resolve_swarm_socket_path,
-};
-use egregore_contracts::{Error, LogBlock, LogRecord, Result};
-use egregore_factory_rules::persistent::ArchonConfig;
-use egregore_swarm_core::{ItemClosure, MailboxPriority, PeerRole, SandboxProfile};
-use egregore_swarm_daemon::spec_from_config;
-use egregore_swarm_runtime::sandbox::{ArchonRoom, ResourceLimits, Sandbox, SandboxHost};
-use egregore_swarm_server::{
-    ArchonSummary, ArchonSwarmBackend as _, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmStoreBackend,
+use egregore_client::{
     rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item,
     rpc_list_alarms, rpc_list_archons, rpc_prepare_attach, rpc_recent_logs, rpc_schedule_alarm, rpc_set_briefing,
     rpc_set_mute, rpc_trigger_wake,
 };
+use egregore_contracts::swarm_capnp as sc;
+use egregore_contracts::xdg::{
+    BOARD_SOCKET_ENV, SWARM_SOCKET_ENV, agent_socket_path, agent_swarm_socket_path, resolve_swarm_socket_path,
+};
+use egregore_contracts::{ARCHON_ENV, Error, LogBlock, LogRecord, Result};
+use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::persistent::ArchonConfig;
+use egregore_harness_core::environment::Compaction;
+use egregore_swarm_core::{
+    ArchonSummary, ItemClosure, MailboxPriority, MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest,
+    SandboxProfile,
+};
+use egregore_swarm_daemon::spec_from_config;
+use egregore_swarm_runtime::agent_slice::{Agent, Shares};
+use egregore_swarm_runtime::sandbox::{ArchonRoom, Sandbox, SandboxHost};
+use egregore_swarm_server::{ArchonSwarmBackend as _, SwarmStoreBackend};
 use egregore_swarm_store::SwarmStore;
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -39,7 +45,7 @@ const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum AgentAction {
-    /// List configured and registered archons (long-lived persistent agents) with mailbox and budget counts.
+    /// List configured and registered archons (long-lived persistent agents) with mailbox and wake counts.
     List(AgentListArgs),
     /// Show detailed mailbox items, alarms, pacing, muted peers, briefings, and recent wake batches for one archon.
     Status(AgentStatusArgs),
@@ -805,7 +811,8 @@ fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     };
 
-    let resume_result = run_interactive_resume(&args.name, &prep.harness, &prep.session_id, agent_cfg);
+    let archon = daemon_cfg.as_ref().zip(agent_cfg);
+    let resume_result = run_interactive_resume(&args.name, &prep.harness, &prep.session_id, archon);
     let agent_done = args.name.clone();
     drop(call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         rpc_complete_attach(&service, &agent_done).await
@@ -818,9 +825,16 @@ fn run_interactive_resume(
     agent_name: &str,
     harness: &str,
     session_id: &str,
-    agent_cfg: Option<&ArchonConfig>,
+    archon: Option<(&DaemonConfig, &ArchonConfig)>,
 ) -> Result<()> {
-    let sandbox_host = SandboxHost::for_machine()?;
+    let mut sandbox_host = SandboxHost::for_machine()?;
+    // No daemon may have run since the last reboot, so the slice may not have its limits yet.
+    if let Some((daemon_cfg, _)) = archon
+        && let Some(reason) = sandbox_host.limit_agents(Shares::of_machine(daemon_cfg))
+    {
+        writeln!(io::stderr().lock(), "{agent_name} runs without CPU and memory limits, because {reason}")?;
+    }
+    let agent_cfg = archon.map(|(_, agent_cfg)| agent_cfg);
     let (argv, cwd, env) = build_attach_command(agent_name, harness, session_id, agent_cfg, &sandbox_host)?;
     let (program, rest) =
         argv.split_first().ok_or_else(|| Error::Config("interactive attach command is empty".to_owned()))?;
@@ -850,9 +864,19 @@ fn build_attach_command(
     };
     let session_dir = (sandbox_profile == SandboxProfile::Workspace)
         .then(|| sandbox_host.state_dir.join("archons").join(agent_name).join("sessions"));
+    // A configured archon's resumed session compacts only at the model's window, as a woken one does, so that the
+    // user's own setting cannot compact it before its handoff. The pi session loads no extension that compacts it.
+    let compaction = agent_cfg.map(|_| Compaction::AtModelWindow);
     let mut harness_argv = match harness {
-        "claude" | "" => vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()],
-        "antigravity" => vec!["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()],
+        "claude" | "" => {
+            let mut cmd = vec!["claude".to_owned(), "--resume".to_owned(), session_id.to_owned()];
+            cmd.extend(compaction.into_iter().flat_map(|c| ["--autocompact".to_owned(), c.claude_autocompact()]));
+            cmd
+        }
+        "antigravity" => {
+            let env = compaction.into_iter().flat_map(|c| ["env".to_owned(), c.agy_override()]);
+            env.chain(["agy".to_owned(), "--resume".to_owned(), session_id.to_owned()]).collect()
+        }
         "pi" => {
             let mut cmd = vec!["pi".to_owned()];
             if let Some(dir) = &session_dir {
@@ -863,14 +887,22 @@ fn build_attach_command(
         }
         other => return Err(Error::Config(format!("cannot attach interactively to unsupported harness `{other}`"))),
     };
-
     let board_socket = agent_socket_path(agent_name)?;
     let swarm_socket = agent_swarm_socket_path(agent_name)?;
     let mut env = BTreeMap::new();
     let read_only_paths: Vec<PathBuf> = agent_cfg
         .map(|cfg| cfg.read_only_paths.iter().map(|p| expand_tilde_path(p, &sandbox_host.home)).collect())
         .unwrap_or_default();
-    let argv = if let (Some(cfg), Some(spec)) = (agent_cfg, spec.as_ref())
+    // An attached archon keeps the limits that a woken one has.
+    let (mut argv, mut agent_env) = match agent_cfg {
+        Some(cfg) => {
+            let scope = sandbox_host.agent_scope(Agent::Archon(agent_name), Shares::of_archon(cfg))?;
+            (scope.command, scope.env)
+        }
+        None => (Vec::new(), BTreeMap::new()),
+    };
+    agent_env.insert(ARCHON_ENV.to_owned(), agent_name.to_owned());
+    if let Some(spec) = spec.as_ref()
         && spec.sandbox != SandboxProfile::Unsandboxed
     {
         let room = ArchonRoom {
@@ -882,21 +914,15 @@ fn build_attach_command(
             read_only_paths: &read_only_paths,
             board_socket: Some(&board_socket),
             swarm_socket: Some(&swarm_socket),
-            env_allowlist: BTreeMap::new(),
-            limits: ResourceLimits {
-                memory_max: cfg.memory_max.clone(),
-                tasks_max: cfg.tasks_max,
-                cpu_quota: cfg.cpu_quota.clone(),
-            },
+            env_allowlist: agent_env,
         };
-        let mut wrapped = Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?;
-        wrapped.append(&mut harness_argv);
-        wrapped
+        argv.extend(Sandbox::new(sandbox_host.clone()).wrap_archon(&room)?);
     } else {
         env.insert(BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
         env.insert(SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        harness_argv
-    };
+        env.extend(agent_env);
+    }
+    argv.append(&mut harness_argv);
     Ok((argv, cwd, env))
 }
 
@@ -966,7 +992,7 @@ fn parse_until_date(raw: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use egregore_contracts::{LogBlock, LogRecord, LogTone};
-    use egregore_swarm_server::ArchonSummary;
+    use egregore_swarm_core::ArchonSummary;
 
     use super::{build_attach_command, format_summary_line, matches_agent, parse_alarm_time, parse_until_date};
 
@@ -1032,6 +1058,7 @@ mod tests {
         let host = egregore_swarm_runtime::sandbox::SandboxHost {
             bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
             systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             home: dir.join("home"),
             runtime_dir: Some(dir.join("run")),
             state_dir: dir.join("state"),
@@ -1042,18 +1069,42 @@ mod tests {
             locked: Vec::new(),
             masked: Vec::new(),
         };
-        let cfg = egregore_factory_rules::daemon::DaemonConfig::parse("[archons.herald]\nsandbox = \"workspace\"\n")
-            .expect("cfg");
+        let cfg = egregore_factory_rules::daemon::DaemonConfig::parse(
+            "[archons.herald]\nsandbox = \"workspace\"\ncpu_share = 0.05\n\
+             [archons.scribe]\nsandbox = \"unsandboxed\"\n",
+        )
+        .expect("cfg");
+        let [claude, agy] = ["claude", "antigravity"].map(|harness| {
+            let (argv, _, _) = build_attach_command("herald", harness, "sess-1", Some(&cfg.archons[0]), &host)
+                .expect("configured attach");
+            argv
+        });
         let empty_resume = build_attach_command("herald", "claude", "", None, &host);
         let bad_harness = build_attach_command("herald", "unknown", "sess-1", None, &host);
         let (pi_argv, pi_cwd, _) =
             build_attach_command("herald", "pi", "sess-1", Some(&cfg.archons[0]), &host).expect("pi attach");
+        let whole = egregore_factory_rules::share::CpuShare::new(1.0).expect("a share");
+        let limited = egregore_swarm_runtime::sandbox::SandboxHost {
+            systemd_run: Some(std::path::PathBuf::from("/usr/bin/systemd-run")),
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares { cpu: Some(whole), memory: None },
+            ..host.clone()
+        };
+        let herald = cfg.archons.iter().find(|archon| archon.name == "herald").expect("herald");
+        let scribe = cfg.archons.iter().find(|archon| archon.name == "scribe").expect("scribe");
+        let (scoped_argv, _, _) =
+            build_attach_command("herald", "pi", "sess-1", Some(herald), &limited).expect("scoped attach");
+        let (_, _, open_env) =
+            build_attach_command("scribe", "pi", "sess-1", Some(scribe), &limited).expect("unsandboxed attach");
 
         // Assert
         assert!(line.contains("herald") && line.contains("queue=2/1") && line.contains("last=completed"), "{line}");
         assert!(matches_agent(&matching_text, "herald"));
         assert!(matches_agent(&matching_sentence, "herald"));
         assert!(!matches_agent(&non_matching, "herald"));
+        assert!(claude.windows(2).any(|w| w == ["--autocompact", "1000000"]), "{claude:?}");
+        assert!(agy.iter().any(|w| w == "AGY_CLI_AUTO_COMPACT_OVERRIDE=100%"), "{agy:?}");
+        assert_eq!(scoped_argv[0], "/usr/bin/systemd-run");
+        assert!(scoped_argv.join(" ").contains(" -- /usr/bin/bwrap "), "{scoped_argv:?}");
         assert!(!matches_agent(&block_record, "herald"));
         assert!(empty_resume.is_err());
         assert!(bad_harness.is_err());
@@ -1064,6 +1115,13 @@ mod tests {
                 .any(|w| w == ["--session-dir", &dir.join("state/archons/herald/sessions").display().to_string()])
         );
         assert!(pi_argv.windows(2).any(|w| w == ["--session", "sess-1"]));
+        assert!(!pi_argv.iter().any(|arg| arg == "CARGO_BUILD_JOBS"), "{pi_argv:?}");
+        let jobs = |share| egregore_swarm_runtime::agent_slice::build_jobs(share).expect("jobs").to_string();
+        let own = jobs(egregore_factory_rules::share::CpuShare::new(0.05).expect("a share"));
+        assert!(scoped_argv.windows(3).any(|w| w == ["--setenv", "CARGO_BUILD_JOBS", &own]), "{scoped_argv:?}");
+        assert_eq!(open_env.get("CARGO_BUILD_JOBS"), Some(&jobs(whole)));
+        assert!(pi_argv.windows(3).any(|w| w == ["--setenv", "EGREGORE_ARCHON", "herald"]), "{pi_argv:?}");
+        assert_eq!(open_env.get("EGREGORE_ARCHON").map(String::as_str), Some("scribe"));
         assert_eq!(pi_cwd, dir.join("state/archons/herald/workspace"));
         drop(std::fs::remove_dir_all(&dir));
     }

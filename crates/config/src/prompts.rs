@@ -73,13 +73,13 @@ pub const PROMPTS: &[Prompt] = &[
         "crates/factory/workflows/src/prompts/kickoff_spec_section.md",
         Reader::Roles(IMPLEMENTATION),
         "In the kickoff prompt, when the issue has a spec",
-        "Hands over the spec as the pathway"
+        "Hands over the spec as the pathway, and asks for the additions it names"
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/kickoff_review_passes_section.md",
         Reader::Roles(IMPLEMENTATION),
-        "In the kickoff prompt, when the project configures review passes",
-        "Lists the review passes to run before opening the pull request"
+        "In the kickoff prompt, when self-review is on and the harness has steps",
+        "Lists the self-review steps to do before opening the pull request"
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/decisions_prompt.md",
@@ -109,7 +109,19 @@ pub const PROMPTS: &[Prompt] = &[
         "crates/factory/workflows/src/prompts/ci_repair_prompt.md",
         Reader::Roles(IMPLEMENTATION),
         "CI failed and no agent is on the branch, so the daemon launches one",
-        "Asks for a fix pushed to the pull request, with the failed job logs"
+        "Asks for a fix pushed to the pull request, with the failed job logs or the failed lints"
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/ci_repair_workflow_failure.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the CI repair prompt, when a workflow failed",
+        "Points the agent at the failed job logs"
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/ci_repair_lint_failure.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the CI repair prompt, when the decision-model lints failed",
+        "Points the agent at the failed lints"
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/conflict_repair_prompt.md",
@@ -124,6 +136,12 @@ pub const PROMPTS: &[Prompt] = &[
         "Hands over the comments to address"
     ),
     prompt!(
+        "crates/factory/workflows/src/prompts/pull_request_markers.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the kickoff, CI repair, conflict repair, and comment handover prompts",
+        "Says which markers in the pull request body the agent keeps"
+    ),
+    prompt!(
         "crates/factory/rules/src/daemon/prompts/ci_repair_message.md",
         Reader::Roles(IMPLEMENTATION),
         "CI fails on a running agent's pull request",
@@ -134,6 +152,12 @@ pub const PROMPTS: &[Prompt] = &[
         Reader::Roles(IMPLEMENTATION),
         "In the CI repair message, when the failed run has a URL",
         "Links the failed run"
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/prompts/lint_repair_message.md",
+        Reader::Roles(IMPLEMENTATION),
+        "Decision-model lints fail on a running agent's pull request",
+        "Hands over each failed lint and asks for a fix and a push"
     ),
     prompt!(
         "crates/factory/rules/src/daemon/prompts/conflict_message.md",
@@ -182,6 +206,18 @@ pub const PROMPTS: &[Prompt] = &[
         Reader::Roles(SPEC),
         "A spec is denied while its spec agent still runs",
         "Gives the reason and asks for a new revision"
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/prompts/stop_request_message.md",
+        Reader::Roles(SERVITORS),
+        "The operator presses Stop while the agent works",
+        "Asks the agent to finish its step and end its turn"
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/prompts/continue_message.md",
+        Reader::Roles(SERVITORS),
+        "The daemon polls again, or the operator resumes an agent that was asked to stop",
+        "Tells the agent to pick up where it stopped"
     ),
     prompt!(
         "crates/factory/rules/src/daemon/stall/prompts/nudge.md",
@@ -244,6 +280,24 @@ pub const PROMPTS: &[Prompt] = &[
         "Asks the aeon to answer it or to put it before the operator"
     ),
     prompt!(
+        "crates/swarm/runtime/src/prompts/agent_limits.md",
+        Reader::Roles(EVERY_ROLE),
+        "At launch, on a machine that limits agents",
+        "States the CPU and memory limits that every agent shares"
+    ),
+    prompt!(
+        "crates/swarm/runtime/src/prompts/archon_limits.md",
+        Reader::Roles(EVERY_ROLE),
+        "At the launch of an archon, and of no other agent",
+        "States the archon's own shares, budget, and context limit"
+    ),
+    prompt!(
+        "crates/swarm/runtime/src/prompts/memory_stop.md",
+        Reader::Roles(EVERY_ROLE),
+        "The system stops a process in an agent's scope because memory ran out",
+        "Says that memory was the reason and that the code may be correct"
+    ),
+    prompt!(
         "crates/harness/env/src/environment/prompts/herdr_instructions.md",
         Reader::Roles(EVERY_ROLE),
         "At launch, unless one of the operator's hooks already gives them, and when the `herdr` hook runs in a Herdr terminal",
@@ -277,9 +331,7 @@ mod tests {
 
     use super::{PROMPTS, Prompt};
     use crate::roles::Role;
-
-    /// Markdown in the walked directories that no model reads.
-    const NOT_PROMPTS: &[&str] = &["crates/factory/workflows/src/snag_issue_template.md"];
+    use crate::templates::{PULL_REQUEST, SNAG};
 
     fn repo_root() -> &'static Path {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -309,8 +361,7 @@ mod tests {
             }
         }
         collect_markdown_files(&repo_root().join("oneironautics/src"), &mut files);
-        let listed: BTreeSet<&str> =
-            PROMPTS.iter().map(|prompt| prompt.source).chain(NOT_PROMPTS.iter().copied()).collect();
+        let listed: BTreeSet<&str> = PROMPTS.iter().map(|prompt| prompt.source).collect();
 
         // Execute
         let found: BTreeSet<String> = files
@@ -320,6 +371,38 @@ mod tests {
 
         // Assert
         assert_eq!(found.iter().map(String::as_str).collect::<BTreeSet<_>>(), listed);
+    }
+
+    #[test]
+    fn no_prompt_skill_or_command_names_a_heading_that_a_template_can_change() {
+        // Setup
+        let mut files = Vec::new();
+        for dir in ["skills", "commands"] {
+            collect_markdown_files(&repo_root().join(dir), &mut files);
+        }
+        let mut texts: Vec<(String, String)> =
+            PROMPTS.iter().map(|prompt| (prompt.source.to_owned(), prompt.text.to_owned())).collect();
+        texts.extend(files.iter().map(|path| (path.display().to_string(), fs::read_to_string(path).expect("text"))));
+        let headings: Vec<&str> = [PULL_REQUEST, SNAG]
+            .iter()
+            .flat_map(|template| template.shipped().lines().map(str::trim))
+            .filter(|line| line.starts_with('#'))
+            .collect();
+
+        // Execute
+        let named: Vec<(&str, &str)> = texts
+            .iter()
+            .flat_map(|(source, text)| headings.iter().map(move |heading| (source.as_str(), text, *heading)))
+            .filter(|(_, text, heading)| {
+                let around: Vec<&str> = text.split(heading).collect();
+                around.windows(2).any(|sides| !sides[0].ends_with('#') && !sides[1].starts_with(char::is_alphanumeric))
+            })
+            .map(|(source, _, heading)| (source, heading))
+            .collect();
+
+        // Assert
+        assert!(!headings.is_empty());
+        assert_eq!(named, []);
     }
 
     #[test]

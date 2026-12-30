@@ -1,23 +1,29 @@
 //! Central typed resource mirrors refreshing project and terminal state concurrently per pass.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use egregore_contracts::board_name;
-use egregore_factory_rules::config::TrackerKind;
+use egregore_contracts::{Cooldown, board_name};
+use egregore_factory_rules::config::{ProjectConfig, ReviewRuns, TrackerKind};
 use egregore_factory_rules::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_factory_rules::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_factory_rules::daemon::effect::{
-    AppliedEffect, EffectKey, EffectKind, conflict_subject, handover_key, issue_subject, pr_subject,
-    reapproval_new_head,
+    AppliedEffect, EffectKey, EffectKind, conflict_subject, failed_judgement_key, handover_key, issue_subject,
+    pr_subject, reapproval_new_head,
 };
+use egregore_factory_rules::daemon::failure_streak::failing_since;
 use egregore_factory_rules::daemon::implementing_agent::ImplementingAgent;
+use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
-use egregore_factory_rules::daemon::roles::Role;
+use egregore_factory_rules::daemon::reconciler::delayed_ci_failures;
+use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
-    LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
-    StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
+    FailedJudgement, HeadReview, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld,
+    Resource, ResourceSet, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot,
+    WorldView, watched_state,
 };
 use egregore_factory_rules::daemon::{DaemonConfig, QueuedIssue};
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -25,13 +31,18 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment, HeadCi, IssueId,
-    Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase,
-    StatusVerdict, TerminalInfo, WorktreeManager,
+    Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
+    ReviewVerdicts, StackedBase, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
-use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
+use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
+use egregore_factory_rules::triage::classifiers::load_lints;
+use egregore_factory_rules::triage::lints::{is_lint_failure, is_lint_hold, report_on_head, trusted_reports};
+use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 
 use super::{DaemonDeps, ProjectHandle};
 use crate::claim::claim_episode;
+use crate::lint::has_lints_job;
+use crate::triage::review::hold_release;
 
 /// Thread-safe pure-RAM implementation of [`MirrorStore`] keeping mirror cursors and observed pull requests in daemon
 /// memory.
@@ -117,18 +128,19 @@ pub fn observe_world(
             deps.check(Some(&project.repo), "load mirror state", deps.mirrors.load_project_mirror(&project.repo))?;
         previous.insert(project.repo.clone(), state);
     }
-    let stacked_bases = load_stacked_bases(projects, deps, resources)?;
+    let recorded = load_records(projects, deps, resources)?;
 
     let launcher = deps.launcher;
     let worktrees = deps.worktrees;
+    let machine_templates = deps.machine_templates;
     let (terminals_res, project_results) = std::thread::scope(|scope| {
         let term_handle = scope.spawn(move || launcher.list_terminals());
         let project_handles: Vec<_> = projects
             .iter()
-            .map(|project| {
+            .zip(&recorded)
+            .map(|(project, records)| {
                 let prior = previous.get(&project.repo);
-                let stacked = stacked_bases.get(&project.repo).map_or(&[][..], Vec::as_slice);
-                scope.spawn(move || read_project(project, worktrees, prior, stacked, resources))
+                scope.spawn(move || read_project(project, machine_templates, worktrees, prior, records, resources))
             })
             .collect();
 
@@ -155,11 +167,28 @@ pub fn observe_world(
 
     let mut snapshot = WorldSnapshot { projects: world_projects, terminals, current_hour, now_epoch_secs };
     let diff = WorldDiff::compute(&previous, &snapshot);
-    let ledger = load_ledger_snapshot(config, &snapshot, deps, now_epoch_secs)?;
+    let ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
+    let overlay = PassOverlay::default();
+    if resources.includes(Resource::PickupIssues) {
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let passing = read_after_ledger(&view, projects, &recorded, deps, policy, read_pickup_issues)?;
+        for (world, passing) in snapshot.projects.iter_mut().zip(passing) {
+            world.pickup_issues = passing;
+        }
+    }
     if resources.includes(Resource::TriageStatuses) {
-        let statuses = read_triage_statuses(config, projects, deps, policy, (&snapshot, &diff, &ledger))?;
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let statuses = read_after_ledger(&view, projects, &recorded, deps, policy, read_triage_statuses)?;
         for (world, statuses) in snapshot.projects.iter_mut().zip(statuses) {
             world.triage_statuses = statuses;
+        }
+    }
+    // Read after `[pickup]`, which decides whose repair waits.
+    if resources.includes(Resource::FailingSince) {
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let since = read_after_ledger(&view, projects, &recorded, deps, policy, read_failing_since)?;
+        for (world, since) in snapshot.projects.iter_mut().zip(since) {
+            world.failing_since = since;
         }
     }
     Ok(ObservedPass { snapshot, diff, ledger, previous })
@@ -188,29 +217,81 @@ fn report_read_errors(
     }
 }
 
-/// Reads the `Review triage` status of each project's open pull request heads whose ready agent may not have heard the
-/// verdict: the listing shows none, or one other than the last handed over. It runs after the ledger, which holds both
-/// the fingerprints that find the agent and the verdicts already handed over, and asks the forge nowhere else.
-fn read_triage_statuses(
-    config: &DaemonConfig,
+/// Reads one slice of every project at the same time, with `view` holding the ledger, and returns the slices in the
+/// order of `projects`.
+fn read_after_ledger<T: Send>(
+    view: &WorldView<'_>,
     projects: &[ProjectHandle<'_>],
+    recorded: &[LedgerRecords],
     deps: &DaemonDeps<'_>,
     policy: ReadPolicy,
-    (snapshot, diff, ledger): (&WorldSnapshot, &WorldDiff, &LedgerSnapshot),
-) -> Result<Vec<Observed<BTreeMap<u64, CommitStatus>>>> {
-    let overlay = PassOverlay::default();
-    let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
-    let mut read = Vec::with_capacity(projects.len());
-    for (project, world) in projects.iter().zip(&snapshot.projects) {
-        let mut errors = Vec::new();
-        let statuses = match world.open_prs.as_ref() {
-            Some(open_prs) => record_slice(READ_TRIAGE_STATUS, triage_statuses(&view, project, open_prs), &mut errors),
-            None => Observed::Skipped,
-        };
+    read: ReadAfterLedger<T>,
+) -> Result<Vec<Observed<T>>> {
+    let results = std::thread::scope(|scope| {
+        let worlds = projects.iter().zip(&view.snapshot.projects).zip(recorded);
+        let reads: Vec<_> = worlds
+            .map(|((project, world), records)| {
+                scope.spawn(move || {
+                    let mut errors = Vec::new();
+                    (read(view, project, world, records, &mut errors), errors)
+                })
+            })
+            .collect();
+        let joined = reads.into_iter().map(|read| {
+            read.join().unwrap_or_else(|_| {
+                let mut errors = Vec::new();
+                let err = Error::Io(std::io::Error::other("project mirror thread panicked"));
+                (record_failure("refresh project mirror", err, &mut errors), errors)
+            })
+        });
+        joined.collect::<Vec<_>>()
+    });
+    let mut slices = Vec::with_capacity(results.len());
+    for (project, (slice, errors)) in projects.iter().zip(results) {
         report_read_errors(deps, policy, &project.repo, errors)?;
-        read.push(statuses);
+        slices.push(slice);
     }
-    Ok(read)
+    Ok(slices)
+}
+
+type ReadAfterLedger<T> = fn(
+    &WorldView<'_>,
+    &ProjectHandle<'_>,
+    &ProjectWorld,
+    &LedgerRecords,
+    &mut Vec<(&'static str, Error)>,
+) -> Observed<T>;
+
+/// Reads which issues of the open pull requests that need a repair pass the project's `[pickup]`. The fingerprints in
+/// the ledger spare a pull request the check.
+fn read_pickup_issues(
+    view: &WorldView<'_>,
+    project: &ProjectHandle<'_>,
+    world: &ProjectWorld,
+    _records: &LedgerRecords,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<BTreeSet<IssueId>> {
+    let passing = project.tracker.issues_passing_pickup(&issues_to_check(view, world));
+    record_slice("check issues against pickup", passing, errors)
+}
+
+/// Reads the `Review triage` verdict on the project's open pull request heads whose ready agent may not have heard the
+/// verdict: the listing shows none, or one other than the last handed over. The ledger holds both the fingerprints that
+/// find the agent and the verdicts already handed over. The verdict comes from `records` where review triage runs in the
+/// daemon, and from the forge otherwise.
+fn read_triage_statuses(
+    view: &WorldView<'_>,
+    project: &ProjectHandle<'_>,
+    world: &ProjectWorld,
+    records: &LedgerRecords,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<BTreeMap<u64, CommitStatus>> {
+    match world.open_prs.as_ref() {
+        Some(open_prs) => {
+            record_slice(READ_TRIAGE_STATUS, triage_statuses(view, project, &records.review_verdicts, open_prs), errors)
+        }
+        None => Observed::Skipped,
+    }
 }
 
 const READ_TRIAGE_STATUS: &str = "read review triage status";
@@ -218,6 +299,7 @@ const READ_TRIAGE_STATUS: &str = "read review triage status";
 fn triage_statuses(
     view: &WorldView<'_>,
     project: &ProjectHandle<'_>,
+    verdicts: &ReviewVerdicts,
     open_prs: &[OpenPullRequest],
 ) -> Result<BTreeMap<u64, CommitStatus>> {
     let mut statuses = BTreeMap::new();
@@ -227,39 +309,113 @@ fn triage_statuses(
         if heard || !matches!(view.pr_agent(&project.repo, pr), ImplementingAgent::Ready(_)) {
             continue;
         }
-        if let Some(status) = project.forge.commit_status(&pr.head_sha, REVIEW_TRIAGE)? {
+        let status = match project.config.review.runs {
+            ReviewRuns::Daemon => verdicts.get(&(pr.number, pr.head_sha.clone())).map(StoredReviewVerdict::status),
+            ReviewRuns::Ci => project.forge.commit_status(&pr.head_sha, REVIEW_TRIAGE)?,
+        };
+        if let Some(status) = status {
             statuses.insert(pr.number, status);
         }
     }
     Ok(statuses)
 }
 
-/// Reads each project's recorded stacked pull requests before the mirror threads start, since the ledger is not
+/// Reads when the consecutive CI failures of each pull request whose repair waits out the delay began. A pull request
+/// whose runs could not be read gets no entry, so its delay counts from the failure on its head.
+fn read_failing_since(
+    view: &WorldView<'_>,
+    project: &ProjectHandle<'_>,
+    world: &ProjectWorld,
+    _records: &LedgerRecords,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<BTreeMap<u64, u64>> {
+    let mut since = BTreeMap::new();
+    for (pr, failure) in delayed_ci_failures(view, world) {
+        match project.forge.finished_workflow_runs(pr, &failure.workflow_name) {
+            Ok(runs) => {
+                since.insert(pr.number, failing_since(failure, &pr.head_sha, &runs));
+            }
+            Err(err) => errors.push(("read CI run history", err)),
+        }
+    }
+    Observed::Fresh(since)
+}
+
+/// What the ledger holds of one project that its mirror thread reads.
+#[derive(Default)]
+struct LedgerRecords {
+    stacked_bases: Vec<StackedBase>,
+    /// Empty where review triage runs in CI.
+    review_verdicts: ReviewVerdicts,
+}
+
+/// Reads the records of each of `projects`, in their order, before the mirror threads start, since the ledger is not
 /// shared into them.
-fn load_stacked_bases(
+fn load_records(
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     resources: ResourceSet,
-) -> Result<BTreeMap<RepoId, Vec<StackedBase>>> {
-    let mut stacked = BTreeMap::new();
-    if !resources.includes(Resource::StackedPrs) {
-        return Ok(stacked);
-    }
+) -> Result<Vec<LedgerRecords>> {
+    let mut recorded = Vec::with_capacity(projects.len());
     for project in projects {
-        let bases = deps.ledger.stacked_bases(&project.repo);
-        stacked.insert(project.repo.clone(), deps.check(Some(&project.repo), "read stacked pull requests", bases)?);
+        let repo = &project.repo;
+        let mut records = LedgerRecords::default();
+        if resources.includes(Resource::StackedPrs) {
+            let bases = deps.ledger.stacked_bases(repo);
+            records.stacked_bases = deps.check(Some(repo), "read stacked pull requests", bases)?;
+        }
+        if resources.includes(Resource::OpenPrs) && project.config.review.runs == ReviewRuns::Daemon {
+            let verdicts = deps.ledger.review_verdicts(repo);
+            records.review_verdicts = deps.check(Some(repo), "read stored review verdicts", verdicts)?;
+        }
+        recorded.push(records);
     }
-    Ok(stacked)
+    Ok(recorded)
+}
+
+/// Replaces the `Review triage` status on each of `open_prs` with the verdict stored for its head, so that no decision
+/// reads a status that anyone can post. Returns what the forge showed instead, with whether the maintainer released each
+/// head that the stored verdict holds.
+fn take_stored_verdicts(
+    project: &ProjectHandle<'_>,
+    verdicts: &ReviewVerdicts,
+    open_prs: &mut [OpenPullRequest],
+    errors: &mut Vec<(&'static str, Error)>,
+) -> BTreeMap<u64, HeadReview> {
+    let maintainer = project.config.tracker.effective_maintainer(&project.repo);
+    let mut reviews = BTreeMap::new();
+    for pr in open_prs {
+        let stored = verdicts.get(&(pr.number, pr.head_sha.clone()));
+        let held = stored.filter(|stored| stored.conclusion == CheckConclusion::ActionRequired);
+        let release = held.map_or(Ok(None), |held| hold_release(project.forge, maintainer, pr, held));
+        let release = release.unwrap_or_else(|err| {
+            errors.push(("read review hold release", err));
+            None
+        });
+        let posted = mem::replace(&mut pr.review_triage, stored.map(|stored| stored.status().verdict));
+        if stored.is_some_and(|stored| stored.conclusion == CheckConclusion::Success) {
+            // Count the threads of a head whose threads cannot be read as unresolved, so that it does not merge.
+            pr.unresolved_threads = project.forge.has_unresolved_threads(pr).unwrap_or_else(|err| {
+                errors.push(("read unresolved review threads", err));
+                true
+            });
+        }
+        reviews.insert(pr.number, HeadReview { posted, release });
+    }
+    reviews
 }
 
 fn read_project(
     project: &ProjectHandle<'_>,
+    machine_templates: Option<&Path>,
     worktrees: &dyn WorktreeManager,
     previous: Option<&ProjectMirrorState>,
-    stacked_bases: &[StackedBase],
+    records: &LedgerRecords,
     resources: ResourceSet,
 ) -> ProjectReadResult {
     let mut errors = Vec::new();
+    let lints = lint_requirement(project, &mut errors);
+    let comment_signature = read_comment_signature(project, machine_templates, &mut errors);
     let default_branch_failure =
         read_slice(resources, Resource::BranchCi, "read default branch CI", &mut errors, || {
             project.forge.default_branch_failure(&project.config.default_branch)
@@ -268,9 +424,15 @@ fn read_project(
     let closed_issues = read_slice(resources, Resource::ClosedIssues, "list closed issues", &mut errors, || {
         project.tracker.list_closed_unreleased_issues()
     });
-    let open_prs = read_slice(resources, Resource::OpenPrs, "list open pull requests", &mut errors, || {
+    let mut open_prs = read_slice(resources, Resource::OpenPrs, "list open pull requests", &mut errors, || {
         project.forge.list_open_pull_requests()
     });
+    let head_reviews = match &mut open_prs {
+        Observed::Fresh(open) if project.config.review.runs == ReviewRuns::Daemon => {
+            Observed::Fresh(take_stored_verdicts(project, &records.review_verdicts, open, &mut errors))
+        }
+        Observed::Fresh(_) | Observed::Failed(_) | Observed::Skipped => Observed::Skipped,
+    };
 
     let closed_prs = if resources.includes(Resource::ClosedPrs) {
         match previous.and_then(|state| state.closed_prs_cursor) {
@@ -298,7 +460,7 @@ fn read_project(
 
     let stacked_prs = match open_prs.as_ref() {
         Some(open) if resources.includes(Resource::StackedPrs) => {
-            Observed::Fresh(read_stacked_prs(project, stacked_bases, open, &mut errors))
+            Observed::Fresh(read_stacked_prs(project, &records.stacked_bases, open, &mut errors))
         }
         Some(_) | None => Observed::Skipped,
     };
@@ -308,12 +470,21 @@ fn read_project(
         Observed::Skipped
     };
     let merge_state = match open_prs.as_ref() {
-        Some(open) if resources.includes(Resource::MergeState) => read_merge_state(project, open, &mut errors),
+        Some(open) if resources.includes(Resource::MergeState) => read_merge_state(project, lints, open, &mut errors),
         Some(_) | None => Observed::Skipped,
     };
-    let failed_runs = read_slice(resources, Resource::FailedRuns, "list failed triage runs", &mut errors, || {
-        project.forge.list_failed_triage_runs()
-    });
+    let failed_runs = match project.config.review.runs {
+        ReviewRuns::Daemon => Observed::Skipped,
+        ReviewRuns::Ci => read_slice(resources, Resource::FailedRuns, "list failed triage runs", &mut errors, || {
+            project.forge.list_failed_triage_runs()
+        }),
+    };
+    let lint_reports = match open_prs.as_ref() {
+        Some(open) if resources.includes(Resource::LintReports) => {
+            Observed::Fresh(read_lint_reports(project, open, &mut errors))
+        }
+        Some(_) | None => Observed::Skipped,
+    };
 
     ProjectReadResult {
         world: ProjectWorld {
@@ -328,6 +499,10 @@ fn read_project(
             comments,
             merge_state,
             failed_runs,
+            head_reviews,
+            lints,
+            lint_reports,
+            comment_signature,
             ..unread_world(project)
         },
         errors,
@@ -339,16 +514,20 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
     let config = &project.config;
     ProjectWorld {
         repo: project.repo.clone(),
+        comment_signature: COMMENT_SIGNATURE.shipped().to_owned(),
         maintainer: config.tracker.effective_maintainer(&project.repo).to_owned(),
         spec_enabled: config.spec.enabled,
+        spec_approval: config.spec.approval,
         ci: config.ci,
         triage_on_fail: config.triage.on_fail,
         auto_merge: config.review.auto_merge,
+        review_runs: config.review.runs,
         default_branch: config.default_branch.clone(),
         forge: config.forge.kind,
         tracker: config.tracker.kind,
         default_branch_failure: Observed::Skipped,
         issues: Observed::Skipped,
+        pickup_issues: Observed::Skipped,
         closed_issues: Observed::Skipped,
         open_prs: Observed::Skipped,
         closed_prs: Observed::Skipped,
@@ -359,7 +538,90 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         merge_state: Observed::Skipped,
         failed_runs: Observed::Skipped,
         triage_statuses: Observed::Skipped,
+        failing_since: Observed::Skipped,
+        head_reviews: Observed::Skipped,
+        lints: LintRequirement::Required,
+        lint_reports: Observed::Skipped,
     }
+}
+
+/// Returns the text of the `comment-signature` template in use for `project`, or the shipped one when the file in use
+/// cannot be read.
+fn read_comment_signature(
+    project: &ProjectHandle<'_>,
+    machine_templates: Option<&Path>,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> String {
+    let scope = TemplateScope {
+        checkout: project.path.clone(),
+        main_checkout: project.path.clone(),
+        forge: project.config.forge.kind,
+        machine_dir: machine_templates.map(Path::to_path_buf),
+    };
+    let found = COMMENT_SIGNATURE.find(&scope);
+    let found = found.unwrap_or_else(|err| {
+        errors.push(("read comment signature", err));
+        COMMENT_SIGNATURE.as_shipped()
+    });
+    found.text().to_owned()
+}
+
+/// Returns whether the project's merges wait for `Lints`: it has an enabled lint and runs lints in CI. Reads the manifest
+/// without `[defaults]`, as the `Lints` job does. Lints that cannot load are waited for, since the job fails on them.
+/// The job is part of the review workflow, so a project that leaves review triage to the daemon and has no workflow
+/// waits for none.
+fn lint_requirement(project: &ProjectHandle<'_>, errors: &mut Vec<(&'static str, Error)>) -> LintRequirement {
+    match lints_are_posted(project) {
+        Ok(false) => LintRequirement::NotRequired,
+        Ok(true) => LintRequirement::Required,
+        Err(err) => {
+            errors.push(("load lints", err));
+            LintRequirement::Required
+        }
+    }
+}
+
+fn lints_are_posted(project: &ProjectHandle<'_>) -> Result<bool> {
+    let config = &project.config;
+    if !has_lints_job(config, &project.path)? {
+        return Ok(false);
+    }
+    let manifest = ProjectConfig::load_or_default(&project.path)?;
+    Ok(manifest.lint.run.runs_in_ci() && !load_lints(&project.path)?.is_empty())
+}
+
+/// Reads the lint report on each open pull request head whose lints failed or hold it. A head whose comments could not be
+/// read gets no entry, so its repair and hold wait a pass.
+fn read_lint_reports(
+    project: &ProjectHandle<'_>,
+    open_prs: &[OpenPullRequest],
+    errors: &mut Vec<(&'static str, Error)>,
+) -> BTreeMap<u64, Option<String>> {
+    let mut reports = BTreeMap::new();
+    let forge = project.config.forge.kind;
+    let maintainer = project.config.tracker.effective_maintainer(&project.repo);
+    for pr in open_prs {
+        let reported = uncleared_lints(pr, forge, maintainer)
+            .is_some_and(|status| is_lint_failure(&status.verdict) || is_lint_hold(&status.verdict));
+        if !reported {
+            continue;
+        }
+        match lint_report_on_head(project, pr) {
+            Ok(report) => {
+                reports.insert(pr.number, report);
+            }
+            Err(err) => errors.push(("read lint report", err)),
+        }
+    }
+    reports
+}
+
+/// Returns what the newest trusted lint report on `pr`'s head says, or `None` when no comment is one.
+fn lint_report_on_head(project: &ProjectHandle<'_>, pr: &OpenPullRequest) -> Result<Option<String>> {
+    let forge = project.config.forge.kind;
+    let maintainer = project.config.tracker.effective_maintainer(&project.repo);
+    let comments = trusted_reports(project.forge, forge, maintainer, pr.number)?;
+    Ok(comments.iter().find_map(|comment| report_on_head(&comment.body, &pr.head_sha)).map(str::to_owned))
 }
 
 /// Looks up the pull request whose head is the recorded base of each stacked pull request that is still open.
@@ -411,6 +673,7 @@ fn read_comments(
 /// pull request conflicts with the default branch. Otherwise nothing needs them, and the forge is not asked.
 fn read_merge_state(
     project: &ProjectHandle<'_>,
+    lints: LintRequirement,
     open_prs: &[OpenPullRequest],
     errors: &mut Vec<(&'static str, Error)>,
 ) -> Observed<MergeState> {
@@ -425,6 +688,7 @@ fn read_merge_state(
                     default_branch,
                     project.config.forge.kind,
                     project.config.tracker.effective_maintainer(&project.repo),
+                    lints,
                 )
         })
         .collect();
@@ -535,41 +799,42 @@ fn resolve_branch_pr_state(
     None
 }
 
-/// Reads the cooldown of every `(harness, model)` that a `spec` or `implementation` pool entry runs on.
-fn cooling_models(
-    config: &DaemonConfig,
-    deps: &DaemonDeps<'_>,
-    now_epoch_secs: u64,
-) -> Result<BTreeSet<(String, String)>> {
-    let models: BTreeSet<(String, String)> = Role::SLOT_HOLDING
-        .into_iter()
-        .flat_map(|role| config.role_pool(&role))
-        .filter(|entry| !entry.model.trim().is_empty())
-        .map(|entry| (entry.harness, entry.model))
-        .collect();
-    let mut cooling = BTreeSet::new();
-    for (harness, model) in models {
-        let cooldown = deps.runtime_state.is_model_in_cooldown(&harness, &model, now_epoch_secs);
-        if deps.check(None, "read model cooldown", cooldown)? {
-            cooling.insert((harness, model));
+/// When each running cooldown ends (Unix epoch seconds).
+#[derive(Default)]
+struct CooldownEnds {
+    harnesses: BTreeMap<String, u64>,
+    models: BTreeMap<(String, String), u64>,
+}
+
+impl CooldownEnds {
+    fn load(deps: &DaemonDeps<'_>, now_epoch_secs: u64) -> Result<Self> {
+        let cooldowns = deps.check(None, "read cooldowns", deps.runtime_state.cooldowns(now_epoch_secs))?;
+        let mut ends = Self::default();
+        for Cooldown { harness, model, until } in cooldowns {
+            match model {
+                Some(model) => ends.models.insert((harness, model), until),
+                None => ends.harnesses.insert(harness, until),
+            };
         }
+        Ok(ends)
     }
-    Ok(cooling)
 }
 
 fn load_ledger_snapshot(
-    config: &DaemonConfig,
     snapshot: &WorldSnapshot,
     deps: &DaemonDeps<'_>,
     now_epoch_secs: u64,
 ) -> Result<LedgerSnapshot> {
     let pull_requests = PullRequestLedger::load(deps, snapshot)?;
     let issues = IssueLedger::load(deps, snapshot)?;
+    let cooldowns = CooldownEnds::load(deps, now_epoch_secs)?;
     Ok(LedgerSnapshot {
         open_requests: deps.check(None, "read open requests", deps.board.open_requests())?,
+        stop_requests: load_stop_requests(deps, &snapshot.terminals)?,
         letters: load_letters(deps, &snapshot.terminals)?,
-        cooling_harnesses: cooling_harnesses(config, deps, now_epoch_secs)?,
-        cooling_models: cooling_models(config, deps, now_epoch_secs)?,
+        cooling_harnesses: cooldowns.harnesses,
+        cooling_models: cooldowns.models,
+        memory_limit_since: deps.check(None, "read memory limit", deps.runtime_state.memory_limit_since())?,
         ci_repair_attempts: pull_requests.ci_repair_attempts,
         claim_episodes: issues.claim_episodes,
         awaiting_handover: issues.spec_stage.awaiting_handover,
@@ -577,15 +842,24 @@ fn load_ledger_snapshot(
         returns: pull_requests.returns,
         resolved_branches: resolved_branches(snapshot, deps),
         conflict_repair_attempts: pull_requests.conflict_repair_attempts,
+        failed_judgements: pull_requests.failed_judgements,
         pending_branch_updates: pull_requests.pending_branch_updates,
         unspecced: issues.spec_stage.unspecced,
         activity: load_activity(deps, snapshot)?,
         nudges: load_nudges(deps, &snapshot.terminals)?,
         usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
         fingerprints: load_fingerprints(deps, snapshot)?,
+        pull_request_fingerprints: load_pull_request_fingerprints(deps, snapshot)?,
         handed_over_verdicts: pull_requests.handed_over_verdicts,
         reapproval_heads: pull_requests.reapproval_heads,
     })
+}
+
+/// Reads the open stop requests of the agents among `terminals`.
+fn load_stop_requests(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<Vec<StopRequest>> {
+    let mut requests = deps.check(None, "read stop requests", deps.ledger.stop_requests())?;
+    requests.retain(|request| request.is_open() && terminals.iter().any(|t| request.is_for(t)));
+    Ok(requests)
 }
 
 /// Reads the news from the board each agent among `terminals` has not heard, by its board name.
@@ -606,18 +880,6 @@ fn load_letters(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<BTr
     Ok(unheard)
 }
 
-/// Reads which configured harnesses cool down at `now_epoch_secs`.
-fn cooling_harnesses(config: &DaemonConfig, deps: &DaemonDeps<'_>, now_epoch_secs: u64) -> Result<BTreeSet<String>> {
-    let mut cooling = BTreeSet::new();
-    for pool in &config.harnesses {
-        let cooldown = deps.runtime_state.is_harness_in_cooldown(&pool.name, now_epoch_secs);
-        if deps.check(None, "read harness cooldown", cooldown)? {
-            cooling.insert(pool.name.clone());
-        }
-    }
-    Ok(cooling)
-}
-
 /// Reads the fingerprint stored for each issue of every project.
 fn load_fingerprints(
     deps: &DaemonDeps<'_>,
@@ -628,6 +890,21 @@ fn load_fingerprints(
         let stored = deps.ledger.fingerprints(&project.repo, project.tracker);
         for (issue, fingerprint) in deps.check(Some(&project.repo), "read fingerprints", stored)? {
             fingerprints.insert((project.repo.clone(), issue), fingerprint);
+        }
+    }
+    Ok(fingerprints)
+}
+
+/// Reads the fingerprint stored for each pull request of every project.
+fn load_pull_request_fingerprints(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+) -> Result<BTreeMap<(RepoId, u64), Fingerprint>> {
+    let mut fingerprints = BTreeMap::new();
+    for ProjectWorld { repo, .. } in &snapshot.projects {
+        let stored = deps.ledger.pull_request_fingerprints(repo);
+        for (number, fingerprint) in deps.check(Some(repo), "read pull request fingerprints", stored)? {
+            fingerprints.insert((repo.clone(), number), fingerprint);
         }
     }
     Ok(fingerprints)
@@ -652,6 +929,7 @@ fn handled_comments(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<B
 struct PullRequestLedger {
     ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
+    failed_judgements: BTreeMap<(RepoId, u64, String), FailedJudgement>,
     returns: BTreeMap<(RepoId, u64), u64>,
     pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
     handed_over_verdicts: BTreeMap<(RepoId, u64, String), StatusVerdict>,
@@ -676,7 +954,8 @@ impl PullRequestLedger {
         Ok(ledger)
     }
 
-    /// Records the repair attempts, returns, last handed-over verdict, and re-approval notices of `pr`'s head.
+    /// Records the repair attempts, last failed judgement, returns, last handed-over verdict, and re-approval notices of
+    /// `pr`'s head.
     fn record(&mut self, deps: &DaemonDeps<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Result<()> {
         let repo = &project.repo;
         let head = (repo.clone(), pr.number, pr.head_sha.clone());
@@ -689,6 +968,14 @@ impl PullRequestLedger {
                 deps.ledger.count_effects(EffectKind::Conflict, &conflict_subject(repo, pr.number, &pr.head_sha));
             let attempts = deps.check(Some(repo), "count conflict hand-overs", attempts)?;
             self.conflict_repair_attempts.insert(head.clone(), attempts);
+        }
+        if project.review_runs == ReviewRuns::Daemon {
+            let key = failed_judgement_key(repo, pr.number, &pr.head_sha);
+            let judged =
+                deps.check(Some(repo), "read judgements", deps.ledger.applied_effects(key.kind, &key.subject))?;
+            let failed = judged.into_iter().find(|effect| effect.event == key.event);
+            let failed = failed.map(|effect| FailedJudgement { failed_at: effect.applied_at, reason: effect.detail });
+            self.failed_judgements.extend(failed.map(|failure| (head.clone(), failure)));
         }
         let returns = deps.ledger.count_effects(EffectKind::Return, &pr_subject(repo, pr.number));
         self.returns.insert((repo.clone(), pr.number), deps.check(Some(repo), "count return effects", returns)?);
@@ -916,13 +1203,14 @@ fn agent_effects(
     Ok(effects)
 }
 
-/// Saves the activity marks of the agent terminals still open after a pass. An agent waiting for an answer is marked as
-/// of now, so its stall window starts when it hears the answer.
+/// Saves the activity marks of the agent terminals still open after a pass. An agent waiting for an answer, or asked to
+/// stop, is marked as of now, so its stall window starts when it hears the answer or is told to continue.
 pub(super) fn commit_activity(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Result<()> {
     let mut open = Vec::new();
     for terminal in view.active_terminals() {
         if let Some(mark) = view.ledger.activity.get(&terminal.address) {
-            let since = if view.awaits_answer(terminal) { view.snapshot.now_epoch_secs } else { mark.since };
+            let waits = view.is_waiting(terminal);
+            let since = if waits { view.snapshot.now_epoch_secs } else { mark.since };
             open.push(ActivityMark { since, ..mark.clone() });
         }
     }
@@ -958,13 +1246,48 @@ pub(super) fn commit_mirror_state(
                 .map_or(snapshot.now_epoch_secs, |cursor| cursor.max(snapshot.now_epoch_secs)),
         });
         let comments_cursor = next_comments_cursor(view, project, prev);
-        let observed_prs =
-            open_prs.iter().map(|pr| ObservedPr { number: pr.number, head_ref: pr.head_ref.clone() }).collect();
+        let observed_prs = observed_prs(open_prs);
         let watched = watched_state(prev.and_then(|s| s.watched.as_ref()), project);
         let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched };
-        deps.check(Some(&project.repo), "save mirror state", deps.mirrors.save_project_mirror(&project.repo, &state))?;
+        save_project_mirror(deps, &project.repo, &state)?;
     }
     Ok(())
+}
+
+/// Persists the observed PR states and watched labels of each project read outside a pass, so the next read reports only
+/// later label changes. A project whose open pull requests were not read keeps its observed PR states.
+///
+/// The comment and closed pull request cursors hold, so the next pass still reads every comment and close since the last
+/// one. A project without a closed pull request cursor gets one at the time of this read, so a later read sees what
+/// closes from then on.
+pub(super) fn commit_observed_state(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+    previous: &BTreeMap<RepoId, ProjectMirrorState>,
+) -> Result<()> {
+    for project in &snapshot.projects {
+        let prev = previous.get(&project.repo);
+        let observed_prs = match project.open_prs.as_ref() {
+            Some(open_prs) => observed_prs(open_prs),
+            None => prev.map_or_else(Vec::new, |s| s.observed_prs.clone()),
+        };
+        let state = ProjectMirrorState {
+            comments_cursor: prev.and_then(|s| s.comments_cursor),
+            closed_prs_cursor: prev.and_then(|s| s.closed_prs_cursor).or(Some(snapshot.now_epoch_secs)),
+            observed_prs,
+            watched: watched_state(prev.and_then(|s| s.watched.as_ref()), project),
+        };
+        save_project_mirror(deps, &project.repo, &state)?;
+    }
+    Ok(())
+}
+
+fn observed_prs(open_prs: &[OpenPullRequest]) -> Vec<ObservedPr> {
+    open_prs.iter().map(|pr| ObservedPr { number: pr.number, head_ref: pr.head_ref.clone() }).collect()
+}
+
+fn save_project_mirror(deps: &DaemonDeps<'_>, repo: &RepoId, state: &ProjectMirrorState) -> Result<()> {
+    deps.check(Some(repo), "save mirror state", deps.mirrors.save_project_mirror(repo, state))
 }
 
 /// Advances the comment cursor to now, but never past a comment still waiting for its agent, such as one whose agent

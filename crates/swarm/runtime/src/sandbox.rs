@@ -6,14 +6,19 @@
 //! daemon's sockets only the credential broker and the agent's own board socket are mounted, so the agent cannot reach
 //! `divining.sock`, `egregore.db`, or Herdr, whose `hc exec` would run commands outside the sandbox.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
 
+use egregore_config::DaemonConfig;
+use egregore_config::templates::machine_templates_dir;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
+use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
 
+use crate::agent_slice::{self, AGENTS_SLICE, Agent, BASH_ENV, CARGO_BUILD_JOBS, Limits, Shares, install_bash_env};
 use crate::xdg_path;
 
 mod approved;
@@ -22,7 +27,7 @@ mod persistent;
 
 pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 pub(crate) use approved::{Held, read_beneath};
-pub use persistent::{ArchonRoom, ResourceLimits};
+pub use persistent::ArchonRoom;
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -66,8 +71,11 @@ const LINKED_CONFIG: [&str; 4] = [".claude", ".pi/agent", ".gemini", ".config/an
 pub struct SandboxHost {
     /// `bwrap` on `PATH`, absent when bubblewrap is not installed.
     pub bwrap: Option<PathBuf>,
-    /// `systemd-run` on `PATH`, used when cgroup v2 resource limits are configured.
+    /// The `systemd-run` that starts each agent in its scope in [`AGENTS_SLICE`], or `None` when agents run without
+    /// CPU and memory limits. [`agent_slice::probe`] finds it.
     pub systemd_run: Option<PathBuf>,
+    /// The shares of the machine that all agents have together. They apply only when `systemd_run` is set.
+    pub slice_shares: Shares,
     pub home: PathBuf,
     /// `$XDG_RUNTIME_DIR`, hidden behind an empty directory when set.
     pub runtime_dir: Option<PathBuf>,
@@ -89,7 +97,8 @@ pub struct SandboxHost {
 }
 
 impl SandboxHost {
-    /// Reads this machine's paths from `HOME` and the XDG variables, and finds `bwrap` on `PATH`.
+    /// Reads this machine's paths from `HOME` and the XDG variables, and finds `bwrap` on `PATH`. The host limits no
+    /// agent until [`Self::systemd_run`] is set.
     ///
     /// # Errors
     ///
@@ -103,12 +112,13 @@ impl SandboxHost {
         let memory_dir = resolve_memory_dir(&home);
         Ok(Self {
             bwrap: on_path("bwrap"),
-            systemd_run: on_path("systemd-run"),
+            systemd_run: None,
+            slice_shares: Shares::default(),
             runtime_dir: env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from),
             state_dir: state_dir.components().collect(),
             memory_dir,
             broker_socket: crate::secrets::broker::socket_path()?,
-            read_only: linked_targets(&home),
+            read_only: [linked_targets(&home), with_linked_files(machine_templates_dir()?)].concat(),
             writable: Vec::new(),
             locked: Vec::new(),
             // Mask the file itself, since bubblewrap cannot mount over a symlink such as `~/.local/bin/hc`.
@@ -116,6 +126,65 @@ impl SandboxHost {
             home,
         })
     }
+
+    /// Returns this host with the shares that `config` gives all agents, which a config reload may have changed.
+    #[must_use]
+    pub fn with_machine_shares(&self, config: &DaemonConfig) -> Self {
+        Self { slice_shares: Shares::of_machine(config), ..self.clone() }
+    }
+
+    /// Limits the slice that agents run in to `shares` and has this host start them there. Returns why agents run
+    /// without limits, or `None` when they have them or this machine has none to give.
+    pub fn limit_agents(&mut self, shares: Shares) -> Option<String> {
+        match agent_slice::probe(AGENTS_SLICE) {
+            Limits::Available(systemd_run) => match agent_slice::limit_unit(AGENTS_SLICE, shares) {
+                Ok(()) => {
+                    self.systemd_run = Some(systemd_run);
+                    self.slice_shares = shares;
+                    None
+                }
+                Err(err) => Some(err.to_string()),
+            },
+            Limits::Unavailable(reason) => Some(reason),
+            Limits::Unsupported => None,
+        }
+    }
+
+    /// Returns what starts `agent` in a scope of its own limited to `shares`, and installs the file its commands read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`agent_slice::scope_prefix`], [`agent_slice::build_jobs`], and [`install_bash_env`].
+    pub fn agent_scope(&self, agent: Agent<'_>, shares: Shares) -> Result<AgentScope> {
+        let command = self.systemd_run.as_deref().map_or_else(
+            || Ok(Vec::new()),
+            |systemd_run| agent_slice::scope_prefix(systemd_run, AGENTS_SLICE, agent, shares),
+        )?;
+        let bash_env = install_bash_env(&self.state_dir)?.display().to_string();
+        let mut env = BTreeMap::from([(BASH_ENV.to_owned(), bash_env)]);
+        if let Some(share) = self.systemd_run.as_ref().and(shares.within(self.slice_shares).cpu) {
+            env.insert(CARGO_BUILD_JOBS.to_owned(), agent_slice::build_jobs(share)?.to_string());
+        }
+        Ok(AgentScope { command, env })
+    }
+}
+
+/// What a host adds to an agent's launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentScope {
+    /// The command, up to `--`, that starts the agent in its scope, or nothing on a host that cannot limit agents. It
+    /// goes before `bwrap`, which hides the session bus that `systemd-run` needs.
+    pub command: Vec<String>,
+    /// The variables the agent's environment gets: [`agent_slice::BASH_ENV`], and on a host that limits agents
+    /// [`agent_slice::CARGO_BUILD_JOBS`] from the CPU limit of its scope.
+    pub env: BTreeMap<String, String>,
+}
+
+/// Returns where the daemon writes the machine config's `[defaults]` below `state_dir`, in the directory every sandbox
+/// mounts read-only. A directory mount shows each later rewrite.
+#[must_use]
+pub fn manifest_defaults_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("environments").join("manifest_defaults.toml")
 }
 
 /// Returns the parent directory of `memory.db` (`$ONEIRONAUTICS_DB` parent when set, else
@@ -143,7 +212,7 @@ fn resolve_memory_dir_from(
 }
 
 /// Returns where `program` is on `PATH`.
-fn on_path(program: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(program: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 
@@ -165,6 +234,15 @@ fn linked_targets(home: &Path) -> Vec<PathBuf> {
     targets.sort();
     targets.dedup();
     targets
+}
+
+/// Returns `dir` and the paths that the symlinks in it name. The directory above holds `secrets.env`, so it is never mounted.
+fn with_linked_files(dir: PathBuf) -> Vec<PathBuf> {
+    // Read through a link to the directory itself, which `entries` skips.
+    let files = fs::canonicalize(&dir).map_or_else(|_| Vec::new(), |real| entries(&real));
+    // Mount the path that a link names, not the end of a chain of links, because the link in `dir` names the former.
+    let targets = files.into_iter().filter_map(|link| Some(link.parent()?.join(fs::read_link(&link).ok()?)));
+    iter::once(dir).chain(targets).collect()
 }
 
 /// Returns the paths in `dir`, or none when it is not a readable directory or is itself a link.
@@ -189,6 +267,12 @@ impl Sandbox {
         Self { host }
     }
 
+    /// Returns the host the sandbox runs servitors on.
+    #[must_use]
+    pub const fn host(&self) -> &SandboxHost {
+        &self.host
+    }
+
     /// Returns the command, from `bwrap` to `--`, that runs an agent in `room`.
     ///
     /// # Errors
@@ -208,10 +292,9 @@ impl Sandbox {
         Ok(command)
     }
 
-    /// Returns the wrapper argv (optional `systemd-run` plus `bwrap` through `--`) for an archon (long-lived persistent agent).
+    /// Returns the wrapper argv (`bwrap` through `--`) for an archon (long-lived persistent agent).
     ///
-    /// Returns an empty vector when `room.profile` is [`egregore_swarm_core::SandboxProfile::Unsandboxed`] and no
-    /// resource limits are configured.
+    /// Returns an empty vector when `room.profile` is [`egregore_swarm_core::SandboxProfile::Unsandboxed`].
     ///
     /// # Errors
     ///
@@ -406,6 +489,8 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     args.mount("--ro-bind-try", &host.state_dir.join("environments"));
     args.mount("--ro-bind-try", &host.state_dir.join("pi"));
     args.socket_directories([Some(host.broker_socket.as_path()), room.board_socket]);
+    let defaults = manifest_defaults_file(&host.state_dir).display().to_string();
+    args.flags(&["--setenv", MANIFEST_DEFAULTS_ENV, &defaults]);
     for path in &host.read_only {
         args.mount("--ro-bind-try", path);
     }

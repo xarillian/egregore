@@ -3,7 +3,7 @@
 use egregore_contracts::{
     AeonLaunchSpec, AgentLaunchSpec, EnvironmentBundle, Error, HookProfile, Result, SubagentAccess,
 };
-use egregore_harness_core::environment::{CodeIntelligence, EnvironmentSpec, Subagents, ToolRestrictions};
+use egregore_harness_core::environment::{CodeIntelligence, Compaction, EnvironmentSpec, Subagents, ToolRestrictions};
 use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
 use egregore_harness_core::{HarnessKind, HookEvent};
 
@@ -21,7 +21,7 @@ pub fn hook_events(profile: HookProfile) -> Vec<HookEvent> {
 
 /// Converts an [`EnvironmentBundle`] into a `crates/harness/core` [`EnvironmentSpec`].
 #[must_use]
-pub fn to_environment_spec(bundle: &EnvironmentBundle) -> EnvironmentSpec {
+pub fn to_environment_spec(bundle: &EnvironmentBundle, compaction: Compaction) -> EnvironmentSpec {
     let subagents = match bundle.subagent_access {
         SubagentAccess::Herdr => Subagents::Herdr,
         SubagentAccess::Unavailable => Subagents::Unavailable,
@@ -41,6 +41,9 @@ pub fn to_environment_spec(bundle: &EnvironmentBundle) -> EnvironmentSpec {
         },
         code_intelligence,
         subagents,
+        compaction,
+        // The launch site knows the host, so it fills this in.
+        limits: None,
     }
 }
 
@@ -58,7 +61,7 @@ pub fn agent_to_launch_spec(spec: &AgentLaunchSpec) -> Result<LaunchSpec> {
         heading: spec.heading.clone(),
         cwd: spec.worktree.clone(),
         prompt: PromptDelivery::InitialMessage(spec.prompt.clone()),
-        environment: to_environment_spec(&spec.environment),
+        environment: to_environment_spec(&spec.environment, Compaction::At(spec.context_limit.tokens())),
     })
 }
 
@@ -76,7 +79,7 @@ pub fn aeon_to_launch_spec(spec: &AeonLaunchSpec) -> Result<LaunchSpec> {
         heading: spec.heading.clone(),
         cwd: spec.cwd.clone(),
         prompt: PromptDelivery::SystemContext(spec.prompt.clone()),
-        environment: to_environment_spec(&spec.environment),
+        environment: to_environment_spec(&spec.environment, Compaction::At(spec.context_limit.tokens())),
     })
 }
 
@@ -89,7 +92,7 @@ mod tests {
     use egregore_contracts::declared_env::DeclaredEnvironment;
     use egregore_contracts::{EnvironmentBundle, HookProfile, SubagentAccess};
     use egregore_harness_core::HookEvent;
-    use egregore_harness_core::environment::Subagents;
+    use egregore_harness_core::environment::{Compaction, Subagents};
 
     use super::{hook_events, to_environment_spec};
 
@@ -111,7 +114,7 @@ mod tests {
 
         // Execute
         let subagents = [SubagentAccess::Herdr, SubagentAccess::Unavailable]
-            .map(|access| to_environment_spec(&bundle(access)).subagents);
+            .map(|access| to_environment_spec(&bundle(access), Compaction::AtModelWindow).subagents);
 
         // Assert
         assert_eq!(subagents, [Subagents::Herdr, Subagents::Unavailable]);

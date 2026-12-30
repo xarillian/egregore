@@ -61,6 +61,7 @@
 - Tests should stand on their own. Share a fixture only when several test files or crates need it: in `tests/suite/support` within one crate, or in `crates/foundation/test-support` across crates.
 - An integration test file in `crates/egregore` or `crates/integration` goes in `tests/suite/`, with a `mod` line in `main.rs`. The compiler ignores a file without one.
 - When a rule must hold for every input to a function, add a property test with `proptest`. For example, a parser must accept everything its writer produces, and a ranking must not depend on input order.
+- When the input of a property test combines several states, generate them independently, so that every combination occurs. Exclude a combination only when the types or the code under test make it impossible, and name that code in a comment. For example, an issue can have an open pull request while its spec waits for review.
 - Unit tests take the "Setup / Execute / Assert" form. Update any test you encounter that does not.
 - If a test is flaky and it is not related to your work, it is still your responsibility to fix it as the one who noticed.
 
@@ -73,16 +74,10 @@ cargo run --package egregore -- diagnose  # machine and factory configuration, w
 cargo xtask ui check                      # the window's format and tests, after a change to `ui/` or `crates/config`
 ```
 
-`check` does not include the mutation tests. The `Mutation testing` job of the `CI` workflow includes them on every pull request, and a score below the floor blocks the merge. Before you open a pull request, run them on the branch's diff:
+`check` does not include the mutation tests. The `Mutation testing` job of the `CI` workflow includes them on every pull request, and a score below the floor blocks the merge.
 
-```sh
-git fetch origin main  # `mutants` diffs against `origin/main` and does not fetch it
-cargo xtask mutants
-```
-
-- Never run `cargo mutants` or the `cargo-mutants` binary directly. A mutant can allocate without end and crash the machine. `cargo xtask mutants` and `cargo xtask mutants-subsystem <subsystem>` run under a memory and CPU cap.
-- In a servitor's sandbox, `cargo xtask mutants` fails because systemd is not reachable. Open the pull request without a local run, and read the result of the `Mutation testing` job.
+- Never run mutation tests on this machine, whether with `cargo xtask mutants`, `cargo xtask mutants-subsystem`, or `cargo mutants`. They take the CPU and memory that the other agents need. Open the pull request without a local run, even when a spec asks for one.
+- Read the score from the `Mutation testing` job. If it is below the floor, add tests for the missed mutants that the job lists, and push.
 - `egregore verify` records the pass, so the `stop` hook does not repeat the checks when you finish. `cargo xtask check` runs the same checks and records nothing.
 - Rerun one failed check by name, such as `cargo xtask clippy`. `cargo xtask help` will list them.
-- Run `git add -N <file>` on new files before `cargo xtask mutants`, which skips untracked files.
 - `cargo xtask` runs cargo with `--locked`. After you change a dependency, run `cargo check` first to update `Cargo.lock`.

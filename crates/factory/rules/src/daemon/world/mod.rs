@@ -13,12 +13,12 @@ pub use view::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind, TriageOnFail};
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
-    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment,
-    OpenPullRequest, PullRequestBranchState, RepoId, TerminalInfo, WatchedState,
+    BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, FailedTriageRun, ForgeComment, IssueId,
+    OpenPullRequest, PullRequestBranchState, RepoId, StatusVerdict, TerminalInfo, WatchedState,
 };
 
 use crate::daemon::QueuedIssue;
@@ -40,59 +40,49 @@ pub enum Resource {
     MergeState,
     FailedRuns,
     TriageStatuses,
-}
-
-impl Resource {
-    const fn bit(self) -> u16 {
-        match self {
-            Self::BranchCi => 1 << 0,
-            Self::OpenIssues => 1 << 1,
-            Self::ClosedIssues => 1 << 2,
-            Self::OpenPrs => 1 << 3,
-            Self::Comments => 1 << 4,
-            Self::ClosedPrs => 1 << 5,
-            Self::Worktrees => 1 << 6,
-            Self::StackedPrs => 1 << 7,
-            Self::MergeState => 1 << 8,
-            Self::FailedRuns => 1 << 9,
-            Self::TriageStatuses => 1 << 10,
-        }
-    }
+    LintReports,
+    PickupIssues,
+    FailingSince,
 }
 
 /// Resource slices requested when refreshing the central mirrors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResourceSet(u16);
+pub struct ResourceSet(&'static [Resource]);
 
 impl ResourceSet {
     /// Full resource set refreshed by every daemon pass.
-    pub const DAEMON_PASS: Self = Self(
-        Resource::BranchCi.bit()
-            | Resource::OpenIssues.bit()
-            | Resource::ClosedIssues.bit()
-            | Resource::OpenPrs.bit()
-            | Resource::Comments.bit()
-            | Resource::ClosedPrs.bit()
-            | Resource::Worktrees.bit()
-            | Resource::StackedPrs.bit()
-            | Resource::MergeState.bit()
-            | Resource::FailedRuns.bit()
-            | Resource::TriageStatuses.bit(),
-    );
+    pub const DAEMON_PASS: Self = Self(&[
+        Resource::BranchCi,
+        Resource::OpenIssues,
+        Resource::ClosedIssues,
+        Resource::OpenPrs,
+        Resource::Comments,
+        Resource::ClosedPrs,
+        Resource::Worktrees,
+        Resource::StackedPrs,
+        Resource::MergeState,
+        Resource::FailedRuns,
+        Resource::TriageStatuses,
+        Resource::LintReports,
+        Resource::PickupIssues,
+        Resource::FailingSince,
+    ]);
 
     /// Lightweight resource set inspected by read-only status reporting.
-    pub const STATUS: Self = Self(
-        Resource::BranchCi.bit()
-            | Resource::OpenIssues.bit()
-            | Resource::OpenPrs.bit()
-            | Resource::Worktrees.bit()
-            | Resource::FailedRuns.bit(),
-    );
+    pub const STATUS: Self = Self(&[
+        Resource::BranchCi,
+        Resource::OpenIssues,
+        Resource::OpenPrs,
+        Resource::Worktrees,
+        Resource::FailedRuns,
+        Resource::PickupIssues,
+        Resource::FailingSince,
+    ]);
 
     /// Returns whether `resource` is included in this refresh set.
     #[must_use]
-    pub const fn includes(self, resource: Resource) -> bool {
-        (self.0 & resource.bit()) != 0
+    pub fn includes(self, resource: Resource) -> bool {
+        self.0.contains(&resource)
     }
 }
 
@@ -156,16 +146,48 @@ pub struct MergeState {
     pub current: BTreeSet<u64>,
 }
 
+/// Whether a project's merges wait for a passing `Lints` status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LintRequirement {
+    /// The project runs lints in CI.
+    Required,
+    NotRequired,
+}
+
+/// How the maintainer released a head that the daemon's review triage held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldRelease {
+    /// By approving the head.
+    Approved,
+    /// By adding `egregore:review` to a fork pull request that waited for the label.
+    Labelled,
+}
+
+/// What the forge shows of a head that the daemon judges, apart from the verdict it stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeadReview {
+    /// The `Review triage` status on the head, whoever posted it. No decision reads it.
+    pub posted: Option<StatusVerdict>,
+    /// Read only for a head that the stored verdict holds.
+    pub release: Option<HoldRelease>,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
     pub repo: RepoId,
     /// Whether the project's manifest enables the `[spec]` stage.
     pub spec_enabled: bool,
+    /// Who approves the project's specs, from the manifest's `[spec].approval`. [`WorldView::spec_approval`] applies the
+    /// machine's `[aeon]` to it.
+    pub spec_approval: SpecApproval,
     /// When and how often the daemon repairs the project's CI, from the manifest's `[ci]`.
     pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
     pub auto_merge: AutoMergeMode,
+    /// Where review triage runs. In the daemon, [`OpenPullRequest::review_triage`] is the verdict the ledger stores for
+    /// the head, and what the forge shows is in `head_reviews`.
+    pub review_runs: ReviewRuns,
     pub default_branch: String,
     pub forge: ForgeKind,
     pub tracker: TrackerKind,
@@ -173,8 +195,13 @@ pub struct ProjectWorld {
     pub triage_on_fail: TriageOnFail,
     /// Maintainer login/name for this project (`[tracker].maintainer` or `repo.owner`).
     pub maintainer: String,
+    /// The text of the `comment-signature` template in use for the project.
+    pub comment_signature: String,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
+    /// The issues that pass `[pickup]` among those of
+    /// [`issues_to_check`](crate::daemon::repair_fingerprint::issues_to_check), read after the ledger.
+    pub pickup_issues: Observed<BTreeSet<IssueId>>,
     pub closed_issues: Observed<Vec<ClosedIssue>>,
     pub open_prs: Observed<Vec<OpenPullRequest>>,
     pub closed_prs: Observed<Vec<ClosedPullRequest>>,
@@ -187,9 +214,20 @@ pub struct ProjectWorld {
     pub merge_state: Observed<MergeState>,
     /// The Egregore workflow runs that finished as failed, newest first.
     pub failed_runs: Observed<Vec<FailedTriageRun>>,
-    /// `Review triage` statuses by pull request number, read after the ledger only on heads whose ready agent may not
-    /// have heard the verdict, and `Skipped` otherwise.
+    /// `Review triage` verdicts by pull request number, from the forge in CI and from the ledger in the daemon, read only
+    /// on heads whose ready agent may not have heard the verdict, and `Skipped` otherwise.
     pub triage_statuses: Observed<BTreeMap<u64, CommitStatus>>,
+    /// When the consecutive failures of the failed workflow on each open pull request began (Unix epoch seconds), by
+    /// pull request number, read after the ledger. A pull request has an entry only while its repair would otherwise
+    /// wait out the repair delay and its runs could be read.
+    pub failing_since: Observed<BTreeMap<u64, u64>>,
+    /// What the forge shows of each open pull request's head, by number, where review triage runs in the daemon.
+    pub head_reviews: Observed<BTreeMap<u64, HeadReview>>,
+    /// Whether the project's merges wait for `Lints`, from its lints and `[lint] run`.
+    pub lints: LintRequirement,
+    /// The lint report on each open pull request head whose lints failed or hold it, by pull request number. A head
+    /// with no report that can be used reads `None`, and one whose report could not be read has no entry.
+    pub lint_reports: Observed<BTreeMap<u64, Option<String>>>,
 }
 
 impl ProjectWorld {
@@ -206,6 +244,12 @@ impl ProjectWorld {
     #[must_use]
     pub const fn is_default_branch_green(&self) -> bool {
         matches!(self.default_branch_failure, Observed::Fresh(None))
+    }
+
+    /// Returns the listed issue `issue_id` names.
+    #[must_use]
+    pub fn listed_issue(&self, issue_id: &IssueId) -> Option<&QueuedIssue> {
+        self.issues.as_ref()?.iter().find(|listed| &listed.issue_id == issue_id)
     }
 
     /// Returns the open pull requests whose head branch has a managed worktree.
@@ -226,6 +270,14 @@ pub struct WorldSnapshot {
     pub terminals: Vec<TerminalInfo>,
     pub current_hour: u8,
     pub now_epoch_secs: u64,
+}
+
+impl WorldSnapshot {
+    /// Returns `repo`'s project as this pass observed it.
+    #[must_use]
+    pub fn project(&self, repo: &RepoId) -> Option<&ProjectWorld> {
+        self.projects.iter().find(|project| &project.repo == repo)
+    }
 }
 
 /// Returns the fingerprint `terminal`'s label carries, `None` for a terminal without a well-formed one.

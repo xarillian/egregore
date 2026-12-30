@@ -151,6 +151,159 @@ fn float_drag_gesture(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_floating_block_without_a_frame_is_as_large_as_its_content_and_cannot_be_dragged() {
+    in_own_process("unframed_float");
+}
+
+#[gpui::test]
+fn unframed_float(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    use serde_json::json;
+    if !running_alone("unframed_float") {
+        return;
+    }
+    // Setup
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none", "children": [
+        { "id": "owner", "type": "block", "content": { "mod": "badge" }, "floating": [
+            { "id": "badge", "edge": "bottom", "frame": "none", "content": { "mod": "badge" } }
+        ] }
+    ]});
+    let (view, cx) = open_window(cx, "badge", &fixed_size_mod(60, 30), layout);
+    cx.simulate_resize(gpui::size(px(800.), px(500.)));
+    redraw(cx);
+    let badge = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.float_status()["badge"].clone());
+    let start = badge(cx);
+    let [x, y, width, height]: [f32; 4] = serde_json::from_value(start["bounds"].clone()).unwrap();
+
+    // Execute
+    drag_mouse(cx, point(px(x + 10.), px(y + 10.)), point(px(20.), px(200.)));
+
+    // Assert: the block is where it was, and only the hover differs.
+    let dragged = badge(cx);
+    assert_eq!((width, height), (60., 30.));
+    assert_eq!((&dragged["edge"], &dragged["bounds"]), (&start["edge"], &start["bounds"]));
+    assert_eq!(dragged["dragging"], false);
+}
+
+#[test]
+fn a_floating_block_that_peeks_frames_only_the_part_of_its_content_that_shows() {
+    in_own_process("peeking_float");
+}
+
+#[gpui::test]
+fn peeking_float(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("peeking_float") {
+        return;
+    }
+    // Setup
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none", "children": [
+        { "id": "owner", "type": "block", "content": { "mod": "badge" }, "floating": [
+            { "id": "badge", "edge": "right", "align": "center", "peek": 20, "content": { "mod": "badge" } }
+        ] }
+    ]});
+
+    // Execute
+    let (view, cx) = open_window(cx, "badge", &fixed_size_mod(60, 30), layout);
+    redraw(cx);
+
+    // Assert: 20 px of the content, its full height with 5 px above and below, and a 1 px border.
+    let shown = view.update(cx, |this, _| this.float_status()["badge"]["bounds"].clone());
+    assert_eq!((shown[2].as_f64(), shown[3].as_f64()), (Some(22.), Some(42.)), "{shown}");
+}
+
+#[test]
+fn a_floating_block_whose_mod_fails_to_load_shows_why_in_its_frame() {
+    in_own_process("failed_float");
+}
+
+#[gpui::test]
+fn failed_float(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("failed_float") {
+        return;
+    }
+    // Setup
+    let broken = crate::mods::app_dir().join("mods/broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("mod.json"), r#"{ "place": "none" }"#).unwrap();
+    std::fs::write(broken.join("main.js"), "not javascript").unwrap();
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none", "children": [
+        { "id": "owner", "type": "block", "content": { "mod": "badge" }, "floating": [
+            { "id": "badge", "edge": "right", "align": "center", "content": { "mod": "broken" } }
+        ] }
+    ]});
+
+    // Execute
+    let (view, cx) = open_window(cx, "badge", &fixed_size_mod(60, 30), layout);
+    redraw(cx);
+
+    // Assert
+    let shown = view.update(cx, |this, _| this.float_status()["badge"]["bounds"].clone());
+    let (width, height) = (shown[2].as_f64().unwrap(), shown[3].as_f64().unwrap());
+    assert!(width > 100. && height > 12., "the error is not on screen: {shown}");
+}
+
+#[test]
+fn an_overlay_has_a_2_px_frame_unless_it_asks_for_none() {
+    in_own_process("overlay_frame");
+}
+
+#[gpui::test]
+fn overlay_frame(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    use serde_json::json;
+    if !running_alone("overlay_frame") {
+        return;
+    }
+    // Setup
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none", "children": [] });
+    let (view, cx) = open_window(cx, "notes", &fixed_size_mod(200, 100), layout);
+
+    // Execute
+    for (id, frame) in [("framed", "dialog"), ("bare", "none")] {
+        let spec = json!({ "kind": "window", "key": id, "width": 200, "height": 100, "frame": frame,
+            "layout": { "id": "inside", "type": "block", "content": { "mod": "notes" } } });
+        view.update_in(cx, |this, window, cx| this.open_overlay(id.into(), spec, window, cx));
+        redraw(cx);
+    }
+
+    // Assert
+    let inside = |id: &str, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, _| this.bounds.borrow().get(&format!("ov{id}/inside")).unwrap().size)
+    };
+    assert_eq!(inside("framed", cx), size(px(196.), px(96.)));
+    assert_eq!(inside("bare", cx), size(px(200.), px(100.)));
+}
+
+#[test]
+fn the_setup_window_opens_in_the_persons_theme() {
+    in_own_process("setup_look");
+}
+
+#[gpui::test]
+fn setup_look(cx: &mut gpui::TestAppContext) {
+    if !running_alone("setup_look") {
+        return;
+    }
+    // Setup
+    std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+    std::fs::write(crate::settings::path(), r#"{ "theme": "paper" }"#).unwrap();
+    cx.update(crate::mods::init);
+    let background = |cx: &mut gpui::TestAppContext| cx.update(|cx| gpui_base::Theme::global(cx).tokens.colors.background);
+    let before = background(cx);
+    let (_sender, requests) = async_channel::unbounded();
+
+    // Execute
+    cx.update(|cx| crate::setup::open(crate::setup::Need::Install, requests, cx));
+
+    // Assert
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(crate::settings::get().theme, "paper");
+    assert_ne!(background(cx), before, "the kit's widgets keep the earlier theme");
+}
+
+#[test]
 fn a_window_moves_where_it_is_dragged_and_opens_there_again() {
     in_own_process("window_drag_gesture");
 }

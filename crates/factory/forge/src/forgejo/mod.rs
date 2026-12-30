@@ -21,8 +21,7 @@ use serde::de::DeserializeOwned;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::PickupFilter;
-use egregore_factory_rules::ports::{IssueId, RepoId, StatusVerdict};
-use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
+use egregore_factory_rules::ports::{IssueId, RepoId};
 
 use crate::http::TransportResult as _;
 
@@ -241,10 +240,14 @@ impl ForgejoAdapter {
             .into_iter()
             .rev()
             .find(|comment| comment.body.as_deref().is_some_and(|body| body.contains(crate::feedback::MARKER)));
-        let Some(comment) = existing else {
-            return self.post_comment(number, body);
-        };
-        let path = format!("{}/issues/comments/{}", self.encoded_repo(), comment.id);
+        match existing {
+            Some(comment) => self.edit_comment(comment.id, body),
+            None => self.post_comment(number, body),
+        }
+    }
+
+    fn edit_comment(&self, comment_id: u64, body: &str) -> Result<()> {
+        let path = format!("{}/issues/comments/{comment_id}", self.encoded_repo());
         let _: ForgejoComment = self.rest_patch(&path, &serde_json::json!({ "body": body }))?;
         Ok(())
     }
@@ -307,36 +310,35 @@ impl ForgejoAdapter {
         Ok(matches!(permission.permission.as_str(), "write" | "admin" | "owner"))
     }
 
-    /// Returns the newest status named `context` on `sha`.
-    fn latest_status(&self, sha: &str, context: &str) -> Result<Option<ForgejoCommitStatus>> {
+    /// Reads the statuses of every context on `sha`.
+    fn head_statuses(&self, sha: &str) -> Result<Vec<ForgejoCommitStatus>> {
         let path = format!("{}/commits/{sha}/status", self.encoded_repo());
         let combined: ForgejoCombinedStatus = self.rest_get(&path)?;
-        Ok(combined
-            .statuses
-            .into_iter()
-            .filter(|status| status.context_matches(context))
-            .max_by_key(|status| crate::http::parse_rfc3339_epoch_secs(&status.created_at)))
+        Ok(combined.statuses)
     }
 
     /// Reads the head CI run for `sha`, if the project ran one.
     ///
     /// Forgejo's `head_sha` filter does not match a pull request run's commit, so the runs are filtered here.
     fn head_ci_run(&self, sha: &str) -> Result<Option<ForgejoActionRun>> {
-        let path = format!("{}/actions/runs?event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
         Ok(self
-            .rest_get_optional::<ForgejoActionRuns>(&path)?
-            .unwrap_or_default()
-            .workflow_runs
+            .pull_request_runs()?
             .into_iter()
             .filter(|run| run.commit_sha.as_deref() == Some(sha))
             .max_by_key(|run| run.created_epoch_secs()))
     }
 
-    fn latest_status_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {
-        Ok(self.latest_status(sha, REVIEW_TRIAGE)?.map(|status| StatusVerdict {
-            state: status.status,
-            description: status.description.unwrap_or_default(),
-            creator: status.creator.map(|user| user.login),
-        }))
+    /// Lists the newest page of runs that a pull request started, or none when the repository has no Actions.
+    fn pull_request_runs(&self) -> Result<Vec<ForgejoActionRun>> {
+        let path = format!("{}/actions/runs?event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
+        Ok(self.rest_get_optional::<ForgejoActionRuns>(&path)?.unwrap_or_default().workflow_runs)
     }
+}
+
+/// Returns the newest of `statuses` posted under `context`.
+fn latest_in(statuses: Vec<ForgejoCommitStatus>, context: &str) -> Option<ForgejoCommitStatus> {
+    statuses
+        .into_iter()
+        .filter(|status| status.context_matches(context))
+        .max_by_key(|status| crate::http::parse_rfc3339_epoch_secs(&status.created_at))
 }

@@ -12,7 +12,8 @@ use egregore_contracts::{CiCheck, HookKind, HookProfile};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::hooks::validate_commit_message;
+use egregore_factory_rules::hooks::{validate_commit_attribution, validate_commit_message};
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_workflows::ci_parity::git_hooks;
 use egregore_factory_workflows::hooks::run_preflight;
 use egregore_factory_workflows::lint::LintDeps;
@@ -29,7 +30,10 @@ use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
 use super::listing::entry;
-use crate::wiring::{decision_model, lint_fallback};
+use super::status_line::draw_status_line;
+use crate::issue_desk::ask_stop_asked;
+use crate::rpc::agent_socket;
+use crate::wiring::{body_rules, lint_fallback, lint_judge, manifest_defaults};
 
 #[derive(Subcommand)]
 pub(crate) enum HookAction {
@@ -48,6 +52,19 @@ pub(crate) enum HookAction {
     /// Answer a call from Egregore's pi extension.
     #[command(hide = true)]
     Pi(HookArgs),
+    /// Report the usage limits that Claude Code passes to its status line, and draw the user's own status line.
+    #[command(hide = true)]
+    ClaudeStatusLine {
+        /// The user's own status line command, run by `sh`.
+        #[arg(long, allow_hyphen_values = true)]
+        then: Option<String>,
+    },
+    /// Refuse model attribution in a commit message, as the git hook a launched agent is configured with.
+    #[command(hide = true)]
+    CommitAttribution {
+        /// The message file git passes to a `commit-msg` hook.
+        message_file: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -99,12 +116,32 @@ pub(crate) fn handle_hook(action: HookAction) -> Result<ExitCode> {
         HookAction::Claude(args) => answer_hook(HarnessKind::Claude, args),
         HookAction::Antigravity(args) => answer_hook(HarnessKind::Antigravity, args),
         HookAction::Pi(args) => answer_hook(HarnessKind::Pi, args),
+        HookAction::ClaudeStatusLine { then } => draw_status_line(then.as_deref()),
+        HookAction::CommitAttribution { message_file } => {
+            check_commit_attribution(&message_file, ModelAttribution::from_env())
+        }
+    }
+}
+
+/// Answers git's `commit-msg` call: exits non-zero, so that git creates no commit, when the message carries model
+/// attribution that `attribution` does not allow.
+fn check_commit_attribution(message_file: &Path, attribution: ModelAttribution) -> Result<ExitCode> {
+    match validate_commit_attribution(&read_lossily(message_file)?, attribution) {
+        HookVerdict::Refuse(reason) => {
+            writeln!(
+                io::stderr().lock(),
+                "{reason}\n`model_attribution = true` in this agent's `[agents.<role>]` table allows it."
+            )?;
+            Ok(ExitCode::FAILURE)
+        }
+        HookVerdict::Allow | HookVerdict::AllowWithNotice(_) => Ok(ExitCode::SUCCESS),
     }
 }
 
 fn list_hooks(repo_path: &Path) -> Result<ExitCode> {
     let mut blocks: Vec<String> = every_event().map(describe_event).collect();
     blocks.extend(describe_other_session_hooks());
+    blocks.push(describe_attribution_hook());
     blocks.extend(git_hooks(repo_path)?.iter().map(|name| describe_git_hook(name)));
     writeln!(io::stdout().lock(), "{}", blocks.join("\n\n"))?;
     Ok(ExitCode::SUCCESS)
@@ -158,11 +195,12 @@ fn sessions_running(event: HookEvent) -> String {
 }
 
 const REGISTERED_BY_OPERATOR: &str = "every session whose harness config registers it";
+const EVERY_LAUNCHED_CLAUDE_AGENT: &str = "spec, implementation, aeon, archon, on Claude Code only";
 const EVERY_LAUNCHED_PI_AGENT: &str = "spec, implementation, aeon, on pi only";
 
-/// Describes the session hooks that `egregore hook` does not answer: two that `oneironautics` answers, which the
-/// operator's harness config registers, and two that Egregore's pi extensions handle themselves.
-fn describe_other_session_hooks() -> [String; 4] {
+/// Describes the session hooks that are no [`HookEvent`]: two that `oneironautics` answers, which the operator's harness
+/// config registers, two that Egregore's pi extensions handle themselves, and Claude Code's status line.
+fn describe_other_session_hooks() -> [String; 5] {
     let describe = |name, when, purpose, roles| {
         entry(
             name,
@@ -191,7 +229,7 @@ fn describe_other_session_hooks() -> [String; 4] {
         describe(
             "pi compaction",
             "A turn completes",
-            "Compacts the session at 400,000 tokens. Claude Code and Antigravity take that limit as a launch setting",
+            "Compacts the session at its `context_limit`. Claude Code and Antigravity take it as a launch setting",
             EVERY_LAUNCHED_PI_AGENT,
         ),
         describe(
@@ -200,7 +238,27 @@ fn describe_other_session_hooks() -> [String; 4] {
             "Sets the terminal title to the agent's heading",
             EVERY_LAUNCHED_PI_AGENT,
         ),
+        describe(
+            "claude-status-line",
+            "Claude Code draws its status line",
+            "Reports the usage limits to the daemon, then draws the user's own status line",
+            EVERY_LAUNCHED_CLAUDE_AGENT,
+        ),
     ]
+}
+
+/// Describes the git hook that a launch configures, which no harness event runs.
+fn describe_attribution_hook() -> String {
+    entry(
+        "commit-attribution",
+        &[
+            ("Kind", kind_name(HookKind::Authoring)),
+            ("When", "Git runs it on `commit-msg`, in every repository"),
+            ("Purpose", "Refuses a commit message that carries model attribution"),
+            ("Roles", "every launched agent whose `model_attribution` is off"),
+            ("CI", ci_repeat(HookKind::Authoring)),
+        ],
+    )
 }
 
 fn describe_git_hook(name: &str) -> String {
@@ -342,7 +400,7 @@ fn hook_verdict(
 ) -> Result<HookVerdict> {
     let raw = match payload_arg {
         Some(path) if event == HookEvent::CommitMsg && Path::new(&path).is_file() => {
-            return Ok(validate_commit_message(&fs::read_to_string(path)?));
+            return Ok(validate_commit_message(&fs::read_to_string(path)?, ModelAttribution::from_env()));
         }
         Some(arg) => arg,
         None => read_stdin()?,
@@ -368,20 +426,21 @@ fn hook_verdict(
                 None => HookVerdict::Allow,
             }
         }
-        HookEvent::CommitMsg => validate_commit_message(&file_or_field(file_arg, &payload, "message")?),
+        HookEvent::CommitMsg => {
+            validate_commit_message(&file_or_field(file_arg, &payload, "message")?, ModelAttribution::from_env())
+        }
         HookEvent::Preflight => {
             let body = file_or_field(file_arg, &payload, "body")?;
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
-            let connect = decision_model(None, None);
+            let connect = lint_judge(None, None);
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
-            run_preflight(&directory, &body, branch, None, &lints)?
+            let config = ProjectConfig::load_layered_or_default(project, &manifest_defaults(None)?)?;
+            let rules = body_rules(&directory, config.forge.kind)?;
+            run_preflight(&directory, &config, &body, branch, None, &rules, &lints)
         }
         HookEvent::Stop => match root {
-            Some(root) if !extract_already_sent_back(harness, &payload) => {
-                let config = ProjectConfig::load_from_repo(root)?;
-                run_stop(root, &config.verify_cmd, &config.default_branch)?
-            }
+            Some(root) if !extract_already_sent_back(harness, &payload) => stop_verdict(root)?,
             _ => HookVerdict::Allow,
         },
         HookEvent::Secrets => secrets_verdict(harness, &payload),
@@ -389,6 +448,37 @@ fn hook_verdict(
         HookEvent::Filter | HookEvent::Herdr | HookEvent::Mending => HookVerdict::Allow,
     };
     Ok(verdict)
+}
+
+/// Runs the project's checks before the agent ends its turn. A servitor that was asked to stop ends it unchecked,
+/// since its work is unfinished. Its next turn end after it continues runs the checks.
+fn stop_verdict(root: &Path) -> Result<HookVerdict> {
+    if stop_asked()? {
+        return Ok(HookVerdict::Allow);
+    }
+    let config = ProjectConfig::load_from_repo(root)?;
+    let verdict = run_stop(root, &config.verify_cmd, &config.default_branch)?;
+    // Ask again, since a stop request can arrive while the checks run.
+    if matches!(verdict, HookVerdict::Refuse(_)) && stop_asked()? {
+        return Ok(HookVerdict::Allow);
+    }
+    Ok(verdict)
+}
+
+/// Returns whether the daemon asked the agent this hook runs in to stop. Without an agent socket, or when the daemon
+/// cannot say, it returns `false`, so the checks run.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] if stderr cannot take the warning that the daemon could not say.
+fn stop_asked() -> Result<bool> {
+    let Some(socket) = agent_socket() else {
+        return Ok(false);
+    };
+    ask_stop_asked(&socket).or_else(|err| {
+        writeln!(io::stderr().lock(), "egregore: {err}, so the checks run")?;
+        Ok(false)
+    })
 }
 
 /// Returns the text of `file`, or else the payload's string field `key`.
@@ -419,7 +509,10 @@ fn enclosing_project(dir: &Path) -> std::result::Result<Option<ProjectConfig>, S
     let Some(root) = project_root(dir) else {
         return Ok(None);
     };
-    ProjectConfig::load_from_repo(root).map(Some).map_err(|err| format!("cannot read the project manifest: {err}"))
+    manifest_defaults(None)
+        .and_then(|defaults| ProjectConfig::load_layered(root, &defaults))
+        .map(Some)
+        .map_err(|err| format!("cannot read the project manifest: {err}"))
 }
 
 /// Returns the nearest directory at or above `dir` that holds `.agents/egregore.toml`.

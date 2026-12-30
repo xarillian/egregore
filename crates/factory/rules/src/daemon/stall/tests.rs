@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::{RecordedPause, Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess};
-use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
 use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose, SpecDenial, SpecReturn};
 use crate::daemon::reconciler::Reconciler;
+use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr};
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
     STAGE_LABEL, SourceFailure, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
@@ -12,8 +12,9 @@ use crate::daemon::world::{
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
-    ActivityMark, Checkout, CiFailure, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest, OpenRequest, RepoId,
-    RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, TerminalActivity, TerminalInfo, UsageLimit,
+    ActivityMark, Checkout, CiFailure, CommitStatus, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest,
+    OpenRequest, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 const NOW: u64 = 1_000_000;
@@ -45,7 +46,7 @@ impl Scene {
             issue_id: IssueId::GitHub(21),
             stage: Stage::InProgress,
             title: "Add a flag".to_owned(),
-            priority: Priority::P1,
+            priority: Priority::Position(1),
             issue_type: None,
             labels: Vec::new(),
             created_at: "2026-12-07T00:00:00Z".to_owned(),
@@ -56,21 +57,8 @@ impl Scene {
             label_actors: Vec::new(),
         };
         let project = ProjectWorld {
-            repo: repo(),
             spec_enabled: true,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
-            auto_merge: AutoMergeMode::Off,
-            default_branch: "main".to_owned(),
-            forge: ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            maintainer: "acme".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(vec![issue]),
-            closed_issues: Observed::Fresh(Vec::new()),
-            open_prs: Observed::Fresh(Vec::new()),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(vec![
                 Checkout {
                     path: PathBuf::from("/repo"),
@@ -85,11 +73,8 @@ impl Scene {
                     fingerprint: None,
                 },
             ]),
-            comments: Observed::Fresh(Vec::new()),
             stacked_prs: Observed::Fresh(Vec::new()),
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
+            ..empty_project(repo())
         };
         let terminal = TerminalInfo {
             address: "t-agent".to_owned(),
@@ -169,6 +154,11 @@ impl Scene {
         self
     }
 
+    fn asked_to_stop(mut self) -> Self {
+        self.ledger.stop_requests.push(StopRequest::of(&self.terminal, minutes_ago(31)));
+        self
+    }
+
     fn nudged(mut self, event: &str, minutes: u64) -> Self {
         let subject = self.subject();
         self.ledger.nudges.insert((subject, event.to_owned()), minutes_ago(minutes));
@@ -240,21 +230,7 @@ impl Scene {
 }
 
 fn pull_request(ci: HeadCi) -> OpenPullRequest {
-    OpenPullRequest {
-        number: 47,
-        approval: crate::ports::Approval::None,
-        title: "Add a flag".to_owned(),
-        head_sha: "sha-47".to_owned(),
-        head_ref: BRANCH.to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci,
-        review_triage: None,
-        body: String::new(),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Unknown,
-        unresolved_threads: false,
-    }
+    OpenPullRequest { title: "Add a flag".to_owned(), ci, mergeable: Mergeability::Unknown, ..passed_pr(47, BRANCH) }
 }
 
 fn failed_ci() -> HeadCi {
@@ -385,11 +361,7 @@ fn an_agent_whose_issue_is_in_review_is_watched_as_one_in_progress() {
 
 #[test]
 fn an_implementing_agent_with_an_open_pull_request_waits_on_ci_review_triage_and_the_maintainer() {
-    let held = StatusVerdict {
-        state: "failure".to_owned(),
-        description: "Held by diff".to_owned(),
-        creator: Some("github-actions[bot]".to_owned()),
-    };
+    let held = ci_verdict("failure", "Held by diff");
     for ci in [HeadCi::Unfinished, failed_ci(), HeadCi::Passed] {
         for review_triage in [None, Some(held.clone())] {
             let pr = OpenPullRequest { review_triage: review_triage.clone(), ..pull_request(ci.clone()) };
@@ -493,6 +465,19 @@ fn an_agent_still_stalled_a_window_after_its_nudge_is_stopped_with_a_report() {
     let key = intents[0].key.as_ref().expect("keyed");
     assert_eq!((key.kind, key.event.as_str()), (EffectKind::Stop, "no pull request"));
     assert!(stop(&Scene::implementing_agent("idle").nudged("no pull request", 30).intents()).is_some());
+}
+
+#[test]
+fn an_agent_asked_to_stop_is_neither_nudged_nor_stopped_however_long_it_rests() {
+    // Setup
+    let unnudged = Scene::implementing_agent("idle").asked_to_stop();
+    let nudged = Scene::implementing_agent("idle").nudged("no pull request", 31).asked_to_stop();
+
+    // Execute
+    let seen = [&unnudged, &nudged].map(|scene| (scene.verdict(), scene.intents().len()));
+
+    // Assert
+    assert_eq!(seen, [(Some(Verdict::Waiting), 0), (Some(Verdict::Waiting), 0)]);
 }
 
 #[test]
@@ -731,4 +716,31 @@ fn a_spec_agent_told_about_an_earlier_revision_is_not_expected_to_act_on_the_lat
 
     // Assert
     assert_eq!(verdict, Some(Verdict::Waiting));
+}
+
+#[test]
+fn a_stop_report_says_how_the_pull_requests_ci_review_triage_and_lints_stand() {
+    // Setup
+    let lints = CommitStatus {
+        verdict: StatusVerdict {
+            state: "failure".to_owned(),
+            description: "Lints failed: comments".to_owned(),
+            source: StatusSource::Forge(None),
+        },
+        target_url: String::new(),
+        created_at_epoch_secs: 0,
+    };
+    let linted = OpenPullRequest { lints: Some(lints), ..pull_request(failed_ci()) };
+    let scene = || Scene::repair_agent("done").with_open_prs(vec![linted.clone()]);
+    let nudged = scene().intents();
+    let event = nudged[0].key.as_ref().expect("keyed nudge").event.clone();
+
+    // Execute
+    let intents = scene().nudged(&event, 31).intents();
+
+    // Assert
+    let comment = stop(&intents).expect("one stop").issue_comment();
+    let state =
+        format!("#47, CI {}, review triage not posted, Lints failure: Lints failed: comments", failed_ci().describe());
+    assert!(comment.contains(&state), "{comment}");
 }

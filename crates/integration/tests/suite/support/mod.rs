@@ -1,4 +1,5 @@
 pub(crate) mod pickup_fakes;
+pub(crate) mod repair_factory;
 pub(crate) mod spec_store;
 
 use std::collections::BTreeMap;
@@ -6,24 +7,36 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use egregore_contracts::ContextLimit;
 use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig};
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::hooks::BodyRules;
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
-    ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
+    AeonLaunchSpec, ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend,
+    ClassifierUsage, SnagInput, SnagKind,
 };
+use egregore_factory_rules::templates::PULL_REQUEST;
+use egregore_factory_rules::text::one_line;
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
 use egregore_swarm_runtime::git::LocalGit;
 use egregore_swarm_runtime::herdr::HerdrAdapter;
+pub(crate) use egregore_test_support::git::{TempRepo, git_in};
 
 /// What an integration test returns, so its body can use `?` on any error.
 pub(crate) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// Returns the rules for the body of a project without a template of its own.
+pub(crate) fn shipped_body_rules(attribution: ModelAttribution) -> BodyRules {
+    BodyRules { template: PULL_REQUEST.as_shipped(), attribution }
+}
 
 /// Test helper implementing [`egregore_factory_rules::daemon_log::DaemonLog`] over [`StructuredLogWriter`].
 pub(crate) type DaemonLogWriter<W> = TestDaemonLog<W>;
@@ -69,7 +82,6 @@ pub(crate) struct RecordedRequest {
     pub(crate) method: String,
     pub(crate) path: String,
     pub(crate) body: String,
-    pub(crate) authorization: Option<String>,
 }
 
 /// GitHub's issue statuses as the fakes number them: (status id, name).
@@ -239,7 +251,6 @@ fn handle_connection(
     let path = parts.next().unwrap_or("").to_owned();
 
     let mut content_length: usize = 0;
-    let mut authorization = None;
     loop {
         let mut header = String::new();
         reader.read_line(&mut header)?;
@@ -249,8 +260,6 @@ fn handle_connection(
         let Some((name, value)) = header.split_once(':') else { continue };
         if name.trim().eq_ignore_ascii_case("Content-Length") {
             content_length = value.trim().parse().map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        } else if name.trim().eq_ignore_ascii_case("Authorization") {
-            authorization = Some(value.trim().to_owned());
         }
     }
 
@@ -260,7 +269,7 @@ fn handle_connection(
     }
     let body = String::from_utf8(body_bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
-    let recorded = RecordedRequest { method, path, body, authorization };
+    let recorded = RecordedRequest { method, path, body };
     let (status, resp_body) = handler(&recorded);
     match requests.lock() {
         Ok(mut guard) => guard.push(recorded),
@@ -283,80 +292,6 @@ fn handle_connection(
     Ok(())
 }
 
-static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-pub(crate) struct TempRepo {
-    pub(crate) path: PathBuf,
-}
-
-impl TempRepo {
-    pub(crate) fn new(prefix: &str) -> io::Result<Self> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "egregore-it-{prefix}-{nanos}-{}-{}",
-            std::process::id(),
-            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-
-    pub(crate) fn write(&self, rel: &str, content: &str) -> io::Result<()> {
-        let full = self.path.join(rel);
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(full, content)
-    }
-
-    pub(crate) fn init_git_with_base(&self, branch: &str) -> io::Result<String> {
-        self.git(&["init", "--quiet", &format!("--initial-branch={branch}")])?;
-        self.git(&["add", "--all"])?;
-        self.git(&["commit", "--quiet", "-m", "base"])?;
-        self.git(&["rev-parse", "HEAD"])
-    }
-
-    pub(crate) fn commit_branch(&self, branch: &str, msg: &str) -> io::Result<String> {
-        self.git(&["checkout", "--quiet", "-b", branch])?;
-        self.git(&["add", "--all"])?;
-        self.git(&["commit", "--quiet", "-m", msg])?;
-        self.git(&["rev-parse", "HEAD"])
-    }
-
-    pub(crate) fn git(&self, args: &[&str]) -> io::Result<String> {
-        let output = Command::new("git")
-            .args([
-                "-c",
-                "user.name=Egregore Test",
-                "-c",
-                "user.email=test@egregore.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .current_dir(&self.path)
-            .output()?;
-        if !output.status.success() {
-            return Err(io::Error::other(format!(
-                "git {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    }
-}
-
-impl Drop for TempRepo {
-    fn drop(&mut self) {
-        if self.path.exists() {
-            drop(fs::remove_dir_all(&self.path));
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClassifierSet {
     IssuesOnly,
@@ -366,7 +301,7 @@ pub(crate) enum ClassifierSet {
 pub(crate) fn write_standard_classifiers(repo: &TempRepo, set: ClassifierSet) -> io::Result<()> {
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nmax_diff_lines = 500\nmin_probability = 0.8\nauto_merge = \"off\"\n",
+        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nruns = \"ci\"\nmax_diff_lines = 500\nmin_probability = 0.8\nauto_merge = \"off\"\n",
     )?;
     repo.write(
         ".agents/guardrails",
@@ -404,8 +339,7 @@ pub(crate) fn logged_messages(dir: &Path) -> std::io::Result<Vec<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         read => read?,
     };
-    let one_spaced = |message: String| message.split_whitespace().collect::<Vec<_>>().join(" ");
-    Ok(stamped_lines(&text).into_iter().map(|(_, message)| one_spaced(message)).collect())
+    Ok(stamped_lines(&text).into_iter().map(|(_, message)| one_line(&message)).collect())
 }
 
 /// Splits each line of `text` into its leading local time and the message after it.
@@ -618,4 +552,32 @@ pub(crate) fn recorded(path: &Path, terminator: &str) -> io::Result<Vec<String>>
         Err(err) => return Err(err),
     };
     Ok(text.split(terminator).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
+}
+
+/// Returns a launch of the aeon in `cwd`.
+pub(crate) fn aeon_spec(cwd: &Path) -> AeonLaunchSpec {
+    AeonLaunchSpec {
+        name: "aeon".to_owned(),
+        heading: "Aeon".to_owned(),
+        harness: "claude".to_owned(),
+        model: String::new(),
+        mode: None,
+        effort: String::new(),
+        context_limit: ContextLimit::Default,
+        cwd: cwd.to_path_buf(),
+        prompt: "Watch".to_owned(),
+        environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
+    }
+}
+
+/// Returns a repair snag seen in `acme/billing`.
+pub(crate) fn path_snag() -> SnagInput {
+    SnagInput {
+        kind: SnagKind::Repair,
+        repo: "acme/billing".into(),
+        model: "claude-sonnet".into(),
+        summary: "node is missing from PATH in daemon-launched shells".into(),
+        hypothesis: None,
+        reporter: None,
+    }
 }

@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
+use egregore_client::{rpc_get_thread, rpc_latest_spec, rpc_post_thread, rpc_submit_verdict};
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::BoardId;
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewThread, NewVerdict, SpecRecord, Urgency, VerdictKind,
 };
-use egregore_divining_server::{rpc_get_thread, rpc_latest_spec, rpc_post_thread, rpc_submit_verdict};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::ports::IssueId;
 
@@ -20,7 +20,7 @@ use super::{CliRole, CommonTarget, Transport, run_with_rpc, select_transport};
 use crate::OutputFormat;
 use crate::commands::spec::ProjectLinks;
 use crate::divining_adapter::{SpecSender, spec_thread};
-use crate::wiring::now_epoch_secs;
+use crate::wiring::{manifest_defaults, now_epoch_secs};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum CliUrgency {
@@ -142,7 +142,7 @@ pub(super) fn post(request: &NewThread, target: &CommonTarget, format: OutputFor
 }
 
 fn submitted_spec(repo_path: &Path, issue: &str, target: &CommonTarget) -> Result<SpecRecord> {
-    let ProjectLinks { repo, config } = ProjectLinks::read(repo_path)?;
+    let ProjectLinks { repo, config } = ProjectLinks::read(repo_path, &manifest_defaults(None)?)?;
     let issue = IssueId::parse_for_tracker(issue, config.tracker.kind)?;
     let (repo_name, issue_name) = (repo.to_string(), issue.to_string());
     let latest = match select_transport(target)? {

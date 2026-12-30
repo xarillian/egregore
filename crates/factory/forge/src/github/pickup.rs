@@ -14,7 +14,7 @@ pub(super) fn searches(
     assignees: &[AssigneeTerm<'_>],
     names: &LabelNames,
 ) -> Vec<String> {
-    let base = format!("repo:{repo} is:issue is:open");
+    let base = open_issues(repo);
     let claimed = format!(
         "{base} -status:{} -status:{}",
         qualified(IssueStatus::Backlog.name()),
@@ -35,11 +35,32 @@ pub(super) fn searches(
     std::iter::once(claimed).chain(unclaimed).collect()
 }
 
-/// Returns the qualifiers every unclaimed search carries, with the raw filter last.
+/// Returns the searches that together list `repo`'s open issues passing `filter`, one per assignee. They name no status,
+/// so an issue at any stage is found. `assignees` are those of [`searches`].
+pub(super) fn passing_searches(
+    filter: &PickupFilter,
+    repo: &RepoId,
+    assignees: &[AssigneeTerm<'_>],
+    names: &LabelNames,
+) -> Vec<String> {
+    let narrowing = narrowing_terms(filter, names);
+    let search = |assignee: &AssigneeTerm<'_>| {
+        let terms = [open_issues(repo), assignee_term(*assignee)];
+        terms.into_iter().chain(narrowing.iter().cloned()).collect::<Vec<_>>().join(" ")
+    };
+    assignees.iter().map(search).collect()
+}
+
+fn open_issues(repo: &RepoId) -> String {
+    format!("repo:{repo} is:issue is:open")
+}
+
+/// Returns the qualifiers every filtered search carries, with the raw filter last.
 fn narrowing_terms(filter: &PickupFilter, names: &LabelNames) -> Vec<String> {
     let labels = filter.labels().iter().map(|label| format!("label:{}", qualified(label)));
     let excluded = filter.excluded_labels().iter().map(|label| format!("-label:{}", qualified(label)));
-    let priorities: Vec<&str> = filter.priorities().iter().filter_map(|priority| names.priority(*priority)).collect();
+    let priorities: Vec<String> =
+        filter.priorities().iter().filter_map(|priority| names.priority(*priority)).map(qualified).collect();
     // A comma inside one label qualifier means any of the labels.
     let priority = (!priorities.is_empty()).then(|| format!("label:{}", priorities.join(",")));
     let creator = filter.creator().map(|login| format!("author:{}", qualified(login)));
@@ -134,5 +155,18 @@ mod tests {
                 format!("repo:acme/app is:issue is:open status:\"In progress\" no:assignee {rest}"),
             ]
         );
+    }
+
+    #[test]
+    fn a_priority_name_with_a_space_is_quoted() {
+        // Setup
+        let manifest = "[labels]\npriority = [\"right now\", \"soon\"]\n[pickup]\npriority = [\"right now\", \"soon\"]";
+        let config = ProjectConfig::parse(manifest).expect("manifest");
+
+        // Execute
+        let searches = searches(&config.pickup_filter(), &repo(), &[AssigneeTerm::Nobody], &config.labels);
+
+        // Assert
+        assert!(searches[1].ends_with("label:\"right now\",soon"), "{searches:?}");
     }
 }

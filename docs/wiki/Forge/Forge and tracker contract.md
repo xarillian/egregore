@@ -1,10 +1,10 @@
 ---
-summary: How Egregore reads GitHub, GitLab, and Linear, which identity agents use on each, and the issue stage model.
+summary: How Egregore reads GitHub, GitLab, Forgejo, and Linear, which identity agents use on each, and the issue stage model.
 tags: [egregore/forge]
 ---
 # Forge and tracker contract
 
-Egregore reads forge and tracker state directly: GitHub or GitLab for code, and GitHub, GitLab, or Linear for issues.
+Egregore reads forge and tracker state directly: GitHub, GitLab, or Forgejo for code, and GitHub, GitLab, Forgejo, or Linear for issues.
 
 Every command that calls GitHub acts as the machine's `identity` (see [[Secrets]]). As the servitor, it uses the `egregore-servitor` App token from `[github_app]` (see [[token]]). As the operator, it takes the token from `GH_TOKEN`, then `GITHUB_TOKEN`, then the secrets file or keyring, then `gh auth token --hostname github.com`, and runs `gh` at most once per process. GitHub Actions workflows have no `[github_app]` and use the workflow's `GITHUB_TOKEN`.
 
@@ -26,7 +26,45 @@ The daemon and `egregore status` read the failed runs of the `Egregore` workflow
 
 GitHub links a pull request only to `pull_request_review` runs. `workflow_run` and `pull_request_target` runs carry the pull request's head in `head_sha`. `issues` runs carry no issue number, only the issue's title as `display_title`.
 
-GitLab runs triage in `.gitlab-ci.yml` pipelines, and Egregore does not read their jobs yet, so the GitLab adapter lists no failed triage runs.
+A project whose review triage runs in the daemon gets no line for a failed run.
+
+The daemon judges the default branch by its newest run that passed, failed, or timed out. It passes over cancelled, skipped, and unfinished runs. A branch with no judged run on the page counts as green.
+
+| Forge | Request | Runs that count as failed |
+|---|---|---|
+| GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={branch}&per_page=100`, of which only the `CI` workflow is judged | `failure`, `timed_out`, `startup_failure`, and `cancelled` when a job ran past its `timeout-minutes` |
+| GitLab | `GET /projects/{id}/pipelines?ref={branch}&per_page=100` | `failed`, which includes a timeout |
+| Forgejo | `GET /repos/{owner}/{repo}/actions/runs?ref={branch}&limit=50`, without the `Egregore` workflow | `failure`, which includes a timeout |
+
+GitHub concludes a run as `cancelled` both when a newer push cancels it and when a job runs past its `timeout-minutes`. When a cancelled run is newer than the judged one, the daemon reads the annotations of its jobs with one GraphQL request. A cancelled job that "has exceeded the maximum execution time" means that the run timed out.
+
+On a pull request's head, a cancelled run or job never counts as passed. GitLab and Forgejo report a cancelled run as a failure, and GitHub reports it as `cancelled`. GitHub and GitLab can pass a run although one of its jobs was cancelled, so Egregore reads the jobs of a passed run there and reports `cancelled`. Forgejo never passes such a run.
+
+On a GitLab project with `[review] runs = "ci"`, triage runs in `.gitlab-ci.yml` pipelines, and Egregore does not read their jobs yet, so the GitLab adapter lists no failed triage runs.
+
+## Review triage on each forge
+
+`[review] runs` decides who judges a pull request (see [[triage review#Where it runs]]). The forges differ in what they can enforce:
+
+| | GitHub | GitLab | Forgejo |
+|---|---|---|---|
+| Review workflow that means `"ci"` | `.github/workflows/egregore.yml` | A `.gitlab-ci.yml` that calls `egregore triage review` | `.forgejo/workflows/egregore.yml` |
+| Who posts `Review triage` on `"daemon"` | The App, or the operator's token without an App | The owner of `GITLAB_TOKEN` | The owner of the daemon's Forgejo token |
+| Verdict the merge queue reads on `"daemon"` | The one in `egregore.db` | The one in `egregore.db` | The one in `egregore.db` |
+| The merge rule can name who posts the status | Yes, by app | Egregore sets no merge rule | No. Any account that can write statuses satisfies it |
+| The token of an agent cannot post a status | With `identity = "servitor"` | No | No |
+
+- A token that Egregore cannot narrow lets an agent post any status. The daemon still merges only on the verdict it stored. A person who merges by hand should read the verdict with `egregore status`.
+- GitLab counts a failed commit status as a failed pipeline. A hold therefore fails the merge request's pipeline until the verdict changes. Egregore reads what failed the pipeline, and counts CI as passed when only the hold did (see [[CI repair#A held head on GitLab]]).
+- Egregore reads only the project's own `.gitlab-ci.yml`. A project whose `include:` file runs review triage must set `[review] runs = "ci"`.
+
+For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_runs` lists the runs of one workflow that passed or failed on a pull request, on any head:
+
+| Forge | Request | Runs kept |
+|---|---|---|
+| GitHub | `GET /repos/{owner}/{repo}/actions/runs?branch={head}&created=>={opened}&per_page=100`, after `GET /repos/{owner}/{repo}/pulls/{number}` for the opening time. `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}` for each earlier attempt of a re-run | Those of the named workflow whose head repository is this one |
+| GitLab | `GET /projects/{id}/merge_requests/{iid}/pipelines?per_page=100`, then what failed each failed pipeline (see [[CI repair#A held head on GitLab]]) | All, since a pipeline counts as the one workflow `CI` |
+| Forgejo | `GET /repos/{owner}/{repo}/actions/runs?event=pull_request&limit=50` | Those whose payload names the pull request and whose workflow file is the one of the run that the head's CI state names: the newest failed run among each workflow's newest finished run, or else the newest cancelled one. A run has no start or end time, so its creation time stands for both |
 
 ## Stage
 
@@ -49,6 +87,10 @@ GitLab stores the stage as one of the mutually exclusive labels `egregore:triage
 On GitLab and Linear, a move to `Ready` stands only when the maintainer made it. The maintainer is `[tracker] maintainer`, which Linear requires, or the repository owner on GitLab when it is unset. When anyone else, the agent identity included, moves an issue to `Ready`, the daemon's stage guard moves the issue back to its previous stage on its next pass, or to `Triage` when the previous stage was not `UnderSpecified`, and comments with the actor's name and the reason. The guard skips an issue whose history names no actor for the move. The guard acts only on issues the tracker lists, so on Linear it reverts and comments on only issues that pass the `[tracker]` `project` and `assignee` filters. The maintainer skips issue triage on those trackers by moving the issue to `Ready`: applying `egregore:implementation` on GitLab, or moving the issue to the ready state on Linear.
 
 `list_open_issues` lists every claimed issue, and only the unclaimed issues that pass the project's [[Pickup filter]]. Each adapter sends the filter to the tracker rather than filtering locally.
+
+`issues_passing_pickup` takes a set of issues and returns those that are open and pass the filter, whatever their stage and without the filter's `status`. For an empty set, it does not call the tracker.
+
+`list_open_pull_requests` says whether each pull request comes from a fork: `isCrossRepository` on GitHub, and different source and target projects or repositories on GitLab and Forgejo. A pull request whose head repository the forge does not name counts as one from a fork.
 
 GitHub has no ready-move guard, because it has no `Ready` stage. Any issue in Todo can be triaged and picked up, whoever moved it there.
 

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use egregore_contracts::error::Result;
 use egregore_contracts::ids::ThreadId;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::{DbResult, DiviningStore, to_u64};
 
@@ -18,6 +18,24 @@ pub(crate) fn mark_read(conn: &Connection, thread_id: &str, at: i64) -> Result<(
     )
     .db()
     .map(drop)
+}
+
+/// Runs `write`, which calls [`mark_read`] on `thread_id`, and records that read at `at` instead of at the time `write`
+/// gives. A later read already on record stays.
+pub(crate) fn mark_read_as_of<T>(
+    conn: &Connection,
+    thread_id: &str,
+    at: i64,
+    write: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let before: Option<i64> = conn
+        .query_row("SELECT read_at FROM operator_reads WHERE thread_id = ?1", [thread_id], |r| r.get(0))
+        .optional()
+        .db()?;
+    let written = write()?;
+    let read_at = before.map_or(at, |before| before.max(at));
+    conn.execute("UPDATE operator_reads SET read_at = ?2 WHERE thread_id = ?1", params![thread_id, read_at]).db()?;
+    Ok(written)
 }
 
 impl DiviningStore {

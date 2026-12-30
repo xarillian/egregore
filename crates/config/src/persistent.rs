@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::keyed::Keyed;
+use crate::share::{CpuShare, MemoryShare};
 
 const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
 
@@ -175,36 +176,6 @@ impl Default for ArchonWakeConfig {
     }
 }
 
-/// Per-archon wake, write, turn duration, and spend limits under `[archons.<name>.budget]`.
-#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ArchonBudgetConfig {
-    /// Maximum wakes permitted per UTC day before holding further wakes.
-    #[serde(default = "default_max_wakes_per_day")]
-    pub max_wakes_per_day: u32,
-    /// Maximum outbound writes permitted per hour (0 disables the write cap).
-    #[serde(default = "default_max_writes_per_hour")]
-    pub max_writes_per_hour: u32,
-    /// Maximum duration in seconds allowed for a single turn.
-    #[serde(default = "default_max_turn_secs")]
-    pub max_turn_secs: u64,
-    /// Optional per-turn spend cap in US dollars forwarded to harnesses that support it.
-    pub max_budget_usd: Option<f64>,
-}
-
-impl Eq for ArchonBudgetConfig {}
-
-impl Default for ArchonBudgetConfig {
-    fn default() -> Self {
-        Self {
-            max_wakes_per_day: default_max_wakes_per_day(),
-            max_writes_per_hour: default_max_writes_per_hour(),
-            max_turn_secs: default_max_turn_secs(),
-            max_budget_usd: None,
-        }
-    }
-}
-
 /// Fields under one `[archons.<name>]` table in `~/.config/egregore/config.toml`.
 ///
 /// An archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).
@@ -235,29 +206,29 @@ pub(crate) struct ArchonFields {
     /// Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).
     #[serde(default = "default_idle_ttl_secs")]
     idle_ttl_secs: u64,
-    /// Context token threshold at which the wake envelope asks the archon to prepare a handoff note.
-    #[serde(default = "default_handoff_warn_tokens")]
-    handoff_warn_tokens: u64,
-    /// Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session.
-    #[serde(default = "default_handoff_max_tokens")]
-    handoff_max_tokens: u64,
+    /// Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness.
+    /// A `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a
+    /// smaller context window hands off at 80% of it.
+    context_limit: Option<u64>,
     /// Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`.
     #[serde(default)]
     swarm_grants: Vec<SwarmCapabilityConfig>,
-    /// Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`).
-    memory_max: Option<String>,
-    /// Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`.
-    tasks_max: Option<u32>,
-    /// Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`).
-    cpu_quota: Option<String>,
+    /// Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the
+    /// shared `cpu_share` limits the archon, and a value above the shared one has no effect.
+    cpu_share: Option<CpuShare>,
+    /// Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it,
+    /// only the shared `memory_share` limits the archon, and a value above the shared one has no effect.
+    memory_share: Option<MemoryShare>,
     /// Optional typed wake schedule (`every_minutes`, `daily_hours`, or both).
     schedule: Option<ArchonScheduleConfig>,
     /// Coalescing, pairwise pacing, retry, and silent-run reoffer rules.
     #[serde(default)]
     wake: ArchonWakeConfig,
-    /// Wake, outbound write, turn duration, and optional spend caps.
-    #[serde(default)]
-    budget: ArchonBudgetConfig,
+    /// Maximum wakes by other agents (servitors, the aeon, or other archons) in one day in the system time zone
+    /// (`0` means no limit). At the limit, their messages wait until the next local midnight. The operator, events,
+    /// the schedule, alarms, retries, and reoffers still wake the archon.
+    #[serde(default = "default_agent_wakes_per_day")]
+    agent_wakes_per_day: u32,
 }
 
 /// Configured archon (long-lived persistent agent) parsed from `[archons.<name>]`.
@@ -272,15 +243,13 @@ pub struct ArchonConfig {
     pub read_only_paths: Vec<PathBuf>,
     pub watch: ArchonWatchConfig,
     pub idle_ttl_secs: u64,
-    pub handoff_warn_tokens: u64,
-    pub handoff_max_tokens: u64,
+    pub context_limit: Option<u64>,
     pub swarm_grants: Vec<SwarmCapabilityConfig>,
-    pub memory_max: Option<String>,
-    pub tasks_max: Option<u32>,
-    pub cpu_quota: Option<String>,
+    pub cpu_share: Option<CpuShare>,
+    pub memory_share: Option<MemoryShare>,
     pub schedule: Option<ArchonScheduleConfig>,
     pub wake: ArchonWakeConfig,
-    pub budget: ArchonBudgetConfig,
+    pub agent_wakes_per_day: u32,
 }
 
 impl Keyed for ArchonConfig {
@@ -297,21 +266,19 @@ impl Keyed for ArchonConfig {
             read_only_paths: fields.read_only_paths,
             watch: fields.watch,
             idle_ttl_secs: fields.idle_ttl_secs,
-            handoff_warn_tokens: fields.handoff_warn_tokens,
-            handoff_max_tokens: fields.handoff_max_tokens,
+            context_limit: fields.context_limit,
             swarm_grants: fields.swarm_grants,
-            memory_max: fields.memory_max,
-            tasks_max: fields.tasks_max,
-            cpu_quota: fields.cpu_quota,
+            cpu_share: fields.cpu_share,
+            memory_share: fields.memory_share,
             schedule: fields.schedule,
             wake: fields.wake,
-            budget: fields.budget,
+            agent_wakes_per_day: fields.agent_wakes_per_day,
         }
     }
 }
 
 impl ArchonConfig {
-    /// Validates archon naming, token thresholds, schedules, wake windows, and budget bounds.
+    /// Validates archon naming, schedules, and wake windows.
     ///
     /// # Errors
     ///
@@ -322,12 +289,6 @@ impl ArchonConfig {
             return Err(Error::Config(format!(
                 "[archons.{}] lifecycle = \"resident\" is reserved for the built-in [aeon]; configured archons must use lifecycle = \"on_demand\"",
                 self.name
-            )));
-        }
-        if self.handoff_warn_tokens >= self.handoff_max_tokens {
-            return Err(Error::Config(format!(
-                "[archons.{}] handoff_warn_tokens ({}) must be less than handoff_max_tokens ({})",
-                self.name, self.handoff_warn_tokens, self.handoff_max_tokens
             )));
         }
         if self.wake.settle_secs > self.wake.max_wait_secs {
@@ -361,20 +322,6 @@ impl ArchonConfig {
                     self.name
                 )));
             }
-        }
-        if self.budget.max_turn_secs == 0 {
-            return Err(Error::Config(format!(
-                "[archons.{}.budget] max_turn_secs must be greater than zero",
-                self.name
-            )));
-        }
-        if let Some(usd) = self.budget.max_budget_usd
-            && (!usd.is_finite() || usd <= 0.0)
-        {
-            return Err(Error::Config(format!(
-                "[archons.{}.budget] max_budget_usd must be a finite positive number",
-                self.name
-            )));
         }
         for path in &self.read_only_paths {
             let raw = path.to_string_lossy();
@@ -446,14 +393,6 @@ const fn default_idle_ttl_secs() -> u64 {
     3_000
 }
 
-const fn default_handoff_warn_tokens() -> u64 {
-    250_000
-}
-
-const fn default_handoff_max_tokens() -> u64 {
-    300_000
-}
-
 const fn default_settle_secs() -> u64 {
     600
 }
@@ -486,16 +425,8 @@ const fn default_max_reoffers_per_day() -> u32 {
     12
 }
 
-const fn default_max_wakes_per_day() -> u32 {
-    48
-}
-
-const fn default_max_writes_per_hour() -> u32 {
-    16
-}
-
-const fn default_max_turn_secs() -> u64 {
-    600
+const fn default_agent_wakes_per_day() -> u32 {
+    20
 }
 
 #[cfg(test)]
@@ -522,6 +453,7 @@ network = "host"
 effort = "medium"
 read_only_paths = ["~/dev/projects/egregore"]
 swarm_grants = ["observe", "mailbox_ingress"]
+agent_wakes_per_day = 24
 
 [archons.herald.watch.factory]
 repos = ["xarillian/egregore"]
@@ -533,10 +465,6 @@ daily_hours = [8, 20]
 [archons.herald.wake]
 settle_secs = 120
 max_wait_secs = 600
-
-[archons.herald.budget]
-max_wakes_per_day = 24
-max_budget_usd = 2.5
 
 [[role_slots]]
 role = "herald"
@@ -565,24 +493,23 @@ no_context = true
         assert_eq!(watch.repos, ["xarillian/egregore"]);
         assert_eq!(watch.events, [FactoryWatchEventConfig::PrMerged, FactoryWatchEventConfig::PrClosed]);
         assert_eq!(watch.priority, FactoryWatchPriorityConfig::Waking);
-        assert_eq!(herald.budget.max_wakes_per_day, 24);
+        assert_eq!(herald.agent_wakes_per_day, 24);
     }
 
     #[test]
-    fn archon_validation_rejects_reserved_names_and_inverted_thresholds() {
+    fn archon_validation_rejects_reserved_names_resident_archons_and_aeon_grants() {
         // Setup
         let reserved = "[archons.aeon]\n";
         let resident = "[archons.herald]\nlifecycle = \"resident\"\n";
-        let inverted = "[archons.herald]\nhandoff_warn_tokens = 300000\nhandoff_max_tokens = 250000\n";
         let aeon_grants = "[aeon]\nswarm_grants = [\"observe\"]\n";
 
         // Execute / Assert
         assert!(DaemonConfig::parse(reserved).expect_err("reserved").to_string().contains("reserved"));
         assert!(DaemonConfig::parse(resident).expect_err("resident").to_string().contains("on_demand"));
-        assert!(DaemonConfig::parse(inverted).expect_err("inverted").to_string().contains("handoff_warn_tokens"));
         assert!(DaemonConfig::parse(aeon_grants).expect_err("aeon grants").to_string().contains("fixed in code"));
         let default_net = DaemonConfig::parse("[archons.herald]\n").expect("default net");
         assert_eq!(default_net.archons[0].network, NetworkPolicyConfig::Host);
+        assert_eq!(default_net.archons[0].agent_wakes_per_day, 20);
     }
 
     #[test]
@@ -599,9 +526,6 @@ settle_secs = 600
 max_wait_secs = 600
 reoffer_after_secs = 3600
 reoffer_window_secs = 3600
-[archons.herald.budget]
-max_turn_secs = 60
-max_budget_usd = 1.0
 
 [[role_slots]]
 role = "herald"
@@ -622,8 +546,6 @@ nighttime_slots = 1
         let bad_sched_empty = "[archons.h]\n[archons.h.schedule]\n";
         let bad_sched_zero = "[archons.h]\n[archons.h.schedule]\nevery_minutes = 0\n";
         let bad_sched_hour = "[archons.h]\n[archons.h.schedule]\ndaily_hours = [24]\n";
-        let bad_turn = "[archons.h]\n[archons.h.budget]\nmax_turn_secs = 0\n";
-        let bad_budget = "[archons.h]\n[archons.h.budget]\nmax_budget_usd = 0.0\n";
         let bad_ro_rel = "[archons.h]\nread_only_paths = [\"relative/path\"]\n";
         let bad_watch_events = "[archons.h]\n[archons.h.watch.factory]\nevents = []\n";
         let bad_watch_repo = "[archons.h]\n[archons.h.watch.factory]\nrepos = [\"no-slash\"]\n";
@@ -655,8 +577,6 @@ nighttime_slots = 1
             bad_sched_empty,
             bad_sched_zero,
             bad_sched_hour,
-            bad_turn,
-            bad_budget,
             bad_ro_rel,
             bad_watch_events,
             bad_watch_repo,

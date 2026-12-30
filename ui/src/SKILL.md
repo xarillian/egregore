@@ -172,12 +172,12 @@ those files or the generated guide. The app rewrites them on start.
   that same color to round each pane. The focus line and program fill follow
   the curve. A lone pane still rounds when its frame is hidden.
   An enclosing container cover takes precedence.
-- egregore (`main`) offers Pane gaps, Sidebar button, Space marks and Helpers
-  in Settings > Look.
+- egregore (`main`) offers Pane gaps, Sidebar button and Space marks
+  in Settings > Look, and Classic (`egregore-classic`) also Helpers.
   Pane gaps can be off or 4, 8 or 12 pixels. The sidebar button can fold
   the sidebar to a narrow rail or hide it. Space marks use colors or letters.
-  Helpers start shown or folded in the agents list, and egregore remembers your
-  own folds.
+  Classic's Helpers start shown or folded in its agents list, and egregore
+  remembers your own folds.
 - A layout can declare switches and short choices with root `options`.
   Settings > Look shows them for the active layout. Choices live in
   `settings.json` under `layouts.<layout name>`. Mods read the resolved
@@ -201,6 +201,8 @@ those files or the generated guide. The app rewrites them on start.
   `palette` list in `mod.json` adds named actions to the command palette.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
+  `"page": {"name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": true}` in
+  `mod.json` adds a sidebar page, which `page.open {name}` shows in a tab.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.
 - Shipped mods belong to egregore: duplicate with `mod.clone` before editing.

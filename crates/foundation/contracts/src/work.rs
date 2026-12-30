@@ -1,0 +1,228 @@
+//! The state of each issue as `WorkViewer` on `factory.sock` serves it, shared by the daemon, the client, and the
+//! window. Every time is in Unix epoch seconds.
+
+use std::fmt;
+
+/// The step of the factory an issue is at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Queued,
+    Spec,
+    SpecReview,
+    Implementation,
+    PullRequest,
+    Merged,
+}
+
+impl Step {
+    /// Returns the words `egregore status` shows and the ledger stores for this step.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Spec => "spec",
+            Self::SpecReview => "spec review",
+            Self::Implementation => "implementation",
+            Self::PullRequest => "pull request",
+            Self::Merged => "merged",
+        }
+    }
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Who has to act before a wait ends. The order is the one an issue's conditions are listed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WaitsOn {
+    Operator,
+    Aeon,
+    Agent,
+    Egregore,
+}
+
+impl WaitsOn {
+    const ALL: [Self; 4] = [Self::Operator, Self::Aeon, Self::Agent, Self::Egregore];
+
+    /// Returns the word the `waits` table stores.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Aeon => "aeon",
+            Self::Agent => "agent",
+            Self::Egregore => "egregore",
+        }
+    }
+
+    /// Returns who the stored word names.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|who| who.as_str() == raw)
+    }
+}
+
+impl fmt::Display for WaitsOn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Operator => "the operator",
+            Self::Aeon => "the aeon",
+            Self::Agent => "an agent",
+            Self::Egregore => "egregore",
+        })
+    }
+}
+
+/// One thing an issue waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkCondition {
+    /// Stable name, such as `open_blockers`.
+    pub name: String,
+    /// The wait in words.
+    pub reason: String,
+    pub waits_on: WaitsOn,
+    /// When the wait ends, where that is known.
+    pub until: Option<u64>,
+}
+
+/// One issue in the queue or in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkIssue {
+    /// What `WorkViewer.item` takes. Callers treat it as opaque.
+    pub id: String,
+    /// The project's `owner/repo`.
+    pub project: String,
+    /// The issue as its tracker writes it, such as `#12` or `OPS-7`.
+    pub issue: String,
+    pub title: Option<String>,
+    /// The project's own name for the priority, such as `p0`.
+    pub priority: Option<String>,
+    pub step: Step,
+    /// Ordered by who they wait on.
+    pub conditions: Vec<WorkCondition>,
+    pub url: Option<String>,
+}
+
+/// The open pull request of an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkPullRequest {
+    pub number: u64,
+    pub url: String,
+}
+
+/// A live agent on an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAgent {
+    pub name: String,
+    /// The agent's terminal address.
+    pub terminal: String,
+    pub stage: Option<String>,
+    pub harness: String,
+    pub model: Option<String>,
+}
+
+/// The latest spec submitted for an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkSpec {
+    pub revision: u32,
+    pub author: String,
+    pub text: String,
+    pub created_at: u64,
+}
+
+/// The answer to a [`WorkQuestion`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAnswer {
+    pub by: String,
+    pub text: String,
+    pub at: u64,
+}
+
+/// A question an agent asked about an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkQuestion {
+    pub id: String,
+    pub agent: String,
+    pub question: String,
+    pub why: String,
+    /// The board thread that puts the question before the operator.
+    pub thread: Option<String>,
+    pub asked_at: u64,
+    pub answer: Option<WorkAnswer>,
+}
+
+/// One recorded change to an issue, its agents, or its pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkChange {
+    pub id: u64,
+    pub at: u64,
+    pub subject: String,
+    pub field: String,
+    pub old: Option<String>,
+    pub new: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// One issue with what is known about its work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkItem {
+    pub issue: WorkIssue,
+    pub pull_request: Option<WorkPullRequest>,
+    pub agents: Vec<WorkAgent>,
+    pub spec: Option<WorkSpec>,
+    pub questions: Vec<WorkQuestion>,
+    /// Oldest first.
+    pub history: Vec<WorkChange>,
+}
+
+/// A pull request that merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedPullRequest {
+    /// The project's `owner/repo`.
+    pub project: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub merged_at: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Step, WaitsOn};
+
+    #[test]
+    fn each_step_shows_in_the_words_that_status_prints_and_the_ledger_stores() {
+        // Setup
+        let steps = [Step::Queued, Step::Spec, Step::SpecReview, Step::Implementation, Step::PullRequest, Step::Merged];
+
+        // Execute
+        let shown = steps.map(|step| (step.as_str(), step.to_string()));
+
+        // Assert
+        let words = ["queued", "spec", "spec review", "implementation", "pull request", "merged"];
+        assert_eq!(shown, words.map(|word| (word, word.to_owned())));
+    }
+
+    #[test]
+    fn the_word_the_waits_table_stores_parses_back_to_who_it_names() {
+        // Setup
+        let everyone = [WaitsOn::Operator, WaitsOn::Aeon, WaitsOn::Agent, WaitsOn::Egregore];
+
+        // Execute
+        let read = everyone.map(|who| (who.as_str(), WaitsOn::parse(who.as_str()), who.to_string()));
+        let unknown = WaitsOn::parse("nobody");
+
+        // Assert
+        let expected = [
+            ("operator", Some(WaitsOn::Operator), "the operator".to_owned()),
+            ("aeon", Some(WaitsOn::Aeon), "the aeon".to_owned()),
+            ("agent", Some(WaitsOn::Agent), "an agent".to_owned()),
+            ("egregore", Some(WaitsOn::Egregore), "egregore".to_owned()),
+        ];
+        assert_eq!(read, expected);
+        assert_eq!(unknown, None);
+    }
+}

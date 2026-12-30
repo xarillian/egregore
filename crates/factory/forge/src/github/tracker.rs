@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egregore_factory_rules::config::TriageOnFail;
 use egregore_factory_rules::daemon::{QueuedIssue, Stage};
@@ -197,6 +197,21 @@ impl IssueTracker for GitHubAdapter {
         Ok(issues.into_values().collect())
     }
 
+    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let mut wanted = issues.iter().map(Self::require_github_number).collect::<Result<BTreeSet<u64>>>()?;
+        if wanted.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut passing = BTreeSet::new();
+        for search in pickup::passing_searches(&self.pickup, &self.repo, &self.pickup_assignees()?, &self.labels) {
+            for number in self.find_issues(&search, &wanted)? {
+                wanted.remove(&number);
+                passing.insert(IssueId::GitHub(number));
+            }
+        }
+        Ok(passing)
+    }
+
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         self.set_stage(id, Stage::InProgress)
     }
@@ -241,6 +256,33 @@ impl IssueTracker for GitHubAdapter {
 
     fn list_blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
         self.blocking_relations(finished)
+    }
+}
+
+impl GitHubAdapter {
+    /// Returns the numbers in `wanted` that `search` lists. Search has no qualifier for an issue number, so this reads
+    /// pages until it has found each one or the results end.
+    fn find_issues(&self, search: &str, wanted: &BTreeSet<u64>) -> Result<BTreeSet<u64>> {
+        let query = r"
+            query($search: String!, $after: String) {
+              search(query: $search, type: ISSUE, first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes { ... on Issue { number } }
+              }
+            }
+        ";
+        let mut found = BTreeSet::new();
+        let mut after: Option<String> = None;
+        while found.len() < wanted.len() {
+            let variables = serde_json::json!({ "search": search, "after": after });
+            let GraphQlIssueNumbersData { search: page } = self.graphql(query, &variables)?;
+            found.extend(page.nodes.into_iter().map(|issue| issue.number).filter(|number| wanted.contains(number)));
+            if !page.page_info.has_next_page {
+                break;
+            }
+            after = page.page_info.end_cursor;
+        }
+        Ok(found)
     }
 }
 

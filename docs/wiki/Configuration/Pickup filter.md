@@ -27,7 +27,7 @@ Every key is optional, but the section must set at least one. An issue must pass
 - `labels` and `exclude_labels` require every listed label, and forbid each excluded one.
 - `status` narrows pickup within the stages the daemon already lists: the GitHub status, or the Linear workflow state. It does not change which status stands for which stage.
 - `project` names a Linear project or a GitHub Projects board. On Linear, issues egregore issue creates, such as snags with `target = "tracker"`, join the same project.
-- `priority` takes `p0` to `p3`.
+- `priority` takes names from the project's [[Labels#Priorities|list of priorities]], which is `p0` to `p3` by default. On Linear, it takes `Urgent`, `High`, `Medium`, and `Low`.
 - `creator` names the user who opened the issue.
 - `raw` is GitHub search qualifiers, GitLab query parameters (`key=value&key=value`), or a Linear `IssueFilter` as a JSON object.
 - `unfiltered = true` says the project takes every issue the tracker lists. Only `assignee` may stand beside it.
@@ -42,6 +42,12 @@ The manifest refuses `status` and `project` on GitLab: the REST issues API canno
 
 Each tracker lists claimed issues (In progress and In review on GitHub, `egregore:in-progress` on GitLab, the claimed state on Linear) without the filter, and unclaimed issues with it. Work in flight stays in view when its assignee or labels change.
 
+## Pull requests that need a repair
+
+[[CI repair]] and conflict hand-over repair only pull requests in the filter. When an open pull request is red or conflicts and does not carry its issue's fingerprint, each pass asks the tracker whether the issue passes the filter. `egregore status` asks too. The question covers issues at any stage, so `status` does not count. Every other key and `raw` do. With no such pull request, the daemon does not call the tracker.
+
+The default filter takes unassigned issues, so it also takes the pull requests people open for them. Set `labels` or `assignee` to keep agents off those branches.
+
 ## What each tracker receives
 
 The filter goes to the tracker; the daemon never fetches every issue to filter it locally.
@@ -53,13 +59,15 @@ The filter goes to the tracker; the daemon never fetches every issue to filter i
 | `exclude_labels` | `-label:<name>` for each | `not[labels]` | `labels.every.name.nin` |
 | `status` | `status:<name>` in place of `status:Todo`, one search per status | refused | `state.name.in` |
 | `project` | `project:OWNER/NUMBER` | refused | `project.id.eq`, looked up by name |
-| `priority` | `label:p0,p1` (any of) | one query per priority, adding its label to `labels=` | `priority.in`, `p0` as 1 through `p3` as 4 |
+| `priority` | `label:p0,p1` (any of) | one query per priority, adding its label to `labels=` | `priority.in`, `Urgent` as 1 through `Low` as 4 |
 | `creator` | `author:<login>` | `author_username` | a match on `creator` |
 | `raw` | appended last | appended last | joined with `and` |
 
 GitHub resolves `@daemon` to a login once per adapter, through the forge's authenticated actor, since search may not resolve its own `@me` under an App installation token. With `[github_app]`, the daemon's account is the App's bot. No issue can be assigned to a bot, so `@daemon` drops out of the search and the rest of the list still applies: the default takes the maintainer's issues and unassigned ones.
 
 On Linear, a triage pass assigns an unassigned issue to the credentials' user only when the manifest sets `assignee` itself and lists both `"@daemon"` and `"@none"`. Under the default nobody is assigned.
+
+To check issues for a repair, the GitLab query names them with `iids[]`, and the Linear filter with `number.in`. GitHub search has no qualifier for an issue number, so the daemon reads the pages of one search per assignee until it has found every issue it asks about. GitHub search returns at most 1,000 results, and an issue that changed moments ago can be missing from them until a later pass. An issue past the first 1,000 results counts as outside the filter, so its pull request gets no repair.
 
 Each listing call returns at most 100 issues. GitHub makes one search for claimed issues and one for each assignee and status pair. GitLab makes one call for each unclaimed stage label, assignee and priority, plus one for the claimed label.
 

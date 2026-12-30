@@ -4,13 +4,18 @@ use crate::isolated;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use egregore_client::rpc_work;
+use egregore_contracts::factory_capnp as fc;
+use egregore_contracts::work::WorkIssue;
+use egregore_ipc::rpc::connect_uds;
 use egregore_test_support::{temp_socket_dir, write_executable};
+use tokio::task::LocalSet;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -34,6 +39,7 @@ case "$cmd" in
       [ "$1" = --name ] && echo "$2" >> "$dir/names"
       shift
     done ;;
+  get) printf '{"address":"t-%s","status":"working"}' "$2" ;;
   attach) echo "$*" >> "$dir/hc_attach" ;;
 esac
 "#;
@@ -112,13 +118,24 @@ impl Setup {
     }
 
     fn run_cli(&self, args: &[&str]) -> io::Result<Output> {
-        isolated::egregore(&self.0)
+        self.cli_command(args).output()
+    }
+
+    fn cli_command(&self, args: &[&str]) -> Command {
+        let mut command = isolated::egregore(&self.0);
+        command
             .args(args)
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
             .env_remove("HC_TERMINAL_ID")
             .current_dir(&self.0)
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Returns what `daemon log` prints, or `None` while no daemon serves it.
+    fn daemon_log(&self) -> Option<String> {
+        let output = self.run_cli(&["daemon", "log"]).ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     /// Returns each recorded `hc run` as its arguments.
@@ -392,5 +409,100 @@ fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pic
     assert!(stderr.contains("acme/billing: ") && stderr.contains("acme/ledger: "), "{stderr}");
     assert!(!stderr.contains("acme/shop"), "{stderr}");
     assert!(setup.hc_runs()?.is_empty(), "starts nothing");
+    Ok(())
+}
+
+#[test]
+fn a_once_run_launches_the_aeon_only_while_the_factory_is_neither_paused_nor_stopped() -> io::Result<()> {
+    for (before, launches) in [(None, 1), (Some("pause"), 0), (Some("stop"), 0)] {
+        // Setup
+        let setup = Setup::new()?;
+        let (config, ledger) = (setup.0.join("config.toml"), setup.0.join("egregore.db"));
+        let (config, ledger) = (config.display().to_string(), ledger.display().to_string());
+        if let Some(command) = before {
+            let set = setup.run_cli(&["daemon", command, "--ledger", &ledger])?;
+            assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
+        }
+
+        // Execute
+        let ran = setup.run_cli(&["daemon", "run", "--once", "--config", &config, "--ledger", &ledger])?;
+
+        // Assert
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(setup.hc_runs()?.len(), launches, "after {before:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn bare_egregore_in_its_terminal_runs_the_daemon_in_standby() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?;
+
+    // Execute
+    let mut daemon = setup.start_command(Some("t-shell")).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let paused = wait_for(|| setup.status().ok().filter(|status| status.contains("Daemon: paused")));
+    daemon.kill()?;
+    daemon.wait()?;
+
+    // Assert
+    assert!(paused.is_some(), "{:?}", setup.status()?);
+    Ok(())
+}
+
+/// Returns the work the factory serves on `socket`, or `None` while it serves none.
+fn served_work(socket: &Path) -> Option<Vec<WorkIssue>> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    LocalSet::new().block_on(&runtime, async {
+        let (service, task) = connect_uds::<fc::factory_service::Client>(socket).await.ok()?;
+        let work = rpc_work(&service).await.ok();
+        task.abort();
+        work
+    })
+}
+
+#[test]
+fn a_running_daemon_serves_the_work_its_passes_publish() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?;
+    let (config, ledger) = (setup.0.join("config.toml"), setup.0.join("egregore.db"));
+    let (config, ledger) = (config.display().to_string(), ledger.display().to_string());
+    let mut run = setup.cli_command(&["daemon", "run", "--config", &config, "--ledger", &ledger]);
+
+    // Execute
+    let mut daemon = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let socket = setup.0.join(".run/egregore/factory.sock");
+    let work = wait_for(|| served_work(&socket));
+    daemon.kill()?;
+    daemon.wait()?;
+
+    // Assert
+    assert_eq!(work, Some(Vec::new()), "{:?}", setup.daemon_log());
+    Ok(())
+}
+
+#[test]
+fn daemon_run_without_a_daemon_terminal_serves_until_quit_and_logs_a_stop_set_meanwhile() -> io::Result<()> {
+    // Setup
+    let setup = Setup::new()?;
+    let (config, ledger) = (setup.0.join("config.toml"), setup.0.join("egregore.db"));
+    let (config, ledger) = (config.display().to_string(), ledger.display().to_string());
+    let mut run = setup.cli_command(&["daemon", "run", "--config", &config, "--ledger", &ledger]);
+    let mut daemon = run.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let served = wait_for(|| setup.daemon_log());
+
+    // Execute
+    let stop = setup.run_cli(&["daemon", "stop", "--ledger", &ledger])?;
+    let stopped = |log: &String| log.contains("asks working agents to end their turns");
+    let logged = wait_for(|| setup.daemon_log().filter(stopped));
+    let quit = setup.run_cli(&["daemon", "quit"])?;
+    let ended = wait_for(|| daemon.try_wait().transpose());
+    daemon.kill()?;
+
+    // Assert
+    assert!(served.is_some(), "no daemon served: {ended:?}");
+    assert!(stop.status.success() && quit.status.success());
+    assert!(logged.is_some(), "{:?}", setup.daemon_log());
+    assert!(matches!(&ended, Some(Ok(status)) if status.success()), "{ended:?}");
     Ok(())
 }

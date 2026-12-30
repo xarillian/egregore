@@ -3,11 +3,12 @@
 use serde_json::{Value, json};
 
 use egregore_contracts::error::Result;
+use egregore_harness_core::HarnessKind;
 use egregore_harness_core::stdio::{StdioCodec, StdioLaunchSpec, TurnOutcome, TurnUsage, WorkerEvent};
-use egregore_harness_core::{COMPACT_AT_TOKENS, HarnessKind};
 use egregore_harness_env::environment::{self, LaunchEnvironment, Machine};
-use egregore_harness_env::identity::{AgentIdentityConfig, wrap_with_identity};
+use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, wrap_with_identity};
 
+use crate::allowance::claude_stream_limits;
 use crate::launch::{push_flag_if_set, resolve_antigravity_model_and_mode, start};
 
 /// Returns the wire-protocol codec for `harness`.
@@ -31,7 +32,8 @@ pub fn build_stdio_command(
     machine: &Machine,
 ) -> Result<Vec<String>> {
     let inner = harness_stdio_command(spec, machine)?;
-    wrap_with_identity(inner, identity)
+    let attribution = AttributionCheck::for_setting(spec.environment.declared.model_attribution())?;
+    wrap_with_identity(inner, identity, &attribution)
 }
 
 /// Returns the argv that starts `spec.harness` in persistent stdio mode without identity wrapping.
@@ -69,19 +71,13 @@ fn claude_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment) -> V
         "--permission-mode".to_owned(),
         mode.to_owned(),
         "--autocompact".to_owned(),
-        COMPACT_AT_TOKENS.to_string(),
+        spec.environment.compaction.claude_autocompact(),
     ]);
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     if spec.confinement.is_read_only() {
         // Keep Bash available so the agent can run `egregore` CLI commands; `bwrap` enforces read-only mounts.
         cmd.extend(["--disallowedTools".to_owned(), "Edit,Write,NotebookEdit".to_owned()]);
-    }
-    if let Some(usd) = spec.max_budget_usd
-        && usd.is_finite()
-        && usd > 0.0
-    {
-        cmd.extend(["--max-budget-usd".to_owned(), format!("{usd}")]);
     }
     if let Some(session_id) = spec.resume_session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         cmd.extend(["--resume".to_owned(), session_id.to_owned()]);
@@ -112,11 +108,6 @@ fn antigravity_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment)
     push_flag_if_set(&mut cmd, "--model", &cli_model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
     cmd.extend(["--settings".to_owned(), settings]);
-    if let Some(secs) = spec.max_turn_secs
-        && secs > 0
-    {
-        cmd.extend(["--print-timeout".to_owned(), format!("{secs}s")]);
-    }
     if let Some(session_id) = spec.resume_session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         cmd.extend(["--resume".to_owned(), session_id.to_owned()]);
     }
@@ -187,11 +178,14 @@ fn decode_claude_system(doc: &Value) -> Vec<WorkerEvent> {
     let Some(session_id) = non_empty_str(doc.get("session_id")) else {
         return Vec::new();
     };
-    if subtype == "init" || subtype.is_empty() {
-        vec![WorkerEvent::SessionStarted { session_id: session_id.to_owned() }]
-    } else {
-        Vec::new()
+    if subtype != "init" && !subtype.is_empty() {
+        return Vec::new();
     }
+    let mut events = vec![WorkerEvent::SessionStarted { session_id: session_id.to_owned() }];
+    if let Some(model) = non_empty_str(doc.get("model")) {
+        events.push(WorkerEvent::ModelStarted { model: model.to_owned() });
+    }
+    events
 }
 
 fn decode_claude_assistant(doc: &Value) -> Vec<WorkerEvent> {
@@ -216,7 +210,10 @@ fn decode_claude_assistant(doc: &Value) -> Vec<WorkerEvent> {
             }
         }
     }
+    // A subagent's usage says nothing about the session's own context.
+    let own = doc.get("parent_tool_use_id").is_none_or(Value::is_null);
     if let Some(usage) = message.get("usage").map(parse_claude_usage)
+        && own
         && !usage.is_empty()
     {
         events.push(WorkerEvent::Usage { usage });
@@ -228,16 +225,22 @@ fn decode_claude_rate_limit(doc: &Value) -> Vec<WorkerEvent> {
     let Some(info) = doc.get("rate_limit_info") else {
         return Vec::new();
     };
+    let limits = claude_stream_limits(info);
+    let mut events = Vec::new();
+    if !limits.is_empty() {
+        events.push(WorkerEvent::AllowanceRead { limits });
+    }
     let status = info.get("status").and_then(Value::as_str).unwrap_or("");
     if status == "allowed" || status.is_empty() {
-        return Vec::new();
+        return events;
     }
     let resets_at = info.get("resetsAt").and_then(Value::as_u64);
     let detail = info
         .get("rateLimitType")
         .and_then(Value::as_str)
         .map_or_else(|| status.to_owned(), |kind| format!("{status} ({kind})"));
-    vec![WorkerEvent::RateLimited { resets_at, detail }]
+    events.push(WorkerEvent::RateLimited { resets_at, detail });
+    events
 }
 
 fn decode_claude_result(doc: &Value) -> Vec<WorkerEvent> {
@@ -260,7 +263,17 @@ fn decode_claude_result(doc: &Value) -> Vec<WorkerEvent> {
     } else {
         TurnOutcome::Success
     };
-    vec![WorkerEvent::TurnCompleted { session_id, final_text, usage, cost_microusd, outcome, error_text }]
+    let mut events: Vec<WorkerEvent> = claude_context_windows(doc).collect();
+    events.push(WorkerEvent::TurnCompleted { session_id, final_text, usage, cost_microusd, outcome, error_text });
+    events
+}
+
+/// Returns the context window of each model that the turn ran, from the `result` frame's `modelUsage`.
+fn claude_context_windows(doc: &Value) -> impl Iterator<Item = WorkerEvent> + '_ {
+    doc.get("modelUsage").and_then(Value::as_object).into_iter().flatten().filter_map(|(model, usage)| {
+        let tokens = usage.get("contextWindow").and_then(Value::as_u64)?;
+        Some(WorkerEvent::ContextWindow { model: model.clone(), tokens })
+    })
 }
 
 fn parse_claude_usage(val: &Value) -> TurnUsage {
@@ -356,7 +369,9 @@ fn decode_agy_result(doc: &Value) -> Vec<WorkerEvent> {
     };
     let error_text = match outcome {
         TurnOutcome::Success => None,
-        TurnOutcome::Error | TurnOutcome::RateLimited => Some(error.unwrap_or_else(|| status.to_owned())),
+        TurnOutcome::Error | TurnOutcome::RateLimited | TurnOutcome::Refused => {
+            Some(error.unwrap_or_else(|| status.to_owned()))
+        }
     };
     vec![WorkerEvent::TurnCompleted { session_id, final_text, usage, cost_microusd: 0, outcome, error_text }]
 }
@@ -433,9 +448,23 @@ fn decode_pi_response(doc: &Value) -> Vec<WorkerEvent> {
     if command == "get_state"
         && let Some(session_id) = non_empty_str(doc.pointer("/data/sessionId"))
     {
-        return vec![WorkerEvent::SessionStarted { session_id: session_id.to_owned() }];
+        let mut events = vec![WorkerEvent::SessionStarted { session_id: session_id.to_owned() }];
+        events.extend(pi_model_events(doc));
+        return events;
     }
     Vec::new()
+}
+
+/// Returns the session's model and its context window, from a `get_state` response.
+fn pi_model_events(doc: &Value) -> Vec<WorkerEvent> {
+    let Some(model) = non_empty_str(doc.pointer("/data/model/id")) else {
+        return Vec::new();
+    };
+    let mut events = vec![WorkerEvent::ModelStarted { model: model.to_owned() }];
+    if let Some(tokens) = doc.pointer("/data/model/contextWindow").and_then(Value::as_u64) {
+        events.push(WorkerEvent::ContextWindow { model: model.to_owned(), tokens });
+    }
+    events
 }
 
 fn decode_pi_message_update(doc: &Value) -> Vec<WorkerEvent> {
@@ -548,21 +577,25 @@ fn looks_rate_limited(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
+    use egregore_contracts::model_attribution::ModelAttribution;
     use egregore_harness_core::environment::{
-        CodeIntelligence, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
+        CodeIntelligence, Compaction, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
     use egregore_harness_core::stdio::{
         StdioCodec, StdioConfinement, StdioLaunchSpec, TurnOutcome, TurnUsage, WorkerEvent,
     };
     use egregore_harness_core::{HarnessKind, HookEvent};
-    use egregore_harness_env::environment::LaunchEnvironment;
+    use egregore_harness_env::environment::{LaunchEnvironment, Machine};
+    use egregore_harness_env::identity::AgentIdentityConfig;
 
     use super::{
-        AntigravityStdioCodec, ClaudeStdioCodec, PiStdioCodec, antigravity_stdio_command, claude_stdio_command,
-        codec_for, pi_stdio_command, usd_to_microusd,
+        AntigravityStdioCodec, ClaudeStdioCodec, PiStdioCodec, antigravity_stdio_command, build_stdio_command,
+        claude_stdio_command, codec_for, pi_stdio_command, usd_to_microusd,
     };
+    use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
 
     fn sample_spec(harness: HarnessKind) -> StdioLaunchSpec {
         StdioLaunchSpec {
@@ -582,13 +615,37 @@ mod tests {
                 removed_tools: ToolRestrictions::default(),
                 code_intelligence: CodeIntelligence::Disabled,
                 subagents: Subagents::Unavailable,
+                compaction: Compaction::At(400_000),
+                limits: None,
             },
             resume_session_id: Some("sess-42".to_owned()),
             session_dir: Some(PathBuf::from("/state/egregore/archons/herald/sessions")),
-            max_budget_usd: Some(1.5),
-            max_turn_secs: Some(300),
             confinement: StdioConfinement::ReadOnlyOffline,
         }
+    }
+
+    #[test]
+    fn every_harness_checks_commits_for_model_attribution_in_stdio_mode_until_its_archon_allows_it() {
+        // Setup
+        let root = std::env::temp_dir().join(format!("egregore-stdio-attribution-{}", std::process::id()));
+        let machine = Machine::new(&root.join("home"), &root.join("state"));
+        let identity = AgentIdentityConfig::operator(["TYPESAFE_API_KEY"]);
+        let script = |harness, model_attribution| {
+            let mut spec = sample_spec(harness);
+            spec.environment.declared.model_attribution = model_attribution;
+            build_stdio_command(&spec, &identity, &machine).expect("cmd").swap_remove(2)
+        };
+
+        for harness in HarnessKind::ALL {
+            // Execute
+            let refused = script(harness, None);
+            let allowed = script(harness, Some(ModelAttribution::Allowed));
+
+            // Assert
+            assert!(refused.contains("hook commit-attribution"), "{refused}");
+            assert!(!allowed.contains("hook commit-attribution"), "{allowed}");
+        }
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -608,7 +665,7 @@ mod tests {
         assert!(cmd.windows(2).any(|w| w == ["--system-prompt-snapshot", "on"]));
         assert!(cmd.windows(2).any(|w| w == ["--disallowedTools", "Edit,Write,NotebookEdit"]));
         assert!(!cmd.iter().any(|w| w == "--restricted"));
-        assert!(cmd.windows(2).any(|w| w == ["--max-budget-usd", "1.5"]));
+        assert!(!cmd.iter().any(|w| w == "--max-budget-usd"));
         assert!(cmd.windows(2).any(|w| w == ["--resume", "sess-42"]));
         assert!(cmd.windows(2).any(|w| w == ["--append-system-prompt", "You are the herald."]));
     }
@@ -628,7 +685,7 @@ mod tests {
         assert!(input_idx < print_idx && output_idx < print_idx, "flags must precede --print: {cmd:?}");
         assert_eq!(cmd.get(print_idx + 1).map(String::as_str), Some(""));
         assert!(cmd.iter().any(|w| w == "--no-server"));
-        assert!(cmd.windows(2).any(|w| w == ["--print-timeout", "300s"]));
+        assert!(!cmd.iter().any(|w| w == "--print-timeout"));
         assert!(cmd.windows(2).any(|w| w == ["--resume", "sess-42"]));
     }
 
@@ -647,6 +704,95 @@ mod tests {
         assert!(cmd.windows(2).any(|w| w == ["--session", "sess-42"]));
         assert!(cmd.iter().any(|w| w == "--offline"));
         assert!(cmd.windows(2).any(|w| w == ["--tools", "read,grep,find,ls,bash"]));
+    }
+
+    #[test]
+    fn claude_stdio_command_says_where_claude_compacts() {
+        // Setup
+        let spec = |compaction| {
+            let mut spec = sample_spec(HarnessKind::Claude);
+            spec.environment.compaction = compaction;
+            spec
+        };
+        let cases = [(Compaction::At(250_000), "250000"), (Compaction::AtModelWindow, "1000000")];
+
+        for (compaction, expected) in cases {
+            // Execute
+            let claude = claude_stdio_command(&spec(compaction), &LaunchEnvironment::default());
+
+            // Assert
+            assert!(claude.windows(2).any(|w| w == ["--autocompact", expected]), "{claude:?}");
+        }
+    }
+
+    #[test]
+    fn claude_codec_reports_the_sessions_model_and_each_models_window_but_not_a_subagents_usage() {
+        // Setup
+        let codec = ClaudeStdioCodec;
+        let init = r#"{"type":"system","subtype":"init","session_id":"c-1","model":"claude-sonnet-5-6"}"#;
+        let subagent = r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[],"usage":{"input_tokens":900000,"output_tokens":5}}}"#;
+        let result = r#"{"type":"result","subtype":"success","session_id":"c-1","result":"Done","modelUsage":{"claude-haiku-5-5":{"inputTokens":2,"contextWindow":200000},"claude-sonnet-5-6":{"inputTokens":4,"contextWindow":1000000}}}"#;
+
+        let notice = r#"{"type":"system","subtype":"compact_boundary","session_id":"c-1","model":"claude-sonnet-5-6"}"#;
+
+        // Execute
+        let init_events = codec.decode_line(init);
+        let notice_events = codec.decode_line(notice);
+        let subagent_events = codec.decode_line(subagent);
+        let result_events = codec.decode_line(result);
+
+        // Assert
+        assert_eq!(init_events[1], WorkerEvent::ModelStarted { model: "claude-sonnet-5-6".to_owned() });
+        assert!(notice_events.is_empty(), "only an init frame starts a session: {notice_events:?}");
+        assert!(subagent_events.is_empty(), "{subagent_events:?}");
+        assert_eq!(
+            result_events[..2],
+            [
+                WorkerEvent::ContextWindow { model: "claude-haiku-5-5".to_owned(), tokens: 200_000 },
+                WorkerEvent::ContextWindow { model: "claude-sonnet-5-6".to_owned(), tokens: 1_000_000 },
+            ]
+        );
+        assert!(matches!(result_events[2], WorkerEvent::TurnCompleted { .. }), "{result_events:?}");
+    }
+
+    #[test]
+    fn a_rate_limit_event_gives_its_limits_and_warns_only_when_the_status_is_not_allowed() {
+        // Setup
+        let frame = |status: &str| {
+            format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":90,"rateLimitType":"five_hour","unifiedWindows":{{"five_hour":{{"utilization":0.31,"resetsAt":90}}}}}}}}"#
+            )
+        };
+
+        // Execute
+        let [allowed, rejected] = ["allowed", "rejected"].map(|status| ClaudeStdioCodec.decode_line(&frame(status)));
+
+        // Assert
+        let limit =
+            AllowanceLimit { window: LimitWindow::FiveHour, group: None, used_percent: 31, resets_at: Some(90) };
+        let read = WorkerEvent::AllowanceRead { limits: vec![limit] };
+        let warned = WorkerEvent::RateLimited { resets_at: Some(90), detail: "rejected (five_hour)".to_owned() };
+        assert_eq!(allowed, std::slice::from_ref(&read));
+        assert_eq!(rejected, [read, warned]);
+    }
+
+    #[test]
+    fn pi_codec_reports_the_sessions_model_and_window_from_its_state() {
+        // Setup
+        let state = r#"{"id":"init","type":"response","command":"get_state","success":true,"data":{"sessionId":"pi-78","model":{"id":"gpt-6-sol","provider":"openai-codex","contextWindow":272000}}}"#;
+
+        // Execute
+        let events = PiStdioCodec.decode_line(state);
+
+        // Assert
+        assert_eq!(
+            events,
+            [
+                WorkerEvent::SessionStarted { session_id: "pi-78".to_owned() },
+                WorkerEvent::ModelStarted { model: "gpt-6-sol".to_owned() },
+                WorkerEvent::ContextWindow { model: "gpt-6-sol".to_owned(), tokens: 272_000 },
+            ]
+        );
     }
 
     #[test]

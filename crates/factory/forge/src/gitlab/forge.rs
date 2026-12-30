@@ -3,14 +3,13 @@ use std::collections::BTreeMap;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
-
 use egregore_factory_rules::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
-    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck,
-    StatusVerdict, WatchedTargets,
+    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadGuarded,
+    IssueEvent, JobLog, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel,
+    RepoId, ReportComment, RequiredCheck, StatusState, StatusVerdict, WatchedTargets,
 };
-use egregore_factory_rules::triage::review_rules::CheckConclusion;
+use egregore_factory_rules::triage::lints::LINTS;
 
 use super::types::*;
 /// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
@@ -30,6 +29,28 @@ impl CodeForge for GitLabAdapter {
         let path = format!("/projects/{}/merge_requests/{number}/notes", self.encoded_project());
         let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({ "body": body }))?;
         Ok(())
+    }
+
+    fn report_comments(&self, number: u64, opening: &str) -> Result<Vec<ReportComment>> {
+        let mut access = BTreeMap::new();
+        let mut reports = Vec::new();
+        for (author_id, note) in self.discussion_notes(0, Noteable::MergeRequest(number))? {
+            if note.body.starts_with(opening) && crate::http::cached(&mut access, &author_id, |&id| self.can_write(id))?
+            {
+                reports.push(ReportComment { id: note.id, author: note.author, body: note.body });
+            }
+        }
+        Ok(reports)
+    }
+
+    fn edit_pull_request_comment(&self, number: u64, comment_id: u64, body: &str) -> Result<()> {
+        let path = format!("/projects/{}/merge_requests/{number}/notes/{comment_id}", self.encoded_project());
+        let _: serde_json::Value = self.rest_put(&path, Some(&serde_json::json!({ "body": body })))?;
+        Ok(())
+    }
+
+    fn pull_request_url(&self, number: u64) -> String {
+        format!("{}/{}/-/merge_requests/{number}", self.web_base_url(), self.repo)
     }
 
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
@@ -113,13 +134,33 @@ impl CodeForge for GitLabAdapter {
             .map(|p| CiRun { conclusion: map_pipeline_conclusion(&p.status), created_at: p.created_at }))
     }
 
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
+    }
+
+    /// Reads a hundred pipelines, so that a failed one does not fall off the page behind cancelled ones.
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let project = self.encoded_project();
         let enc_branch = crate::http::encode_path_segment(branch);
-        let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=20");
+        let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=100");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        let latest = pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"));
-        Ok(latest.filter(|p| p.status != "success").map(|p| p.web_url))
+        let latest = pipelines.into_iter().find(|p| p.outcome().is_some());
+        Ok(latest.filter(|p| p.outcome() == Some(RunOutcome::Failed)).map(|p| p.web_url))
+    }
+
+    /// Reads the merge request's pipelines, which are all runs of the one workflow that `head_ci` names.
+    fn finished_workflow_runs(&self, pr: &OpenPullRequest, _workflow_name: &str) -> Result<Vec<FinishedRun>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests/{}/pipelines?per_page=100", pr.number);
+        let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
+        let mut finished = Vec::new();
+        for pipeline in &pipelines {
+            let sha = pipeline.commit()?;
+            if let Some(outcome) = self.pipeline_outcome(sha, pipeline)? {
+                finished.push(pipeline.finished_run(sha, outcome)?);
+            }
+        }
+        Ok(finished)
     }
 
     /// Returns no runs: GitLab runs triage in `.gitlab-ci.yml` pipelines, whose jobs the adapter does not read yet.
@@ -212,13 +253,19 @@ impl CodeForge for GitLabAdapter {
                 labels: mr.labels,
                 ci: self.head_ci(&mr.sha)?,
                 review_triage,
+                lints: self.commit_status(&mr.sha, LINTS)?,
                 body: mr.description.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable,
-                unresolved_threads: passed && self.has_unresolved_threads(mr.iid)?,
+                origin: PullRequestOrigin::of_repositories(mr.source_project_id, mr.target_project_id),
+                unresolved_threads: passed && self.reads_unresolved_threads(mr.iid)?,
             });
         }
         Ok(out)
+    }
+
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        self.reads_unresolved_threads(pr.number)
     }
 
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
@@ -258,6 +305,8 @@ impl CodeForge for GitLabAdapter {
                 }?;
                 Some(ClosedPullRequest {
                     number: mr.iid,
+                    title: mr.title,
+                    url: self.pull_request_url(mr.iid),
                     head_ref: mr.source_branch,
                     base_ref: mr.target_branch,
                     labels: mr.labels,
@@ -284,17 +333,20 @@ impl CodeForge for GitLabAdapter {
     fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/statuses/{}", request.sha);
-        let state = match request.conclusion {
-            CheckConclusion::Success => "success",
-            CheckConclusion::ActionRequired => "failed",
+        let state = match request.state {
+            StatusState::Success => "success",
+            StatusState::Failure => "failed",
+            StatusState::Pending => "pending",
         };
         let description: String = request.description.chars().take(255).collect();
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "state": state,
             "name": request.context,
-            "target_url": request.target_url,
             "description": description,
         });
+        if !request.target_url.is_empty() {
+            payload["target_url"] = request.target_url.as_str().into();
+        }
         let _: serde_json::Value = self.rest_post(&path, &payload)?;
         Ok(())
     }

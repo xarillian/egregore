@@ -5,12 +5,17 @@ use egregore_contracts::{AEON_TERMINAL_NAME, LogTone};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
+use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, Work};
 use crate::daemon::world::LabelSubject;
 use crate::environment::missing_table_notice;
 use crate::error::Result;
-use crate::ports::{ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RepoId, StateStore};
+use crate::ports::{
+    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StateStore,
+    UsageLimitObservation,
+};
+use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
 
 use super::{ChangeLine, DaemonEvent, DaemonLog};
@@ -79,6 +84,7 @@ impl DaemonLog for LedgerLog<'_> {
         let name = |terminal: &str| {
             self.ledger.agent_in(terminal).ok().flatten().unwrap_or_else(|| format!("terminal {terminal}"))
         };
+        event.store_usage_limit(self.ledger, self.at)?;
         let change = match event.recorded(&Wording { agent_in: &name, local_time: &|secs| self.log.local_time(secs) }) {
             Recorded::LogOnly(_) => return self.log.record(event),
             Recorded::Change(entry) => Some(self.ledger.record_change(&entry, self.at)?),
@@ -123,6 +129,32 @@ impl DaemonEvent<'_> {
         self.recorded(&Wording { agent_in: &|terminal| format!("terminal {terminal}"), local_time }).into_notice()
     }
 
+    /// Stores the usage limit this event reports, if it reports one, in `ledger` as of `at` (Unix epoch seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ledger cannot be written.
+    pub fn store_usage_limit(&self, ledger: &dyn StateStore, at: u64) -> Result<()> {
+        self.usage_limit().map_or(Ok(()), |limit| ledger.record_usage_limit(&limit, at))
+    }
+
+    /// Returns the usage limit this event reports. The reset time is the one the harness said, never the end of the
+    /// cooldown egregore picks without one.
+    fn usage_limit(&self) -> Option<UsageLimitObservation> {
+        let (harness, resets_at) = if let Self::AgentPausedAtUsageLimit { pause, .. } = self {
+            (pause.agent.harness.as_str(), pause.limit.resets_at)
+        } else if let Self::AeonPausedAtUsageLimit { pause, .. } = self {
+            (pause.harness.as_deref()?, pause.limit.resets_at)
+        } else if let Self::HarnessRateLimited { harness, cause: RefusalCause::UsageLimit, .. }
+        | Self::AeonModelRateLimited { harness, .. } = self
+        {
+            (*harness, None)
+        } else {
+            return None;
+        };
+        Some(UsageLimitObservation { harness: harness.to_owned(), resets_at })
+    }
+
     /// Returns how the ledger records this event.
     #[must_use]
     pub fn recorded(&self, wording: &Wording<'_>) -> Recorded {
@@ -152,6 +184,10 @@ impl DaemonEvent<'_> {
             Self::StartupWarning { warning } => {
                 notice("warning", LogTone::Warning, format!("Startup warning: {warning}"))
             }
+            Self::AnswerNotApplied { thread, reason } => {
+                let line = format!("Did not apply the operator's answer on {thread}: {reason}");
+                notice("warning", LogTone::Warning, line)
+            }
             Self::RoleWithoutContext { repo, role } => {
                 notice("context", LogTone::Warning, describe_role_without_context(*repo, role))
             }
@@ -179,6 +215,10 @@ impl DaemonEvent<'_> {
                 let line = format!("Kept the last valid machine config, because {config} cannot be applied: {error}");
                 notice("config", LogTone::Warning, line)
             }
+            Self::ManifestWarning { repo, warning } => {
+                let line = format!("The changed manifest of {repo} needs attention: {warning}");
+                notice("warning", LogTone::Warning, line)
+            }
             Self::MachineConfigWarning { warning } => {
                 let line = format!("The reloaded machine config needs attention: {warning}");
                 notice("warning", LogTone::Warning, line)
@@ -190,6 +230,11 @@ impl DaemonEvent<'_> {
             Self::DaemonPaused => {
                 let line = "Daemon paused (not polling). Run `egregore daemon run` to start polling.";
                 notice("paused", LogTone::Plain, line.to_owned())
+            }
+            Self::DaemonSetToStop => {
+                let line = "Daemon stopped (not polling), and asks working agents to end their turns. Run `egregore \
+                            daemon run` to continue them.";
+                notice("stopped", LogTone::Plain, line.to_owned())
             }
             Self::DaemonResumed => notice("resumed", LogTone::Plain, "Daemon polling resumed.".to_owned()),
             Self::PollingStopped { until } => {
@@ -267,6 +312,10 @@ impl DaemonEvent<'_> {
                     change(repo, issue_id.to_string(), "issue triage", ending.to_owned(), Some(reasons.join("; ")))
                 }
             },
+            Self::ReviewJudged { repo, pr_number, verdict } => {
+                let outcome = if verdict.passed() { "passed" } else { "held" };
+                pr(repo, *pr_number, "review triage", outcome.to_owned(), Some(verdict.description.clone()))
+            }
             Self::IssueUnlisted { repo, issue } => {
                 change(repo, (*issue).to_owned(), "listing", "no longer listed".to_owned(), None)
             }
@@ -285,16 +334,26 @@ impl DaemonEvent<'_> {
             Self::AgentNudged { notice } => {
                 let observation = &notice.observation;
                 let why = notice.stall.describe(observation);
-                agent_change(&observation.agent, agent_in, "nudged", why)
+                agent_change(&observation.agent, agent_in, "watch", "nudged", why)
             }
             Self::AgentStopped { report } => {
                 let observation = &report.observation;
                 let why = report.stall.describe(observation);
-                agent_change(&observation.agent, agent_in, "stopped", why)
+                agent_change(&observation.agent, agent_in, "watch", "stopped", why)
+            }
+            Self::AgentAskedToStop { agent } => agent_change(
+                agent,
+                agent_in,
+                "stop",
+                "asked to end its turn",
+                "its session and worktree stay".to_owned(),
+            ),
+            Self::AgentToldToContinue { agent } => {
+                agent_change(agent, agent_in, "stop", "told to continue", "it was asked to stop".to_owned())
             }
             Self::AgentPausedAtUsageLimit { pause, cooldown_ends_at } => {
                 let until = format!("{} usage limit, until {}", pause.agent.harness, local_time(*cooldown_ends_at));
-                agent_change(&pause.agent, agent_in, "paused", until)
+                agent_change(&pause.agent, agent_in, "watch", "paused", until)
             }
             Self::AeonPausedAtUsageLimit { pause, cooldown_ends_at } => {
                 let until = local_time(*cooldown_ends_at);
@@ -307,6 +366,12 @@ impl DaemonEvent<'_> {
             Self::RepairMessaged { repo, pr_number, terminal, workflow_name, failed_run_url } => {
                 let run = if failed_run_url.is_empty() { String::new() } else { format!(" in {failed_run_url}") };
                 told(repo, *pr_number, format!("{workflow_name} failed{run}"), terminal)
+            }
+            Self::RepairWaiting { repair } => {
+                let WaitingRepair { workflow_name, failing_since_epoch_secs, starts_at, .. } = repair;
+                let until = format!("waits until {}", local_time(*starts_at));
+                let why = format!("{workflow_name} failing since {}", local_time(*failing_since_epoch_secs));
+                pr(&repair.repo, repair.pr_number, "CI repair", until, Some(why))
             }
             Self::VerdictHandedOver { repo, pr_number, terminal, verdict } => {
                 told(repo, *pr_number, format!("review triage is {}", verdict.describe()), terminal)
@@ -344,6 +409,7 @@ impl DaemonEvent<'_> {
                     SkipReason::NoWriteAccess => format!("{} lacks write access", comment.author),
                     SkipReason::OwnComment => "the agent's own comment".to_owned(),
                     SkipReason::NotFactoryWork => "not the factory's work".to_owned(),
+                    SkipReason::LintReport => "the lint report".to_owned(),
                 };
                 let subject = match comment.target {
                     CommentTarget::PullRequest(number) => format!("PR {number}"),
@@ -377,11 +443,14 @@ impl DaemonEvent<'_> {
                 let why = reason.outcome().to_owned();
                 change(repo, (*branch).to_owned(), "worktree", "removed".to_owned(), Some(why))
             }
+            Self::LintHoldPosted { repo, pr_number, description } => {
+                pr(repo, *pr_number, "lints", "put on the board".to_owned(), Some((*description).to_owned()))
+            }
             Self::ProjectPaused { repo, failed_run_url } => {
                 let why = format!("default branch CI failed in {failed_run_url}");
                 change(repo, "dispatch".to_owned(), "state", "paused".to_owned(), Some(why))
             }
-            Self::HarnessRateLimited { harness, cooldown_ends_at, reason } => {
+            Self::HarnessRateLimited { harness, cooldown_ends_at, reason, cause: _ } => {
                 let until = format!("until {}", local_time(*cooldown_ends_at));
                 daemon_change((*harness).to_owned(), "rate limit", until, Some((*reason).to_owned()))
             }
@@ -422,7 +491,7 @@ impl DaemonEvent<'_> {
 
 /// Keeps `line` on one line when an error in it spans several.
 fn notice(verb: &'static str, tone: LogTone, line: String) -> Recorded {
-    let line = if line.contains('\n') { line.split_whitespace().collect::<Vec<_>>().join(" ") } else { line };
+    let line = if line.contains('\n') { one_line(&line) } else { line };
     Recorded::LogOnly(Notice { verb, tone, line })
 }
 
@@ -457,13 +526,19 @@ fn daemon_fault(call: String, error: &dyn std::fmt::Display) -> Recorded {
     Recorded::Fault { repo: None, call, error: error.to_string() }
 }
 
-fn agent_change(agent: &LabelledAgent, agent_in: &dyn Fn(&str) -> String, event: &str, why: String) -> Recorded {
+fn agent_change(
+    agent: &LabelledAgent,
+    agent_in: &dyn Fn(&str) -> String,
+    field: &str,
+    event: &str,
+    why: String,
+) -> Recorded {
     let work = match &agent.work {
         Work::Issue(issue) => issue.clone(),
         Work::PullRequest(number) => format!("PR {number}"),
     };
     let subject = Some(agent_in(&agent.terminal)).filter(|name| name.contains('/')).unwrap_or(work);
-    change(&agent.repo, subject, "watch", event.to_owned(), Some(why))
+    change(&agent.repo, subject, field, event.to_owned(), Some(why))
 }
 
 fn stage(transition: &IssueTransition) -> String {

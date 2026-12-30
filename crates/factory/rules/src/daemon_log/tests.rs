@@ -10,16 +10,22 @@ use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::reconciler::WaitingRepair;
+use crate::daemon::repair_fingerprint::RepairFingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, UsageLimitPause, Work};
+use crate::daemon::world::testing::passed_pr;
 use crate::daemon::world::{LabelChange, LabelSubject};
 use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
+use crate::ports::StatusSource;
 use crate::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
-    ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, Mergeability, OpenPullRequest,
-    PullRequestObservation, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict, UsageLimit, WaitObservation,
+    FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, OpenPullRequest,
+    PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict, StepObservation,
+    UsageLimit, UsageLimitObservation, WaitObservation,
 };
+use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
 
 const ISSUE: IssueId = IssueId::GitHub(11);
@@ -30,8 +36,7 @@ fn app() -> RepoId {
 
 /// Words `event` with the runs of spaces that align its subject collapsed.
 fn line(event: &DaemonEvent<'_>) -> String {
-    let line = event.notice(&|secs| format!("<{secs}>")).line;
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
+    one_line(&event.notice(&|secs| format!("<{secs}>")).line)
 }
 
 fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
@@ -58,7 +63,11 @@ fn comment(id: u64, target: CommentTarget) -> ForgeComment {
 }
 
 fn verdict() -> StatusVerdict {
-    StatusVerdict { state: "success".to_owned(), description: "May merge".to_owned(), creator: None }
+    StatusVerdict {
+        state: "success".to_owned(),
+        description: "May merge".to_owned(),
+        source: StatusSource::Forge(None),
+    }
 }
 
 #[test]
@@ -210,7 +219,8 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
         default_tip: "tip".to_owned(),
         checkout: None,
         attempt: 2,
-        fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+        fingerprint: RepairFingerprint::Stored(Fingerprint::parse("tst-abc123").expect("fingerprint")),
+        issue: None,
     };
     let batch = |work| CommentBatch {
         repo: app.clone(),
@@ -322,21 +332,7 @@ fn a_pull_request_event_names_what_the_daemon_did_to_it_and_why() {
 fn a_failed_triage_run_names_its_error_its_link_and_the_status_it_left() {
     // Setup
     let app = app();
-    let pr = OpenPullRequest {
-        number: 151,
-        approval: crate::ports::Approval::None,
-        title: String::new(),
-        head_sha: "sha-151".to_owned(),
-        head_ref: "egregore/issue-150".to_owned(),
-        base_ref: "main".to_owned(),
-        labels: Vec::new(),
-        ci: HeadCi::Passed,
-        review_triage: None,
-        body: String::new(),
-        label_actors: Vec::new(),
-        mergeable: Mergeability::Clean,
-        unresolved_threads: false,
-    };
+    let pr = OpenPullRequest { title: String::new(), ..passed_pr(151, "egregore/issue-150") };
     let run = FailedTriageRun {
         id: 5,
         url: "https://ci.example/5".to_owned(),
@@ -412,6 +408,36 @@ fn a_polling_stop_names_when_agents_can_start_and_its_end_gets_its_own_line() {
 }
 
 #[test]
+fn each_usage_limit_a_harness_reports_is_stored_with_only_the_reset_time_it_gave() {
+    // Setup
+    let aeon = |harness: Option<&str>| AeonPause {
+        terminal: "t-aeon".to_owned(),
+        harness: harness.map(str::to_owned),
+        limit: UsageLimit { notice: "Usage limit reached".to_owned(), resets_at: Some(1_800) },
+        rested_at: 100,
+    };
+    let (known, unknown) = (aeon(Some("claude")), aeon(None));
+    let refused =
+        |harness, cause| DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at: 7, reason: "no", cause };
+    let events = [
+        DaemonEvent::AeonPausedAtUsageLimit { pause: &known, cooldown_ends_at: 1_800 },
+        DaemonEvent::AeonPausedAtUsageLimit { pause: &unknown, cooldown_ends_at: 1_800 },
+        refused("pi", RefusalCause::UsageLimit),
+        refused("antigravity", RefusalCause::StartTimeout),
+        DaemonEvent::AeonModelRateLimited { harness: "codex", model: "fable", cooldown_ends_at: 7, reason: "429" },
+    ];
+    let (ledger, records) = (Ledger::default(), Records::default());
+    let daemon_log = StructuredDaemonLog::new(&records);
+
+    // Execute
+    events.iter().try_for_each(|event| LedgerLog::new(&ledger, &daemon_log, 100).record(event)).expect("record");
+
+    // Assert
+    let stored = |harness: &str, resets_at| UsageLimitObservation { harness: harness.to_owned(), resets_at };
+    assert_eq!(*ledger.limits.borrow(), [stored("claude", Some(1_800)), stored("pi", None), stored("codex", None)]);
+}
+
+#[test]
 fn a_limit_names_when_it_ends() {
     // Setup
     let pause = UsageLimitPause {
@@ -428,7 +454,12 @@ fn a_limit_names_when_it_ends() {
 
     // Execute
     let agent = line(&DaemonEvent::AgentPausedAtUsageLimit { pause: &pause, cooldown_ends_at: 7_000 });
-    let harness = line(&DaemonEvent::HarnessRateLimited { harness: "claude", cooldown_ends_at: 7, reason: "429" });
+    let harness = line(&DaemonEvent::HarnessRateLimited {
+        harness: "claude",
+        cooldown_ends_at: 7,
+        reason: "429",
+        cause: RefusalCause::UsageLimit,
+    });
     let model = line(&DaemonEvent::AeonModelRateLimited {
         harness: "claude",
         model: "fable",
@@ -440,6 +471,25 @@ fn a_limit_names_when_it_ends() {
     assert_eq!(agent, "#171 watch: paused (claude usage limit, until <7000>) [app]");
     assert_eq!(harness, "claude rate limit: until <7> (429)");
     assert_eq!(model, "aeon claude/fable rate limit: until <7> (429)");
+}
+
+#[test]
+fn a_waiting_repair_names_the_pull_request_its_start_and_since_when_the_workflow_fails() {
+    // Setup
+    let repair = WaitingRepair {
+        repo: app(),
+        pr_number: 7,
+        head_sha: "sha-7".to_owned(),
+        workflow_name: "Mutation testing".to_owned(),
+        failing_since_epoch_secs: 100,
+        starts_at: 1_300,
+    };
+
+    // Execute
+    let waiting = line(&DaemonEvent::RepairWaiting { repair: &repair });
+
+    // Assert
+    assert_eq!(waiting, "PR 7 CI repair: waits until <1300> (Mutation testing failing since <100>) [app]");
 }
 
 #[test]
@@ -581,11 +631,12 @@ fn a_spec_review_reads_as_its_outcome_and_the_reason_given() {
     );
 }
 
-/// A ledger that names one agent, and keeps changes unless it is broken.
+/// A ledger that names one agent, and keeps changes and usage limits unless it is broken.
 #[derive(Default)]
 struct Ledger {
     broken: bool,
     changes: RefCell<Vec<Change>>,
+    limits: RefCell<Vec<UsageLimitObservation>>,
 }
 
 impl Ledger {
@@ -600,8 +651,26 @@ impl Ledger {
 }
 
 impl StateStore for Ledger {
-    fn observe_agents(&self, _agents: &[AgentObservation], _at: u64) -> Result<Vec<Change>> {
+    fn observe_agents(
+        &self,
+        _agents: &[AgentObservation],
+        _finished: &[FinishedTerminal],
+        _at: u64,
+    ) -> Result<Vec<Change>> {
         Ok(Vec::new())
+    }
+
+    fn open_run_terminals(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn observe_steps(&self, _repo: &RepoId, _steps: &[StepObservation], _at: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn record_usage_limit(&self, limit: &UsageLimitObservation, _at: u64) -> Result<()> {
+        self.limits.borrow_mut().push(limit.clone());
+        Ok(())
     }
 
     fn record_run_start(&self, agent: &AgentObservation, _at: u64) -> Result<Change> {
@@ -684,8 +753,7 @@ impl StructuredLog for Records {
 
 impl Records {
     fn lines(&self) -> Vec<(String, String)> {
-        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.0.borrow().iter().map(|record| (record.verb.clone(), words(&record.text))).collect()
+        self.0.borrow().iter().map(|record| (record.verb.clone(), one_line(&record.text))).collect()
     }
 }
 

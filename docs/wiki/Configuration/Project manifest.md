@@ -6,6 +6,10 @@ tags: [egregore/configuration]
 
 Each managed repository provides `.agents/egregore.toml` alongside `.agents/guardrails`, `.agents/protected`, and `.agents/classifiers/{issues,review}/*.yml`, and optionally `.agents/lints/*.yml`.
 
+A key the manifest leaves out comes from [[Machine config#Defaults for every project|the machine config's `[defaults]`]], and then from Egregore. Review triage in CI reads the manifest alone.
+
+`[review] runs` names where review triage runs. See [[triage review#Where it runs]] for the value a project gets when its manifest leaves the key out.
+
 ```toml
 default_branch = "master"
 verify_cmd = ["cargo", "xtask"]
@@ -41,13 +45,14 @@ assignee = ["@daemon", "@maintainer", "@none"] # the default
 # exclude_labels = ["blocked"]
 # status = ["Todo"]
 # project = "Factory"          # a Linear project name, or a GitHub Projects board as OWNER/NUMBER
-# priority = ["p0", "p1"]
+# priority = ["p0", "p1"]     # names from [labels] priority, or on Linear "Urgent", "High", "Medium", or "Low"
 # creator = "alice"
 # raw = 'milestone:"v2"'      # GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON
 # unfiltered = true            # every issue the tracker lists, apart from assignee
 
 [classifier]
-# Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose.
+# Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose: its
+# [defaults.classifier] backend, then its [decision].default.
 backend = "jev" # "jev" | "harness" | "local" | "none"
 model = "jev-1.14.0"
 # When backend = "harness":
@@ -55,20 +60,34 @@ model = "jev-1.14.0"
 # samples = 3
 
 [review]
+# Optional. Where review triage runs: in the "daemon" on this machine, or in a "ci" workflow of the repository. Without
+# it, a project that has the review workflow uses "ci". Any other project uses the machine's default, then "daemon".
+runs = "daemon"
 max_diff_lines = 500 # 0 turns the size hold off; generated files and size_exclude paths do not count
 # Optional. Paths whose lines max_diff_lines does not count. A list replaces the default, and [] counts every file.
 # size_exclude = ["**/tests/", "crates/integration/", "**/*_test.rs", "**/tests.rs", "**/*.md"]
 min_probability = 0.8
 auto_merge = "squash" # how the daemon merges passing pull requests: "off" | "merge" | "squash" | "rebase"
-# Optional. Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine
-# runs an aeon. The aeon checks that they ran.
-passes = ["/simplify", "/code-review medium"]
-# Optional. Priorities and labels whose issues get /code-review xhigh in place of the level passes names.
+# Optional. Whether an implementing agent reviews its own change before it opens a pull request.
+self = true
+# Optional. Priorities and labels whose issues get /code-review xhigh in Claude Code, in place of the level its steps name.
+# Defaults to the project's highest priority.
 thorough_priorities = ["p0"]
 
+# Optional. The self-review steps of each harness, in order: slash commands, or instructions in words. A harness you
+# leave out keeps its default, and an empty list turns self-review off for that harness. An aeon checks the steps.
+[review.passes]
+claude = ["/simplify", "/code-review medium"]
+antigravity = ["Remove duplicated and unneeded code from the change.", "Review the change for bugs."]
+pi = ["Remove duplicated and unneeded code from the change.", "Review the change for bugs."]
+
 [lint]
-# Optional. Validated like [review].min_probability, defaulting to 0.8 whatever [review] says.
-min_probability = 0.8
+# Optional. What a lint does at each confidence, from the highest at_least down to 0. The default is shown.
+thresholds = [{ at_least = 0.8, result = "pass" }, { at_least = 0, result = "fail" }] # "pass" | "warn" | "hold" | "fail"
+# Optional. Paths no lint judges.
+exclude = []
+# Optional. Where lints run: "before" a pull request opens, in "ci", or "both".
+run = "both"
 # Optional. Model that judges the lints when the project's own cannot be built or fails a call.
 fallback = "none" # "none" (the default) | "local" (the machine's [decision].default)
 
@@ -83,6 +102,9 @@ shared_target_dir = true
 enabled = false
 # Optional. Retained for backwards compatibility with older configs; specs now live in egregore.db.
 dir = ".agents/specs"
+# Optional. Who approves each spec: "aeon", "operator", or "both" (the aeon first, then the operator). Without an [aeon]
+# table in the machine config, the operator approves every spec.
+approval = "aeon"
 
 [ci]
 # Optional. Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
@@ -106,13 +128,24 @@ environment = "Triage"
 on_fail = "move_and_comment"
 
 [snags]
-# Where `egregore snag` files issues for snags met in this repository.
+# Where `egregore snag` files snags about this project.
 target = "tracker" # "tracker" (this repository's own tracker, the default) | "ledger" (local only) | "github" | "linear"
 # When target = "github":
 # repo = "owner/repo"
 # When target = "linear" (project is optional and names a project by its Linear name):
 # team_key = "ENG"
 # project = "Tech Debt"
+# Optional. The priority of each kind of snag, by its name in the list of the place that the snag goes to. The defaults
+# are the second and the third priority, or the last one of a shorter list. See [[Self-repair loops#Priority]].
+# repair_priority = "p1"
+# improvement_priority = "p2"
+
+[labels]
+# Optional. The project's priorities, highest first, in a list of any length. Refused when tracker.kind = "linear",
+# where the project uses Linear's own. See [[Labels#Priorities]].
+priority = ["p0", "p1", "p2", "p3"]
+# Optional. Marks an issue that the default branch already solves.
+duplicate = "duplicate"
 
 [agents.implementation]
 # Optional, one table per role (spec, implementation, aeon): what an agent in the role receives on top of the
@@ -123,6 +156,8 @@ skills = ["skills/truesight"]
 ```
 
 `[tracker] project`, `[tracker] assignee`, and `[spec] destination` were removed. A manifest that sets `[tracker] project` or `[tracker] assignee` fails to load and names `[pickup] project` or `[pickup] assignee`. A manifest that sets `[spec] destination` fails to load and notes that specs live only in the issue's worktree. `egregore config migrate` rewrites each of them.
+
+`[labels] priority_0` to `priority_3` were removed too. A manifest that sets one fails to load and names `[labels] priority`. So does a manifest on Linear that names `p0` to `p3` in `[pickup] priority` or `[review] thorough_priorities`. `egregore config migrate` rewrites both.
 
 A path under `[agents.<role>]` that starts with `~/` or `/` fails to load. The error names the path and its key. `egregore config migrate` moves the path to `[agents.<role>]` in the machine config.
 
@@ -154,6 +189,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.<name>.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
 | `agents.<name>.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
 | `agents.<name>.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
+| `agents.<name>.model_attribution` | boolean |  | Allows the agent's commits and pull request descriptions to carry model attribution, such as a `Co-Authored-By` trailer naming a model. Off by default. |
 | `agents.<name>.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
 | `agents.<name>.pi` | table |  | Extensions only pi loads. |
 | `agents.<name>.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
@@ -161,7 +197,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.<name>.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `ci` | table |  | When and how often the daemon repairs failed CI. |
 | `ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
-| `ci.repair_delay_minutes` | integer | `10` | Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair. |
+| `ci.repair_delay_minutes` | integer | `10` | Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon hands it to an agent to repair. |
 | `classifier` | table |  | The classifier that triages issues and pull requests. |
 | `classifier.backend` | string |  | Which classifier runs. Naming one beats the machine's `[decision] default`. Allowed: `jev`, `harness`, `none`, `local`. |
 | `classifier.command` | list of strings |  | Harness command the `harness` backend runs. |
@@ -174,39 +210,52 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `graph` | table |  | What the dependency graph from `egregore graph` shows. |
 | `graph.finished` | boolean | `false` | Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come. |
 | `guard_cmd` | list of strings |  | Fast check the `guard` hook runs before each agent edit. |
-| `labels` | table |  | The names the project gives the priority and duplicate labels. |
+| `labels` | table |  | The project's priorities, and the name of its duplicate label. |
 | `labels.duplicate` | string |  | Label marking an issue the default branch already solves. Defaults to `duplicate`. |
-| `labels.priority_0` | string |  | Label for the highest priority. Defaults to `p0`. |
-| `labels.priority_1` | string |  | Label for the second priority. Defaults to `p1`. |
-| `labels.priority_2` | string |  | Label for the third priority. Defaults to `p2`. |
-| `labels.priority_3` | string |  | Label for the lowest priority. Defaults to `p3`. |
+| `labels.priority` | list of strings |  | The project's priorities, highest first, each the name of a label. Defaults to `p0`, `p1`, `p2`, and `p3`. A project on Linear uses Linear's `Urgent`, `High`, `Medium`, and `Low`, and may not set the key. |
 | `lint` | table |  | How the decision model judges `.agents/lints/`. |
-| `lint.fallback` | string | `"none"` | Model that judges the lints when the project's own cannot be built or fails a call. Allowed: `none`, `local`. |
-| `lint.min_probability` | float | `0.8` | Lowest decision model probability a lint verdict needs. |
+| `lint.backend` | string |  | Which classifier judges the lints. Without it, `[classifier]` judges them. Allowed: `jev`, `harness`, `none`, `local`. |
+| `lint.command` | list of strings |  | Harness command the lints' `harness` backend runs. |
+| `lint.exclude` | list of strings | `[]` | Path patterns, in `.agents/guardrails` syntax, that no lint judges. |
+| `lint.fallback` | string | `"none"` | Model that judges the lints when their judge cannot be built or fails a call. Allowed: `none`, `local`. |
+| `lint.model` | string |  | Model the lints' backend runs. |
+| `lint.run` | string | `"both"` | Where lints run: `before` a pull request opens, in `ci`, or `both`. Allowed: `both`, `before`, `ci`. |
+| `lint.samples` | integer |  | Votes the lints' `harness` backend takes per question. |
+| `lint.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"fail"}]` | What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them. |
+| `lint.thresholds[].at_least` | float |  | Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1. |
+| `lint.thresholds[].result` | string |  | What a lint does with a change. Later variants are worse. Allowed: `pass`, `warn`, `hold`, `fail`. |
 | `pickup` | table |  | Which issues the daemon may pick up. `egregore daemon run` refuses a project without it. |
 | `pickup.assignee` | list of strings | `["@daemon","@maintainer","@none"]` | Assignees an issue may have: `@daemon` (the credentials' user), `@maintainer`, `@none`, or a login. |
 | `pickup.creator` | string |  | Login of the issue's author. |
 | `pickup.exclude_labels` | list of strings |  | Labels that keep an issue out. |
 | `pickup.labels` | list of strings |  | Labels an issue must all carry. |
-| `pickup.priority` | list of strings |  | Priorities an issue may have, such as `p0`. |
+| `pickup.priority` | list of strings |  | Priorities an issue may have, by their names in `labels.priority`, such as `p0`. On Linear, `Urgent`, `High`, `Medium`, or `Low`. |
 | `pickup.project` | string |  | A Linear project name, or a GitHub Projects board as `OWNER/NUMBER`. |
 | `pickup.raw` | string |  | GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON. |
 | `pickup.status` | list of strings |  | Tracker statuses an issue may be in. |
 | `pickup.unfiltered` | boolean |  | Admits every issue the tracker lists, apart from `assignee`. |
-| `review` | table |  | Review triage, merging, and the review passes agents run. |
+| `review` | table |  | Review triage, merging, and the self-review of implementing agents. |
 | `review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
 | `review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |
 | `review.min_probability` | float | `0.8` | Lowest classifier probability review triage accepts. |
-| `review.passes` | list of strings | `["/simplify","/code-review medium"]` | Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon. |
+| `review.passes` | table |  | Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness. |
+| `review.passes.antigravity` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on Antigravity. |
+| `review.passes.claude` | list of strings | `["/simplify","/code-review medium"]` | Self-review steps of an agent on Claude Code. |
+| `review.passes.pi` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on pi. |
+| `review.runs` | string | `"daemon"` | Where review triage runs: in the `daemon` on this machine, or in a `ci` workflow of the repository. A project that has the review workflow and does not set this key uses `ci`, whatever the machine's default is. Allowed: `daemon`, `ci`. |
+| `review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
-| `review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names. |
+| `review.thorough_priorities` | list of strings |  | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority. |
 | `review_rules_cmd` | list of strings |  | Command that review triage runs from the default branch to find diff rules that hold a pull request. It prints one JSON object per line: `{"reason": "...", "findings": ["..."]}`. |
-| `snags` | table |  | Where `egregore snag` files issues met in this repository. |
+| `snags` | table |  | Where `egregore snag` files snags about this project, and at which priorities. |
+| `snags.improvement_priority` | string |  | Priority of an `improvement` snag, by its name in the list of the place it goes to. Defaults to the third priority, or to the last one of a shorter list. |
 | `snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
+| `snags.repair_priority` | string |  | Priority of a `repair` snag, by its name in the list of the place it goes to. Defaults to the second priority, or to the last one of a shorter list. |
 | `snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
 | `snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
 | `snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
 | `spec` | table |  | The spec stage that runs before an implementing agent starts. |
+| `spec.approval` | string | `"aeon"` | Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec. Allowed: `aeon`, `operator`, `both`. |
 | `spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
 | `spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
 | `tracker` | table |  | Where the repository's issues live, and the Linear states. |

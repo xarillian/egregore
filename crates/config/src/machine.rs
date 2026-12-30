@@ -8,10 +8,13 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use egregore_contracts::KeepAwake;
 use egregore_contracts::ids::RepoId;
 use egregore_contracts::xdg::xdg_path;
 
 use crate::aeon::{AeonConfig, InterfaceConfig};
+use crate::config::ManifestDefaults;
+use crate::context_limit::validate_context_limits;
 use crate::decision::DecisionConfig;
 use crate::environment::{AgentsConfig, require_machine_paths};
 use crate::error::{Error, Result};
@@ -20,7 +23,9 @@ use crate::migration::{ConfigFile, reject_removed};
 use crate::notify::NotifyConfig;
 use crate::persistent::ArchonConfig;
 use crate::roles::{RoleSlotEntry, require_known_role, validate_role_slots};
+use crate::share::{CpuShare, MemoryShare};
 use crate::strata::{StrataModel, validate_entries};
+use crate::undo::UndoTime;
 
 /// Stall window for a harness whose `[harnesses.<name>]` table sets no `stall_minutes`.
 pub const DEFAULT_STALL_MINUTES: u64 = 30;
@@ -95,6 +100,8 @@ pub struct HarnessPoolEntry {
     pub nighttime_slots: usize,
     pub default_model: String,
     pub default_effort: String,
+    /// Context tokens every agent on this harness is limited to, unless its role entry or archon sets its own.
+    pub context_limit: Option<u64>,
     /// Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it.
     pub stall_minutes: u64,
 }
@@ -113,6 +120,10 @@ pub(crate) struct HarnessFields {
     /// Reasoning effort a role pool entry on this harness runs at when it names none.
     #[serde(default)]
     default_effort: String,
+    /// Context tokens at which an agent on this harness compacts, or an archon on it hands off to a new session.
+    /// Without it, 400,000. `claude` takes 100,000 or more and the other harnesses 50,000 or more, up to 1,000,000
+    /// and the model's context window.
+    context_limit: Option<u64>,
     /// Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it.
     #[serde(default = "default_stall_minutes")]
     stall_minutes: u64,
@@ -128,6 +139,7 @@ impl Keyed for HarnessPoolEntry {
             nighttime_slots: fields.nighttime_slots,
             default_model: fields.default_model,
             default_effort: fields.default_effort,
+            context_limit: fields.context_limit,
             stall_minutes: fields.stall_minutes,
         }
     }
@@ -224,7 +236,7 @@ pub enum Identity {
 }
 
 /// Daemon configuration parsed from `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DaemonConfig {
     /// Repositories that `egregore run` manages, one table per `owner/repo`.
@@ -242,12 +254,27 @@ pub struct DaemonConfig {
     /// The daytime window, in which harnesses use their daytime slots.
     #[serde(default)]
     pub schedule: ScheduleConfig,
+    /// CPU rate limit: the part of all cores that every agent and everything it starts may use together. It applies on
+    /// Linux, where agents run in the systemd slice `egregore-agents.slice`.
+    #[serde(default)]
+    pub cpu_share: CpuShare,
+    /// Memory rate limit: the part of the physical memory that every agent and everything it starts may use together.
+    /// At the limit, the kernel stops a process, and no agent starts until memory is free. It applies on Linux.
+    #[serde(default)]
+    pub memory_share: MemoryShare,
     /// Seconds between daemon passes.
     #[serde(default = "default_poll_interval_secs")]
     pub poll_interval_secs: u64,
+    /// Seconds the daemon holds a reply, an answer, or Play from the window before it applies it, so that the operator
+    /// can undo it. Pause and Stop from the window apply at once, and can be undone for as long.
+    #[serde(default)]
+    pub undo_secs: UndoTime,
     /// Minutes the daemon avoids a harness after a rate limit that names no reset time.
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,
+    /// What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen.
+    #[serde(default)]
+    pub keep_awake: KeepAwake,
     /// The morning digest email.
     #[serde(default)]
     pub digest: DigestConfig,
@@ -278,6 +305,11 @@ pub struct DaemonConfig {
     /// Paths and servers on this machine that each role receives in every project, under the manifest's tables.
     #[serde(default)]
     pub agents: AgentsConfig,
+    /// Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review
+    /// triage in CI never reads them.
+    #[serde(default)]
+    #[schemars(schema_with = "crate::config::defaults_schema")]
+    pub defaults: ManifestDefaults,
     /// What the sandbox every servitor runs in keeps read-only in every repository.
     #[serde(default)]
     pub sandbox: crate::sandbox::SandboxConfig,
@@ -365,7 +397,9 @@ impl DaemonConfig {
         }
         validate_entries(&config.strata)?;
         validate_role_slots(&config)?;
+        validate_context_limits(&config)?;
         config.sandbox.validate()?;
+        config.defaults.validate()?;
         Ok(config)
     }
 
@@ -384,6 +418,27 @@ impl DaemonConfig {
     #[must_use]
     pub fn stall_minutes(&self, harness: &str) -> u64 {
         self.harnesses.iter().find(|pool| pool.name == harness).map_or(DEFAULT_STALL_MINUTES, |pool| pool.stall_minutes)
+    }
+
+    /// Returns the project whose `owner/repo` is `name`, in any ASCII case.
+    #[must_use]
+    pub fn project(&self, name: &str) -> Option<&ProjectEntry> {
+        self.projects.iter().find(|project| project.repo.eq_ignore_ascii_case(name))
+    }
+
+    /// Returns the project that [`Self::project`] finds, or an error that lists the known projects.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if no project has this name.
+    pub fn known_project(&self, name: &str) -> Result<&ProjectEntry> {
+        self.project(name).ok_or_else(|| {
+            if self.projects.is_empty() {
+                return Error::Config(format!("unknown project `{name}`; the machine config lists no projects"));
+            }
+            let known: Vec<&str> = self.projects.iter().map(|project| project.repo.as_str()).collect();
+            Error::Config(format!("unknown project `{name}`; known projects: {}", known.join(", ")))
+        })
     }
 
     /// Returns the default XDG config path (`~/.config/egregore/config.toml`).
@@ -440,5 +495,53 @@ mod properties {
             // Assert
             prop_assert_eq!(daytime, expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_contracts::KeepAwake;
+
+    use super::DaemonConfig;
+
+    #[test]
+    fn keep_awake_reads_each_value_defaults_to_computer_and_refuses_others() {
+        // Setup
+        let configs =
+            ["", "keep_awake = \"off\"", "keep_awake = \"computer\"", "keep_awake = \"screen\"", "keep_awake = \"on\""];
+
+        // Execute
+        let read = configs.map(|config| DaemonConfig::parse(config).map(|parsed| parsed.keep_awake).ok());
+
+        // Assert
+        let expected =
+            [Some(KeepAwake::Computer), Some(KeepAwake::Off), Some(KeepAwake::Computer), Some(KeepAwake::Screen), None];
+        assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn a_project_is_found_by_its_name_in_any_case() {
+        // Setup
+        let config = DaemonConfig::parse("[projects.\"acme/app\"]\npath = \"/app\"\n").expect("config");
+
+        // Execute
+        let found = ["acme/app", "Acme/APP", "acme/ap"].map(|name| config.project(name).map(|entry| &*entry.repo));
+
+        // Assert
+        assert_eq!(found, [Some("acme/app"), Some("acme/app"), None]);
+    }
+
+    #[test]
+    fn an_unknown_project_fails_and_lists_every_known_one() {
+        // Setup
+        let two = "[projects.\"acme/app\"]\npath = \"/app\"\n[projects.\"acme/site\"]\npath = \"/site\"\n";
+        let configs = [two, ""].map(|toml| DaemonConfig::parse(toml).expect("config"));
+
+        // Execute
+        let refused = configs.each_ref().map(|config| config.known_project("app").expect_err("unknown").to_string());
+
+        // Assert
+        assert!(refused[0].ends_with("unknown project `app`; known projects: acme/app, acme/site"), "{}", refused[0]);
+        assert!(refused[1].ends_with("unknown project `app`; the machine config lists no projects"), "{}", refused[1]);
     }
 }

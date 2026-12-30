@@ -1,14 +1,16 @@
 use serde::Deserialize;
 
 use egregore_factory_rules::daemon::Stage;
-use egregore_factory_rules::error::Result;
+use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 
 use crate::http::encode_path_segment;
 use egregore_factory_rules::ports::{
-    CodeLocation, CommentKind, CommentTarget, CommitStatus, Mergeability, PrReview, PullRequestOrigin, StatusVerdict,
+    CodeLocation, CommentKind, CommentTarget, CommitStatus, FinishedRun, Mergeability, PrReview, PullRequestOrigin,
+    RunOutcome, StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
+use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 /// Merge request or issue that GitLab notes sit on, by IID.
 #[derive(Debug, Clone, Copy)]
@@ -150,11 +152,6 @@ pub(super) struct GitLabClosedIssue {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct GitLabCreatedIssue {
-    pub(super) iid: u64,
-}
-
-#[derive(Debug, Deserialize)]
 pub(super) struct GitLabNote {
     pub(super) id: u64,
     pub(super) body: String,
@@ -241,6 +238,11 @@ pub(super) struct GitLabReferences {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct GitLabIssueIid {
+    pub(super) iid: u64,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct GitLabDiffRefs {
     pub(super) base_sha: Option<String>,
     pub(super) head_sha: Option<String>,
@@ -265,12 +267,8 @@ pub(super) struct GitLabMergeRequest {
 }
 
 impl GitLabMergeRequest {
-    /// Treats a merge request without both project IDs as coming from a fork, so it still needs the review label.
     pub(super) fn origin(&self) -> PullRequestOrigin {
-        match (self.source_project_id, self.target_project_id) {
-            (Some(source), Some(target)) if source == target => PullRequestOrigin::SameRepository,
-            _ => PullRequestOrigin::Fork,
-        }
+        PullRequestOrigin::of_repositories(self.source_project_id, self.target_project_id)
     }
 }
 
@@ -307,6 +305,8 @@ pub(super) struct GitLabOpenMr {
     pub(super) merge_status: Option<String>,
     #[serde(default)]
     pub(super) detailed_merge_status: Option<String>,
+    pub(super) source_project_id: Option<u64>,
+    pub(super) target_project_id: Option<u64>,
 }
 
 impl GitLabOpenMr {
@@ -366,6 +366,7 @@ pub(super) struct GitLabCommitId {
 #[derive(Debug, Deserialize)]
 pub(super) struct GitLabUpdatedMr {
     pub(super) iid: u64,
+    pub(super) title: String,
     pub(super) state: String,
     pub(super) source_branch: String,
     #[serde(default)]
@@ -383,12 +384,18 @@ pub(super) struct GitLabCommitStatus {
     #[serde(default)]
     pub(super) name: String,
     pub(super) status: String,
+    #[serde(default)]
+    pub(super) allow_failure: bool,
     pub(super) description: Option<String>,
     pub(super) target_url: Option<String>,
     pub(super) created_at: String,
 }
 
 impl GitLabCommitStatus {
+    pub(super) fn fails_its_pipeline(&self) -> bool {
+        !self.allow_failure && matches!(self.status.as_str(), "failed" | "canceled")
+    }
+
     pub(super) fn into_commit_status(self) -> Result<CommitStatus> {
         let created_at_epoch_secs =
             crate::http::forge_epoch_secs(&format_args!("status {}", self.id), &self.created_at)?;
@@ -396,7 +403,7 @@ impl GitLabCommitStatus {
             verdict: StatusVerdict {
                 state: self.status,
                 description: self.description.unwrap_or_default(),
-                creator: None,
+                source: StatusSource::Forge(None),
             },
             target_url: self.target_url.unwrap_or_default(),
             created_at_epoch_secs,
@@ -442,10 +449,68 @@ pub(super) struct GitLabLabelEvent {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GitLabPipeline {
+    pub(super) id: u64,
+    pub(super) sha: Option<String>,
     pub(super) status: String,
     pub(super) web_url: String,
     pub(super) created_at: String,
     pub(super) updated_at: Option<String>,
+}
+
+impl GitLabPipeline {
+    /// Returns whether the pipeline passed or failed, and `None` when it ended another way or still runs.
+    pub(super) fn outcome(&self) -> Option<RunOutcome> {
+        match self.status.as_str() {
+            "success" => Some(RunOutcome::Passed),
+            "failed" => Some(RunOutcome::Failed),
+            _ => None,
+        }
+    }
+
+    /// Returns the pipeline's [`Self::outcome`], counting it as passed when a `Review triage` status is all that failed
+    /// it. `jobs` are the pipeline's own, among which GitLab lists the statuses posted on the pipeline.
+    pub(super) fn outcome_without_hold(&self, jobs: &[GitLabCommitStatus]) -> Option<RunOutcome> {
+        let mut failed = jobs.iter().filter(|job| job.fails_its_pipeline()).peekable();
+        let only_the_hold_failed = failed.peek().is_some() && failed.all(|job| job.name == REVIEW_TRIAGE);
+        if only_the_hold_failed { self.outcome().map(|_| RunOutcome::Passed) } else { self.outcome() }
+    }
+
+    /// Returns whether the pipeline passed, failed, or was cancelled. One in `canceling` counts, since it can only end
+    /// cancelled.
+    pub(super) fn has_ended(&self) -> bool {
+        matches!(self.status.as_str(), "success" | "failed" | "canceled" | "canceling")
+    }
+
+    /// Returns whether the pipeline can still end on its own. One that waits for a person, such as in `manual`, does not
+    /// count.
+    pub(super) fn is_active(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "created" | "waiting_for_resource" | "preparing" | "waiting_for_callback" | "pending" | "running"
+        )
+    }
+
+    /// Returns when the pipeline last changed, which is when it ended for one that ended.
+    pub(super) fn finished_at_epoch_secs(&self) -> Result<u64> {
+        self.epoch_secs(self.updated_at.as_deref().unwrap_or(&self.created_at))
+    }
+
+    pub(super) fn commit(&self) -> Result<&str> {
+        self.sha.as_deref().ok_or_else(|| Error::Forge(format!("pipeline {} names no commit", self.web_url)))
+    }
+
+    pub(super) fn finished_run(&self, sha: &str, outcome: RunOutcome) -> Result<FinishedRun> {
+        Ok(FinishedRun {
+            outcome,
+            head_sha: sha.to_owned(),
+            started_at_epoch_secs: self.epoch_secs(&self.created_at)?,
+            finished_at_epoch_secs: self.finished_at_epoch_secs()?,
+        })
+    }
+
+    fn epoch_secs(&self, at: &str) -> Result<u64> {
+        crate::http::forge_epoch_secs(&format_args!("pipeline {}", self.web_url), at)
+    }
 }
 
 #[derive(Debug, Deserialize)]

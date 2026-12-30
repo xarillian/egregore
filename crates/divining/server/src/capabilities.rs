@@ -1,31 +1,35 @@
 //! Attenuated Cap'n Proto capability implementations for the `divining` subsystem.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::Path;
 
 use capnp::capability::Rc;
 use egregore_contracts::common_capnp::thread_id;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::factory_capnp::issue_desk;
+use egregore_contracts::factory_capnp::{issue_desk, snag_desk, usage_desk};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
-use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq};
+use egregore_contracts::wire::{
+    list_len, read_cursor, read_seq, read_texts, read_thread_id, text_str, write_list, write_seq,
+};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
+use egregore_divining_domain::wire::{
+    from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, read_board_scope, read_new_engagement,
+    read_new_spec, read_new_thread_request, write_board, write_detail, write_event, write_held_answer, write_message,
+    write_question, write_spec, write_summary, write_verdict,
+};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, NewQuestion, NewReply, NewThread, NewVerdict,
-    ProposalDecision, ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
+    AttachmentId, AttachmentPayload, AttachmentVerdict, AuthorRole, HeldAction, NewQuestion, NewReply, NewThread,
+    NewVerdict, ReactionTarget, ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
+use egregore_divining_rank::wire::write_ranked;
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
 
-use crate::wire::{
-    from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, list_len, read_board_scope,
-    read_new_engagement, read_new_spec, read_new_thread_request, read_texts, text_str, write_board, write_detail,
-    write_event, write_list, write_message, write_proposal, write_question, write_ranked, write_spec, write_summary,
-    write_verdict,
-};
+use crate::held::HeldAnswers;
 use crate::worker::StoreHandle;
 
 /// Controls whether a `BoardPoster` capability may submit verdicts.
@@ -59,10 +63,10 @@ impl ThreadScope {
     }
 }
 
-/// Builds an unrestricted `DiviningService` client backed by `handle`.
+/// Builds an unrestricted `DiviningService` client backed by `handle`, which holds in `held` what the operator can undo.
 #[must_use]
-pub fn service_client(handle: StoreHandle) -> dc::divining_service::Client {
-    capnp_rpc::new_client(DiviningServiceServer { handle })
+pub fn service_client(handle: StoreHandle, held: HeldAnswers) -> dc::divining_service::Client {
+    capnp_rpc::new_client(DiviningServiceServer { handle, held })
 }
 
 /// Builds an attenuated `BoardPoster` capability pinned to optional `agent_id` and `board_scope`.
@@ -108,10 +112,10 @@ pub fn thread_subscription_client(handle: StoreHandle, scope: ThreadScope) -> dc
     capnp_rpc::new_client(ThreadSubscriptionServer { handle, scope })
 }
 
-/// Builds a `FeedViewer` capability backed by `handle`.
+/// Builds a `FeedViewer` capability backed by `handle` and `held`.
 #[must_use]
-pub fn feed_viewer_client(handle: StoreHandle) -> dc::feed_viewer::Client {
-    capnp_rpc::new_client(FeedViewerServer { handle })
+pub fn feed_viewer_client(handle: StoreHandle, held: HeldAnswers) -> dc::feed_viewer::Client {
+    capnp_rpc::new_client(FeedViewerServer { handle, held })
 }
 
 /// Binds an owner-only Unix domain socket at `socket_path` serving `DiviningService`.
@@ -119,13 +123,17 @@ pub fn feed_viewer_client(handle: StoreHandle) -> dc::feed_viewer::Client {
 /// # Errors
 ///
 /// Returns [`Error::Config`] or [`Error::Io`] if binding the private listener fails.
-pub fn spawn_divining_uds_server(socket_path: &Path, handle: StoreHandle) -> Result<UdsServerHandle> {
+pub fn spawn_divining_uds_server(
+    socket_path: &Path,
+    handle: StoreHandle,
+    held: HeldAnswers,
+) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone()).client))
+    Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone(), held.clone()).client))
 }
 
 /// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` that `identity` may use, with
-/// `issue_desk` when the agent has one. Every capability it does not hold is refused.
+/// `desks`. Every capability it does not hold is refused.
 ///
 /// # Errors
 ///
@@ -134,17 +142,38 @@ pub fn spawn_agent_uds_server(
     socket_path: &Path,
     handle: StoreHandle,
     identity: BoardIdentity,
-    issue_desk: Option<issue_desk::Client>,
+    desks: AgentDesks,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
     Ok(spawn_uds_server(listener, move |_peer| {
         let service: dc::divining_service::Client = capnp_rpc::new_client(AgentServiceServer {
             handle: handle.clone(),
             identity: identity.clone(),
-            issue_desk: issue_desk.clone(),
+            desks: desks.clone(),
         });
         service.client
     }))
+}
+
+/// The desks that an agent socket grants beside the board. The socket refuses a missing one.
+#[derive(Clone, Default)]
+pub struct AgentDesks {
+    /// Runs the issue commands of a servitor.
+    pub issue: Option<issue_desk::Client>,
+    /// Takes the limits that the agent's harness shows.
+    pub usage: Option<usage_desk::Client>,
+    /// Records and files the snags of the agent.
+    pub snag: Option<snag_desk::Client>,
+}
+
+impl fmt::Debug for AgentDesks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentDesks")
+            .field("issue", &self.issue.is_some())
+            .field("usage", &self.usage.is_some())
+            .field("snag", &self.snag.is_some())
+            .finish()
+    }
 }
 
 /// Who an agent socket speaks for: every post and reply through it carries this name and role.
@@ -157,6 +186,18 @@ pub struct BoardIdentity {
 }
 
 impl BoardIdentity {
+    /// Returns the name that the agent posts under.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns whether the daemon launched the agent for one piece of work.
+    #[must_use]
+    pub fn is_servitor(&self) -> bool {
+        self.role == AuthorRole::Servitor
+    }
+
     /// Returns a servitor's identity, which can ask for approvals, question the aeon, and see only what it started. Its
     /// spec goes through `IssueDesk`, which checks the issue it was launched for.
     #[must_use]
@@ -195,12 +236,11 @@ impl BoardIdentity {
 }
 
 /// The `DiviningService` behind an agent's own socket. It acts only as its identity, and a servitor reads only what it
-/// started. It grants none of the operator's capabilities, so an agent cannot record engagement or resolve weight
-/// proposals.
+/// started. It grants none of the operator's capabilities, so an agent cannot record engagement.
 struct AgentServiceServer {
     handle: StoreHandle,
     identity: BoardIdentity,
-    issue_desk: Option<issue_desk::Client>,
+    desks: AgentDesks,
 }
 
 impl AgentServiceServer {
@@ -264,7 +304,7 @@ impl dc::divining_service::Server for AgentServiceServer {
         _params: dc::divining_service::IssueDeskParams,
         mut results: dc::divining_service::IssueDeskResults,
     ) -> capnp::Result<()> {
-        let desk = self.issue_desk.clone().ok_or_else(|| {
+        let desk = self.desks.issue.clone().ok_or_else(|| {
             capnp::Error::failed(format!(
                 "only a servitor's socket grants IssueDesk, for the issue the servitor was launched for. Outside the \
                  sandbox, run the command without the socket: `env -u {BOARD_SOCKET_ENV} egregore ...`"
@@ -273,10 +313,29 @@ impl dc::divining_service::Server for AgentServiceServer {
         results.get().set_desk(desk);
         Ok(())
     }
+
+    async fn usage_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::UsageDeskParams,
+        mut results: dc::divining_service::UsageDeskResults,
+    ) -> capnp::Result<()> {
+        results.get().set_desk(self.desks.usage.clone().ok_or_else(|| Self::refuse("UsageDesk"))?);
+        Ok(())
+    }
+
+    async fn snag_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::SnagDeskParams,
+        mut results: dc::divining_service::SnagDeskResults,
+    ) -> capnp::Result<()> {
+        results.get().set_desk(self.desks.snag.clone().ok_or_else(|| Self::refuse("SnagDesk"))?);
+        Ok(())
+    }
 }
 
 struct DiviningServiceServer {
     handle: StoreHandle,
+    held: HeldAnswers,
 }
 
 impl dc::divining_service::Server for DiviningServiceServer {
@@ -349,7 +408,7 @@ impl dc::divining_service::Server for DiviningServiceServer {
         _params: dc::divining_service::FeedViewerParams,
         mut results: dc::divining_service::FeedViewerResults,
     ) -> capnp::Result<()> {
-        results.get().set_viewer(feed_viewer_client(self.handle.clone()));
+        results.get().set_viewer(feed_viewer_client(self.handle.clone(), self.held.clone()));
         Ok(())
     }
 }
@@ -602,7 +661,7 @@ impl dc::question_desk::Server for QuestionDeskServer {
         if let Some(agent) = self.identity.as_ref().and_then(BoardIdentity::only_from) {
             questions.retain(|question| question.agent == agent);
         }
-        write_list(results.get().init_questions(list_len(&questions)), &questions, write_question);
+        write_list(results.get().init_questions(list_len(questions.len())), &questions, write_question);
         Ok(())
     }
 }
@@ -629,7 +688,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
         let mut ranked = ranked_feed(&self.handle, p.get_board_id()?, filter, p.get_now_epoch_secs()).await?;
         ranked.retain(|thread| self.shows(&thread.summary));
-        write_list(results.get().init_threads(list_len(&ranked)), &ranked, write_ranked);
+        write_list(results.get().init_threads(list_len(ranked.len())), &ranked, write_ranked);
         Ok(())
     }
 
@@ -639,7 +698,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         mut results: dc::board_reader::ListBoardsResults,
     ) -> capnp::Result<()> {
         let boards = self.handle.list_boards().await?;
-        write_list(results.get().init_boards(list_len(&boards)), &boards, write_board);
+        write_list(results.get().init_boards(list_len(boards.len())), &boards, write_board);
         Ok(())
     }
 
@@ -653,7 +712,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
         let mut threads = self.handle.list_threads(board_id, filter).await?;
         threads.retain(|thread| self.shows(thread));
-        write_list(results.get().init_threads(list_len(&threads)), &threads, write_summary);
+        write_list(results.get().init_threads(list_len(threads.len())), &threads, write_summary);
         Ok(())
     }
 
@@ -687,7 +746,7 @@ impl dc::board_reader::Server for BoardReaderServer {
         if p.get_limit() > 0 {
             threads.truncate(usize::try_from(p.get_limit()).unwrap_or(usize::MAX));
         }
-        write_list(results.get().init_threads(list_len(&threads)), &threads, write_summary);
+        write_list(results.get().init_threads(list_len(threads.len())), &threads, write_summary);
         Ok(())
     }
 
@@ -745,7 +804,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
             .into_iter()
             .filter(|ev| self.scope.permits(&ev.thread_id))
             .collect();
-        write_list(results.get().init_events(list_len(&events)), &events, write_event);
+        write_list(results.get().init_events(list_len(events.len())), &events, write_event);
         Ok(())
     }
 
@@ -803,7 +862,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
             .into_iter()
             .filter_map(|(thread_id, verdict)| self.scope.permits(&thread_id).then_some(verdict))
             .collect();
-        write_list(results.get().init_verdicts(list_len(&verdicts)), &verdicts, write_verdict);
+        write_list(results.get().init_verdicts(list_len(verdicts.len())), &verdicts, write_verdict);
         Ok(())
     }
 
@@ -822,6 +881,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
 
 struct FeedViewerServer {
     handle: StoreHandle,
+    held: HeldAnswers,
 }
 
 impl dc::feed_viewer::Server for FeedViewerServer {
@@ -833,7 +893,7 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         let p = params.get()?;
         let filter = if p.get_include_resolved() { ThreadFilter::All } else { ThreadFilter::OpenOnly };
         let ranked = ranked_feed(&self.handle, p.get_board_id()?, filter, p.get_now_epoch_secs()).await?;
-        write_list(results.get().init_threads(list_len(&ranked)), &ranked, write_ranked);
+        write_list(results.get().init_threads(list_len(ranked.len())), &ranked, write_ranked);
         Ok(())
     }
 
@@ -923,6 +983,17 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         Ok(())
     }
 
+    async fn remove_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveReactionParams,
+        _results: dc::feed_viewer::RemoveReactionResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let thread_id = read_thread_id(p.get_thread_id()?)?;
+        self.handle.remove_reaction(thread_id, from_capnp_reaction_kind(p.get_kind()?)).await?;
+        Ok(())
+    }
+
     async fn record_engagement(
         self: Rc<Self>,
         params: dc::feed_viewer::RecordEngagementParams,
@@ -931,31 +1002,6 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         let events = params.get()?.get_events()?.iter().map(read_new_engagement).collect::<Result<_>>()?;
         let last_seq = self.handle.record_engagement(events).await?;
         write_seq(results.get().init_last_seq(), last_seq);
-        Ok(())
-    }
-
-    async fn list_proposals(
-        self: Rc<Self>,
-        _params: dc::feed_viewer::ListProposalsParams,
-        mut results: dc::feed_viewer::ListProposalsResults,
-    ) -> capnp::Result<()> {
-        let proposals = self.handle.list_proposals().await?;
-        write_list(results.get().init_proposals(list_len(&proposals)), &proposals, write_proposal);
-        Ok(())
-    }
-
-    async fn resolve_proposal(
-        self: Rc<Self>,
-        params: dc::feed_viewer::ResolveProposalParams,
-        mut results: dc::feed_viewer::ResolveProposalResults,
-    ) -> capnp::Result<()> {
-        let p = params.get()?;
-        let decision = if p.get_approve() { ProposalDecision::Approve } else { ProposalDecision::Reject };
-        let resolved = self
-            .handle
-            .resolve_proposal(text_str(p.get_proposal_id()?)?.to_owned(), decision, p.get_resolved_at())
-            .await?;
-        write_proposal(results.get().init_proposal(), &resolved);
         Ok(())
     }
 
@@ -990,6 +1036,47 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         let mut res = results.get();
         write_spec(res.reborrow().init_spec(), &spec);
         write_verdict(res.init_resolved(), &resolved);
+        Ok(())
+    }
+
+    async fn hold(
+        self: Rc<Self>,
+        params: dc::feed_viewer::HoldParams,
+        mut results: dc::feed_viewer::HoldResults,
+    ) -> capnp::Result<()> {
+        let action = HeldAction::from_json(text_str(params.get()?.get_action_json()?)?)?;
+        results.get().set_id(self.held.hold(action).await?);
+        Ok(())
+    }
+
+    async fn undo(
+        self: Rc<Self>,
+        params: dc::feed_viewer::UndoParams,
+        _results: dc::feed_viewer::UndoResults,
+    ) -> capnp::Result<()> {
+        self.held.undo(params.get()?.get_id()).await?;
+        Ok(())
+    }
+
+    async fn send_again(
+        self: Rc<Self>,
+        params: dc::feed_viewer::SendAgainParams,
+        _results: dc::feed_viewer::SendAgainResults,
+    ) -> capnp::Result<()> {
+        self.held.send_again(params.get()?.get_id()).await?;
+        Ok(())
+    }
+
+    async fn waiting_answers(
+        self: Rc<Self>,
+        _params: dc::feed_viewer::WaitingAnswersParams,
+        mut results: dc::feed_viewer::WaitingAnswersResults,
+    ) -> capnp::Result<()> {
+        let held = self.held.list().await?;
+        let mut list = results.get().init_answers(list_len(held.len()));
+        for (index, answer) in (0..).zip(&held) {
+            write_held_answer(list.reborrow().get(index), answer)?;
+        }
         Ok(())
     }
 }

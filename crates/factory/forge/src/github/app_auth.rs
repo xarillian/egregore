@@ -14,7 +14,7 @@ use ring::rsa::KeyPair;
 use ring::signature::RSA_PKCS1_SHA256;
 use serde::{Deserialize, Serialize};
 
-use egregore_factory_rules::app_permissions::AppGrant;
+use egregore_factory_rules::app_permissions::{AppGrant, agent_permissions};
 use egregore_factory_rules::daemon::GitHubAppConfig;
 use egregore_factory_rules::error::{Error, Result};
 
@@ -22,6 +22,7 @@ use crate::http::TransportResult as _;
 
 const DEFAULT_API_BASE: &str = "https://api.github.com";
 const CACHE_FILENAME: &str = "github-app-token.json";
+const AGENT_CACHE_FILENAME: &str = "github-app-agent-token.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Refreshes the cached installation token once fewer than five minutes remain before expiry.
 const REFRESH_BUFFER_SECS: u64 = 300;
@@ -35,10 +36,20 @@ const PKCS1_FOOTER: &str = "-----END RSA PRIVATE KEY-----";
 const PKCS8_HEADER: &str = "-----BEGIN PRIVATE KEY-----";
 const PKCS8_FOOTER: &str = "-----END PRIVATE KEY-----";
 
+/// Which permissions a token carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenScope {
+    /// Everything the installation was granted.
+    FullGrant,
+    /// What [`agent_permissions`] leaves of the grant.
+    Agent,
+}
+
 /// Mints, caches, and refreshes GitHub App installation tokens.
 pub struct GitHubAppTokenProvider {
     app_id: u64,
     installation_id: u64,
+    scope: TokenScope,
     api_base: String,
     cache_path: PathBuf,
     key_pair: KeyPair,
@@ -52,6 +63,7 @@ impl fmt::Debug for GitHubAppTokenProvider {
         f.debug_struct("GitHubAppTokenProvider")
             .field("app_id", &self.app_id)
             .field("installation_id", &self.installation_id)
+            .field("scope", &self.scope)
             .field("api_base", &self.api_base)
             .field("cache_path", &self.cache_path)
             .field("key_pair", &"[REDACTED]")
@@ -133,6 +145,7 @@ impl GitHubAppTokenProvider {
         Ok(Self {
             app_id: config.app_id,
             installation_id: config.installation_id,
+            scope: TokenScope::FullGrant,
             api_base: api_base.into().trim_end_matches('/').to_owned(),
             cache_path,
             key_pair,
@@ -140,6 +153,16 @@ impl GitHubAppTokenProvider {
             cached_token: Mutex::new(None),
             cached_slug: Mutex::new(None),
         })
+    }
+
+    /// Narrows this provider to the tokens agents get, which cannot post a commit status. They are cached in a file of
+    /// their own beside the full token's, so neither is ever handed out as the other.
+    #[must_use]
+    pub fn for_agents(mut self) -> Self {
+        self.scope = TokenScope::Agent;
+        self.cache_path = self.cache_path.with_file_name(AGENT_CACHE_FILENAME);
+        self.cached_token = Mutex::new(None);
+        self
     }
 
     /// Returns a valid installation token, reusing the cached token until five minutes before it expires.
@@ -228,10 +251,7 @@ impl GitHubAppTokenProvider {
     ///
     /// Returns an error if signing the JWT or exchanging it fails, or if GitHub's answer lists no permissions.
     pub fn grant(&self) -> Result<AppGrant> {
-        let permissions = self
-            .request_installation_token(now_epoch_secs()?)?
-            .permissions
-            .ok_or_else(|| Error::Forge("GitHub did not list the installation's permissions".to_owned()))?;
+        let permissions = self.granted_permissions(now_epoch_secs()?)?;
         let settings_page = self.app_info().map_or_else(
             |_| "Developer settings > GitHub Apps > Permissions & events".to_owned(),
             |info| info.settings_page(),
@@ -273,16 +293,38 @@ impl GitHubAppTokenProvider {
         Ok(format!("{signing_input}.{signature_b64}"))
     }
 
-    fn request_installation_token(&self, now_epoch_secs: u64) -> Result<AccessTokenResponse> {
+    fn granted_permissions(&self, now_epoch_secs: u64) -> Result<BTreeMap<String, String>> {
+        self.request_installation_token(now_epoch_secs, None)?
+            .permissions
+            .ok_or_else(|| Error::Forge("GitHub did not list the installation's permissions".to_owned()))
+    }
+
+    /// Exchanges a JWT for a token limited to `permissions`, or for one with the whole grant when `None`.
+    fn request_installation_token(
+        &self,
+        now_epoch_secs: u64,
+        permissions: Option<&BTreeMap<&str, &str>>,
+    ) -> Result<AccessTokenResponse> {
         let jwt = self.sign_jwt(now_epoch_secs)?;
         let path = format!("/app/installations/{}/access_tokens", self.installation_id);
         let url = format!("{}{path}", self.api_base);
-        let response = super::with_github_headers(self.agent.post(&url), &jwt).send_empty().transport()?;
+        let request = super::with_github_headers(self.agent.post(&url), &jwt);
+        let response = match permissions {
+            Some(permissions) => request.send_json(serde_json::json!({ "permissions": permissions })),
+            None => request.send_empty(),
+        }
+        .transport()?;
         crate::http::read_json_response("POST", &path, response)
     }
 
     fn exchange_installation_token(&self, now_epoch_secs: u64) -> Result<CachedInstallationToken> {
-        let body = self.request_installation_token(now_epoch_secs)?;
+        let body = match self.scope {
+            TokenScope::FullGrant => self.request_installation_token(now_epoch_secs, None)?,
+            TokenScope::Agent => {
+                let permissions = agent_permissions(&self.granted_permissions(now_epoch_secs)?);
+                self.request_installation_token(now_epoch_secs, Some(&permissions))?
+            }
+        };
         let expires_at_epoch_secs = crate::http::parse_rfc3339_epoch_secs(&body.expires_at).ok_or_else(|| {
             Error::Forge(format!("GitHub App access token had invalid expires_at `{}`", body.expires_at))
         })?;

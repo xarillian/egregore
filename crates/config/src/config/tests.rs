@@ -1,45 +1,143 @@
+use std::fs;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{
     AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_LINEAR_CLAIMED_STATE, DEFAULT_LINEAR_CLOSED_STATE,
     DEFAULT_LINEAR_NOT_READY_STATE, DEFAULT_LINEAR_READY_STATE, DEFAULT_LINEAR_TRIAGE_STATE, DEFAULT_SIZE_EXCLUDE,
-    DEFAULT_SPEC_DIR, ForgeKind, LintFallback, MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig,
-    TrackerKind,
+    DEFAULT_SPEC_DIR, ForgeKind, LintFallback, LintResult, LintRun, LintThreshold, LintThresholds, ManifestDefaults,
+    MergeMethod, ProbabilityFloor, ProjectConfig, ReviewRuns, SnagTarget, SpecApproval, SpecConfig, TrackerKind,
 };
 use crate::error::Error;
 use crate::labels::Priority;
+use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
 use crate::pickup::PickupFilter;
-use crate::schema::explain;
+use crate::schema::{Source, checkout_fields, explain};
 use crate::stage::{FinishedIssues, Stage};
 use egregore_contracts::RepoId;
 
 #[test]
 fn a_project_names_its_priority_and_duplicate_labels() {
     // Setup
-    let toml = "[labels]\nduplicate = \"already-solved\"\npriority_0 = \"urgent\"\npriority_1 = \"high\"\npriority_2 = \"normal\"\npriority_3 = \"low\"\n";
+    let toml = "[labels]\nduplicate = \"already-solved\"\npriority = [\"urgent\", \" soon \", \"later\"]\n";
 
     // Execute
     let config = ProjectConfig::parse(toml).expect("labels");
 
     // Assert
     assert_eq!(config.labels.duplicate(), "already-solved");
-    assert_eq!(config.labels.priority(Priority::P0), Some("urgent"));
-    assert_eq!(config.labels.from_name("low"), Some(Priority::P3));
-    assert_eq!(config.labels.from_labels(["normal", "urgent"]), Priority::P0);
+    assert_eq!(config.labels.priority(Priority::Position(0)), Some("urgent"));
+    assert_eq!(config.labels.from_name("later"), Some(Priority::Position(2)));
+    assert_eq!(config.labels.from_labels(["later", "urgent"]), Priority::Position(0));
 }
 
 #[test]
-fn two_labels_with_the_same_name_are_refused() {
+fn a_priority_list_is_refused_when_empty_blank_or_with_a_name_used_twice() {
+    for (labels, named) in [
+        ("priority = []", "at least one value"),
+        ("priority = [\"urgent\", \" \"]", "must not be blank"),
+        ("priority = [\"urgent\", \" urgent \"]", "`urgent` is named twice"),
+        ("duplicate = \"later\"\npriority = [\"soon\", \"later\"]", "`later` is named twice"),
+        ("duplicate = \"p0\"", "`p0` is named twice"),
+    ] {
+        // Execute
+        let refused = ProjectConfig::parse(&format!("[labels]\n{labels}\n")).expect_err(labels).to_string();
+
+        // Assert
+        assert!(refused.contains(named), "{refused}");
+    }
+}
+
+const ON_LINEAR: &str = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
+
+#[test]
+fn a_project_on_linear_takes_linears_priorities_and_may_set_no_list() {
     // Setup
-    let toml = "[labels]\nduplicate = \"p0\"\n";
+    let set = format!("{ON_LINEAR}[labels]\npriority = [\"urgent\"]\n");
+    let duplicate = format!("{ON_LINEAR}[labels]\nduplicate = \"High\"\n");
 
     // Execute
-    let parsed = ProjectConfig::parse(toml);
+    let refused = ProjectConfig::parse(&set).expect_err("a list on Linear").to_string();
+    let named = ProjectConfig::parse(&duplicate).expect("a Linear priority is not a label").labels;
 
     // Assert
-    assert!(parsed.is_err());
+    assert!(refused.contains("labels.priority") && refused.contains("Urgent, High, Medium, Low"), "{refused}");
+    assert_eq!(named.priorities(), ["Urgent", "High", "Medium", "Low"]);
+    assert_eq!(named.duplicate(), "High");
+}
+
+/// Returns the names that `manifest` gives its repair and improvement snags in the project's own list.
+fn snag_names(manifest: &str) -> [Option<String>; 2] {
+    let config = ProjectConfig::parse(manifest).expect("manifest");
+    let priorities = config.snags.priorities;
+    [priorities.repair, priorities.improvement].map(|priority| config.labels.priority(priority).map(str::to_owned))
+}
+
+#[test]
+fn snags_default_to_the_second_and_third_priority_or_the_last_of_a_shorter_list() {
+    for (list, expected) in [
+        ("[\"a\"]", ["a", "a"]),
+        ("[\"a\", \"b\"]", ["b", "b"]),
+        ("[\"a\", \"b\", \"c\"]", ["b", "c"]),
+        ("[\"a\", \"b\", \"c\", \"d\", \"e\"]", ["b", "c"]),
+    ] {
+        // Execute
+        let names = snag_names(&format!("[labels]\npriority = {list}\n"));
+
+        // Assert
+        assert_eq!(names, expected.map(|name| Some(name.to_owned())), "{list}");
+    }
+    assert_eq!(snag_names(ON_LINEAR), ["High", "Medium"].map(|name| Some(name.to_owned())));
+}
+
+#[test]
+fn a_snag_priority_is_a_name_in_the_projects_list_and_no_other() {
+    // Setup
+    let labels = "[labels]\npriority = [\"urgent\", \"soon\", \"later\"]\n";
+
+    // Execute
+    let named =
+        snag_names(&format!("{labels}[snags]\nrepair_priority = \"urgent\"\nimprovement_priority = \" soon \"\n"));
+    let refused = ProjectConfig::parse(&format!("{labels}[snags]\nrepair_priority = \"p1\"\n"));
+
+    // Assert
+    assert_eq!(named, ["urgent", "soon"].map(|name| Some(name.to_owned())));
+    let refused = refused.expect_err("a name outside the list").to_string();
+    assert!(refused.contains("snags.repair_priority `p1` is not one of urgent, soon, later"), "{refused}");
+}
+
+#[test]
+fn a_snag_for_linear_takes_linears_names_first_and_then_the_projects() {
+    // Setup
+    let snags = "[labels]\npriority = [\"soon\", \"Urgent\"]\n[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\n";
+    let repair = |name: &str| ProjectConfig::parse(&format!("{snags}repair_priority = \"{name}\"\n"));
+
+    // Execute
+    let [linears, own] = ["Urgent", "soon"].map(|name| repair(name).expect(name).snags.priorities);
+    let unknown = repair("p1").expect_err("unknown").to_string();
+
+    // Assert
+    assert_eq!(linears.repair, Priority::Position(0));
+    assert_eq!(own.repair, Priority::Position(0));
+    assert_eq!(own.improvement, Priority::Position(2), "the default counts in Linear's list");
+    assert!(unknown.contains("is not one of Urgent, High, Medium, Low, soon"), "{unknown}");
+}
+
+#[test]
+fn the_highest_priority_gets_the_thorough_review_unless_the_manifest_names_others() {
+    // Setup
+    let renamed = "[labels]\npriority = [\"urgent\", \"p0\"]\n";
+
+    // Execute
+    let [own, linear] = [renamed, ON_LINEAR].map(|manifest| ProjectConfig::parse(manifest).expect("manifest").review);
+
+    // Assert
+    let thorough = ["/simplify", "/code-review xhigh"];
+    assert_eq!(own.effective_passes("claude", Some("urgent"), &[]), thorough);
+    assert_eq!(own.effective_passes("claude", Some("p0"), &[]), ["/simplify", "/code-review medium"]);
+    assert_eq!(linear.effective_passes("claude", Some("Urgent"), &[]), thorough);
 }
 
 #[test]
@@ -212,31 +310,112 @@ fn rejects_invalid_probabilities_missing_linear_team_and_zero_bounds() {
 }
 
 #[test]
-fn lint_floor_defaults_to_review_default_and_reads_its_own_table() {
-    let silent = ProjectConfig::parse("[review]\nmin_probability = 0.6").expect("review only");
-    let named = ProjectConfig::parse("[lint]\nmin_probability = 0.95").expect("lint table");
+fn lint_thresholds_default_to_passing_at_the_review_floor_and_failing_below_it() {
+    // Setup
+    let config = ProjectConfig::parse("[review]\nmin_probability = 0.6").expect("review only");
 
-    assert_eq!(silent.lint.min_probability.get(), 0.8);
-    assert_eq!(named.lint.min_probability.get(), 0.95);
+    // Execute
+    let judged = [0.8, 0.79].map(|confidence| config.lint.thresholds.judge(confidence));
+
+    // Assert
+    assert_eq!(judged, [LintResult::Pass, LintResult::Fail]);
 }
 
 #[test]
-fn lint_floor_is_validated_like_the_review_floor() {
-    assert!(ProjectConfig::parse("[lint]\nmin_probability = 0.0").is_err());
-    assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.5").is_err());
-    assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.0").is_ok());
+fn every_lint_key_reads_from_its_own_table() {
+    // Setup
+    let manifest = "[lint]\nthresholds = [{ at_least = 0.9, result = \"pass\" }, { at_least = 0.5, result = \"warn\" }, \
+                    { at_least = 0.2, result = \"hold\" }, { at_least = 0, result = \"fail\" }]\n\
+                    exclude = [\"docs/\"]\nrun = \"ci\"\nbackend = \"harness\"\nmodel = \"claude-x\"\n\
+                    command = [\"claude\", \"-p\"]\nsamples = 2\n";
+
+    // Execute
+    let config = ProjectConfig::parse(manifest).expect("lint table");
+    let judged = [0.9, 0.5, 0.2, 0.19].map(|confidence| config.lint.thresholds.judge(confidence));
+    let judge = config.lint.judge(&config.classifier);
+
+    // Assert
+    assert_eq!(judged, [LintResult::Pass, LintResult::Warn, LintResult::Hold, LintResult::Fail]);
+    assert_eq!(config.lint.exclude, ["docs/"]);
+    assert_eq!(config.lint.run, LintRun::Ci);
+    assert_eq!(judge.backend, ClassifierBackendKind::Harness);
+    assert_eq!((judge.model.as_str(), judge.samples.get()), ("claude-x", 2));
+    assert_eq!(config.classifier.backend, ClassifierBackendKind::Jev);
+}
+
+#[test]
+fn lints_without_a_backend_use_the_classifier() {
+    let config = ProjectConfig::parse("[classifier]\nbackend = \"local\"\n[lint]\nrun = \"before\"").expect("manifest");
+
+    assert_eq!(config.lint.judge(&config.classifier), &config.classifier);
+    assert_eq!(ProjectConfig::parse("").expect("empty").lint.run, LintRun::Both);
+}
+
+#[test]
+fn lint_judge_keys_without_a_backend_are_refused() {
+    for key in ["model = \"jev-2\"", "command = [\"claude\"]", "samples = 2"] {
+        let refused = ProjectConfig::parse(&format!("[lint]\n{key}")).expect_err("no backend").to_string();
+
+        assert!(refused.contains("need lint.backend"), "{key}: {refused}");
+    }
+}
+
+#[test]
+fn threshold_lists_that_leave_a_confidence_without_one_result_are_refused() {
+    let entry = |at_least: &str| format!("{{ at_least = {at_least}, result = \"pass\" }}");
+    let refused = [
+        (Vec::new(), "must not be empty"),
+        (vec![entry("0.5")], "must end at at_least = 0"),
+        (vec![entry("1.5"), entry("0")], "from 0 to 1"),
+        (vec![entry("-0.1")], "from 0 to 1"),
+        (vec![entry("0.5"), entry("0.5"), entry("0")], "from the highest down"),
+        (vec![entry("0"), entry("0.5")], "from the highest down"),
+    ];
+
+    for (entries, problem) in refused {
+        let manifest = format!("[lint]\nthresholds = [{}]", entries.join(", "));
+        let message = ProjectConfig::parse(&manifest).expect_err(&manifest).to_string();
+
+        assert!(message.contains(problem), "{manifest}: {message}");
+    }
     assert!(ProjectConfig::parse("[lint]\nfloor = 0.9").is_err());
 }
 
 #[test]
 fn lint_fallback_defaults_to_none_and_reads_local() {
-    let silent = ProjectConfig::parse("[lint]\nmin_probability = 0.9").expect("lint table");
+    let silent = ProjectConfig::parse("[lint]\nrun = \"both\"").expect("lint table");
     let local = ProjectConfig::parse("[lint]\nfallback = \"local\"").expect("local fallback");
 
     assert_eq!(ProjectConfig::parse("").expect("empty").lint.fallback, LintFallback::None);
     assert_eq!(silent.lint.fallback, LintFallback::None);
     assert_eq!(local.lint.fallback, LintFallback::Local);
-    assert_eq!(local.lint.min_probability.get(), 0.8);
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_valid_threshold_list_gives_every_confidence_the_result_of_the_highest_threshold_it_reaches(
+        mut above in proptest::collection::btree_set(1u32..=1000, 0..5),
+        results in proptest::collection::vec(0usize..4, 6),
+        confidence in 0.0f64..=1.0,
+    ) {
+        // Setup
+        above.insert(0);
+        let result = |index: usize| [LintResult::Pass, LintResult::Warn, LintResult::Hold, LintResult::Fail][results[index]];
+        let listed: Vec<LintThreshold> = above
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(index, permille)| LintThreshold { at_least: f64::from(*permille) / 1000.0, result: result(index) })
+            .collect();
+        let reached: Vec<LintResult> = listed.iter().filter(|t| confidence >= t.at_least).map(|t| t.result).collect();
+
+        // Execute
+        let thresholds = LintThresholds::new(listed.clone()).expect("valid list");
+
+        // Assert
+        proptest::prop_assert_eq!(Some(&thresholds.judge(confidence)), reached.first());
+        proptest::prop_assert_eq!(Vec::from(thresholds), listed);
+    }
 }
 
 #[test]
@@ -305,6 +484,23 @@ fn the_spec_stage_stays_off_unless_the_manifest_enables_it() {
 }
 
 #[test]
+fn spec_approval_defaults_to_the_aeon_and_takes_each_accepted_value() {
+    // Setup
+    let approval = |toml: &str| ProjectConfig::parse(toml).map(|config| config.spec.approval);
+
+    // Execute
+    let defaults = ["", "[spec]\nenabled = true"].map(|toml| approval(toml).expect("default"));
+    let written = ["aeon", "operator", "both"]
+        .map(|value| approval(&format!("[spec]\napproval = \"{value}\"")).expect("accepted"));
+    let refused = approval("[spec]\napproval = \"maintainer\"").expect_err("unknown value").to_string();
+
+    // Assert
+    assert_eq!(defaults, [SpecApproval::Aeon; 2]);
+    assert_eq!(written, [SpecApproval::Aeon, SpecApproval::Operator, SpecApproval::Both]);
+    assert!(["`aeon`", "`operator`", "`both`"].iter().all(|name| refused.contains(name)), "{refused}");
+}
+
+#[test]
 fn spec_dir_defaults_to_agents_specs_and_normalizes_custom_relative_paths() {
     // Setup
     let spec = |toml: &str| ProjectConfig::parse(&format!("[spec]\nenabled = true\n{toml}")).map(|c| c.spec);
@@ -346,13 +542,16 @@ fn a_bad_spec_dir_or_removed_destination_is_a_config_error() {
 
 #[test]
 fn snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise() {
-    assert_eq!(ProjectConfig::parse("").expect("empty manifest").snags, SnagTarget::Tracker);
-    assert_eq!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"").expect("ledger").snags, SnagTarget::Ledger);
+    assert_eq!(ProjectConfig::parse("").expect("empty manifest").snags.target, SnagTarget::Tracker);
+    assert_eq!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"").expect("ledger").snags.target, SnagTarget::Ledger);
     let github = ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"").expect("github");
-    assert_eq!(github.snags, SnagTarget::GitHub(RepoId::parse("acme/factory").expect("slug")));
+    assert_eq!(github.snags.target, SnagTarget::GitHub(RepoId::parse("acme/factory").expect("slug")));
     let linear = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"")
         .expect("linear");
-    assert_eq!(linear.snags, SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) });
+    assert_eq!(
+        linear.snags.target,
+        SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) }
+    );
 }
 
 #[test]
@@ -374,19 +573,18 @@ fn snags_linear_target_needs_a_team_and_takes_only_linear_fields() {
     assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nrepo = \"acme/factory\"").is_err());
     assert!(ProjectConfig::parse("[snags]\ntarget = \"tracker\"\nteam_key = \"OPS\"").is_err());
     let team_only = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"").expect("team only");
-    assert_eq!(team_only.snags, SnagTarget::Linear { team_key: "OPS".to_owned(), project: None });
+    assert_eq!(team_only.snags.target, SnagTarget::Linear { team_key: "OPS".to_owned(), project: None });
     let trimmed_project =
         ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \" OPS \"\nproject = \" Tech Debt \"")
             .expect("trimmed linear snag target");
     assert_eq!(
-        trimmed_project.snags,
+        trimmed_project.snags.target,
         SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) }
     );
 }
 
 #[test]
 fn load_or_default_reads_present_manifest_returns_defaults_when_absent_and_errors_when_invalid() {
-    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
@@ -533,9 +731,9 @@ fn linear_states_accept_nested_table_and_reject_duplicate_flat_and_nested_keys()
 }
 
 #[test]
-fn review_passes_and_ci_repair_take_defaults_and_manifest_values() {
+fn self_review_and_ci_repair_take_defaults_and_manifest_values() {
     // Setup
-    let set = "[review]\npasses = [\"/simplify\"]\nthorough_priorities = [\"p1\"]\n\
+    let set = "[review]\nself = false\npasses.claude = [\"/simplify\"]\nthorough_priorities = [\"p1\"]\n\
                [ci]\nrepair_delay_minutes = 5\nmax_repair_attempts = 4\n";
 
     // Execute
@@ -543,12 +741,28 @@ fn review_passes_and_ci_repair_take_defaults_and_manifest_values() {
     let configured = ProjectConfig::parse(set).expect("manifest");
 
     // Assert
-    assert_eq!(defaults.review.passes, ["/simplify", "/code-review medium"]);
+    let in_words = ["Remove duplicated and unneeded code from the change.", "Review the change for bugs."];
+    assert!(defaults.review.self_review);
+    assert_eq!(defaults.review.passes.claude, ["/simplify", "/code-review medium"]);
+    assert_eq!(defaults.review.passes.antigravity, in_words);
+    assert_eq!(defaults.review.passes.pi, in_words);
     assert_eq!(defaults.review.thorough_priorities, ["p0"]);
     assert_eq!(defaults.ci, CiConfig { repair_delay_minutes: 10, max_repair_attempts: 2 });
-    assert_eq!(configured.review.passes, ["/simplify"]);
+    assert!(!configured.review.self_review);
+    assert_eq!(configured.review.passes.claude, ["/simplify"]);
+    assert_eq!(configured.review.passes.antigravity, in_words);
+    assert_eq!(configured.review.passes.pi, in_words);
     assert_eq!(configured.review.thorough_priorities, ["p1"]);
     assert_eq!(configured.ci, CiConfig { repair_delay_minutes: 5, max_repair_attempts: 4 });
+}
+
+#[test]
+fn self_review_steps_for_an_unknown_harness_are_refused() {
+    // Execute
+    let refused = ProjectConfig::parse("[review.passes]\ncodex = []\n").expect_err("unknown harness").to_string();
+
+    // Assert
+    assert!(refused.contains("codex"), "{refused}");
 }
 
 #[test]
@@ -559,4 +773,146 @@ fn the_graph_lists_finished_issues_only_where_they_block_unless_the_manifest_ask
     assert_eq!(unset.graph.finished, FinishedIssues::Blocking);
     assert_eq!(all.graph.finished, FinishedIssues::All);
     assert!(ProjectConfig::parse("[graph]\nfinished = \"yes\"").is_err());
+}
+
+#[test]
+fn lint_results_are_reported_as_the_manifest_spells_them() {
+    let results = [LintResult::Pass, LintResult::Warn, LintResult::Hold, LintResult::Fail];
+
+    assert_eq!(results.map(LintResult::as_str), ["pass", "warn", "hold", "fail"]);
+}
+
+#[test]
+fn run_says_whether_lints_run_before_a_pull_request_in_ci_or_both() {
+    let runs = [LintRun::Before, LintRun::Ci, LintRun::Both];
+
+    let before_and_ci = runs.map(|run| (run.runs_before(), run.runs_in_ci()));
+
+    assert_eq!(before_and_ci, [(true, false), (false, true), (true, true)]);
+}
+
+#[test]
+fn lint_judge_is_named_by_the_table_that_chose_it_and_takes_no_empty_model() {
+    // Setup
+    let own = ProjectConfig::parse("[lint]\nbackend = \"jev\"").expect("lint backend");
+    let shared = ProjectConfig::parse("").expect("empty manifest");
+
+    // Execute
+    let tables = [&own, &shared].map(|config| config.lint.judge(&config.classifier).table());
+    let refused = ProjectConfig::parse("[lint]\nbackend = \"jev\"\nmodel = \" \"").expect_err("empty model");
+
+    // Assert
+    assert_eq!(tables, ["lint", "classifier"]);
+    assert!(refused.to_string().contains("lint.model must not be empty"), "{refused}");
+}
+
+/// A checkout that holds `files`, removed when the test ends.
+struct Checkout(PathBuf);
+
+impl Checkout {
+    fn holding(files: &[(&str, &str)]) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("egregore-config-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(name);
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("directories");
+            fs::write(path, text).expect("file");
+        }
+        Self(root)
+    }
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
+#[test]
+fn review_runs_is_the_manifests_own_then_ci_beside_a_workflow_then_the_machines_then_daemon() {
+    // Setup
+    let github = ".github/workflows/egregore.yml";
+    let machine = |runs: &str| {
+        DaemonConfig::parse(&format!("[defaults.review]\nruns = \"{runs}\"\n")).expect("machine config").defaults
+    };
+    let none = ManifestDefaults::default;
+    let gitlab = "[forge]\nkind = \"gitlab\"\n";
+    let pipeline = ".gitlab-ci.yml";
+    let cases = [
+        ("[review]\nruns = \"daemon\"\n", Some((github, "")), machine("ci"), ReviewRuns::Daemon),
+        ("[review]\nruns = \"ci\"\n", None, machine("daemon"), ReviewRuns::Ci),
+        ("", Some((github, "")), machine("daemon"), ReviewRuns::Ci),
+        ("", None, machine("ci"), ReviewRuns::Ci),
+        ("", None, none(), ReviewRuns::Daemon),
+        (gitlab, Some((pipeline, "script: egregore triage review \"$CI_PROJECT_PATH\"")), none(), ReviewRuns::Ci),
+        (gitlab, Some((pipeline, "script: make test")), none(), ReviewRuns::Daemon),
+        (gitlab, Some((github, "")), none(), ReviewRuns::Daemon),
+    ];
+
+    for (manifest, ci_file, defaults, expected) in cases {
+        let manifest_file = Some((".agents/egregore.toml", manifest));
+        let files: Vec<_> = manifest_file.into_iter().chain(ci_file).collect();
+        let checkout = Checkout::holding(&files);
+
+        // Execute
+        let config = ProjectConfig::load_layered(&checkout.0, &defaults).expect("loads");
+
+        // Assert
+        assert_eq!(config.review.runs, expected, "{manifest:?} with {ci_file:?} over {defaults:?}");
+    }
+}
+
+#[test]
+fn the_shown_review_runs_is_the_one_the_checkout_runs_by() {
+    // Setup
+    let github = (".github/workflows/egregore.yml", "");
+    let manifest = ".agents/egregore.toml";
+    let machine = "[defaults.review]\nruns = \"daemon\"\n";
+    let shown = |text: &str, files: &[(&str, &str)]| {
+        let checkout = Checkout::holding(files);
+        let fields = checkout_fields(&checkout.0.join(manifest), text, Some(machine)).expect("fields");
+        let runs = fields.into_iter().find(|field| field.setting.key == "review.runs").expect("review.runs");
+        (runs.text(), runs.setting.source)
+    };
+
+    // Execute
+    let beside_workflow = shown("", &[github]);
+    let own = shown("[review]\nruns = \"daemon\"\n", &[github]);
+    let inherited = shown("", &[(manifest, "")]);
+
+    // Assert
+    assert_eq!(beside_workflow, ("ci".to_owned(), Source::ReviewWorkflow));
+    assert_eq!(own, ("daemon".to_owned(), Source::Line(2)));
+    assert_eq!(inherited, ("daemon".to_owned(), Source::Defaults(2)));
+}
+
+#[test]
+fn a_ci_file_that_cannot_be_read_is_an_error_and_not_a_missing_workflow() {
+    // Setup
+    let checkout = Checkout::holding(&[(".gitlab-ci.yml/a_folder_in_its_place", "")]);
+
+    // Execute
+    let read = ForgeKind::GitLab.has_review_workflow(&checkout.0);
+
+    // Assert
+    assert!(read.is_err(), "{read:?}");
+}
+
+#[test]
+fn the_shown_review_runs_follows_the_ci_file_of_the_forge_the_manifest_names() {
+    // Setup
+    let checkout = Checkout::holding(&[(".github/workflows/egregore.yml", "")]);
+    let manifest = checkout.0.join(".agents/egregore.toml");
+    let shown = |forge: &str| {
+        let text = format!("[forge]\nkind = \"{forge}\"\n");
+        let fields = checkout_fields(&manifest, &text, None).expect("fields");
+        fields.into_iter().find(|field| field.setting.key == "review.runs").expect("review.runs").text()
+    };
+
+    // Execute
+    let runs = [shown("github"), shown("gitlab")];
+
+    // Assert
+    assert_eq!(runs, ["ci", "daemon"]);
 }

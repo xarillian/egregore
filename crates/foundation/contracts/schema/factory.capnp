@@ -50,14 +50,205 @@ interface GraphViewer {
   allSnapshots @2 () -> (snapshots :List(GraphSnapshot));
 }
 
+enum WorkStep {
+  queued @0;
+  spec @1;
+  specReview @2;
+  implementation @3;
+  pullRequest @4;
+  merged @5;
+}
+
+enum WorkWaiter {
+  operator @0;
+  aeon @1;
+  agent @2;
+  egregore @3;
+}
+
+struct WorkCondition {
+  name @0 :Text;
+  reason @1 :Text;
+  waitsOn @2 :WorkWaiter;
+  hasUntil @3 :Bool;
+  until @4 :UInt64;
+}
+
+struct WorkIssue {
+  id @0 :Text;
+  project @1 :Text;
+  issue @2 :Text;
+  hasTitle @3 :Bool;
+  title @4 :Text;
+  hasPriority @5 :Bool;
+  priority @6 :Text;
+  step @7 :WorkStep;
+  conditions @8 :List(WorkCondition);
+  hasUrl @9 :Bool;
+  url @10 :Text;
+}
+
+struct WorkPullRequest {
+  number @0 :UInt64;
+  url @1 :Text;
+}
+
+struct WorkAgent {
+  name @0 :Text;
+  terminal @1 :Text;
+  hasStage @2 :Bool;
+  stage @3 :Text;
+  harness @4 :Text;
+  hasModel @5 :Bool;
+  model @6 :Text;
+}
+
+struct WorkSpec {
+  revision @0 :UInt32;
+  author @1 :Text;
+  text @2 :Text;
+  createdAt @3 :UInt64;
+}
+
+struct WorkAnswer {
+  by @0 :Text;
+  text @1 :Text;
+  at @2 :UInt64;
+}
+
+struct WorkQuestion {
+  id @0 :Text;
+  agent @1 :Text;
+  question @2 :Text;
+  why @3 :Text;
+  hasThread @4 :Bool;
+  thread @5 :Text;
+  askedAt @6 :UInt64;
+  hasAnswer @7 :Bool;
+  answer @8 :WorkAnswer;
+}
+
+struct WorkChange {
+  id @0 :UInt64;
+  at @1 :UInt64;
+  subject @2 :Text;
+  field @3 :Text;
+  hasOld @4 :Bool;
+  old @5 :Text;
+  hasNew @6 :Bool;
+  new @7 :Text;
+  hasReason @8 :Bool;
+  reason @9 :Text;
+}
+
+struct WorkItem {
+  issue @0 :WorkIssue;
+  hasPullRequest @1 :Bool;
+  pullRequest @2 :WorkPullRequest;
+  agents @3 :List(WorkAgent);
+  hasSpec @4 :Bool;
+  spec @5 :WorkSpec;
+  questions @6 :List(WorkQuestion);
+  history @7 :List(WorkChange);
+}
+
+struct MergedPullRequest {
+  project @0 :Text;
+  number @1 :UInt64;
+  title @2 :Text;
+  url @3 :Text;
+  mergedAt @4 :UInt64;
+}
+
+# The issues in the queue and in progress, as the daemon last read them, and what it saw merge, the newest first. `work`
+# and `item` fail until it has read its projects.
+interface WorkViewer {
+  work @0 () -> (issues :List(WorkIssue));
+  item @1 (id :Text) -> (item :WorkItem, found :Bool);
+  merged @2 (limit :UInt32) -> (pullRequests :List(MergedPullRequest));
+}
+
 # Runs the issue commands of one servitor. `issue` is the identifier as the servitor typed it, and each result carries
 # it as the tracker writes it.
 interface IssueDesk {
   submitSpec @0 (repo :Text, issue :Text, spec :Text) -> (issue :Text);
   blockSpec @1 (repo :Text, issue :Text, reason :Text) -> (issue :Text);
   resolveIssue @2 (repo :Text, issue :Text, comment :Text) -> (issue :Text);
+  # Whether this servitor is asked to stop, so its stop hook lets its turn end with work unfinished.
+  stopAsked @3 () -> (asked :Bool);
+}
+
+enum LimitWindow {
+  fiveHour @0;
+  week @1;
+  spend @2;
+}
+
+struct AllowanceLimit {
+  window @0 :LimitWindow;
+  hasGroup @1 :Bool;
+  group @2 :Text;
+  usedPercent @3 :UInt32;
+  hasResetsAt @4 :Bool;
+  resetsAt @5 :UInt64;
+}
+
+struct HarnessCooldown {
+  hasModel @0 :Bool;
+  model @1 :Text;
+  until @2 :UInt64;
+}
+
+struct RoleTokens {
+  role @0 :Text;
+  hasArchon @1 :Bool;
+  archon @2 :Text;
+  output @3 :UInt64;
+}
+
+struct HarnessUsage {
+  id @0 :Text;
+  limits @1 :List(AllowanceLimit);
+  cooldowns @2 :List(HarnessCooldown);
+  tokens @3 :List(RoleTokens);
+}
+
+# How much of each harness's allowance is used, from what the daemon last read.
+interface UsageViewer {
+  usage @0 () -> (harnesses :List(HarnessUsage));
+}
+
+# Takes the limits that the Claude Code session of one agent shows.
+interface UsageDesk {
+  report @0 (limits :List(AllowanceLimit)) -> ();
+}
+
+enum SnagKind {
+  repair @0;
+  improvement @1;
+}
+
+struct SnagReport {
+  kind @0 :SnagKind;
+  summary @1 :Text;
+  model @2 :Text;
+  hasHypothesis @3 :Bool;
+  hypothesis @4 :Text;
+  hasProject @5 :Bool;
+  project @6 :Text;
+  # The repository of the directory that the agent ran the command in. The daemon uses it only for the aeon and archons.
+  here @7 :Text;
+  fileIssue @8 :Bool;
+}
+
+# Records and files the snags of one agent. `recorded` is false when no project was named and the machine config does not
+# list `here`. Nothing has changed then. `hasIssue` is true when the snag has an issue, whichever report filed it.
+interface SnagDesk {
+  report @0 (report :SnagReport) -> (recorded :Bool, told :Text, hasIssue :Bool);
 }
 
 interface FactoryService {
   graphViewer @0 () -> (viewer :GraphViewer);
+  workViewer @1 () -> (viewer :WorkViewer);
+  usageViewer @2 () -> (viewer :UsageViewer);
 }

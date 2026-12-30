@@ -1,4 +1,4 @@
-//! `egregore triage`: `issue` and `review`.
+//! `egregore triage`: `issue`, `review`, and `lints`.
 
 use std::env;
 use std::fs;
@@ -13,20 +13,24 @@ use egregore_factory_rules::config::{ProjectConfig, ReviewConfig};
 use egregore_factory_rules::daemon_log::{DaemonLog, LedgerLog, StructuredDaemonLog};
 use egregore_factory_rules::decision::DecisionChoice;
 use egregore_factory_rules::error::Result;
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{ClassifierBackend, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
-use egregore_factory_rules::triage::summary::SIZE_LIMIT_OFF;
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_logged_issue_triage};
+use egregore_factory_rules::triage::summary::{
+    ALLOWED_BY_MARKER, ALLOWED_BY_SETTING, SIZE_LIMIT_OFF, attribution_note,
+};
+use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_logged_issue_triage};
+use egregore_factory_workflows::triage::lints::{LintTriageDeps, run_lint_triage};
 use egregore_factory_workflows::triage::review::{
-    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDeps,
-    WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
+    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDecision,
+    WorkingTreeDeps, WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
 };
 use egregore_swarm_runtime::daemon_log::{self, StructuredLogWriter};
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner, current_branch};
 
 use crate::wiring::{
-    build_classifier, build_forge, build_local_git, build_tracker, could_not_run, now_epoch_secs, open_optional_ledger,
-    triage_decision,
+    build_classifier, build_forge, build_local_git, build_tracker, could_not_run, lint_judge, manifest_defaults,
+    now_epoch_secs, open_optional_ledger, triage_decision,
 };
 
 #[derive(Subcommand)]
@@ -54,10 +58,13 @@ pub(crate) enum TriageTarget {
     /// Evaluate a pull request (a merge request on GitLab) against maintainer sign-off, fixed rules, and review
     /// classifiers.
     Review(ReviewArgs),
+    /// Judge a pull request against the decision-model lints and post the `Lints` commit status.
+    Lints(PullRequestEventArgs),
 }
 
+/// The pull request a CI event triggered triage for, and where to read the project.
 #[derive(Args)]
-pub(crate) struct ReviewArgs {
+pub(crate) struct PullRequestEventArgs {
     /// Repository slug (`owner/repo`).
     repo: String,
     /// Pull request number (the merge request IID on GitLab).
@@ -78,6 +85,12 @@ pub(crate) struct ReviewArgs {
     /// Target repository checkout path.
     #[arg(long, default_value = ".")]
     repo_path: PathBuf,
+}
+
+#[derive(Args)]
+pub(crate) struct ReviewArgs {
+    #[command(flatten)]
+    triggered: PullRequestEventArgs,
     /// Path to the SQLite ledger (triage records no verdict without it).
     #[arg(long, conflicts_with = "dry_run")]
     ledger: Option<PathBuf>,
@@ -104,7 +117,7 @@ pub(crate) struct ReviewArgs {
 
 impl ReviewArgs {
     const fn reviews_working_tree(&self) -> bool {
-        self.pr.is_none() && self.head_sha.is_none()
+        self.triggered.pr.is_none() && self.triggered.head_sha.is_none()
     }
 }
 
@@ -112,7 +125,7 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
     match target {
         TriageTarget::Issue { repo, issue_id, repo_path, ledger, decision_model, config: machine_config } => {
             let repo_id = RepoId::parse(&repo)?;
-            let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let config = ProjectConfig::load_layered(&repo_path, &manifest_defaults(machine_config.as_deref())?)?;
             let parsed_id = IssueId::parse_for_tracker(&issue_id, config.tracker.kind)?;
             let choice = triage_decision(decision_model.as_deref(), machine_config.as_deref(), &config)?;
             let classifier = build_classifier(&choice)?;
@@ -134,7 +147,7 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 classifier.as_deref(),
                 &repo_id,
                 &parsed_id,
-                &repo_path,
+                TriagedProject { config: &config, path: &repo_path },
                 ledger_ref,
             )?;
             let mut out = io::stdout().lock();
@@ -153,6 +166,38 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
             }
         }
         TriageTarget::Review(args) => handle_review(&args),
+        TriageTarget::Lints(args) => publish_lints(&args),
+    }
+}
+
+/// Reads the manifest without `[defaults]`, as CI has no machine config.
+fn publish_lints(args: &PullRequestEventArgs) -> Result<ExitCode> {
+    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let repo_id = RepoId::parse(&args.repo)?;
+    let forge = build_forge(&repo_id, &config)?;
+    let git = build_local_git(config.forge.kind, None);
+    let connect = lint_judge(None, None);
+    let deps = LintTriageDeps { forge: forge.as_ref(), git: &git, connect: &connect };
+    let outcome = run_lint_triage(&deps, &args.input(&repo_id, &config))?;
+    writeln!(io::stdout().lock(), "{outcome}")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+impl PullRequestEventArgs {
+    fn input(&self, repo_id: &RepoId, config: &ProjectConfig) -> ReviewTriageInput {
+        ReviewTriageInput {
+            pr_number: self.pr,
+            head_sha: self.head_sha.clone(),
+            event_name: self.event.clone(),
+            run_url: self.run_url.clone(),
+            step_summary: env::var_os("GITHUB_STEP_SUMMARY").filter(|path| !path.is_empty()).map(PathBuf::from),
+            repo_path: self.repo_path.clone(),
+            maintainer: self
+                .maintainer
+                .clone()
+                .unwrap_or_else(|| config.tracker.effective_maintainer(repo_id).to_owned()),
+            commit_source: CommitSource::FetchOrigin,
+        }
     }
 }
 
@@ -171,7 +216,7 @@ fn publish_review(args: &ReviewArgs) -> Result<ExitCode> {
     let ports = ReviewPorts::connect(args, &config, &choice)?;
     let ledger = open_optional_ledger(args.ledger.as_deref())?;
     let deps = ports.deps(ledger.as_ref().map(|l| -> &dyn LedgerStore { l }));
-    match run_review_triage(&deps, &ports.input(args, &config))? {
+    match run_review_triage(&deps, &args.triggered.input(&ports.repo_id, &config))? {
         ReviewOutcome::Concluded(conclusion) => {
             writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
             Ok(ExitCode::SUCCESS)
@@ -186,11 +231,14 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
         return dry_run_working_tree(args, &config, &choice);
     }
     let ports = ReviewPorts::connect(args, &config, &choice)?;
-    match decide_review(&ports.deps(None), &ports.input(args, &config), &config)? {
+    match decide_review(&ports.deps(None), &args.triggered.input(&ports.repo_id, &config), &config)? {
         ReviewDecision::Stale { head_sha } => skip_stale(&head_sha),
-        ReviewDecision::Decided { verdict, .. } => {
-            print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict, &config.review)
-        }
+        ReviewDecision::Decided { verdict, allowed_attribution, .. } => print_verdict(
+            "Dry run: nothing was published to the pull request or the ledger.",
+            &verdict,
+            &config.review,
+            &attribution_note(ALLOWED_BY_MARKER, &allowed_attribution),
+        ),
         ReviewDecision::Unclassified { failure, .. } => Err(failure),
     }
 }
@@ -205,11 +253,11 @@ fn skip_stale(head_sha: &str) -> Result<ExitCode> {
 
 fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &DecisionChoice) -> Result<ExitCode> {
     let classifier = build_classifier(choice)?;
-    let repo_id = RepoId::parse(&args.repo)?;
+    let repo_id = RepoId::parse(&args.triggered.repo)?;
     let connect_tracker = || build_tracker(&repo_id, config, args.ledger.as_deref());
     let issue = args.issue.as_deref().map(|raw| IssueId::parse_for_tracker(raw, config.tracker.kind)).transpose()?;
     let description = args.description.as_deref().map(fs::read_to_string).transpose()?.unwrap_or_default();
-    let head_ref = current_branch(&args.repo_path)?;
+    let head_ref = current_branch(&args.triggered.repo_path)?;
     let git = build_local_git(config.forge.kind, args.config.as_deref());
     let deps = WorkingTreeDeps {
         tracker: &connect_tracker,
@@ -218,30 +266,38 @@ fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &Deci
         rules: &LocalRuleRunner,
     };
     let review = WorkingTreeReview {
-        repo_path: &args.repo_path,
+        repo_path: &args.triggered.repo_path,
         base: args.base.as_deref(),
         issue,
         head_ref: &head_ref,
         description: &description,
+        attribution: ModelAttribution::from_env(),
     };
-    let verdict = review_working_tree(&deps, config, &review)?;
+    let WorkingTreeDecision { verdict, allowed_attribution } = review_working_tree(&deps, config, &review)?;
     print_verdict(
         "Dry run on the working tree: maintainer sign-off, CI, and the external-contributor label need a pull request, \
          so they were skipped, and the classifiers saw no pull request title.",
         &verdict,
         &config.review,
+        &attribution_note(ALLOWED_BY_SETTING, &allowed_attribution),
     )
 }
 
+/// Reads the manifest without `[defaults]`, so a dry run reaches the verdict CI reaches.
 fn load_project(args: &ReviewArgs) -> Result<(ProjectConfig, DecisionChoice)> {
-    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let config = ProjectConfig::load_from_repo(&args.triggered.repo_path)?;
     let choice = triage_decision(args.decision_model.as_deref(), args.config.as_deref(), &config)?;
     Ok((config, choice))
 }
 
-fn print_verdict(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig) -> Result<ExitCode> {
+fn print_verdict(
+    preamble: &str,
+    verdict: &ReviewVerdict,
+    review: &ReviewConfig,
+    attribution_note: &[String],
+) -> Result<ExitCode> {
     let mut out = io::stdout().lock();
-    for line in report_lines(preamble, verdict, review) {
+    for line in report_lines(preamble, verdict, review, attribution_note) {
         writeln!(out, "{line}")?;
     }
     Ok(match verdict.conclusion() {
@@ -250,9 +306,14 @@ fn print_verdict(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig)
     })
 }
 
-fn report_lines(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig) -> Vec<String> {
+fn report_lines(
+    preamble: &str,
+    verdict: &ReviewVerdict,
+    review: &ReviewConfig,
+    attribution_note: &[String],
+) -> Vec<String> {
     let size_note = review.max_diff_lines.is_none().then(|| SIZE_LIMIT_OFF.to_owned());
-    iter::once(preamble.to_owned()).chain(size_note).chain(verdict.lines()).collect()
+    iter::once(preamble.to_owned()).chain(size_note).chain(attribution_note.to_vec()).chain(verdict.lines()).collect()
 }
 
 struct ReviewPorts {
@@ -265,7 +326,7 @@ struct ReviewPorts {
 
 impl ReviewPorts {
     fn connect(args: &ReviewArgs, config: &ProjectConfig, choice: &DecisionChoice) -> Result<Self> {
-        let repo_id = RepoId::parse(&args.repo)?;
+        let repo_id = RepoId::parse(&args.triggered.repo)?;
         Ok(Self {
             forge: build_forge(&repo_id, config)?,
             tracker: build_tracker(&repo_id, config, args.ledger.as_deref())?,
@@ -283,22 +344,6 @@ impl ReviewPorts {
             git: &self.git,
             rules: &LocalRuleRunner,
             ledger,
-        }
-    }
-
-    fn input(&self, args: &ReviewArgs, config: &ProjectConfig) -> ReviewTriageInput {
-        ReviewTriageInput {
-            pr_number: args.pr,
-            head_sha: args.head_sha.clone(),
-            event_name: args.event.clone(),
-            run_url: args.run_url.clone(),
-            step_summary: env::var_os("GITHUB_STEP_SUMMARY").filter(|path| !path.is_empty()).map(PathBuf::from),
-            repo_path: args.repo_path.clone(),
-            maintainer: args
-                .maintainer
-                .clone()
-                .unwrap_or_else(|| config.tracker.effective_maintainer(&self.repo_id).to_owned()),
-            commit_source: CommitSource::FetchOrigin,
         }
     }
 }
@@ -328,12 +373,24 @@ mod tests {
         let off = ReviewConfig { max_diff_lines: None, ..ReviewConfig::default() };
 
         // Execute
-        let without_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &off);
-        let with_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default());
+        let without_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &off, &[]);
+        let with_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default(), &[]);
 
         // Assert
         assert_eq!(without_limit[..2], ["Dry run.", SIZE_LIMIT_OFF]);
         assert!(!with_limit.iter().any(|line| line == SIZE_LIMIT_OFF), "{with_limit:?}");
+    }
+
+    #[test]
+    fn dry_run_report_names_allowed_model_attribution_above_the_verdict() {
+        // Setup
+        let note = ["Allowed:".to_owned(), "- commit 1111111: Co-Authored-By: Claude".to_owned()];
+
+        // Execute
+        let report = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default(), &note);
+
+        // Assert
+        assert_eq!(report[..3], ["Dry run.", "Allowed:", "- commit 1111111: Co-Authored-By: Claude"]);
     }
 
     #[test]

@@ -1,13 +1,15 @@
 //! Mods: folders of JavaScript under ~/.config/egregore-ui/mods that agents write and
 //! egregore runs live (gpui-shell), plus the `herdr` module they import.
 
-use crate::{layout::Node, links};
+use crate::{daemon, layout::Node, links};
 use gpui::App;
-use herdr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
+use herdr_shell::{
+    Capabilities, ExecuteGrant, HostArguments, HostError, HostModule, HostObject, HostResult, HostValue, NetworkGrant,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::{Rc, Weak};
@@ -104,6 +106,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
     write_if_changed(&dir.join("herdr.d.ts"), DECLARATIONS)?;
+    write_if_changed(&dir.join("egregore.d.ts"), EGREGORE_DECLARATIONS)?;
     let types = herdr_shell::type_declarations(&herdr_shell::FrozenComponentRegistry::default());
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     let _ = std::fs::remove_dir_all(frame_dir());
@@ -224,7 +227,35 @@ fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8
     write_if_changed(installed_path, serde_json::to_string_pretty(&installed).unwrap() + "\n")
 }
 
-pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()> {
+/// A shipped layout the start moved to the person's copy `clone`, since they had edited it.
+pub struct Rescued {
+    pub name: String,
+    pub clone: String,
+}
+
+/// Shipped layouts that carry on what another one showed before it changed. A
+/// home that already had the other starts the new one with its clicks and options.
+const CARRIED_ON: &[(&str, &str)] = &[("egregore-classic", "main")];
+
+fn carry_on_layouts(home: &Path, layouts: &[(&str, &str)], before: &Installed) -> std::io::Result<()> {
+    let recorded = |name: &str| before.contains_key(&format!("layout:{name}"));
+    for &(name, former) in CARRIED_ON {
+        if recorded(name) || !recorded(former) || !layouts.iter().any(|(shipped, _)| *shipped == name) {
+            continue;
+        }
+        copy_layout_state(home, former, name)?;
+        copy_layout_options_or_warn(home, former, name);
+    }
+    Ok(())
+}
+
+fn copy_layout_options_or_warn(home: &Path, from: &str, to: &str) {
+    if let Err(error) = crate::settings::copy_layout_options(home, from, to) {
+        tracing::warn!("cannot copy layout options from {from} to {to}: {}", error.error);
+    }
+}
+
+pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<Vec<Rescued>> {
     let record = home.join("installed.json");
     let mut installed: Installed =
         serde_json::from_str(&std::fs::read_to_string(&record).unwrap_or_default()).unwrap_or_default();
@@ -246,6 +277,8 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
         }
         installed.remove(&key);
     }
+    let before = installed.clone();
+    let mut rescued = Vec::new();
     for (name, text) in layouts {
         let key = format!("layout:{name}");
         let hash = layout_fingerprint(text);
@@ -266,10 +299,9 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
                         });
                         copy_layout_state(home, name, &clone)?;
                         std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
-                        if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
-                            tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
-                        }
+                        copy_layout_options_or_warn(home, name, &clone);
                         edited_note(&clone);
+                        rescued.push(Rescued { name: (*name).to_owned(), clone });
                     }
                     Some(_) => {}
                 }
@@ -278,7 +310,9 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
         std::fs::write(&path, text)?;
         installed.insert(key, [("json".into(), hash.sorted), ("json_ordered".into(), hash.ordered)].into());
     }
-    write_if_changed(&record, serde_json::to_string_pretty(&installed).unwrap() + "\n")
+    carry_on_layouts(home, layouts, &before)?;
+    write_if_changed(&record, serde_json::to_string_pretty(&installed).unwrap() + "\n")?;
+    Ok(rescued)
 }
 
 #[derive(PartialEq, Eq)]
@@ -484,10 +518,51 @@ fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Re
     }
 }
 
+/// The page a mod adds to the sidebar (`page` in its mod.json).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct Page {
+    pub name: String,
+    pub icon: String,
+    #[serde(default = "default_page_order")]
+    pub order: f64,
+    /// Whether the window runs a copy of the mod that counts what waits for the person.
+    #[serde(default)]
+    pub count: bool,
+}
+
+fn default_page_order() -> f64 {
+    100.0
+}
+
+/// Returns the page mod.json declares. A manifest that isn't JSON declares none.
+fn parse_page(source: &std::io::Result<String>, has_view: bool) -> Result<Option<Page>, String> {
+    let manifest = source.as_ref().ok().and_then(|source| serde_json::from_str::<Value>(source).ok());
+    let Some(page) = manifest.as_ref().and_then(|manifest| manifest.get("page")) else { return Ok(None) };
+    let page = Page::deserialize(page).map_err(|error| format!("mod.json page: {error}"))?;
+    if page.name.trim().is_empty() || page.icon.trim().is_empty() {
+        return Err("mod.json page: name and icon must not be empty".into());
+    }
+    if !has_view {
+        return Err("mod.json page: main.js is missing".into());
+    }
+    Ok(Some(page))
+}
+
+/// Returns each mod's page: by order, then name, then mod.
+pub fn pages(found: &BTreeMap<String, Found>) -> Vec<(&str, &Page)> {
+    let mut pages: Vec<(&str, &Page)> =
+        found.iter().filter_map(|(id, found)| Some((id.as_str(), found.page.as_ref()?))).collect();
+    pages.sort_by(|(a_mod, a), (b_mod, b)| {
+        a.order.total_cmp(&b.order).then_with(|| (&a.name, a_mod).cmp(&(&b.name, b_mod)))
+    });
+    pages
+}
+
 #[derive(Clone)]
 pub struct Found {
     pub dir: PathBuf,
     pub hint: Hint,
+    pub page: Option<Page>,
     pub has_view: bool,
     pub link_rules: Rc<[links::Rule]>,
     pub stamp: SystemTime,
@@ -528,6 +603,11 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
                 }
                 Err(error) => (previous_rules.cloned().unwrap_or_default(), Some(error)),
             };
+            let (page, page_error) = match parse_page(&source, has_view) {
+                Ok(page) => (page, None),
+                Err(error) => (None, Some(error)),
+            };
+            let manifest_error = manifest_error.or(page_error);
             if !has_view && !has_link && link_rules.is_empty() && manifest_error.is_none() {
                 return None;
             }
@@ -538,7 +618,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
                 .filter_map(|f| f.metadata().ok()?.modified().ok())
                 .max()
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error }))
+            Some((id, Found { dir, hint, page, has_view, link_rules, stamp, manifest_error }))
         })
         .collect()
 }
@@ -556,6 +636,8 @@ pub enum Request {
     CloseOverlay {
         id: String,
     },
+    /// Draws the window again and leaves the mods as they are.
+    Redraw,
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
@@ -566,6 +648,9 @@ pub enum Request {
         folder: PathBuf,
         files: crate::configs::Files,
     },
+    /// What a read of the daemon found, when it differs from the one before.
+    #[cfg(unix)]
+    DaemonRead(daemon::Update),
     /// From `egregore-ui do` / `egregore-ui status` (control.rs); answer on `reply`.
     Control {
         cmd: Value,
@@ -752,6 +837,10 @@ pub struct Snapshot {
     pub spaces: Value,
     pub machines: Value,
     pub agents: Value,
+    /// The pages mods add: { mod, name, icon, count }.
+    pub pages: Value,
+    /// What each page's mod last counted.
+    page_counts: BTreeMap<String, u64>,
     /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
     pub panes: Value,
     program_backgrounds: HashMap<String, crate::vt::Rgb>,
@@ -773,6 +862,8 @@ impl Default for Snapshot {
             spaces: json!([]),
             machines: json!([]),
             agents: json!([]),
+            pages: json!([]),
+            page_counts: BTreeMap::new(),
             panes: json!([]),
             program_backgrounds: HashMap::new(),
             terminals: json!([]),
@@ -825,8 +916,51 @@ pub fn publish_spaces(v: Value) -> bool {
 pub fn publish_agents(v: Value) -> bool {
     publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
 }
+/// Publishes the pages of `found`, and drops the counts of folders that are gone.
+pub fn publish_pages(found: &BTreeMap<String, Found>) -> bool {
+    publish("pages", |s| {
+        s.page_counts.retain(|id, _| found.contains_key(id));
+        let rows: Vec<Value> = pages(found)
+            .into_iter()
+            .map(
+                |(id, page)| json!({ "mod": id, "name": page.name, "icon": page.icon, "count": s.page_counts.get(id) }),
+            )
+            .collect();
+        (std::mem::replace(&mut s.pages, rows.into()), s.pages.clone())
+    })
+}
+
+fn set_page_count(id: &str, count: Option<u64>) -> bool {
+    publish("pages", |s| {
+        match count {
+            Some(count) => s.page_counts.insert(id.to_owned(), count),
+            None => s.page_counts.remove(id),
+        };
+        let old = s.pages.clone();
+        for row in s.pages.as_array_mut().into_iter().flatten().filter(|row| row["mod"] == id) {
+            row["count"] = json!(count);
+        }
+        (old, s.pages.clone())
+    })
+}
+
+/// Returns the count `setPageCount` was given: a whole number of zero or more, or none.
+fn page_count(value: Option<&HostValue>) -> Result<Option<u64>, HostError> {
+    match value.map_or(Value::Null, from_host) {
+        Value::Null => Ok(None),
+        count => count.as_u64().map(Some).ok_or_else(|| HostError::new("a page count is a whole number, 0 or more")),
+    }
+}
+
 pub fn config_changed() {
     REVISIONS.with_borrow_mut(|r| *r.entry("resolvedConfig").or_default() += 1);
+}
+
+/// Keeps what a read of the daemon found, which differs from the read before.
+#[cfg(unix)]
+pub(crate) fn store_daemon_read(update: daemon::Update) {
+    let function = daemon::store(update);
+    REVISIONS.with_borrow_mut(|r| *r.entry(function).or_default() += 1);
 }
 
 pub fn panes_scrolled() {
@@ -946,16 +1080,21 @@ pub fn publish_focused(mut v: Value) -> bool {
 }
 
 #[derive(Default)]
-struct LiveReads(HashMap<&'static str, u64>);
+struct LiveReads {
+    /// The revision of each value a copy read, as of its last refresh.
+    seen: HashMap<&'static str, u64>,
+    /// What the copy asked the daemon for.
+    asked: BTreeSet<daemon::Key>,
+}
 
 impl LiveReads {
     fn record(&mut self, key: &'static str, revisions: &HashMap<&'static str, u64>) {
-        self.0.entry(key).or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
+        self.seen.entry(key).or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
     }
 
     fn changed(&mut self, revisions: &HashMap<&'static str, u64>) -> bool {
         let mut changed = false;
-        for (key, seen) in &mut self.0 {
+        for (key, seen) in &mut self.seen {
             let revision = revisions.get(key).copied().unwrap_or(0);
             changed |= *seen != revision;
             *seen = revision;
@@ -1012,6 +1151,140 @@ fn resolved_config(reads: &RefCell<LiveReads>, space: &str) -> HostValue {
         Ok(folder) => crate::configs::resolved(&folder),
         Err(error) => crate::configs::unavailable(&error),
     })
+}
+
+/// Returns what a daemon function gives a copy in a space on `machine`, or outside every space.
+fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::Key) -> HostValue {
+    match machine {
+        // Records nothing: the answer never changes, so no change in the daemon redraws this copy.
+        Some(machine) => {
+            let error = format!("This space is on {machine}, and the daemon can only be read there.");
+            daemon::unavailable(&key, Some(&error))
+        }
+        // A check needs no daemon.
+        None if checking() => daemon::unavailable(&key, None),
+        None => {
+            REVISIONS.with_borrow(|r| reads.borrow_mut().record(key.function(), r));
+            let last = daemon::last(&key);
+            // Ask after the read, which starts the reader.
+            if reads.borrow_mut().asked.insert(key) {
+                want_what_copies_read();
+            }
+            last
+        }
+    }
+}
+
+/// How much of its pane a copy has the frameless floats on the bottom edge keep free, in px at zoom 1.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+pub(crate) struct FloatClearance {
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
+}
+
+thread_local! {
+    static FLOAT_CLEARANCES: RefCell<HashMap<u64, FloatClearance>> = RefCell::new(HashMap::new());
+}
+
+/// Returns the clearance the copy last gave `setFloatClearance`.
+pub(crate) fn float_clearance(copy: u64) -> Option<FloatClearance> {
+    FLOAT_CLEARANCES.with_borrow(|clearances| clearances.get(&copy).copied())
+}
+
+/// The host function of `setFloatClearance(clearance)`.
+fn set_float_clearance(copy: u64, args: &HostArguments) -> HostResult {
+    let clearance: Option<FloatClearance> = serde_json::from_value(from_host(args.value(0)?))
+        .map_err(|error| HostError::new(format!("give `right` and `bottom` in px, or null ({error})")))?;
+    if clearance.is_some_and(|FloatClearance { right, bottom }| right < 0.0 || bottom < 0.0) {
+        return Err(HostError::new("a clearance is 0 px or more"));
+    }
+    let before = FLOAT_CLEARANCES.with_borrow_mut(|clearances| match clearance {
+        Some(clearance) => clearances.insert(copy, clearance),
+        None => clearances.remove(&copy),
+    });
+    if before != clearance {
+        request(Request::Redraw);
+    }
+    Ok(HostValue::Null)
+}
+
+/// Has the daemon read what the loaded copies asked for, and nothing else.
+fn want_what_copies_read() {
+    let keys = LIVE_READS.with_borrow(|copies| {
+        copies.values().filter_map(Weak::upgrade).flat_map(|reads| reads.borrow().asked.clone()).collect()
+    });
+    daemon::want(keys);
+}
+
+/// Drops what an unloaded copy read and the clearance it set.
+pub(crate) fn forget_copy(copy: u64) {
+    FLOAT_CLEARANCES.with_borrow_mut(|clearances| clearances.remove(&copy));
+    if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
+        want_what_copies_read();
+    }
+}
+
+/// Forgets a copy when dropped, for a copy that lives as long as one call.
+struct ForgetCopy(u64);
+
+impl Drop for ForgetCopy {
+    fn drop(&mut self) {
+        forget_copy(self.0);
+    }
+}
+
+/// The host function of `daemon()`, `inbox()`, or `work()`, which take no argument.
+fn daemon_reader(
+    reads: Rc<RefCell<LiveReads>>,
+    machine: Option<String>,
+    key: daemon::Key,
+) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    move |_| Ok(read_daemon(&reads, machine.as_deref(), key.clone()))
+}
+
+/// The host function of `thread(id)`, `workItem(id)`, or `graph(project)`, which make their key from their argument.
+fn daemon_lookup(
+    reads: Rc<RefCell<LiveReads>>,
+    machine: Option<String>,
+    key: fn(String) -> daemon::Key,
+) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    move |a| Ok(read_daemon(&reads, machine.as_deref(), key(a.string(0)?.to_owned())))
+}
+
+/// The host function of `mergedPullRequests(count)`.
+fn merged_reader(
+    reads: Rc<RefCell<LiveReads>>,
+    machine: Option<String>,
+) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
+    move |a| {
+        let count = u32::try_from(a.integer(0)?).map_err(|_| HostError::new("count must be 0 or more"))?;
+        Ok(read_daemon(&reads, machine.as_deref(), daemon::Key::Merged(count)))
+    }
+}
+
+/// What an action of the daemon resolves with.
+type Performed = std::pin::Pin<Box<dyn std::future::Future<Output = HostResult> + Send>>;
+
+/// The host function that has the daemon do what `act` reads from the arguments. It queues the action during the call,
+/// so the action reaches the daemon even if the copy that asked closes.
+fn daemon_action(
+    machine: Option<String>,
+    act: impl Fn(&HostArguments) -> Result<daemon::Act, HostError> + 'static,
+) -> impl Fn(&HostArguments) -> Result<Performed, HostError> + 'static {
+    move |a| {
+        let act = act(a)?;
+        let outcome = match &machine {
+            Some(machine) => {
+                daemon::rejected(format!("This space is on {machine}, and the daemon can only be reached there."))
+            }
+            None if checking() => daemon::rejected("A check changes nothing in the daemon or on the board."),
+            None => daemon::perform(act),
+        };
+        Ok(Box::pin(async move {
+            let done = outcome.recv().await.map_err(|_| HostError::new("The daemon cannot be read."))?;
+            done.map(|value| to_host(&value)).map_err(HostError::new)
+        }))
+    }
 }
 
 fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
@@ -1174,6 +1447,7 @@ pub fn from_host(v: &HostValue) -> Value {
 }
 
 pub const DECLARATIONS: &str = include_str!("../defaults/herdr.d.ts");
+pub const EGREGORE_DECLARATIONS: &str = include_str!("../defaults/egregore.d.ts");
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array)
@@ -1515,12 +1789,97 @@ fn settings_frame_declarations() -> String {
     format!("{DECLARATIONS}\nexport function unavailableLayoutOptions(): unknown;")
 }
 
-fn module(inst: Instance, copy: u64) -> HostModule {
+/// Adds to `policy` the modules a mod imports from: `herdr`, which mods written for Herdr use, and `egregore`, for
+/// what egregore adds.
+fn with_mod_modules(
+    policy: herdr_shell::policy::Policy,
+    inst: Instance,
+    copy: u64,
+    machine: Option<String>,
+) -> Result<herdr_shell::policy::Policy, HostError> {
+    let (herdr, egregore) = mod_modules(inst, copy, machine);
+    policy.with_host_module(herdr)?.with_host_module(egregore)
+}
+
+/// Returns the `herdr` and `egregore` modules of one copy, which record in one place what the copy reads.
+fn mod_modules(inst: Instance, copy: u64, machine: Option<String>) -> (HostModule, HostModule) {
     let reads = Rc::new(RefCell::new(LiveReads::default()));
     LIVE_READS.with_borrow_mut(|copies| {
         copies.retain(|_, reads| reads.strong_count() > 0);
         copies.insert(copy, Rc::downgrade(&reads));
     });
+    let egregore = egregore_module(inst.name.clone(), copy, reads.clone(), machine);
+    (herdr_module(inst, copy, reads), egregore)
+}
+
+fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machine: Option<String>) -> HostModule {
+    HostModule::new("egregore")
+        .function("resolvedConfig", {
+            let reads = reads.clone();
+            move |a| Ok(resolved_config(&reads, a.string(0)?))
+        })
+        .function("pages", reader(reads.clone(), "pages", |s| &s.pages))
+        .function("setPageCount", move |a| {
+            if set_page_count(&page, page_count(a.get(0))?) {
+                request(Request::Refresh);
+            }
+            Ok(HostValue::Null)
+        })
+        .function("setFloatClearance", move |a| set_float_clearance(copy, a))
+        .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
+        .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
+        .function("waitingAnswers", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Waiting))
+        .function("thread", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Thread))
+        .function("work", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Work))
+        .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
+        .function("graph", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Graph))
+        .function("mergedPullRequests", merged_reader(reads.clone(), machine.clone()))
+        .function("usage", daemon_reader(reads, machine.clone(), daemon::Key::Usage))
+        .async_function(
+            "reply",
+            daemon_action(machine.clone(), |a| {
+                let (thread, body) = (a.string(0)?.to_owned(), a.string(1)?.to_owned());
+                Ok(daemon::Act::Reply { thread, body, parent: opt_str(a.get(2), "parent") })
+            }),
+        )
+        .async_function(
+            "answer",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::Answer { attachment: a.string(0)?.to_owned(), answer: from_host(a.value(1)?) })
+            }),
+        )
+        .async_function(
+            "react",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::React { target: from_host(a.value(0)?), reaction: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "removeReaction",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::RemoveReaction { thread: a.string(0)?.to_owned(), reaction: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "recordEngagement",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::RecordEngagement { events: from_host(a.value(0)?) })),
+        )
+        .async_function(
+            "undo",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::Undo { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "sendAgain",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::SendAgain { id: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "setDaemon",
+            daemon_action(machine, |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
+        )
+        .declarations(EGREGORE_DECLARATIONS)
+}
+
+fn herdr_module(inst: Instance, copy: u64, reads: Rc<RefCell<LiveReads>>) -> HostModule {
     let props = inst.props.clone();
     let settings_frame = inst.name == "frame-settings";
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
@@ -1626,10 +1985,6 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(HostValue::Null)
         })
         .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
-        .function("resolvedConfig", {
-            let reads = reads.clone();
-            move |a| Ok(resolved_config(&reads, a.string(0)?))
-        })
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
@@ -1753,6 +2108,15 @@ pub fn init(cx: &mut App) {
     apply_theme(cx);
 }
 
+/// Squares every corner of the kit's own widgets. `full` stays, for status dots.
+fn square_corners(radius: &mut gpui_base::RadiusTokens) {
+    let square = gpui::px(0.0);
+    radius.sm = square;
+    radius.md = square;
+    radius.lg = square;
+    radius.xl = square;
+}
+
 /// Maps the theme onto the tokens mods read through `cx.theme().colors`.
 pub fn apply_theme(cx: &mut App) {
     let t = crate::settings::theme();
@@ -1777,6 +2141,7 @@ pub fn apply_theme(cx: &mut App) {
                 gpui_base::ThemeAppearance::Light
             };
             theme.tokens.colors = colors;
+            square_corners(&mut theme.tokens.radius);
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }
@@ -1823,9 +2188,8 @@ pub fn install_check_policy() {
 /// What mods may touch, and the `herdr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
     herdr_shell::policy::update_default(|p| {
-        p.with_capabilities(capabilities())
-            .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
-            .expect("herdr module is valid")
+        let inst = Instance { name: String::new(), props: Value::Null };
+        with_mod_modules(p.with_capabilities(capabilities()), inst, 0, None).expect("mod modules are valid")
     });
     let (tx, rx) = async_channel::unbounded();
     let _ = REQUESTS.set(tx);
@@ -1836,14 +2200,15 @@ pub fn install_policy() -> async_channel::Receiver<Request> {
 /// (its props, its identity) and its localStorage file. The shell hands every
 /// view a copy of the default, so each copy needs a fresh policy for its host
 /// module. Persistent storage is shared by path.
-/// Readies the next load of `inst`; returns the copy's number (for commands).
-pub fn prepare_load(inst: &Instance) -> u64 {
-    let (copy, policy) = mod_policy(inst);
+/// Readies the next load of `inst`, in a space on `machine` or on this computer; returns the copy's number (for
+/// commands).
+pub fn prepare_load(inst: &Instance, machine: Option<String>) -> u64 {
+    let (copy, policy) = mod_policy(inst, machine);
     herdr_shell::policy::set_default(policy);
     copy
 }
 
-fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
+fn mod_policy(inst: &Instance, machine: Option<String>) -> (u64, herdr_shell::policy::Policy) {
     let copy = COPY_SEQ.with(|s| {
         s.set(s.get() + 1);
         s.get()
@@ -1854,9 +2219,8 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         .with_application(inst.key())
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
-        .with_shared_storage_path(path)
-        .with_host_module(module(inst.clone(), copy))
-        .expect("herdr module is valid");
+        .with_shared_storage_path(path);
+    let policy = with_mod_modules(policy, inst.clone(), copy, machine).expect("mod modules are valid");
     (copy, policy)
 }
 
@@ -1876,6 +2240,7 @@ pub fn handle_link(
     name: &str,
     dir: &Path,
     click: &Value,
+    machine: Option<String>,
     window: &mut gpui::Window,
     cx: &mut App,
 ) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
@@ -1884,10 +2249,12 @@ pub fn handle_link(
         pin::pin,
         task::Poll,
     };
-    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
+    let (copy, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null }, machine);
+    let reads = ForgetCopy(copy);
     let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
+        let _reads = reads;
         let mut call = pin!(call);
         let mut timeout = pin!(timeout);
         poll_fn(|cx| {
@@ -2588,13 +2955,13 @@ mod tests {
     fn loading_copies_reclaims_closed_command_channels_without_dispatch() {
         std::thread::spawn(|| {
             let inst = Instance { name: "test".into(), props: Value::Null };
-            let live = module(inst.clone(), 1);
+            let live = mod_modules(inst.clone(), 1, None);
             for copy in 2..102 {
-                drop(module(inst.clone(), copy));
+                drop(mod_modules(inst.clone(), copy, None));
                 COMMANDS.with_borrow(|commands| assert!(commands.len() <= 2));
             }
             drop(live);
-            let last = module(inst, 102);
+            let last = mod_modules(inst, 102, None);
             COMMANDS.with_borrow(|commands| assert_eq!(commands.len(), 1));
             drop(last);
         })
@@ -2922,6 +3289,93 @@ mod tests {
     }
 
     #[test]
+    fn a_mod_folder_adds_its_page_and_removing_the_folder_takes_it_away() {
+        let root = std::env::temp_dir().join(format!("egregore-ui-pages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |id: &str, manifest: &str| {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join("main.js"), "export default class {}").unwrap();
+            std::fs::write(root.join(id).join("mod.json"), manifest).unwrap();
+        };
+        write("metrics", r#"{"page":{"name":"Metrics","icon":"mods/metrics/metrics.svg","order":40}}"#);
+        write("inbox", r#"{"page":{"name":"Inbox","icon":"mods/inbox/inbox.svg","order":20,"count":true}}"#);
+        let found = scan_dir(&root, "", &BTreeMap::new());
+        let names: Vec<_> = pages(&found).iter().map(|(id, page)| (*id, page.name.as_str(), page.count)).collect();
+        assert_eq!(names, [("inbox", "Inbox", true), ("metrics", "Metrics", false)]);
+
+        std::fs::remove_dir_all(root.join("inbox")).unwrap();
+        let left = scan_dir(&root, "", &found);
+        assert_eq!(pages(&left).iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["metrics"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_page_without_an_icon_or_a_view_is_reported_and_the_rest_of_mod_json_applies() {
+        let root = std::env::temp_dir().join(format!("egregore-ui-bad-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("inbox");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
+        for page in [r#"{"name":"Inbox"}"#, r#"{"name":"Inbox","icon":" "}"#] {
+            std::fs::write(dir.join("mod.json"), format!(r#"{{"focusable":true,"page":{page}}}"#)).unwrap();
+            let found = scan_dir(&root, "", &BTreeMap::new());
+            let inbox = &found["inbox"];
+            assert!(inbox.page.is_none() && inbox.hint.focusable, "{page}");
+            assert!(inbox.manifest_error.as_deref().is_some_and(|e| e.starts_with("mod.json page:")), "{page}");
+        }
+
+        std::fs::remove_file(dir.join("main.js")).unwrap();
+        std::fs::write(dir.join("mod.json"), r#"{"page":{"name":"Inbox","icon":"i.svg"}}"#).unwrap();
+        let found = scan_dir(&root, "", &BTreeMap::new());
+        assert_eq!(found["inbox"].manifest_error.as_deref(), Some("mod.json page: main.js is missing"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_start_names_the_copy_each_edited_layout_moved_to() {
+        let root = std::env::temp_dir().join(format!("egregore-ui-rescued-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("layouts");
+        let old = r#"{"id":"root","type":"block","padding":1}"#;
+        let new = r#"{"id":"root","type":"block","padding":2}"#;
+        sync_layouts(&root, &[("main", old)]).unwrap();
+        assert!(sync_layouts(&root, &[("main", new)]).unwrap().is_empty(), "an unedited layout updates in place");
+        assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), new);
+
+        std::fs::write(dir.join("main.json"), r#"{"id":"root","type":"block","padding":3}"#).unwrap();
+        std::fs::write(dir.join("mine.json"), "mine").unwrap();
+        let rescued = sync_layouts(&root, &[("main", new)]).unwrap();
+        let moved: Vec<_> = rescued.iter().map(|r| (r.name.as_str(), r.clone.as_str())).collect();
+        assert_eq!(moved, [("main", "main-edited")]);
+        assert_eq!(std::fs::read_to_string(dir.join("mine.json")).unwrap(), "mine");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn classic_starts_with_mains_clicks_and_options_and_takes_them_once() {
+        let root = std::env::temp_dir().join(format!("egregore-ui-classic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("layouts/.state");
+        let shipped = r#"{"id":"root","type":"block"}"#;
+        let both = [("main", shipped), ("egregore-classic", shipped)];
+        sync_layouts(&root, &both[..1]).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("main.json"), "clicks").unwrap();
+        let settings = root.join("settings.json");
+        std::fs::write(&settings, r#"{"layouts":{"main":{"pane_gaps":true}}}"#).unwrap();
+
+        sync_layouts(&root, &both).unwrap();
+        assert_eq!(std::fs::read_to_string(state.join("egregore-classic.json")).unwrap(), "clicks");
+        let options: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(options["layouts"]["egregore-classic"], json!({"pane_gaps": true}));
+
+        std::fs::write(state.join("main.json"), "later clicks").unwrap();
+        sync_layouts(&root, &both).unwrap();
+        assert_eq!(std::fs::read_to_string(state.join("egregore-classic.json")).unwrap(), "clicks");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn default_mods_restore_shipped_and_move_edits_to_clones() {
         let root = std::env::temp_dir().join(format!("egregore-ui-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -3028,6 +3482,33 @@ mod tests {
             whole.prop_map(Value::from),
             any::<f64>().prop_filter("a fraction", |n| n.fract() != 0.0).prop_map(Value::from),
         ]
+    }
+
+    proptest! {
+        #[test]
+        fn pages_rank_by_order_then_name_whatever_their_folders_are_called(
+            wanted in proptest::collection::btree_set((0u8..4, "[A-Z][a-z]{0,3}"), 1..6),
+        ) {
+            let found = |folders: Vec<String>| {
+                let pages = wanted.iter().zip(folders).map(|((order, name), folder)| {
+                    let page = Page { name: name.clone(), icon: "i.svg".into(), order: f64::from(*order), count: false };
+                    let found = Found {
+                        dir: PathBuf::new(), hint: Hint::default(), page: Some(page), has_view: true,
+                        link_rules: Rc::default(), stamp: std::time::SystemTime::UNIX_EPOCH, manifest_error: None,
+                    };
+                    (folder, found)
+                });
+                pages.collect::<BTreeMap<_, _>>()
+            };
+            let names = |found: &BTreeMap<String, Found>| {
+                pages(found).into_iter().map(|(_, page)| page.name.clone()).collect::<Vec<_>>()
+            };
+            let ascending: Vec<String> = (0..wanted.len()).map(|i| format!("m{i}")).collect();
+            let descending: Vec<String> = ascending.iter().rev().cloned().collect();
+            let expected: Vec<String> = wanted.iter().map(|(_, name)| name.clone()).collect();
+            prop_assert_eq!(names(&found(ascending)), expected.clone());
+            prop_assert_eq!(names(&found(descending)), expected);
+        }
     }
 
     proptest! {

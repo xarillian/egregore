@@ -4,68 +4,16 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use egregore_contracts::{Error, Result};
-use egregore_swarm_core::{AgentAlarm, ArchonState, ItemClosure, MailboxPriority, PeerRole};
+use egregore_swarm_core::{
+    AgentAlarm, ArchonState, ArchonSummary, AttachPreparation, ItemClosure, MuteAction, RpcEnqueueOutcome,
+    RpcMailboxItemRequest, WakeSource,
+};
 use egregore_swarm_store::{EnqueueResult, NewMailboxItem, SwarmStore};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
-/// Request payload received by `MailboxIngress::enqueue`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RpcMailboxItemRequest {
-    pub agent_name: String,
-    pub source: String,
-    pub dedupe_key: String,
-    pub priority: MailboxPriority,
-    pub peer_id: Option<String>,
-    pub peer_role: Option<PeerRole>,
-    pub thread_id: Option<String>,
-    pub reply_channel: Option<String>,
-    pub title: String,
-    pub body: String,
-    pub payload_json: String,
-    pub arrived_at: u64,
-}
-
-/// Outcome returned by `MailboxIngress::enqueue`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RpcEnqueueOutcome {
-    Queued,
-    Deduplicated,
-    UnknownAgent,
-}
-
-/// Summary row returned by `PersistentAgentControl::listAgents`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArchonSummary {
-    pub name: String,
-    pub lifecycle: String,
-    pub state: String,
-    pub queued_waking: u32,
-    pub queued_passive: u32,
-    pub next_wake_at: Option<u64>,
-    pub last_context_tokens: u64,
-    pub wakes_today: u32,
-    pub refused_wakes_today: u32,
-    pub last_batch_outcome: String,
-}
-
-/// Session coordinates returned by `PersistentAgentControl::prepareAttach`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachPreparation {
-    pub session_id: String,
-    pub harness: String,
-    pub model: String,
-}
-
-/// Whether `set_mute` adds or removes a peer from the quiet list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MuteAction {
-    Mute,
-    Unmute,
-}
-
 /// Callback invoked when `triggerWake` requests an immediate manual wake.
-pub type WakeTriggerHook = Arc<dyn Fn(&str, &str) -> Result<()> + Send + Sync>;
+pub type WakeTriggerHook = Arc<dyn Fn(&str, &str, WakeSource) -> Result<()> + Send + Sync>;
 
 /// Callback invoked when `prepareAttach` requests hibernating any warm worker and taking the attach lock.
 pub type PrepareAttachHook = Arc<dyn Fn(&str, Option<i32>) -> Result<()> + Send + Sync>;
@@ -137,7 +85,7 @@ pub trait ArchonSwarmBackend: Send + Sync {
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if `agent` is unknown or wake scheduling fails.
-    fn trigger_wake(&self, agent: &str, reason: &str) -> Result<()>;
+    fn trigger_wake(&self, agent: &str, reason: &str, source: WakeSource) -> Result<()>;
 
     /// Transitions an agent into `attached` state and returns its active session metadata.
     ///
@@ -333,13 +281,13 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
         Ok(())
     }
 
-    fn trigger_wake(&self, agent: &str, reason: &str) -> Result<()> {
+    fn trigger_wake(&self, agent: &str, reason: &str, source: WakeSource) -> Result<()> {
         {
             let store = self.lock()?;
             require_known_agent(&store, agent)?;
         }
         if let Some(hook) = &self.on_trigger_wake {
-            hook(agent, reason)?;
+            hook(agent, reason, source)?;
         }
         Ok(())
     }

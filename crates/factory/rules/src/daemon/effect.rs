@@ -3,18 +3,21 @@
 use std::path::PathBuf;
 
 use crate::config::MergeMethod;
-use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
+use crate::daemon::comment_handover::{
+    CommentBatch, CommentSignature, SkipReason, comment_key, format_comment_message,
+};
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
-use crate::daemon::reconciler::{BoardMail, VerdictNotice, format_verdict_message};
+use crate::daemon::reconciler::{BoardMail, JudgementCause, VerdictNotice, format_verdict_message};
 use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
-use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause, stall_key};
-use crate::daemon::{CiRepairCandidate, DispatchPlan, WaitReason};
+use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause, stall_key};
+use crate::daemon::world::HoldRelease;
+use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
     Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId,
-    SpecRuling, Stage,
+    SpecRuling, Stage, StatusVerdict,
 };
 use crate::template::fill;
 
@@ -32,6 +35,8 @@ pub enum EffectKind {
     BranchUpdateNotice,
     /// A launch or claim episode on an issue, counted per issue.
     Claim,
+    /// The daemon put a change that lints hold before the operator.
+    LintHold,
     /// A forge comment handed to an agent or skipped.
     Comment,
     /// A conflict hand-over on a pull request's head, counted apart from its CI repairs.
@@ -40,6 +45,8 @@ pub enum EffectKind {
     Handover,
     /// The first agent of a claim episode launched.
     Launch,
+    /// An agent heard that the system stopped one of its processes because memory ran out.
+    MemoryStop,
     Merge,
     Nudge,
     /// A red default branch paused dispatch.
@@ -53,8 +60,14 @@ pub enum EffectKind {
     Reopen,
     /// A CI repair attempt on a pull request's head.
     Repair,
+    /// The daemon logged that a CI repair waits out its delay on a pull request's head.
+    RepairWait,
     /// A pull request closed unmerged and returned its issue to implementation, counted per pull request.
     Return,
+    /// The daemon judged a pull request head, or last failed to.
+    ReviewJudgement,
+    /// The daemon logged why it could not post a review verdict it stored.
+    ReviewPost,
     /// The daemon asked an aeon to review an issue's submitted spec.
     SpecReviewRequest,
     /// A denied spec went back to a spec agent.
@@ -88,12 +101,23 @@ impl SpecReviewRequest {
     /// Returns the key that keeps one aeon from being asked twice about one revision.
     #[must_use]
     pub fn key(&self) -> EffectKey {
-        let Self { episode, revision, aeon, .. } = self;
-        EffectKey {
-            kind: EffectKind::SpecReviewRequest,
-            subject: issue_subject(&self.repo, &self.issue_id),
-            event: format!("episode {episode} revision {revision} to {aeon}"),
-        }
+        let Self { repo, issue_id, episode, revision, aeon, .. } = self;
+        spec_review_request_key(repo, issue_id, (*episode, *revision), aeon)
+    }
+}
+
+/// Returns the key recording that `aeon` was asked about one revision, named by its episode and revision number.
+#[must_use]
+pub(crate) fn spec_review_request_key(
+    repo: &RepoId,
+    issue_id: &IssueId,
+    (episode, revision): (u64, u32),
+    aeon: &str,
+) -> EffectKey {
+    EffectKey {
+        kind: EffectKind::SpecReviewRequest,
+        subject: issue_subject(repo, issue_id),
+        event: format!("episode {episode} revision {revision} to {aeon}"),
     }
 }
 
@@ -155,6 +179,11 @@ impl SpecDenial {
 
 const SPEC_DENIED_MESSAGE: &str = include_str!("prompts/spec_denied_message.md").trim_ascii_end();
 
+/// The single line that asks an agent to finish its step and end its turn.
+pub const STOP_REQUEST_MESSAGE: &str = include_str!("prompts/stop_request_message.md").trim_ascii_end();
+/// The single line that tells an agent that was asked to stop to continue.
+pub const CONTINUE_MESSAGE: &str = include_str!("prompts/continue_message.md").trim_ascii_end();
+
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectKey {
@@ -168,6 +197,8 @@ pub struct EffectKey {
 pub struct AppliedEffect {
     pub event: String,
     pub applied_at: u64,
+    /// What the daemon recorded with the effect, such as why a judgement failed.
+    pub detail: Option<String>,
 }
 
 /// Agent launch parameters for an issue's spec or implementation, or for CI repair.
@@ -189,9 +220,8 @@ pub enum LaunchIntent {
     },
     /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
     Comments { batch: CommentBatch, checkout: PathBuf, entry: PoolEntry },
-    /// Agent resolving a pull request's conflicts with the default branch, started in the existing checkout of its
-    /// branch.
-    ConflictRepair { conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry },
+    /// Agent resolving a pull request's conflicts with the default branch.
+    ConflictRepair { conflict: ConflictRepair, entry: PoolEntry },
 }
 
 /// What a message to a live agent terminal is about. It carries everything the message text, its key, and its log line
@@ -200,7 +230,11 @@ pub enum LaunchIntent {
 pub enum MessagePurpose {
     CiRepair(Box<CiRepairCandidate>),
     Nudge(Box<StallNotice>),
-    Comments(Box<CommentBatch>),
+    Comments {
+        batch: Box<CommentBatch>,
+        /// What the agent ends each comment it posts with.
+        signature: CommentSignature,
+    },
     StackSettled(Box<StackSettlement>),
     BranchUpdated(Box<BranchUpdateNotice>),
     Conflict(Box<ConflictRepair>),
@@ -208,6 +242,8 @@ pub enum MessagePurpose {
     SpecDenied(Box<SpecDenial>),
     Verdict(Box<VerdictNotice>),
     BoardMail(Box<BoardMail>),
+    /// The agent was asked to stop, and the daemon polls again.
+    Continue(Box<LabelledAgent>),
 }
 
 impl MessagePurpose {
@@ -217,7 +253,7 @@ impl MessagePurpose {
         match self {
             Self::CiRepair(candidate) => format_ci_repair_message(candidate),
             Self::Nudge(notice) => notice.nudge_message(),
-            Self::Comments(batch) => format_comment_message(batch),
+            Self::Comments { batch, signature } => format_comment_message(batch, signature),
             Self::StackSettled(settlement) => format_stack_message(settlement),
             Self::BranchUpdated(notice) => format_branch_update_message(notice),
             Self::Conflict(conflict) => format_conflict_message(conflict),
@@ -225,6 +261,7 @@ impl MessagePurpose {
             Self::SpecDenied(denial) => denial.message(),
             Self::Verdict(notice) => format_verdict_message(notice),
             Self::BoardMail(mail) => mail.message(),
+            Self::Continue(_) => CONTINUE_MESSAGE.to_owned(),
         }
     }
 
@@ -234,7 +271,7 @@ impl MessagePurpose {
         match self {
             Self::CiRepair(candidate) => &candidate.repo,
             Self::Nudge(notice) => &notice.observation.agent.repo,
-            Self::Comments(batch) => &batch.repo,
+            Self::Comments { batch, .. } => &batch.repo,
             Self::StackSettled(settlement) => &settlement.repo,
             Self::BranchUpdated(notice) => &notice.repo,
             Self::Conflict(conflict) => &conflict.repo,
@@ -242,23 +279,25 @@ impl MessagePurpose {
             Self::SpecDenied(denial) => &denial.repo,
             Self::Verdict(notice) => &notice.repo,
             Self::BoardMail(mail) => &mail.repo,
+            Self::Continue(agent) => &agent.repo,
         }
     }
 
     /// Returns the key that keeps the message from going out twice. Comments and board mail carry none, because the
-    /// executor records one key per comment or letter, and neither do verdicts, because the ledger keeps the last verdict handed over per head.
+    /// executor records one key per comment or letter, and neither do verdicts, because the ledger keeps the last
+    /// verdict handed over per head, nor the request to continue, because the executor removes the stop request.
     fn key(&self) -> Option<EffectKey> {
         match self {
             Self::CiRepair(candidate) => Some(repair_effect_key(candidate)),
             Self::Nudge(notice) => Some(stall_key(EffectKind::Nudge, &notice.observation, &notice.stall)),
-            Self::Comments(_) => None,
+            Self::Comments { .. } => None,
             Self::StackSettled(settlement) => Some(stack_handover_key(settlement)),
             Self::BranchUpdated(notice) => Some(notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha)),
             Self::Conflict(conflict) => Some(conflict_key(conflict)),
             Self::SpecReview(request) => Some(request.key()),
             Self::SpecDenied(denial) => Some(denial.key(SpecReturn::Message)),
 
-            Self::Verdict(_) | Self::BoardMail(_) => None,
+            Self::Verdict(_) | Self::BoardMail(_) | Self::Continue(_) => None,
         }
     }
 
@@ -268,7 +307,7 @@ impl MessagePurpose {
         match self {
             Self::CiRepair(candidate) => format!("CI repair for pull request #{}", candidate.pr_number),
             Self::Nudge(notice) => format!("a stall nudge ({})", notice.stall.event(&notice.observation)),
-            Self::Comments(batch) => {
+            Self::Comments { batch, .. } => {
                 let count = batch.comments.len();
                 let noun = if count == 1 { "comment" } else { "comments" };
                 format!("{count} {noun} on {}", batch.work.describe())
@@ -297,6 +336,7 @@ impl MessagePurpose {
                 format!("review triage verdict {} on pull request #{}", notice.status.verdict.state, notice.pr_number)
             }
             Self::BoardMail(mail) => mail.describe(),
+            Self::Continue(_) => "the request to continue".to_owned(),
         }
     }
 }
@@ -369,8 +409,28 @@ pub enum Effect {
         pr_number: u64,
         head_sha: String,
     },
+    /// Runs review triage on a pull request head on this machine, stores its verdict, and posts it.
+    JudgeReview {
+        pr_number: u64,
+        head_sha: String,
+        cause: JudgementCause,
+    },
+    /// Posts the stored review verdict on a head where the forge shows another one, or none.
+    PostReviewVerdict {
+        pr_number: u64,
+        head_sha: String,
+        verdict: StatusVerdict,
+    },
     RecordPause {
         failed_run_url: String,
+    },
+    /// Puts a change that lints hold before the operator on the board.
+    PostLintHold {
+        pr_number: u64,
+        head_sha: String,
+        /// The `Lints` status description, which names the lints.
+        description: String,
+        report: Option<String>,
     },
     RecordStackedBase {
         pr_number: u64,
@@ -420,11 +480,6 @@ pub enum Effect {
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
-    /// A launch for work with no live agent that waits for a slot in its role's pool.
-    LaunchWaiting {
-        work: String,
-        reason: WaitReason,
-    },
     /// Stops a stalled agent's terminal and releases its issue, if it has one.
     StopAgent(Box<StallReport>),
     /// Cools an agent's harness down until its usage limit resets, and logs the pause.
@@ -579,6 +634,21 @@ impl Intent {
         Self { repo: settlement.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
     }
 
+    /// Constructs the intent putting the lints' hold on `pr_number` at `head_sha` before the operator, keyed by the
+    /// head so one hold is put once.
+    #[must_use]
+    pub fn post_lint_hold(
+        repo: RepoId,
+        pr_number: u64,
+        head_sha: String,
+        description: String,
+        report: Option<String>,
+    ) -> Self {
+        let key =
+            EffectKey { kind: EffectKind::LintHold, subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
+        Self { repo, key: Some(key), effect: Effect::PostLintHold { pr_number, head_sha, description, report } }
+    }
+
     /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still
     /// lists the merged pull request as open on the next pass is not asked twice.
     #[must_use]
@@ -642,12 +712,12 @@ impl Intent {
         Self { repo: notice.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
     }
 
-    /// Constructs the intent launching an agent for `conflict` in the existing `checkout` of its branch, keyed as its
-    /// message is.
+    /// Constructs the intent launching an agent for `conflict` in the checkout it names, or in a new worktree when
+    /// it names none, keyed as its message is.
     #[must_use]
-    pub fn repair_conflict(conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry) -> Self {
+    pub fn repair_conflict(conflict: ConflictRepair, entry: PoolEntry) -> Self {
         let (repo, key) = (conflict.repo.clone(), conflict_key(&conflict));
-        let launch = LaunchIntent::ConflictRepair { conflict, checkout, entry };
+        let launch = LaunchIntent::ConflictRepair { conflict, entry };
         Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
@@ -668,14 +738,6 @@ impl Intent {
     pub fn hold_message(terminal: &str, purpose: &MessagePurpose, reason: &HoldReason) -> Self {
         let held = HeldMessage { terminal: terminal.to_owned(), about: purpose.describe(), reason: reason.to_string() };
         Self { repo: purpose.repo().clone(), key: None, effect: Effect::HoldMessage(held) }
-    }
-
-    /// Constructs the intent logging that a launch for `work` waits for a slot in its role's pool.
-    ///
-    /// It carries no key, so each pass logs the wait again until the launch goes ahead.
-    #[must_use]
-    pub fn launch_waiting(repo: RepoId, work: String, reason: WaitReason) -> Self {
-        Self { repo, key: None, effect: Effect::LaunchWaiting { work, reason } }
     }
 
     /// Constructs the intent logging a skipped comment, keyed by the comment so it is logged once.
@@ -751,6 +813,27 @@ impl Intent {
         Self { repo, key: Some(key), effect: Effect::DispatchTriage { pr_number, head_sha } }
     }
 
+    /// Constructs the intent judging `pr_number`'s head, keyed by that head and what released a hold on it, so the
+    /// decision model answers once about a head.
+    #[must_use]
+    pub fn judge_review(repo: RepoId, pr_number: u64, head_sha: String, cause: JudgementCause) -> Self {
+        let event = match cause {
+            JudgementCause::CiPassed => head_sha.clone(),
+            JudgementCause::Released(HoldRelease::Approved) => format!("{head_sha} approved"),
+            JudgementCause::Released(HoldRelease::Labelled) => format!("{head_sha} labelled"),
+        };
+        let key = EffectKey { kind: EffectKind::ReviewJudgement, subject: pr_subject(&repo, pr_number), event };
+        Self { repo, key: Some(key), effect: Effect::JudgeReview { pr_number, head_sha, cause } }
+    }
+
+    /// Constructs the unkeyed intent posting `verdict` on `pr_number`'s head.
+    ///
+    /// It carries no key because the post ends it: the next pass reads the status back. A failed post is tried again.
+    #[must_use]
+    pub fn post_review_verdict(repo: RepoId, pr_number: u64, head_sha: String, verdict: StatusVerdict) -> Self {
+        Self { repo, key: None, effect: Effect::PostReviewVerdict { pr_number, head_sha, verdict } }
+    }
+
     /// Constructs the unkeyed intent triaging the offered issue `issue_id`.
     ///
     /// It carries no key because triage moves the issue on: a pass claims an issue that passes, and a failing one leaves
@@ -791,6 +874,32 @@ pub fn triage_runs_unsupported_key(repo: &RepoId) -> EffectKey {
     EffectKey { kind: EffectKind::TriageRun, subject: repo.to_string(), event: "unsupported".to_owned() }
 }
 
+/// Returns the key recording that the daemon logged the wait before a CI repair of `head_sha` on pull request `number`.
+#[must_use]
+pub fn repair_wait_key(repo: &RepoId, number: u64, head_sha: &str) -> EffectKey {
+    EffectKey { kind: EffectKind::RepairWait, subject: pr_subject(repo, number), event: head_sha.to_owned() }
+}
+
+/// Returns the key recording when the daemon last failed to judge `head_sha`.
+#[must_use]
+pub fn failed_judgement_key(repo: &RepoId, pr_number: u64, head_sha: &str) -> EffectKey {
+    EffectKey {
+        kind: EffectKind::ReviewJudgement,
+        subject: pr_subject(repo, pr_number),
+        event: format!("{head_sha} failed"),
+    }
+}
+
+/// Returns the key recording that the daemon logged `reason`, why it could not post the review verdict on `head_sha`.
+#[must_use]
+pub fn failed_review_post_key(repo: &RepoId, pr_number: u64, head_sha: &str, reason: &str) -> EffectKey {
+    EffectKey {
+        kind: EffectKind::ReviewPost,
+        subject: pr_subject(repo, pr_number),
+        event: format!("{head_sha}: {reason}"),
+    }
+}
+
 /// Formats `repo` and `issue_id` as the ledger subject string for issue-scoped effects.
 #[must_use]
 pub fn issue_subject(repo: &RepoId, issue_id: &IssueId) -> String {
@@ -811,8 +920,12 @@ pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
     } else {
         format!(" {}", fill(CI_REPAIR_FAILED_RUN, &[("run_url", &candidate.run_url)]))
     };
+    let (template, findings) = match &candidate.lints {
+        Some(lints) => (LINT_REPAIR_MESSAGE, lints.findings()),
+        None => (CI_REPAIR_MESSAGE, String::new()),
+    };
     fill(
-        CI_REPAIR_MESSAGE,
+        template,
         &[
             ("workflow_name", &candidate.workflow_name),
             ("repo", &candidate.repo.to_string()),
@@ -820,11 +933,13 @@ pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
             ("head_sha", &candidate.head_sha),
             ("head_ref", &candidate.head_ref),
             ("failed_run", &failed_run),
+            ("findings", &findings),
         ],
     )
 }
 
 const CI_REPAIR_MESSAGE: &str = include_str!("prompts/ci_repair_message.md").trim_ascii_end();
+const LINT_REPAIR_MESSAGE: &str = include_str!("prompts/lint_repair_message.md").trim_ascii_end();
 const CI_REPAIR_FAILED_RUN: &str = include_str!("prompts/ci_repair_failed_run.md").trim_ascii_end();
 
 /// Formats the single-line message telling a stacked pull request's agent how the pull request underneath ended.
@@ -920,9 +1035,10 @@ mod tests {
         format_stack_message,
     };
     use crate::config::ForgeKind;
-    use crate::daemon::comment_handover::{BranchWork, CommentBatch};
+    use crate::daemon::comment_handover::{BranchWork, CommentBatch, CommentSignature};
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::repair_fingerprint::RepairFingerprint;
     use crate::daemon::roles::Role;
     use crate::daemon::{CiRepairCandidate, DaemonConfig};
     use crate::fingerprint::Fingerprint;
@@ -966,6 +1082,7 @@ mod tests {
 
     fn candidate(run_url: &str) -> CiRepairCandidate {
         CiRepairCandidate {
+            lints: None,
             repo: RepoId::parse("acme/app").expect("repo"),
             pr_number: 47,
             title: "Fix CI".to_owned(),
@@ -976,7 +1093,8 @@ mod tests {
             run_id: None,
             failed_at_epoch_secs: 100,
             attempt: 1,
-            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            fingerprint: RepairFingerprint::Stored(Fingerprint::parse("tst-abc123").expect("fingerprint")),
+            issue: None,
         }
     }
 
@@ -995,6 +1113,7 @@ mod tests {
 
     #[test]
     fn a_spec_review_request_names_the_issue_and_the_commands_take_its_bare_number() {
+        // Setup
         let request = SpecReviewRequest {
             repo: RepoId::parse("acme/app").expect("repo"),
             issue_id: IssueId::GitHub(21),
@@ -1004,14 +1123,20 @@ mod tests {
             aeon: "t-aeon".to_owned(),
         };
 
+        // Execute
         let message = MessagePurpose::SpecReview(Box::new(request)).message();
 
+        // Assert
+        assert!(!message.contains('\n'), "{message}");
         assert_eq!(
             message,
             "Spec submitted for acme/app #21 (Add a {{title}} flag, episode 2). No implementing agent starts until it is \
-             approved. Check the spec against the acceptance criteria and Decided section, then run \
-             `egregore spec review 21 --approve`, `egregore spec review 21 --revise <file>`, or \
-             `egregore spec review 21 --deny \"<reason>\"`. When the operator should rule on it, run \
+             approved. Follow your Spec review duty: check the spec against the acceptance criteria and Decided \
+             section, the design documents of acme/app, and everything the issue's purpose needs. It may go beyond \
+             the acceptance criteria when the purpose or the design needs it and the spec says why. In the checkout \
+             of acme/app, run `egregore spec review 21 --approve` if it passes. If it does not, run \
+             `egregore spec review 21 --revise <file>` with the whole corrected spec, which also approves it, or \
+             `egregore spec review 21 --deny \"<reason>\"`. Only when the choice is the operator's to make, run \
              `egregore divine post --spec 21 \"<why>\"` instead."
         );
     }
@@ -1040,14 +1165,16 @@ mod tests {
             created_at_epoch_secs: 0,
             location: None,
         };
-        MessagePurpose::Comments(Box::new(CommentBatch {
+        let batch = CommentBatch {
             repo: RepoId::parse("acme/app").expect("repo"),
             branch: "egregore/issue-86".to_owned(),
             work: BranchWork::Issue { issue: IssueId::GitHub(86), pull_request: Some(12) },
             title: String::new(),
             comments: (1..=count).map(comment).collect(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
-        }))
+        };
+        let signature = CommentSignature::new("", None, batch.work.marker());
+        MessagePurpose::Comments { batch: Box::new(batch), signature }
     }
 
     #[test]
@@ -1087,7 +1214,8 @@ mod tests {
             default_tip: "tip".to_owned(),
             checkout: None,
             attempt: 1,
-            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+            fingerprint: RepairFingerprint::Stored(Fingerprint::parse("tst-abc123").expect("fingerprint")),
+            issue: None,
         };
         assert_eq!(about(MessagePurpose::Conflict(Box::new(conflict))), "the conflict of pull request #7 with main");
     }

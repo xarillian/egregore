@@ -6,12 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use egregore_config::secrets::{Credential, Secret, SecretsFile};
+use egregore_config::secrets::{Credential, PasswordManager, Secret, SecretsFile};
 use egregore_contracts::error::Error;
 use egregore_test_support::write_executable;
 
 use super::broker::{DaemonBuild, Startup, daemon_build, is_serving, request, serve, startup_warnings};
-use super::{Found, Keyring, SecretTools, look_up, read_secrets_file, resolve_file};
+use super::{
+    Found, Keyring, LockedManager, OpSignIn, Resolved, SecretTools, Terminal, Unread, WhyUnread, locked_managers,
+    look_up, look_up_together, read_secrets_file, resolve_file,
+};
 use crate::build_stamp::BuildStamp;
 
 fn scratch(name: &str) -> PathBuf {
@@ -49,22 +52,42 @@ fn fake_op(dir: &Path) -> PathBuf {
     )
 }
 
-/// A fake `bw` whose vault opens with session `s3` and holds the password `pw-<item>` for every item.
+/// A fake `bw` that records each call, and whose vault opens with session `s3` and holds the password `pw-<item>` for
+/// every item.
 fn fake_bw(dir: &Path) -> PathBuf {
-    let locked = dir.join("locked");
+    let calls = dir.join("bw-calls");
     script(
         dir,
         "bw",
         &format!(
-            "case \"$1\" in\n  unlock) echo s3 ;;\n  get) [ \"$BW_SESSION\" = s3 ] || exit 4; echo \"pw-$3\" ;;\n  \
-             lock) touch '{}' ;;\nesac\n",
-            locked.display()
+            "echo \"$*\" >> '{}'\ncase \"$1\" in\n  unlock) echo s3 ;;\n  get) [ \"$BW_SESSION\" = s3 ] || exit 4; \
+             echo \"pw-$3\" ;;\nesac\n",
+            calls.display()
         ),
     )
 }
 
+/// Returns the arguments of each call to the fake `bw`, or `None` when it never ran.
+fn bw_calls(dir: &Path) -> Option<String> {
+    fs::read_to_string(dir.join("bw-calls")).ok()
+}
+
+/// The fake password managers, with an operator who agrees to unlock both.
 fn tools(dir: &Path) -> SecretTools {
-    SecretTools { op: fake_op(dir), bw: fake_bw(dir), keyring: Keyring::Absent, session: None }
+    SecretTools {
+        op: fake_op(dir),
+        bw: fake_bw(dir),
+        keyring: Keyring::Absent,
+        session: None,
+        op_sign_in: OpSignIn::Operator,
+        terminal: Terminal::Scripted("y\n"),
+    }
+}
+
+/// Resolves every secret `file` names.
+fn resolve_all(file: &SecretsFile, tools: &SecretTools) -> Resolved {
+    let wanted: Vec<Secret> = file.entries().map(|(secret, _)| secret).collect();
+    resolve_file(file, &wanted, tools, |manager: &LockedManager| format!("Unlock {}?", manager.manager))
 }
 
 #[test]
@@ -78,7 +101,7 @@ fn every_1password_reference_is_read_in_one_op_run() {
     .expect("parses");
 
     // Execute
-    let resolved = resolve_file(&file, &tools(&dir));
+    let resolved = resolve_all(&file, &tools(&dir));
     let values = &resolved.values;
 
     // Assert
@@ -96,13 +119,17 @@ fn bitwarden_items_are_read_in_one_session_that_is_locked_afterwards() {
     let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
 
     // Execute
-    let resolved = resolve_file(&file, &tools(&dir));
+    let resolved = resolve_all(&file, &tools(&dir));
     let values = &resolved.values;
 
     // Assert
     assert_eq!(values.get(Secret::ResendApiKey), Some("pw-resend"));
     assert_eq!(values.get(Secret::TypesafeApiKey), Some("pw-typesafe"));
-    assert!(dir.join("locked").exists(), "the session egregore opened is locked again");
+    assert_eq!(
+        bw_calls(&dir).as_deref(),
+        Some("unlock --raw\nget password resend\nget password typesafe\nlock\n"),
+        "the session egregore opened is locked again"
+    );
 }
 
 #[test]
@@ -116,14 +143,168 @@ fn a_missing_password_manager_leaves_only_its_own_secrets_unset_and_says_so() {
     let tools = SecretTools { op: dir.join("op-not-installed"), ..tools(&dir) };
 
     // Execute
-    let resolved = resolve_file(&file, &tools);
+    let resolved = resolve_all(&file, &tools);
 
     // Assert
     assert_eq!(resolved.values.get(Secret::GitLabToken), Some("glpat-x"));
     assert_eq!(resolved.values.get(Secret::TypesafeApiKey), None);
     let [unread] = resolved.unread.as_slice() else { panic!("one manager failed: {:?}", resolved.unread) };
+    let unread = unread.failure().expect("a missing manager is a failure");
     assert!(unread.contains("op-not-installed` is not installed"), "{unread}");
     assert!(unread.ends_with("so TYPESAFE_API_KEY, RESEND_API_KEY are not set"), "{unread}");
+}
+
+#[test]
+fn any_answer_but_y_skips_bitwarden_without_starting_it() {
+    for answer in ["\n", "n\n", "yes please\n", ""] {
+        // Setup
+        let dir = scratch("skip-bw");
+        let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nGITLAB_TOKEN=glpat-x").expect("parses");
+        let tools = SecretTools { terminal: Terminal::Scripted(answer), ..tools(&dir) };
+
+        // Execute
+        let resolved = resolve_all(&file, &tools);
+
+        // Assert
+        let skipped = Unread { secrets: vec![Secret::ResendApiKey], why: WhyUnread::Skipped };
+        assert_eq!(resolved.unread, [skipped], "{answer:?}");
+        assert_eq!(resolved.unread[0].failure(), None, "{answer:?}");
+        assert_eq!(resolved.values.get(Secret::GitLabToken), Some("glpat-x"), "{answer:?}");
+        assert_eq!(bw_calls(&dir), None, "{answer:?}");
+    }
+}
+
+#[test]
+fn skipping_1password_never_starts_op_and_leaves_only_its_secrets_unset() {
+    // Setup
+    let dir = scratch("skip-op");
+    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
+        .expect("parses");
+    // An open session reads Bitwarden without a question, so the answer reaches 1Password alone.
+    let tools = SecretTools { terminal: Terminal::Scripted("\n"), session: Some("s3".to_owned()), ..tools(&dir) };
+
+    // Execute
+    let resolved = resolve_all(&file, &tools);
+
+    // Assert
+    let skipped = Unread { secrets: vec![Secret::TypesafeApiKey], why: WhyUnread::Skipped };
+    assert_eq!(resolved.unread, [skipped]);
+    assert_eq!(resolved.values.get(Secret::ResendApiKey), Some("pw-resend"));
+    assert!(!dir.join("op-runs").exists(), "op never started");
+}
+
+#[test]
+fn a_manager_is_locked_only_for_wanted_secrets_and_bitwarden_only_without_an_open_session() {
+    // Setup
+    let dir = scratch("locked");
+    let file = SecretsFile::parse(
+        "RESEND_API_KEY=bw://resend\nFORGEJO_TOKEN=bw://forgejo\nTYPESAFE_API_KEY=op://Private/Typesafe/credential",
+    )
+    .expect("parses");
+    let wanted = [Secret::ResendApiKey, Secret::TypesafeApiKey];
+    let closed = tools(&dir);
+    let open = SecretTools { session: Some("s3".to_owned()), ..tools(&dir) };
+
+    // Execute
+    let [without_session, with_session] = [closed, open].map(|tools| locked_managers(&file, &wanted, &tools));
+
+    // Assert
+    let one_password = LockedManager { manager: PasswordManager::OnePassword, secrets: vec![Secret::TypesafeApiKey] };
+    let bitwarden = LockedManager { manager: PasswordManager::Bitwarden, secrets: vec![Secret::ResendApiKey] };
+    assert_eq!(without_session, [one_password.clone(), bitwarden]);
+    assert_eq!(with_session, [one_password]);
+}
+
+#[test]
+fn op_signs_in_unattended_only_with_a_service_account_or_connect_variable_that_holds_a_value() {
+    // Setup
+    let set = |name: &'static str, value: &'static str| {
+        OpSignIn::from_variables(move |asked| (asked == name).then(|| value.into()))
+    };
+
+    // Execute
+    let signed_in = [
+        set("OP_SERVICE_ACCOUNT_TOKEN", "x"),
+        set("OP_CONNECT_TOKEN", "x"),
+        set("OP_SERVICE_ACCOUNT_TOKEN", ""),
+        set("PATH", "/bin"),
+    ];
+
+    // Assert
+    let expected = [OpSignIn::Unattended, OpSignIn::Unattended, OpSignIn::Operator, OpSignIn::Operator];
+    assert_eq!(signed_in, expected);
+}
+
+#[test]
+fn a_1password_service_account_is_read_without_a_terminal() {
+    // Setup
+    let dir = scratch("service-account");
+    let file = SecretsFile::parse("TYPESAFE_API_KEY=op://Private/Typesafe/credential").expect("parses");
+    let tools = SecretTools { op_sign_in: OpSignIn::Unattended, terminal: Terminal::Absent, ..tools(&dir) };
+
+    // Execute
+    let resolved = resolve_all(&file, &tools);
+
+    // Assert
+    assert_eq!(resolved.values.get(Secret::TypesafeApiKey), Some("value-credential"));
+    assert!(resolved.unread.is_empty(), "{:?}", resolved.unread);
+}
+
+#[test]
+fn a_failed_unlock_gives_its_reason_and_leaves_only_bitwardens_secrets_unset() {
+    // Setup
+    let dir = scratch("wrong-password");
+    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
+        .expect("parses");
+    let tools = SecretTools { bw: script(&dir, "bw-refusing", "exit 1\n"), ..tools(&dir) };
+
+    // Execute
+    let resolved = resolve_all(&file, &tools);
+
+    // Assert
+    let failures: Vec<String> = resolved.unread.iter().filter_map(Unread::failure).collect();
+    assert_eq!(failures, ["Bitwarden did not unlock (`bw unlock` failed), so RESEND_API_KEY is not set"]);
+    assert_eq!(resolved.values.get(Secret::TypesafeApiKey), Some("value-credential"));
+}
+
+#[test]
+fn without_a_terminal_no_password_manager_starts_and_each_is_a_failure() {
+    // Setup
+    let dir = scratch("no-terminal");
+    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
+        .expect("parses");
+    let tools = SecretTools { terminal: Terminal::Absent, ..tools(&dir) };
+
+    // Execute
+    let resolved = resolve_all(&file, &tools);
+
+    // Assert
+    let failures: Vec<String> = resolved.unread.iter().filter_map(Unread::failure).collect();
+    assert_eq!(
+        failures,
+        [
+            "there is no terminal to ask on whether to unlock 1Password, so TYPESAFE_API_KEY is not set",
+            "there is no terminal to ask on whether to unlock Bitwarden, so RESEND_API_KEY is not set",
+        ]
+    );
+    assert_eq!(bw_calls(&dir), None);
+    assert!(!dir.join("op-runs").exists(), "op never started");
+}
+
+#[test]
+fn a_password_manager_whose_secrets_were_not_asked_for_never_starts() {
+    // Setup
+    let dir = scratch("not-wanted");
+    let file = SecretsFile::parse("FORGEJO_TOKEN=bw://forgejo\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
+        .expect("parses");
+
+    // Execute
+    let resolved = resolve_file(&file, &[Secret::TypesafeApiKey], &tools(&dir), |locked| locked.manager.to_string());
+
+    // Assert
+    assert_eq!(resolved.values.get(Secret::TypesafeApiKey), Some("value-credential"));
+    assert!(resolved.unread.is_empty(), "{:?}", resolved.unread);
+    assert_eq!(bw_calls(&dir), None);
 }
 
 #[test]
@@ -138,7 +319,23 @@ fn looking_one_secret_up_reads_only_that_secret() {
 
     // Assert
     assert_eq!(found, Some(("value-key".to_owned(), Found::SecretsFile("1Password"))));
-    assert!(!dir.join("locked").exists(), "Bitwarden was never opened for a secret nobody asked for");
+    assert_eq!(bw_calls(&dir), None, "Bitwarden was never opened for a secret nobody asked for");
+}
+
+#[test]
+fn looking_two_bitwarden_secrets_up_together_unlocks_the_vault_once() {
+    // Setup
+    let dir = scratch("pair");
+    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
+
+    // Execute
+    let found =
+        look_up_together(&[Secret::ResendApiKey, Secret::TypesafeApiKey], Some(&file), &tools(&dir)).expect("looks up");
+
+    // Assert
+    assert_eq!(found.into_keys().collect::<Vec<_>>(), [Secret::TypesafeApiKey, Secret::ResendApiKey]);
+    let calls = bw_calls(&dir).expect("bw ran");
+    assert_eq!(calls.matches("unlock --raw").count(), 1, "{calls}");
 }
 
 #[test]

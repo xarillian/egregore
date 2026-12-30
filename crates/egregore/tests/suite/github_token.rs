@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use egregore_harness_env::identity::{AgentIdentityConfig, ServitorLaunch, wrap_with_identity};
+use egregore_harness_env::identity::{AgentIdentityConfig, AttributionCheck, ServitorLaunch, wrap_with_identity};
 use egregore_harness_env::tool_wrappers::WRAPPER_GUARD_ENV;
 
 const STUB_TOKEN: &str = "gho_stubbed";
@@ -235,7 +235,8 @@ fn token_github_exits_non_zero_without_starting_the_gh_wrapper() {
         unset_env_vars: Vec::new(),
         preflight: None,
     };
-    wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch)).expect("install wrapper");
+    wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Servitor(launch), &AttributionCheck::Skipped)
+        .expect("install wrapper");
     let path = env::join_paths([&tool_dir, &real_bin]).expect("path");
 
     // Execute
@@ -300,6 +301,7 @@ fn token_github_in_a_servitor_terminal_exits_non_zero_without_running_gh() {
     let wrapped = wrap_with_identity(
         vec![env!("CARGO_BIN_EXE_egregore").to_owned(), "token".to_owned(), "github".to_owned()],
         &AgentIdentityConfig::Servitor(launch),
+        &AttributionCheck::Skipped,
     )
     .expect("wrap");
     let path = env::join_paths([&real_bin, Path::new("/usr/bin"), Path::new("/bin")]).expect("path");
@@ -335,6 +337,7 @@ fn gh_wrapper_in_servitor_terminal_exits_non_zero_without_looping() {
     let wrapped = wrap_with_identity(
         vec!["gh".to_owned(), "pr".to_owned(), "view".to_owned()],
         &AgentIdentityConfig::Servitor(launch),
+        &AttributionCheck::Skipped,
     )
     .expect("wrap");
 

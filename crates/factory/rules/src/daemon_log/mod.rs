@@ -19,15 +19,16 @@ use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{PullRequestEvent, SpecDenial};
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::roles::Role;
-use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
+use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::world::LabelChange;
 use crate::error::Error;
 use crate::ports::Change;
 use crate::ports::MergeBasis;
 use crate::ports::{
-    FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RepoId, SpecReviewOutcome, Stage,
-    StatusVerdict,
+    FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RefusalCause, RepoId,
+    SpecReviewOutcome, Stage, StatusVerdict,
 };
 use crate::triage::IssueTriageOutcome;
 
@@ -73,6 +74,10 @@ pub enum DaemonEvent<'a> {
         workflow_name: &'a str,
         failed_run_url: &'a str,
     },
+    /// A CI repair waits out the project's repair delay.
+    RepairWaiting {
+        repair: &'a WaitingRepair,
+    },
     VerdictHandedOver {
         repo: &'a RepoId,
         pr_number: u64,
@@ -84,6 +89,14 @@ pub enum DaemonEvent<'a> {
     },
     AgentStopped {
         report: &'a StallReport,
+    },
+    /// The daemon or the operator's `daemon stop` asked a working agent to finish its step and end its turn.
+    AgentAskedToStop {
+        agent: &'a LabelledAgent,
+    },
+    /// An agent that was asked to stop was told to continue.
+    AgentToldToContinue {
+        agent: &'a LabelledAgent,
     },
     AgentPausedAtUsageLimit {
         pause: &'a UsageLimitPause,
@@ -184,9 +197,20 @@ pub enum DaemonEvent<'a> {
         outcome: &'a IssueTriageOutcome,
         on_fail: TriageOnFail,
     },
+    /// The daemon judged a pull request head and stored the verdict.
+    ReviewJudged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        verdict: &'a StatusVerdict,
+    },
     ProjectPaused {
         repo: &'a RepoId,
         failed_run_url: &'a str,
+    },
+    LintHoldPosted {
+        repo: &'a RepoId,
+        pr_number: u64,
+        description: &'a str,
     },
     IssueSkipped {
         repo: &'a RepoId,
@@ -208,12 +232,18 @@ pub enum DaemonEvent<'a> {
         harness: &'a str,
         cooldown_ends_at: u64,
         reason: &'a str,
+        cause: RefusalCause,
     },
     /// An agent heard news from the board: a servitor of `repo`, or the aeon when `repo` is `None`.
     LetterDelivered {
         repo: Option<&'a RepoId>,
         terminal: &'a str,
         letter: &'a Letter,
+    },
+    /// A reply or an answer the daemon held is not on the board, and nothing adds it unless the operator sends it again.
+    AnswerNotApplied {
+        thread: &'a str,
+        reason: &'a str,
     },
     CallFailed {
         repo: Option<&'a RepoId>,
@@ -327,6 +357,11 @@ pub enum DaemonEvent<'a> {
         manifest: &'a Path,
         error: &'a Error,
     },
+    /// A changed manifest is in force, but something it turns on cannot work.
+    ManifestWarning {
+        repo: &'a RepoId,
+        warning: &'a str,
+    },
     /// The machine config changed between passes, and the daemon now runs by it.
     MachineConfigReloaded {
         config: &'a Path,
@@ -343,7 +378,9 @@ pub enum DaemonEvent<'a> {
     },
     /// Daemon entered standby/paused mode and will not poll until resumed.
     DaemonPaused,
-    /// Daemon resumed polling after being paused.
+    /// The operator set the daemon to Stop: it does not poll, and asks working agents to stop.
+    DaemonSetToStop,
+    /// Daemon resumed polling after being paused or stopped.
     DaemonResumed,
     /// Every harness with slots is cooling down, so the daemon runs no pass until one can start an agent.
     PollingStopped {

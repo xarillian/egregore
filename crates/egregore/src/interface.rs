@@ -14,6 +14,11 @@ use std::thread;
 use std::time::Duration;
 
 use capnp::capability::Rc;
+use egregore_client::{
+    SwarmSnapshot, decode_log_record, rpc_all_graph_snapshots, rpc_get_spec, rpc_get_thread, rpc_list_archons,
+    rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_request_shutdown, rpc_revise_spec, rpc_set_polling_state,
+    rpc_set_reaction, rpc_submit_verdict, rpc_subscribe_logs, rpc_swarm_snapshot,
+};
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::xdg::{agent_swarm_socket_path, runtime_socket_path};
@@ -23,16 +28,14 @@ use egregore_divining_domain::{
     ReactionKind, ReactionTarget, ThreadDetail, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
-use egregore_divining_server::{
-    StoreHandle, rpc_get_spec, rpc_get_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_revise_spec,
-    rpc_set_reaction, rpc_submit_verdict, spawn_divining_uds_server,
-};
+use egregore_divining_server::{HeldAnswers, HeldFailure, StoreHandle, spawn_divining_uds_server};
 use egregore_divining_store::DiviningStore;
-use egregore_factory_graph::{GraphRegistry, rpc_all_graph_snapshots, spawn_factory_uds_server};
+use egregore_factory_graph::{CallerViewers, GraphRegistry, spawn_factory_uds_server};
 use egregore_factory_rules::aeon::InterfaceMode;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, StructuredDaemonLog};
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_workflows::work_registry::WorkRegistry;
 use egregore_interface::{
     Agents, BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardMessage, BoardReaction,
     BoardRequestedFile, BoardSpeaker, BoardStatus, BoardThreadDetail, BoardUrgency, BoardVerdict, Command,
@@ -43,28 +46,29 @@ use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
-use egregore_swarm_server::{
-    AgentSwarmIdentity, SwarmHandle, SwarmSnapshot, decode_log_record, rpc_list_archons, rpc_request_shutdown,
-    rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, spawn_agent_swarm_uds_server,
-    spawn_swarm_uds_server,
-};
+use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server, spawn_swarm_uds_server};
+use oneironautics::usage::RoleOutput;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, LocalSet};
 
 use crate::agent_sockets::{self, AgentServices, MintRequest, serve_agent_sockets};
 use crate::approvals::ApprovalWriter;
-use crate::credentials::{hold_secrets, unlock_prompts};
+use crate::credentials::{hold_secrets, will_ask_to_unlock};
 use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
+use crate::needed_secrets::SecretNeed;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::rpc::{call, call_if_live};
+use crate::snag_desk::SnagDesks;
+use crate::usage_viewer::{UsageSources, usage_viewer_client};
 use crate::wiring::{daemon_config_path, now_epoch_secs};
+use crate::work_viewer::{WorkSources, work_viewer_client};
 
 /// How often the feed snapshots the ranked board, swarm counts, and dependency graphs.
 const FEED_EVERY: Duration = Duration::from_secs(2);
-/// How often the daemon learns feed weights from the attention log.
-const LEARN_EVERY: Duration = Duration::from_secs(300);
+/// How often the daemon asks the store to learn feed weights. The store runs at most one pass a day.
+const CHECK_LEARNING_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How often the daemon prunes the attention log.
 const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -106,6 +110,14 @@ impl RpcSockets {
 /// A subsystem's answer to the interface, or why it could not give one, as the interface shows it.
 type Answer<T> = std::result::Result<T, String>;
 
+/// What the daemon last read, for the viewers that `factory.sock` hands out.
+pub(crate) struct FactoryReadings {
+    pub(crate) graphs: GraphRegistry,
+    pub(crate) work: WorkRegistry,
+    /// What each role wrote in the last week.
+    pub(crate) output: Live<Vec<RoleOutput>>,
+}
+
 /// Single `tokio` current-thread + `LocalSet` host serving `divining.sock`, `swarm.sock`, and `factory.sock`,
 /// plus the board's timed work.
 pub(crate) struct DaemonRpcHost {
@@ -127,7 +139,7 @@ impl DaemonRpcHost {
         issue_config: Live<DaemonConfig>,
         bridge: Live<Option<OperatorBridge>>,
         swarm: SwarmHandle,
-        graphs: GraphRegistry,
+        readings: FactoryReadings,
         log: &Arc<FaceLog>,
     ) -> Result<Self> {
         let sockets = RpcSockets::in_runtime_dir()?;
@@ -140,13 +152,30 @@ impl DaemonRpcHost {
             Arc::clone(&swarm.list_terminals),
             Arc::<FaceLog>::clone(log),
         ));
+        let snags = Arc::new(SnagDesks::new(
+            db_path.to_path_buf(),
+            issue_config.clone(),
+            Arc::clone(&swarm.list_terminals),
+            Arc::<FaceLog>::clone(log),
+        ));
+        let FactoryReadings { graphs, work, output } = readings;
+        let usage = UsageSources { config: issue_config.clone(), state: swarm.state.clone(), output };
+        let work = WorkSources {
+            registry: work,
+            state: swarm.state.clone(),
+            divining: divining.clone(),
+            db_path: db_path.to_path_buf(),
+        };
         let host = RpcThread {
             sockets: sockets.clone(),
             divining,
             desks,
+            snags,
             config: issue_config,
             swarm,
             graphs,
+            work,
+            usage,
             mint_requests,
             log: Arc::clone(log),
         };
@@ -191,9 +220,12 @@ struct RpcThread {
     sockets: RpcSockets,
     divining: StoreHandle,
     desks: Arc<IssueDesks>,
+    snags: Arc<SnagDesks>,
     config: Live<DaemonConfig>,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
+    work: WorkSources,
+    usage: UsageSources,
     mint_requests: UnboundedReceiver<MintRequest>,
     log: Arc<FaceLog>,
 }
@@ -210,13 +242,26 @@ impl RpcThread {
             }
         };
         LocalSet::new().block_on(&rt, async move {
-            let services = AgentServices { store: self.divining.clone(), desks: self.desks, config: self.config };
+            let held = held_answers(self.divining.clone(), self.config.clone(), Arc::clone(&self.log));
+            let services = AgentServices {
+                store: self.divining.clone(),
+                desks: self.desks,
+                snags: self.snags,
+                config: self.config,
+                state: self.swarm.state.clone(),
+            };
             let workers = Workers::spawn(services, &self.swarm, self.mint_requests, &self.log);
             let mut servers = Servers::default();
-            let bound = servers.bind(&self.sockets, self.divining, self.swarm, self.graphs);
+            let viewers = CallerViewers { work: work_viewer_client(self.work), usage: usage_viewer_client(self.usage) };
+            let factory = (self.graphs, viewers);
+            let bound = servers.bind(&self.sockets, self.divining, held.clone(), self.swarm, factory);
             if bound.is_ok() {
+                // The bound `divining.sock` shows that no other daemon runs, so what waits is left by one that is gone.
+                held.open().await;
                 drop(ready.send(Ok(())));
                 drop(stop.await);
+                // Apply the answers before the workers stop, so that a slow one does not delay them.
+                held.finish().await;
             }
             workers.stop().await;
             servers.shutdown().await;
@@ -226,6 +271,21 @@ impl RpcThread {
             }
         });
     }
+}
+
+/// Returns the board answers this daemon holds, each for the `undo_secs` in force when it arrives.
+fn held_answers(store: StoreHandle, config: Live<DaemonConfig>, log: Arc<FaceLog>) -> HeldAnswers {
+    let undo_time = move || config.current().undo_secs.as_duration();
+    HeldAnswers::new(store, undo_time, move |failure| {
+        let event = match failure {
+            HeldFailure::NotApplied { thread_id, reason } => {
+                DaemonEvent::AnswerNotApplied { thread: thread_id.as_str(), reason }
+            }
+            HeldFailure::Store(error) => DaemonEvent::CallFailed { repo: None, call: "hold a board answer", error },
+        };
+        // A log that cannot record has nowhere left to report to.
+        drop(log.record(&event));
+    })
 }
 
 /// The subsystem sockets the RPC thread serves. They shut down in the reverse of the order they were bound.
@@ -239,13 +299,14 @@ impl Servers {
         &mut self,
         sockets: &RpcSockets,
         divining: StoreHandle,
+        held: HeldAnswers,
         swarm: SwarmHandle,
-        graphs: GraphRegistry,
+        (graphs, viewers): (GraphRegistry, CallerViewers),
     ) -> Result<()> {
-        self.0.push(spawn_divining_uds_server(&sockets.divining, divining)?);
+        self.0.push(spawn_divining_uds_server(&sockets.divining, divining, held)?);
         self.0.push(spawn_swarm_uds_server(&sockets.swarm, swarm.clone())?);
         self.0.push(spawn_agent_swarm_uds_server(&sockets.aeon_swarm, swarm, AgentSwarmIdentity::aeon())?);
-        self.0.push(spawn_factory_uds_server(&sockets.factory, graphs)?);
+        self.0.push(spawn_factory_uds_server(&sockets.factory, graphs, viewers)?);
         Ok(())
     }
 
@@ -328,9 +389,11 @@ async fn deliver_news(divining: StoreHandle, swarm: SwarmHandle, log: Arc<dyn Da
     }
 }
 
-/// Proposes feed weights learned from the operator's attention every [`LEARN_EVERY`].
+/// Learns feed weights from the operator's attention whenever a pass is due, checking at startup and then every
+/// [`CHECK_LEARNING_EVERY`].
 async fn learn_from_attention(store: StoreHandle, log: Arc<FaceLog>) {
-    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + LEARN_EVERY, LEARN_EVERY);
+    // Do not sleep for a whole day. The timer stops while the machine sleeps, and a restart resets it.
+    let mut tick = tokio::time::interval(CHECK_LEARNING_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
@@ -375,7 +438,7 @@ pub(crate) fn mode_choice(daemon_cfg: &DaemonConfig) -> ModeChoice {
 /// Reports each startup step: in the interface and `daemon.log`, or only its warnings on the console.
 #[derive(Debug)]
 pub(crate) enum Steps<'a> {
-    Console,
+    Console(&'a FaceLog),
     Interface(Box<Interface>, &'a FaceLog),
 }
 
@@ -387,7 +450,7 @@ impl<'a> Steps<'a> {
     /// Returns an I/O error when the interface cannot take the terminal.
     pub(crate) fn open(log: &'a FaceLog, daemon_cfg: &DaemonConfig) -> Result<Self> {
         let FaceLog::Interface(_) = log else {
-            return Ok(Self::Console);
+            return Ok(Self::Console(log));
         };
         let settings = Settings { mode: mode_choice(daemon_cfg) };
         Ok(Self::Interface(Box::new(Interface::enter(&settings)?), log))
@@ -395,7 +458,7 @@ impl<'a> Steps<'a> {
 
     pub(crate) fn begin(&mut self, label: &str, doing: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(()),
+            Self::Console(_) => Ok(()),
             Self::Interface(ui, _) => Ok(ui.begin_step(label, doing)?),
         }
     }
@@ -403,7 +466,7 @@ impl<'a> Steps<'a> {
     /// Shows startup step `label` as finished, and records it in `daemon.log`.
     pub(crate) fn finish(&mut self, label: &str, text: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(()),
+            Self::Console(_) => Ok(()),
             Self::Interface(ui, log) => {
                 log.record(&DaemonEvent::StartupStep { step: label, outcome: text })?;
                 Ok(ui.finish_step(label, text)?)
@@ -414,7 +477,7 @@ impl<'a> Steps<'a> {
     /// Shows a startup warning: on its own line in the interface and in `daemon.log`, or on stderr.
     pub(crate) fn warn(&mut self, text: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(writeln!(io::stderr().lock(), "warning: {text}")?),
+            Self::Console(_) => Ok(writeln!(io::stderr().lock(), "warning: {text}")?),
             Self::Interface(ui, log) => {
                 log.record(&DaemonEvent::StartupWarning { warning: text })?;
                 Ok(ui.warn("warning", text)?)
@@ -426,11 +489,20 @@ impl<'a> Steps<'a> {
     /// `daemon.log`, or on stderr.
     pub(crate) fn alarm(&mut self, label: &str, text: &str) -> Result<()> {
         match self {
-            Self::Console => Ok(writeln!(io::stderr().lock(), "{label}: {text}")?),
+            Self::Console(_) => Ok(writeln!(io::stderr().lock(), "{label}: {text}")?),
             Self::Interface(ui, log) => {
                 log.record(&DaemonEvent::StartupWarning { warning: &format!("{label}: {text}") })?;
                 Ok(ui.warn(label, text)?)
             }
+        }
+    }
+
+    /// Shows a problem as [`Self::alarm`] does, and records it in `daemon.log` from the console too, where a daemon
+    /// without a terminal keeps it.
+    pub(crate) fn alarm_on_record(&mut self, label: &str, text: &str) -> Result<()> {
+        match self {
+            Self::Console(log) => log.record(&DaemonEvent::StartupWarning { warning: &format!("{label}: {text}") }),
+            Self::Interface(..) => self.alarm(label, text),
         }
     }
 
@@ -440,22 +512,21 @@ impl<'a> Steps<'a> {
         }
     }
 
-    /// Reads the secrets. The interface hands the terminal back meanwhile when a password manager will ask on it.
-    pub(crate) fn read_secrets(&mut self) -> Result<Vec<String>> {
-        let Self::Interface(ui, _) = self else {
-            return hold_secrets();
-        };
-        let prompts = unlock_prompts()?;
-        if prompts.is_empty() {
-            return hold_secrets();
+    /// Reads the secrets that `needs` name, asking the operator before a password manager starts. The interface hands the
+    /// terminal back meanwhile. A stop that `shutdown` carries ends the question.
+    pub(crate) fn read_secrets(&mut self, needs: &[SecretNeed], shutdown: &ShutdownSignal) -> Result<Vec<String>> {
+        match self {
+            Self::Interface(ui, _) if will_ask_to_unlock(needs)? => {
+                ui.suspended("Reading secrets.", || hold_secrets(needs, shutdown))?
+            }
+            Self::Console(_) | Self::Interface(..) => hold_secrets(needs, shutdown),
         }
-        ui.suspended(&prompts.join("\r\n"), hold_secrets)?
     }
 
     /// Returns the interface once startup is over, for the thread that runs it.
     pub(crate) fn into_interface(self) -> Option<Box<Interface>> {
         match self {
-            Self::Console => None,
+            Self::Console(_) => None,
             Self::Interface(ui, _) => Some(ui),
         }
     }
@@ -800,7 +871,7 @@ impl Operator for CliOperator {
                     .ask_divining(|service| async move { rpc_record_engagement(&service, &converted).await })
                     .map(drop)
             }
-            Command::Stop => {
+            Command::Quit => {
                 self.paths.sockets.ask_swarm(|service| async move { rpc_request_shutdown(&service).await })
             }
         }
@@ -954,9 +1025,9 @@ fn to_new_engagement(ev: &BoardEngagement) -> NewEngagementEvent {
 
 #[cfg(test)]
 mod tests {
+    use egregore_client::SwarmSnapshot;
     use egregore_contracts::{AgentCounts, Cooldown, DaemonPollingState};
     use egregore_interface::{UsageLimit, UsageLimits};
-    use egregore_swarm_server::SwarmSnapshot;
 
     use super::{DAY_SECS, usage_limits};
 
@@ -978,6 +1049,7 @@ mod tests {
             cooldowns: vec![cooldown(None, NOW + DAY_SECS - 1), cooldown(Some("fable"), NOW + DAY_SECS)],
             no_agents_until: Some(NOW + 1),
             aeon_limit_until: Some(NOW + 2),
+            memory_limit_since: None,
         };
         let local_time = |at: u64| match at - NOW {
             1 => "2026-12-22T22:20:00-06:00".to_owned(),
