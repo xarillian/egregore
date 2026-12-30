@@ -70,13 +70,14 @@ fn once_on_item(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTest
     });
 }
 
-/// Returns the views of the terminals that the page draws, with their addresses.
+/// Returns the views of the terminals that a page draws as `element`, with their addresses.
 fn page_terminals(
     view: &gpui::Entity<super::AppWindow>,
     cx: &mut gpui::VisualTestContext,
+    element: &str,
 ) -> Vec<(String, gpui::Entity<crate::terminal::TerminalView>)> {
     view.update(cx, |this, _| {
-        let terms = this.terms.iter().filter(|(slot, _)| slot.ends_with("#terminal:session"));
+        let terms = this.terms.iter().filter(|(slot, _)| slot.ends_with(&format!("#terminal:{element}")));
         terms.map(|(_, term)| (term.address.clone(), term.view.clone())).collect()
     })
 }
@@ -204,7 +205,7 @@ fn item_session_keys(cx: &mut gpui::TestAppContext) {
     let item = WorkItem { agents, ..work_item(528, Step::Implementation) };
     let (view, daemon, cx) = open_item(cx, item, Vec::new());
     let term = once(cx, "the terminal of the implementer", |cx| {
-        page_terminals(&view, cx).into_iter().find_map(|(address, term)| (address == "t2").then_some(term))
+        page_terminals(&view, cx, "session").into_iter().find_map(|(address, term)| (address == "t2").then_some(term))
     });
     let frames = term.update(cx, |term, _| term.connect_test_program());
 
@@ -219,7 +220,7 @@ fn item_session_keys(cx: &mut gpui::TestAppContext) {
 
     // Assert
     assert_eq!(super::TerminalView::typed_input(frames), "ab");
-    assert_eq!(page_terminals(&view, cx).len(), 1);
+    assert_eq!(page_terminals(&view, cx, "session").len(), 1);
 }
 
 #[test]
@@ -310,7 +311,7 @@ fn item_unlisted_ends(cx: &mut gpui::TestAppContext) {
     // Assert
     assert!(drawn(cx, "item-condition").is_none());
     assert!(drawn(cx, "item-tab-session").is_some());
-    assert!(page_terminals(&view, cx).is_empty());
+    assert!(page_terminals(&view, cx, "session").is_empty());
 }
 
 #[test]
@@ -521,6 +522,7 @@ fn items_of_the_prototype(now: u64) -> Vec<WorkItem> {
         let mut item = work_item(number, step);
         item.issue.title = Some(title.into());
         item.issue.conditions = conditions;
+        item.issue.labels = vec!["bug".into(), "p1".into()];
         item
     };
     let session = |stage: &str, number: u64| WorkAgent {

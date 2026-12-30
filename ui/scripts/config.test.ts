@@ -430,7 +430,7 @@ const ELSEWHERE: [RegExp, string][] = [
   [/^notify\.herdr\./, "#622, because it points Herdr at the terminal of the aeon"],
   [/^role_slots\[\]\.mode$/, "#622, because only the aeon and the archons take one"],
   [/^github_app\./, "#648, the Setup button"],
-  [/^pickup\./, "#617, the filter on Home"],
+  [/^pickup\./, "#959, the Filter panel on Home"],
   [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],
   [/^agents\.<name>\.mcp_servers\./, "New server, and only the name of a server is ever shown"],

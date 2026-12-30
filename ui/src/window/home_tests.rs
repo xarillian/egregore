@@ -1,0 +1,631 @@
+use egregore_client::{EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, NodeMembership, NodePlacement};
+
+/// Returns an issue of `acme/egregore` at `step` with a title of its own.
+fn queued(number: u64, step: Step) -> WorkItem {
+    let mut item = work_item(number, step);
+    item.issue.title = Some(format!("Issue {number}"));
+    item
+}
+
+/// Returns `item` as an issue of `acme/web`.
+fn of_web(mut item: WorkItem) -> WorkItem {
+    item.issue.project = "acme/web".into();
+    item.issue.id = format!("acme/web{}", item.issue.issue);
+    item.issue.url = item.issue.url.map(|url| url.replace("acme/egregore", "acme/web"));
+    item
+}
+
+/// Returns `item` with a question of its agent that waits for the operator.
+fn asking(mut item: WorkItem) -> WorkItem {
+    item.issue.conditions = vec![WorkCondition {
+        name: "question".into(),
+        reason: "question q-1".into(),
+        waits_on: WaitsOn::Operator,
+        until: None,
+    }];
+    item
+}
+
+fn serve_queue(daemon: &FakeDaemon, items: Vec<WorkItem>) {
+    let mut answers = daemon.answers();
+    answers.issues = Some(items.iter().map(|item| item.issue.clone()).collect());
+    answers.items = items;
+}
+
+/// Opens Home over a daemon that serves `items` and `threads`.
+fn open_home(
+    cx: &mut gpui::TestAppContext,
+    items: Vec<WorkItem>,
+    threads: Vec<FakeThread>,
+) -> (gpui::Entity<super::AppWindow>, FakeDaemon, &mut gpui::VisualTestContext) {
+    let daemon = inbox_daemon(threads);
+    serve_queue(&daemon, items);
+    let (view, cx) = open_inbox_page(cx, "Home");
+    once_drawn(cx, "queue-tabs");
+    (view, daemon, cx)
+}
+
+const ROW_528: &str = "queue-row-acme/egregore#528";
+const ROW_530: &str = "queue-row-acme/egregore#530";
+
+/// Two queued issues, #528 and #530.
+fn two_queued() -> Vec<WorkItem> {
+    vec![queued(528, Step::Queued), queued(530, Step::Queued)]
+}
+
+/// Waits until the queue draws the row `upper` above the row `lower`.
+fn once_above(cx: &mut gpui::VisualTestContext, upper: &str, lower: &str) {
+    once(cx, &format!("{upper} above {lower}"), |cx| {
+        (drawn(cx, upper)?.top() < drawn(cx, lower)?.top()).then_some(())
+    });
+}
+
+fn once_tab_named(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, name: &str) {
+    once(cx, &format!("the tab {name}"), |cx| {
+        view.update(cx, |this, _| (this.model.active_tab()?.name == name).then_some(()))
+    });
+}
+
+/// Lists a running aeon on the terminal `t9`.
+fn list_the_aeon(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) {
+    let aeon = serde_json::json!({ "address": "t9", "state": "live", "labels": { "egregore.role": "aeon" } });
+    view.update_in(cx, |this, window, cx| {
+        this.terminals_listed(serde_json::json!({ "terminals": [aeon] }), window, cx);
+    });
+}
+
+#[test]
+fn the_number_and_open_lead_to_the_page_of_an_issue() {
+    with_a_runtime_dir("home_opens_issue");
+}
+
+#[gpui::test]
+fn home_opens_issue(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_opens_issue") {
+        return;
+    }
+    // Setup
+    let (view, _daemon, cx) = open_home(cx, two_queued(), Vec::new());
+
+    // Execute and assert
+    click(cx, "queue-number-acme/egregore#528");
+    once_on_item(&view, cx, "#528");
+    script(&view, cx, "page.open", serde_json::json!({ "name": "Home" }));
+    click(cx, "queue-title-acme/egregore#530");
+    click(cx, "queue-open-acme/egregore#530");
+    once_on_item(&view, cx, "#530");
+}
+
+#[test]
+fn an_issue_opens_its_forge_page_when_no_mod_shows_issues() {
+    with_a_runtime_dir("home_opens_forge");
+}
+
+#[gpui::test]
+fn home_opens_forge(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_opens_forge") {
+        return;
+    }
+    // Setup
+    let (view, _daemon, cx) = open_home(cx, two_queued(), Vec::new());
+    std::fs::remove_dir_all(crate::mods::app_dir().join("mods/item")).ok();
+    let hidden = crate::mods::app_dir().join("mods/item");
+    std::fs::create_dir_all(&hidden).unwrap();
+    std::fs::write(hidden.join("mod.json"), r#"{ "place": "none" }"#).unwrap();
+    std::fs::write(hidden.join("main.js"), "import { View, div } from \"gpui-kit\"; export default class Gone extends View { render() { return div(); } }").unwrap();
+    view.update_in(cx, |this, window, cx| this.sync_folders(window, cx));
+    tick(cx);
+
+    // Execute
+    click(cx, "queue-title-acme/egregore#528");
+    click(cx, "queue-open-acme/egregore#528");
+
+    // Assert
+    assert_eq!(cx.opened_url(), Some("https://github.com/acme/egregore/issues/528".to_owned()));
+}
+
+#[test]
+fn the_queue_is_filtered_and_sorted_and_a_new_page_keeps_the_sort() {
+    with_a_runtime_dir("home_filters");
+}
+
+#[gpui::test]
+fn home_filters(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_filters") {
+        return;
+    }
+    // Setup
+    let mut labelled = asking(queued(528, Step::Implementation));
+    labelled.issue.labels = vec!["area: ui".into()];
+    let (view, _daemon, cx) = open_home(cx, vec![labelled, queued(530, Step::Queued)], Vec::new());
+    once_above(cx, ROW_528, ROW_530);
+
+    // Execute and assert: a tab, Find, the View panel, and a sort by keyboard and by pointer.
+    click(cx, "queue-tab-operator");
+    once_gone(cx, ROW_530);
+    click(cx, "queue-tab-all");
+    once_drawn(cx, ROW_530);
+    click(cx, "queue-find");
+    tick(cx);
+    cx.simulate_input("530");
+    once_gone(cx, ROW_528);
+    cx.simulate_keystrokes("backspace backspace backspace");
+    once_drawn(cx, ROW_528);
+    assert!(drawn(cx, "queue-labels-acme/egregore#528").is_none());
+    click(cx, "queue-view");
+    click(cx, "queue-view-labels");
+    once_drawn(cx, "queue-labels-acme/egregore#528");
+    click(cx, "queue-sort");
+    let [menu, button] = ["queue-sort-menu", "queue-sort"].map(|id| once_drawn(cx, id));
+    assert!(menu.top() >= button.bottom(), "{menu:?} over {button:?}");
+    tick(cx);
+    cx.simulate_keystrokes("down down enter");
+    once_above(cx, ROW_530, ROW_528);
+    click(cx, "queue-sort");
+    click(cx, "queue-sort-oldest");
+    once_above(cx, ROW_528, ROW_530);
+
+    // Execute and assert: another copy of the page.
+    let tab = active_tab(&view, cx);
+    script(&view, cx, "page.open", serde_json::json!({ "name": "Inbox" }));
+    script(&view, cx, "tab.close", serde_json::json!({ "id": tab }));
+    once_gone(cx, "queue-tabs");
+    script(&view, cx, "page.open", serde_json::json!({ "name": "Home" }));
+    once_above(cx, ROW_528, ROW_530);
+    assert!(drawn(cx, "queue-labels-acme/egregore#528").is_some());
+}
+
+#[test]
+fn the_first_question_is_answered_once_for_a_double_click_and_the_next_one_takes_its_place() {
+    with_a_runtime_dir("home_answers");
+}
+
+#[gpui::test]
+fn home_answers(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    if !running_alone("home_answers") {
+        return;
+    }
+    // Setup: the thread that comes first has nothing to answer.
+    let read_only = FakeThread::attaching("read", "read", Vec::new());
+    let threads = vec![read_only, note_thread("thr-1"), note_thread("thr-2")];
+    let (_view, daemon, cx) = open_home(cx, two_queued(), threads);
+    let position = once_drawn(cx, "first-att-thr-1-0").center();
+    assert!(drawn(cx, "first-title-read").is_none());
+
+    // Execute: the second click comes when the next item has the place of the first.
+    for click_count in [1, 2] {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        cx.simulate_event(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false });
+        cx.simulate_event(MouseUpEvent { button, position, modifiers, click_count });
+        once_drawn(cx, "first-att-thr-2-0");
+        wait_out_the_pause(cx);
+    }
+
+    // Assert
+    assert_eq!(board_changes(&daemon), [verdict_on("att-thr-1", "ack", None, "")]);
+    daemon.answers().held.clear();
+    once_drawn(cx, "first-att-thr-1-0");
+}
+
+#[test]
+fn the_queue_takes_the_whole_side_when_nothing_waits_for_the_operator() {
+    with_a_runtime_dir("home_empty_inbox");
+}
+
+#[gpui::test]
+fn home_empty_inbox(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_empty_inbox") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_home(cx, two_queued(), vec![note_thread("thr-1")]);
+    let first = once_drawn(cx, "home-first");
+    let above = once_drawn(cx, "queue-space");
+    assert_eq!(above.bottom(), first.top());
+
+    // Execute
+    daemon.answers().threads.clear();
+    once_gone(cx, "home-first");
+
+    // Assert
+    let [space, desk] = ["queue-space", "home-desk"].map(|id| once_drawn(cx, id));
+    assert_eq!(space.bottom(), desk.bottom());
+}
+
+#[test]
+fn the_title_and_the_text_of_an_issue_open_the_inbox_at_the_thread() {
+    with_a_runtime_dir("home_opens_thread");
+}
+
+#[gpui::test]
+fn home_opens_thread(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_opens_thread") {
+        return;
+    }
+    // Setup
+    let threads = vec![note_thread("thr-1"), question_thread("thr-2")];
+    let (view, _daemon, cx) = open_home(cx, vec![asking(queued(528, Step::Implementation))], threads);
+    let home = |cx: &mut gpui::VisualTestContext| {
+        script(&view, cx, "page.open", serde_json::json!({ "name": "Home" }));
+    };
+
+    // Execute and assert: a closed Inbox, the same thread again after another one, and the first item.
+    click(cx, "queue-thread-acme/egregore#528");
+    once_current(cx, "thr-2");
+    click(cx, "row-title-thr-1");
+    once_current(cx, "thr-1");
+    home(cx);
+    click(cx, "queue-thread-acme/egregore#528");
+    once_current(cx, "thr-2");
+    home(cx);
+    click(cx, "first-title-thr-1");
+    once_current(cx, "thr-1");
+    once_tab_named(&view, cx, "Inbox");
+}
+
+#[test]
+fn refusing_a_spec_on_home_asks_for_the_reason_in_the_inbox() {
+    with_a_runtime_dir("home_refuses_spec");
+}
+
+#[gpui::test]
+fn home_refuses_spec(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_refuses_spec") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_home(cx, two_queued(), vec![spec_thread(), note_thread("thr-1")]);
+
+    // Execute
+    click(cx, "first-att-1-1");
+    once_current(cx, "spec");
+    tick(cx);
+    tick(cx);
+    let before = board_changes(&daemon);
+    cx.simulate_input("No tests");
+    cx.simulate_keystrokes("enter");
+
+    // Assert
+    assert_eq!(before, Vec::<serde_json::Value>::new());
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-1", "refuse", None, "No tests")]);
+}
+
+#[test]
+fn the_undo_bar_of_home_covers_neither_the_queue_nor_the_prompt_of_the_aeon() {
+    with_a_runtime_dir("home_undo_bar");
+}
+
+#[gpui::test]
+fn home_undo_bar(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_undo_bar") {
+        return;
+    }
+    // Setup
+    let (view, _daemon, cx) = open_home(cx, two_queued(), three_notes());
+
+    // Execute
+    click(cx, "first-att-thr-1-0");
+    let bounds = view.update(cx, |this, _| this.bounds.clone());
+    let bar = once(cx, "the undo bar", |_| {
+        bounds.borrow().get("float:undo").copied().filter(|bar| bar.size.height == gpui::px(62.))
+    });
+    tick(cx);
+    let [aeon, desk] = ["home-aeon", "home-desk"].map(|id| once_drawn(cx, id));
+
+    // Assert: 10 px of the float are under the bar itself.
+    assert!(bar.right() <= desk.left(), "{bar:?} over {desk:?}");
+    assert!((bar.center().x - aeon.center().x).abs() < gpui::px(1.5), "{bar:?} off {aeon:?}");
+    assert!(aeon.bottom() - (bar.bottom() - gpui::px(10.)) >= gpui::px(75.), "{bar:?} over the end of {aeon:?}");
+}
+
+/// Returns the graph of `acme/egregore` in which #520, which is not in the queue, blocks #528, and #528 blocks #530.
+fn blocking_graph() -> egregore_client::GraphSnapshot {
+    let node = |number: u64| GraphNode {
+        key: format!("#{number}"),
+        label: format!("#{number}"),
+        title: format!("Issue {number}"),
+        status: "open".into(),
+        progress: GraphProgress::NotStarted,
+        membership: NodeMembership::Inside,
+        column: 0,
+        row: 0,
+        placement: NodePlacement::Graph,
+        hold: GraphHold::Free,
+        holds_up: Vec::new(),
+        url: Some(format!("https://github.com/acme/egregore/issues/{number}")),
+    };
+    let edge = |from_index, to_index| GraphEdge { from_index, to_index, course: EdgeCourse::Forward };
+    egregore_client::GraphSnapshot {
+        nodes: vec![node(520), node(528), node(530)],
+        edges: vec![edge(0, 1), edge(1, 2)],
+        ..graph_of("acme/egregore")
+    }
+}
+
+#[test]
+fn the_graph_shows_what_blocks_the_queue_and_leads_back_to_a_row_that_the_queue_hid() {
+    with_a_runtime_dir("home_graph");
+}
+
+#[gpui::test]
+fn home_graph(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_graph") {
+        return;
+    }
+    // Setup
+    let items = vec![queued(528, Step::Queued), queued(530, Step::Queued), of_web(queued(7, Step::Queued))];
+    let (_view, daemon, cx) = open_home(cx, items, Vec::new());
+    daemon.answers().graphs = vec![blocking_graph(), graph_of("acme/web")];
+    click(cx, "queue-tab-review");
+    once_drawn(cx, "queue-empty");
+
+    // Execute and assert: the boxes, with a blocker on the left of what it blocks.
+    click(cx, "queue-graph");
+    let [outside, blocker, blocked] = ["520", "528", "530"].map(|n| once_drawn(cx, &format!("graph-box-acme/egregore#{n}")));
+    assert!(outside.left() < blocker.left() && blocker.left() < blocked.left());
+    once_drawn(cx, "graph-loose-acme/web#7");
+    assert!(drawn(cx, "home-aeon").is_none());
+
+    // Execute and assert: a blocker outside the queue opens its web page.
+    click(cx, "graph-acme/egregore#520");
+    assert_eq!(cx.opened_url(), Some("https://github.com/acme/egregore/issues/520".to_owned()));
+
+    // Execute and assert: Back, and a box that leads to its row.
+    click(cx, "graph-back");
+    once_drawn(cx, "queue-empty");
+    click(cx, "queue-graph");
+    click(cx, "graph-acme/egregore#530");
+    once_drawn(cx, "queue-more-acme/egregore#530");
+}
+
+#[test]
+fn the_project_menu_scopes_the_queue_and_the_graph_but_not_the_inbox() {
+    with_a_runtime_dir("home_scope");
+}
+
+#[gpui::test]
+fn home_scope(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_scope") {
+        return;
+    }
+    // Setup
+    let items = vec![queued(528, Step::Queued), queued(530, Step::Queued), of_web(queued(7, Step::Queued))];
+    let (_view, daemon, cx) = open_home(cx, items, vec![question_thread("thr-1")]);
+    daemon.answers().graphs = vec![blocking_graph(), graph_of("acme/web")];
+    once_drawn(cx, ROW_528);
+
+    // Execute
+    click(cx, "queue-project");
+    click(cx, "queue-project-acme/web");
+    once_gone(cx, ROW_528);
+
+    // Assert
+    assert!(drawn(cx, "queue-row-acme/web#7").is_some());
+    assert!(drawn(cx, "first-title-thr-1").is_some());
+    click(cx, "queue-graph");
+    once_drawn(cx, "graph-loose-acme/web#7");
+    tick(cx);
+    assert!(drawn(cx, "graph-box-acme/egregore#528").is_none());
+    click(cx, "graph-back");
+    once_drawn(cx, "queue-row-acme/web#7");
+    assert!(drawn(cx, ROW_528).is_none());
+}
+
+#[test]
+fn keys_typed_on_home_reach_the_aeon_that_started_after_it() {
+    with_a_runtime_dir("home_aeon_keys");
+}
+
+#[gpui::test]
+fn home_aeon_keys(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_aeon_keys") {
+        return;
+    }
+    // Setup
+    let (view, daemon, cx) = open_home(cx, two_queued(), three_notes());
+    once_drawn(cx, "home-no-aeon");
+    list_the_aeon(&view, cx);
+    let term = once(cx, "the terminal of the aeon", |cx| {
+        page_terminals(&view, cx, "aeon").into_iter().find_map(|(address, term)| (address == "t9").then_some(term))
+    });
+    let frames = term.update(cx, |term, _| term.connect_test_program());
+
+    // Execute
+    click(cx, "home-aeon");
+    tick(cx);
+    cx.simulate_input("a");
+    serve_queue(&daemon, vec![queued(531, Step::Queued)]);
+    once_drawn(cx, "queue-row-acme/egregore#531");
+    cx.simulate_input("b");
+
+    // Assert
+    assert_eq!(super::TerminalView::typed_input(frames), "ab");
+    assert!(drawn(cx, "home-no-aeon").is_none());
+}
+
+#[test]
+fn without_a_daemon_home_keeps_what_it_read_and_its_answers_do_nothing() {
+    with_a_runtime_dir("home_no_daemon");
+}
+
+#[gpui::test]
+fn home_no_daemon(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_no_daemon") {
+        return;
+    }
+    // Setup
+    let (view, mut daemon, cx) = open_home(cx, two_queued(), three_notes());
+    list_the_aeon(&view, cx);
+    once_drawn(cx, "first-att-thr-1-0");
+
+    // Execute
+    daemon.stop();
+    once_drawn(cx, "home-error");
+    click(cx, "first-att-thr-1-0");
+    tick(cx);
+
+    // Assert
+    assert!(drawn(cx, ROW_528).is_some());
+    assert!(!page_terminals(&view, cx, "aeon").is_empty());
+    assert_eq!(board_changes(&daemon), Vec::<serde_json::Value>::new());
+}
+
+#[test]
+fn a_narrow_home_is_one_column_with_the_inbox_above_the_queue_and_no_banner() {
+    with_a_runtime_dir("home_narrow");
+}
+
+#[gpui::test]
+fn home_narrow(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_narrow") {
+        return;
+    }
+    // Setup
+    let (_view, _daemon, cx) = open_home(cx, two_queued(), three_notes());
+    let banner = once_drawn(cx, "home-banner");
+    assert_eq!(banner.size.height, gpui::px(118.));
+
+    // Execute
+    cx.simulate_resize(gpui::size(gpui::px(852.), gpui::px(1600.)));
+    once_gone(cx, "home-banner");
+
+    // Assert
+    let [aeon, first, row] = ["home-aeon", "home-first", ROW_528].map(|id| once_drawn(cx, id));
+    assert!(aeon.bottom() <= first.top() && first.bottom() < row.top());
+    assert_eq!((aeon.left(), aeon.size.width), (row.left(), row.size.width));
+}
+
+#[test]
+fn a_mod_of_the_operator_can_be_the_home_page() {
+    with_a_runtime_dir("home_replaced");
+}
+
+#[gpui::test]
+fn home_replaced(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("home_replaced") {
+        return;
+    }
+    // Setup
+    let daemon = inbox_daemon(three_notes());
+    serve_queue(&daemon, two_queued());
+    let (view, cx) = open_inbox_window(cx);
+    script(&view, cx, "mod.clone", json!({ "name": "home", "as": "my-home" }));
+    let manifest = crate::mods::app_dir().join("mods/my-home/mod.json");
+    let page = json!({ "name": "Mine", "icon": "mods/my-home/home.svg", "order": 11 });
+    std::fs::write(manifest, json!({ "place": "none", "focusable": true, "page": page }).to_string()).unwrap();
+    view.update_in(cx, |this, window, cx| this.sync_folders(window, cx));
+
+    // Execute
+    script(&view, cx, "page.open", json!({ "name": "Mine" }));
+    once_drawn(cx, ROW_528);
+    click(cx, "first-att-thr-1-0");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-thr-1", "ack", None, "")]);
+    once_tab_named(&view, cx, "Mine");
+}
+
+#[test]
+fn a_press_meant_for_the_first_question_does_not_answer_the_one_that_took_its_place() {
+    with_a_runtime_dir("home_swap_pauses");
+}
+
+#[gpui::test]
+fn home_swap_pauses(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_swap_pauses") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_home(cx, two_queued(), vec![note_thread("thr-1")]);
+    once_drawn(cx, "first-att-thr-1-0");
+
+    // Execute
+    daemon.answers().threads.insert(0, note_thread("thr-2"));
+    once_drawn(cx, "first-att-thr-2-0");
+    click(cx, "first-att-thr-2-0");
+    wait_out_the_pause(cx);
+    click(cx, "first-att-thr-2-0");
+
+    // Assert
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-thr-2", "ack", None, "")]);
+}
+
+#[test]
+fn a_click_from_another_pane_on_the_aeon_or_in_find_gives_it_the_keyboard() {
+    with_a_runtime_dir("home_click_from_pane");
+}
+
+#[gpui::test]
+fn home_click_from_pane(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("home_click_from_pane") {
+        return;
+    }
+    // Setup
+    let (view, _daemon, cx) = open_home(cx, two_queued(), Vec::new());
+    cx.update(|window, _| window.activate_window());
+    list_the_aeon(&view, cx);
+    let term = once(cx, "the terminal of the aeon", |cx| page_terminals(&view, cx, "aeon").pop().map(|(_, term)| term));
+    let frames = term.update(cx, |term, _| term.connect_test_program());
+    let split = script(&view, cx, "pane.split", json!({ "direction": "right", "mod": "pages-probe", "props": {} }));
+    let beside = json!({ "pane": split["pane"] });
+    tick(cx);
+
+    // Execute
+    script(&view, cx, "pane.focus", beside.clone());
+    tick(cx);
+    click(cx, "home-aeon");
+    tick(cx);
+    cx.simulate_input("a");
+    script(&view, cx, "pane.focus", beside);
+    tick(cx);
+    click(cx, "queue-find");
+    tick(cx);
+    cx.simulate_input("530");
+
+    // Assert
+    once_gone(cx, ROW_528);
+    assert_eq!(super::TerminalView::typed_input(frames), "a");
+}
+
+#[test]
+fn a_resize_does_not_give_the_aeon_on_home_the_size_of_its_hidden_pane() {
+    with_a_runtime_dir("home_aeon_size");
+}
+
+#[gpui::test]
+fn home_aeon_size(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_aeon_size") {
+        return;
+    }
+    // Setup: the aeon and another terminal each have a pane in a hidden tab.
+    let (view, _daemon, cx) = open_home(cx, two_queued(), Vec::new());
+    list_the_aeon(&view, cx);
+    view.update_in(cx, |this, window, cx| {
+        let space = this.model.active_space().unwrap().id.clone();
+        let home = this.model.active_tab().unwrap().id.clone();
+        this.model.add_tab(&space, super::Tab::new("aeon-tab", "", "aeon-pane", "t9"));
+        this.model.add_tab(&space, super::Tab::new("other-tab", "", "other-pane", "t8"));
+        this.model.select_tab(&home);
+        this.sync(window, cx);
+    });
+    once(cx, "the terminal of the aeon", |cx| page_terminals(&view, cx, "aeon").pop());
+    let hidden = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, cx| ["aeon-pane", "other-pane"].map(|pane| this.terms[pane].view.read(cx).dimensions()))
+    };
+    let before = hidden(cx);
+
+    // Execute
+    cx.simulate_resize(gpui::size(gpui::px(1700.), gpui::px(900.)));
+    tick(cx);
+    for _ in 0..2 {
+        view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    }
+
+    // Assert
+    let after = hidden(cx);
+    assert_eq!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+}
