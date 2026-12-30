@@ -14,9 +14,10 @@ use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_factory_rules::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::Stage;
-use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore as _, RepoId, StageStore as _};
+use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, StageStore as _};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use egregore_factory_workflows::triage::operator_questions::TriageStores;
+use rusqlite::Connection;
 
 fn github_issue_graphql(
     number: u64,
@@ -585,7 +586,7 @@ fn triage_on(
     kind: TrackerKind,
     tracker: &dyn IssueTracker,
     issue_id: &IssueId,
-) -> TestResult<(IssueTriageOutcome, u64)> {
+) -> TestResult<(IssueTriageOutcome, i64)> {
     let kind_name = kind.as_str();
     let repo = TempRepo::new(&format!("outside-triage-{kind_name}"))?;
     let required = match kind {
@@ -597,7 +598,8 @@ fn triage_on(
         ".agents/egregore.toml",
         &format!("default_branch = \"main\"\n\n[tracker]\nkind = \"{kind_name}\"\n{required}"),
     )?;
-    let ledger = SqliteLedger::open_in_memory()?;
+    let database = repo.path.join("egregore.db");
+    let ledger = SqliteLedger::open(&database)?;
     let outcome = run_issue_triage(
         tracker,
         None,
@@ -606,7 +608,9 @@ fn triage_on(
         TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
         Some(TriageStores { ledger: &ledger, board: support::spec_store::empty_specs(), now_epoch_secs: 1_000 }),
     )?;
-    Ok((outcome, ledger.digest_snapshot(None)?.issue_triages))
+    let verdicts =
+        Connection::open(&database)?.query_row("SELECT COUNT(*) FROM triage_verdicts", [], |row| row.get(0))?;
+    Ok((outcome, verdicts))
 }
 
 /// A body that the fixed rules fail, so an issue that triage judges is sent back.
