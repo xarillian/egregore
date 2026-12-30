@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_swarm_runtime::git::checkout_root;
@@ -48,8 +49,8 @@ struct Proposal {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Proposals {
-    proposals: Vec<Proposal>,
+struct Proposals<P> {
+    proposals: Vec<P>,
 }
 
 fn parse_questions(json: &str) -> std::result::Result<Questions, String> {
@@ -79,20 +80,23 @@ fn listed(questions: &[Question]) -> String {
     questions.iter().map(item).collect::<Vec<_>>().join("\n")
 }
 
-/// Returns the proposals of the last JSON object in `text` that holds any, or `None` when none does. Leaves out a proposal
-/// that answers no question of `questions` with one of its answers, and every proposal after the first for one question.
+/// Returns the proposals of the last JSON object in `text` with a list of them, or `None` without one. Skips a list in
+/// which no proposal can be read. Leaves out a proposal that cannot be read, one that answers no question of `questions`
+/// with one of its answers, and every proposal after the first for one question.
 fn proposals_in(text: &str, questions: &[Question]) -> Option<Vec<Proposal>> {
     let given = text.rmatch_indices('{').find_map(|(start, _)| {
         let (_, rest) = text.split_at(start);
-        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Proposals>();
-        values.next()?.ok()
+        // A proposal that the agent wrote can have any form, such as an answer that is `null`.
+        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Proposals<Value>>();
+        let Proposals { proposals } = values.next()?.ok()?;
+        let readable: Vec<Proposal> = proposals.iter().filter_map(|given| Proposal::deserialize(given).ok()).collect();
+        (proposals.is_empty() || !readable.is_empty()).then_some(readable)
     })?;
     let is_offered = |proposal: &Proposal| {
         questions.iter().any(|question| question.id == proposal.id && question.answers.contains(&proposal.answer))
     };
     let mut answered = BTreeSet::new();
-    let kept =
-        given.proposals.into_iter().filter(|proposal| is_offered(proposal) && answered.insert(proposal.id.clone()));
+    let kept = given.into_iter().filter(|proposal| is_offered(proposal) && answered.insert(proposal.id.clone()));
     Some(kept.collect())
 }
 
@@ -142,6 +146,26 @@ mod tests {
 
         // Assert
         assert_eq!(kept, Some(vec![proposal("tracker", "GitHub", "")]));
+    }
+
+    #[test]
+    fn a_malformed_proposal_leaves_the_others_and_is_an_error_only_alone() {
+        // Setup
+        let malformed = r#"{"id": "spec", "answer": null, "reason": "No evidence."}"#;
+        let mixed = format!(
+            r#"{{"proposals": [{malformed}, {{"id": "tracker", "answer": "GitHub", "reason": "The origin."}}]}}"#
+        );
+        let alone = format!(r#"{{"proposals": [{malformed}]}}"#);
+        let last = format!("{mixed} I had written: {alone}");
+
+        // Execute
+        let [mixed, alone, last] = [mixed, alone, last].map(|text| proposals_in(&text, &[tracker()]));
+
+        // Assert
+        let readable = Some(vec![proposal("tracker", "GitHub", "The origin.")]);
+        assert_eq!(mixed, readable);
+        assert_eq!(alone, None);
+        assert_eq!(last, readable);
     }
 
     /// Few names, so that proposals often name a question and an answer that exist.

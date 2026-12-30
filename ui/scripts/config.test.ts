@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { QUESTIONS, answer, asked, failureReason, openQuestions } from "../defaults/mods/config/questions.js";
+import { QUESTIONS, answer, asked, failureReason, openQuestions, standing } from "../defaults/mods/config/questions.js";
 import { DEFAULT_JEV, HARNESSES, groups, harnessCells, pageWarning, pages, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, acts, arrows, counts, nameOf, promptsOf } from "../defaults/mods/config/steps.js";
 import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
@@ -464,8 +464,8 @@ test("every setting that egregore reads has a row, or is listed with the place t
 
 const openIds = (v: Values) => openQuestions(v, APP).map(({ id }) => id);
 const questionOf = (id: string) => QUESTIONS.find(question => question.id === id)!;
-const choose = (v: Values, id: string, label: string) =>
-  answer(v, APP, questionOf(id), questionOf(id).choices(v, APP).findIndex(([name]) => name === label));
+const choose = (v: Values, id: string, label: string, said: object[] = []) =>
+  answer(v, APP, questionOf(id), questionOf(id).choices(v, APP).findIndex(([name]) => name === label), said);
 
 test("Setup asks its six questions in order, and none about a project that sets everything", () => {
   const set = { "tracker.kind": file("github"), "pickup.unfiltered": file(true), "labels.priority": file(["high", "low"]), "spec.enabled": file(false), "review.auto_merge": file("off"), "snags.target": file("ledger") };
@@ -504,9 +504,9 @@ test("a project on Linear keeps the priorities of Linear and is not asked about 
 test("keeping the priorities writes them down, as the question showed them", () => {
   const v = values({ "labels.priority": fallback(["p0", "p1", "p2", "p3"]) });
 
-  const said = choose(v, "priorities", "Keep them");
+  const [said] = choose(v, "priorities", "Keep them");
 
-  expect(said).toEqual({ id: "priorities", text: "Your priorities are p0, p1, p2, p3. Keep them?", label: "Keep them" });
+  expect(said).toMatchObject({ id: "priorities", text: "Your priorities are p0, p1, p2, p3. Keep them?", label: "Keep them" });
   expect(v.changes()).toEqual([{ path: MANIFEST, key: ["labels", "priority"], value: ["p0", "p1", "p2", "p3"] }]);
 });
 
@@ -521,6 +521,42 @@ test("new priorities rename the ones in the filter, drafted or in the file", () 
   expect(written.value(APP, ["pickup", "priority"])).toEqual(["urgent"]);
 });
 
+test("new priorities rename the ones in every setting of the project, and a position past the end gets the last one", () => {
+  const settings = { "pickup.priority": file(["p0", "p2", "p3"]), "snags.repair_priority": file("p1"), "snags.improvement_priority": file("p3"), "review.thorough_priorities": file([" P0"]) };
+  const v = values(settings);
+
+  choose(v, "priorities", "Urgent, soon, later");
+
+  const named = Object.keys(settings).map(key => v.value(APP, steps(key)));
+  expect(named).toEqual([["urgent", "later"], "soon", "later", ["urgent"]]);
+});
+
+test("new priorities write no setting that the project does not set", () => {
+  const v = values({ "snags.repair_priority": fallback("p1"), "review.thorough_priorities": { value: ["p0"], source: "defaults" } });
+
+  choose(v, "priorities", "Urgent, soon, later");
+
+  expect(v.changes().map(({ key }) => dotted(key))).toEqual(["labels.priority"]);
+});
+
+test("an answer stands until its setting has another value, and also after new priorities rename what it chose", () => {
+  const v = values();
+  const labels = (said: { label: string }[]) => standing(v, APP, said).map(({ label }) => label);
+  const first = choose(v, "filter", "Only the top priority", choose(v, "tracker", "GitHub"));
+  const said = choose(v, "priorities", "Urgent, soon, later", first);
+  expect(labels(said)).toEqual(["GitHub", "Only the top priority", "Urgent, soon, later"]);
+
+  v.set(APP, ["tracker", "kind"], "gitlab");
+  expect(labels(said)).toEqual(["Only the top priority", "Urgent, soon, later"]);
+
+  const later = choose(v, "spec", "Yes", said);
+  expect(labels(later)).toEqual(["Only the top priority", "Urgent, soon, later", "Yes"]);
+
+  v.discard();
+  v.set(APP, ["tracker", "kind"], "gitlab");
+  expect(labels(later)).toEqual([]);
+});
+
 test("whatever the answers are, each closes its question, none is asked twice, and each writes a setting that egregore reads", async () => {
   const manifest = await schema("manifest");
   const walk = (choices: number[]) => {
@@ -530,7 +566,7 @@ test("whatever the answers are, each closes its question, none is asked twice, a
       const [question] = openQuestions(v, APP);
       if (!question) break;
       if (index >= question.choices(v, APP).length) return;
-      seen.push(answer(v, APP, question, index).id);
+      seen.push(answer(v, APP, question, index, []).at(-1)!.id);
       expect(openIds(v)).not.toContain(question.id);
     }
     expect(openIds(v)).toEqual([]);
