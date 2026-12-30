@@ -831,6 +831,7 @@ mod tests {
             agent("t4", Some("spec"), Some("#2"), None),
         ];
         full.pull_requests = vec![OpenPullRequest {
+            opened_at: None,
             lints: None,
             number: 9,
             approval: egregore_factory_rules::ports::Approval::None,
