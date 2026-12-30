@@ -404,7 +404,7 @@ const VARIANTS = [
   {}, { "tracker.kind": "linear", "forge.kind": "gitlab", "snags.target": "github", "classifier.backend": "harness", "lint.backend": "harness", "spec.enabled": true },
   { "tracker.kind": "forgejo", "snags.target": "linear", "classifier.backend": "jev", "lint.backend": "jev" }, { "lint.backend": "local", "classifier.backend": "local" },
 ];
-const MACHINE = { "decision.models.big.path": file("/big"), "strata.local.serve": file([]), "review.passes.claude": fallback(["/code-review medium"]) };
+const MACHINE = { identity: file("servitor"), "decision.models.big.path": file("/big"), "strata.local.serve": file([]), "review.passes.claude": fallback(["/code-review medium"]) };
 
 function drawn(project: string | null) {
   const keys = new Set<string>();
@@ -429,7 +429,6 @@ const ELSEWHERE: [RegExp, string][] = [
   [/^(aeon|archons)\./, "#622, the pages of the aeon and the archons"],
   [/^notify\.herdr\./, "#622, because it points Herdr at the terminal of the aeon"],
   [/^role_slots\[\]\.mode$/, "#622, because only the aeon and the archons take one"],
-  [/^github_app\./, "#648, the Setup button"],
   [/^pickup\./, "#959, the Filter panel on Home"],
   [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],

@@ -383,6 +383,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
         ("configPlaces", json!({ "places": [], "error": null })),
         ("configRevision", json!(0)),
+        ("needsKey", json!(false)),
         ("prompts", json!({ "prompts": [], "placeholders": {} })),
         (
             "daemon",
