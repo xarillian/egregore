@@ -2543,17 +2543,34 @@ fn paint_cell_text(line: &ShapedLine, origin: Point<Pixels>, metrics: CellMetric
     let _ = line.paint(origin, metrics.size.height, TextAlign::Left, None, window, cx);
 }
 
+/// Returns the font that draws `c`. Text that the terminal's font lacks takes a weight that fallback fonts have.
+fn font_of_cell(c: &vt::Cell, ts: &gpui::WindowTextSystem) -> Font {
+    let mut font = cell_font(c.bold, c.italic);
+    if takes_fallback_weight(c, &font, ts) {
+        font.weight = if c.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+    }
+    font
+}
+
+// cosmic-text accepts its preferred fallback fonts only at the exact weight of the text, and few have the default bold
+// weight of 600, so a bold ✔ would become a color emoji. Remove this and `font_of_cell` when cosmic-text accepts
+// fallback fonts at the nearest weight.
+fn takes_fallback_weight(c: &vt::Cell, font: &Font, ts: &gpui::WindowTextSystem) -> bool {
+    cfg!(target_os = "linux") && font.weight != FontWeight::NORMAL && lacks_glyph(&c.text, font, ts)
+}
+
+/// Returns whether `font` has no glyph for the first character of `text`. ASCII always counts as present.
+fn lacks_glyph(text: &str, font: &Font, ts: &gpui::WindowTextSystem) -> bool {
+    !text.is_ascii()
+        && text.chars().next().is_some_and(|first| ts.advance(ts.resolve_font(font), px(1.0), first).is_err())
+}
+
 // Force-width shaping moves glyph origins, but does not resize fallback glyphs.
 fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowTextSystem) -> Option<Pixels> {
-    if c.wide || c.text.is_ascii() {
+    if c.wide || !lacks_glyph(&c.text, font, ts) {
         return None;
     }
-    let first = c.text.chars().next()?;
     let size = px(crate::settings::font_size());
-    let primary = ts.resolve_font(font);
-    if ts.advance(primary, size, first).is_ok() {
-        return None;
-    }
     let run = TextRun { len: c.text.len(), font: font.clone(), ..Default::default() };
     let line = ts.shape_line(c.text.clone().into(), size, &[run], None);
     (line.width() > width).then(|| size * f32::from(width) / f32::from(line.width()))
@@ -2847,7 +2864,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             ops.push(RowOp::Sprite { x: start, text: c.text.clone(), color });
             continue;
         }
-        let mut text_font = cell_font(c.bold, c.italic);
+        let mut text_font = font_of_cell(c, window.text_system());
         if let Some(icon) = fallback_icon(&c.text, &text_font, window.text_system()) {
             // Fit missing icons from the bundled font by their outlines:
             // centered, as tall as fits, two cells wide when a space
@@ -2875,6 +2892,8 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             continue;
         }
         let fitted_size = fallback_size(c, &text_font, cell.width, window.text_system());
+        let requested_font = cell_font(c.bold, c.italic);
+        let fallback_weight = takes_fallback_weight(c, &requested_font, window.text_system());
         let mut text = if c.text.is_empty() { " ".to_owned() } else { c.text.clone() };
         let mut positions = vec![(0, px(0.0))];
         // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature.
@@ -2888,7 +2907,8 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.italic == c.italic
                     && d.faint == c.faint
                     && d.underline == c.underline
-                    && d.strike == c.strike;
+                    && d.strike == c.strike
+                    && takes_fallback_weight(d, &requested_font, window.text_system()) == fallback_weight;
                 // Bundled fallback icons are fitted separately from the text run.
                 if !same
                     || cursor == Some(x)
@@ -3396,7 +3416,7 @@ fn paint_grid(
                 if let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
                     let run = TextRun {
                         len: c.text.len(),
-                        font: cell_font(c.bold, c.italic),
+                        font: font_of_cell(c, window.text_system()),
                         color: hsla(frame.bg),
                         background_color: None,
                         underline: None,
