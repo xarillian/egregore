@@ -1,7 +1,7 @@
 //! Runs `egregore run --once` and `egregore status` from different directories to check which projects each picks.
 
 use crate::isolated;
-use crate::support::git;
+use crate::support::{git, stderr};
 use std::env;
 use std::fs;
 use std::io;
@@ -87,10 +87,6 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         drop(fs::remove_dir_all(&self.0));
     }
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 #[test]

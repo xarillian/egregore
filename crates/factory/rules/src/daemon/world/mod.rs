@@ -123,6 +123,14 @@ impl<T> Observed<T> {
     }
 }
 
+impl<T> Observed<Vec<T>> {
+    /// Returns the observed items, and none when this slice was not read.
+    #[must_use]
+    pub fn as_slice(&self) -> &[T] {
+        self.as_ref().map_or(&[][..], Vec::as_slice)
+    }
+}
+
 /// Managed worktree with the pull request state of its branch and whether dirty files exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeState {
@@ -191,7 +199,7 @@ pub struct ProjectWorld {
     /// Who approves the project's specs, from the manifest's `[spec].approval`. [`WorldView::spec_approval`] applies the
     /// machine's `[aeon]` to it.
     pub spec_approval: SpecApproval,
-    /// When and how often the daemon repairs the project's CI, from the manifest's `[ci]`.
+    /// When and how often the daemon hands a pull request to an agent for repair, from the manifest's `[ci]`.
     pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
     pub auto_merge: AutoMergeMode,
@@ -277,7 +285,7 @@ impl ProjectWorld {
         let Some(open_prs) = self.open_prs.as_ref() else {
             return Vec::new();
         };
-        let worktrees = self.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
+        let worktrees = self.worktrees.as_slice();
         open_prs.iter().filter(|pr| worktrees.iter().any(|state| state.worktree.branch == pr.head_ref)).collect()
     }
 }

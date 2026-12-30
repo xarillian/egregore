@@ -405,7 +405,7 @@ fn stalled_issues(
     let Some(issues) = project.issues.as_ref() else {
         return Ok(stalled);
     };
-    let worktrees = project.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
+    let worktrees = project.worktrees.as_slice();
     for issue in issues.iter().filter(|issue| issue.stage.is_claimed()) {
         let issue_key = issue.issue_id.to_string();
         if agents.iter().any(|t| t.labels.get(ISSUE_LABEL).is_some_and(|id| *id == issue_key)) {

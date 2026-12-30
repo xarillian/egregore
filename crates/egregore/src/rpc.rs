@@ -66,7 +66,7 @@ pub(crate) fn call_if_live_within<C: FromClientHook, T>(
     })
 }
 
-/// How long a command waits for a desk, when the daemon calls git and the tracker before it answers.
+/// How long a command waits for a desk, when the daemon calls git, the tracker, or the forge before it answers.
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 
 /// Returns the refusal of `flag` in a command that goes through an agent's socket, because the daemon `chooses` what the
