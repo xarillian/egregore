@@ -294,6 +294,8 @@ const cx: any = {
   stop_propagation() {},
 };
 let redraws = 0;
+// A file whose text comes late, as it was when the page asked for it.
+let slow: { file: string; released: Promise<void> } | null = null;
 let running: Promise<unknown>[] = [];
 const exists = (file: string) => access(file).then(() => true, () => false);
 const read = (file: string) => readFile(file, "utf8").catch(() => null);
@@ -314,7 +316,11 @@ mock.module("herdr", () => ({
   appHome: () => home, checking: () => false, focused: () => ({ tab: 1 }), panes: () => [{ mod: "metrics", tab: 1 }], window: () => ({ visible: true }),
   nextCommand: () => new Promise(() => {}), notify: (notice: any) => notices.push(notice), settings: () => ({ zoom: 1 }),
   theme: () => new Proxy({ background: "#f5f2e8" }, { get: (target: any, key) => target[key] ?? `theme.${String(key)}` }),
-  readTextFile: read,
+  readTextFile: async (file: string) => {
+    const text = await read(file);
+    if (slow && file.endsWith(slow.file)) await slow.released;
+    return text;
+  },
   writeTextFile: async (file: string, text: string, expected: string | null) => {
     if (await read(file) !== expected) throw new Error("The file changed on disk.\nRead it again.");
     await mkdir(dirname(file), { recursive: true });
@@ -388,6 +394,7 @@ beforeEach(async () => {
   Date.now = () => clock;
   [asked, sleeping, notices, state, isHeld, redraws, running] = [[], [], [], { running: true }, false, 0, []];
   store.clear();
+  slow = null;
 });
 afterEach(async () => {
   Date.now = realNow;
@@ -792,6 +799,46 @@ test("a save closes only the editor that it came from", async () => {
   expect((await saved("dashboards/metrics/usage.json")).charts[0].title).toBe("Written");
   expect(editor().chart.id).toBe(next.id);
   expect(editor().isLost).toBe(false);
+});
+
+test("a slow read that began before a dashboard was added does not take it away again", async () => {
+  await put("dashboards/mine.json", JSON.stringify({ name: "Mine", charts: [] }));
+  await start();
+  const { promise, resolve: release } = Promise.withResolvers<void>();
+  slow = { file: "dashboards/mine.json", released: promise };
+  page.reread(cx);
+  await settled();
+  slow = null;
+  await press("add-dashboard");
+  page.naming.type("Added");
+  await press("dashboard-name-add");
+  release();
+  await settled();
+
+  expect(page.dashboard.name).toBe("Added");
+  await press("add-chart");
+  await press("metrics-save");
+  expect((await saved("dashboards/added.json")).charts).toHaveLength(1);
+});
+
+test("a dashboard can be removed as soon as a save closes its editor", async () => {
+  await put("dashboards/mine.json", JSON.stringify({ name: "Mine", charts: [] }));
+  store.set("dashboard", "mine.json");
+  await start();
+  await press("add-chart");
+  const { promise, resolve: release } = Promise.withResolvers<void>();
+  slow = { file: "dashboards/mine.json", released: promise };
+  await press("metrics-save");
+  expect(find(draw(), "metrics-editor")).toBeDefined();
+  expect(find(draw(), "metrics-undo")).toBeUndefined();
+  slow = null;
+  release();
+  await settled();
+  expect(find(draw(), "metrics-editor")).toBeUndefined();
+  await press("remove-dashboard");
+
+  expect(notices).toEqual([]);
+  expect(await exists(join(home, "dashboards/mine.json"))).toBe(false);
 });
 
 // The shell names an element without an id by its place in the draw. When an answer changes that place between a press

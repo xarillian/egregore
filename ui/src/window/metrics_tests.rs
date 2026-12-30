@@ -159,8 +159,9 @@ impl<'a> MetricsPage<'a> {
     #[track_caller]
     fn save(&mut self) {
         self.until("the save", |page| {
-            if drawn(page.cx, "metrics-save").is_some() {
-                click(page.cx, "metrics-save");
+            // Do not wait for the button to be drawn again: an earlier click can close the editor by then.
+            if let Some(button) = drawn(page.cx, "metrics-save") {
+                page.cx.simulate_click(button.center(), gpui::Modifiers::default());
             }
             drawn(page.cx, "metrics-undo").is_some()
         });

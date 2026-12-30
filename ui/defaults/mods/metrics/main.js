@@ -326,15 +326,21 @@ export default class Metrics extends View {
     cx.spawn(async cx => {
       try {
         const change = await write();
+        // Read before the editor closes, because the next change is made to what the list holds.
+        await this.readAgain();
         // The person can have opened another chart by now.
         if (this.editor === editor) this.dropEditor();
         this.undoBar.show(text, cx => this.undo(change, key, cx), cx);
       } catch (error) {
         refused(reasonOf(error));
+        await this.readAgain();
       }
-      await this.dashboards.read().catch(error => { this.failure = reasonOf(error); });
       this.change(cx);
     });
+  }
+
+  async readAgain() {
+    await this.dashboards.read().catch(error => { this.failure = reasonOf(error); });
   }
 
   undo(change, key, cx) {

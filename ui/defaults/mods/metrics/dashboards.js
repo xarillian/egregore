@@ -83,6 +83,8 @@ export class Dashboards {
     this.root = `${appHome()}/dashboards`;
     this.mods = `${appHome()}/mods`;
     this.watched = new Map();
+    // Settles when the last read or write ends.
+    this.last = Promise.resolve();
   }
 
   // Whether `mod` takes the place of this page or is replaced by it, as a clone that a person edited does.
@@ -102,8 +104,21 @@ export class Dashboards {
     return mods.filter((_, i) => isListed[i]);
   }
 
+  // Runs `act` after the reads and writes before it. A read that began before a write could otherwise end last, and bring
+  // the old list back.
+  inTurn(act) {
+    const done = this.last.then(act);
+    // The caller gets the error of `act`, and the next turn starts anyway.
+    this.last = done.then(() => {}, () => {});
+    return done;
+  }
+
   // Reads every file again, and returns whether something in them changed.
-  async read() {
+  read() {
+    return this.inTurn(() => this.readFiles());
+  }
+
+  async readFiles() {
     const found = [];
     for (const folder of await this.folders()) {
       // A clone of this page keeps the copies that the person made before.
@@ -146,9 +161,12 @@ export class Dashboards {
   async save(dashboard, charts) {
     if (dashboard.error) throw new Error(`${dashboard.path} can't be read, so it was not changed.`);
     const change = { path: dashboard.target, before: dashboard.isShipped ? null : dashboard.text, after: textFor(dashboard.content, charts) };
-    await this.apply(change);
-    // The next read finds the ids by the content of the charts.
-    dashboard.charts = charts;
+    await this.inTurn(async () => {
+      await this.write(change);
+      // The next read finds the ids by the content of the charts, in the list that the last read made.
+      const listed = this.list.find(({ key }) => key === dashboard.key) ?? dashboard;
+      listed.charts = charts;
+    });
     return change;
   }
 
@@ -170,8 +188,12 @@ export class Dashboards {
     await this.apply({ path, before: after, after: before });
   }
 
+  apply(change) {
+    return this.inTurn(() => this.write(change));
+  }
+
   // Writes one file, or deletes it for a null `after`, unless it holds something else than `before` by now.
-  async apply({ path, before, after }) {
+  async write({ path, before, after }) {
     if (after !== null) return writeTextFile(path, after, before);
     if (await readTextFile(path) !== before) throw new Error(`${path} has changed since. It was not deleted.`);
     return unlink(path);
