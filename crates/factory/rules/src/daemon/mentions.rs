@@ -257,8 +257,7 @@ fn has_notice(world: &WorldView<'_>, mention: &Mention, name: &str) -> bool {
 fn resolve<'a>(world: &WorldView<'a>, mention: &Mention, name: &str) -> Option<(MentionedWork, Reception<'a>)> {
     let of_thread = thread_project(world.snapshot, mention).map(|project| &project.repo);
     let candidates = candidates(world.snapshot, mention, name);
-    let mut shared = candidates.iter().filter(|(_, work)| work.is_same_in_every_project());
-    if let Some(worked_on) = shared.find_map(|(project, work)| Some((work.clone(), worker(world, project, work)?))) {
+    if let Some(worked_on) = worker_on_shared(world, &candidates) {
         return Some(worked_on);
     }
     for (project, work) in &candidates {
@@ -310,11 +309,22 @@ fn looked_up_reception<'a>(
     }
 }
 
-/// Returns the agent or the archon that takes a mention of `work` in `project`, else the notice that a spec agent works on
-/// its spec.
-fn worker<'a>(world: &WorldView<'a>, project: &ProjectWorld, work: &MentionedWork) -> Option<Reception<'a>> {
-    taker(world, project, work)
-        .or_else(|| has_spec_agent_at_work(world, work).then_some(Reception::Unheard(Unheard::SpecAgentWorks)))
+/// Returns who works on the candidates that are the same in every project: a live agent in any project, else an archon,
+/// else the notice that a spec agent works on the spec.
+fn worker_on_shared<'a>(
+    world: &WorldView<'a>,
+    candidates: &[(&ProjectWorld, MentionedWork)],
+) -> Option<(MentionedWork, Reception<'a>)> {
+    let shared = || candidates.iter().filter(|(_, work)| work.is_same_in_every_project());
+    let agent = shared().find_map(|(_, work)| Some((work, Reception::Agent(live_agent(world, work)?))));
+    let archon =
+        || shared().find_map(|(project, work)| Some((work, Reception::Archon(owning_archon(world, project, work)?))));
+    let spec_agent = || {
+        let (_, work) = shared().find(|(_, work)| has_spec_agent_at_work(world, work))?;
+        Some((work, Reception::Unheard(Unheard::SpecAgentWorks)))
+    };
+    let (work, reception) = agent.or_else(archon).or_else(spec_agent)?;
+    Some((work.clone(), reception))
 }
 
 /// Returns why no agent took a mention of `work`, which is open.
@@ -833,6 +843,42 @@ mod tests {
         let in_threads_project =
             ["waits", "unread", "waits", "closed"].map(|reception| in_project("acme/app", reception));
         assert_eq!(without_agent, in_threads_project);
+    }
+
+    #[test]
+    fn a_linear_issue_of_a_shared_team_reaches_an_agent_before_an_archon_and_an_archon_before_a_spec_agent() {
+        // Setup
+        let mut writer = agent("acme/app", "OPS-7");
+        writer.labels.insert(STAGE_LABEL.to_owned(), AgentStage::Spec.as_str().to_owned());
+        let spec = SubmittedSpec { episode: 1, revision: 1, review: SpecReview::WithAeon, delivered: BTreeSet::new() };
+        let ledger = LedgerSnapshot {
+            awaiting_handover: BTreeMap::from([((repo("acme/app"), ops_7()), spec)]),
+            archon_worktrees: vec![ArchonWorktree {
+                repo: repo("acme/app-web"),
+                branch: ops_7().issue_branch(),
+                archon: "herald".to_owned(),
+                path: PathBuf::from("/archons/herald/worktrees/ops-7"),
+                fingerprint: Fingerprint::parse("fxldr-aaaaaa").expect("fingerprint"),
+            }],
+            ..LedgerSnapshot::default()
+        };
+        let machine =
+            "[projects.\"acme/app-web\"]\npath = \"/repo\"\n[archons.herald]\nimplement_in = [\"acme/app-web\"]\n";
+        let received = |terminals: Vec<TerminalInfo>| {
+            let mut snapshot = listing_ops_7(terminals);
+            snapshot.projects[1].open_prs = Observed::Fresh(vec![passed_pr(7, &ops_7().issue_branch())]);
+            let thread = mention("general", Some("acme/app#3"));
+            seen(machine, &snapshot, &ledger, |view| described(view, &thread, "issue-OPS-7"))
+        };
+
+        // Execute
+        let with_agent = received(vec![writer.clone(), agent("acme/other", "OPS-7")]);
+        let without_agent = received(vec![writer]);
+
+        // Assert
+        let in_project = |project: &str, reception: &str| Some((project.to_owned(), reception.to_owned()));
+        assert_eq!(with_agent, in_project("acme/other", "t-acme/other"));
+        assert_eq!(without_agent, in_project("acme/app-web", "herald"));
     }
 
     #[test]
