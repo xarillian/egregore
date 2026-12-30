@@ -48,7 +48,8 @@ fn with_an_archons_page(name: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let sockets = egregore_test_support::temp_socket_dir("ui-archons");
+    // The temporary directory of macOS alone takes half of the bytes that the socket path of a project's archon may have.
+    let sockets = crate::test_tmp().join(format!("eg-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&sockets).unwrap();
     let home = dir.to_str().unwrap();
     in_own_process_with(name, &[("XDG_CONFIG_HOME", home), ("HOME", home), ("XDG_RUNTIME_DIR", sockets.to_str().unwrap())]);
