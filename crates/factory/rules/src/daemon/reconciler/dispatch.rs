@@ -48,26 +48,8 @@ impl Reconciler for Dispatch {
             intents.push(Intent::launch_issue(repo.clone(), &issue_id, launch, episode));
             intents.push(Intent::claim_issue(repo, issue_id, episode));
         }
-        // Claim these last, since a claim the tracker refuses drops the rest of the project's intents.
-        intents.extend(missing_claims(world));
         intents
     }
-}
-
-/// Returns the claims that an earlier pass left out after it launched the issue's agent, as when the tracker refused the
-/// claim or the daemon exited. The forecast never plans them, because it holds an issue whose fingerprint an agent carries.
-fn missing_claims(world: &WorldView<'_>) -> Vec<Intent> {
-    let mut claims = Vec::new();
-    for project in &world.snapshot.projects {
-        for issue in project.issues.as_ref().into_iter().flatten() {
-            if is_pickup_candidate(world, project, issue) && world.has_agent_without_claim(&issue.repo, &issue.issue_id)
-            {
-                let episode = world.claim_episode(&issue.repo, &issue.issue_id);
-                claims.push(Intent::claim_issue(issue.repo.clone(), issue.issue_id.clone(), episode));
-            }
-        }
-    }
-    claims
 }
 
 /// Computes the pickup queue forecast split into launches planned now and waiting issues with reasons. Offered issues
@@ -80,7 +62,7 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
 /// Returns whether `issue` in `project` may take a slot: nothing keeps it from pickup, and no earlier intent of this
 /// pass claimed it.
 #[must_use]
-fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
+pub(super) fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
     pickup_hold(world, project, issue).is_none() && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
 }
 
