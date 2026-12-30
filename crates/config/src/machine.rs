@@ -21,7 +21,7 @@ use crate::error::{Error, Result};
 use crate::keyed::{Keyed, keyed};
 use crate::migration::{ConfigFile, reject_removed};
 use crate::notify::NotifyConfig;
-use crate::persistent::ArchonConfig;
+use crate::persistent::{ArchonConfig, reject_sandbox_profiles};
 use crate::roles::{RoleSlotEntry, require_known_role, validate_role_slots};
 use crate::share::{CpuShare, MemoryShare};
 use crate::strata::{StrataModel, validate_entries};
@@ -322,6 +322,11 @@ impl DaemonConfig {
         now.saturating_add(self.default_cooldown_minutes.saturating_mul(60))
     }
 
+    /// Returns the projects that `archon` may change.
+    pub fn projects_changed_by<'a>(&'a self, archon: &'a ArchonConfig) -> impl Iterator<Item = &'a ProjectEntry> {
+        self.projects.iter().filter(|project| archon.may_change(&project.repo))
+    }
+
     /// Loads and validates daemon configuration from `path`.
     ///
     /// # Errors
@@ -351,6 +356,7 @@ impl DaemonConfig {
         let invalid = |err: toml::de::Error| Error::Config(format!("invalid daemon config: {err}"));
         let table: toml::Table = toml::from_str(toml_str).map_err(invalid)?;
         reject_removed(ConfigFile::Machine, &table)?;
+        reject_sandbox_profiles(&table)?;
         if table.get("aeon").and_then(toml::Value::as_table).is_some_and(|aeon| aeon.contains_key("swarm_grants")) {
             return Err(Error::Config(
                 "[aeon] does not accept swarm_grants: the aeon's swarm capability grants are fixed in code".to_owned(),
@@ -360,6 +366,7 @@ impl DaemonConfig {
         require_machine_paths(&config.agents)?;
         for agent in &config.archons {
             agent.validate()?;
+            require_projects(&config, agent)?;
         }
         for role in config.agents.keys() {
             require_known_role(&config, role)?;
@@ -427,6 +434,18 @@ impl DaemonConfig {
     /// Returns [`Error::Config`] if `XDG_CONFIG_HOME` and `HOME` are both unset.
     pub fn default_path() -> Result<PathBuf> {
         xdg_path("XDG_CONFIG_HOME", &[".config"], "config.toml", "the daemon config")
+    }
+}
+
+/// Checks that `[projects]` has every project `archon` may change.
+fn require_projects(config: &DaemonConfig, archon: &ArchonConfig) -> Result<()> {
+    let is_configured = |repo: &String| config.projects.iter().any(|project| &project.repo == repo);
+    match archon.implement_in.iter().find(|repo| !is_configured(repo)) {
+        None => Ok(()),
+        Some(missing) => Err(Error::Config(format!(
+            "[archons.{}] implement_in names `{missing}`, which has no [projects.\"{missing}\"] table",
+            archon.name
+        ))),
     }
 }
 

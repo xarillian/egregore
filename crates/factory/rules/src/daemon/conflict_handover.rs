@@ -145,6 +145,7 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair)
         BranchHandover::Deliver(terminal) => {
             slots.deliver(world, terminal, MessagePurpose::Conflict(Box::new(conflict)))
         }
+        BranchHandover::Mail(owned) => Intent::mail_archon(MessagePurpose::Conflict(Box::new(conflict)), owned),
         BranchHandover::Launch(_, entry) => Intent::repair_conflict(conflict, entry),
     })
 }

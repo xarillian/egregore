@@ -165,6 +165,7 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
         log: &log,
         decision_model: &judge,
         review: None,
+        archons: None,
         machine_templates: None,
     };
 

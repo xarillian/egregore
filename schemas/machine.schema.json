@@ -236,6 +236,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "implement_in": {
+            "default": [],
+            "description": "Projects (`owner/repo`, each with a `[projects]` table) that the archon may change: it creates worktrees there\nwith `egregore worktree create`, commits, and opens pull requests.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "lifecycle": {
             "description": "Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.",
             "oneOf": [
@@ -276,6 +284,13 @@
               }
             ]
           },
+          "open_pull_requests": {
+            "default": 3,
+            "description": "Pull requests the archon may have open at once, over all its projects. At the limit, `egregore pr open` refuses.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "prompt_file": {
             "description": "Optional path to a markdown file supplying the archon's standing system prompt.",
             "type": [
@@ -290,26 +305,6 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "sandbox": {
-            "description": "Filesystem isolation profile for the archon process. Defaults to `read_only`.",
-            "oneOf": [
-              {
-                "const": "workspace",
-                "description": "Gives the archon a dedicated writable workspace directory under `$XDG_STATE_HOME/egregore/archons/<name>/`.",
-                "type": "string"
-              },
-              {
-                "const": "read_only",
-                "description": "Runs the archon with a read-only filesystem and ephemeral `/tmp`.",
-                "type": "string"
-              },
-              {
-                "const": "unsandboxed",
-                "description": "Runs the archon with normal user permissions outside `bwrap`.",
-                "type": "string"
-              }
-            ]
           },
           "schedule": {
             "additionalProperties": false,

@@ -1,0 +1,74 @@
+---
+summary: How an archon changes the projects that implement_in lists, and how work on its pull requests reaches it.
+tags: [egregore/aeon]
+---
+# Archons
+
+An archon is a long-lived agent that tends a domain, configured under `[archons.<name>]` in the [[Machine config]]. It works in a folder of its own under `$XDG_STATE_HOME/egregore/archons/<name>/`, inside the [[Servitor sandbox#The archon sandbox|archon sandbox]]. An archon can also change code: it asks the daemon for a worktree, commits there, and opens a pull request that stays its own until the end.
+
+## The projects an archon may change
+
+```toml
+[archons.herald]
+implement_in = ["acme/app", "acme/site"]
+open_pull_requests = 3
+```
+
+- `implement_in` lists projects from `[projects]` as `owner/repo`. Without it, an archon changes no project. The config fails to load when an entry names an unlisted project or appears twice, or when the archon has `network = "none"`, since it could not push.
+- `open_pull_requests` limits how many of the archon's pull requests are open at once. It defaults to 3 and is at least 1.
+
+An archon takes no [[Harness slots|implementation slot]] while it writes code.
+
+## Make a worktree
+
+`egregore worktree create <owner/repo> <branch>` makes a worktree on a new branch from the default branch and prints its path. The daemon does the work, through the `WorktreeDesk` on the archon's board socket. The archon's name comes from the socket, so an archon cannot ask in the name of another one. No other agent has the desk.
+
+The daemon refuses these requests, and leaves nothing behind:
+
+- A project that `implement_in` does not list.
+- A branch that exists in the checkout or on `origin`, that a pull request already used, or that git does not accept as a name.
+- A branch that starts with `egregore/issue-`, which names the branches of issues.
+
+The worktree goes to `archons/<name>/worktrees/<owner>__<repo>/<branch>`, with each `/` of the branch as `-`. The daemon writes a [[Fingerprints|fingerprint]] into it and records the branch, the archon, the path, and the fingerprint in the ledger's `archon_worktrees` table.
+
+A running sandbox cannot gain a mount, so the new worktree is read-only at first. The archon ends its turn. An alarm from the daemon wakes it at once, without `settle_secs` and outside `agent_wakes_per_day`. The changed mounts make the daemon start a new process, which resumes the same harness session.
+
+An archon builds in the `target` directory of its own worktree.
+
+## Open a pull request
+
+The archon runs `egregore pr open` from the worktree. An archon has no `stop` hook, so it runs `egregore verify` first by itself. The body must name a tracked issue, such as `Closes #12`, or `egregore pr open` refuses it. egregore adds a line that names the archon.
+
+Before the pull request opens, the daemon asks the forge which of the archon's recorded branches have an open pull request. At the limit, `egregore pr open` refuses, and names the limit, the setting, and each open pull request. The archon can still push to those.
+
+[[CI repair|CI]], [[triage review|review triage]], and the [[Merge queue]] treat the pull request as they treat any other. If an archon opens a pull request another way and it names no tracked issue, review triage holds it for the maintainer.
+
+## Work on an open pull request
+
+The daemon decides who owns a pull request from its repository and head branch, as `archon_worktrees` records them. The marker in the body plays no part, so a copied or lost marker changes nothing. A pull request from a fork never belongs to an archon.
+
+A failed CI run, a review triage verdict, a comment, a conflict, a branch update, and a change under a [[Stacked pull requests|stacked pull request]] each become one item in the archon's mailbox. The item wakes the archon after its `settle_secs`. The daemon starts or messages no servitor for the branch.
+
+- **One item at a time:** while the archon has an unfinished item on a pull request, other work on that pull request waits for a later pass.
+- **After a turn:** a completed turn closes its pull request items. If CI still fails on the head, the daemon queues the next repair, up to `[ci] max_repair_attempts`. A failed turn keeps its items for the retry. When the retries run out, the items wake the archon again after `reoffer_after_secs`.
+- **Conflicts:** the daemon first writes the default branch's guarded files into the worktree, as [[Servitor sandbox#Merging the default branch]] describes. It waits while the archon is in a turn or attached. If the sandbox lacks a mount that the merge needs, the daemon stops the archon's idle process, and hands over the conflict on the next pass.
+- **An archon that may not change the project any more:** when the archon leaves the config, or the project leaves its `implement_in`, the work waits with the condition `barred_archon` until the operator restores the setting or finishes the pull request. No servitor takes over.
+
+## Clean-up
+
+After the pull request is merged or closed, the daemon stops the archon's idle process, removes the worktree and its branch, and forgets the ledger row. It waits while the archon is in a turn or attached, and it keeps a worktree with uncommitted changes.
+
+## Limits
+
+- The limit on open pull requests covers `egregore pr open`. An archon that opens one with the forge's own command line tool gets past it, and so can two `egregore pr open` calls at the same moment. Such pull requests still count, and work on them still reaches the archon.
+- A worktree without a pull request stays until the operator removes it.
+- An archon can make a worktree by hand, since the `.git` of an allowed project is writable. No sandbox mounts it writable, and no work is routed for it.
+
+## See also
+
+- [[Aeon]]
+- [[Servitor sandbox]]
+- [[Fingerprints]]
+- [[file and open]]
+- [[Capabilities and IPC]]
+- [[SQLite ledger]]

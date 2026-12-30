@@ -16,10 +16,10 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKin
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat, ClosedObservation,
-    DaemonPollingState, DigestSnapshot, FinishedTerminal, IssueId, LedgerStore, OverrideRecord, PullRequestObservation,
-    PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase, StateStore,
-    StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord,
+    AgentObservation, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat,
+    ClosedObservation, DaemonPollingState, DigestSnapshot, FinishedTerminal, IssueId, LedgerStore, OverrideRecord,
+    PullRequestObservation, PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase,
+    StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord,
     UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
@@ -1150,6 +1150,18 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn pull_request_fingerprints(&self, _repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_archon_worktree(&self, _worktree: &ArchonWorktree) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn archon_worktrees(&self) -> Result<Vec<ArchonWorktree>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn forget_archon_worktree(&self, _repo: &RepoId, _branch: &str) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 

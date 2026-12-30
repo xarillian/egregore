@@ -172,6 +172,56 @@ impl WorktreeManager for LocalWorktreeManager {
     }
 }
 
+impl LocalWorktreeManager {
+    /// Makes a worktree at `worktree`, outside the managed directory, on the new branch `branch` from
+    /// `origin/<default_branch>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] when git does not accept `branch` as a name, when it exists here or on `origin`, or
+    /// when `worktree` exists, and [`Error::Git`] when git fails. A failure leaves neither the worktree nor the branch.
+    pub fn open_on_new_branch(
+        &self,
+        repo_path: &Path,
+        default_branch: &str,
+        worktree: &Path,
+        branch: &str,
+    ) -> Result<()> {
+        let root = main_checkout_root(repo_path)?;
+        if run_git(&root, &["check-ref-format", &format!("refs/heads/{branch}")]).is_err() || branch.starts_with('-') {
+            return Err(Error::Validation(format!("git does not accept `{branch}` as a branch name")));
+        }
+        let pushed = run_git(&root, &["ls-remote", "--heads", "origin", &format!("refs/heads/{branch}")])?;
+        if has_local_branch(&root, branch)? || !pushed.trim().is_empty() {
+            return Err(Error::Validation(format!("the branch `{branch}` already exists. Name a new one")));
+        }
+        if worktree.exists() {
+            return Err(Error::Validation(format!("{} already exists. Name another branch", worktree.display())));
+        }
+        let _fetch = run_git(&root, &["fetch", "--quiet", "origin", default_branch])?;
+        let start_point = format!("origin/{default_branch}");
+        // Track nothing, so that a bare `git push` never targets the default branch.
+        let path = worktree.to_string_lossy();
+        let added = run_git(&root, &["worktree", "add", "--quiet", "--no-track", "-b", branch, &path, &start_point]);
+        added.map(drop).map_err(|err| match remove_partial(&root, worktree, branch) {
+            Ok(()) => err,
+            Err(left) => Error::Git(format!("{err}; removing {path} also failed: {left}")),
+        })
+    }
+}
+
+/// Removes what a failed `git worktree add` left at `worktree` and on `branch`, which it created. Git makes the branch
+/// before the files, and keeps both when a `post-checkout` hook fails.
+fn remove_partial(root: &Path, worktree: &Path, branch: &str) -> Result<()> {
+    if worktree.exists() {
+        let _out = run_git(root, &["worktree", "remove", "--force", &worktree.to_string_lossy()])?;
+    }
+    if has_local_branch(root, branch)? {
+        let _out = run_git(root, &["branch", "--quiet", "-D", branch])?;
+    }
+    Ok(())
+}
+
 /// Drops git's records of deleted managed worktrees at `worktree` or on `branch`, since `git worktree add` refuses a
 /// recorded path and a branch that another record holds. A worktree elsewhere may only be on an unmounted disk, so its
 /// record stays.

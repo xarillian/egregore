@@ -166,7 +166,7 @@ mod tests {
             .expect("migration");
 
         // Assert
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         assert_eq!(created.state, ArchonState::Sleeping);
         assert_eq!(failures, 1);
         assert_eq!((refused_day1_a, refused_day1_b, refused_day2), (1, 2, 1));
@@ -178,6 +178,46 @@ mod tests {
         assert_eq!(final_row.idle_until, Some(4_200));
         assert_eq!(final_row.consecutive_failures, 0);
         assert_eq!(store.list_agents().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn an_upgrade_forgets_each_archons_session_once_and_keeps_its_handoff_note() {
+        // Setup
+        let path = std::env::temp_dir().join(format!("egregore-swarm-v3-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        let bind = |store: &SwarmStore, session: &str| {
+            let binding = SessionBinding {
+                terminal_address: None,
+                session_id: Some(session.to_owned()),
+                harness: None,
+                model: None,
+                updated_at: 1_005,
+            };
+            store.update_session("delvetown", &binding)
+        };
+        let session =
+            |store: &SwarmStore| store.get_agent("delvetown").expect("get").expect("present").active_session_id;
+        let before = SwarmStore::open(&path).expect("open");
+        drop(before.ensure_agent("delvetown", AgentLifecycle::OnDemand, 1_000).expect("ensure"));
+        bind(&before, "sess-old").expect("session");
+        before.save_handoff_note("delvetown", "Thread 7 is open.", Some("sess-old"), 1_010).expect("note");
+        let version_3 = "DELETE FROM schema_migrations WHERE component = 'swarm' AND version = 3";
+        assert_eq!(before.conn.execute(version_3, []).expect("downgrade"), 1);
+        drop(before);
+
+        // Execute
+        let upgraded = SwarmStore::open(&path).expect("upgrade");
+        let after_upgrade = session(&upgraded);
+        bind(&upgraded, "sess-new").expect("session");
+        drop(upgraded);
+        let reopened = SwarmStore::open(&path).expect("reopen");
+
+        // Assert
+        assert_eq!(after_upgrade, None);
+        assert_eq!(session(&reopened).as_deref(), Some("sess-new"));
+        let row = reopened.get_agent("delvetown").expect("get").expect("present");
+        assert_eq!(row.handoff_note.as_deref(), Some("Thread 7 is open."));
+        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -575,7 +615,7 @@ mod tests {
         let still_there = store2.get_batch("batch-old").expect("get again").expect("present");
 
         // Assert
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         assert_eq!(upgraded.source, WakeSource::Exempt);
         assert_eq!(still_there.source, WakeSource::Exempt);
         assert_eq!(agent_count, 0);

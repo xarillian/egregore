@@ -74,23 +74,7 @@ impl TempRepo {
     ///
     /// Returns the error from starting git, and one with what git printed when it fails.
     pub fn git(&self, args: &[&str]) -> io::Result<String> {
-        let output = Command::new("git")
-            .args([
-                "-c",
-                "user.name=Egregore Test",
-                "-c",
-                "user.email=test@egregore.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            // An agent running these tests carries a git hook that refuses the attributed commits they make.
-            .env_remove("GIT_CONFIG_COUNT")
-            .current_dir(&self.path)
-            .output()?;
-        printed(args, &output)
+        git_as_author(&self.path, args)
     }
 }
 
@@ -100,6 +84,24 @@ impl Drop for TempRepo {
             drop(fs::remove_dir_all(&self.path));
         }
     }
+}
+
+/// Runs `git args` in `dir` as a test author, without the machine's git config, and returns what it prints, trimmed.
+///
+/// # Errors
+///
+/// Returns the error from starting git, and one with what git printed when it fails.
+pub fn git_as_author(dir: &Path, args: &[&str]) -> io::Result<String> {
+    let output = Command::new("git")
+        .args(["-c", "user.name=Egregore Test", "-c", "user.email=test@egregore.invalid", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        // An agent running these tests carries a git hook that refuses the attributed commits they make.
+        .env_remove("GIT_CONFIG_COUNT")
+        .current_dir(dir)
+        .output()?;
+    printed(args, &output)
 }
 
 /// Runs `git args` in `dir` and returns what it prints, trimmed.

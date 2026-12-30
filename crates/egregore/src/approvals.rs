@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use egregore_contracts::WORKTREE_LABEL;
 use egregore_divining_domain::{
-    AttachmentPayload, AuthorRole, NewReply, RequestedFile, ThreadDetail, ThreadEvent, ThreadEventBody, VerdictKind,
+    AttachmentPayload, AuthorRole, NewReply, RequestedFile, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadSummary,
+    VerdictKind,
 };
 use egregore_divining_server::StoreHandle;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::ports::ArchonWorktree;
 use egregore_swarm_runtime::sandbox::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 use egregore_swarm_server::TerminalLister;
 use tokio::sync::oneshot;
@@ -27,10 +29,14 @@ const DAEMON: &str = "egregore";
 /// How long the writer waits before it follows the board again after an approval it could not handle.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
+/// Lists the worktrees of this machine's archons.
+pub(crate) type ArchonWorktreeLister = Arc<dyn Fn() -> Result<Vec<ArchonWorktree>> + Send + Sync>;
+
 /// Writes approved file changes and answers on their threads.
 pub(crate) struct ApprovalWriter {
     store: StoreHandle,
     list_terminals: TerminalLister,
+    list_archon_worktrees: ArchonWorktreeLister,
     log: Arc<dyn DaemonLog + Send + Sync>,
 }
 
@@ -38,9 +44,10 @@ impl ApprovalWriter {
     pub(crate) fn new(
         store: StoreHandle,
         list_terminals: TerminalLister,
+        list_archon_worktrees: ArchonWorktreeLister,
         log: Arc<dyn DaemonLog + Send + Sync>,
     ) -> Self {
-        Self { store, list_terminals, log }
+        Self { store, list_terminals, list_archon_worktrees, log }
     }
 
     /// Applies approvals from the last checkpoint on, then live ones, until `stop` fires. An approval it cannot handle
@@ -66,8 +73,8 @@ impl ApprovalWriter {
             return Ok(());
         }
         let Some(thread) = self.store.get_thread(event.thread_id.clone()).await? else { return Ok(()) };
-        let Some(files) = requested_files(&thread, verdict.attachment_id.as_str()) else { return Ok(()) };
-        let answer = match self.apply(&thread.summary.author_id, files).await {
+        let Some(request) = file_request(&thread, verdict.attachment_id.as_str()) else { return Ok(()) };
+        let answer = match self.apply(&thread.summary, request).await {
             Ok(written) => written,
             Err(Error::Validation(why) | Error::Config(why)) => format!("Nothing was written: {why}."),
             Err(err) => format!("Nothing was written: {err}."),
@@ -85,13 +92,33 @@ impl ApprovalWriter {
         Ok(())
     }
 
-    /// Writes `files` into `author`'s worktree and returns what to tell the thread.
-    async fn apply(&self, author: &str, files: Vec<RequestedFile>) -> Result<String> {
-        let worktree = self.worktree_of(author).await?;
+    /// Writes the files of `request` into the worktree of the agent that posted `thread`, and returns what to tell the
+    /// thread.
+    async fn apply(&self, thread: &ThreadSummary, request: FileRequest) -> Result<String> {
+        let FileRequest { files, fingerprint } = request;
+        let worktree = if thread.author_role == AuthorRole::Archon {
+            self.archon_worktree(&thread.author_id, fingerprint.as_deref()).await?
+        } else {
+            self.worktree_of(&thread.author_id).await?
+        };
         let applied = tokio::task::spawn_blocking(move || write_all(&worktree, &files))
             .await
             .map_err(|err| Error::Config(err.to_string()))??;
         Ok(applied)
+    }
+
+    /// Returns the worktree of `archon` that carries `fingerprint`, as the ledger records it. An archon has several
+    /// worktrees and no terminal label, and can write any fingerprint into its request, so only its own count.
+    async fn archon_worktree(&self, archon: &str, fingerprint: Option<&str>) -> Result<PathBuf> {
+        let list = Arc::clone(&self.list_archon_worktrees);
+        let recorded =
+            tokio::task::spawn_blocking(move || list()).await.map_err(|err| Error::Config(err.to_string()))??;
+        let mut own = recorded.into_iter().filter(|owned| owned.archon == archon);
+        own.find(|owned| Some(owned.fingerprint.as_str()) == fingerprint).map(|owned| owned.path).ok_or_else(|| {
+            Error::Config(format!(
+                "the request came from no worktree of archon {archon}. Post it from the worktree that holds the files"
+            ))
+        })
     }
 
     /// Returns the worktree the daemon labelled `author`'s terminal with.
@@ -111,11 +138,17 @@ impl ApprovalWriter {
     }
 }
 
-/// Returns the files of the `file_request` attachment `attachment_id` on `thread`.
-fn requested_files(thread: &ThreadDetail, attachment_id: &str) -> Option<Vec<RequestedFile>> {
+/// What an agent asked to change, and the fingerprint of the worktree it asked from.
+struct FileRequest {
+    files: Vec<RequestedFile>,
+    fingerprint: Option<String>,
+}
+
+/// Returns the `file_request` attachment `attachment_id` on `thread`.
+fn file_request(thread: &ThreadDetail, attachment_id: &str) -> Option<FileRequest> {
     let attachment = thread.attachments.iter().find(|attachment| attachment.id.as_str() == attachment_id)?;
     match attachment.decode_payload().ok()? {
-        AttachmentPayload::FileRequest { files } => Some(files),
+        AttachmentPayload::FileRequest { files, fingerprint } => Some(FileRequest { files, fingerprint }),
         AttachmentPayload::SpecDraft { .. } | AttachmentPayload::Poll { .. } | AttachmentPayload::Note { .. } => None,
     }
 }

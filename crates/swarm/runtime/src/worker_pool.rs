@@ -2,7 +2,7 @@
 //! timeouts, proactive context-handoff rotation, live event streaming, and interactive attach
 //! pause/resume.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -52,7 +52,6 @@ pub struct WorkerSpawnConfig {
     /// Command line (optional sandbox wrapper followed by harness stdio command).
     pub argv: Vec<String>,
     pub cwd: PathBuf,
-    pub env: BTreeMap<String, String>,
     pub idle_ttl_secs: u64,
     /// Stops a turn when its harness emits no decodable event for this duration.
     pub stall_after: Duration,
@@ -67,7 +66,6 @@ struct WorkerFingerprint {
     model: String,
     argv_without_resume: Vec<String>,
     cwd: PathBuf,
-    env: BTreeMap<String, String>,
 }
 
 impl WorkerFingerprint {
@@ -86,7 +84,6 @@ impl WorkerFingerprint {
             model: config.model.clone(),
             argv_without_resume: normalized,
             cwd: config.cwd.clone(),
-            env: config.env.clone(),
         }
     }
 }
@@ -282,7 +279,6 @@ impl WarmWorker {
         command
             .args(line)
             .current_dir(&config.cwd)
-            .envs(&config.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -768,6 +764,12 @@ impl WarmWorkerPool {
         worker.shutdown().await
     }
 
+    /// Returns whether the agent is in a turn or attached interactively, so that its process must keep running.
+    #[must_use]
+    pub fn is_occupied(&self, agent_name: &str) -> bool {
+        self.in_flight.contains_key(agent_name) || self.attached.contains_key(agent_name)
+    }
+
     /// Hibernates any warm worker for `agent_name` and marks it attached so background turns wait.
     ///
     /// # Errors
@@ -828,7 +830,6 @@ impl WarmWorkerPool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -878,7 +879,6 @@ mod tests {
             scope: Vec::new(),
             argv: vec![script.display().to_string()],
             cwd: cwd.to_path_buf(),
-            env: BTreeMap::new(),
             idle_ttl_secs,
             stall_after: Duration::from_secs(10),
             context_limit: ContextLimit::Set { tokens: limit, key: "archons.herald.context_limit".to_owned() },

@@ -37,7 +37,7 @@ fn uncapped_archon() -> ArchonSpec {
 
 /// Returns the limits of an archon that runs on `harness` with a context limit of 1234 tokens.
 fn archon_on(harness: HarnessKind, shares: Shares, spec: &ArchonSpec) -> ArchonLimits<'_> {
-    ArchonLimits { shares, spec, harness, context_limit: 1234 }
+    ArchonLimits { shares, spec, harness, context_limit: 1234, projects: &[], open_pull_requests: 3 }
 }
 
 #[cfg(target_os = "linux")]
@@ -111,6 +111,25 @@ fn the_session_section_names_the_agent_wake_limit_and_none_of_the_removed_ones()
     for removed in ["Writes each hour", "Time for one turn", "Spend for one turn"] {
         assert!(!capped.contains(removed), "unexpected `{removed}` in:\n{capped}");
     }
+}
+
+#[test]
+fn an_archon_that_may_change_projects_is_told_which_and_how_many_pull_requests_it_may_have() {
+    // Setup
+    let spec = uncapped_archon();
+    let projects = ["acme/app".to_owned(), "acme/lib".to_owned()];
+    let archon = archon_on(HarnessKind::Claude, Shares::default(), &spec);
+    let implementing = ArchonLimits { projects: &projects, open_pull_requests: 2, ..archon };
+
+    // Execute
+    let [told, untold] = [implementing, archon]
+        .map(|archon| agent_limits_context(&unlimited_host(), Some(archon)).expect("context").expect("limits"));
+
+    // Assert
+    for said in ["`acme/app`, `acme/lib`", "egregore worktree create", "egregore verify", "have 2 pull requests open"] {
+        assert!(told.contains(said), "missing `{said}` in:\n{told}");
+    }
+    assert!(!told.contains("{{") && !untold.contains("worktree"), "{told}\n{untold}");
 }
 
 #[test]

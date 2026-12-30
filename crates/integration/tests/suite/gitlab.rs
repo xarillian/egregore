@@ -10,7 +10,7 @@ use egregore_factory_rules::ports::{
     StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
-use egregore_factory_workflows::authoring::create_pr;
+use egregore_factory_workflows::authoring::{PullRequestMarks, create_pr};
 use egregore_factory_workflows::sync::sync_labels;
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use egregore_factory_workflows::triage::review::{
@@ -255,7 +255,7 @@ backend = "none"
             base_branch: "main".into(),
         },
         &lint_deps_without_model(&git),
-        None,
+        PullRequestMarks::default(),
         &crate::support::shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("create mr");

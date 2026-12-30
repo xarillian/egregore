@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::persistent::WakeUsage;
-use crate::wake::{AgentBriefing, BatchOutcome, LedgerCheckHint, MailboxItem, PeerRole, WakePlan};
+use crate::wake::{AgentBriefing, BatchOutcome, LedgerCheckHint, MailboxItem, PULL_REQUEST_SOURCE, PeerRole, WakePlan};
 
 /// Dynamic per-turn envelope sent after the stable system prompt prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +173,8 @@ fn push_item_lines(lines: &mut Vec<String>, item: &MailboxItem, boundary: &str, 
                     "reply_channel: Run `{clean_channel}` to answer, then mark handled with `egregore archon answer {item_id} \"<summary>\"`."
                 ));
             }
+        } else if item.source == PULL_REQUEST_SOURCE {
+            lines.push("mark_answered: egregore closes this item when your turn completes.".to_owned());
         } else if item.source != "divining" {
             lines.push(format!(
                 "mark_answered: After handling this item, run `egregore archon answer {item_id} \"<summary>\"`."

@@ -213,6 +213,14 @@ interface UsageDesk {
   report @0 (limits :List(AllowanceLimit)) -> ();
 }
 
+# Makes the worktrees of one archon. Its socket names the archon, so no call does.
+interface WorktreeDesk {
+  # Makes a worktree of `repo` on the new branch `branch`. The archon can write to it from its next turn on.
+  create @0 (repo :Text, branch :Text) -> (path :Text);
+  # The open pull requests of the archon's branches, each as `owner/repo#number`, as the forges list them now.
+  openPullRequests @1 () -> (archon :Text, limit :UInt32, open :List(Text));
+}
+
 interface FactoryService {
   graphViewer @0 () -> (viewer :GraphViewer);
   workViewer @1 () -> (viewer :WorkViewer);

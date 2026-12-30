@@ -5,8 +5,8 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentStage, Approval, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId,
-    IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, StackedBase, StateStore as _,
+    AgentObservation, AgentStage, Approval, ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState,
+    IssueId, IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, StackedBase, StateStore as _,
     StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
@@ -73,7 +73,7 @@ fn upgrading_a_version_4_ledger_adds_the_step_and_usage_limit_tables() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 }
 
 #[test]
@@ -98,7 +98,33 @@ fn upgrading_a_version_5_ledger_adds_the_pull_request_fingerprint_table() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
+}
+
+#[test]
+fn an_archon_worktree_is_listed_until_it_is_forgotten_and_its_branch_has_one_owner() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+    let worktree = |repo: &str, archon: &str| ArchonWorktree {
+        repo: RepoId::parse(repo).expect("repo"),
+        branch: "fix/cache".to_owned(),
+        archon: archon.to_owned(),
+        path: PathBuf::from(format!("/state/archons/{archon}/worktrees/{repo}")),
+        fingerprint: Fingerprint::parse("fxcch-1a2b3c").expect("fingerprint"),
+    };
+    let (app, retaken, lib) =
+        (worktree("acme/app", "herald"), worktree("acme/app", "gardener"), worktree("acme/lib", "herald"));
+
+    // Execute
+    for recorded in [&app, &lib, &retaken] {
+        ledger.record_archon_worktree(recorded).expect("record");
+    }
+    let listed = ledger.archon_worktrees().expect("list");
+    ledger.forget_archon_worktree(&app.repo, &app.branch).expect("forget");
+
+    // Assert
+    assert_eq!(listed, [retaken, lib.clone()]);
+    assert_eq!(ledger.archon_worktrees().expect("list"), [lib]);
 }
 
 #[test]

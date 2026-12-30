@@ -1,5 +1,6 @@
 //! Machine-level configuration for `[archons.<name>]` (long-lived persistent agents) in `~/.config/egregore/config.toml`.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
@@ -20,19 +21,6 @@ pub enum ArchonLifecycleConfig {
     /// Daemon-owned stdio worker started on demand, held warm for `idle_ttl_secs`, and hibernated when idle.
     #[default]
     OnDemand,
-}
-
-/// Isolation profile applied when launching an archon.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SandboxProfileConfig {
-    /// Gives the archon a dedicated writable workspace directory under `$XDG_STATE_HOME/egregore/archons/<name>/`.
-    Workspace,
-    /// Runs the archon with a read-only filesystem and ephemeral `/tmp`.
-    #[default]
-    ReadOnly,
-    /// Runs the archon with normal user permissions outside `bwrap`.
-    Unsandboxed,
 }
 
 /// Network namespace policy for sandboxed persistent agents.
@@ -186,9 +174,6 @@ pub(crate) struct ArchonFields {
     /// Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.
     #[serde(default)]
     lifecycle: ArchonLifecycleConfig,
-    /// Filesystem isolation profile for the archon process. Defaults to `read_only`.
-    #[serde(default)]
-    sandbox: SandboxProfileConfig,
     /// Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.
     #[serde(default)]
     network: NetworkPolicyConfig,
@@ -200,6 +185,13 @@ pub(crate) struct ArchonFields {
     /// Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.
     #[serde(default)]
     read_only_paths: Vec<PathBuf>,
+    /// Projects (`owner/repo`, each with a `[projects]` table) that the archon may change: it creates worktrees there
+    /// with `egregore worktree create`, commits, and opens pull requests.
+    #[serde(default)]
+    implement_in: Vec<String>,
+    /// Pull requests the archon may have open at once, over all its projects. At the limit, `egregore pr open` refuses.
+    #[serde(default = "default_open_pull_requests")]
+    open_pull_requests: u32,
     /// Optional event-source subscriptions (for example `[archons.<name>.watch.factory]`).
     #[serde(default)]
     watch: ArchonWatchConfig,
@@ -236,11 +228,12 @@ pub(crate) struct ArchonFields {
 pub struct ArchonConfig {
     pub name: String,
     pub lifecycle: ArchonLifecycleConfig,
-    pub sandbox: SandboxProfileConfig,
     pub network: NetworkPolicyConfig,
     pub effort: String,
     pub prompt_file: Option<PathBuf>,
     pub read_only_paths: Vec<PathBuf>,
+    pub implement_in: Vec<String>,
+    pub open_pull_requests: u32,
     pub watch: ArchonWatchConfig,
     pub idle_ttl_secs: u64,
     pub context_limit: Option<u64>,
@@ -259,11 +252,12 @@ impl Keyed for ArchonConfig {
         Self {
             name,
             lifecycle: fields.lifecycle,
-            sandbox: fields.sandbox,
             network: fields.network,
             effort: fields.effort,
             prompt_file: fields.prompt_file,
             read_only_paths: fields.read_only_paths,
+            implement_in: fields.implement_in,
+            open_pull_requests: fields.open_pull_requests,
             watch: fields.watch,
             idle_ttl_secs: fields.idle_ttl_secs,
             context_limit: fields.context_limit,
@@ -338,6 +332,7 @@ impl ArchonConfig {
                 )));
             }
         }
+        self.validate_projects()?;
         if let Some(watch) = &self.watch.factory {
             if watch.events.is_empty() {
                 return Err(Error::Config(format!("[archons.{}.watch.factory] events must not be empty", self.name)));
@@ -354,6 +349,49 @@ impl ArchonConfig {
         }
         Ok(())
     }
+
+    /// Returns whether the archon may change `repo`, an `owner/repo` slug.
+    #[must_use]
+    pub fn may_change(&self, repo: &str) -> bool {
+        self.implement_in.iter().any(|allowed| allowed == repo)
+    }
+
+    fn validate_projects(&self) -> Result<()> {
+        let Self { name, implement_in, .. } = self;
+        if self.open_pull_requests == 0 {
+            return Err(Error::Config(format!(
+                "[archons.{name}] open_pull_requests must be at least 1. Leave implement_in empty for an archon that \
+                 opens none"
+            )));
+        }
+        let mut named = BTreeSet::new();
+        if let Some(twice) = implement_in.iter().find(|repo| !named.insert(repo.as_str())) {
+            return Err(Error::Config(format!("[archons.{name}] implement_in names `{twice}` twice")));
+        }
+        if !implement_in.is_empty() && self.network == NetworkPolicyConfig::None {
+            return Err(Error::Config(format!(
+                "[archons.{name}] implement_in needs network = \"host\", because an archon without a network cannot push"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Refuses the `sandbox` key that chose a profile before every archon had the same sandbox, and says what replaces it.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] naming the first archon table of `machine` that has the key.
+pub(crate) fn reject_sandbox_profiles(machine: &toml::Table) -> Result<()> {
+    let archons = machine.get("archons").and_then(toml::Value::as_table).into_iter().flatten();
+    let named = archons.filter_map(|(name, fields)| Some((name, fields.as_table()?.get("sandbox")?))).next();
+    named.map_or(Ok(()), |(name, profile)| {
+        Err(Error::Config(format!(
+            "`archons.{name}.sandbox = {profile}` is no longer a setting, because every archon runs in the same \
+             sandbox. Remove the key. List the projects the archon may change in `implement_in`, and the paths it may \
+             read in `read_only_paths`"
+        )))
+    })
 }
 
 /// Checks that `name` is a valid non-reserved custom archon name (`[a-z0-9][a-z0-9_-]{0,31}`).
@@ -387,6 +425,10 @@ pub fn validate_custom_archon_name(name: &str) -> Result<()> {
 
 fn default_factory_watch_events() -> Vec<FactoryWatchEventConfig> {
     vec![FactoryWatchEventConfig::PrMerged, FactoryWatchEventConfig::PrClosed]
+}
+
+const fn default_open_pull_requests() -> u32 {
+    3
 }
 
 const fn default_idle_ttl_secs() -> u64 {
@@ -435,7 +477,7 @@ mod tests {
 
     use super::{
         ArchonLifecycleConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig, NetworkPolicyConfig,
-        SandboxProfileConfig, SwarmCapabilityConfig,
+        SwarmCapabilityConfig,
     };
 
     #[test]
@@ -448,7 +490,6 @@ nighttime_slots = 1
 
 [archons.herald]
 lifecycle = "on_demand"
-sandbox = "workspace"
 network = "host"
 effort = "medium"
 read_only_paths = ["~/dev/projects/egregore"]
@@ -485,7 +526,6 @@ no_context = true
         let herald = &cfg.archons[0];
         assert_eq!(herald.name, "herald");
         assert_eq!(herald.lifecycle, ArchonLifecycleConfig::OnDemand);
-        assert_eq!(herald.sandbox, SandboxProfileConfig::Workspace);
         assert_eq!(herald.network, NetworkPolicyConfig::Host);
         assert_eq!(herald.swarm_grants, [SwarmCapabilityConfig::Observe, SwarmCapabilityConfig::MailboxIngress]);
         assert_eq!(herald.read_only_paths.len(), 1);
@@ -510,6 +550,54 @@ no_context = true
         let default_net = DaemonConfig::parse("[archons.herald]\n").expect("default net");
         assert_eq!(default_net.archons[0].network, NetworkPolicyConfig::Host);
         assert_eq!(default_net.archons[0].agent_wakes_per_day, 20);
+    }
+
+    #[test]
+    fn an_archon_changes_only_the_projects_it_names_that_the_machine_has() {
+        // Setup
+        let with = |fields: &str| {
+            format!(
+                "[projects.\"acme/app\"]\npath = \"/src/app\"\n[projects.\"acme/lib\"]\npath = \"/src/lib\"\n[archons.herald]\n{fields}\n"
+            )
+        };
+
+        // Execute
+        let none = DaemonConfig::parse(&with("")).expect("no projects");
+        let both = DaemonConfig::parse(&with("implement_in = [\"acme/lib\", \"acme/app\"]\nopen_pull_requests = 1"))
+            .expect("two projects");
+        let refused = [
+            "implement_in = [\"acme/other\"]",
+            "implement_in = [\"acme/app\", \"acme/app\"]",
+            "implement_in = [\"acme/app\"]\nnetwork = \"none\"",
+            "open_pull_requests = 0",
+        ]
+        .map(|fields| DaemonConfig::parse(&with(fields)).expect_err(fields).to_string());
+
+        // Assert
+        let allowed = |config: &DaemonConfig| -> Vec<String> {
+            config.projects_changed_by(&config.archons[0]).map(|project| project.repo.clone()).collect()
+        };
+        assert_eq!((allowed(&none), none.archons[0].open_pull_requests), (Vec::new(), 3));
+        assert_eq!((allowed(&both).len(), both.archons[0].open_pull_requests), (2, 1));
+        for (error, reason) in refused.iter().zip(["acme/other", "twice", "network", "open_pull_requests"]) {
+            assert!(error.contains("archons.herald") && error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_config_that_names_an_old_sandbox_profile_says_what_to_write_instead() {
+        for profile in ["read_only", "workspace", "unsandboxed"] {
+            // Execute
+            let error = DaemonConfig::parse(&format!("[archons.herald]\nsandbox = \"{profile}\"\n"))
+                .expect_err(profile)
+                .to_string();
+
+            // Assert
+            for named in ["archons.herald.sandbox", "implement_in", "read_only_paths"] {
+                assert!(error.contains(named), "{error}");
+            }
+            assert!(!error.contains("config migrate"), "{error}");
+        }
     }
 
     #[test]

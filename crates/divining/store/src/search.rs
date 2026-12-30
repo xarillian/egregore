@@ -245,6 +245,7 @@ mod tests {
                     reason: "add capnp".to_owned(),
                     change: None,
                 }],
+                fingerprint: None,
             },
         };
         let thread = post(&store, "Dependency request", vec![request], 1_000);

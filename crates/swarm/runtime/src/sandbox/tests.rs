@@ -50,7 +50,7 @@ fn a_reloaded_config_gives_the_host_its_shares_for_all_agents() {
     let config = DaemonConfig::parse("cpu_share = 0.25").expect("config");
 
     // Execute
-    let reloaded = host(Path::new("/home/me")).with_machine_shares(&config);
+    let reloaded = host(Path::new("/home/me")).with_machine_config(&config);
 
     // Assert
     let cpu = CpuShare::new(0.25).expect("a share");

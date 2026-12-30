@@ -337,12 +337,16 @@ pub(crate) fn build_herdr_launcher(
     config_path: Option<&Path>,
     limits: Option<String>,
 ) -> Result<HerdrAdapter> {
-    let identity = match daemon_cfg.identity() {
+    let builder = StandardHarnessBuilder::new(agent_identity(daemon_cfg, config_path)?).with_limits(limits);
+    Ok(HerdrAdapter::default().with_command_builder(Arc::new(builder)))
+}
+
+/// Returns who the tools of this machine's agents act as.
+pub(crate) fn agent_identity(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<AgentIdentityConfig> {
+    Ok(match daemon_cfg.identity() {
         Identity::Operator => AgentIdentityConfig::operator(Secret::variable_names()),
         Identity::Servitor => AgentIdentityConfig::Servitor(servitor_launch(daemon_cfg, config_path)?),
-    };
-    let builder = StandardHarnessBuilder::new(identity).with_limits(limits);
-    Ok(HerdrAdapter::default().with_command_builder(Arc::new(builder)))
+    })
 }
 
 fn servitor_launch(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<ServitorLaunch> {

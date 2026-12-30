@@ -63,6 +63,7 @@ use crate::rpc::{call, call_if_live};
 use crate::usage_viewer::{UsageSources, usage_viewer_client};
 use crate::wiring::{daemon_config_path, now_epoch_secs};
 use crate::work_viewer::{WorkSources, work_viewer_client};
+use crate::worktree_desk::WorktreeDesks;
 
 /// How often the feed snapshots the ranked board, swarm counts, and dependency graphs.
 const FEED_EVERY: Duration = Duration::from_secs(2);
@@ -151,6 +152,7 @@ impl DaemonRpcHost {
             Arc::clone(&swarm.list_terminals),
             Arc::<FaceLog>::clone(log),
         ));
+        let worktrees = Arc::new(WorktreeDesks::for_machine(db_path.to_path_buf(), issue_config.clone())?);
         let FactoryReadings { graphs, work, output } = readings;
         let usage = UsageSources { config: issue_config.clone(), state: swarm.state.clone(), output };
         let work = WorkSources {
@@ -163,6 +165,7 @@ impl DaemonRpcHost {
             sockets: sockets.clone(),
             divining,
             desks,
+            worktrees,
             config: issue_config,
             swarm,
             graphs,
@@ -212,6 +215,7 @@ struct RpcThread {
     sockets: RpcSockets,
     divining: StoreHandle,
     desks: Arc<IssueDesks>,
+    worktrees: Arc<WorktreeDesks>,
     config: Live<DaemonConfig>,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
@@ -237,6 +241,7 @@ impl RpcThread {
             let services = AgentServices {
                 store: self.divining.clone(),
                 desks: self.desks,
+                worktrees: self.worktrees,
                 config: self.config,
                 state: self.swarm.state.clone(),
             };
@@ -326,6 +331,7 @@ impl Workers {
         let daemon_log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
         let terminals = &swarm.list_terminals;
         let divining = services.store.clone();
+        let worktrees = Arc::clone(&services.worktrees);
         let mut workers = Self::default();
         workers.abortable.push(tokio::task::spawn_local(prune_attention(divining.clone(), Arc::clone(log))));
         workers.abortable.push(tokio::task::spawn_local(learn_from_attention(divining.clone(), Arc::clone(log))));
@@ -337,7 +343,8 @@ impl Workers {
             swarm.clone(),
             Arc::clone(&daemon_log),
         )));
-        let writer = ApprovalWriter::new(divining, Arc::clone(terminals), daemon_log);
+        let writer =
+            ApprovalWriter::new(divining, Arc::clone(terminals), Arc::new(move || worktrees.recorded()), daemon_log);
         workers.spawn_stoppable(|stopped| writer.run(stopped));
         workers
     }
@@ -917,7 +924,7 @@ fn to_board_thread_detail(d: &ThreadDetail) -> BoardThreadDetail {
             .iter()
             .filter_map(|att| {
                 let payload = match att.decode_payload().ok()? {
-                    AttachmentPayload::FileRequest { files } => BoardAttachmentKind::FileRequest {
+                    AttachmentPayload::FileRequest { files, .. } => BoardAttachmentKind::FileRequest {
                         files: files
                             .into_iter()
                             .map(|f| BoardRequestedFile {

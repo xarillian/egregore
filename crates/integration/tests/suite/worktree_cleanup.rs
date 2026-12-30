@@ -150,6 +150,7 @@ fn clean_up_merged_worktree(
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 

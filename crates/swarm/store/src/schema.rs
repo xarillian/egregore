@@ -3,6 +3,8 @@
 use egregore_contracts::{Error, Result};
 use rusqlite::Connection;
 
+use crate::db_err;
+
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -148,7 +150,7 @@ CREATE INDEX IF NOT EXISTS idx_archon_action_ledger_agent_time
     ON archon_action_ledger (agent_name, created_at DESC);
 ";
 
-/// Initializes the `swarm` v2 schema inside `egregore.db`.
+/// Initializes the `swarm` v3 schema inside `egregore.db`.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
     ensure_column(
@@ -163,7 +165,21 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .map_err(|err| Error::Database(err.to_string()))?;
-    Ok(())
+    forget_sessions_of_old_homes(conn)
+}
+
+/// Clears each archon's stored session once, in version 3. Before it, a session could live in a temporary or host
+/// home, which the sandbox every archon now runs in does not have. The handoff note stays.
+fn forget_sessions_of_old_homes(conn: &Connection) -> Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|err| db_err(&err))?;
+    let recorded = tx
+        .execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('swarm', 3, 0)", [])
+        .map_err(|err| db_err(&err))?;
+    if recorded > 0 {
+        tx.execute("UPDATE archons SET active_session_id = NULL", []).map_err(|err| db_err(&err))?;
+    }
+    tx.commit().map_err(|err| db_err(&err))
 }
 
 fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<()> {
