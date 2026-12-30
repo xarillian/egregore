@@ -24,7 +24,6 @@ export const forge = (v, p) => v.value(p, ["forge", "kind"]) ?? "github";
 export const tracker = (v, p) => (p === null ? null : v.value(p, ["tracker", "kind"])) ?? "github";
 export const requestName = (v, p) => forge(v, p) === "gitlab" ? "merge request" : "pull request";
 export const priorities = (v, p) => (p === null ? null : v.value(p, ["labels", "priority"])) ?? PRIORITIES;
-export const priorityNames = (v, p) => isLinear(v, p) ? LINEAR_PRIORITIES : priorities(v, p);
 const isLinear = (v, p) => tracker(v, p) === "linear";
 
 // Linear's states have two spellings. The file's own one is the one to change.
@@ -188,7 +187,7 @@ const LINTS = (v, p) => [
 
 function SNAGS(v, p) {
   const to = v.value(p, ["snags", "target"]) ?? "tracker";
-  const names = to === "linear" ? LINEAR_PRIORITIES : to === "tracker" ? priorityNames(v, p) : priorities(v, p);
+  const names = to === "linear" || to === "tracker" && isLinear(v, p) ? LINEAR_PRIORITIES : priorities(v, p);
   // The project's file cannot see the priorities of another repository, so egregore counts in its own list there.
   const nth = n => (to === "github" ? PRIORITIES : names)[Math.min(n, names.length - 1)];
   const of = names.map(name => [name, name]);

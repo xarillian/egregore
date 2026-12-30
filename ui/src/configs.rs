@@ -272,7 +272,6 @@ fn reader(reader: Reader) -> &'static str {
         Reader::Roles(_) => "implementation",
         Reader::SessionsWithHook(_) => "hook",
         Reader::DecisionModel => "judge",
-        Reader::SetupAgent => "setup",
     }
 }
 
@@ -345,7 +344,6 @@ pub(crate) mod tests {
             (Reader::Roles(&[Role::Implementation]), "implementation"),
             (Reader::SessionsWithHook("stop"), "hook"),
             (Reader::DecisionModel, "judge"),
-            (Reader::SetupAgent, "setup"),
         ];
 
         for (read_by, group) in readers {
