@@ -74,6 +74,8 @@ pub struct Observation {
     /// When memory pressure held the agent back. The spans may overlap, or lie outside the quiet time.
     pub pressure: Vec<PressureSpan>,
     pub observed_at: u64,
+    /// When the agent's terminal started (Unix epoch seconds), or `None` when the harness does not say.
+    pub started_at: Option<u64>,
     /// The issue a spec or implementing agent works on and its stage, when the tracker lists it as open at a stage.
     pub issue: Option<(IssueId, Stage)>,
     /// The branch checked out where the agent works, or `None` when no checkout holds its working directory.
@@ -211,6 +213,7 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
         quiet_since: mark.since.max(terminal.activity.status_since_epoch_secs.unwrap_or(0)),
         pressure: mark.pressure.clone(),
         observed_at: world.snapshot.now_epoch_secs,
+        started_at: terminal.activity.started_at_epoch_secs,
         issue,
         branch,
         usage_limit_resets_at: terminal.activity.usage_limit.as_ref().and_then(|limit| limit.resets_at),
@@ -269,13 +272,23 @@ fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[O
 /// Returns when the stall watch nudged the agent for this stall, if it did.
 #[must_use]
 pub fn nudged_at(world: &WorldView<'_>, observation: &Observation, stall: &Stall) -> Option<u64> {
-    world.ledger.nudges.get(&(observation.agent.stall_subject(), stall.event(observation))).copied()
+    world.ledger.nudges.get(&(observation.agent.stall_subject(), recorded_event(observation, stall))).copied()
 }
 
 /// Returns the key recording `kind` ([`EffectKind::Nudge`] or [`EffectKind::Stop`]) for `stall` of the observed agent.
 #[must_use]
 pub fn stall_key(kind: EffectKind, observation: &Observation, stall: &Stall) -> EffectKey {
-    EffectKey { kind, subject: observation.agent.stall_subject(), event: stall.event(observation) }
+    EffectKey { kind, subject: observation.agent.stall_subject(), event: recorded_event(observation, stall) }
+}
+
+/// Returns the event of `stall` as the ledger records it. It names the start of the terminal, because the terminal of a
+/// resumed session can get the address of the old one, and what happened there says nothing about the new one.
+fn recorded_event(observation: &Observation, stall: &Stall) -> String {
+    let event = stall.event(observation);
+    match observation.started_at {
+        Some(started_at) => format!("{event}, terminal started at {started_at}"),
+        None => event,
+    }
 }
 
 impl LabelledAgent {

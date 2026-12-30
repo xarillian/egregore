@@ -11,6 +11,9 @@ use crate::text::one_line;
 
 /// Longest command or status, in characters, that a nudge, report, log line, or status line shows.
 const SHOWN_CHARS: usize = 80;
+/// Most characters of an agent's last message that the ledger keeps. The message goes into the command line of the next
+/// agent, and Linux takes at most 128 KiB in one argument.
+const MAX_MESSAGE_CHARS: usize = 8_000;
 
 const NUDGE: &str = include_str!("prompts/nudge.md").trim_ascii_end();
 const RESUME: &str = include_str!("prompts/resume.md").trim_ascii_end();
@@ -51,7 +54,7 @@ impl StallReport {
             reason: stall.describe(observation),
             next_step: next_step(observation, stall),
             report: self.report(),
-            last_message,
+            last_message: last_message.map(cut_message),
             head_sha: head.cloned(),
         }
     }
@@ -234,6 +237,16 @@ pub fn shorten(text: &str) -> String {
     let mut cut: String = line.chars().take(SHOWN_CHARS - 1).collect();
     cut.push('…');
     cut
+}
+
+/// Returns the end of an agent's `message` when it is longer than [`MAX_MESSAGE_CHARS`], and says so.
+fn cut_message(message: String) -> String {
+    let excess = message.chars().count().saturating_sub(MAX_MESSAGE_CHARS);
+    if excess == 0 {
+        return message;
+    }
+    let end: String = message.chars().skip(excess).collect();
+    format!("[The first {excess} characters are left out.]\n\n{end}")
 }
 
 /// Formats `secs` as the largest two units that matter: `45s`, `31m`, `2h5m`, or `3d4h`.

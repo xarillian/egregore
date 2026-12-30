@@ -953,6 +953,8 @@ pub(crate) struct Herdr {
     last_message: Mutex<Option<String>>,
     /// Why no session can be resumed, while set.
     resume_failure: Mutex<Option<String>>,
+    /// Why every launch is refused, if it is.
+    launch_refusal: Mutex<Option<String>>,
     journal: Journal,
 }
 
@@ -1046,6 +1048,11 @@ impl Herdr {
         *lock(&self.last_message) = Some(message.to_owned());
     }
 
+    /// Refuses every new session at a usage limit, because of `reason`, and leaves the terminal that shows it.
+    pub(crate) fn refuse_launches(&self, reason: &str) {
+        *lock(&self.launch_refusal) = Some(reason.to_owned());
+    }
+
     /// Refuses to resume any session, because of `reason`.
     pub(crate) fn refuse_resumes(&self, reason: &str) {
         *lock(&self.resume_failure) = Some(reason.to_owned());
@@ -1116,7 +1123,12 @@ impl HarnessLauncher for Herdr {
             (FINGERPRINT_LABEL, spec.fingerprint.to_string()),
         ];
         let labels = labels.map(|(label, value)| (label.to_owned(), value)).into_iter();
-        Ok(self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect()))
+        let opened =
+            self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect());
+        Ok(match lock(&self.launch_refusal).clone() {
+            Some(reason) => LaunchOutcome::RateLimited { reason, cause: RefusalCause::UsageLimit },
+            None => opened,
+        })
     }
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         lock(&self.journal).push("launch aeon".to_owned());

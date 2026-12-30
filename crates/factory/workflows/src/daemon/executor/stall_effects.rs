@@ -138,6 +138,16 @@ impl Executor<'_> {
         }
     }
 
+    /// Closes the terminal of a new agent that the harness refused, if it stayed. The terminal carries the fingerprint of
+    /// the work, so it would pass for an agent that took the work over.
+    pub(super) fn close_refused(&self, name: &str) -> Outcome<()> {
+        let listed = attempt("list terminals", self.deps.launcher.list_terminals())?;
+        match listed.iter().find(|terminal| terminal.name.as_deref() == Some(name)) {
+            Some(refused) => attempt("close refused agent", self.deps.launcher.kill_and_remove(&refused.address)),
+            None => Ok(()),
+        }
+    }
+
     /// Records that the harness did not continue the session of `launch`, so that the next pass starts a new agent.
     pub(super) fn keep_from_resuming(
         &self,

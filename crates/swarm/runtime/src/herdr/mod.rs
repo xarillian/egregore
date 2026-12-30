@@ -211,9 +211,18 @@ impl HerdrAdapter {
         let outcome = self.await_working(spec, place.as_ref())?;
         if spec.resume.is_some() && !matches!(outcome, LaunchOutcome::Launched { .. }) {
             // A later pass repeats the resume, and a terminal left here would pass for the agent until then.
-            self.kill_and_remove(&spec.name)?;
+            self.close_unresumed(&spec.name)?;
         }
         Ok(outcome)
+    }
+
+    /// Closes the terminal `name` of a resume that failed. A terminal that is already gone needs no closing.
+    fn close_unresumed(&self, name: &str) -> Result<()> {
+        let closed = self.kill_and_remove(name);
+        match (closed, self.read_terminal_detail(name)) {
+            (Ok(()), _) | (Err(_), Err(Error::TerminalGone(_))) => Ok(()),
+            (Err(failure), Ok(_) | Err(_)) => Err(failure),
+        }
     }
 
     /// Waits for the terminal of `spec` to start working. A resumed session that ends first, or that does not start in
