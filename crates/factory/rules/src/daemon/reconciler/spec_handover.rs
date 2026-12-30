@@ -176,7 +176,10 @@ pub(crate) fn denial_route<'a>(
         ImplementingAgent::Absent if sent(SpecReturn::Launch) => DenialRoute::Gone,
         ImplementingAgent::Absent => DenialRoute::Launch,
         ImplementingAgent::Errored(agent) => DenialRoute::Errored(agent),
-        ImplementingAgent::Busy => DenialRoute::Busy,
+        // An archon owns no issue's branch, so its fingerprint never stands for a spec.
+        ImplementingAgent::Busy | ImplementingAgent::Archon(_) | ImplementingAgent::BarredArchon(_) => {
+            DenialRoute::Busy
+        }
     }
 }
 

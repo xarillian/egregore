@@ -84,17 +84,30 @@ If git fails partway, the command resets the worktree and removes the files that
 
 The content of such a file still needs an approval. The command gives the file a merge driver that always fails, so git reports a conflict and leaves the file as it was. The servitor writes the whole merged file outside the worktree, requests an [[#Approvals|approval]], and runs `git add <path>` after the daemon writes it. To abort instead, it runs `git add <path>` and then `git merge --abort`.
 
-## Archon profiles
+## The archon sandbox
 
-Configured `[archons.<name>]` (long-lived persistent agents tending a domain) select one of three profiles in `crates/swarm/runtime/src/sandbox/persistent.rs`:
+Every configured archon runs in one sandbox, which `crates/swarm/runtime/src/sandbox/persistent.rs` builds. It has no setting that turns it off or picks another one. An archon that someone attached with `egregore archon attach` runs in the same sandbox. The aeon runs outside it.
 
-| Profile | Writable paths | Network | Home and auth |
-|---|---|---|---|
-| `workspace` | `$XDG_STATE_HOME/egregore/archons/<name>/` and the `memory.db` directory | `host` by default, or `none` (`--unshare-net`) | Isolated home at `archons/<name>/home`, host auth and Pi `models.json`/`settings.json` mounted read-only |
-| `read_only` | `/tmp` tmpfs and the `memory.db` directory (plus optional `--overlay-src` and `--tmp-overlay` scratch) | `host` by default, or `none` (`--unshare-net`) | Ephemeral tmpfs home, host auth and Pi `models.json`/`settings.json` mounted read-only |
-| `unsandboxed` | Host user permissions | Host | Host |
+The sandbox starts with `--new-session` and `--clearenv`, and passes on an explicit list of variables. Its tools act as the same identity as a servitor's (see [[Secrets]]). With `network = "none"`, it has no network.
 
-All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, a read-only mount of the directory that holds the archon's `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), the machine's [[Templates#Sandbox|templates]] read-only, `EGREGORE_MANIFEST_DEFAULTS` set to the handed-over `[defaults]`, and optional read-only directory mounts from `read_only_paths` (such as local repository checkouts).
+Later mounts cover earlier ones. The order is:
+
+1. The system directories read-only, and an empty `/tmp` and `$XDG_RUNTIME_DIR`.
+2. `archons/<name>/home` as the home directory, writable.
+3. `$XDG_STATE_HOME/egregore/{environments,pi,bin}` read-only. `bin` holds the `gh` and `glab` that ask the daemon for a token.
+4. `archons/<name>/workspace`, where the archon starts, and `archons/<name>/sessions`, both writable. Their parent stays unmounted, so the archon cannot put a link in the place of its home. An archon does not start while one of its folders is a symbolic link. The folders of other archons stay hidden.
+5. Harness sign-in and tools from the operator's home read-only, and the directory of `memory.db` writable.
+6. The directories of `broker.sock` and of the archon's own sockets read-only.
+7. The machine's [[Templates#Sandbox|templates]] and the paths in `read_only_paths` read-only.
+8. For each project in `implement_in`: its checkout read-only, its `.git` writable, and the machine's `[sandbox] read_only` paths in it read-only.
+9. `archons/<name>/worktrees` read-only, so a worktree made after the launch cannot be written.
+10. Each worktree that the ledger records for the archon, writable.
+11. Each directory between such a worktree and a guarded path, writable and mounted onto itself, so that the archon cannot move it aside.
+12. Every path that `.agents/guardrails` covers in the worktree, and the worktree's `.git` file, read-only.
+
+A project that leaves `implement_in` loses its mounts at the archon's next launch. [[Archons]] describes how an archon gets a worktree.
+
+An archon requests an [[#Approvals|approval]] as a servitor does, from inside the worktree. An archon has no terminal label and can have several worktrees, so the request carries the worktree's [[Fingerprints|fingerprint]]. The approval writer writes only into a worktree that the ledger records for that archon with that fingerprint. Otherwise it writes nothing and says so on the thread.
 
 ## Scopes and limits
 
@@ -108,6 +121,7 @@ The daemon starts without `bwrap` on `PATH`, and its startup shows a `sandbox` l
 
 - The sandbox shares the host's network namespace, so a servitor can reach the X server's abstract socket. Closing it needs a network namespace of its own (issue #470).
 - A servitor can move refs in the shared `.git`, including the local default branch. The forge's merge rule and review triage judge what reaches the default branch on the forge.
+- An archon can move refs in the `.git` of each project in `implement_in` too, and add worktrees there by hand.
 - A `git checkout` of a branch that changes guardrailed files applies only the files the servitor may write. Review triage holds the result.
 - When the default branch removes a guarded file that `.agents/guardrails` lists by name, a servitor can create a new file at that path, because no mount can cover a file that does not exist. A file removed from a guarded directory stays locked. Review triage holds a pull request that adds the file back.
 - When `.gitattributes` gives a guarded file its own `merge` attribute and both sides changed the file, that attribute wins over the failing driver. `egregore pr merge-default` refuses to start, and the operator has to help.
@@ -118,6 +132,7 @@ The daemon starts without `bwrap` on `PATH`, and its startup shows a `sandbox` l
 
 ## See also
 
+- [[Archons]]
 - [[Capabilities and IPC]]
 - [[divine]]
 - [[file and open]]

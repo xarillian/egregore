@@ -104,6 +104,7 @@ impl Project {
             log: &log,
             decision_model: &judge,
             review: Some(ReviewTools { clones: &clones, git: &git, rules: &rules }),
+            archons: None,
             machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?;

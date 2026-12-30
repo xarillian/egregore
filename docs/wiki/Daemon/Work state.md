@@ -57,6 +57,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `ci_inconclusive` | Operator | CI ended with a result that is neither a pass nor a failure |
 | `polling_paused` | Operator | The daemon is paused or stopped, and egregore would act on the issue if it polled |
 | `agent_errored` | Aeon or operator | Its agent stopped on an error, or an errored agent carries the fingerprint that a launch or a spec hand-over needs |
+| `barred_archon` | Operator | The [[Archons\|archon]] that owns the branch left the config, or `implement_in` no longer lists the project |
 | `no_agent` | Aeon or operator | No agent runs it, and it has a claim with no pull request, or an unresolved thread no hand-over takes to an agent |
 | `spec_with_aeon` | Aeon | The live aeon must rule on its spec |
 | `no_live_aeon` | Aeon | Its spec waits for an aeon to start |

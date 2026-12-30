@@ -80,6 +80,7 @@ fn attached(payload: &AttachmentPayload, verdict: Option<AttachmentVerdict>, spe
 fn file_request(change: Option<FileChange>) -> AttachmentPayload {
     AttachmentPayload::FileRequest {
         files: vec![RequestedFile { path: "AGENTS.md".into(), reason: "a rule".into(), change }],
+        fingerprint: None,
     }
 }
 
