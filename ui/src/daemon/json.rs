@@ -2,8 +2,8 @@
 use egregore_client::{
     AgentCounts, AllowanceLimit, Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState,
     EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, MentionName,
-    MergedPullRequest, Message, MetricsAnswer, MetricsValue, NodeMembership, NodePlacement, PollingUndo, RankedThread,
-    RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange,
+    MergedPullRequest, Message, MetricsAnswer, MetricsValue, NodeMembership, NodePlacement, ParentRef, PollingUndo,
+    RankedThread, RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange,
     WorkCondition, WorkIssue, WorkItem, WorkQuestion, WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
@@ -110,7 +110,8 @@ fn summary(thread: &ThreadSummary) -> Value {
         "body": thread.body,
         "status": thread.status.as_str(),
         "urgency": thread.urgency.as_str(),
-        "parent_ref": thread.parent_ref,
+        "parent_ref": thread.parent_ref.as_ref().map(|parent| &parent.name),
+        "parent_kind": thread.parent_ref.as_ref().and_then(ParentRef::kind_name),
         "tags": thread.tags,
         "created_at": millis(thread.created_at),
         "updated_at": millis(thread.updated_at),
@@ -190,6 +191,7 @@ fn work_issue(issue: &WorkIssue) -> Value {
         "id": issue.id,
         "project": issue.project,
         "issue": issue.issue,
+        "unique_key": issue.unique_key,
         "title": issue.title,
         "priority": issue.priority,
         "step": step_name(issue.step),

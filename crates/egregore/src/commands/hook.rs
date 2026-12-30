@@ -22,12 +22,14 @@ use egregore_harness_adapters::hooks::{
     extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply, format_hook_reply,
     format_tool_failure_note,
 };
-use egregore_harness_adapters::transcript::{antigravity, quiet_reply, session_start_reply};
+use egregore_harness_adapters::transcript::{antigravity, from_hook, quiet_reply, session_start_reply};
+use egregore_harness_core::transcript::HookSession;
 use egregore_harness_core::{HarnessKind, HookEvent, HookVerdict};
 use egregore_harness_env::environment::{MENDING_NUDGE, herdr_instructions};
 use egregore_harness_env::guardrails::{run_guard, run_start, run_stop};
 use egregore_harness_env::secret_guard::{BetterleaksScanner, ToolCall, ToolInput, run_secrets, unchecked_refusal};
 use egregore_harness_env::shared_units::{store_units, take_units};
+use egregore_swarm_core::ReportedSession;
 use egregore_swarm_core::launch::hook_events;
 use egregore_swarm_runtime::git::LocalGit;
 
@@ -35,6 +37,7 @@ use super::listing::entry;
 use super::status_line::draw_status_line;
 use crate::issue_desk::ask_stop_asked;
 use crate::rpc::agent_socket;
+use crate::transcript_desk::report_session;
 use crate::wiring::{body_rules, lint_fallback, lint_judge, manifest_defaults};
 
 #[derive(Subcommand)]
@@ -409,6 +412,9 @@ fn hook_verdict(
     };
 
     let payload = parse_payload(&raw)?;
+    if matches!(event, HookEvent::Start | HookEvent::Secrets) {
+        report_transcript(harness, &payload);
+    }
 
     let directory = extract_hook_directory(harness, &payload);
     // Harnesses report the session's current directory, which follows a `cd`, so the project is found above it.
@@ -458,6 +464,20 @@ fn hook_verdict(
         HookEvent::Filter | HookEvent::Herdr | HookEvent::Mending => HookVerdict::Allow,
     };
     Ok(verdict)
+}
+
+/// Reports the session that `payload` names to the daemon, which reads its transcript to see that the agent acts. It does
+/// nothing outside an agent, or when the payload names no transcript. A failed report goes to stderr, because an error
+/// here would make `secrets` refuse the call.
+fn report_transcript(harness: HarnessKind, payload: &serde_json::Value) {
+    let HookSession { session_id, transcript, .. } = from_hook(harness, payload);
+    let Some(socket) = agent_socket().filter(|_| !transcript.as_os_str().is_empty()) else {
+        return;
+    };
+    if let Err(err) = report_session(&socket, &ReportedSession { harness, session_id, transcript }) {
+        // The verdict must stand even when stderr takes nothing.
+        drop(writeln!(io::stderr().lock(), "egregore: the session's transcript was not reported: {err}"));
+    }
 }
 
 /// How long `start` copies compiled dependencies. A harness stops the hook after 30 seconds, and a file system that cannot

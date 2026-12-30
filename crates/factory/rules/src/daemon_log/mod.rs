@@ -33,6 +33,15 @@ use crate::ports::{
 };
 use crate::triage::IssueTriageOutcome;
 
+/// What the daemon does with a project's archons after it refuses their files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedArchons {
+    /// The archons from before the change run on.
+    Kept,
+    /// None runs, because the machine config no longer allows the ones from before the change either.
+    Stopped,
+}
+
 #[derive(Debug)]
 pub enum DaemonEvent<'a> {
     /// A change to the factory's state was committed to the ledger.
@@ -395,6 +404,17 @@ pub enum DaemonEvent<'a> {
     MachineConfigRefused {
         config: &'a Path,
         error: &'a Error,
+    },
+    /// The archon files of a project changed between passes, and the daemon now runs the archons they define.
+    ProjectArchonsReloaded {
+        repo: &'a str,
+        folder: &'a Path,
+    },
+    /// The archon files of a project do not load, or ask for more than the machine config approves.
+    ProjectArchonsRefused {
+        repo: &'a str,
+        error: &'a Error,
+        archons: RefusedArchons,
     },
     /// Daemon entered standby/paused mode and will not poll until resumed.
     DaemonPaused,

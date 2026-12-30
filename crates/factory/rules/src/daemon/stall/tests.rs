@@ -17,8 +17,8 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
     ActivityMark, Checkout, CiFailure, CommitStatus, HeadCi, IssueId, Letter, Mergeability, OpenPullRequest,
-    OpenRequest, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict, StopRequest,
-    TerminalActivity, TerminalInfo, UsageLimit,
+    OpenRequest, PressureSpan, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusSource, StatusVerdict,
+    StopRequest, TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 const NOW: u64 = 1_000_000;
@@ -153,9 +153,26 @@ impl Scene {
             status_message,
             foreground,
             since: minutes_ago(minutes),
+            pressure: Vec::new(),
         };
         self.ledger.activity.insert(mark.terminal.clone(), mark);
         self
+    }
+
+    /// Holds the agent back for lack of memory from `from` to `until` minutes ago.
+    fn held_back(mut self, from: u64, until: u64) -> Self {
+        for mark in self.ledger.activity.values_mut() {
+            mark.pressure.push(PressureSpan { from: minutes_ago(from), until: minutes_ago(until) });
+        }
+        self
+    }
+
+    /// Returns a silent working agent that shows no status message, as Claude Code does in the sandbox.
+    fn silent_agent(minutes: u64) -> Self {
+        let mut scene = Self::implementing_agent("working");
+        scene.terminal.activity.status_message = None;
+        scene.terminal.activity.foreground = Some("bwrap".to_owned());
+        scene.quiet_for(minutes)
     }
 
     fn asked_to_stop(mut self) -> Self {
@@ -901,4 +918,97 @@ fn a_stop_report_says_how_the_pull_requests_ci_review_triage_and_lints_stand() {
     let state =
         format!("#47, CI {}, review triage not posted, Lints failure: Lints failed: comments", failed_ci().describe());
     assert!(comment.contains(&state), "{comment}");
+}
+
+#[test]
+fn time_under_memory_pressure_does_not_count_toward_the_window_before_the_nudge() {
+    // Setup
+    let short_of_window = Scene::silent_agent(49).held_back(40, 20);
+    let at_window = Scene::silent_agent(50).held_back(40, 20);
+
+    // Execute
+    let verdict = short_of_window.verdict();
+    let intents = at_window.intents();
+
+    // Assert
+    assert_eq!(verdict, Some(Verdict::Acting));
+    let (message, _) = nudge(&intents).expect("one nudge");
+    assert!(
+        message.contains("working 30m with no status message in bwrap, not counting 20m of memory pressure. "),
+        "{message}"
+    );
+}
+
+#[test]
+fn memory_pressure_after_the_nudge_delays_the_stop_by_the_time_it_lasted() {
+    // Setup
+    let nudged = |minutes: u64| {
+        let quiet = minutes + 30;
+        let scene = Scene::silent_agent(quiet).held_back(minutes - 5, minutes - 15);
+        scene.nudged(&format!("same status since {}", minutes_ago(quiet)), minutes)
+    };
+
+    // Execute
+    let [early, due] = [39, 40].map(|minutes| nudged(minutes).intents());
+
+    // Assert
+    assert!(early.is_empty(), "{early:?}");
+    let comment = stop(&due).expect("one stop").issue_comment();
+    let stall = "- **Stall:** working 1h0m with no status message in bwrap, not counting 10m of memory pressure\n";
+    assert!(comment.contains(stall), "{comment}");
+    assert!(comment.contains("- **Nudge:** sent 40m before the stop\n"), "{comment}");
+}
+
+#[test]
+fn memory_pressure_keeps_the_event_of_the_stall_so_the_agent_gets_no_second_nudge() {
+    // Setup
+    let event = format!("same status since {}", minutes_ago(50));
+    let before = Scene::silent_agent(50);
+    let after = Scene::silent_agent(50).held_back(15, 5).nudged(&event, 20);
+
+    // Execute
+    let (nudged, later) = (before.intents(), after.intents());
+
+    // Assert
+    assert_eq!(nudged[0].key.as_ref().map(|key| key.event.as_str()), Some(event.as_str()));
+    assert!(later.is_empty(), "{later:?}");
+}
+
+proptest! {
+    #[test]
+    fn quiet_time_leaves_out_exactly_the_pressure_within_it(
+        quiet_for_secs in 0_u64..200,
+        spans in prop::collection::vec((0_u64..400, 0_u64..60), 0..6),
+        outside in prop::collection::vec((0_u64..100, 0_u64..60), 0..4),
+    ) {
+        // Setup
+        let quiet_since = NOW - quiet_for_secs;
+        let within: Vec<PressureSpan> = spans
+            .into_iter()
+            .map(|(from, length)| PressureSpan { from: NOW - from, until: NOW - from + length })
+            .collect();
+        let before = outside.iter().map(|(gap, length)| PressureSpan { from: quiet_since - gap - length, until: quiet_since - gap });
+        let after = outside.iter().map(|(gap, length)| PressureSpan { from: NOW + gap, until: NOW + gap + length });
+        let quiet_secs = |pressure: Vec<PressureSpan>| {
+            let mut scene = Scene::silent_agent(0);
+            scene.terminal.activity.status_since_epoch_secs = None;
+            for mark in scene.ledger.activity.values_mut() {
+                mark.since = quiet_since;
+                mark.pressure.clone_from(&pressure);
+            }
+            let assessment = scene.view_with(|view| assess(view, &scene.terminal)).expect("judged");
+            assessment.observation.quiet_secs()
+        };
+
+        // Execute
+        let alone = quiet_secs(within.clone());
+        let with_outside = quiet_secs(before.chain(within.iter().copied()).chain(after).collect());
+
+        // Assert
+        let held = |second: &u64| within.iter().any(|span| (span.from..span.until).contains(second));
+        let counted = (quiet_since..NOW).filter(|second| !held(second)).count();
+        prop_assert_eq!(usize::try_from(alone).expect("seconds"), counted);
+        prop_assert!(alone <= quiet_for_secs);
+        prop_assert_eq!(with_outside, alone);
+    }
 }

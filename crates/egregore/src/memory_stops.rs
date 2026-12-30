@@ -16,7 +16,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::LedgerStore as _;
 use egregore_swarm_core::{MailboxPriority, PeerRole};
 use egregore_swarm_runtime::agent_limits::memory_stop_message;
-use egregore_swarm_runtime::agent_slice::{Agent, StoppedProcesses};
+use egregore_swarm_runtime::agent_slice::{Agent, StoppedProcesses, terminal_in};
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 
 use crate::live_machine::Live;
@@ -43,14 +43,10 @@ impl<'a> Recipient<'a> {
     /// Returns who to tell about the scope `unit` now. A servitor that is not working gets `None`, so the daemon tells
     /// it in a later round, because waking it would need a harness slot.
     fn of(unit: &str, terminals: &'a [TerminalInfo], config: &'a DaemonConfig) -> Option<Self> {
-        let holds = |agent: Agent<'_>| unit.starts_with(&agent.unit_prefix());
-        if let Some(archon) = config.archons.iter().find(|archon| holds(Agent::Archon(&archon.name))) {
+        if let Some(archon) = config.archons.iter().find(|archon| Agent::Archon(&archon.name).holds(unit)) {
             return Some(Self::Archon(&archon.name));
         }
-        let (name, terminal) = terminals
-            .iter()
-            .filter_map(|terminal| Some((terminal.name.as_deref()?, terminal)))
-            .find(|(name, _)| holds(Agent::Terminal(name)))?;
+        let (name, terminal) = terminal_in(unit, terminals)?;
         let hears = is_aeon_terminal(terminal) || is_busy_status(&terminal.status_state);
         hears.then_some(Self::Terminal { name, address: &terminal.address })
     }

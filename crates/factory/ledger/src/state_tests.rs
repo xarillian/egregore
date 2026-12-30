@@ -4,6 +4,7 @@ use egregore_factory_rules::ports::{
     PullRequestEnding, PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, TrackedIssue,
     UsageLimitObservation, WaitObservation,
 };
+use egregore_test_support::TempDatabase;
 use rusqlite::Connection;
 
 use super::SqliteLedger;
@@ -70,6 +71,51 @@ fn lines(changes: &[Change]) -> Vec<String> {
 fn column(ledger: &SqliteLedger, sql: &str) -> Vec<Option<String>> {
     let mut stmt = ledger.conn.prepare(sql).expect("stmt");
     stmt.query_map([], |row| row.get(0)).expect("rows").map(|row| row.expect("value")).collect()
+}
+
+/// Returns what `write` returns when it starts while another connection holds the write lock of `database`.
+fn while_another_connection_writes<T>(database: &TempDatabase, write: impl FnOnce() -> T) -> T {
+    let other = Connection::open(database).expect("other connection");
+    other.execute_batch("BEGIN IMMEDIATE").expect("take the write lock");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        other.execute_batch("COMMIT").expect("release the write lock");
+    });
+    let written = write();
+    release.join().expect("release");
+    written
+}
+
+#[test]
+fn a_wait_observed_while_another_connection_writes_is_recorded_after_it() {
+    // Setup
+    let database = TempDatabase::new("busy-waits").expect("directory");
+    let ledger = SqliteLedger::open(&database).expect("ledger");
+    let observed = [wait("#42", "every slot is taken")];
+
+    // Execute
+    let changes = while_another_connection_writes(&database, || ledger.observe_waits(&repo(), &observed, T0));
+
+    // Assert
+    assert_eq!(changes.expect("changes").len(), 1);
+    assert_eq!(ledger.waits(&repo()).expect("waits"), observed);
+}
+
+#[test]
+fn changes_read_while_another_connection_writes_are_marked_read_after_it() {
+    // Setup
+    let database = TempDatabase::new("busy-changes").expect("directory");
+    let ledger = SqliteLedger::open(&database).expect("ledger");
+    drop(ledger.observe_waits(&repo(), &[wait("#42", "every slot is taken")], T0).expect("wait"));
+
+    // Execute
+    let taken = while_another_connection_writes(&database, || ledger.take_new_changes("digest"));
+    let anchored = while_another_connection_writes(&database, || ledger.take_new_changes_from_tail("watcher"));
+
+    // Assert
+    assert_eq!(taken.expect("changes").len(), 1);
+    assert_eq!(ledger.take_new_changes("digest").expect("changes"), []);
+    assert_eq!(anchored.expect("anchor"), []);
 }
 
 #[test]

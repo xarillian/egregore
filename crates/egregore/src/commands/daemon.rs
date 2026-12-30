@@ -70,17 +70,19 @@ use crate::interface::{
 use crate::issue_command::command_log;
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder, relimit_archons};
 use crate::memory_limit::MemoryLimitWatcher;
+use crate::memory_pressure::MemoryPressureWatcher;
 use crate::memory_stops::MemoryStopWatcher;
 use crate::needed_secrets::{needed_secrets, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
 use crate::persistent_runner::{ArchonServices, ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
+use crate::transcript_watcher::TranscriptWatcher;
 use crate::usage_watcher::{UsageWatcher, logged_output};
 use crate::window::WindowLink;
 use crate::wiring::{
-    build_local_git, connect_projects, daemon_config_path, load_daemon_config, load_runnable_projects, now_epoch_secs,
-    open_ledger, resolve_ledger_path,
+    build_local_git, connect_projects, daemon_config_path, load_daemon_config_with_projects, load_runnable_projects,
+    now_epoch_secs, open_ledger, resolve_ledger_path,
 };
 
 /// How long a project's `review_rules_cmd` may hold up a pass.
@@ -358,7 +360,7 @@ fn run_foreground(
     if let Some(link) = link {
         link.stop_with_window(shutdown.clone())?;
     }
-    let daemon_cfg = load_daemon_config(config_path)?;
+    let daemon_cfg = load_daemon_config_with_projects(config_path)?;
     let (sender, updates) = mpsc::channel();
     let log_hub = Arc::new(LogHub::default());
     let shared_log = Arc::new(FaceLog::open(face, Arc::clone(&log_hub))?);
@@ -650,6 +652,22 @@ fn run_foreground(
                     );
                 })
             });
+            let watched_pressure = limits_agents.then(|| {
+                let (shutdown, agents) = (&shutdown, SliceScopes::new(AGENTS_SLICE));
+                let watcher = MemoryPressureWatcher::new(&launcher, &runtime_state, log);
+                scope.spawn(move || {
+                    watcher.watch(
+                        || agents.memory_stalls(),
+                        |duration| shutdown.sleep(duration),
+                        || !shutdown.requested(),
+                        now_epoch_secs,
+                    );
+                })
+            });
+            let watched_transcripts = scope.spawn(|| {
+                TranscriptWatcher::new(&runtime_state, log)
+                    .watch(|duration| shutdown.sleep(duration), || !shutdown.requested());
+            });
             let watched_usage = scope.spawn(|| {
                 let usage = UsageWatcher { config: &slots, state: &runtime_state, output: &recent_output, log };
                 usage.watch(
@@ -719,6 +737,10 @@ fn run_foreground(
             if let Some(watched_limit) = watched_limit {
                 watched_limit.join().map_err(|_panic| joined("watches the agents' memory limit"))?;
             }
+            if let Some(watched_pressure) = watched_pressure {
+                watched_pressure.join().map_err(|_panic| joined("watches the memory pressure on agents"))?;
+            }
+            watched_transcripts.join().map_err(|_panic| joined("reads agent transcripts"))?;
             watched_usage.join().map_err(|_panic| joined("reads usage"))?;
             supervised
         }),

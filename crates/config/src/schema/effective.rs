@@ -1,18 +1,21 @@
 //! The effective value of every key in a configuration file: what the file sets, at which line, and the defaults it
 //! leaves in place. `egregore config show` prints them.
 
+use std::fs;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egregore_contracts::ContextLimit;
 use toml_edit::{Document, Item, TableLike};
 
 use super::{KeyDoc, NAME, keys, leaves};
+use crate::archon_files::MachineText;
 use crate::config::{ForgeKind, ManifestDefaults, ReviewRuns};
 use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
+use crate::persistent::ArchonConfig;
 use crate::roles::Role;
 
 /// One key's effective value.
@@ -69,21 +72,21 @@ pub fn fields(file: ConfigFile, text: &str) -> Result<Vec<Field>> {
     walk_fields(file, text, None)
 }
 
-/// Returns the settings of the manifest `text` as it runs over the `[defaults]` of `machine`, the text of a machine
-/// config, when there is one. An inherited setting names its line in `machine`, and its steps still lead to the key in
+/// Returns the settings of the manifest `text` as it runs over the `[defaults]` of `machine`, a machine config, when
+/// there is one. An inherited setting names its line in `machine`, and its steps still lead to the key in
 /// the manifest.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] if `text` is not TOML or `machine` does not load as a machine config.
-pub fn layered_fields(text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
+pub fn layered_fields(text: &str, machine: Option<MachineText<'_>>) -> Result<Vec<Field>> {
     let Some(machine) = machine else {
         return fields(ConfigFile::Manifest, text);
     };
     let inherited = Inherited {
-        defaults: DaemonConfig::parse(machine)?.defaults,
+        defaults: machine.parse()?.defaults,
         manifest: toml::from_str(text).map_err(|err| Error::Config(format!("cannot parse the file: {err}")))?,
-        machine: parse_document(machine)?,
+        machine: parse_document(machine.text)?,
     };
     walk_fields(ConfigFile::Manifest, text, Some(&inherited))
 }
@@ -94,7 +97,7 @@ pub fn layered_fields(text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
 /// # Errors
 ///
 /// Returns [`Error::Config`] as [`layered_fields`] does, and when the checkout's CI file cannot be read.
-pub fn checkout_fields(path: &Path, text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
+pub fn checkout_fields(path: &Path, text: &str, machine: Option<MachineText<'_>>) -> Result<Vec<Field>> {
     let mut fields = layered_fields(text, machine)?;
     let own = |field: &Field| matches!(field.setting.source, Source::Line(_));
     let forge = fields.iter().find(|field| field.setting.key == "forge.kind").map(Field::text);
@@ -157,24 +160,23 @@ impl Inherited<'_> {
     }
 }
 
-/// Returns each role's pool after harness defaults apply, keyed `roles.<role>[<index>]`, with the line of the
+/// Returns each role's pool in `config`, whose machine config is `text`, after harness defaults apply. It is keyed `roles.<role>[<index>]`, with the line of the
 /// `[[role_slots]]` entry or `[harnesses.<name>]` table it comes from.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] if `text` does not load as a machine config.
-pub fn pools(text: &str) -> Result<Vec<Setting>> {
-    let config = DaemonConfig::parse(text)?;
+/// Returns [`Error::Config`] if `text` is not TOML.
+pub fn pools(config: &DaemonConfig, text: &str) -> Result<Vec<Setting>> {
     let document = parse_document(text)?;
     let mut found = Vec::new();
     for role in Role::ALL {
         if role == Role::Aeon {
-            found.extend(aeon_chain(&config, &document));
+            found.extend(aeon_chain(config, &document));
             continue;
         }
         for (index, entry) in config.role_pool(&role).iter().enumerate() {
             let source = if entry.implicit {
-                harness_line(&document, &entry.harness)
+                key_line(&document, &["harnesses"], &entry.harness)
             } else {
                 role_slot_line(&document, &role, index)
             };
@@ -192,6 +194,79 @@ pub fn pools(text: &str) -> Result<Vec<Setting>> {
     Ok(found)
 }
 
+/// Returns the settings of an archon's file, `text`, as keys of the machine config: `archons.<name>.model`. A key that the
+/// file leaves out holds the default that `archon` settled on.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if `text` is not TOML.
+pub fn archon_fields(archon: &ArchonConfig, text: &str) -> Result<Vec<Field>> {
+    let mut fields = fields(ConfigFile::Archon, text)?;
+    for field in &mut fields {
+        if field.setting.source == Source::Default
+            && let Some(settled) = settled_default(archon, &field.setting.key)?
+        {
+            field.setting.value = settled;
+        }
+        field.setting.key = format!("archons.{}.{}", archon.name, field.setting.key);
+        field.doc.key = format!("archons.{NAME}.{}", field.doc.key);
+    }
+    Ok(fields)
+}
+
+/// Returns the value of `key` when its default depends on the archon's project.
+fn settled_default(archon: &ArchonConfig, key: &str) -> Result<Option<String>> {
+    let settled = match key {
+        "read_only_paths" => toml::Value::try_from(&archon.read_only_paths),
+        "watch.factory.repos" => toml::Value::try_from(archon.watch.factory.as_ref().map(|watch| &watch.repos)),
+        _ => return Ok(None),
+    };
+    let settled = settled.map_err(|err| Error::Config(format!("cannot print {key} as TOML: {err}")))?;
+    Ok(Some(settled.to_string()))
+}
+
+/// The launch candidates of an archon, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchonPool {
+    /// The archon's own file when the lines in `settings` are its lines, or `None` when they are the machine config's.
+    pub file: Option<PathBuf>,
+    pub settings: Vec<Setting>,
+}
+
+/// Returns the pool of `archon` in `config`, whose machine config is `text`. It is keyed `roles.<archon>[<index>]`, with
+/// the line of the `[[role_slots]]` entry, the archon's `harness`, or the `[harnesses.<name>]` table it comes from.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if `text` or the archon's own file cannot be read as TOML.
+pub fn archon_pool(config: &DaemonConfig, archon: &ArchonConfig, text: &str) -> Result<ArchonPool> {
+    let document = parse_document(text)?;
+    let role = Role::Archon(archon.name.clone());
+    let has_entries = config.role_slots.iter().any(|entry| entry.role == role);
+    let file = archon.path().filter(|_| archon.harness.is_some() && !has_entries);
+    let chosen = match file {
+        Some(path) => key_line(&parse_document(&read(path)?)?, &[], "harness"),
+        None => key_line(&document, &["archons", &archon.name], "harness"),
+    };
+    let source = |index: usize, harness: &str| match (has_entries, &archon.harness) {
+        (true, _) => role_slot_line(&document, &role, index),
+        (false, Some(_)) => chosen,
+        (false, None) => key_line(&document, &["harnesses"], harness),
+    };
+    let candidates = config.archon_chain(&archon.name);
+    let links = candidates.iter().enumerate().map(|(index, candidate)| ChainLink {
+        model: format!("{}/{}", candidate.harness, candidate.model),
+        effort: &candidate.effort,
+        context_limit: &candidate.context_limit,
+        source: source(index, &candidate.harness),
+    });
+    Ok(ArchonPool { file: file.map(Path::to_path_buf), settings: chain_settings(&role, links) })
+}
+
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).map_err(|err| Error::Config(format!("cannot read {}: {err}", path.display())))
+}
+
 fn parse_document(text: &str) -> Result<Document<&str>> {
     Document::parse(text).map_err(|err| Error::Config(format!("cannot parse the file: {err}")))
 }
@@ -202,29 +277,40 @@ fn aeon_chain(config: &DaemonConfig, document: &Document<&str>) -> Vec<Setting> 
         let value = "off, since the machine config has no [aeon] table".to_owned();
         return vec![Setting { key: "roles.aeon".to_owned(), value, source: Source::Default }];
     };
-    let effort = or_none(&aeon.effort);
     let pool = config.role_pool(&Role::Aeon);
     if pool.is_empty() {
         let defaults = config.aeon_chain();
-        let models = defaults.iter().map(|candidate| {
-            let model = format!("{}/{}", candidate.harness, candidate.model);
-            (model, &candidate.context_limit, Source::Default)
+        let links = defaults.iter().map(|candidate| ChainLink {
+            model: format!("{}/{}", candidate.harness, candidate.model),
+            effort: &aeon.effort,
+            context_limit: &candidate.context_limit,
+            source: Source::Default,
         });
-        return chain_settings(models, effort);
+        return chain_settings(&Role::Aeon, links);
     }
-    let models = pool
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| (entry.label(), &entry.context_limit, role_slot_line(document, &Role::Aeon, index)));
-    chain_settings(models, effort)
+    let links = pool.iter().enumerate().map(|(index, entry)| ChainLink {
+        model: entry.label(),
+        effort: &aeon.effort,
+        context_limit: &entry.context_limit,
+        source: role_slot_line(document, &Role::Aeon, index),
+    });
+    chain_settings(&Role::Aeon, links)
 }
 
-fn chain_settings<'a>(models: impl Iterator<Item = (String, &'a ContextLimit, Source)>, effort: &str) -> Vec<Setting> {
-    models
+/// One launch candidate of the aeon or an archon.
+struct ChainLink<'a> {
+    model: String,
+    effort: &'a str,
+    context_limit: &'a ContextLimit,
+    source: Source,
+}
+
+fn chain_settings<'a>(role: &Role, links: impl Iterator<Item = ChainLink<'a>>) -> Vec<Setting> {
+    links
         .enumerate()
-        .map(|(index, (model, context_limit, source))| Setting {
-            key: format!("roles.aeon[{index}]"),
-            value: format!("{model}, effort {effort}, context_limit {}", context_limit.tokens()),
+        .map(|(index, ChainLink { model, effort, context_limit, source })| Setting {
+            key: format!("roles.{role}[{index}]"),
+            value: format!("{model}, effort {}, context_limit {}", or_none(effort), context_limit.tokens()),
             source,
         })
         .collect()
@@ -267,9 +353,12 @@ fn entries(item: Option<&Item>) -> Vec<Entry<'_>> {
     }
 }
 
-fn harness_line(document: &Document<&str>, name: &str) -> Source {
-    let span = document.get("harnesses").and_then(Item::as_table_like).and_then(|harnesses| {
-        harnesses.key(name).and_then(toml_edit::Key::span).or_else(|| harnesses.get(name).and_then(Item::span))
+/// Returns the line of `key` in the table that `parents` lead to.
+fn key_line(document: &Document<&str>, parents: &[&str], key: &str) -> Source {
+    let root: &dyn TableLike = document.as_table();
+    let table = parents.iter().try_fold(root, |table, name| table.get(name)?.as_table_like());
+    let span = table.and_then(|table| {
+        table.key(key).and_then(toml_edit::Key::span).or_else(|| table.get(key).and_then(Item::span))
     });
     line_of(document.raw(), span)
 }
@@ -364,7 +453,9 @@ impl Walk<'_> {
         let table = self.pattern.get(..self.pattern.len() - rest.len()).map(|segments| segments.join("."));
         match self.file {
             ConfigFile::Manifest => true,
-            ConfigFile::Machine => !self.docs.iter().any(|doc| Some(&doc.key) == table.as_ref() && doc.nullable),
+            ConfigFile::Machine | ConfigFile::Archon => {
+                !self.docs.iter().any(|doc| Some(&doc.key) == table.as_ref() && doc.nullable)
+            }
         }
     }
 }

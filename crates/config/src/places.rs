@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item};
 
+use crate::archon_files::{ArchonFiles, MachineText};
 use crate::config::{
     ForgeKind, IssueThresholds, LintThresholds, ManifestDefaults, ProjectConfig, ReviewThresholds, ThresholdResult,
     Thresholds,
@@ -17,7 +18,6 @@ use crate::config::{
 use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::library::{LibraryEntry, Shelf, user_servers};
-use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
 use crate::pickup::MISSING_PICKUP;
 use crate::roles::Role;
@@ -240,7 +240,15 @@ pub(crate) fn listed_projects(text: &str) -> Vec<(String, PathBuf)> {
 
 fn machine_place(machine: &MachineFiles, text: &str, texts: &Texts, listing: Listing<'_>) -> Place {
     let written = fields(ConfigFile::Machine, text).unwrap_or_else(|_| Vec::new());
-    let inherited = layered_fields("", Some(text)).unwrap_or_else(|_| Vec::new());
+    let loaded = ArchonFiles::beside(&machine.config).and_then(|archons| {
+        let beside = MachineText { text, archons: &archons };
+        beside.parse()?;
+        layered_fields("", Some(beside))
+    });
+    let (inherited, error) = match loaded {
+        Ok(inherited) => (inherited, None),
+        Err(err) => (Vec::new(), Some(err.into_reason())),
+    };
     let mut settings = placed(&written, ConfigFile::Machine);
     let defaults = inherited.iter().filter(|field| ManifestDefaults::accepts(&field.steps)).map(|field| {
         let source = match field.setting.source {
@@ -255,7 +263,7 @@ fn machine_place(machine: &MachineFiles, text: &str, texts: &Texts, listing: Lis
     let shelf = Shelf::Home(&machine.home);
     let mut place = Place {
         path: machine.config.clone(),
-        error: DaemonConfig::parse(text).err().map(Error::into_reason),
+        error,
         templates: machine_templates(&machine.templates_dir(), texts),
         ..Place::default()
     };
@@ -283,8 +291,10 @@ fn project_place(
     let path = ProjectConfig::manifest_path(&root);
     let text = texts.read(&path)?.unwrap_or_default();
     // A machine config that does not load has no defaults to give. Its own place says why.
-    let config = DaemonConfig::parse(machine_text).ok();
-    let layer = config.as_ref().map(|_| machine_text);
+    let archons = ArchonFiles::beside(&machine.config).ok();
+    let beside = archons.as_ref().map(|archons| MachineText { text: machine_text, archons });
+    let config = beside.and_then(|beside| beside.parse().ok());
+    let layer = beside.filter(|_| config.is_some());
     let defaults = config.map(|config| config.defaults).unwrap_or_default();
     let loaded = ProjectConfig::layered(&text, &defaults);
     let warning = loaded.as_ref().is_ok_and(|config| config.pickup.is_none()).then(|| MISSING_PICKUP.to_owned());

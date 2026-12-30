@@ -1,91 +1,18 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use egregore_contracts::{
-    AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalActivity, TerminalInfo,
-};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::error::Error;
 use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
 use egregore_swarm_runtime::agent_slice::{Agent, StoppedProcesses};
 use egregore_test_support::temp_socket_dir;
 
 use super::MemoryStopWatcher;
+use crate::fake_terminals::{FakeTerminals, locked};
 use crate::live_machine::Live;
 use crate::logged_lines::Lines;
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A launcher whose terminals a test sets, and which keeps each message it was asked to send.
-#[derive(Default)]
-struct FakeTerminals {
-    terminals: Vec<TerminalInfo>,
-    sent: Mutex<Vec<(String, String)>>,
-    /// The address whose terminal takes no message.
-    refused: Mutex<Option<String>>,
-}
-
-impl FakeTerminals {
-    fn holding(terminals: &[(&str, &str)]) -> Self {
-        let terminals = terminals
-            .iter()
-            .map(|(name, state)| TerminalInfo {
-                address: format!("address of {name}"),
-                name: Some((*name).to_owned()),
-                cwd: PathBuf::new(),
-                status_state: (*state).to_owned(),
-                labels: BTreeMap::new(),
-                activity: TerminalActivity::default(),
-            })
-            .collect();
-        Self { terminals, ..Self::default() }
-    }
-
-    /// Returns the address of each message sent, and forgets the messages.
-    fn heard(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut *locked(&self.sent))
-    }
-}
-
-impl HarnessLauncher for FakeTerminals {
-    fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
-        Ok(self.terminals.clone())
-    }
-
-    fn launch(&self, _: &AgentLaunchSpec) -> Result<LaunchOutcome> {
-        Err(Error::Config("this fake launches nothing".to_owned()))
-    }
-
-    fn launch_aeon(&self, _: &AeonLaunchSpec) -> Result<LaunchOutcome> {
-        Err(Error::Config("this fake launches nothing".to_owned()))
-    }
-
-    fn send(&self, address: &str, text: &str) -> Result<()> {
-        if locked(&self.refused).as_deref() == Some(address) {
-            return Err(Error::Config(format!("{address} holds an unsent draft")));
-        }
-        locked(&self.sent).push((address.to_owned(), text.to_owned()));
-        Ok(())
-    }
-
-    fn kill_and_remove(&self, _: &str) -> Result<()> {
-        Ok(())
-    }
-
-    fn finished_at(&self, _: &str) -> Result<Option<u64>> {
-        Ok(None)
-    }
-
-    fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
-        Ok(Vec::new())
-    }
-}
 
 /// A database of its own and a machine with one archon, `smith`.
 struct Daemon {

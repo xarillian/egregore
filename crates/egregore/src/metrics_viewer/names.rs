@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use egregore_divining_domain::{ParentKind, ParentRef};
 use egregore_factory_ledger::{RecordedIssue, RecordedPullRequest};
 use egregore_factory_rules::daemon::ProjectEntry;
 use egregore_factory_rules::ports::RepoId;
@@ -125,19 +126,21 @@ impl RecordedWork {
         numbered.or(only).cloned()
     }
 
-    /// Returns the repository that `parent_ref` names, and its issue: the one of the pull request with that number, or
-    /// else the one it names itself.
-    pub(super) fn subject(&self, parent_ref: &str) -> Option<(String, Option<String>)> {
-        if let Some((repo, number)) = parent_ref.rsplit_once('#')
+    /// Returns the repository that `parent` names, and its issue. A number of unknown kind is a pull request if one has
+    /// that number, and else an issue.
+    pub(super) fn subject(&self, parent: &ParentRef) -> Option<(String, Option<String>)> {
+        if let Some((repo, number)) = parent.name.rsplit_once('#')
             && let Ok(number) = number.parse()
         {
-            let issue = match self.issue_of_pull_request.get(&(repo.to_owned(), number)) {
-                Some(issue) => issue.clone(),
-                None => self.issue_with_number(repo, number),
+            let of_pull_request = || self.issue_of_pull_request.get(&(repo.to_owned(), number)).cloned();
+            let issue = match parent.kind {
+                Some(ParentKind::Issue) => self.issue_with_number(repo, number),
+                Some(ParentKind::PullRequest) => self.issue_of_pull_request(repo, number),
+                None => of_pull_request().unwrap_or_else(|| self.issue_with_number(repo, number)),
             };
             return Some((repo.to_owned(), issue));
         }
-        self.linear_issues.get(parent_ref).map(|(repo, issue)| (repo.clone(), Some(issue.clone())))
+        self.linear_issues.get(&parent.name).map(|(repo, issue)| (repo.clone(), Some(issue.clone())))
     }
 }
 
@@ -146,10 +149,45 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::PathBuf;
 
+    use egregore_divining_domain::{ParentKind, ParentRef};
+    use egregore_factory_ledger::{RecordedIssue, RecordedPullRequest};
     use egregore_factory_rules::daemon::ProjectEntry;
     use proptest::prelude::*;
 
-    use super::ProjectNames;
+    use super::{ProjectNames, RecordedWork};
+
+    #[test]
+    fn a_number_that_an_issue_and_a_pull_request_share_is_read_as_the_kind_of_the_reference() {
+        // Setup
+        let issue = |number: &str| RecordedIssue {
+            repo: "acme/app".to_owned(),
+            issue: number.to_owned(),
+            title: String::new(),
+            state: "open".to_owned(),
+            opened_at: 0,
+            closed_at: None,
+        };
+        let pull_request = RecordedPullRequest {
+            repo: "acme/app".to_owned(),
+            number: 7,
+            issue: Some("#42".to_owned()),
+            title: None,
+            state: "open".to_owned(),
+            opened_at: None,
+            merged_at: None,
+        };
+        let work = RecordedWork::new(vec![issue("#7"), issue("#42")], vec![pull_request]);
+        let issue_of = |kind| {
+            let (_, issue) = work.subject(&ParentRef { name: "acme/app#7".to_owned(), kind }).expect("repository");
+            issue
+        };
+
+        // Execute
+        let read = [Some(ParentKind::Issue), Some(ParentKind::PullRequest), None].map(issue_of);
+
+        // Assert
+        assert_eq!(read, ["#7", "#42", "#42"].map(|issue| Some(issue.to_owned())));
+    }
 
     proptest! {
         #[test]
@@ -162,6 +200,7 @@ mod tests {
                 repo: repo.clone(),
                 path: PathBuf::from("/none").join(repo),
                 max_concurrent: None,
+                archons: Vec::new(),
             };
             let names = ProjectNames::new(&configured.iter().map(entry).collect::<Vec<_>>());
             let repos: BTreeSet<&String> = configured.union(&unlisted).collect();
