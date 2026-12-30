@@ -6,7 +6,11 @@ import { ROLES } from "./settings.js";
 import { shipped } from "./shipped.js";
 
 export const baseName = path => path.split(/[/:]/).pop().replace(/\.md$/, "");
-export const baselineSkills = role => shipped().prompts.filter(prompt => prompt.reader === "skill" && prompt.roles.includes(role));
+// The skills that a role always gets. Every archon but the aeon counts as the role "archon".
+export function baselineSkills(role) {
+  const known = ROLES.some(([name]) => name === role) ? role : "archon";
+  return shipped().prompts.filter(prompt => prompt.reader === "skill" && prompt.roles.includes(known));
+}
 
 // A skill can describe itself at length, and its first sentence says what it is.
 const firstSentence = text => text.match(/^.*?[.!?](?=\s|$)/s)?.[0] ?? text;
