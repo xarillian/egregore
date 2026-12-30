@@ -1,7 +1,8 @@
-//! What mods read of the daemon, with `daemon()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`, `workItem(id)`,
-//! `graph(project)`, `mergedPullRequests(count)`, `workForOperator()`, `mentionNames()`, and `usage()`, and what they have
-//! it do, with `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `reactToWork`,
-//! `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, and `setDaemon`.
+//! What mods read of the daemon, with `daemon()`, `archons()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`,
+//! `workItem(id)`, `graph(project)`, `mergedPullRequests(count)`, `workForOperator()`, `mentionNames()`, and `usage()`,
+//! and what they have it do, with `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`,
+//! `reactToWork`, `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, `setDaemon`, `wakeArchon`,
+//! `messageArchon`, and `dismissMail`.
 //! `queryMetrics` reads too, but resolves once like an action, because no mod reads a query again and again.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
@@ -41,6 +42,9 @@ pub(crate) enum Act {
     SendAgain { id: String },
     RecordEngagement { events: Value },
     SetDaemon { state: String },
+    WakeArchon { name: String },
+    MessageArchon { name: String, text: String },
+    DismissMail { name: String, item: String },
     QueryMetrics { sql: String, since: Option<String>, project: Option<String> },
 }
 
@@ -69,6 +73,7 @@ pub(crate) fn rejected(reason: impl Into<String>) -> Outcome {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Key {
     State,
+    Archons,
     // The reader reads the board's keys in this order, so that no other read delays the undo bar.
     Waiting,
     Inbox,
@@ -98,6 +103,7 @@ impl Key {
     pub(crate) fn function(&self) -> &'static str {
         match self {
             Self::State => "daemon",
+            Self::Archons => "archons",
             Self::Inbox => "inbox",
             Self::Thread(_) => "thread",
             Self::Waiting => "waitingAnswers",
@@ -115,7 +121,7 @@ impl Key {
     /// beside `running` and `error`.
     fn field(&self) -> Option<&'static str> {
         match self {
-            Self::State => None,
+            Self::State | Self::Archons => None,
             Self::Inbox => Some("threads"),
             Self::Thread(_) => Some("thread"),
             Self::Waiting => Some("answers"),
@@ -133,6 +139,7 @@ impl Key {
     fn empty(&self) -> Value {
         match self {
             Self::State => json!({ "polling": null, "stopping": 0, "stopped": 0, "change": null }),
+            Self::Archons => json!({ "archons": [], "changes": [] }),
             Self::Inbox
             | Self::Waiting
             | Self::Work

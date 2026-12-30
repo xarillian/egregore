@@ -2,13 +2,13 @@
 // harness's use, the running agents, and settings. Folded, it shows each one's icon alone.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { pages } from "egregore";
-import { agents, checking, focused, layout, nextCommand, panes, run, setAgentOrder, spaces, terminals, window } from "herdr";
+import { archons, pages } from "egregore";
+import { agents, checking, focused, layout, nextCommand, panes, run, setAgentOrder, setShared, shared, spaces, terminals, window } from "herdr";
 import { icon, iconButton, openMachines, paletteHint, stopPress } from "./menus.js";
 import { current, shownName, spaceMark, SpaceList } from "./spaces.js";
 import { findNode, toggleSidebar } from "./sidebar.js";
 import { UsageRows } from "./usage.js";
-import { workRows } from "./work.js";
+import { AEON, workRows, workingArchons } from "./work.js";
 
 // The window buttons sit over the sidebar's top where the layout draws the title bar.
 const underLights = () => window()?.platform === "macos" && window()?.titlebar === "none" && !window()?.fullscreen;
@@ -21,7 +21,7 @@ const row = (id, folded) => h_flex().id(id).relative().min_h(34).flex_none().ite
 const filled = (el, t, fill) => fill ? el.bg(fill) : el.hover(s => s.bg(t.hover));
 
 function agentMark(t, mark) {
-  if (mark === "aeon") return svg("mods/sheet-side/triangle.svg").size(10).flex_none().text_color(t.yellow);
+  if (mark === AEON) return svg("mods/sheet-side/triangle.svg").size(10).flex_none().text_color(t.yellow);
   if (mark === "blocked") return div().size(10).flex_none().bg(t.red);
   return div().size(10).flex_none().rounded_full().bg(t.working);
 }
@@ -30,6 +30,12 @@ function agentMark(t, mark) {
 function openAgent(address) {
   if (panes().some(pane => pane.terminal === address)) run("pane.focus", { terminal: address });
   else run("terminal.keep", { terminal: address, place: "tab" });
+}
+
+// Shows an archon on the Archons page, which follows each new `at` once.
+function openArchon(name) {
+  setShared("archons.open", { name, at: (shared("archons.open")?.at ?? 0) + 1 });
+  run("page.open", { name: "Archons" });
 }
 
 // The spaces drawn as this sidebar's rows. `drawn` maps each row to its space,
@@ -213,6 +219,14 @@ export class PagesSidebar {
     this.addStop(children, key, this.ringed(element, t, key), act);
   }
 
+  addArchon(children, t, { name, title }, folded) {
+    const key = `archon:${title}`;
+    const act = () => openArchon(title);
+    const element = filled(row(`archon-row-${title}`, folded).tooltip(title), t, null).on_click(act).child(agentMark(t, AEON))
+      .when(!folded, el => el.child(div().flex_1().min_w(0).truncate().child(name)));
+    this.addStop(children, key, this.ringed(element, t, key), act);
+  }
+
   heading(t, title) {
     return h_flex().flex_none().pt(16).pr(8).pb(4).pl(14).items_center().text_size(14).font_medium().text_color(t.dim)
       .child(div().flex_1().child(title));
@@ -258,8 +272,13 @@ export class PagesSidebar {
     }
     this.spaceRows(children, t, folded, listed);
     this.usageRows(children, t, folded);
-    if (!folded && work.length) children.push(this.heading(t, "Agents"));
-    for (const agent of work) this.addAgent(children, t, agent, folded);
+    const awake = workingArchons(archons());
+    if (!folded && work.length + awake.length) children.push(this.heading(t, "Agents"));
+    // The archons follow the aeon, which `workRows` puts first.
+    const aeons = work.filter(agent => agent.name === AEON);
+    for (const agent of aeons) this.addAgent(children, t, agent, folded);
+    for (const archon of awake) this.addArchon(children, t, archon, folded);
+    for (const agent of work.slice(aeons.length)) this.addAgent(children, t, agent, folded);
     return children;
   }
 

@@ -3,7 +3,7 @@
 // frame/palette repeats these functions: a screen cannot import a mod's file.
 
 const STAGE_NAMES = { implement: "impl" };
-const AEON = "aeon";
+export const AEON = "aeon";
 
 // Keep the same title rules as the shipped Agents list.
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
@@ -39,6 +39,17 @@ export function labelsFor(list, panes, spaces) {
   }
   return labels;
 }
+
+// The archons at work: { name, title }, where `title` is the full name. One that you woke counts from the wake on.
+export function workingArchons({ running, archons, changes }) {
+  if (!running) return [];
+  const woken = new Set(changes.filter(change => change.kind === "wake").map(change => change.archon));
+  return archons.filter(({ name, state }) => ["starting", "working"].includes(state) || woken.has(name))
+    .map(({ name }) => ({ name: shortArchonName(name), title: name }));
+}
+
+// An archon of a project is called `<owner>__<repo>__<name>`.
+const shortArchonName = name => name.split("__").slice(2).join("__") || name;
 
 // The name egregore's labels give a terminal, or null without one.
 function workName(labels) {

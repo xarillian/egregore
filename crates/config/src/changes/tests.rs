@@ -50,16 +50,17 @@ size_exclude = [
 ";
 
 const RULE: &str = "instructions: Is it?\ncriteria:\n  a: One. # first\n  b: Two.\nstarts_on: [a]\n";
+const ARCHON: &str = "# Tends the docs.\neffort = \"low\" # cheap\n\n[schedule]\n# Early.\ndaily_hours = [9]\n";
 const LINT: &str = "instructions: Is it?\ncriteria:\n  a: One.\nmerges_on: [a]\n";
 
 /// A machine config and one project, in a directory of their own.
-struct Setup {
-    machine: MachineFiles,
-    root: PathBuf,
+pub(super) struct Setup {
+    pub(super) machine: MachineFiles,
+    pub(super) root: PathBuf,
 }
 
 impl Setup {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("egregore-changes-{name}-{}", std::process::id()));
         drop(fs::remove_dir_all(&dir));
         let root = dir.join("app");
@@ -80,39 +81,39 @@ impl Setup {
         self.root.join(".agents/classifiers/issues/scope.yml")
     }
 
-    fn plan(&self, changes: &[Change]) -> Plan {
+    pub(super) fn plan(&self, changes: &[Change]) -> Plan {
         plan(&self.machine, changes).expect("plans")
     }
 }
 
-fn write(path: &Path, text: &str) {
+pub(super) fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().expect("parent")).expect("directory");
     fs::write(path, text).expect("file");
 }
 
-fn read(path: &Path) -> String {
+pub(super) fn read(path: &Path) -> String {
     fs::read_to_string(path).expect("file")
 }
 
-fn set(path: &Path, key: Value, value: Value) -> Change {
+pub(super) fn set(path: &Path, key: Value, value: Value) -> Change {
     let key: Vec<Step> = serde_json::from_value(key).expect("key");
     Change::Value { path: path.to_path_buf(), key, value: (!value.is_null()).then_some(value) }
 }
 
-fn text(path: &Path, text: Option<&str>) -> Change {
+pub(super) fn text(path: &Path, text: Option<&str>) -> Change {
     Change::Text { path: path.to_path_buf(), text: text.map(str::to_owned) }
 }
 
-fn before(plan: &Plan) -> BTreeMap<PathBuf, Option<String>> {
+pub(super) fn before(plan: &Plan) -> BTreeMap<PathBuf, Option<String>> {
     plan.files.iter().map(|file| (file.path.clone(), file.before.clone())).collect()
 }
 
-fn undo(plan: &Plan) -> (Vec<Change>, BTreeMap<PathBuf, Option<String>>) {
+pub(super) fn undo(plan: &Plan) -> (Vec<Change>, BTreeMap<PathBuf, Option<String>>) {
     let changes = plan.files.iter().map(|file| text(&file.path, file.before.as_deref())).collect();
     (changes, plan.files.iter().map(|file| (file.path.clone(), file.after.clone())).collect())
 }
 
-fn refusals(plan: &Plan) -> Vec<(Option<usize>, &str)> {
+pub(super) fn refusals(plan: &Plan) -> Vec<(Option<usize>, &str)> {
     plan.refusals.iter().map(|refusal| (refusal.change, refusal.reason.as_str())).collect()
 }
 
@@ -472,12 +473,20 @@ proptest! {
     fn a_save_and_its_undo_give_back_the_original_bytes(
         edits in prop::collection::vec(any_manifest_change(), 1..5),
         answer in "[a-zA-Z .:#]{1,60}",
+        prompt in "[a-zA-Z .:#\\n]{0,60}",
+        hours in prop::collection::vec(0_u8..24, 1..4),
+        effort in prop::option::of("[a-z]{1,8}"),
     ) {
         // Setup
         let setup = Setup::new("undo");
         let mut changes: Vec<Change> =
             edits.into_iter().map(|(key, value)| set(&setup.manifest(), key, value)).collect();
         changes.push(set(&setup.rule(), json!(["criteria", "b"]), json!(format!("x{answer}"))));
+        let archon = setup.root.join(".agents/archons/docs.toml");
+        write(&archon, ARCHON);
+        changes.push(text(&archon.with_extension("md"), Some(&prompt)));
+        changes.push(set(&archon, json!(["schedule", "daily_hours"]), json!(hours)));
+        changes.push(set(&archon, json!(["effort"]), json!(effort)));
         let plan = setup.plan(&changes);
         prop_assert_eq!(refusals(&plan), []);
 
@@ -489,5 +498,7 @@ proptest! {
         // Assert
         prop_assert_eq!(read(&setup.manifest()), MANIFEST);
         prop_assert_eq!(read(&setup.rule()), RULE);
+        prop_assert_eq!(read(&archon), ARCHON);
+        prop_assert!(!archon.with_extension("md").exists());
     }
 }
