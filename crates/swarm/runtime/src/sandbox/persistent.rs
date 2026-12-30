@@ -229,6 +229,8 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     }
 
     args.socket_directories([room.board_socket, room.swarm_socket]);
+    // Leave the rest of `read_only` out of a hidden room, because it holds the link targets of every harness and the
+    // machine's templates, which only an agent that writes to a forge reads.
     let linked = match room.shared_access {
         SharedAccess::Mounted => host.read_only.clone(),
         SharedAccess::Hidden { sign_in } => linked_targets(&host.home, &[sign_in]),
@@ -644,7 +646,7 @@ mod tests {
         let host = test_host(&dir);
         let broker = PathBuf::from("/run/user/1000/egregore/broker");
         let environments = host.state_dir.join("environments");
-        let shared = [host.state_dir.join("bin"), host.memory_dir.clone(), broker, environments.clone()];
+        let shared = [host.state_dir.join("bin"), host.memory_dir.clone(), broker, environments];
 
         // Execute
         let [mounted, hidden] = [SharedAccess::Mounted, SharedAccess::Hidden { sign_in: HarnessKind::Claude }]
@@ -655,8 +657,22 @@ mod tests {
             assert!(is_mounted(&mounted, path), "{}", path.display());
             assert!(!is_mounted(&hidden, path), "{}", path.display());
         }
-        for path in [environments.join("manifest_defaults.toml"), bash_env(&host)] {
-            assert!(is_mounted(&hidden, &path), "{}", path.display());
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn an_agent_without_shared_access_reads_the_manifest_defaults_and_the_file_that_bash_env_names() {
+        // Setup
+        let dir = scratch("hidden-environments");
+        let host = test_host(&dir);
+
+        // Execute
+        let args = args_with(&host, SharedAccess::Hidden { sign_in: HarnessKind::Claude });
+
+        // Assert
+        for path in [host.state_dir.join("environments/manifest_defaults.toml"), bash_env(&host)] {
+            assert!(is_mounted(&args, &path), "{}", path.display());
         }
 
         drop(fs::remove_dir_all(&dir));
