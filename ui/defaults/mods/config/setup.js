@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { checking, exec } from "herdr";
 import { icon, mark } from "./controls.js";
-import { answer, asked, failureReason, openQuestions } from "./questions.js";
+import { answer, asked, failureReason, openQuestions, standing } from "./questions.js";
 
 const WIDTH = 300;
 // The panel is below the settings on a page narrower than this: a window of 1180 pixels with its sidebar of 252.
@@ -66,8 +66,7 @@ export class Setup {
 
   answer(question, index) {
     const { project, page: { v } } = this;
-    const said = (this.said.get(project) ?? []).filter(({ id }) => id !== question.id);
-    this.said.set(project, [...said, answer(v, project, question, index)]);
+    this.said.set(project, answer(v, project, question, index, this.said.get(project) ?? []));
   }
 
   navButton() {
@@ -87,8 +86,7 @@ export class Setup {
     const { project, page: { t, v, controls, height } } = this;
     const isRead = v.isRead(project);
     const open = isRead ? openQuestions(v, project) : [];
-    const isAnswered = ({ id }) => !open.some(question => question.id === id);
-    const said = (this.said.get(project) ?? []).filter(isAnswered).flatMap(({ text, label }) => [
+    const said = standing(v, project, this.said.get(project) ?? []).flatMap(({ text, label }) => [
       div().w_full().child(text), div().w_full().pl(12).border_l_3().border_color(t.yellow).font_semibold().child(label),
     ]);
     const end = !isRead ? "egregore cannot read this project's file. Correct it first." : v.draft.size ? "That is everything. Save when you are happy with it." : "Nothing left to set up.";

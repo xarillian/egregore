@@ -2,8 +2,11 @@
 //
 // A question has an `id`, its `text`, whether it is open, and its `choices`: each a label and the settings it writes.
 import { priorityNames } from "./settings.js";
+import { same } from "./values.js";
 
 const SOON = ["urgent", "soon", "later"];
+// The settings of a project that name its priorities.
+const NAMING_PRIORITIES = [["pickup", "priority"], ["snags", "repair_priority"], ["snags", "improvement_priority"], ["review", "thorough_priorities"]];
 // A question about one setting, with `answers` of a label and the value it writes.
 const oneSetting = (id, key, text, answers) => ({
   id, isOpen: (v, project) => !v.isSet(project, key), text: () => text, choices: () => answers.map(([label, value]) => [label, [[key, value]]]),
@@ -25,30 +28,38 @@ export const QUESTIONS = [
     id: "priorities", isOpen: (v, project) => v.value(project, ["tracker", "kind"]) !== "linear" && !v.isSet(project, ["labels", "priority"]),
     text: (v, project) => `Your priorities are ${priorityNames(v, project).join(", ")}. Keep them?`,
     choices: (v, project) => [["Keep them", priorityNames(v, project)], ["Urgent, soon, later", SOON]]
-      .map(([label, names]) => [label, [[["labels", "priority"], names], ...movedFilter(v, project, names)]]),
+      .map(([label, names]) => [label, [[["labels", "priority"], names], ...renamed(v, project, names)]]),
   },
   oneSetting("spec", ["spec", "enabled"], "Should an agent write a spec before anyone writes code?", [["Yes", true], ["No", false]]),
   oneSetting("merging", ["review", "auto_merge"], "When a change passes review triage, should I merge it?", [["Squash it", "squash"], ["Leave it to me", "off"]]),
   oneSetting("snags", ["snags", "target"], "When an agent hits a snag about this project, where should it go?", [["This project", "tracker"], ["Keep it here", "ledger"]]),
 ];
 
-// Gives the project's filter the names at the same positions in `names`, because egregore refuses a filter with other ones.
-function movedFilter(v, project, names) {
-  const key = ["pickup", "priority"];
-  const { own, value } = v.read(project, key);
-  if (!own) return [];
+// Gives the settings that the project sets the names at the same positions in `names`, and the last one for a position past
+// the end. egregore refuses most of them with a name that is not a priority, and the others would match no issue.
+function renamed(v, project, names) {
   const old = priorityNames(v, project);
-  return [[key, value.map(name => names[old.indexOf(name)] ?? name)]];
+  const rename = name => old.includes(name) ? names[old.indexOf(name)] ?? names.at(-1) : name;
+  return NAMING_PRIORITIES.map(key => [key, v.read(project, key)]).filter(([, { own }]) => own)
+    .map(([key, { value }]) => [key, Array.isArray(value) ? [...new Set(value.map(rename))] : rename(value)]);
 }
 
 export const openQuestions = (v, project) => QUESTIONS.filter(question => question.isOpen(v, project));
 
-// Drafts the changes of the choice at `index`, and returns the question and the answer as they were shown.
-export function answer(v, project, question, index) {
+// The answers in `said` whose question is closed by the value that the answer gave its setting.
+export function standing(v, project, said) {
+  const open = openQuestions(v, project).map(({ id }) => id);
+  return said.filter(({ id, key, value }) => !open.includes(id) && same(v.value(project, key), value));
+}
+
+// Drafts the changes of the choice at `index`. Returns the answers in `said` that still stand and then this one, each with
+// the question and the answer as they were shown.
+export function answer(v, project, question, index, said) {
   const [label, changes] = question.choices(v, project)[index];
-  const said = { id: question.id, text: question.text(v, project), label };
+  const given = [...standing(v, project, said), { id: question.id, text: question.text(v, project), label, key: changes[0][0] }];
   for (const [key, value] of changes) v.set(project, key, value);
-  return said;
+  // An answer can rename the priorities that an earlier one chose, so read the value of every one.
+  return given.map(one => ({ ...one, value: v.value(project, one.key) }));
 }
 
 // The open questions as `egregore config propose --questions` takes them.
