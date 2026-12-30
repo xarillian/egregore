@@ -3,6 +3,7 @@ import { QUESTIONS, answer, asked, failureReason, openQuestions, standing } from
 import { DEFAULT_JEV, HARNESSES, groups, harnessCells, pageWarning, pages, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, acts, arrows, counts, nameOf, promptsOf } from "../defaults/mods/config/steps.js";
 import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
+import { named, schema, source } from "./test-support";
 
 const APP = "acme/app";
 const CONFIG = "/config.toml";
@@ -10,7 +11,7 @@ const MANIFEST = "/app/.agents/egregore.toml";
 const file = (value: unknown) => ({ value, source: "file" });
 const fallback = (value: unknown) => ({ value, source: "egregore" });
 const place = (project: string | null, path: string, settings: object) => ({
-  project, root: project && "/app", path, error: null, warning: null, settings, ci: null, rules: [], documents: [], lists: [], templates: [], skills: [], commands: [], servers: [],
+  project, root: project && "/app", path, error: null, warning: null, settings, ci: null, rules: [], documents: [], lists: [], templates: [], skills: [], commands: [], servers: [], archons: [],
 });
 
 function values(manifest: object = {}, machine: object = {}) {
@@ -358,37 +359,6 @@ test("issue triage and review triage each edit their own thresholds", () => {
   expect(["issues", "review", "lints"].map(key)).toEqual(["triage.thresholds", "review.thresholds", "lint.thresholds"]);
 });
 
-type Schema = Record<string, any>;
-
-// Every setting that a schema documents, by dotted key. `<name>` stands for a name that the operator picks, and `[]`
-// for an entry of a list of tables.
-function schemaKeys(root: Schema) {
-  const found = new Set<string>();
-  const walk = (node: Schema, key: string) => {
-    const at = node.$ref ? root.$defs[node.$ref.split("/").pop()] : node;
-    const parts = [at, ...["anyOf", "oneOf", "allOf"].flatMap(name => at[name] ?? [])];
-    let isTable = false;
-    const into = (child: unknown, next: string) => {
-      if (typeof child !== "object" || child === null) return;
-      isTable = true;
-      walk(child, next);
-    };
-    for (const part of parts) {
-      if (part !== at && part.$ref) into(part, key);
-      for (const [name, child] of Object.entries(part.properties ?? {})) into(child, key ? `${key}.${name}` : name);
-      if (Object.keys(part.additionalProperties ?? {}).length) into(part.additionalProperties, `${key}.<name>`);
-      const items = part.items?.$ref ? root.$defs[part.items.$ref.split("/").pop()] : part.items;
-      if (items?.properties) into(items, `${key}[]`);
-    }
-    if (!isTable) found.add(key);
-  };
-  walk(root, "");
-  return found;
-}
-
-const source = (path: string) => Bun.file(new URL(`../../${path}`, import.meta.url));
-const schema = async (name: string) => schemaKeys(await source(`schemas/${name}.schema.json`).json());
-
 test("the page writes the tables that `[defaults]` takes under it, and no others", async () => {
   const { properties } = await source("schemas/machine.schema.json").json();
 
@@ -420,19 +390,13 @@ function drawn(project: string | null) {
   return [...keys].map(key => key.split(/:(.*)/s).slice(0, 2));
 }
 
-// The schema's name for a key that the page draws.
-const named = (keys: Set<string>, key: string) => [...keys].find(name => {
-  const [wanted, given] = [name.replaceAll("[]", ".[]").split("."), steps(key)];
-  return wanted.length === given.length && wanted.every((part, i) => part === given[i] || part === "<name>" || part === "[]");
-});
-
 // Settings that no row draws, with where the operator finds each.
 const ELSEWHERE: [RegExp, string][] = [
-  [/^(aeon|archons)\./, "#622, the pages of the aeon and the archons"],
-  [/^projects\.<name>\.archons\./, "#622, the pages of the aeon and the archons"],
-  [/^notify\.herdr\./, "#622, because it points Herdr at the terminal of the aeon"],
-  [/^role_slots\[\]\.mode$/, "#622, because only the aeon and the archons take one"],
-  [/^pickup\./, "Setup, and #959, the Filter panel on Home"],
+  [/^(aeon|archons)\./, "the Archons page"],
+  [/^projects\.<name>\.archons\./, "the Archons page, which writes the approval with the archon"],
+  [/^notify\.herdr\./, "the Archons page, because it points Herdr at the terminal of the aeon"],
+  [/^role_slots\[\]\.mode$/, "the Archons page, because only the aeon and the archons take one"],
+  [/^pickup\./, "#959, the Filter panel on Home"],
   [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],
   [/^agents\.<name>\.mcp_servers\./, "New server, and only the name of a server is ever shown"],
