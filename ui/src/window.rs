@@ -2263,14 +2263,19 @@ impl AppWindow {
             copy.error = Some(format!("no mod folder ~/.config/egregore-ui/mods/{}", copy.inst.name));
             return copy;
         };
+        let dir = match folder.runnable_dir() {
+            Ok(dir) => dir,
+            Err(e) => {
+                tracing::warn!("mod {} failed to load: {e}", copy.inst.name);
+                copy.error = Some(e.to_owned());
+                return copy;
+            }
+        };
         // A pane header is in the space of its pane.
         let node = slot.strip_suffix(PANE_HEADER).unwrap_or(slot);
         copy.id = mods::prepare_load(&copy.inst, self.model.space_of(node).and_then(|space| space.machine.clone()));
-        self.mod_stamps
-            .borrow_mut()
-            .entry(copy.inst.name.clone())
-            .or_insert_with(|| crate::files::mod_stamp(&folder.dir));
-        match runtime.try_load(&folder.dir, window, cx) {
+        self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(dir));
+        match runtime.try_load(dir, window, cx) {
             Ok(root) => {
                 if self.file_events.is_none() {
                     copy._watch = runtime
@@ -2762,7 +2767,13 @@ impl AppWindow {
         let handlers: Vec<_> = click
             .handlers
             .iter()
-            .map(|(id, link)| (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone())))
+            .map(|(id, link)| {
+                let dir = match self.folders.get(id) {
+                    Some(folder) => folder.runnable_dir().map(std::path::Path::to_owned).map_err(str::to_owned),
+                    None => Err(format!("no mod folder {id:?}")),
+                };
+                (id.clone(), (dir, link.clone()))
+            })
             .collect();
         let native = click.native.clone();
         let id = mods::new_overlay_id();
@@ -2771,7 +2782,7 @@ impl AppWindow {
             let result = crate::links::dispatch(handlers, |name, (dir, link)| {
                 let call = this.update_in(cx, |this, window, cx| {
                     this.link_errors.remove(name);
-                    let dir = dir.ok_or_else(|| anyhow::anyhow!("no mod folder {name:?}"))?;
+                    let dir = dir.map_err(anyhow::Error::msg)?;
                     let payload = json!({ "link": link, "source": source });
                     Ok::<_, anyhow::Error>(mods::handle_link(name, &dir, &payload, machine.clone(), window, cx))
                 });
@@ -5362,18 +5373,22 @@ impl AppWindow {
         }
         if cmd.get("status").is_some() {
             let round = |v: f32| (v as f64 * 100.0).round() / 100.0;
-            let errors: Vec<String> = ["settings", "keys", "layout", "programs"]
+            let mut errors: Vec<String> = ["settings", "keys", "layout", "programs"]
                 .iter()
                 .filter_map(|w| std::fs::read_to_string(file(&format!("{w}.error"))).ok())
                 .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
                 .chain(
                     self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))),
                 )
+                .chain(self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.api_error.as_ref()?))))
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| {
                     s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))
                 }))
                 .collect();
+            // A shown copy and its folder give the same reason.
+            let mut listed = HashSet::new();
+            errors.retain(|error| listed.insert(error.clone()));
             return json!({
                 "zoom": round(settings::zoom()),
                 "font_size": round(settings::font_size()),
@@ -5534,6 +5549,7 @@ impl AppWindow {
         if retry {
             self.sync(window, cx);
         }
+        let edited = self.keep_unsupported_running(edited);
         let Some(runtime) = self.runtime.clone() else { return };
         // A reload keeps the code it replaces: QuickJS frees evaluated modules
         // only with the whole context. Before the window's VM runs out, start a
@@ -5571,6 +5587,23 @@ impl AppWindow {
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
         }
+    }
+
+    /// Takes the mods that the window no longer supports out of `edited`. Their loaded copies keep the code that they
+    /// run and show the reason.
+    fn keep_unsupported_running(&mut self, edited: BTreeSet<String>) -> BTreeSet<String> {
+        let (unsupported, supported): (BTreeSet<_>, BTreeSet<_>) =
+            edited.into_iter().partition(|name| self.unsupported(name).is_some());
+        let folders = &self.folders;
+        for copy in self.copies.values_mut().filter(|c| unsupported.contains(&c.inst.name)) {
+            copy.error = folders.get(&copy.inst.name).and_then(|folder| folder.api_error.clone());
+        }
+        supported
+    }
+
+    /// Returns why the window does not support the mod `name`, or `None` when it does.
+    fn unsupported(&self, name: &str) -> Option<&str> {
+        self.folders.get(name)?.api_error.as_deref()
     }
 
     fn recover_mods(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -5673,6 +5706,8 @@ impl AppWindow {
             .copies
             .iter()
             .filter(|(_, c)| c.error.is_some() && (edited.contains(&c.inst.name) || added))
+            // A load would fail and end the version that still runs.
+            .filter(|(_, c)| c.root.is_none() || self.unsupported(&c.inst.name).is_none())
             .map(|(s, _)| s.clone())
             .collect();
         for slot in &retry {
@@ -11005,6 +11040,7 @@ export default class Probe extends View {
     include!("window/config_tests.rs");
     include!("window/config_page_tests.rs");
     include!("window/page_tests.rs");
+    include!("window/api_version_tests.rs");
     #[cfg(unix)]
     include!("window/daemon_tests.rs");
     #[cfg(unix)]

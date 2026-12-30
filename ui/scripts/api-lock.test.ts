@@ -10,10 +10,34 @@ import {
   checkKitchenSinkCoverageSource,
   loadRepoApi,
 } from "./api-lock";
+import { apiVersion, checkApiVersion, describeBreak, loadModApis, type ModApi } from "./api-version";
 
-const { releasedKit, releasedHerdr, releasedEgregore, currentKit, currentHerdr, currentEgregore } = loadRepoApi();
-const releasedHost = { herdr: releasedHerdr, egregore: releasedEgregore };
+const { releasedKit, releasedHerdr, currentKit, currentHerdr, currentEgregore } = loadRepoApi();
 const currentHost = { herdr: currentHerdr, egregore: currentEgregore };
+const repo = loadModApis();
+
+/** Returns `source` with its only `from` as `to`. */
+function changed(source: string, from: string, to: string): string {
+  expect(source.split(from).length).toBe(2);
+  return source.replace(from, to);
+}
+
+function withKit(api: ModApi, from: string, to: string): ModApi {
+  return { ...api, kit: changed(api.kit, from, to) };
+}
+
+function withHerdr(api: ModApi, from: string, to: string): ModApi {
+  return { ...api, host: { ...api.host, herdr: changed(api.host.herdr, from, to) } };
+}
+
+function withEgregore(api: ModApi, from: string, to: string): ModApi {
+  return { ...api, host: { ...api.host, egregore: changed(api.host.egregore, from, to) } };
+}
+
+function withVersion(api: ModApi, version: number): ModApi {
+  const declared = (n: number) => `export function apiVersion(): ${n};`;
+  return withEgregore(api, declared(apiVersion(api.host.egregore)), declared(version));
+}
 
 /**
  * Explicit allowlist for symbols intentionally not exercised in the headless
@@ -57,31 +81,57 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
 ]);
 
 describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
-  test("current api/ is backwards compatible with api/released/", () => {
-    const report = checkApiCompatibility(releasedKit, releasedHost, currentKit, currentHost);
-    if (!report.ok) {
-      const details = report.failures
-        .map((f) => `  - ${f.target}: ${f.message}`)
-        .join("\n");
-      throw new Error(
-        `BREAKING mod API change(s) detected against api/released/:\n${details}\n\n` +
-          `This breaks users' mods. Keep the old declaration/signature working for backwards\n` +
-          `compatibility, or accept the break with:\n` +
-          `  cargo xtask ui api --bless\n`,
-      );
+  test("current api/ breaks nothing in api/released/ without the next version", () => {
+    const report = checkApiVersion(repo.released, repo.current);
+    if (!report.ok) throw new Error(describeBreak(report));
+  });
+
+  // --- Versions ---
+
+  const breaks: [string, ModApi][] = [
+    ["a function removed from egregore", withEgregore(repo.released, "export function daemon()", "export function renamed()")],
+    ["a function removed from herdr", withHerdr(repo.released, "export function spaces()", "export function renamed()")],
+    [
+      "a changed gpui-kit method",
+      withKit(
+        repo.released,
+        "    notify(target?: Entity): void;",
+        "    notify(target: Entity): void;",
+      ),
+    ],
+  ];
+  for (const [label, broken] of breaks) {
+    test(`${label} needs the next version`, () => {
+      const version = apiVersion(repo.released.host.egregore);
+      expect(checkApiVersion(repo.released, broken).ok).toBe(false);
+      expect(checkApiVersion(repo.released, withVersion(broken, version + 1)).ok).toBe(true);
+    });
+  }
+
+  test("a version that does not follow the released one fails and names both", () => {
+    const released = withVersion(repo.released, 3);
+    for (const version of [2, 5]) {
+      const report = checkApiVersion(released, withVersion(repo.released, version));
+      expect(report.ok).toBe(false);
+      expect(report.failures[0].message).toContain("the released version is 3");
+      expect(report.failures[0].message).toContain(`not ${version}`);
     }
-    expect(report.ok).toBe(true);
+  });
+
+  test("an added function needs no new version", () => {
+    const added = withEgregore(
+      repo.released,
+      "export function daemon()",
+      "export function added(): string;\nexport function daemon()",
+    );
+    expect(checkApiVersion(repo.released, added).failures).toEqual([]);
+  });
+
+  test("declarations without a version are refused", () => {
+    expect(() => apiVersion("export function daemon(): void;")).toThrow("apiVersion");
   });
 
   // --- Breaking changes (method bivariance, narrowing, removals) ---
-
-  test("fails on a function removed from the egregore module", () => {
-    const released = { herdr: releasedHerdr, egregore: currentEgregore };
-    const removed = currentEgregore.replace("export function daemon()", "export function renamed()");
-    expect(removed).not.toBe(currentEgregore);
-    const report = checkApiCompatibility(releasedKit, released, releasedKit, { ...released, egregore: removed });
-    expect(report.ok).toBe(false);
-  });
 
   test("fails on renamed method", () => {
     const mutatedKit = releasedKit.replace(

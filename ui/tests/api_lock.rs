@@ -3,8 +3,8 @@
 //! edits, which are not API).
 //!
 //! Gate 2 (`scripts/api-lock.test.ts`, run in `cargo xtask ui mods`) uses
-//! the TypeScript compiler to verify backwards compatibility against
-//! `api/released/`.
+//! the TypeScript compiler to verify that nothing in `api/released/` breaks
+//! without a new version of the mod API.
 
 use std::path::{Path, PathBuf};
 
@@ -107,6 +107,31 @@ fn api_baseline_matches_generated() {
         stale.is_empty(),
         "Mod API baseline in api/ is out of date ({}).\n\
          Run `cargo xtask ui api` to regenerate api/ so the change appears in the PR diff.",
+        stale.join(", ")
+    );
+}
+
+/// Gate 2 compares with the floor, so it cannot see the removal of a declaration that the floor lacks.
+#[test]
+fn released_floor_holds_the_current_declarations() {
+    let api_dir = repo_root().join("api");
+    let read = |path: PathBuf| {
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())).replace("\r\n", "\n")
+    };
+
+    let stale: Vec<&str> = current_api()
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| {
+            strip_comments(&read(api_dir.join(name))) != strip_comments(&read(api_dir.join("released").join(name)))
+        })
+        .collect();
+
+    assert!(
+        stale.is_empty(),
+        "The compatibility floor in api/released/ does not match api/ ({}).\n\
+         Merge the base branch, then run `cargo xtask ui api --bless` to record the declarations. It refuses a \
+         change that breaks mods without a new version of the mod API.",
         stale.join(", ")
     );
 }
