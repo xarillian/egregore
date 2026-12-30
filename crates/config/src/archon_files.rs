@@ -9,7 +9,8 @@ use crate::keyed::Keyed as _;
 use crate::machine::DaemonConfig;
 use crate::persistent::{ArchonConfig, ArchonFields, ArchonSource, is_host_path};
 
-/// The extension of an archon's file. Any other file in the folder, such as a prompt, is no archon.
+/// The extension of an archon's file. Any other file in the folder, such as a prompt, is no archon. Neither is a hidden
+/// file, such as the lock `.#docs.toml` that Emacs keeps beside a file with unsaved changes.
 const ARCHON_EXTENSION: &str = "toml";
 
 /// The archons that the machine defines in files, which load together with its config.
@@ -86,9 +87,14 @@ pub fn archon_paths(dir: &Path) -> Result<Vec<PathBuf>> {
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<io::Result<Vec<PathBuf>>>()
         .map_err(unreadable)?;
-    paths.retain(|path| path.extension().is_some_and(|extension| extension == ARCHON_EXTENSION) && !path.is_dir());
+    paths.retain(|path| is_archon_file(path));
     paths.sort();
     Ok(paths)
+}
+
+fn is_archon_file(path: &Path) -> bool {
+    let is_hidden = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
+    path.extension().is_some_and(|extension| extension == ARCHON_EXTENSION) && !is_hidden && !path.is_dir()
 }
 
 /// Reads one archon file of the machine. A relative `prompt_file` starts at the folder of the file.

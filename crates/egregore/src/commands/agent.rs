@@ -42,7 +42,7 @@ use crate::OutputFormat;
 use crate::archon_room::{ArchonLaunch, archon_launch};
 use crate::rpc::call_if_live;
 use crate::wiring::{
-    agent_identity, load_optional_daemon_config_with_projects, now_epoch_secs, open_ledger, resolve_ledger_path,
+    agent_identity, load_optional_daemon_config_with_valid_archons, now_epoch_secs, open_ledger, resolve_ledger_path,
 };
 
 const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -808,7 +808,7 @@ fn parse_absolute_timestamp(raw: &str) -> Result<u64> {
 
 fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
     let swarm = resolve_swarm_socket_path()?;
-    let daemon_cfg = load_optional_daemon_config_with_projects(args.config.as_deref())?;
+    let daemon_cfg = load_optional_daemon_config_with_valid_archons(args.config.as_deref())?;
     let agent_cfg = daemon_cfg.as_ref().and_then(|cfg| cfg.archons.iter().find(|a| a.name == args.name));
     // An archon without a config would resume outside its sandbox.
     if agent_cfg.is_none() && args.name != Role::Aeon.as_str() {

@@ -223,14 +223,19 @@ impl<'a> MachineRoster<'a> {
         let saved = self.wait_until_saved();
         let is_saved = saved.is_ok();
         let reread = saved.and_then(|()| DaemonConfig::load(&self.path));
+        let machine = reread.as_ref().map_or_else(|_| self.machine.clone(), Clone::clone);
+        let archons: Vec<_> = machine.projects.iter().map(ProjectArchons::read).collect();
+        // Leave a save that began after the wait for the next pass, since the load may have read half of it.
+        if is_saved && self.saved.as_ref() != Some(&self.read_files()) {
+            return;
+        }
         let refused = |error: &Error| record(&DaemonEvent::MachineConfigRefused { config: &self.path, error });
-        let reread = self.refusal.settle(reread.map(Some), refused);
+        self.refusal.settle(reread.map(Some), refused);
         // The archon files may also be halfway through a save.
         if !is_saved {
             return;
         }
-        let machine = reread.unwrap_or_else(|| self.machine.clone());
-        let merged = self.merge_project_archons(&machine, record);
+        let merged = self.merge_project_archons(&machine, archons, record);
         let applied = if merged.config == self.config {
             Ok(None)
         } else {
@@ -269,14 +274,19 @@ impl<'a> MachineRoster<'a> {
         }
     }
 
-    /// Returns `machine` with the archons of each project it lists. A project whose files do not load gets its last
+    /// Returns `machine` with `archons`, what the files of each project it lists hold, in order. A project whose files do not load gets its last
     /// valid archons as far as `machine` still allows them.
-    fn merge_project_archons(&mut self, machine: &DaemonConfig, record: &mut dyn FnMut(&DaemonEvent<'_>)) -> Merged {
+    fn merge_project_archons(
+        &mut self,
+        machine: &DaemonConfig,
+        archons: Vec<Result<ProjectArchons>>,
+        record: &mut dyn FnMut(&DaemonEvent<'_>),
+    ) -> Merged {
         let mut merged = Merged { config: machine.clone(), valid_archons: BTreeMap::new() };
         let mut refusals = BTreeMap::new();
-        for project in &machine.projects {
+        for (project, read) in machine.projects.iter().zip(archons) {
             let checkout = checkout(project);
-            let read = ProjectArchons::read(project).and_then(|archons| {
+            let read = read.and_then(|archons| {
                 merged.add(project, &archons, &self.path)?;
                 Ok(archons)
             });

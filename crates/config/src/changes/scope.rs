@@ -28,7 +28,10 @@ impl Target {
     /// Checks `text` as egregore loads the file, a machine config with the archon files of `scope`.
     pub(super) fn check(&self, text: &str, scope: &Scope) -> Result<()> {
         match self {
-            Self::Config(file) => edit::check(*file, text, &ArchonFiles::beside(&scope.machine)?),
+            Self::Config(ConfigFile::Machine) => {
+                edit::check(ConfigFile::Machine, text, &ArchonFiles::beside(&scope.machine)?)
+            }
+            Self::Config(file) => edit::check(*file, text, &ArchonFiles::default()),
             Self::Rule { kind, name, .. } => kind.check(name, text),
             Self::Text => Ok(()),
         }

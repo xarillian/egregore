@@ -1,6 +1,7 @@
 //! Adapter construction and configuration loading shared across CLI commands.
 
 use std::env;
+use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,6 +19,7 @@ use egregore_factory_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitH
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::LinearAdapter;
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
+use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::config::{
     ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
     TrackerConfig, TrackerKind,
@@ -97,11 +99,24 @@ pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<
     DaemonConfig::load_if_present(&DaemonConfig::default_path()?)
 }
 
-/// Loads the machine config with the archons that each of its projects defines, or returns `None` when `path` names no
-/// file and none is at the default path.
-pub(crate) fn load_optional_daemon_config_with_projects(path: Option<&Path>) -> Result<Option<DaemonConfig>> {
+/// Loads the machine config with each archon whose file loads, and names on stderr why another does not. A running
+/// daemon goes on without the archons of a broken file, so a command about that daemon must too.
+pub(crate) fn load_daemon_config_with_valid_archons(config_path: Option<&Path>) -> Result<DaemonConfig> {
+    let path = daemon_config_path(config_path)?;
+    let text =
+        fs::read_to_string(&path).map_err(|err| Error::Config(format!("failed to read {}: {err}", path.display())))?;
+    let checked = CheckedArchons::read(&path, &text);
+    for error in checked.files.iter().filter_map(|file| file.archon.as_ref().err()) {
+        writeln!(io::stderr().lock(), "Left out an archon: {error}")?;
+    }
+    checked.config
+}
+
+/// Loads the config as [`load_daemon_config_with_valid_archons`] does, or returns `None` when `path` names no file and
+/// none is at the default path.
+pub(crate) fn load_optional_daemon_config_with_valid_archons(path: Option<&Path>) -> Result<Option<DaemonConfig>> {
     let is_expected = path.is_some() || DaemonConfig::default_path()?.is_file();
-    is_expected.then(|| load_daemon_config_with_projects(path)).transpose()
+    is_expected.then(|| load_daemon_config_with_valid_archons(path)).transpose()
 }
 
 /// Returns the file whose `[defaults]` manifests run over: the machine config at `config`, or else the file the daemon

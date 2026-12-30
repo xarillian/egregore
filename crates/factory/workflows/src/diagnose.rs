@@ -359,7 +359,8 @@ fn unjudgeable_lints(config: &ProjectConfig, in_repository: &ProjectConfig) -> O
 /// an agent must not be able to weaken the lints that judge it or change what an archon is told and may do.
 fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_path: &Path) -> DoctorFinding {
     let ci_entry_point = forge.map(ForgeKind::ci_entry_point);
-    let optional = [(LINTS_DIR, "rubric.yml"), (PROJECT_ARCHONS_DIR, "archon.toml")];
+    let optional =
+        [(LINTS_DIR, "rubric.yml"), (PROJECT_ARCHONS_DIR, "archon.toml"), (PROJECT_ARCHONS_DIR, "archon.md")];
     let present: Vec<String> = optional
         .into_iter()
         .filter(|(dir, _)| repo_path.join(dir).is_dir())
