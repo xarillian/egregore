@@ -11,7 +11,7 @@ use crate::daemon::effect::{Effect, Intent, spec_review_request_key};
 use crate::daemon::reconciler::{CiRepair, Dispatch, Reconciler, SpecHandover, forecast_dispatch};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
-use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr};
+use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr, queued_issue};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, HeadReview, HoldRelease, ISSUE_LABEL, LedgerSnapshot, LintRequirement,
     MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest,
@@ -48,19 +48,9 @@ fn config(toml: &str) -> DaemonConfig {
 
 fn issue(number: u64, stage: Stage) -> QueuedIssue {
     QueuedIssue {
-        repo: repo(),
-        issue_id: IssueId::GitHub(number),
-        stage,
         title: format!("Issue {number}"),
         priority: Priority::Position(2),
-        issue_type: None,
-        labels: Vec::new(),
-        created_at: "2026-12-07T00:00:00Z".to_owned(),
-        branch_hint: None,
-        open_blockers: Vec::new(),
-        stage_actor: None,
-        previous_stage: None,
-        label_actors: Vec::new(),
+        ..queued_issue(repo(), IssueId::GitHub(number), stage)
     }
 }
 
