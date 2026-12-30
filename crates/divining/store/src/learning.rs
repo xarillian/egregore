@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use egregore_contracts::error::Result;
-use egregore_contracts::ids::{Cursor, Seq};
-use egregore_divining_domain::{ActiveRankWeights, EngagementKind};
-use egregore_divining_rank::{LearnedWeights, learn_weights};
+use egregore_contracts::ids::{Cursor, Seq, ThreadId};
+use egregore_divining_domain::{ActiveRankWeights, AuthorRole, EngagementKind};
+use egregore_divining_rank::{AttendedThread, LearnedWeights, learn_weights};
 use rusqlite::params;
 
 use crate::attention::ATTENTION_RETENTION_SECS;
@@ -61,10 +61,23 @@ impl DiviningStore {
             if !threads.contains_key(id)
                 && let Some(summary) = self.get_thread_summary(id)?
             {
-                threads.insert(id.clone(), summary);
+                let others_wrote_at = self.others_wrote_at(id)?;
+                threads.insert(id.clone(), AttendedThread { summary, others_wrote_at });
             }
         }
         learn_weights(&active.weights, &events, &threads)
+    }
+
+    /// Returns when anyone but the operator wrote a message in thread `id`.
+    fn others_wrote_at(&self, id: &ThreadId) -> Result<Vec<u64>> {
+        let mut stmt =
+            self.conn.prepare("SELECT created_at FROM messages WHERE thread_id = ?1 AND author_role <> ?2").db()?;
+        let written = stmt
+            .query_map([id.as_str(), AuthorRole::Operator.as_str()], |r| r.get::<_, i64>(0))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        written.into_iter().map(|at| to_u64(at, "created_at")).collect()
     }
 
     /// Returns the sequence number that the newest [`LEARNING_WINDOW`] events other than feed impressions come after.
@@ -85,7 +98,9 @@ impl DiviningStore {
 #[cfg(test)]
 mod tests {
     use egregore_contracts::ids::{BoardId, ThreadId};
-    use egregore_divining_domain::{AuthorRole, EngagementKind, NewEngagementEvent, NewThread, RankWeights, Urgency};
+    use egregore_divining_domain::{
+        AuthorRole, EngagementKind, NewEngagementEvent, NewReply, NewThread, RankWeights, Urgency,
+    };
 
     use super::LEARNING_INTERVAL_SECS as DAY;
     use crate::DiviningStore;
@@ -121,19 +136,54 @@ mod tests {
     }
 
     fn reply_times(store: &DiviningStore, thread: &ThreadId, times: usize) {
+        reply_times_at(store, thread, times, NOW - 900);
+    }
+
+    fn reply_times_at(store: &DiviningStore, thread: &ThreadId, times: usize, at: u64) {
         let reply = NewEngagementEvent {
             kind: EngagementKind::ReplySent,
             thread_id: Some(thread.clone()),
             board_id: None,
             dwell_ms: 0,
             metadata_json: "{}".to_owned(),
-            created_at: NOW - 900,
+            created_at: at,
         };
         store.record_engagement(&vec![reply; times]).expect("record");
     }
 
     fn urgent_weight(store: &DiviningStore) -> f64 {
         store.active_weights().expect("weights").weights.urgency_urgent
+    }
+
+    #[test]
+    fn an_answer_is_timed_from_the_last_message_the_operator_did_not_write() {
+        // Setup
+        let answered_at = NOW + 20_000;
+        let half_life_after = |message_by: AuthorRole| {
+            let (store, thread) = board_with_an_urgent_thread();
+            let message = NewReply {
+                id: None,
+                thread_id: thread.clone(),
+                parent_message_id: None,
+                author_id: "writer".to_owned(),
+                author_role: message_by,
+                body: "Any news?".to_owned(),
+                created_at: answered_at - 60,
+            };
+            store.add_reply(&message).expect("reply");
+            reply_times_at(&store, &thread, 5, answered_at);
+            store.learn_from_attention(answered_at).expect("learn").expect("new weights").weights.recency_half_life_secs
+        };
+        let (store, _) = board_with_an_urgent_thread();
+        let before = store.active_weights().expect("weights").weights.recency_half_life_secs;
+
+        // Execute
+        let to_a_servitor = half_life_after(AuthorRole::Servitor);
+        let after_the_operators_own = half_life_after(AuthorRole::Operator);
+
+        // Assert
+        assert!(to_a_servitor < before, "{to_a_servitor}");
+        assert!(after_the_operators_own > before, "{after_the_operators_own}");
     }
 
     #[test]

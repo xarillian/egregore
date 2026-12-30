@@ -388,6 +388,8 @@ pub(crate) struct Tracker {
     pub(crate) updates_down: Mutex<Option<String>>,
     /// The open issue that every listing leaves out, while set.
     unlisted: Mutex<Option<IssueId>>,
+    /// The error every claim answers with, while set.
+    refusal: Mutex<Option<String>>,
 }
 
 impl Tracker {
@@ -422,6 +424,14 @@ impl Tracker {
         if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id.telemetry_number() == number) {
             change(issue);
         }
+    }
+
+    pub(crate) fn refuse_claims(&self, error: Option<&str>) {
+        *lock(&self.refusal) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn stage(&self, number: u64) -> Option<Stage> {
+        lock(&self.issues).iter().find(|issue| issue.issue_id == IssueId::GitLab(number)).map(|issue| issue.stage)
     }
 
     pub(crate) fn remove(&self, number: u64) {
@@ -493,7 +503,10 @@ impl IssueTracker for Tracker {
     }
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         wrote(&self.writes, "claim_issue");
-        self.set_stage(id, Stage::InProgress)
+        match &*lock(&self.refusal) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => self.set_stage(id, Stage::InProgress),
+        }
     }
     fn mark_ready(&self, id: &IssueId, _: Option<&str>) -> Result<()> {
         wrote(&self.writes, &format!("mark_ready {id}"));

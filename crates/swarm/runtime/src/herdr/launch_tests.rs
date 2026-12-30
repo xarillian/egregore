@@ -165,16 +165,27 @@ fn a_launch_is_refused_for_a_usage_limit_that_hc_or_the_terminal_reports() {
 }
 
 #[test]
-fn a_launch_waits_out_its_start_timeout_unless_the_terminal_both_errs_and_names_a_limit() {
+fn a_new_agent_that_does_not_start_is_an_error_with_its_last_state_and_leaves_no_terminal() -> Result<()> {
     // Setup
-    let other_error = r#"{"address":"t9","status":{"state":"error","msg":"no credentials"}}"#;
-    let limit_without_error = r#"{"address":"t9","status":{"state":"blocked","msg":"usage limit reached"}}"#;
+    let cases = [
+        ("error", "no credentials", "terminal fxbg failed to start: no credentials", "kill t9\nrm t9\n"),
+        ("blocked", "usage limit reached", "was last `blocked usage limit reached`", "kill fxbg\nrm fxbg\n"),
+    ];
 
-    // Execute
-    let outcomes = [launch("other-error", ":", other_error), launch("no-error", ":", limit_without_error)];
+    for (state, message, expected, removed) in cases {
+        let dir = launch_dir(state);
+        let terminal = format!(r#"{{"address":"t9","status":{{"state":"{state}","msg":"{message}"}}}}"#);
 
-    // Assert
-    assert_eq!(outcomes.map(|outcome| refusal_cause(&outcome)), [Some(RefusalCause::StartTimeout); 2]);
+        // Execute
+        let outcome = launch_in(&dir, ":", &terminal, |_| {});
+
+        // Assert
+        let closed = std::fs::read_to_string(dir.join("closed"))?;
+        std::fs::remove_dir_all(&dir)?;
+        assert!(outcome.as_ref().is_err_and(|err| err.to_string().contains(expected)), "{state}: {outcome:?}");
+        assert_eq!(closed, removed, "{state}");
+    }
+    Ok(())
 }
 
 /// Launches an agent that continues the session in `transcript`, and returns the outcome and what `hc` closed.
@@ -271,22 +282,12 @@ fn a_session_that_did_not_resume_names_the_last_line_its_terminal_shows() -> Res
 }
 
 #[test]
-fn only_a_failed_resume_closes_its_terminal() -> Result<()> {
-    // Setup
-    let dir = launch_dir("left-open");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("closed"), "")?;
-    let working = r#"{"address":"t9","status":"working"}"#;
-
+fn a_resumed_session_that_works_keeps_its_terminal() -> Result<()> {
     // Execute
-    let (resumed, after_resume) = resume("resumed", Some("{}"), ":", working)?;
-    let new_agent = launch_in(&dir, ":", r#"{"address":"t9","status":"idle"}"#, |_| {});
-    let after_launch = std::fs::read_to_string(dir.join("closed"))?;
-    std::fs::remove_dir_all(&dir)?;
+    let (outcome, closed) = resume("resumed", Some("{}"), ":", r#"{"address":"t9","status":"working"}"#)?;
 
     // Assert
-    assert!(matches!(&resumed, LaunchOutcome::Launched { .. }), "{resumed:?}");
-    assert_eq!(refusal_cause(&new_agent), Some(RefusalCause::StartTimeout));
-    assert_eq!([after_resume, after_launch], ["", ""]);
+    assert!(matches!(&outcome, LaunchOutcome::Launched { .. }), "{outcome:?}");
+    assert_eq!(closed, "");
     Ok(())
 }
