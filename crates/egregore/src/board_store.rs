@@ -167,11 +167,11 @@ fn mention_in(store: &DiviningStore, event: &ThreadEvent) -> Result<Option<Menti
     }))
 }
 
-/// Says who may reply, because the board refuses a servitor's reply on a thread it did not start.
+/// Says when a servitor may reply, because the board refuses its reply on a thread that it did not start.
 fn mention_text(thread: &ThreadId, reply: &Message) -> String {
     format!(
-        "{} ({}) mentioned you on thread {thread}:\n\n{}\n\nThe aeon and the agent that started the thread can reply with \
-         `egregore divine reply {thread} <text>`.",
+        "{} ({}) mentioned you on thread {thread}:\n\n{}\n\nTo reply, run `egregore divine reply {thread} <text>`. A servitor \
+         can reply only on a thread that it started.",
         reply.author_id,
         reply.author_role.as_str(),
         reply.body
@@ -904,7 +904,8 @@ mod tests {
         assert_eq!((&*mention.board, mention.parent_ref.as_deref()), ("general", Some("acme/app#12")));
         let text = &mention.letter.text;
         assert!(
-            text.contains("@aeon and @issue-528, look") && text.contains("the agent that started the thread"),
+            text.contains("@aeon and @issue-528, look")
+                && text.contains("A servitor can reply only on a thread that it started."),
             "{text}"
         );
     }

@@ -12,13 +12,14 @@ mod swarm;
 
 pub use divining::{
     rpc_ack_events, rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_hold, rpc_latest_spec,
-    rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_remove_reaction,
-    rpc_remove_reminder, rpc_reply, rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_send_again,
-    rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since, rpc_undo, rpc_waiting_answers,
+    rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_react_to_work, rpc_record_engagement,
+    rpc_remove_reaction, rpc_remove_reminder, rpc_remove_work_reaction, rpc_reply, rpc_revise_spec, rpc_save_spec,
+    rpc_search_threads, rpc_send_again, rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since,
+    rpc_undo, rpc_undo_work_reaction, rpc_waiting_answers,
 };
 pub use factory::{
     rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_mention_names, rpc_merged_pull_requests,
-    rpc_usage, rpc_work, rpc_work_item,
+    rpc_usage, rpc_work, rpc_work_for_operator, rpc_work_item,
 };
 pub use keys::{rpc_key_page, rpc_remove_key, rpc_save_key, rpc_skip_unlock, rpc_undo_key, rpc_unlock};
 pub use swarm::{
@@ -39,8 +40,9 @@ pub use egregore_contracts::keys::{
 };
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{
-    MentionKind, MentionName, MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition,
-    WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
+    Dismissal, LinesChanged, MentionKind, MentionName, MergedPullRequest, OperatorAsk, PullRequestHold, Step, WaitsOn,
+    WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkPullRequest,
+    WorkQuestion, WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec, WorkStepChange,
 };
 pub use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone,

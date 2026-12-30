@@ -5,15 +5,17 @@ use std::path::{Path, PathBuf};
 
 use capnp::capability::Rc;
 use egregore_contracts::factory_capnp as fc;
-use egregore_contracts::wire::work::{write_issue, write_item, write_mention_name, write_merged};
+use egregore_contracts::wire::work::{
+    write_issue, write_item, write_mention_name, write_merged, write_work_for_operator,
+};
 use egregore_contracts::wire::{list_len, write_list};
 use egregore_contracts::work::{
-    MentionKind, MentionName, MergedPullRequest, WorkAnswer, WorkChange, WorkItem, WorkQuestion, WorkSpec,
-    WorkStepChange,
+    Dismissal, MentionKind, MentionName, MergedPullRequest, WorkAnswer, WorkChange, WorkForOperator, WorkItem,
+    WorkQuestion, WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec, WorkStepChange,
 };
 use egregore_contracts::{AEON_TERMINAL_NAME, Error, Result, SpecReview};
-use egregore_divining_domain::{Question, SpecRecord};
-use egregore_divining_server::StoreHandle;
+use egregore_divining_domain::{Question, SpecRecord, WorkReaction};
+use egregore_divining_server::{StoreHandle, now_ms};
 use egregore_factory_ledger::StateReader;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::persistent::ArchonConfig;
@@ -102,10 +104,47 @@ impl fc::work_viewer::Server for WorkViewerServer {
         write_list(results.get().init_names(list_len(names.len())), &names, write_mention_name);
         Ok(())
     }
+
+    async fn for_operator(
+        self: Rc<Self>,
+        _params: fc::work_viewer::ForOperatorParams,
+        mut results: fc::work_viewer::ForOperatorResults,
+    ) -> capnp::Result<()> {
+        let mut work = self.sources.registry.for_operator().ok_or_else(not_read)?;
+        if work.is_empty() {
+            results.get().init_work(0);
+            return Ok(());
+        }
+        let reactions = self.sources.divining.work_reactions().await?;
+        let now_ms = now_ms();
+        for item in &mut work {
+            item.reactions = reactions_to(item, &reactions, now_ms);
+        }
+        write_list(results.get().init_work(list_len(work.len())), &work, write_work_for_operator);
+        Ok(())
+    }
 }
 
 fn not_read() -> capnp::Error {
     capnp::Error::failed("the daemon has not read its projects yet".to_owned())
+}
+
+/// Returns the operator's reactions to `item` among `stored`, which is ordered from the oldest to the newest.
+fn reactions_to(item: &WorkForOperator, stored: &[WorkReaction], now_ms: u64) -> WorkReactions {
+    let to_item = || stored.iter().filter(|reaction| reaction.work == item.id);
+    let dismissed =
+        to_item().any(|reaction| reaction.kind == WorkReactionKind::Dismiss && reaction.revision == item.revision);
+    let newest = to_item().rev().find(|reaction| reaction.undo_until_ms > now_ms);
+    WorkReactions {
+        pinned: to_item().any(|reaction| reaction.kind == WorkReactionKind::Pin),
+        dismissal: if dismissed { Dismissal::Standing } else { Dismissal::None },
+        undo: newest.map(|reaction| WorkReactionUndo {
+            id: reaction.id,
+            kind: reaction.kind,
+            undo_until_ms: reaction.undo_until_ms,
+            undo_ms: reaction.undo_ms,
+        }),
+    }
 }
 
 impl WorkSources {
@@ -210,11 +249,16 @@ fn work_change(Change { id, at, entry }: Change) -> WorkChange {
 mod tests {
     use egregore_factory_rules::config::ReviewRuns;
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
-    use egregore_client::{rpc_mention_names, rpc_merged_pull_requests, rpc_work, rpc_work_item};
+    use egregore_client::{
+        rpc_mention_names, rpc_merged_pull_requests, rpc_work, rpc_work_for_operator, rpc_work_item,
+    };
     use egregore_contracts::DaemonPollingState;
     use egregore_contracts::factory_capnp as fc;
-    use egregore_contracts::work::{MentionKind, Step, WaitsOn, WorkIssue, WorkStepChange};
+    use egregore_contracts::work::{
+        Dismissal, MentionKind, Step, WaitsOn, WorkIssue, WorkReactionKind, WorkReactions, WorkStepChange,
+    };
     use egregore_contracts::{SpecRuling, SpecVerdict};
     use egregore_divining_domain::{NewQuestion, NewSpec};
     use egregore_divining_server::StoreHandle;
@@ -230,12 +274,15 @@ mod tests {
     use egregore_factory_rules::daemon::world::{
         LedgerSnapshot, LintRequirement, Observed, PassOverlay, ProjectWorld, WorldDiff, WorldSnapshot, WorldView,
     };
+    use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
     use egregore_factory_rules::labels::Priority;
     use egregore_factory_rules::ports::{
-        ChangeEntry, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId, Stage,
-        StateStore as _, StepObservation,
+        Approval, ChangeEntry, ClosedObservation, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestEnding,
+        PullRequestObservation, PullRequestOrigin, RepoId, Stage, StateStore as _, StatusSource, StatusVerdict,
+        StepObservation,
     };
     use egregore_factory_workflows::daemon::ProjectHandle;
+    use egregore_factory_workflows::operator_work::VerdictSource;
     use egregore_factory_workflows::work_registry::WorkRegistry;
     use egregore_ipc::rpc::connect_uds;
     use egregore_swarm_core::InMemorySwarmState;
@@ -246,8 +293,20 @@ mod tests {
     use crate::live_machine::Live;
     use crate::usage_viewer::{UsageSources, usage_viewer_client};
 
-    /// Publishes `acme/app` with the one queued issue `#4`.
-    fn publish(registry: &WorkRegistry, repo: &RepoId) {
+    struct Unlogged;
+
+    impl DaemonLog for Unlogged {
+        fn record(&self, _: &DaemonEvent<'_>) -> egregore_factory_rules::error::Result<()> {
+            Ok(())
+        }
+
+        fn local_time(&self, epoch_secs: u64) -> String {
+            epoch_secs.to_string()
+        }
+    }
+
+    /// Publishes `acme/app` with the one queued issue `#4` and pull request `#9`, which review triage held at `head_sha`.
+    fn publish(registry: &WorkRegistry, repo: &RepoId, head_sha: &str) {
         let forge = GitHubAdapter::new(repo.clone(), "token");
         let project = ProjectHandle {
             repo: repo.clone(),
@@ -257,7 +316,7 @@ mod tests {
             forge: &forge,
         };
         let snapshot = WorldSnapshot {
-            projects: vec![listing(repo)],
+            projects: vec![ProjectWorld { open_prs: Observed::Fresh(vec![held(head_sha)]), ..listing(repo) }],
             terminals: Vec::new(),
             current_hour: 14,
             now_epoch_secs: 100,
@@ -271,7 +330,33 @@ mod tests {
             overlay: &PassOverlay::default(),
         };
         let states = work_states(&view, &forecast_dispatch(&view));
-        registry.publish((&view, &states), &[project], None);
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let verdicts = VerdictSource { ledger: &ledger, log: &Unlogged };
+        registry.publish((&view, &states), &[project], None, verdicts).expect("published");
+    }
+
+    fn held(head_sha: &str) -> OpenPullRequest {
+        OpenPullRequest {
+            lints: None,
+            number: 9,
+            title: "Load the plugins".to_owned(),
+            head_sha: head_sha.to_owned(),
+            head_ref: "plugins".to_owned(),
+            base_ref: "main".to_owned(),
+            labels: Vec::new(),
+            ci: HeadCi::Passed,
+            review_triage: Some(StatusVerdict {
+                state: "failure".to_owned(),
+                description: "Classifier held diff".to_owned(),
+                source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
+            }),
+            body: String::new(),
+            label_actors: Vec::new(),
+            mergeable: Mergeability::Clean,
+            approval: Approval::None,
+            origin: PullRequestOrigin::SameRepository,
+            unresolved_threads: false,
+        }
     }
 
     fn listing(repo: &RepoId) -> ProjectWorld {
@@ -430,7 +515,7 @@ mod tests {
                 let unread = rpc_work(&service).await;
                 let names = rpc_mention_names(&service).await.expect("mention names");
                 let merged = rpc_merged_pull_requests(&service, 10).await.expect("merged");
-                publish(&registry, &repo);
+                publish(&registry, &repo, "abc");
                 let polling = rpc_work(&service).await.expect("work");
                 state.set_polling_state(DaemonPollingState::Paused).expect("pause");
                 let paused = rpc_work(&service).await.expect("work");
@@ -467,5 +552,76 @@ mod tests {
         let moved = |step, at, waited_on| WorkStepChange { step, at, waited_on };
         assert_eq!(item.steps, [moved(Step::Queued, 30, None), moved(Step::Spec, 35, Some(WaitsOn::Egregore))]);
         assert_eq!(unknown, None);
+    }
+
+    /// Returns the operator's reactions to the one item that `service` lists.
+    async fn reactions(service: &fc::factory_service::Client) -> WorkReactions {
+        let listed = rpc_work_for_operator(service).await.expect("work for the operator");
+        assert_eq!(listed.iter().map(|work| &*work.id).collect::<Vec<_>>(), ["pull_request:acme/app#9"]);
+        listed[0].reactions
+    }
+
+    #[tokio::test]
+    async fn work_for_the_operator_waits_for_the_first_publication_and_carries_the_pins_dismissals_and_newest_undo() {
+        // Setup
+        let dir = temp_socket_dir("work-for-operator");
+        let (socket, db_path) = (dir.join("factory.sock"), dir.join("egregore.db"));
+        let registry = WorkRegistry::new();
+        let state = InMemorySwarmState::new();
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let hour = Duration::from_secs(3_600);
+
+        // Execute
+        let (unread, untouched, dismissed, reacted, pushed) = LocalSet::new()
+            .run_until(async {
+                let divining = StoreHandle::spawn(DiviningStore::open(&db_path).expect("board"));
+                let react = |kind, undo_time| {
+                    divining.react_to_work("pull_request:acme/app#9".to_owned(), "abc".to_owned(), kind, undo_time)
+                };
+                let sources = WorkSources {
+                    registry: registry.clone(),
+                    state: state.clone(),
+                    divining: divining.clone(),
+                    db_path: db_path.clone(),
+                    config: Live::new(DaemonConfig::parse("").expect("machine config")),
+                    home: dir.clone(),
+                };
+                let usage = usage_viewer_client(UsageSources {
+                    config: Live::new(DaemonConfig::parse("").expect("machine config")),
+                    state: state.clone(),
+                    output: Live::new(Vec::new()),
+                });
+                let viewers = CallerViewers { work: work_viewer_client(sources), usage };
+                let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
+                let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
+                let unread = rpc_work_for_operator(&service).await;
+                publish(&registry, &repo, "abc");
+                let untouched = reactions(&service).await;
+                react(WorkReactionKind::Dismiss, hour).await.expect("dismiss");
+                let dismissed = reactions(&service).await;
+                react(WorkReactionKind::Pin, hour).await.expect("pin");
+                react(WorkReactionKind::Dismiss, Duration::ZERO).await.expect("dismiss without undo time");
+                let reacted = reactions(&service).await;
+                publish(&registry, &repo, "def");
+                let pushed = reactions(&service).await;
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                (unread, untouched, dismissed, reacted, pushed)
+            })
+            .await;
+
+        // Assert
+        let unread = unread.expect_err("nothing is published").to_string();
+        assert!(unread.contains("the daemon has not read its projects yet"), "{unread}");
+        assert_eq!(untouched, WorkReactions::default());
+        assert_eq!((dismissed.pinned, dismissed.dismissal), (false, Dismissal::Standing));
+        let undo = reacted.undo.expect("the pin can be undone");
+        assert_eq!((undo.kind, undo.undo_ms), (WorkReactionKind::Pin, 3_600_000));
+        let expected = WorkReactions { pinned: true, dismissal: Dismissal::Standing, undo: Some(undo) };
+        assert_eq!(reacted, expected);
+        let pushed_expected = WorkReactions { dismissal: Dismissal::None, undo: Some(undo), ..expected };
+        assert_eq!(pushed, pushed_expected);
     }
 }
