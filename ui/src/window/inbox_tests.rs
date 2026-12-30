@@ -485,7 +485,8 @@ fn inbox_next_question(cx: &mut gpui::TestAppContext) {
     // Setup
     let files = vec![("att-a", file_request()), ("att-b", file_request())];
     let (_view, daemon, cx) = open_inbox(cx, vec![FakeThread::attaching("both", "Two files", files)]);
-    once_current(cx, "both");
+    // The page answers no key before it draws the question, which it reads after the list.
+    once_drawn(cx, "here-att-a-0");
 
     // Execute
     cx.simulate_keystrokes("y");
