@@ -225,14 +225,30 @@ struct WorkForOperator {
   undo @13 :WorkReactionUndo;
 }
 
+enum MentionKind {
+  aeon @0;
+  agent @1;
+  archon @2;
+}
+
+# A name the operator can type after `@` in a reply.
+struct MentionName {
+  name @0 :Text;
+  kind @1 :MentionKind;
+  about @2 :Text;
+  hasProject @3 :Bool;
+  project @4 :Text;
+}
+
 # The issues in the queue and in progress, as the daemon last read them, what it saw merge, the newest first, and what
 # waits for the operator. `work`, `item`, and `forOperator` fail until it has read its projects.
 interface WorkViewer {
   work @0 () -> (issues :List(WorkIssue));
   item @1 (id :Text) -> (item :WorkItem, found :Bool);
   merged @2 (limit :UInt32) -> (pullRequests :List(MergedPullRequest));
+  mentionNames @3 () -> (names :List(MentionName));
   # Held pull requests, then under-specified issues, with the dismissed ones.
-  forOperator @3 () -> (work :List(WorkForOperator));
+  forOperator @4 () -> (work :List(WorkForOperator));
 }
 
 # Runs the issue commands of one servitor. `issue` is the identifier as the servitor typed it, and each result carries

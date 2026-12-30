@@ -186,7 +186,9 @@ export function issuePages(issues) {
 
 const CODE = /(^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S]))|(`+)(?!`)[\s\S]*?[^`]\3(?!`))/m;
 const LINK = /!?\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])|<[^>\s]+>|https?:\/\/\S+/;
-const PARTS = new RegExp(`${CODE.source}|${LINK.source}|(?<![\\w/&#])#\\d+\\b`, "gm");
+// Code and links, which keep the text that they quote.
+export const QUOTED = new RegExp(`${CODE.source}|${LINK.source}`);
+const PARTS = new RegExp(`${QUOTED.source}|(?<![\\w/&#])#\\d+\\b`, "gm");
 
 // Links each issue number that has a page. Code and links stay as they are.
 export function linkIssues(markdown, pages) {

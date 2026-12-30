@@ -8,6 +8,7 @@ mod daemon_pass;
 mod factory_status;
 mod issue_questions;
 mod lints;
+mod mentions;
 mod operator_work;
 mod published;
 mod review_triage;

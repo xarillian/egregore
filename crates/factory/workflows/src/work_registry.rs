@@ -4,9 +4,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use egregore_contracts::graph::{GraphNode, NodeMembership};
-use egregore_contracts::work::{WorkAgent, WorkCondition, WorkForOperator, WorkIssue, WorkPullRequest};
+use egregore_contracts::work::{
+    MentionKind, MentionName, WorkAgent, WorkCondition, WorkForOperator, WorkIssue, WorkPullRequest,
+};
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::daemon::QueuedIssue;
+use egregore_factory_rules::daemon::mentions::{MentionedWork, mentionable_work};
 use egregore_factory_rules::daemon::work_state::{WorkState, issue_of_agent};
 use egregore_factory_rules::daemon::world::{HARNESS_LABEL, MODEL_LABEL, ProjectWorld, STAGE_LABEL, WorldView};
 use egregore_factory_rules::error::Result;
@@ -31,6 +34,8 @@ type Published = BTreeMap<RepoId, PublishedProject>;
 struct PublishedProject {
     issues: Vec<PublishedIssue>,
     for_operator: OperatorWork,
+    /// The names of the agents that work on a pull request of no issue.
+    pull_request_agents: Vec<MentionName>,
 }
 
 /// One issue, with the conditions it has in each polling state. A pause or a resume therefore shows at the next read,
@@ -45,6 +50,8 @@ struct PublishedIssue {
     standby: Vec<WorkCondition>,
     pull_request: Option<WorkPullRequest>,
     agents: Vec<WorkAgent>,
+    /// The name that reaches the agent on the issue, while one works on it.
+    mention: Option<MentionName>,
     rank: Rank,
 }
 
@@ -85,11 +92,19 @@ impl WorkRegistry {
     /// `None` before the first publication.
     #[must_use]
     pub fn issues(&self, polling: DaemonPollingState) -> Option<Vec<WorkIssue>> {
-        self.read(|published| {
-            let mut issues: Vec<&PublishedIssue> = published.values().flat_map(|project| &project.issues).collect();
-            issues.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.summary.id.cmp(&b.summary.id)));
-            issues.into_iter().map(|issue| issue.issue(polling)).collect()
-        })
+        self.read(|published| in_dispatch_order(published).into_iter().map(|issue| issue.issue(polling)).collect())
+    }
+
+    /// Returns the name of each agent that a mention reaches: those on issues in dispatch order, then those on pull
+    /// requests of no issue. Returns none before the first publication.
+    #[must_use]
+    pub fn mentionable_agents(&self) -> Vec<MentionName> {
+        let names = self.read(|published| {
+            let on_issues = in_dispatch_order(published).into_iter().filter_map(|issue| issue.mention.clone());
+            let on_pull_requests = published.values().flat_map(|project| project.pull_request_agents.iter().cloned());
+            on_issues.chain(on_pull_requests).collect()
+        });
+        names.unwrap_or_default()
     }
 
     /// Returns the issue published under `id`, `Some(None)` when none is, and `None` before the first publication.
@@ -144,6 +159,7 @@ impl WorkRegistry {
         // one. It takes the write lock only to swap that in, so a client never waits for the build.
         let mut previous = self.read(Published::clone).unwrap_or_default();
         let mut agents = agents_by_issue(view);
+        let mentionable = mentionable_work(view);
         let mut next = Published::new();
         for handle in projects {
             let kept = previous.remove(&handle.repo).unwrap_or_default();
@@ -164,13 +180,22 @@ impl WorkRegistry {
                 kept: &kept.for_operator,
             };
             let for_operator = waiting.read()?;
-            let source = ProjectSource { handle, project, nodes: nodes.unwrap_or_default(), kept: &kept.issues };
+            let source = ProjectSource {
+                handle,
+                project,
+                nodes: nodes.unwrap_or_default(),
+                kept: &kept.issues,
+                mentionable: &mentionable,
+            };
             let issues = states
                 .iter()
                 .filter(|((repo, _), _)| *repo == handle.repo)
                 .map(|(key, state)| source.issue(&key.1, state, agents.remove(key).unwrap_or_default()))
                 .collect();
-            next.insert(handle.repo.clone(), PublishedProject { issues, for_operator });
+            next.insert(
+                handle.repo.clone(),
+                PublishedProject { issues, for_operator, pull_request_agents: source.pull_request_agents() },
+            );
         }
         *self.published.write().unwrap_or_else(PoisonError::into_inner) = Some(next);
         Ok(())
@@ -185,6 +210,8 @@ struct ProjectSource<'a> {
     nodes: &'a [GraphNode],
     /// The project's last publication.
     kept: &'a [PublishedIssue],
+    /// The work of every project's agents that a mention reaches.
+    mentionable: &'a [MentionedWork],
 }
 
 impl ProjectSource<'_> {
@@ -193,15 +220,29 @@ impl ProjectSource<'_> {
         let pull_request = state
             .pull_request
             .map(|number| WorkPullRequest { number, url: self.handle.forge.pull_request_url(number) });
+        let summary = self.summary(issue_id, listed, state);
+        let work = MentionedWork::Issue(self.handle.repo.clone(), issue_id.clone());
+        let title = summary.title.clone().unwrap_or_else(|| summary.issue.clone());
         PublishedIssue {
             issue_id: issue_id.clone(),
-            summary: self.summary(issue_id, listed, state),
+            mention: self.mentionable.contains(&work).then(|| agent_name(&work, title)),
+            summary,
             polling: conditions(state, DaemonPollingState::Polling),
             standby: conditions(state, DaemonPollingState::Paused),
             pull_request,
             agents,
             rank: rank(listed),
         }
+    }
+
+    fn pull_request_agents(&self) -> Vec<MentionName> {
+        let of_project = self.mentionable.iter().filter(|work| *work.repo() == self.handle.repo);
+        let named = of_project.filter_map(|work| {
+            let MentionedWork::PullRequest(_, number) = work else { return None };
+            let open = self.project.open_pull_request(*number);
+            Some(agent_name(work, open.map_or_else(|| format!("#{number}"), |pr| pr.title.clone())))
+        });
+        named.collect()
     }
 
     /// Returns the issue without its conditions. A tracker stops listing a merged issue, so its title and link also come
@@ -229,6 +270,16 @@ impl ProjectSource<'_> {
             url,
         }
     }
+}
+
+fn agent_name(work: &MentionedWork, about: String) -> MentionName {
+    MentionName { name: work.name(), kind: MentionKind::Agent, about, project: Some(work.repo().to_string()) }
+}
+
+fn in_dispatch_order(published: &Published) -> Vec<&PublishedIssue> {
+    let mut issues: Vec<&PublishedIssue> = published.values().flat_map(|project| &project.issues).collect();
+    issues.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.summary.id.cmp(&b.summary.id)));
+    issues
 }
 
 /// Returns the agents working on each issue.

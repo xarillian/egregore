@@ -249,6 +249,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
             Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))
         })
         .function("workForOperator", |_| Ok(to_host(&json!({ "running": true, "error": null, "work": [] }))))
+        .function("mentionNames", |_| Ok(to_host(&json!({ "running": true, "error": null, "names": [] }))))
         .function("setPageCount", |_| Ok(HostValue::Null))
         .function("setFloatClearance", |_| Ok(HostValue::Null))
         .function("pages", move |_| Ok(to_host(&pages)))

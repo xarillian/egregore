@@ -5,6 +5,7 @@ import {
   newestUndo, openAttachments, openCount, openText, pagesFor, placeWork, reasonList, remindedThreads, replacementOf, returnTime,
   sizeText, subjectOf, workText,
 } from "../defaults/mods/inbox/items.js";
+import { firstPick, markMentions, matching, projectOf, typedAt, withName } from "../defaults/mods/inbox/mentions.js";
 
 const thread = (id: string, more = {}) => ({
   id, unresolved_attachments: 1, dismissed_at: null, updated_at: 5, last_activity_at: 5, parent_ref: null, ...more,
@@ -311,4 +312,65 @@ test("undo takes the newest of the waiting answers and the reactions to work, an
   expect(newestUndo(answers, [reacted("work-1", 110)], 60)?.id).toBe("work-1");
   expect(newestUndo(answers, [reacted("work-1", 110)], 105)?.id).toBe("work-1");
   expect(newestUndo([waiting("one", "a", { state: "not_applied" })], [reacted("work-1", 50)], 60)).toBe(null);
+});
+
+const names = [
+  { name: "aeon", kind: "aeon", about: "Watches every agent", project: null },
+  { name: "issue-12", kind: "agent", about: "Store the tags", project: "acme/web" },
+  { name: "issue-12", kind: "agent", about: "Update oneironautics", project: "acme/app" },
+  { name: "fuzzing", kind: "archon", about: "No prompt yet", project: null },
+];
+
+test("the list opens for an @ at the start of a word, with what is typed up to the caret", () => {
+  expect(["@", "ask @oneir", "a\n@pr-7"].map((text) => typedAt(text, text.length))).toEqual(["", "oneir", "pr-7"]);
+  expect(typedAt("ask @oneir", 7)).toBe("on");
+  expect(["ask", "ops@example", "@aeon ", "@a.b"].map((text) => typedAt(text, text.length))).toEqual([null, null, null, null]);
+});
+
+test("the list finds a name by what it is about, and shows the agent of the thread's project when two share a name", () => {
+  const listed = (typed: string, project: string | null) => matching(names, typed, project).map(({ about }) => about);
+
+  expect(listed("", "acme/app")).toEqual(["Watches every agent", "Update oneironautics", "No prompt yet"]);
+  expect(listed("ISSUE", null)).toEqual(["Store the tags"]);
+  expect(listed("oneir", "acme/app")).toEqual(["Update oneironautics"]);
+  expect(listed("nobody", null)).toEqual([]);
+});
+
+test("a whole name is picked before a longer one, and none is picked for work that is not listed", () => {
+  const agents = ["issue-52", "issue-5", "pr-12"].map((name) => ({ name, kind: "agent", about: "On issue-5", project: null }));
+  const picked = (typed: string) => {
+    const rows = matching(agents, typed, null);
+    return rows[firstPick(rows, typed)]?.name;
+  };
+
+  expect(["issue-5", "issue-52", "issue-", "pr-1", "5"].map(picked)).toEqual(["issue-5", "issue-52", "issue-52", undefined, "issue-52"]);
+});
+
+test("a thread's project is that of its issue, or else the one whose board holds it", () => {
+  const on = (board: string) => ({ ...thread("one"), board });
+
+  expect(projectOf(on("acme-app"), { project: "acme/web", issue: "#3" }, names)).toBe("acme/web");
+  expect(projectOf(on("acme-app"), null, names)).toBe("acme/app");
+  expect(projectOf(on("general"), null, names)).toBeNull();
+});
+
+test("a chosen name replaces what is typed and leaves one space before the rest", () => {
+  expect(withName("ask @oneir", 10, "issue-12")).toEqual({ text: "ask @issue-12 ", caret: 14 });
+  expect(withName("ask @on  about it", 7, "aeon")).toEqual({ text: "ask @aeon about it", caret: 10 });
+  expect(withName("@issue-528 go on", 8, "issue-528")).toEqual({ text: "@issue-528 go on", caret: 11 });
+});
+
+test("a mention of an agent is marked where the drawn Markdown has it, and other names, code, and links are not", () => {
+  const marked = (text: string) => {
+    const { text: drawn, ranges } = markMentions(text, names);
+    return { drawn, marks: ranges.map(({ start, end }) => drawn.slice(start, end)) };
+  };
+
+  expect(marked("@aeon and (@issue-OPS-7), @fuzzing: see **@pr-7**")).toEqual({
+    drawn: "__@aeon__ and (__@issue-OPS-7__), __@fuzzing__: see **__@pr-7__**",
+    marks: ["__@aeon__", "__@issue-OPS-7__", "__@fuzzing__", "__@pr-7__"],
+  });
+  for (const plain of ["@release", "ops@aeon", "`@aeon`", "```\n@aeon\n```", "[@aeon](https://a.example)", "@issue-", "@aeon-2"]) {
+    expect(marked(plain)).toEqual({ drawn: plain, marks: [] });
+  }
 });

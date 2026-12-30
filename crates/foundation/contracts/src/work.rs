@@ -313,9 +313,52 @@ pub struct WorkReactionUndo {
     pub undo_ms: u64,
 }
 
+/// Who hears a mention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MentionKind {
+    Aeon,
+    /// The agent that works on an issue or a pull request.
+    Agent,
+    Archon,
+}
+
+impl MentionKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Aeon => "aeon",
+            Self::Agent => "agent",
+            Self::Archon => "archon",
+        }
+    }
+}
+
+/// A name the operator can type after `@` in a reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionName {
+    pub name: String,
+    pub kind: MentionKind,
+    /// What the one who hears it does, such as the title of the agent's issue.
+    pub about: String,
+    /// The `owner/repo` the agent works in. An aeon or an archon has none.
+    pub project: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Step, WaitsOn};
+    use super::{MentionKind, Step, WaitsOn};
+
+    #[test]
+    fn each_kind_of_name_has_the_word_that_a_mod_reads() {
+        // Setup
+        let kinds = [MentionKind::Aeon, MentionKind::Agent, MentionKind::Archon];
+
+        // Execute
+        let words = kinds.map(MentionKind::as_str);
+
+        // Assert
+        assert_eq!(words, ["aeon", "agent", "archon"]);
+    }
 
     #[test]
     fn each_step_shows_in_the_words_that_status_prints_and_the_ledger_stores_and_parses_back() {

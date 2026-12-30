@@ -49,6 +49,7 @@ The daemon decides who owns a pull request from its repository and head branch, 
 
 A failed CI run, a review triage verdict, a change that review triage sent back, a comment, a conflict, a branch update, and a change under a [[Stacked pull requests|stacked pull request]] each become one item in the archon's mailbox. The item wakes the archon after its `settle_secs`. The daemon starts or messages no servitor for the branch.
 
+- **Mentions:** a reply in which the operator [[Divining bridges#Mentions|mentions]] the pull request, such as `@pr-12`, becomes an item at once, even while other work is unfinished.
 - **One item at a time:** while the archon has an unfinished item on a pull request, other work on that pull request waits for a later pass.
 - **After a turn:** a completed turn closes its pull request items. If CI still fails on the head, the daemon queues the next repair, up to `[ci] max_repair_attempts`. A change that review triage sent back goes to the archon once per head, up to the same limit over all heads of the pull request. A failed turn keeps its items for the retry. When the retries run out, the items wake the archon again after `reoffer_after_secs`.
 - **Conflicts:** the daemon first writes the default branch's guarded files into the worktree, as [[Servitor sandbox#Merging the default branch]] describes. It waits while the archon is in a turn or attached. If the sandbox lacks a mount that the merge needs, the daemon stops the archon's idle process, and hands over the conflict on the next pass.
