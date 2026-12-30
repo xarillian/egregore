@@ -106,7 +106,7 @@ On GitLab and Linear, a move to `Ready` stands only when the maintainer made it.
 | Forgejo | `GET /repos/{owner}/{repo}/pulls/{number}/files`: the sum of `additions` and `deletions` of each file |
 | GitLab | `GET /projects/{id}/merge_requests/{iid}/diffs`, whose lines the adapter counts. GitLab leaves the lines of a collapsed or too large file out, and then the size is unknown |
 
-`under_specified_status` names the status that the [[graph|dependency graph]] gives an issue that triage sent back. `triage_feedback` reads the newest comment that sent an issue back, with who sent it. The daemon calls it on GitLab and Linear, where issue triage can run in CI and the machine then has no verdict. On GitHub and Forgejo it returns nothing.
+`under_specified_status` names the status that the [[graph|dependency graph]] gives an issue that triage sent back. `triage_feedback` reads the newest verdict that a comment on the issue states: that triage passed it, or who sent it back and why. It reads only comments by the account that asks. The daemon calls it on GitLab and Linear, where issue triage can run in CI and the machine then has no verdict. `egregore triage issue` in CI therefore has to post with the account that the daemon uses. On GitHub and Forgejo it returns nothing.
 
 GitHub has no ready-move guard, because it has no `Ready` stage. Any issue in Todo can be triaged and picked up, whoever moved it there.
 

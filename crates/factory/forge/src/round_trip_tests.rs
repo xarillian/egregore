@@ -684,16 +684,21 @@ fn gitlab_gives_no_size_when_it_leaves_a_file_out_of_the_diff() {
 }
 
 #[test]
-fn gitlab_reads_the_marked_note_back_as_what_issue_triage_said_when_it_last_edited_it() {
+fn gitlab_reads_the_marked_note_of_its_own_account_back_as_what_issue_triage_said_when_it_last_edited_it() {
     // Setup
-    let server = serving(&[(
-        "/api/v4/projects/acme%2Fapp/issues/7/notes",
-        r#"[{"id":1,"body":"Issue triage was here:\n\n- not this","system":false,"author":{"username":"dev"},
-             "created_at":"2026-12-12T01:00:00Z"},
-            {"id":2,"body":"<!-- egregore:triage-feedback -->\nIssue triage sent this back:\n\n- No criteria",
-             "system":false,"author":{"username":"egregore"},
-             "created_at":"2026-12-12T01:00:00Z","updated_at":"2026-12-13T01:00:00Z"}]"#,
-    )]);
+    let server = serving(&[
+        ("/api/v4/user", r#"{"username":"egregore"}"#),
+        (
+            "/api/v4/projects/acme%2Fapp/issues/7/notes",
+            r#"[{"id":1,"body":"Issue triage was here:\n\n- not this","system":false,"author":{"username":"dev"},
+                 "created_at":"2026-12-12T01:00:00Z"},
+                {"id":2,"body":"<!-- egregore:triage-feedback -->\nIssue triage sent this back:\n\n- No criteria",
+                 "system":false,"author":{"username":"egregore"},
+                 "created_at":"2026-12-12T01:00:00Z","updated_at":"2026-12-13T01:00:00Z"},
+                {"id":3,"body":"<!-- egregore:triage-feedback -->\nIssue triage sent this back:\n\n- Too long",
+                 "system":false,"author":{"username":"dev"},"created_at":"2026-12-14T01:00:00Z"}]"#,
+        ),
+    ]);
     let gitlab = GitLabAdapter::with_api_base(repo(), format!("{}/api/v4", server.base_url()), "tok");
 
     // Execute
@@ -793,16 +798,24 @@ fn linear(server: &MockHttpServer) -> LinearAdapter {
     LinearAdapter::with_graphql_url(LinearAuth::ApiKey("key".to_owned()), server.base_url(), states)
 }
 
+/// Returns a comment on Linear by the account that reads it.
+fn own_comment(body: &str, created_at: &str) -> serde_json::Value {
+    comment_by(&serde_json::json!({ "name": "egregore", "app": true, "isMe": true }), body, created_at)
+}
+
+fn comment_by(user: &serde_json::Value, body: &str, created_at: &str) -> serde_json::Value {
+    serde_json::json!({ "body": body, "createdAt": created_at, "user": user })
+}
+
 #[test]
 fn linear_reads_the_newest_comment_that_sent_the_issue_back() {
     // Setup
-    let comment = |body: &str, created_at: &str| serde_json::json!({ "body": body, "createdAt": created_at });
     let sent_back = |reason: &str| format!("Issue triage moved this issue back to Backlog:\n\n* {reason}\n\nFix it.");
     let server = linear_with(&serde_json::json!([
-        comment(&sent_back("Too long"), "2026-12-11T01:00:00Z"),
-        comment(&sent_back("Two features"), "2026-12-13T01:00:00Z"),
-        comment(&sent_back("No criteria"), "2026-12-12T01:00:00Z"),
-        comment("I split it.", "2026-12-14T01:00:00Z"),
+        own_comment(&sent_back("Too long"), "2026-12-11T01:00:00Z"),
+        own_comment(&sent_back("Two features"), "2026-12-13T01:00:00Z"),
+        own_comment(&sent_back("No criteria"), "2026-12-12T01:00:00Z"),
+        own_comment("I split it.", "2026-12-14T01:00:00Z"),
     ]));
 
     // Execute
@@ -820,10 +833,9 @@ fn linear_reads_the_newest_comment_that_sent_the_issue_back() {
 #[test]
 fn linear_reads_a_pass_as_the_last_verdict_on_an_issue_that_was_sent_back_before() {
     // Setup
-    let comment = |body: &str, created_at: &str| serde_json::json!({ "body": body, "createdAt": created_at });
     let server = linear_with(&serde_json::json!([
-        comment("Issue triage passed this issue.", "2026-12-13T01:00:00Z"),
-        comment("Issue triage moved this issue back to Backlog:\n\n* No criteria", "2026-12-12T01:00:00Z"),
+        own_comment("Issue triage passed this issue.", "2026-12-13T01:00:00Z"),
+        own_comment("Issue triage moved this issue back to Backlog:\n\n* No criteria", "2026-12-12T01:00:00Z"),
     ]));
 
     // Execute
@@ -831,6 +843,29 @@ fn linear_reads_a_pass_as_the_last_verdict_on_an_issue_that_was_sent_back_before
 
     // Assert
     assert_eq!(feedback, Some(TriageFeedback { verdict: FeedbackVerdict::Passed, at: 1_797_123_600 }));
+}
+
+#[test]
+fn linear_reads_a_verdict_only_from_a_comment_of_its_own_account() {
+    // Setup
+    let accounts = [
+        serde_json::json!({ "name": "dev", "app": false, "isMe": false }),
+        serde_json::json!({ "name": "sync", "app": true, "isMe": false }),
+        serde_json::Value::Null,
+    ];
+    let sent_back = "Issue triage moved this issue back to Backlog:\n\n* No criteria";
+    let mut comments = accounts.map(|user| comment_by(&user, sent_back, "2026-12-14T01:00:00Z")).to_vec();
+    let without_own = linear_with(&comments.clone().into());
+    comments.push(own_comment("Issue triage passed this issue.", "2026-12-13T01:00:00Z"));
+    let with_own = linear_with(&comments.into());
+
+    // Execute
+    let issue = IssueId::Linear("OPS-7".to_owned());
+    let read = [without_own, with_own].map(|server| linear(&server).triage_feedback(&issue).expect("feedback"));
+
+    // Assert
+    let passed = TriageFeedback { verdict: FeedbackVerdict::Passed, at: 1_797_123_600 };
+    assert_eq!(read, [None, Some(passed)]);
 }
 
 #[test]
@@ -862,6 +897,7 @@ fn linear_moves_an_issue_that_triage_sent_back_to_its_not_ready_state_and_commen
 fn gitlab_edits_the_marked_note_when_triage_sends_the_issue_back_again() {
     // Setup
     let server = serving(&[
+        ("/api/v4/user", r#"{"username":"egregore"}"#),
         (
             "/api/v4/projects/acme%2Fapp/issues/7/notes",
             r#"[{"id":2,"body":"<!-- egregore:triage-feedback -->\nold","system":false,"author":{"username":"egregore"},
@@ -882,6 +918,31 @@ fn gitlab_edits_the_marked_note_when_triage_sends_the_issue_back_again() {
     let [note] = written.as_slice() else { panic!("one write, got {written:?}") };
     assert!(note.starts_with("PUT /api/v4/projects/acme%2Fapp/issues/7/notes/2 "), "{note}");
     assert!(note.contains("No criteria"), "{note}");
+}
+
+#[test]
+fn gitlab_posts_a_note_when_only_another_account_wrote_a_marked_one() {
+    // Setup
+    let server = serving(&[
+        ("/api/v4/user", r#"{"username":"egregore"}"#),
+        (
+            "/api/v4/projects/acme%2Fapp/issues/7/notes",
+            r#"[{"id":2,"body":"<!-- egregore:triage-feedback -->\nold","system":false,"author":{"username":"dev"},
+                 "created_at":"2026-12-12T01:00:00Z"}]"#,
+        ),
+    ]);
+    let gitlab = GitLabAdapter::with_api_base(repo(), format!("{}/api/v4", server.base_url()), "tok");
+    let reasons = ["No criteria".to_owned()];
+
+    // Execute
+    gitlab
+        .mark_not_ready(&IssueId::GitLab(7), SentBackBy::IssueTriage, &reasons, TriageOnFail::Comment)
+        .expect("sent back");
+
+    // Assert
+    let written = written(&server);
+    let [note] = written.as_slice() else { panic!("one write, got {written:?}") };
+    assert!(note.starts_with("POST /api/v4/projects/acme%2Fapp/issues/7/notes "), "{note}");
 }
 
 #[test]
