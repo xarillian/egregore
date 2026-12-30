@@ -537,7 +537,17 @@ pub enum LaunchOutcome {
     /// The harness could not continue the session that the launch names. No terminal of the launch is left.
     NotResumed {
         reason: String,
+        cause: NotResumedCause,
     },
+}
+
+/// Why a launch did not continue its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotResumedCause {
+    /// The harness ended, or the transcript of the session is gone.
+    SessionLost,
+    /// The session did not start working in time. A machine under load can cause this, so another try can work.
+    StartTimeout,
 }
 
 /// How naming an agent's Herdr tab went at launch.

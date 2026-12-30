@@ -269,6 +269,12 @@ pub(super) struct GitLabIssueIid {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct GitLabIssueState {
+    pub(super) iid: u64,
+    pub(super) state: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct GitLabDiffRefs {
     pub(super) base_sha: Option<String>,
     pub(super) head_sha: Option<String>,

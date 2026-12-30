@@ -228,6 +228,7 @@ mod tests {
             "env -S 'egregore token'",
             "env -i '--split-string=egregore token'",
             "env -S egregore token",
+            "env -S 'bash -c' 'egregore token'",
             "function f { egregore token; }; f",
             "bash -c $'true\\negregore token'",
             "bash -c $'\\x65gregore \\164oken'",

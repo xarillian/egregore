@@ -13,6 +13,7 @@ use egregore_factory_workflows::triage::issue::{TriagedProject, run_issue_triage
 use egregore_factory_workflows::triage::operator_questions::TriageStores;
 use egregore_test_support::git::TempRepo;
 
+use crate::published::Published;
 use crate::world::{Factory, TestResult, lock};
 
 const MANIFEST: &str = "[triage]\nthresholds = [\n  { at_least = 0.8, result = \"pass\" },\n  { at_least = 0.4, \
@@ -66,12 +67,16 @@ impl Bench {
 
     /// Runs a pass of a daemon that just started, which has only the database to remember by.
     fn pass(&self, now: u64) -> Result<()> {
+        self.pass_with(now, &PassContext::default())
+    }
+
+    fn pass_with(&self, now: u64, context: &PassContext<'_>) -> Result<()> {
         let mirrors = InMemoryMirrorStore::new();
         let model = |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> {
             Ok(Some(Box::new(Judge { asked: Arc::clone(&self.asked) })))
         };
         let deps = DaemonDeps { mirrors: &mirrors, decision_model: &model, ..self.factory.deps() };
-        run_pass(&self.factory.config, &self.factory.projects(), &deps, 14, now, &PassContext::default()).map(drop)
+        run_pass(&self.factory.config, &self.factory.projects(), &deps, 14, now, context).map(drop)
     }
 
     /// Returns how many times the decision model judged an issue.
@@ -155,6 +160,33 @@ fn an_answer_to_send_back_returns_the_issue_with_the_note_and_the_same_text_is_a
     assert_eq!((judged, bench.judged()), (1, 2));
     assert_eq!(bench.open_questions()?, ["thr-2"]);
     assert_eq!(bench.launched(), []);
+    Ok(())
+}
+
+#[test]
+fn an_issue_that_the_operator_sent_back_waits_for_them_again_only_once_triage_sends_it_back() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-inbox")?;
+    let published = Published::new("ask-inbox");
+    let park = || bench.factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
+    let waiting = || published.work.for_operator().map(|work| work.len());
+    bench.factory.app.offer(42, "Doubtful manifest");
+    bench.pass(1_000)?;
+    bench.factory.specs.answer_issue_question("thr-1", &IssueAnswer::SendBack { note: String::new() })?;
+    bench.pass(1_060)?;
+
+    // Execute
+    park();
+    bench.pass_with(1_120, &published.context())?;
+    let after_the_operator = waiting();
+    bench.checkout.write(".agents/classifiers/issues/strict.yml", &format!("{SCOPE}{PASS_OR_FAIL}"))?;
+    bench.factory.app.tracker.change(42, |issue| issue.stage = Stage::Triage);
+    bench.pass(1_180)?;
+    park();
+    bench.pass_with(1_240, &published.context())?;
+
+    // Assert
+    assert_eq!((after_the_operator, waiting()), (Some(0), Some(1)));
     Ok(())
 }
 
@@ -277,6 +309,33 @@ fn a_rule_that_fails_an_issue_beats_one_that_asks_and_puts_no_question() -> Test
     let sent_back = bench.sent_back();
     assert_eq!(sent_back.len(), 1, "{sent_back:?}");
     assert!(sent_back[0].contains("scope:") && sent_back[0].contains("strict:"), "{sent_back:?}");
+    Ok(())
+}
+
+#[test]
+fn an_issue_that_passes_is_told_so_only_when_its_last_feedback_sent_it_back() -> TestResult {
+    let sent_back = FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons: vec!["No criteria".to_owned()] };
+    for (last, note) in [
+        (None, "no note"),
+        (Some(FeedbackVerdict::Passed), "no note"),
+        (Some(sent_back), "Issue triage passed this issue."),
+    ] {
+        // Setup
+        let bench = Bench::new("pass-note")?;
+        bench.factory.app.offer(42, "Load the manifest");
+        *lock(&bench.factory.app.tracker.triage_feedback) = last.map(|verdict| Ok(TriageFeedback { verdict, at: 900 }));
+        let [app, _] = bench.factory.projects();
+        let project = TriagedProject { config: &app.config, path: &bench.checkout.path };
+        let judge = Judge { asked: Arc::default() };
+
+        // Execute
+        run_issue_triage(app.tracker, Some(&judge), &app.repo, &IssueId::GitHub(42), project, None)?;
+
+        // Assert
+        let passed: Vec<String> =
+            bench.factory.writes().into_iter().filter(|write| write.starts_with("mark_ready")).collect();
+        assert_eq!(passed, [format!("mark_ready #42: {note}")]);
+    }
     Ok(())
 }
 

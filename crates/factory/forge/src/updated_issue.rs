@@ -32,11 +32,16 @@ impl UpdatedIssue {
 
     /// Returns the issue under the ID that `of_number` makes of its number.
     pub(crate) fn tracked(self, of_number: fn(u64) -> IssueId) -> Result<TrackedIssue> {
-        let state = if self.state.eq_ignore_ascii_case("closed") { IssueState::Closed } else { IssueState::Open };
+        let state = issue_state(&self.state);
         let times =
             IssueTimes { opened: &self.created_at, closed: self.closed_at.as_deref(), updated: &self.updated_at };
         times.tracked(of_number(self.number), self.title, state)
     }
+}
+
+/// Returns the state that GitHub, GitLab, or Forgejo spells `state`.
+pub(crate) const fn issue_state(state: &str) -> IssueState {
+    if state.eq_ignore_ascii_case("closed") { IssueState::Closed } else { IssueState::Open }
 }
 
 /// The times of an issue as its tracker wrote them.

@@ -63,12 +63,20 @@ impl StateStore for SqliteLedger {
         super::stalls::open_stalls(&self.conn)
     }
 
+    fn record_resume_timeout(&self, id: u64) -> Result<()> {
+        super::stalls::record_resume_timeout(&self.conn, id)
+    }
+
     fn record_resume_failure(&self, id: u64, reason: &str) -> Result<()> {
         super::stalls::record_resume_failure(&self.conn, id, reason)
     }
 
     fn record_stall_question(&self, id: u64, thread: &str) -> Result<()> {
         super::stalls::record_stall_question(&self.conn, id, thread)
+    }
+
+    fn record_sent_back(&self, id: u64) -> Result<()> {
+        super::stalls::record_sent_back(&self.conn, id)
     }
 
     fn end_stall(&self, id: u64, outcome: StallOutcome, at: u64) -> Result<()> {

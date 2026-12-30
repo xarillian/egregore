@@ -228,6 +228,39 @@ fn pane_commands(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn focusing_the_terminal_of_a_block_gives_it_the_keyboard_unless_a_dialog_is_open() {
+    in_own_process("block_terminal_focus");
+}
+
+#[gpui::test]
+fn block_terminal_focus(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("block_terminal_focus") {
+        return;
+    }
+    // Setup
+    let layout = json!({ "id": "root", "type": "row", "children": [
+        { "id": "tab", "type": "block", "content": { "tab": "active" } },
+        { "id": "shell", "type": "block", "content": { "terminal": "t9" } }
+    ] });
+    let (view, cx) = open_window(cx, "notes", "export default () => null;", layout);
+    let shell_gets_keys = |cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |this, window, cx| this.focus.clone().focus(window, cx));
+        script(&view, cx, "pane.focus", json!({ "terminal": "t9" }));
+        view.update_in(cx, |this, window, _| this.terms["shell"].focus.is_focused(window))
+    };
+
+    // Execute
+    let alone = shell_gets_keys(cx);
+    let dialog = json!({ "kind": "dialog", "mod": "notes" });
+    view.update_in(cx, |this, window, cx| this.open_overlay("dialog".into(), dialog, window, cx));
+    let behind_a_dialog = shell_gets_keys(cx);
+
+    // Assert
+    assert_eq!((alone, behind_a_dialog), (true, false));
+}
+
+#[test]
 fn a_new_tab_can_show_a_mod_without_taking_the_focus() {
     in_own_process("mod_tab_command");
 }

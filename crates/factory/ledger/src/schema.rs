@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS triage_verdicts (
     reasons_json TEXT NOT NULL,
     classifiers_json TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
+    sent_back_by TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
@@ -214,6 +215,7 @@ CREATE TABLE IF NOT EXISTS stalls (
     report TEXT NOT NULL,
     last_message TEXT,
     head_sha TEXT,
+    resume_timeouts INTEGER NOT NULL DEFAULT 0,
     resume_failure TEXT,
     thread TEXT,
     outcome TEXT,
@@ -346,6 +348,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
     ensure_column(conn, "verdict_handovers", "source", "TEXT NOT NULL DEFAULT 'forge'")?;
     ensure_column(conn, "triage_verdicts", "description", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "triage_verdicts", "sent_back_by", "TEXT")?;
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "daemon_state", "stopped", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "daemon_actions", "detail", "TEXT")?;
@@ -378,13 +381,14 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
     for column in ["fingerprint", "session_id", "transcript"] {
         ensure_column(&tx, "runs", column, "TEXT")?;
     }
+    ensure_column(&tx, "stalls", "resume_timeouts", "INTEGER NOT NULL DEFAULT 0")?;
     if has_legacy_runs {
         tx.execute_batch(COPY_LEGACY_RUNS_SQL).db()?;
     }
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
          VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0),
-                 ('ledger', 8, 0), ('ledger', 9, 0)",
+                 ('ledger', 8, 0), ('ledger', 9, 0), ('ledger', 10, 0)",
         [],
     )
     .db()?;

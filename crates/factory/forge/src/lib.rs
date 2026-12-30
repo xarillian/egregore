@@ -12,7 +12,7 @@ pub mod linear;
 mod updated_issue;
 
 #[cfg(test)]
-mod closed_issue_tests;
+mod issue_state_tests;
 #[cfg(test)]
 mod pickup_tests;
 #[cfg(test)]

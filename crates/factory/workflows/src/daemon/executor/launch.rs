@@ -114,9 +114,7 @@ impl Executor<'_> {
                     assemble_conflict_repair_prompt(conflict, worktree, signature)
                 })?
             }
-            LaunchIntent::Resume { stalled, .. }
-                if overlay.failed_resumes.values().any(|harness| *harness == stalled.run.harness) =>
-            {
+            LaunchIntent::Resume { stalled, .. } if overlay.harnesses_not_resuming.contains(&stalled.run.harness) => {
                 // A harness that hangs uses up its whole start timeout, so try it once in each pass.
                 return Ok(Applied::Deferred);
             }
@@ -154,7 +152,9 @@ impl Executor<'_> {
                 }
                 return self.cool_down(&spec.harness, &reason, overlay, summary);
             }
-            LaunchOutcome::NotResumed { reason } => return self.keep_from_resuming(launch, &reason, overlay),
+            LaunchOutcome::NotResumed { reason, cause } => {
+                return self.follow_failed_resume(launch, &reason, cause, overlay);
+            }
         };
 
         let started = self.deps.ledger.record_run_start(&launched_run(&spec, &terminal_address), self.now_epoch_secs);

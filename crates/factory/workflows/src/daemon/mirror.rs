@@ -32,7 +32,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment,
-    HeadCi, IssueId, Letter, Mention, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState,
+    HeadCi, IssueId, IssueState, Letter, Mention, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState,
     PullRequestBranchState, RecordedPullRequest, RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, Stage, StallAnswer,
     StalledRun, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
@@ -172,6 +172,14 @@ pub fn observe_world(
     let diff = WorldDiff::compute(&previous, &snapshot);
     let mut ledger = load_ledger_snapshot(&snapshot, deps, now_epoch_secs)?;
     let overlay = PassOverlay::default();
+    // Read before the mentions are addressed, since the answer decides which project's agent hears one.
+    if resources.includes(Resource::MentionedIssues) {
+        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let looked_up = read_after_ledger(&view, projects, &recorded, deps, policy, read_mentioned_issues)?;
+        for (world, looked_up) in snapshot.projects.iter_mut().zip(looked_up) {
+            world.mentioned_issues = looked_up;
+        }
+    }
     let addressed =
         mention_letters(&WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay });
     for (to, letter) in addressed {
@@ -197,13 +205,6 @@ pub fn observe_world(
         let since = read_after_ledger(&view, projects, &recorded, deps, policy, read_failing_since)?;
         for (world, since) in snapshot.projects.iter_mut().zip(since) {
             world.failing_since = since;
-        }
-    }
-    if resources.includes(Resource::MentionedIssues) {
-        let view = WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
-        let looked_up = read_after_ledger(&view, projects, &recorded, deps, policy, read_mentioned_issues)?;
-        for (world, looked_up) in snapshot.projects.iter_mut().zip(looked_up) {
-            world.mentioned_issues = looked_up;
         }
     }
     Ok(ObservedPass { snapshot, diff, ledger, previous })
@@ -362,7 +363,7 @@ fn read_failing_since(
     Observed::Fresh(since)
 }
 
-/// Reads whether each issue is closed that the operator mentioned and no agent works on.
+/// Reads the state of each issue whose mention waits for the tracker's answer.
 fn read_mentioned_issues(
     view: &WorldView<'_>,
     project: &ProjectHandle<'_>,
@@ -374,9 +375,11 @@ fn read_mentioned_issues(
     if mentioned.is_empty() {
         return Observed::Skipped;
     }
-    let looked_up = project.tracker.closed_issues_among(&mentioned).map(|closed| {
-        let state = |issue: &IssueId| {
-            if closed.contains(issue) { MentionedIssue::Closed } else { MentionedIssue::NotClosed }
+    let looked_up = project.tracker.issue_states_among(&mentioned).map(|states| {
+        let state = |issue: &IssueId| match states.get(issue) {
+            Some(IssueState::Closed) => MentionedIssue::Closed,
+            Some(IssueState::Open) => MentionedIssue::Open,
+            None => MentionedIssue::Unknown,
         };
         mentioned.iter().map(|issue| (issue.clone(), state(issue))).collect()
     });

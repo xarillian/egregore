@@ -6,14 +6,14 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
-    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
+    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueState,
     IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
 use super::types::*;
 use super::*;
-use crate::updated_issue::UpdatedIssue;
+use crate::updated_issue::{UpdatedIssue, issue_state};
 use egregore_contracts::time::rfc3339_utc;
 
 impl IssueTracker for GitHubAdapter {
@@ -247,17 +247,17 @@ impl IssueTracker for GitHubAdapter {
         Ok(passing)
     }
 
-    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
-        let mut closed = BTreeSet::new();
+    fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
+        let mut states = BTreeMap::new();
         for id in issues {
             let path = format!("{}/issues/{}", self.repo_path(), Self::require_github_number(id)?);
             // Read one issue at a time: a GraphQL query for several fails when GitHub does not know one of them.
             let issue: Option<RestIssueState> = self.rest_get_optional(&path)?;
-            if issue.is_some_and(|issue| issue.state == "closed" && issue.pull_request.is_none()) {
-                closed.insert(id.clone());
+            if let Some(issue) = issue.filter(|issue| issue.pull_request.is_none()) {
+                states.insert(id.clone(), issue_state(&issue.state));
             }
         }
-        Ok(closed)
+        Ok(states)
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
