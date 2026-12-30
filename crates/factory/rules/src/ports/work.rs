@@ -23,6 +23,16 @@ pub enum AgentWork {
 }
 
 impl AgentWork {
+    /// Returns the work of an agent at `stage` of `issue`. A repair agent has a pull request instead of an issue, so only
+    /// the spec stage differs from implementing.
+    #[must_use]
+    pub const fn at_stage(stage: AgentStage, issue: IssueId) -> Self {
+        match stage {
+            AgentStage::Spec => Self::Spec(issue),
+            AgentStage::Implement | AgentStage::Repair => Self::Implement(issue),
+        }
+    }
+
     /// Returns the stage of this work.
     #[must_use]
     pub const fn stage(&self) -> AgentStage {

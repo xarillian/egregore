@@ -1079,6 +1079,10 @@ impl HarnessLauncher for MockWaitLauncher {
         Ok(None)
     }
 
+    fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }

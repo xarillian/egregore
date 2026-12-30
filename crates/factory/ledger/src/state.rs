@@ -5,9 +5,11 @@ use rusqlite::{Connection, OptionalExtension as _, Params, Statement, Transactio
 
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, PullRequestEnding,
-    PullRequestObservation, RepoId, RunWork, StateStore, StepObservation, UsageLimitObservation, WaitObservation,
+    AgentObservation, AgentSession, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId,
+    PullRequestEnding, PullRequestObservation, RepoId, RunWork, StallOutcome, StallRecord, StalledRun, StateStore,
+    StepObservation, UsageLimitObservation, WaitObservation,
 };
 
 use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch, write_transaction};
@@ -25,7 +27,10 @@ impl StateStore for SqliteLedger {
         self.in_transaction(at, |writer| {
             for run in writer.open_runs()? {
                 match agents.iter().find(|agent| agent.terminal == run.terminal) {
-                    Some(agent) => writer.update_run(&run, agent)?,
+                    Some(agent) => {
+                        writer.identify_run(run.id, agent)?;
+                        writer.update_run(&run, agent)?;
+                    }
                     None => writer.end_gone_run(&run, finished)?,
                 }
             }
@@ -44,6 +49,30 @@ impl StateStore for SqliteLedger {
             ended.map_or(Ok(()), |run| writer.end_run(&run, outcome, None))
         })?;
         Ok(changes.into_iter().next())
+    }
+
+    fn run_session(&self, terminal: &str) -> Result<Option<AgentSession>> {
+        super::stalls::run_session(&self.conn, terminal)
+    }
+
+    fn record_stall(&self, terminal: &str, stall: &StallRecord, at: u64) -> Result<()> {
+        super::stalls::record_stall(&self.conn, terminal, stall, at)
+    }
+
+    fn open_stalls(&self) -> Result<Vec<StalledRun>> {
+        super::stalls::open_stalls(&self.conn)
+    }
+
+    fn record_resume_failure(&self, id: u64, reason: &str) -> Result<()> {
+        super::stalls::record_resume_failure(&self.conn, id, reason)
+    }
+
+    fn record_stall_question(&self, id: u64, thread: &str) -> Result<()> {
+        super::stalls::record_stall_question(&self.conn, id, thread)
+    }
+
+    fn end_stall(&self, id: u64, outcome: StallOutcome, at: u64) -> Result<()> {
+        super::stalls::end_stall(&self.conn, id, outcome, at)
     }
 
     fn open_run_terminals(&self) -> Result<Vec<String>> {
@@ -272,8 +301,9 @@ impl Writer<'_> {
         self.tx
             .execute(
                 "INSERT INTO runs (repo, issue, pull_request, stage, agent, terminal, harness, model, effort,
-                                   worktree, branch, state, status_message, started_at, state_since)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+                                   worktree, branch, state, status_message, started_at, state_since,
+                                   fingerprint, session_id, transcript)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?16, ?17)",
                 params![
                     agent.repo.to_string(),
                     issue,
@@ -288,7 +318,10 @@ impl Writer<'_> {
                     agent.branch,
                     agent.state,
                     agent.status_message,
-                    self.at_text
+                    self.at_text,
+                    agent.fingerprint.as_ref().map(Fingerprint::as_str),
+                    agent.session.as_ref().map(|session| &session.session_id),
+                    agent.session.as_ref().map(|session| session.transcript.display().to_string()),
                 ],
             )
             .db()?;
@@ -307,6 +340,23 @@ impl Writer<'_> {
                 format!("{} {model} {effort}", agent.harness).trim_end().to_owned()
             }),
         })
+    }
+
+    /// Fills in the fingerprint and the session of run `id` where the run has none, so that a session started later in
+    /// the terminal never takes the place of the agent's own.
+    fn identify_run(&self, id: i64, agent: &AgentObservation) -> Result<()> {
+        if let Some(fingerprint) = &agent.fingerprint {
+            let sql = "UPDATE runs SET fingerprint = ?2 WHERE id = ?1 AND fingerprint IS NULL";
+            self.tx.execute(sql, params![id, fingerprint.as_str()]).db()?;
+        }
+        let Some(session) = &agent.session else { return Ok(()) };
+        self.tx
+            .execute(
+                "UPDATE runs SET session_id = ?2, transcript = ?3 WHERE id = ?1 AND session_id IS NULL",
+                params![id, session.session_id, session.transcript.display().to_string()],
+            )
+            .db()?;
+        Ok(())
     }
 
     fn update_run(&mut self, run: &OpenRun, agent: &AgentObservation) -> Result<()> {
@@ -652,7 +702,7 @@ pub(crate) fn stored_issue(issue: &IssueId) -> String {
     issue.number().map_or_else(|| issue.to_string(), |number| number.to_string())
 }
 
-fn sql_to_id(id: i64) -> Result<u64> {
+pub(crate) fn sql_to_id(id: i64) -> Result<u64> {
     u64::try_from(id).map_err(|err| Error::Database(format!("row id out of range: {err}")))
 }
 

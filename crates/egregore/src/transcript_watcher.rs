@@ -52,7 +52,7 @@ impl<'a, G: StructuredLog> TranscriptWatcher<'a, G> {
     }
 
     fn read(&self, reader: &mut SessionReader, agent: &str, session: &ReportedSession) -> Result<()> {
-        let ReportedSession { harness, session_id, transcript } = session;
+        let ReportedSession { harness, session_id, transcript, .. } = session;
         let NewestEntry { at, read } = reader.newest_entry_at(*harness, transcript, session_id);
         if let Some(at) = at {
             self.state.record_entry(agent, session, at)?;
@@ -76,7 +76,8 @@ mod tests {
     use crate::logged_lines::Lines;
 
     fn session(session_id: &str, transcript: PathBuf) -> ReportedSession {
-        ReportedSession { harness: HarnessKind::Pi, session_id: session_id.to_owned(), transcript }
+        let session_id = session_id.to_owned();
+        ReportedSession { harness: HarnessKind::Pi, root_session_id: session_id.clone(), session_id, transcript }
     }
 
     #[test]

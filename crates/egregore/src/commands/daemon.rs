@@ -786,6 +786,10 @@ impl<L: egregore_contracts::HarnessLauncher> egregore_contracts::HarnessLauncher
         self.inner.finished_at(address)
     }
 
+    fn last_message(&self, session: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        self.inner.last_message(session)
+    }
+
     fn name_pending_tabs(
         &self,
         terminals: &[egregore_contracts::TerminalInfo],
@@ -1231,6 +1235,10 @@ mod tests {
             fn finished_at(&self, _: &str) -> Result<Option<u64>> {
                 Ok(Some(7))
             }
+            fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+                Ok(None)
+            }
+
             fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
                 Ok(vec![NamedTab { address: "t-inner".to_owned(), name: "tab-1".to_owned() }])
             }

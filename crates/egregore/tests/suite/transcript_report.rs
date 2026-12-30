@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 
 const HARNESSES: [&str; 3] = ["claude", "antigravity", "pi"];
 
-/// Sends on the harness, the session ID, and the transcript of each report.
-struct RecordingDesk(Sender<[String; 3]>);
+/// Sends on the harness, the session ID, the root session ID, and the transcript of each report.
+struct RecordingDesk(Sender<[String; 4]>);
 
 impl transcript_desk::Server for RecordingDesk {
     async fn report(
@@ -35,6 +35,7 @@ impl transcript_desk::Server for RecordingDesk {
         let report = [
             params.get_harness()?.to_string()?,
             params.get_session_id()?.to_string()?,
+            params.get_root_session_id()?.to_string()?,
             params.get_transcript()?.to_string()?,
         ];
         self.0.send(report).map_err(|err| capnp::Error::failed(err.to_string()))
@@ -96,8 +97,9 @@ fn start_and_secrets_report_the_session_of_every_harness_and_a_payload_without_a
     for output in outputs.iter().chain([&without_transcript]) {
         assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
     }
-    let expected: Vec<[&str; 3]> =
-        HARNESSES.iter().flat_map(|harness| [[*harness, "s1", "/logs/s1.jsonl"]; 2]).collect();
+    let roots = [("claude", "s1"), ("antigravity", "root"), ("pi", "s1")];
+    let expected: Vec<[&str; 4]> =
+        roots.iter().flat_map(|(harness, root)| [[*harness, "s1", *root, "/logs/s1.jsonl"]; 2]).collect();
     assert_eq!(reported.iter().collect::<Vec<_>>(), expected);
     drop(fs::remove_dir_all(&dir));
 }

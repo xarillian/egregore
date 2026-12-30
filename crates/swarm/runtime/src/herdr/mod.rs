@@ -18,7 +18,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::window::{WINDOW_ENV, desktop_program};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
-    AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL,
+    AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, HARNESS_LABEL,
     HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, PaneManager, RefusalCause,
     SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal,
     is_busy_status,
@@ -208,26 +208,56 @@ impl HerdrAdapter {
             return Ok(refused);
         }
 
+        let outcome = self.await_working(spec, place.as_ref())?;
+        match &outcome {
+            LaunchOutcome::Launched { .. } => Ok(outcome),
+            // A later pass repeats the resume, and a terminal left here would pass for the agent until then.
+            LaunchOutcome::RateLimited { .. } | LaunchOutcome::NotResumed { .. } if spec.resume.is_some() => {
+                self.kill_and_remove(&spec.name)?;
+                Ok(outcome)
+            }
+            LaunchOutcome::RateLimited { .. } | LaunchOutcome::NotResumed { .. } => Ok(outcome),
+        }
+    }
+
+    /// Waits for the terminal of `spec` to start working. A resumed session that ends first, or that does not start in
+    /// time, was not resumed.
+    fn await_working(&self, spec: &AgentLaunchSpec, place: Option<&HerdrPlace>) -> Result<LaunchOutcome> {
+        let builder = self.command_builder()?;
         let start = Instant::now();
         while start.elapsed() < self.start_timeout {
             if let Some(detail) = self.get_terminal_detail(&spec.name) {
                 let state = detail.state();
                 let msg = detail.msg().unwrap_or("");
                 if state == "working" {
-                    let tab = self.name_tab(place.as_ref(), &spec.name);
+                    let tab = self.name_tab(place, &spec.name);
                     return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
                 }
                 if state == "error" && builder.looks_rate_limited(msg) {
                     return Ok(usage_limited(msg));
                 }
+                if spec.resume.is_some() && detail.finished_ms.is_some() {
+                    return Ok(self.not_resumed(&spec.name, "the harness ended at once"));
+                }
             }
             thread::sleep(self.poll_interval);
         }
-
-        Ok(LaunchOutcome::RateLimited {
-            reason: format!("terminal {} did not enter `working` within {:?}", spec.name, self.start_timeout),
-            cause: RefusalCause::StartTimeout,
+        let timeout = self.start_timeout;
+        Ok(match spec.resume {
+            Some(_) => self.not_resumed(&spec.name, &format!("the session did not start working within {timeout:?}")),
+            None => LaunchOutcome::RateLimited {
+                reason: format!("terminal {} did not enter `working` within {timeout:?}", spec.name),
+                cause: RefusalCause::StartTimeout,
+            },
         })
+    }
+
+    /// Returns that the session in terminal `name` was not resumed because of `why`, with the last line that it shows.
+    fn not_resumed(&self, name: &str, why: &str) -> LaunchOutcome {
+        let screen = self.last_screen(name).unwrap_or_default();
+        let shown = screen.lines().map(str::trim).rfind(|line| !line.is_empty());
+        let shown = shown.map(|line| format!(", and its terminal shows: {line}"));
+        LaunchOutcome::NotResumed { reason: format!("{why}{}", shown.unwrap_or_default()) }
     }
 
     /// Appends the agent's command after `--`. On a host that can limit agents, the command starts in a scope of its
@@ -431,6 +461,11 @@ impl HarnessLauncher for HerdrAdapter {
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         let builder = self.command_builder()?;
         builder.preflight()?;
+        if let Some(AgentSession { transcript, .. }) =
+            spec.resume.as_ref().filter(|session| !session.transcript.is_file())
+        {
+            return Ok(LaunchOutcome::NotResumed { reason: format!("no transcript is at {}", transcript.display()) });
+        }
         let agent_cmd = builder.build_agent_command(spec)?;
         self.start_agent(spec, &agent_cmd)
     }
@@ -517,6 +552,10 @@ impl HarnessLauncher for HerdrAdapter {
             Err(Error::TerminalGone(_)) => Ok(None),
             Err(failure) => Err(failure),
         }
+    }
+
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        self.command_builder()?.last_message(session)
     }
 
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {

@@ -30,6 +30,8 @@ fn agent(terminal: &str, state: &str) -> AgentObservation {
         branch: Some("egregore/issue-42".to_owned()),
         state: state.to_owned(),
         status_message: None,
+        fingerprint: None,
+        session: None,
     }
 }
 

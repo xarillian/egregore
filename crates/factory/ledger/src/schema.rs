@@ -200,7 +200,24 @@ CREATE TABLE IF NOT EXISTS runs (
     status_message TEXT,
     started_at TEXT NOT NULL,
     ended_at TEXT,
-    outcome TEXT
+    outcome TEXT,
+    fingerprint TEXT,
+    session_id TEXT,
+    transcript TEXT
+);
+
+CREATE TABLE IF NOT EXISTS stalls (
+    run INTEGER PRIMARY KEY REFERENCES runs(id),
+    at TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    next_step TEXT NOT NULL,
+    report TEXT NOT NULL,
+    last_message TEXT,
+    head_sha TEXT,
+    resume_failure TEXT,
+    thread TEXT,
+    outcome TEXT,
+    ended_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS pull_requests (
@@ -341,12 +358,16 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
     for column in ["title", "url", "merged_at"] {
         ensure_column(&tx, "pull_requests", column, "TEXT")?;
     }
+    for column in ["fingerprint", "session_id", "transcript"] {
+        ensure_column(&tx, "runs", column, "TEXT")?;
+    }
     if has_legacy_runs {
         tx.execute_batch(COPY_LEGACY_RUNS_SQL).db()?;
     }
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
-         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0)",
+         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0), ('ledger', 7, 0),
+                ('ledger', 9, 0)",
         [],
     )
     .db()?;

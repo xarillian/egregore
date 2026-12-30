@@ -2,8 +2,9 @@
 
 use crate::daemon::work_state::{Step, WaitsOn};
 use crate::error::Result;
+use crate::fingerprint::Fingerprint;
 
-use super::{AgentStage, IssueId, RepoId};
+use super::{AgentSession, AgentStage, IssueId, RepoId, TerminalInfo};
 
 /// One committed change to the factory's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +45,89 @@ pub struct AgentObservation {
     pub branch: Option<String>,
     pub state: String,
     pub status_message: Option<String>,
+    /// The fingerprint of the work, or `None` for a run that started before runs had one.
+    pub fingerprint: Option<Fingerprint>,
+    /// The session the agent started in, or `None` until the agent reports it.
+    pub session: Option<AgentSession>,
+}
+
+/// What the daemon saw of a stalled agent when it stopped it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StallRecord {
+    /// The stall in one line, such as `idle 31m with no open pull request`.
+    pub reason: String,
+    /// The step the nudge asked the agent to take.
+    pub next_step: String,
+    /// The state of the agent and its branch as a Markdown list.
+    pub report: String,
+    /// The last message the agent wrote, or `None` when none could be read.
+    pub last_message: Option<String>,
+    /// The head of the pull request on the agent's branch, or of the branch while it has none.
+    pub head_sha: Option<String>,
+}
+
+/// One stall of a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStall {
+    /// When the daemon stopped the agent (Unix epoch seconds).
+    pub at: u64,
+    pub reason: String,
+}
+
+/// A run that the daemon stopped for a stall and whose work it has yet to give to an agent or to the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StalledRun {
+    /// The ledger's id of the run.
+    pub id: u64,
+    pub run: AgentObservation,
+    pub stall: StallRecord,
+    /// Every stall of the run's session, oldest first, with this one last. A run without a session has only its own.
+    pub session_stalls: Vec<SessionStall>,
+    /// How many stalls in a row on this fingerprint and stage ended in a new agent without the operator's answer,
+    /// counting this one.
+    pub unanswered_replacements: usize,
+    /// Why the harness could not continue the session, once it refused to.
+    pub resume_failure: Option<String>,
+    /// The board thread that asks the operator about the stall.
+    pub thread: Option<String>,
+}
+
+impl StalledRun {
+    /// Returns whether `terminal` is the one that the daemon stopped. A resumed session can get the same address back, and
+    /// its terminal started after the stall.
+    #[must_use]
+    pub fn ran_in(&self, terminal: &TerminalInfo) -> bool {
+        let stalled_at = self.session_stalls.last().map(|stall| stall.at);
+        let started_later =
+            terminal.activity.started_at_epoch_secs.zip(stalled_at).is_some_and(|(start, at)| start > at);
+        terminal.address == self.run.terminal && !started_later
+    }
+}
+
+/// How a stall ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StallOutcome {
+    /// The session went on in a new terminal.
+    Resumed,
+    /// A new agent took the work over.
+    Replaced,
+    /// The operator sent the issue back.
+    SentBack,
+    /// The work no longer needed the agent.
+    Withdrawn,
+}
+
+impl StallOutcome {
+    /// Returns the outcome as the ledger stores it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Resumed => "resumed",
+            Self::Replaced => "replaced",
+            Self::SentBack => "sent_back",
+            Self::Withdrawn => "withdrawn",
+        }
+    }
 }
 
 /// The issue or pull request a run works on.
@@ -123,8 +207,8 @@ pub struct UsageLimitObservation {
 /// Stores the factory's state. Each method compares what the daemon saw with the stored rows, writes the difference
 /// and its changes in one transaction, and returns the changes it committed.
 pub trait StateStore {
-    /// Records the live agents. A terminal with no open run gets one, and an open run whose terminal is missing ends
-    /// at its time in `finished`. It ends at `at` when `finished` has no time for it, or one before the run started
+    /// Records the live agents. A terminal with no open run gets one, which keeps the first fingerprint and the first
+    /// session observed of it. An open run whose terminal is missing ends at its time in `finished`. It ends at `at` when `finished` has no time for it, or one before the run started
     /// or after `at`.
     ///
     /// # Errors
@@ -173,6 +257,49 @@ pub trait StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on storage failure, after which nothing was written.
     fn end_run(&self, terminal: &str, outcome: &str, at: u64) -> Result<Option<Change>>;
+
+    /// Returns the session of the open run in `terminal`, or `None` while the run has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn run_session(&self, terminal: &str) -> Result<Option<AgentSession>>;
+
+    /// Records that the open run in `terminal` stalled. A run keeps its first stall, and a terminal without an open run
+    /// gets none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_stall(&self, terminal: &str, stall: &StallRecord, at: u64) -> Result<()>;
+
+    /// Lists the stalls that have not ended, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn open_stalls(&self) -> Result<Vec<StalledRun>>;
+
+    /// Records why the session of stalled run `id` cannot be resumed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_resume_failure(&self, id: u64, reason: &str) -> Result<()>;
+
+    /// Records that board thread `thread` asks the operator about stalled run `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_stall_question(&self, id: u64, thread: &str) -> Result<()>;
+
+    /// Ends the stall of run `id`, unless it already ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn end_stall(&self, id: u64, outcome: StallOutcome, at: u64) -> Result<()>;
 
     /// Records the open and newly closed pull requests of `repo`.
     ///

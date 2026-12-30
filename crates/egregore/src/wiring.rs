@@ -8,8 +8,8 @@ use std::slice;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use egregore_contracts::ContextLimit;
 use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
+use egregore_contracts::{AgentSession, ContextLimit};
 use egregore_factory_classify::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
 use egregore_factory_classify::jev::JevAdapter;
@@ -34,6 +34,7 @@ use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::templates::{PULL_REQUEST, TemplateScope, machine_templates_dir};
 use egregore_factory_workflows::daemon::OwnedProject;
 use egregore_harness_adapters::launch::build_command;
+use egregore_harness_adapters::transcript::activity::last_message;
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::launch::LaunchSpec;
 use egregore_harness_env::environment::Machine;
@@ -329,6 +330,14 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
 
     fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit> {
         usage_limit_on_screen(screen, rested_at, &self.zone)
+    }
+
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        let AgentSession { harness, transcript, .. } = session;
+        let harness = HarnessKind::named(harness)
+            .ok_or_else(|| Error::Validation(format!("`{harness}` is no harness that Egregore knows")))?;
+        last_message(harness, transcript)
+            .map_err(|err| Error::Config(format!("the transcript {} was not read: {err}", transcript.display())))
     }
 }
 
@@ -684,6 +693,7 @@ mod tests {
             environment: environment.clone(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
             issue: None,
+            resume: None,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),
@@ -754,6 +764,7 @@ mod tests {
             context_limit: ContextLimit::Default,
             fingerprint: Fingerprint::parse("servitor-abc123").expect("fingerprint"),
             issue: None,
+            resume: None,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),

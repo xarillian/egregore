@@ -39,6 +39,7 @@ impl Reconciler for VerdictHandover {
                         intents.push(Intent::mail_archon(verdict(), owned));
                     }
                     ImplementingAgent::Busy
+                    | ImplementingAgent::Stalled(_)
                     | ImplementingAgent::Errored(_)
                     | ImplementingAgent::BarredArchon(_)
                     | ImplementingAgent::Absent => {}

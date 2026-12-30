@@ -6,7 +6,8 @@ use std::sync::Mutex;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, Mention,
-    NewStoredSpec, OpenIssueQuestion, OpenRequest, RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
+    NewStoredSpec, OpenIssueQuestion, OpenRequest, RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StallAnswer,
+    StallQuestion, StoredSpec,
 };
 
 /// Thread-safe in-memory [`SpecStore`] tracking spec revisions and review verdicts.
@@ -23,6 +24,8 @@ pub(crate) struct MemorySpecStore {
     /// The requests work waited on, one list for each time they were recorded.
     pub(crate) blocking: Mutex<Vec<Vec<BlockingRequest>>>,
     issue_questions: Mutex<Vec<(OpenIssueQuestion, IssueAnswer)>>,
+    /// Each question about a stalled agent's work, on the thread `thr-stall-<position>`, with what the operator answered.
+    stall_questions: Mutex<Vec<(StallQuestion, StallAnswer)>>,
     /// Each spec put on the board, on a thread named by its spec id, with what its thread says last.
     spec_threads: Mutex<Vec<(SpecOnBoard, String)>>,
 }
@@ -51,6 +54,19 @@ impl MemorySpecStore {
     /// the spec was withdrawn.
     pub(crate) fn spec_threads(&self) -> Result<Vec<(SpecOnBoard, String)>> {
         Ok(self.spec_threads.lock().map_err(|e| Error::Database(e.to_string()))?.clone())
+    }
+
+    /// Returns each question asked about a stalled agent's work, oldest first.
+    pub(crate) fn stall_questions(&self) -> Result<Vec<StallQuestion>> {
+        let questions = self.stall_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        Ok(questions.iter().map(|(question, _)| question.clone()).collect())
+    }
+
+    /// Answers every question about a stalled agent's work as the operator does.
+    pub(crate) fn answer_stall_questions(&self, given: &StallAnswer) -> Result<()> {
+        let mut questions = self.stall_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        questions.iter_mut().for_each(|(_, answer)| *answer = given.clone());
+        Ok(())
     }
 
     /// Answers the issue question in `thread` as the operator does.
@@ -113,7 +129,22 @@ impl BoardStore for MemorySpecStore {
         Ok(asked.map_or(IssueAnswer::Withdrawn, |(_, answer)| answer.clone()))
     }
 
-    fn withdraw_issue_question(&self, thread: &str, _: &str, _: u64) -> Result<()> {
+    fn ask_about_stall(&self, question: &StallQuestion, _: u64) -> Result<String> {
+        let mut questions = self.stall_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let thread = format!("thr-stall-{}", questions.len() + 1);
+        questions.push((question.clone(), StallAnswer::Unanswered));
+        Ok(thread)
+    }
+
+    fn stall_answer(&self, thread: &str) -> Result<StallAnswer> {
+        let questions = self.stall_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let gone = StallAnswer::HandBack { note: String::new(), at: 0 };
+        let mut asked = questions.iter().enumerate();
+        let found = asked.find(|(index, _)| format!("thr-stall-{}", index + 1) == thread);
+        Ok(found.map_or(gone, |(_, (_, answer))| answer.clone()))
+    }
+
+    fn withdraw_question(&self, thread: &str, _: &str, _: u64) -> Result<()> {
         if self.issue_answer(thread)? == IssueAnswer::Unanswered {
             self.answer_issue_question(thread, &IssueAnswer::Withdrawn)?;
         }

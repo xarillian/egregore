@@ -4,7 +4,9 @@ use std::fmt;
 
 use egregore_config::strata::{StrataModel, strata_model_for};
 use egregore_contracts::error::Result;
-use egregore_contracts::{AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalInfo};
+use egregore_contracts::{
+    AeonLaunchSpec, AgentLaunchSpec, AgentSession, HarnessLauncher, LaunchOutcome, NamedTab, TerminalInfo,
+};
 
 use super::StrataServer;
 
@@ -63,6 +65,10 @@ impl HarnessLauncher for StrataLauncher<'_> {
 
     fn finished_at(&self, address: &str) -> Result<Option<u64>> {
         self.inner.finished_at(address)
+    }
+
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        self.inner.last_message(session)
     }
 
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
