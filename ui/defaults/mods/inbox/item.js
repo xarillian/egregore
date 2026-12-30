@@ -2,8 +2,8 @@
 import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
 import { pages, work } from "egregore";
-import { run, settings } from "herdr";
-import { ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
+import { run, setShared, settings, shared } from "herdr";
+import { ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf, openText } from "./items.js";
 import { markMentions } from "./mentions.js";
 
 const DISABLED = 0.45;
@@ -67,8 +67,16 @@ function openIssue({ id, issue }) {
   run("page.open", { name: "Issue", title: issue, props: { item: id } });
 }
 
+// Opens the Inbox at an item, such as a thread, with the field for the reason ready when `refuse` is set.
+export function openThread(thread, { refuse = false } = {}) {
+  // The Inbox follows each new `at`, so asking for the same thread again works too.
+  const at = (shared("inbox.open")?.at ?? 0) + 1;
+  setShared("inbox.open", { thread, refuse, at });
+  run("page.open", { name: "Inbox" });
+}
+
 // Opens the page of an issue that egregore lists, and any other address on the web.
-function openLink(url, cx) {
+export function openLink(url, cx) {
   const issue = knownIssues().find((issue) => issue.url === url);
   if (issue) openIssue(issue);
   else cx.open_url(url);
@@ -192,6 +200,24 @@ export function answerButtons(t, place, attachment, page, thread, fill) {
 
 export function dismissButton(t, place, page, thread, fill) {
   return textButton(t, `${place}-dismiss-${thread.id}`, { label: "Dismiss", fill, state: page.state }, (cx) => page.dismiss(thread, cx));
+}
+
+// The one answer to a pull request or an issue that is no thread, which the web page takes. It works without the daemon.
+export function openButton(t, place, work, page) {
+  if (!work.url) return [];
+  const label = openText(work);
+  return [textButton(t, `${place}-open-${work.id}`, { label, main: true, state: "enabled" }, (cx) => page.openWork(work, cx))];
+}
+
+const tail = (t) => h_flex().flex_none().ml_auto().text_color(t.muted).whitespace_nowrap();
+
+export const workTail = (t, { id, key, url }, page) => tail(t).child(issueLink(`row-issue-${id}`, key, url, page));
+
+// The issue and the age of a thread, at the end of its row.
+export function threadTail(t, { thread, subject, pages }, page) {
+  return tail(t)
+    .when(Boolean(subject), (el) => el.child(issueLink(`row-issue-${thread.id}`, subject.issue, pages.get(subject.issue), page)).child(", "))
+    .child(ageOf(thread.last_activity_at, page.now));
 }
 
 function optionCards(t, attachment, page, thread) {

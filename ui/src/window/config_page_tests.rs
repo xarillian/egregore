@@ -78,6 +78,18 @@ fn page_file(path: &str) -> String {
     std::fs::read_to_string(config_home().join(path)).unwrap()
 }
 
+/// Returns what every mod on screen draws, as text.
+fn text_of_the_mods(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> String {
+    view.update_in(cx, |this, _, cx| {
+        let trees = this.copies.values().filter_map(|copy| {
+            let content = copy.root.as_ref()?.read(cx).content().clone();
+            let view = content.downcast::<herdr_shell::ScriptView>().ok()?;
+            view.read(cx).snapshot().map(herdr_shell::RenderSnapshot::debug_tree)
+        });
+        trees.collect::<Vec<_>>().join("\n")
+    })
+}
+
 impl<'a> ConfigPage<'a> {
     /// Opens the page as `app.config` does from a space in `folder`.
     fn open(cx: &'a mut gpui::TestAppContext, folder: &str) -> Self {
@@ -107,23 +119,15 @@ impl<'a> ConfigPage<'a> {
             this.core = crate::hc::answering(|_, _| json!({ "address": "t1" }));
             this.documents.get_mut("").unwrap().available = true;
             let folder = Some(folder.to_str().unwrap().into());
-            let made = this.new_space("", folder, None, super::Program::Alone(vec!["sh".into()]), None, true, window);
+            let made = this.new_space("", folder, None, super::Program::Alone(vec!["sh".into()]), None, super::TabSelection::Select, window);
             this.publish(cx);
             made.unwrap()["space"].clone()
         });
         (Self { view, cx }, space)
     }
 
-    /// Returns what every mod on screen draws, as text.
     fn text(&mut self) -> String {
-        self.view.update_in(self.cx, |this, _, cx| {
-            let trees = this.copies.values().filter_map(|copy| {
-                let content = copy.root.as_ref()?.read(cx).content().clone();
-                let view = content.downcast::<herdr_shell::ScriptView>().ok()?;
-                view.read(cx).snapshot().map(herdr_shell::RenderSnapshot::debug_tree)
-            });
-            trees.collect::<Vec<_>>().join("\n")
-        })
+        text_of_the_mods(&self.view, self.cx)
     }
 
     fn bounds(&mut self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {

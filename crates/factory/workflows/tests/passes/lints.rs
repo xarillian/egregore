@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use egregore_factory_rules::config::LintResult;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, Mention, OpenIssueQuestion,
-    OpenRequest, SpecOnBoard, StallAnswer, StallQuestion,
+    BlockingRequest, BoardStore, HeadCi, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, Mention,
+    OpenIssueQuestion, OpenRequest, SpecOnBoard, StallAnswer, StallQuestion,
 };
 use egregore_factory_rules::triage::lints::{LintVerdict, lint_report};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
@@ -223,6 +223,27 @@ fn held_change_reaches_the_board_once_and_waits_to_merge_until_approval() -> Tes
     assert!(!merged_while_held);
     assert_eq!(factory.log.with("put on the board").len(), 1);
     assert!(asked_to_merge(&factory), "{:?}", factory.writes());
+    Ok(())
+}
+
+#[test]
+fn lint_hold_stays_recorded_as_blocking_while_ci_repeats_on_its_head() -> TestResult {
+    // Setup
+    let (factory, _agent) = open_for_review()?;
+    triage_passed(&factory);
+    factory.app.forge.post_lints("pending", "Held for the operator: comments", CI_TOKEN, 900);
+    let before = factory.recorded_blocking().len();
+
+    // Execute
+    for (now, ci) in [(1_060, HeadCi::Passed), (1_120, HeadCi::Unfinished), (1_180, HeadCi::Passed)] {
+        factory.app.forge.finish_ci(&ci);
+        factory.pass(now)?;
+    }
+
+    // Assert
+    let recorded = factory.recorded_blocking().split_off(before);
+    let hold = [BlockingRequest::LintHold { repo: factory.app.repo.clone(), pull_request: 7 }];
+    assert_eq!(recorded, [hold.clone(), hold.clone(), hold]);
     Ok(())
 }
 

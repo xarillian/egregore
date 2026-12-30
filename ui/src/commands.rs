@@ -36,8 +36,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd(
         "interface.start",
-        &[req("argv"), req("folder"), opt("beside")],
-        "Run egregore's interface (argv) to the left of the pane showing the terminal beside, else in the space made for folder on this computer, or in a new space. Its pane closes when it ends. A bare `egregore` calls this.",
+        &[req("argv"), req("folder"), opt("beside"), opt("focus")],
+        "Run egregore's interface (argv) to the left of the pane showing the terminal beside, else in the space made for folder on this computer, or in a new space. It is shown at once; focus false keeps the shown space and tab. Its pane closes when it ends. A bare `egregore` calls this.",
     ),
     cmd(
         "space.close",
@@ -84,8 +84,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd(
         "terminal.keep",
-        &[req("terminal"), opt("place")],
-        "Give a running terminal without a pane (a sub-agent) a pane: a new tab, or \"right\"/\"down\".",
+        &[req("terminal"), opt("place"), opt("beside")],
+        "Give a running terminal without a pane (a sub-agent) a pane: a new tab, or \"right\"/\"down\" of the focused pane. With the terminal beside, the pane goes \"right\" (default) or \"down\" of the pane showing that terminal, and the shown space and tab stay.",
     ),
     cmd(
         "terminal.park",
@@ -126,7 +126,11 @@ pub const COMMANDS: &[Command] = &[
         &[opt("pane"), opt("name")],
         "Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again).",
     ),
-    cmd("pane.focus", &[opt("pane"), opt("terminal")], "Focus a pane (or the pane showing a terminal)."),
+    cmd(
+        "pane.focus",
+        &[opt("pane"), opt("terminal"), opt("select")],
+        "Focus a pane (or the pane showing a terminal). select false makes it the focused pane of its tab and keeps the shown space and tab.",
+    ),
     cmd(
         "pane.go",
         &[req("direction")],

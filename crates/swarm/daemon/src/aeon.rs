@@ -168,7 +168,7 @@ pub fn ensure_aeon_running(
                 })?;
             }
             // An aeon's launch names no session to continue.
-            Ok(LaunchOutcome::NotResumed { reason }) => {
+            Ok(LaunchOutcome::NotResumed { reason, .. }) => {
                 return launch_failed(Error::Validation(reason), policy, on_event);
             }
             Err(err) => return launch_failed(err, policy, on_event),

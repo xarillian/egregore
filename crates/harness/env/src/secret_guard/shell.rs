@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use egregore_harness_core::shell_quote;
+
 /// Every simple command of a script, with subshells and groups flattened in, since the rules ask what runs anywhere.
 #[derive(Debug, Default)]
 pub(super) struct Script {
@@ -279,7 +281,7 @@ impl Command {
         }
     }
 
-    /// Returns the command line `env -S` splits and runs, with the arguments that follow it.
+    /// Returns the command line `env -S` splits and runs, with the arguments that follow it, each of which stays one word.
     fn env_split_string(&self) -> Option<String> {
         let wrappers = self.words.len() - self.argv().len();
         let mut words = self.words.iter().take(wrappers).map(|word| word.text.as_str());
@@ -290,8 +292,8 @@ impl Command {
                 _ => word.strip_prefix("--split-string=").or_else(|| word.strip_prefix("-S")),
             };
             if let Some(split) = split {
-                let arguments = self.argv().iter().map(|word| word.text.as_str());
-                return Some(std::iter::once(split).chain(arguments).collect::<Vec<_>>().join(" "));
+                let arguments = self.argv().iter().map(|word| shell_quote(&word.text));
+                return Some(std::iter::once(split.to_owned()).chain(arguments).collect::<Vec<_>>().join(" "));
             }
         }
         None

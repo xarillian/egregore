@@ -89,6 +89,12 @@ export class AnsweringPage {
     };
   }
 
+  // What a page draws of a pull request or an issue that is no thread.
+  workItemOf(work) {
+    const subject = { project: work.project, kind: work.kind === "under_specified_issue" ? "issue" : "pull_request" };
+    return { id: work.id, work, open: [], pages: pagesFor(subject, this.pages, this.uniquePages), textSize: this.textSize };
+  }
+
   // Drops the next press if it comes soon, since it may be meant for the item that has just left.
   pauseAnswers(now) {
     this.pausedUntil = now + PAUSE;
@@ -131,6 +137,11 @@ export class AnsweringPage {
     if (now >= this.pausedUntil) return false;
     this.pauseAnswers(now);
     return true;
+  }
+
+  openWork(work, cx) {
+    // Not a `press`, which does nothing without the daemon.
+    if (work.url && !this.dropsPress()) cx.open_url(work.url);
   }
 
   // Runs what an answer button or key does, unless the board cannot be changed or the press may be meant for the item

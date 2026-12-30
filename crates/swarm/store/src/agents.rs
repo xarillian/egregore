@@ -4,7 +4,7 @@ use egregore_contracts::Result;
 use egregore_swarm_core::{AgentLifecycle, ArchonRecord, ArchonState};
 use rusqlite::{OptionalExtension as _, Row, params};
 
-use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
+use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64, write_transaction};
 
 /// Parameters recorded when a persistent agent finishes a turn cleanly.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +54,7 @@ impl SwarmStore {
     /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
     pub fn retire_archon(&self, name: &str, now_epoch_secs: u64) -> Result<()> {
         let now = to_i64(now_epoch_secs, "retired_at")?;
-        let tx = self.conn.unchecked_transaction().map_err(|err| db_err(&err))?;
+        let tx = write_transaction(&self.conn)?;
         tx.execute("UPDATE archons SET retired_at = ?2, updated_at = ?2 WHERE name = ?1", params![name, now])
             .map_err(|err| db_err(&err))?;
         self.forget_schedule(name)?;

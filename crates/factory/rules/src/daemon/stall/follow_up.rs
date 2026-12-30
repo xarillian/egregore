@@ -6,10 +6,13 @@ use std::num::NonZeroU32;
 use crate::daemon::QueuedIssue;
 use crate::daemon::comment_handover::sort_comments;
 use crate::daemon::implementing_agent::innermost_checkout;
+use crate::daemon::reconciler::pickup_hold;
+use crate::daemon::repair_fingerprint::can_carry;
 use crate::daemon::roles::Role;
 use crate::daemon::work_state::merged_issues;
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::ports::{AgentStage, AgentWork, Checkout, OpenPullRequest, RunWork, StallAnswer, StalledRun};
+use crate::fingerprint::Fingerprint;
+use crate::ports::{AgentStage, AgentWork, Checkout, IssueId, OpenPullRequest, RunWork, StallAnswer, StalledRun};
 
 #[cfg(test)]
 mod tests;
@@ -19,7 +22,7 @@ mod tests;
 pub(crate) enum StallFollowUp<'a> {
     /// The work no longer needs the agent.
     End,
-    /// The operator has yet to answer, or keeps the pull request.
+    /// The operator has yet to answer, keeps the pull request, or sent its issue back.
     WaitForOperator,
     /// The session, or a row of new agents, stalled as often as `max_session_stalls` allows.
     Ask(StalledWork<'a>),
@@ -41,14 +44,18 @@ pub(crate) enum StalledWork<'a> {
 /// Whether the work of a stalled agent still needs one.
 enum Need<'a> {
     Open(StalledWork<'a>),
+    /// The operator sent the issue of the agent with this fingerprint back, and it lost its claim.
+    SentBack(&'a Fingerprint),
     Over,
 }
 
 /// Returns what follows `stalled`, or `None` while a slice that decides it was not freshly read.
 pub(crate) fn follow_up<'a>(world: &WorldView<'a>, stalled: &'a StalledRun) -> Option<StallFollowUp<'a>> {
     let project = world.project(&stalled.run.repo)?;
-    let Need::Open(work) = need(world, project, stalled)? else {
-        return Some(StallFollowUp::End);
+    let work = match need(world, project, stalled)? {
+        Need::Open(work) => work,
+        Need::SentBack(fingerprint) => return after_send_back(world, project, stalled, fingerprint),
+        Need::Over => return Some(StallFollowUp::End),
     };
     match world.stall_answer(stalled) {
         Some(StallAnswer::Unanswered) => Some(StallFollowUp::WaitForOperator),
@@ -80,9 +87,9 @@ fn go_on<'a>(
 ) -> Option<StallFollowUp<'a>> {
     let run = &stalled.run;
     let checkouts = world.active_checkouts(&run.repo)?;
-    let failed = stalled.resume_failure.is_some() || world.overlay.failed_resumes.contains_key(&stalled.id);
+    let lost = stalled.resume_failure.is_some() || world.overlay.lost_sessions.contains(&stalled.id);
     let pool = world.config.role_pool(&Role::of_stage(run.stage));
-    let can_resume = run.session.is_some() && !failed && pool.iter().any(|entry| entry.harness == run.harness);
+    let can_resume = run.session.is_some() && !lost && pool.iter().any(|entry| entry.harness == run.harness);
     let checkout = innermost_checkout(run.worktree.as_ref(), &checkouts)
         .filter(|checkout| checkout.fingerprint == run.fingerprint);
     Some(match checkout {
@@ -107,6 +114,23 @@ fn open_pull_request_of<'a>(
     Some(own.map_or(work, StalledWork::PullRequest))
 }
 
+/// Keeps agents off the open pull request with `fingerprint`, whose issue the operator sent back, until the issue can be
+/// picked up again. Returns `None` while a listing that decides it was not freshly read.
+fn after_send_back<'a>(
+    world: &WorldView<'a>,
+    project: &ProjectWorld,
+    stalled: &StalledRun,
+    fingerprint: &Fingerprint,
+) -> Option<StallFollowUp<'a>> {
+    if !project.open_prs.as_ref()?.iter().any(|pr| can_carry(world, project, pr, fingerprint)) {
+        return Some(StallFollowUp::End);
+    }
+    let is_sent_back = |issue: &IssueId| stalled.run.work == RunWork::Issue(issue.to_string());
+    let mut issues = project.issues.as_ref()?.iter();
+    let is_ready = issues.any(|issue| is_sent_back(&issue.issue_id) && pickup_hold(world, project, issue).is_none());
+    Some(if is_ready { StallFollowUp::End } else { StallFollowUp::WaitForOperator })
+}
+
 /// Leaves the pull request of `stalled` with the operator until someone comments after the answer at `answered_at`.
 fn after_hand_back<'a>(
     world: &WorldView<'a>,
@@ -121,12 +145,15 @@ fn after_hand_back<'a>(
 }
 
 /// Returns the work of `stalled`, or `None` while the listing that decides whether it is open was not freshly read.
-fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &StalledRun) -> Option<Need<'a>> {
+fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &'a StalledRun) -> Option<Need<'a>> {
     let run = &stalled.run;
     let Some(fingerprint) = &run.fingerprint else {
         // No launch can take over work without a fingerprint.
         return Some(Need::Over);
     };
+    if was_sent_back(world, project, stalled)? {
+        return Some(Need::SentBack(fingerprint));
+    }
     if world.live_agents_with(fingerprint).any(|agent| !stalled.ran_in(agent)) {
         return Some(Need::Over);
     }
@@ -137,18 +164,44 @@ fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &StalledR
             claimed.filter(|issue| !is_done(world, project, run.stage, issue)).map(StalledWork::Issue)
         }
         RunWork::PullRequest(number) => {
-            let open = project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number);
-            open.filter(|pr| !moved_past_question(world, stalled, pr)).map(StalledWork::PullRequest)
+            project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number).map(StalledWork::PullRequest)
         }
     };
-    Some(open.map_or(Need::Over, Need::Open))
+    let Some(work) = open else { return Some(Need::Over) };
+    let is_about_head = match (work, world.stall_answer(stalled)) {
+        (_, None) => false,
+        (StalledWork::PullRequest(_), Some(_)) => true,
+        // An answer about an issue holds whatever its pull request got since.
+        (StalledWork::Issue(_), Some(answer)) => *answer == StallAnswer::Unanswered,
+    };
+    if is_about_head && has_new_head(stalled, open_pull_request_of(world, project, stalled, work)?) {
+        return Some(Need::Over);
+    }
+    Some(Need::Open(work))
 }
 
-/// Returns whether someone pushed to `pr` after the daemon asked the operator about `stalled`. The question is about the
-/// head at the stop, so CI and the comments decide again what the new head needs.
-fn moved_past_question(world: &WorldView<'_>, stalled: &StalledRun, pr: &OpenPullRequest) -> bool {
-    let is_asked = stalled.thread.is_some() || world.overlay.asked_stalls.contains_key(&stalled.id);
-    is_asked && stalled.stall.head_sha.as_ref().is_some_and(|head| *head != pr.head_sha)
+/// Returns whether the operator sent the issue of `stalled` back and it lost its claim, or `None` while the issues were
+/// not freshly read.
+fn was_sent_back(world: &WorldView<'_>, project: &ProjectWorld, stalled: &StalledRun) -> Option<bool> {
+    if stalled.is_sent_back {
+        return Some(true);
+    }
+    let (RunWork::Issue(label), Some(StallAnswer::HandBack { .. })) = (&stalled.run.work, world.stall_answer(stalled))
+    else {
+        return Some(false);
+    };
+    // A tracker can move the issue and then fail, which leaves no record that it was sent back.
+    let mut issues = project.issues.as_ref()?.iter();
+    Some(!issues.any(|issue| issue.issue_id.to_string() == *label && issue.stage.is_claimed()))
+}
+
+/// Returns whether `work` is a pull request that someone pushed to since `stalled` stopped. The daemon asked the
+/// operator about the head at the stop, so CI and the comments decide again what the new head needs.
+fn has_new_head(stalled: &StalledRun, work: StalledWork<'_>) -> bool {
+    match work {
+        StalledWork::PullRequest(pr) => stalled.stall.head_sha.as_ref().is_some_and(|head| *head != pr.head_sha),
+        StalledWork::Issue(_) => false,
+    }
 }
 
 /// Returns whether the step of an agent at `stage` on the claimed `issue` is done: its spec waits for a ruling or for the

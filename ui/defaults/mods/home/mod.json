@@ -1,0 +1,6 @@
+{
+  "api_version": 1,
+  "place": "none",
+  "focusable": true,
+  "page": { "name": "Home", "icon": "mods/home/home.svg", "order": 10 }
+}

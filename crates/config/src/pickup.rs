@@ -299,8 +299,10 @@ fn require_some_filter(raw: &RawPickupConfig) -> Result<()> {
 /// Checks the settings that depend on the tracker: what it cannot filter on, the GitHub project and each tracker's raw
 /// filter.
 fn check_for_tracker(filter: &PickupFilter, kind: TrackerKind) -> Result<()> {
-    if kind == TrackerKind::GitLab {
-        refuse_on_gitlab(filter)?;
+    match kind {
+        TrackerKind::GitLab => refuse_status_and_project(filter, "GitLab")?,
+        TrackerKind::Forgejo => refuse_status_and_project(filter, "Forgejo")?,
+        TrackerKind::GitHub | TrackerKind::Linear => {}
     }
     if kind == TrackerKind::GitHub
         && let Some(project) = &filter.project
@@ -318,20 +320,18 @@ fn check_for_tracker(filter: &PickupFilter, kind: TrackerKind) -> Result<()> {
     }
 }
 
-fn refuse_on_gitlab(filter: &PickupFilter) -> Result<()> {
+fn refuse_status_and_project(filter: &PickupFilter, tracker: &str) -> Result<()> {
     if !filter.statuses.is_empty() {
-        return Err(Error::Config(
-            "pickup.status is not available on GitLab, whose issues API cannot filter on status: use labels or raw \
+        return Err(Error::Config(format!(
+            "pickup.status is not available on {tracker}, whose issues API cannot filter on status: use labels or raw \
              instead"
-                .to_owned(),
-        ));
+        )));
     }
     if filter.project.is_some() {
-        return Err(Error::Config(
-            "pickup.project is not available on GitLab, where the tracker is already one project: use labels or raw \
-             (such as milestone=...) instead"
-                .to_owned(),
-        ));
+        return Err(Error::Config(format!(
+            "pickup.project is not available on {tracker}, where the tracker is already one project: use labels or raw \
+             (such as a milestone) instead"
+        )));
     }
     Ok(())
 }
@@ -536,9 +536,16 @@ mod tests {
     }
 
     #[test]
-    fn gitlab_refuses_status_and_project() {
-        assert!(refusal("status = [\"Doing\"]", TrackerKind::GitLab).contains("labels or raw"));
-        assert!(refusal("project = \"Factory\"", TrackerKind::GitLab).contains("labels or raw"));
+    fn gitlab_and_forgejo_refuse_status_and_project() {
+        for (kind, name) in [(TrackerKind::GitLab, "GitLab"), (TrackerKind::Forgejo, "Forgejo")] {
+            // Execute
+            let status = refusal("status = [\"Doing\"]", kind);
+            let project = refusal("project = \"Factory\"", kind);
+
+            // Assert
+            assert!(status.contains(&format!("pickup.status is not available on {name}")), "{status}");
+            assert!(project.contains(&format!("pickup.project is not available on {name}")), "{project}");
+        }
     }
 
     #[test]
