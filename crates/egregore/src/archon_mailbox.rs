@@ -255,7 +255,7 @@ mod tests {
 case "$1" in
 ls) echo '{{"terminals":[{{"address":"t1","cwd":"/","state":"live"}}]}}' ;;
 get) echo '{{"address":"t1","status":{{"state":"{in_terminal}"}},"labels":{{"egregore.archon-harness":"claude"}}}}' ;;
-read) echo '{{"text":"────\n❯ {typed}\n────"}}' ;;
+read) printf '%s\n' '{{"text":"────\n❯ {typed}\n────"}}' ;;
 kill) touch '{}' ;;
 esac
 "#,
