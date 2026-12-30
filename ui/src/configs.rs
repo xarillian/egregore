@@ -317,3 +317,91 @@ fn to_json(files: &Files) -> Value {
     };
     json!({ "manifest": of(ConfigFile::Manifest), "machine": of(ConfigFile::Machine), "error": null })
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// Holds one place as if `configPlaces()` had read it, without a watch on its files.
+    pub(crate) fn hold_a_place() {
+        let current = Some(Ok(vec![Place::default()]));
+        PLACES.with_borrow_mut(|places| *places = Some(WatchedPlaces { current, _subscription: None }));
+    }
+
+    pub(crate) fn holds_places() -> bool {
+        PLACES.with_borrow(Option::is_some)
+    }
+
+    #[test]
+    fn a_prompt_belongs_to_the_group_of_the_sessions_that_read_it() {
+        // Setup
+        let readers = [
+            (Reader::Roles(&[Role::Aeon, Role::Spec, Role::Implementation]), "every"),
+            (Reader::Roles(&[Role::Spec, Role::Aeon]), "every"),
+            (Reader::Roles(&[Role::Aeon]), "aeon"),
+            (Reader::Roles(&[Role::Spec, Role::Implementation]), "both"),
+            (Reader::Roles(&[Role::Spec]), "spec"),
+            (Reader::Roles(&[Role::Implementation]), "implementation"),
+            (Reader::SessionsWithHook("stop"), "hook"),
+            (Reader::DecisionModel, "judge"),
+        ];
+
+        for (read_by, group) in readers {
+            // Execute
+            let found = reader(read_by);
+
+            // Assert
+            assert_eq!(found, group, "{read_by:?}");
+        }
+    }
+
+    #[test]
+    fn each_skill_comes_with_its_own_text_and_the_roles_that_get_it() {
+        // Execute
+        let prompts = prompts();
+
+        // Assert
+        let skills: BTreeMap<&str, &Value> = prompts["prompts"]
+            .as_array()
+            .expect("prompts")
+            .iter()
+            .filter(|prompt| prompt["reader"] == "skill")
+            .map(|skill| (skill["name"].as_str().expect("name"), skill))
+            .collect();
+        assert_eq!(skills.len(), SKILLS.len());
+        for (name, skill) in &skills {
+            assert!(skill["text"].as_str().expect("text").contains(&format!("name: {name}\n")), "{name}");
+            assert_eq!(skill["source"], format!("skills/{name}/SKILL.md"));
+        }
+        assert_eq!(skills["mending"]["roles"], json!(Role::ALL.iter().map(Role::as_str).collect::<Vec<_>>()));
+        assert_eq!(skills["implementation-flow"]["roles"], json!(["implementation"]));
+    }
+
+    #[test]
+    fn places_that_are_not_read_yet_are_an_empty_list_without_an_error() {
+        // Execute
+        let places = no_places();
+
+        // Assert
+        assert_eq!(places, json!({ "places": [], "error": null }));
+    }
+
+    #[test]
+    fn places_that_arrive_after_the_watch_stopped_are_dropped() {
+        std::thread::spawn(|| {
+            // Setup
+            hold_a_place();
+            let is_kept_while_watched = store_places(Ok(Vec::new()));
+
+            // Execute
+            stop_places();
+            let is_kept_after = store_places(Ok(vec![Place::default()]));
+
+            // Assert
+            assert!(is_kept_while_watched);
+            assert!(!is_kept_after && !holds_places());
+        })
+        .join()
+        .unwrap();
+    }
+}
