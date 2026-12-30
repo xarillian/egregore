@@ -311,6 +311,10 @@ pub enum DaemonEvent<'a> {
         /// When the aeon's harness can start agents again: the reset time, or the default cooldown without one.
         cooldown_ends_at: u64,
     },
+    /// The operator ended the cooldowns of a harness and its models.
+    CooldownEnded {
+        harness: &'a str,
+    },
     AeonUnavailable {
         reason: &'a str,
     },

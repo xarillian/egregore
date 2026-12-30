@@ -7,7 +7,7 @@ use egregore_config::DaemonConfig;
 use egregore_config::persistent::{ArchonConfig, ArchonLifecycleConfig, NetworkPolicyConfig, SwarmCapabilityConfig};
 use egregore_config::roles::ArchonModelCandidate;
 use egregore_contracts::usage::AllowanceLimit;
-use egregore_contracts::{DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
+use egregore_contracts::{Cooldown, DEFAULT_CONTEXT_LIMIT, Result, SwarmRuntimeState};
 use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_swarm_core::{
     AgentLifecycle, AgentScheduleState, AgentWakeContext, ArchonSpec, ArchonState, BatchOutcome, CooldownState,
@@ -520,14 +520,14 @@ fn settle_batch(
         TurnOutcome::RateLimited => {
             let cooldown_until =
                 delivery.rate_limit_resets_at.filter(|&until| until > now_secs).unwrap_or(default_cooldown_end);
-            if let Some(harness) = delivery.harness.as_deref() {
-                if harness == "claude" || delivery.model.as_deref().is_none_or(str::is_empty) {
-                    runtime_state.set_harness_cooldown(harness, cooldown_until)?;
-                } else if let Some(model) = delivery.model.as_deref() {
-                    runtime_state.set_model_cooldown(harness, model, cooldown_until)?;
-                }
+            if let Some(harness) = &delivery.harness {
+                let model = delivery.model.clone().filter(|model| harness != "claude" && !model.is_empty());
+                let cooldown = Cooldown { harness: harness.clone(), model, until: cooldown_until };
+                // The operator can end the harness's cooldown while the turn runs, and the turn's limit is then old.
+                runtime_state.set_cooldown_unless_ended(&cooldown, prepared.fired_at)?;
             }
-            let retry_at = now_secs.saturating_add(retry_backoff_secs(plan.retry_attempt)).max(cooldown_until);
+            // Leave out the cooldown's end, since the cooldown itself holds the wake and the operator can end it early.
+            let retry_at = now_secs.saturating_add(retry_backoff_secs(plan.retry_attempt));
             let untouched = store.release_untouched_batch_items(batch_id, retry_at, ReofferCountUpdate::Keep)?;
             (BatchOutcome::RateLimited, untouched)
         }
@@ -1408,6 +1408,105 @@ nighttime_slots = 1
         assert!(matches!(outcome, RouteOutcome::Dispatched { outcome: BatchOutcome::RateLimited, .. }));
         assert!(state.is_harness_in_cooldown("claude", 4_750).expect("cooling"));
         assert!(!state.is_harness_in_cooldown("claude", 9_001).expect("cleared after reset"));
+    }
+
+    /// A turn on `harness` and `model` that ended at a usage limit until `resets_at`.
+    fn rate_limited_turn(harness: &str, model: &str, resets_at: u64) -> WakeTurnDelivery {
+        WakeTurnDelivery {
+            session_id: None,
+            terminal_address: None,
+            harness: Some(harness.to_owned()),
+            model: Some(model.to_owned()),
+            usage: TurnUsage::default(),
+            context_tokens: 0,
+            cost_microusd: 0,
+            outcome: TurnOutcome::RateLimited,
+            error_text: Some("limited".to_owned()),
+            rate_limit_resets_at: Some(resets_at),
+            allowance: Vec::new(),
+            handoff_captured: None,
+        }
+    }
+
+    #[test]
+    fn mail_of_a_rate_limited_turn_waits_out_the_backoff_and_the_cooldown_but_not_the_cooldowns_first_end() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = sync_archon_registry(&store, &herald_config(), 1_000, &TimeZone::UTC).expect("sync");
+        let spec = &specs[0];
+        let state = InMemorySwarmState::new();
+        drop(
+            store
+                .enqueue_item(&NewMailboxItem {
+                    agent_name: "herald".to_owned(),
+                    source: "divining".to_owned(),
+                    dedupe_key: "op-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: Some("xarillian".to_owned()),
+                    peer_role: Some(PeerRole::Operator),
+                    thread_id: Some("thr-1".to_owned()),
+                    reply_channel: None,
+                    title: "Ping".to_owned(),
+                    body: "Please inspect.".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 1_000,
+                    next_eligible_at: 1_000,
+                })
+                .expect("enqueue"),
+        );
+        let mut router = WakeRouter::new(TimeZone::UTC);
+        let ready = (SlotAvailability::Open, CooldownState::Ready);
+        let prepared = router.prepare_agent(&store, spec, ready, Some(&candidate("claude")), None, 1_010);
+        let PrepareOutcome::Ready(prepared) = prepared.expect("prepare") else {
+            panic!("expected a ready wake");
+        };
+        let mut exec = ScriptedExecutor {
+            store: &store,
+            availability: (SlotAvailability::Open, CooldownState::HarnessCooling { until: 9_000 }),
+            close_items: true,
+            handoff: None,
+            seen_envelopes: Vec::new(),
+            seen_sessions: Vec::new(),
+        };
+
+        // Execute
+        let timing = super::SettleTiming { now_secs: 1_100, default_cooldown_end: 3_000 };
+        let turn = rate_limited_turn("claude", "sonnet", 9_000);
+        drop(router.settle_prepared(&store, spec, &prepared, &turn, &state, timing).expect("settle"));
+        let pending = store.list_pending_items("herald").expect("pending");
+        let cooling = router.route_agent(&store, spec, &state, &mut exec, None, 1_400).expect("while cooling");
+        exec.availability = ready;
+        let ended = router.route_agent(&store, spec, &state, &mut exec, None, 1_401).expect("once ended");
+
+        // Assert
+        assert_eq!(pending.iter().map(|item| item.next_eligible_at).collect::<Vec<_>>(), [1_400]);
+        assert!(matches!(cooling, RouteOutcome::Held { reason: HoldReason::HarnessCooling, .. }), "{cooling:?}");
+        assert!(matches!(ended, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }), "{ended:?}");
+        assert!(exec.seen_envelopes[0].contains("Please inspect."), "{:?}", exec.seen_envelopes);
+    }
+
+    #[test]
+    fn a_turn_that_started_before_its_harnesss_cooldown_was_ended_starts_no_cooldown() {
+        for (harness, model) in [("claude", "sonnet"), ("pi", "qwen")] {
+            for (ended_at, cools) in [(1_099, true), (1_100, false), (1_250, false)] {
+                // Setup
+                let store = SwarmStore::open_in_memory().expect("store");
+                let (router, spec, prepared) = prepare_on_pi_session(&store, harness);
+                let state = InMemorySwarmState::new();
+                state.set_harness_cooldown(harness, 9_000).expect("cooldown");
+                state.end_cooldowns(harness, ended_at).expect("end");
+
+                // Execute
+                let timing = super::SettleTiming { now_secs: 1_300, default_cooldown_end: 3_000 };
+                let turn = rate_limited_turn(harness, model, 9_000);
+                drop(router.settle_prepared(&store, &spec, &prepared, &turn, &state, timing).expect("settle"));
+
+                // Assert
+                assert_eq!(prepared.fired_at, 1_100);
+                let cooldowns = state.cooldowns(1_300).expect("cooldowns");
+                assert_eq!(!cooldowns.is_empty(), cools, "{harness} ended at {ended_at}: {cooldowns:?}");
+            }
+        }
     }
 
     fn candidate(harness: &str) -> ArchonModelCandidate {

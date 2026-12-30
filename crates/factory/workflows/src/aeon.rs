@@ -1,9 +1,9 @@
 //! Factory domain prompt section, usage-limit cooldown, and mail delivery for the `aeon` persistent agent.
 
-use egregore_contracts::{PromptSection, board_name};
+use egregore_contracts::{Cooldown, PromptSection, board_name};
 use egregore_factory_rules::aeon::{AEON_TERMINAL_NAME, AeonConfig, is_aeon_terminal};
 use egregore_factory_rules::aeon_mail::question_letter;
-use egregore_factory_rules::aeon_pause::AeonPause;
+use egregore_factory_rules::aeon_pause::{AeonPause, aeon_harness};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
 use egregore_factory_rules::daemon::reconciler::{join_letters, letter_key};
@@ -14,6 +14,7 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{Letter, TerminalInfo};
 use egregore_factory_rules::template::fill;
 
+use crate::cooldown::ended_cooldowns;
 use crate::daemon::{DaemonDeps, ObservedPass};
 
 const AEON_FACTORY_TEMPLATE: &str = include_str!("prompts/aeon_factory.md");
@@ -49,6 +50,8 @@ pub const fn factory_aeon_watch_prompt() -> &'static str {
 /// reset time is recorded once, since each pass would otherwise put off the end of its default cooldown. The first
 /// pass to see a pause logs it.
 ///
+/// A limit from before the operator ended the harness's cooldown does none of this.
+///
 /// # Errors
 ///
 /// Returns an error if a ledger or swarm state read or write fails, or if writing `daemon.log` fails.
@@ -66,7 +69,11 @@ pub(crate) fn cool_down_limited_aeon(
     let applied = deps.ledger.applied_effects(EffectKind::UsageLimit, &subject);
     let applied = deps.check(None, "read aeon usage limit", applied)?;
     let recorded: Vec<_> = applied.iter().filter_map(|effect| RecordedPause::parse(&effect.event)).collect();
-    let Some(pause) = AeonPause::paused(config, terminal, &recorded, now_epoch_secs) else {
+    let ended = match aeon_harness(config, terminal) {
+        Some(harness) => ended_cooldowns(deps, &harness)?,
+        None => Vec::new(),
+    };
+    let Some(pause) = AeonPause::paused(config, terminal, &recorded, &ended, now_epoch_secs) else {
         return Ok(());
     };
     let key = pause.key();
@@ -75,13 +82,16 @@ pub(crate) fn cool_down_limited_aeon(
         return Ok(());
     }
     let ends_at = pause.limit.resets_at.unwrap_or_else(|| config.default_cooldown_end(now_epoch_secs));
-    let recorded = deps.runtime_state.set_aeon_limit(&pause.terminal, ends_at);
-    deps.check(None, "record aeon usage limit", recorded)?;
     if let Some(harness) = &pause.harness {
-        let cooled = deps.runtime_state.set_harness_cooldown(harness, ends_at);
-        deps.check(None, "record harness cooldown", cooled)?;
+        let cooldown = Cooldown { harness: harness.clone(), model: None, until: ends_at };
+        let cooled = deps.runtime_state.set_cooldown_unless_ended(&cooldown, pause.rested_at);
+        if !deps.check(None, "record harness cooldown", cooled)? {
+            return Ok(());
+        }
         overlay.cool_down(harness, ends_at);
     }
+    let recorded = deps.runtime_state.set_aeon_limit(&pause.terminal, pause.harness.as_deref(), ends_at);
+    deps.check(None, "record aeon usage limit", recorded)?;
     if seen {
         return Ok(());
     }

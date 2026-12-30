@@ -272,6 +272,7 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::Claim => "claim",
         EffectKind::Comment => "comment",
         EffectKind::Conflict => "conflict",
+        EffectKind::CooldownEnded => "cooldown-ended",
         EffectKind::Handover => "handover",
         EffectKind::Launch => "launch",
         EffectKind::MemoryStop => "memory-stop",

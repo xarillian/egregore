@@ -396,6 +396,18 @@ fn an_aeon_pause_names_its_harness_when_known_and_when_it_ends() {
 }
 
 #[test]
+fn an_ended_cooldown_names_its_harness_and_the_operator() {
+    // Setup
+    let event = DaemonEvent::CooldownEnded { harness: "claude" };
+
+    // Execute
+    let logged = line(&event);
+
+    // Assert
+    assert_eq!(logged, "claude cooldown: ended (by the operator)");
+}
+
+#[test]
 fn a_polling_stop_names_when_agents_can_start_and_its_end_gets_its_own_line() {
     // Setup
     let events = [DaemonEvent::PollingStopped { until: 1_800 }, DaemonEvent::PollingRestarted];

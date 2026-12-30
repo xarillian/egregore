@@ -374,6 +374,10 @@ impl DaemonEvent<'_> {
                 );
                 daemon_change(AEON_TERMINAL_NAME.to_owned(), "watch", "paused".to_owned(), Some(why))
             }
+            Self::CooldownEnded { harness } => {
+                let by = "by the operator".to_owned();
+                daemon_change((*harness).to_owned(), "cooldown", "ended".to_owned(), Some(by))
+            }
             Self::RepairMessaged { repo, pr_number, terminal, workflow_name, failed_run_url } => {
                 let run = if failed_run_url.is_empty() { String::new() } else { format!(" in {failed_run_url}") };
                 told(repo, *pr_number, format!("{workflow_name} failed{run}"), terminal)
