@@ -330,6 +330,8 @@ fn a_revision_the_aeon_makes_goes_to_the_operator_in_place_of_the_spec_it_replac
     assert_eq!(latest(&factory)?.body, "1. Read egregore.toml.");
     assert_eq!(review(&factory)?, SpecReview::WithOperator);
     assert_eq!(factory.specs.spec_review(&first)?, SpecReview::WithAeon, "the old revision stays off the board");
+    let said = said_on_the_spec(&factory)?;
+    assert!(said.contains("aeon rewrote this spec") && said.contains("your approval too"), "{said}");
     Ok(())
 }
 
