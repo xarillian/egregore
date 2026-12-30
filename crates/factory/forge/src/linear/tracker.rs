@@ -135,15 +135,15 @@ impl IssueTracker for LinearAdapter {
         let Some(filter) = filter else {
             return Ok(BTreeSet::new());
         };
-        let query = r"
-            query($filter: IssueFilter!) {
-              issues(first: 100, filter: $filter) { nodes { identifier } }
-            }
-        ";
-        let data: LinearIdentifiersData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
-        let listed = data.issues.nodes.into_iter().map(|node| IssueId::Linear(node.identifier));
-        // Another team's issue may share a number with one of this team's.
-        Ok(listed.filter(|id| issues.contains(id)).collect())
+        self.issues_among(issues, &filter)
+    }
+
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let numbers = issues.iter().map(issue_number).collect::<Result<Vec<u64>>>()?;
+        if numbers.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        self.issues_among(issues, &pickup::finished_issues_filter(self.listed_team()?, &numbers))
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
@@ -332,6 +332,19 @@ impl LinearAdapter {
         self.team_key
             .as_deref()
             .ok_or_else(|| Error::Tracker("tracker.team_key is required to list open Linear issues".to_owned()))
+    }
+
+    /// Returns those of `issues` that match `filter`.
+    fn issues_among(&self, issues: &BTreeSet<IssueId>, filter: &serde_json::Value) -> Result<BTreeSet<IssueId>> {
+        let query = r"
+            query($filter: IssueFilter!) {
+              issues(first: 100, filter: $filter) { nodes { identifier } }
+            }
+        ";
+        let data: LinearIdentifiersData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
+        let listed = data.issues.nodes.into_iter().map(|node| IssueId::Linear(node.identifier));
+        // Another team's issue may share a number with one of this team's.
+        Ok(listed.filter(|id| issues.contains(id)).collect())
     }
 }
 

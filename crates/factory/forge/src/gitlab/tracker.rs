@@ -104,8 +104,7 @@ impl IssueTracker for GitLabAdapter {
     }
 
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
-        let iids = issues.iter().map(|id| Ok(format!("&iids[]={}", Self::require_gitlab_iid(id)?)));
-        let iids = iids.collect::<Result<String>>()?;
+        let iids = iids_query(issues)?;
         let mut passing = BTreeSet::new();
         if iids.is_empty() {
             return Ok(passing);
@@ -115,6 +114,15 @@ impl IssueTracker for GitLabAdapter {
             passing.extend(found.into_iter().map(|issue| IssueId::GitLab(issue.iid)));
         }
         Ok(passing)
+    }
+
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        if issues.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let closed: Vec<GitLabIssueIid> =
+            self.issues_matching("closed", iids_query(issues)?.trim_start_matches('&'))?;
+        Ok(closed.into_iter().map(|issue| IssueId::GitLab(issue.iid)).collect())
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
@@ -261,4 +269,9 @@ impl IssueTracker for GitLabAdapter {
     fn list_blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
         self.blocking_relations(finished)
     }
+}
+
+/// Returns the query parameters that select `issues`, each with a leading `&`.
+fn iids_query(issues: &BTreeSet<IssueId>) -> Result<String> {
+    issues.iter().map(|id| Ok(format!("&iids[]={}", GitLabAdapter::require_gitlab_iid(id)?))).collect()
 }
