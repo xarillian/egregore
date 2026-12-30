@@ -287,8 +287,12 @@ mod tests {
         let terminal = |address: &str, name: &str| {
             format!(r#"{{"address":"{address}","name":"{name}","cwd":"/tmp","state":"live","status":"working"}}"#)
         };
-        let listed = [terminal("t1", "egregore"), terminal("t2", "egregore-aeon")].join(",");
-        write_executable(&hc, &format!("#!/bin/sh\necho '{{\"terminals\":[{listed}]}}'\n")).expect("fake hc");
+        let (daemon, aeon) = (terminal("t1", "egregore"), terminal("t2", "egregore-aeon"));
+        let answers = format!(
+            "#!/bin/sh\ncase \"$*\" in\n  get*t1) echo '{daemon}' ;;\n  get*t2) echo '{aeon}' ;;\n  \
+             ls*) echo '{{\"terminals\":[{daemon},{aeon}]}}' ;;\nesac\n"
+        );
+        write_executable(&hc, &answers).expect("fake hc");
         write_executable(&window, &format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display())).expect("fake window");
         let herdr = HerdrAdapter::with_bin(hc.display().to_string(), Duration::from_secs(1), Duration::ZERO)
             .with_app_bin(&window);

@@ -1,8 +1,8 @@
 use egregore_factory_rules::daemon::work_state::{Step, WaitsOn};
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, IssueState,
-    PullRequestEnding, PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, TrackedIssue,
-    UsageLimitObservation, WaitObservation,
+    PullRequestEnding, PullRequestObservation, RecordedPullRequest, RepoId, RunWork, StateStore as _, StepObservation,
+    TrackedIssue, UsageLimitObservation, WaitObservation,
 };
 use egregore_test_support::TempDatabase;
 use rusqlite::Connection;
@@ -519,6 +519,23 @@ fn a_terminal_is_named_after_the_agent_that_last_ran_in_it() {
     assert_eq!(running.as_deref(), Some("#42/ldthmrgp"));
     assert_eq!(ledger.agent_in("t14").expect("query").as_deref(), Some("#42/ldthmrgp"));
     assert_eq!(ledger.agent_in("t15").expect("query"), None);
+}
+
+#[test]
+fn a_pull_request_stays_recorded_as_open_until_its_end_is_observed() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let merged = ended(51, PullRequestEnding::Merged, T0 + 60);
+    ledger.observe_pull_requests(&repo(), &[pull_request("a", "unfinished")], &[], T0).expect("opened");
+
+    // Execute
+    let while_open = ledger.recorded_open_pull_requests(&repo()).expect("open");
+    ledger.observe_pull_requests(&repo(), &[], &[merged], T0 + 60).expect("merged");
+    let afterwards = ledger.recorded_open_pull_requests(&repo()).expect("ended");
+
+    // Assert
+    assert_eq!(while_open, [RecordedPullRequest { number: 51, recorded_at: T0 }]);
+    assert_eq!(afterwards, []);
 }
 
 #[test]

@@ -530,9 +530,13 @@ pub enum LaunchOutcome {
         terminal_address: String,
         tab: TabNaming,
     },
+    /// The harness said it is at a usage or rate limit.
     RateLimited {
         reason: String,
-        cause: RefusalCause,
+    },
+    /// A new agent did not start working in time. No terminal of the launch is left.
+    NotStarted {
+        reason: String,
     },
     /// The harness could not continue the session that the launch names. No terminal of the launch is left.
     NotResumed {
@@ -547,15 +551,6 @@ pub enum NotResumedCause {
     /// The harness ended, or the transcript of the session is gone.
     SessionLost,
     /// The session did not start working in time. A machine under load can cause this, so another try can work.
-    StartTimeout,
-}
-
-/// Why a launch counts as rate-limited, which starts a cooldown either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefusalCause {
-    /// The harness said it is at a usage or rate limit.
-    UsageLimit,
-    /// The terminal did not start working in time, for a reason egregore does not know.
     StartTimeout,
 }
 
