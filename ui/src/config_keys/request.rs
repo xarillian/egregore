@@ -159,14 +159,11 @@ impl UnlockRequest {
     }
 
     fn controls_row(&self, cx: &mut Context<Self>) -> Div {
-        let ring = |style: StyleRefinement| style.bg(color("ring"));
         let unlock = button("unlock-go", "Unlock", Look::Main, self.pressable)
             .track_focus(&self.unlock)
-            .focus_visible(ring)
             .on_click(cx.listener(|this, _, _, cx| this.unlock(cx)));
         let skip = button("unlock-skip", "Skip", Look::Plain, self.pressable)
             .track_focus(&self.skip)
-            .focus_visible(ring)
             .on_click(cx.listener(|this, _, _, cx| this.answer(Answer::Skip, cx)));
         div()
             .flex()
@@ -191,7 +188,7 @@ impl Render for UnlockRequest {
             .mb(z(40.0))
             .child(title.mb(z(10.0)))
             .children(self.needs.iter().map(|need| words(need.clone()).mb(z(4.0))))
-            .child(words(ask).mt(z(28.0)).mb(z(6.0)).font_weight(FontWeight::MEDIUM))
+            .child(words(ask).mt(z(24.0)).mb(z(6.0)).font_weight(FontWeight::MEDIUM))
             .child(self.controls_row(cx))
             .children(self.refusal.iter().map(|refusal| alert(refusal.clone()).mt(z(10.0))))
             .when(!self.needs.is_empty(), |form| {

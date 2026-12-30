@@ -1,7 +1,7 @@
 //! The rows of the Keys page: where each key is kept and who needs it, never the key itself.
 use super::{
     state::ConfigKeys,
-    widgets::{Hint, Look, Pressable, alert, button, code, field, named, page_text, words as text},
+    widgets::{Hint, Look, Pressable, alert, button, code, field, named, page_text, reachable, words as text},
     words::{self, Kept},
 };
 use crate::{
@@ -129,8 +129,7 @@ impl ConfigKeys {
 
     fn remove_button(&self, row: &KeyRow, cx: &mut Context<Self>) -> Stateful<Div> {
         let name = row.name.clone();
-        named(format!("key-{name}-remove"))
-            .role(Role::Button)
+        reachable(named(format!("key-{name}-remove")))
             .aria_label(format!("Remove {} key", words::label(&name)))
             .tooltip(|_, cx| cx.new(|_| Hint("Remove".into())).into())
             .p(z(6.0))
