@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use egregore_contracts::{CiCheck, HookKind, HookProfile, SHARED_TARGET_ENV};
+use egregore_contracts::{CiCheck, HookKind, SHARED_TARGET_ENV};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
@@ -182,12 +182,11 @@ fn describe_event(event: HookEvent) -> String {
 
 /// Returns the roles whose launch wires `event`, or which other sessions run it.
 fn sessions_running(event: HookEvent) -> String {
+    let any_archon = Role::Archon("archon".to_owned());
     let roles: Vec<&str> = Role::ALL
         .iter()
-        .filter(|role| {
-            let profile = if role.is_archon() { HookProfile::Archon } else { HookProfile::TaskBranch };
-            hook_events(profile).contains(&event)
-        })
+        .chain([&any_archon])
+        .filter(|role| hook_events(role.hook_profile()).contains(&event))
         .map(Role::as_str)
         .collect();
     if matches!(event, HookEvent::Herdr | HookEvent::Mending) {
@@ -731,7 +730,7 @@ mod tests {
         assert!(guard.contains("  Roles:   spec, implementation\n"), "{guard}");
         assert!(guard.contains("  CI:      review triage must hold"), "{guard}");
         assert!(secrets.contains("  Kind:    safety\n"), "{secrets}");
-        assert!(secrets.contains("  Roles:   spec, implementation, aeon\n"), "{secrets}");
+        assert!(secrets.contains("  Roles:   spec, implementation, aeon, archon\n"), "{secrets}");
         assert!(commit_msg.contains("  Roles:   none"), "{commit_msg}");
     }
 

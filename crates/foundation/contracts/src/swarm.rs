@@ -416,8 +416,11 @@ pub enum HookProfile {
     /// Full task-branch hook set (`Start`, `Guard`, `Secrets`, `Filter`, `Stop`) for coding servitors.
     #[default]
     TaskBranch,
-    /// Archon (long-lived persistent agent) hook set (`Secrets`, `Filter`) without task-branch guard or stop gates.
+    /// Hook set of an archon (`Start`, `Secrets`, `Filter`), without the guard and stop gates of a task branch. `Start`
+    /// reports the session, so that the daemon can resume one whose turns called no tool.
     Archon,
+    /// Hook set of the aeon (`Secrets`, `Filter`). `Start` would set `core.hooksPath` in the operator's own checkout.
+    Aeon,
 }
 
 /// Whether an agent receives Herdr subagent orchestration instructions.
