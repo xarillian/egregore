@@ -1,5 +1,5 @@
 // What the page of one issue shows of its work. Every function here is pure.
-import { listedThreads, namesPullRequest, subjectOf } from "./items.js";
+import { listedThreads, subjectOf } from "./items.js";
 
 // `share` is how wide a step is beside the others.
 export const STEPS = [
@@ -28,8 +28,9 @@ const SHORT = {
   ci: "CI running",
   held_by_review_triage: "Held by review triage",
   held_by_lints: "Held by the lints",
+  left_to_operator: "Left to you",
 };
-const ASKING = ["question", "file_request", "spec_with_operator", "start_with_operator"];
+const ASKING = ["question", "spec_with_operator", "start_with_operator", "stalled_with_operator"];
 
 export const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -39,16 +40,22 @@ export function conditionText({ name, reason, waits_on }) {
   return SHORT[name] ?? waiting ?? capitalized(reason);
 }
 
+// Whether a subject can be the issue or its pull request. One of unknown kind can be either.
+function canBe(item, { project, issue, kind }) {
+  if (project !== item.project) return false;
+  return (kind !== "pull_request" && issue === item.issue) || (kind !== "issue" && issue === `#${item.pull_request?.number}`);
+}
+
 // Whether the listed thread alone names other work than the issue or its pull request, so that nobody has to read it.
+// A subject of unknown kind with the number of either still needs a read, because an attachment can say what it is.
 function isAboutOther(item, thread) {
   const named = subjectOf(thread, null);
-  return Boolean(named) && (named.project !== item.project || ![item.issue, `#${item.pull_request?.number}`].includes(named.issue));
+  return Boolean(named) && !canBe(item, named);
 }
 
 function isAbout(item, thread, info) {
   const subject = subjectOf(thread, info);
-  if (subject?.project !== item.project) return false;
-  return subject.issue === (namesPullRequest(thread, info) ? `#${item.pull_request?.number}` : item.issue);
+  return Boolean(subject) && canBe(item, subject) && (subject.kind !== null || item.unique_key);
 }
 
 // The listed threads that wait for the operator and concern the issue, in the order of the Inbox: those whose subject
@@ -98,6 +105,9 @@ export function viewShown(views, step, picked, mark) {
 
 // Only the aeon and the operator rule on a spec or answer a question, and the operator goes by the name of their account.
 export const actorOf = (by) => (by === "aeon" ? "aeon" : "operator");
+
+// Who approved the spec that the page shows, or null while nobody has. An issue can have a pull request before that.
+export const approverOf = ({ spec }) => (spec?.ruling?.verdict === "approved" ? actorOf(spec.ruling.by) : null);
 
 // The name of the agent that a change is about, or null when it is about the work itself.
 export const nameIn = (subject) => (subject.includes("/") ? subject.slice(subject.indexOf("/") + 1) : null);

@@ -7,10 +7,11 @@ use egregore_contracts::is_busy_status;
 use proptest::prelude::*;
 use proptest::sample::select;
 
-use super::{Condition, Repair, Step, WaitsOn, WorkState, state_of};
+use super::{Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, pull_requests_held_for_operator, state_of};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
+use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
 use crate::daemon::world::testing::{ci_verdict, empty_project};
 use crate::daemon::world::{
@@ -22,10 +23,11 @@ use crate::daemon::{CiRepairCandidate, DaemonConfig, QueuedIssue, RepairCause, S
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, ArchonWorktree, AskedQuestion, Checkout, CiFailure, CommentKind, CommentTarget, CommitStatus,
-    DaemonPollingState, ForgeComment, HeadCi, IssueId, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest,
-    PullRequestBranchState, PullRequestOrigin, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StopRequest,
-    TerminalActivity, TerminalInfo,
+    AgentObservation, AgentSession, AgentStage, AnswerFrom, Approval, ArchonWorktree, AskedQuestion, Checkout,
+    CiFailure, CommentKind, CommentTarget, CommitStatus, DaemonPollingState, ForgeComment, HeadCi, IssueId,
+    Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestBranchState, PullRequestOrigin, RepoId,
+    RequestKind, RunWork, SessionStall, SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallRecord, StalledRun,
+    StopRequest, TerminalActivity, TerminalInfo,
 };
 use crate::triage::review_rules::is_sent_back;
 
@@ -51,6 +53,8 @@ enum Action {
     JudgeReview,
     RevertReady,
     AnswerComments,
+    /// Resumes the session of a stalled agent, or starts a new agent in its place.
+    GoOnAfterStall,
 }
 
 impl Action {
@@ -140,6 +144,12 @@ impl Action {
                         && held.any(|condition| matches!(condition, Condition::UntrustedReady { .. })))
             }
             Self::AnswerComments => state.step != Step::SpecReview,
+            Self::GoOnAfterStall => !held.any(|condition| {
+                matches!(
+                    condition,
+                    Condition::StalledWithOperator { .. } | Condition::LeftToOperator | Condition::NoAgent { .. }
+                )
+            }),
         }
     }
 }
@@ -317,6 +327,80 @@ enum Stop {
     Asked,
 }
 
+/// How far the follow-up of an agent's stall got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowUp {
+    Resumable,
+    NotResumed,
+    AtLimit,
+    Asked,
+    StartAgent,
+    /// The operator answered at this time that no agent goes on.
+    HandBack(u64),
+}
+
+/// An open stall of an agent at `stage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OpenStall {
+    stage: AgentStage,
+    follow_up: FollowUp,
+}
+
+impl OpenStall {
+    fn of_issue(self, number: u64) -> StalledRun {
+        let session = AgentSession {
+            harness: "claude".to_owned(),
+            session_id: format!("session-{number}"),
+            transcript: PathBuf::from("/transcripts/session.jsonl"),
+        };
+        let stall = SessionStall { at: 300, reason: "idle 31m".to_owned() };
+        let stalls = if self.follow_up == FollowUp::AtLimit { 2 } else { 1 };
+        StalledRun {
+            id: number,
+            run: AgentObservation {
+                repo: repo(),
+                work: match self.stage {
+                    AgentStage::Repair => RunWork::PullRequest(PULL_REQUEST + number),
+                    AgentStage::Spec | AgentStage::Implement => RunWork::Issue(format!("#{number}")),
+                },
+                stage: self.stage,
+                agent: format!("issue-{number}"),
+                terminal: format!("stalled-{number}"),
+                harness: "claude".to_owned(),
+                model: None,
+                effort: None,
+                worktree: worktree_path(number).display().to_string(),
+                branch: None,
+                state: "idle".to_owned(),
+                status_message: None,
+                fingerprint: Some(fingerprint(number)),
+                session: Some(session),
+            },
+            stall: StallRecord {
+                reason: stall.reason.clone(),
+                next_step: String::new(),
+                report: String::new(),
+                last_message: None,
+                head_sha: Some(format!("sha-{number}")),
+            },
+            session_stalls: vec![stall; stalls],
+            unanswered_replacements: 1,
+            resume_failure: (self.follow_up == FollowUp::NotResumed).then(|| "it never worked".to_owned()),
+            thread: self.answer().map(|_| format!("thr-stall-{number}")),
+        }
+    }
+
+    /// Returns where the question about the stall stands, once the operator was asked.
+    fn answer(self) -> Option<StallAnswer> {
+        match self.follow_up {
+            FollowUp::Resumable | FollowUp::NotResumed | FollowUp::AtLimit => None,
+            FollowUp::Asked => Some(StallAnswer::Unanswered),
+            FollowUp::StartAgent => Some(StallAnswer::StartAgent { note: String::new() }),
+            FollowUp::HandBack(at) => Some(StallAnswer::HandBack { note: String::new(), at }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Case {
     stage: Stage,
@@ -330,6 +414,7 @@ struct Case {
     stop: Stop,
     pickup: Pickup,
     start: Start,
+    stall: Option<OpenStall>,
 }
 
 /// Whether issue triage asked the operator to say if the issue starts, and has no answer.
@@ -353,6 +438,7 @@ impl Default for Case {
             stop: Stop::NotAsked,
             pickup: Pickup::Passes,
             start: Start::Settled,
+            stall: None,
         }
     }
 }
@@ -509,6 +595,7 @@ fn open_pull_request(pull: Pull, number: u64, head_ref: String) -> OpenPullReque
         })
     };
     OpenPullRequest {
+        opened_at: None,
         number: PULL_REQUEST + number,
         title: format!("Fix {number}"),
         head_sha: format!("sha-{number}"),
@@ -653,6 +740,14 @@ impl Setting {
                     issue: format!("#{number}"),
                 });
             }
+            if let Some(stall) = case.stall {
+                let stalled = stall.of_issue(number);
+                ledger.stall_answers.extend(stalled.thread.clone().zip(stall.answer()));
+                if stall.stage == AgentStage::Repair {
+                    ledger.pull_request_fingerprints.insert((repo(), PULL_REQUEST + number), fingerprint(number));
+                }
+                ledger.stalled_runs.push(stalled);
+            }
             if case.waiting == Waiting::Question {
                 ledger.open_requests.push(question(number));
             }
@@ -766,9 +861,11 @@ impl Built {
                 LaunchIntent::ConflictRepair { conflict, .. } => {
                     (issue_of(conflict.pr_number), Action::ResolveConflict)
                 }
+                LaunchIntent::Resume { stalled, .. } => (stalled.id, Action::GoOnAfterStall),
+                LaunchIntent::Replace(replacement) => (replacement.stalled.id, Action::GoOnAfterStall),
             }),
             Effect::MessageAgent { purpose, .. } | Effect::MailArchon { purpose, .. } => match purpose {
-                MessagePurpose::CiRepair(candidate) => {
+                MessagePurpose::CiRepair { candidate, .. } => {
                     Some((issue_of(candidate.pr_number), Action::of_repair(candidate)))
                 }
                 MessagePurpose::Conflict(conflict) => Some((issue_of(conflict.pr_number), Action::ResolveConflict)),
@@ -804,6 +901,8 @@ impl Built {
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
             | Effect::RecordPause { .. }
+            | Effect::PostMentionNotice(_)
+            | Effect::MailLetter { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }
             | Effect::ConcludeHandover
@@ -811,6 +910,9 @@ impl Built {
             | Effect::NotifyReapprovalNeeded { .. }
             | Effect::HoldMessage(_)
             | Effect::StopAgent(_)
+            | Effect::AskAboutStall { .. }
+            | Effect::EndStall(_)
+            | Effect::SendBackStalled { .. }
             | Effect::RecordUsageLimit(_) => None,
         }
     }
@@ -947,6 +1049,20 @@ fn pull() -> impl Strategy<Value = Pull> {
         )
 }
 
+fn open_stall() -> impl Strategy<Value = OpenStall> {
+    let follow_up = select(vec![
+        FollowUp::Resumable,
+        FollowUp::NotResumed,
+        FollowUp::AtLimit,
+        FollowUp::Asked,
+        FollowUp::StartAgent,
+        FollowUp::HandBack(400),
+        FollowUp::HandBack(600),
+    ]);
+    (select(vec![AgentStage::Spec, AgentStage::Implement, AgentStage::Repair]), follow_up)
+        .prop_map(|(stage, follow_up)| OpenStall { stage, follow_up })
+}
+
 fn case() -> impl Strategy<Value = Case> {
     let agent = prop_oneof![Just(Agent::Absent), status().prop_map(Agent::Spec), status().prop_map(Agent::Implement)];
     (
@@ -961,19 +1077,15 @@ fn case() -> impl Strategy<Value = Case> {
         select(vec![Stop::NotAsked, Stop::Asked]),
         select(vec![Pickup::Passes, Pickup::Fails]),
         select(vec![Start::Settled, Start::Asked]),
+        proptest::option::of(open_stall()),
     )
-        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup, start)| Case {
-            stage,
-            marker,
-            spec,
-            agent,
-            worktree,
-            stored,
-            waiting,
-            pull,
-            stop,
-            pickup,
-            start,
+        .prop_map(|(stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup, start, stall)| {
+            // `Executor::issue_agent` and `Executor::open_repair_site` store the fingerprint before a launch.
+            let stored = if stall.is_some() { Stored::Fingerprint } else { stored };
+            // `repair_fingerprint` refuses a pull request from a fork, so no repair agent stalls on one.
+            let from_fork = pull.is_some_and(|pull| pull.origin == PullRequestOrigin::Fork);
+            let stall = stall.filter(|stall| stall.stage != AgentStage::Repair || !from_fork);
+            Case { stage, marker, spec, agent, worktree, stored, waiting, pull, stop, pickup, start, stall }
         })
 }
 
@@ -1048,7 +1160,10 @@ proptest! {
         let without_pulls = Setting { cases: without_pulls, ..setting.clone() };
         let states = setting.build().states().into_iter().zip(without_pulls.build().states());
         for (((number, beside), (_, alone)), case) in states.zip(&setting.cases) {
-            if !case.has_submitted_spec() {
+            // Without its pull request, a repair agent's stall is over and holds nothing. The agent that follows a stalled
+            // implementing one works on the pull request where one is open, and on the issue where none is.
+            let follows_pull = case.stall.is_some_and(|stall| stall.stage != AgentStage::Spec);
+            if !case.has_submitted_spec() || follows_pull {
                 continue;
             }
             let beside = beside.expect("a claimed issue has a state").conditions;
@@ -1074,6 +1189,32 @@ proptest! {
             };
             let conditions = state.expect("a claimed issue has a state").conditions;
             prop_assert!(conditions.contains(&ruling), "#{number}: no {ruling:?} in {conditions:?} for {case:?}");
+        }
+    }
+
+    #[test]
+    fn a_pull_request_waits_for_the_operator_when_its_state_says_so_and_only_then_or_when_its_send_backs_ran_out(
+        setting in setting()
+    ) {
+        let built = setting.build();
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = built.view(&diff, &overlay);
+        let held = pull_requests_held_for_operator(&view, view.project(&repo()).expect("project"));
+        for (number, state) in built.states() {
+            let Some((state, pull_request)) = state.and_then(|state| Some((state.clone(), state.pull_request?))) else {
+                continue;
+            };
+            let listed = held
+                .iter()
+                .any(|held| held.pull_request.number == pull_request && held.hold == PullRequestHold::ReviewTriage);
+            let says = |holds: fn(&Condition) -> bool| state.conditions.iter().any(holds);
+            let says_held = says(|condition| matches!(condition, Condition::HeldByReviewTriage { .. }));
+            // The state keeps this condition while the daemon is due to judge a change that the maintainer released.
+            let out_of_send_backs = says(|condition| {
+                matches!(condition, Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, .. })
+            });
+            prop_assert!(listed || !says_held, "#{number} is not listed: {state:?}");
+            prop_assert!(!listed || says_held || out_of_send_backs, "#{number} is listed: {state:?}");
         }
     }
 
@@ -1104,6 +1245,27 @@ proptest! {
                 condition.waits_on() == WaitsOn::Agent && !matches!(condition, Condition::FingerprintLive { .. })
             });
             prop_assert!(at_work.is_none(), "#{number}: {at_work:?} for {case:?}");
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1_000))]
+
+    #[test]
+    fn only_the_follow_up_of_an_open_stall_starts_an_agent_on_its_work(setting in setting()) {
+        let built = setting.build();
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = built.view(&diff, &overlay);
+        let is_held = |fingerprint: &Fingerprint| {
+            matches!(view.fingerprinted_agent(fingerprint), ImplementingAgent::Stalled(_))
+        };
+        for reconciler in DEFAULT_RECONCILERS.into_iter().filter(|reconciler| reconciler.name() != "stalled runs") {
+            for intent in reconciler.reconcile(&view) {
+                let Effect::LaunchAgent(_) = &intent.effect else { continue };
+                let Some((number, _)) = built.action(&intent.effect) else { continue };
+                prop_assert!(!is_held(&fingerprint(number)), "{}: {intent:?}", reconciler.name());
+            }
         }
     }
 }
@@ -1225,7 +1387,7 @@ fn sent_back_to_an_archon(effect: &Effect) -> Option<u64> {
         return None;
     };
     let is_told = match purpose {
-        MessagePurpose::CiRepair(candidate) => matches!(candidate.cause, RepairCause::SentBack(_)),
+        MessagePurpose::CiRepair { candidate, .. } => matches!(candidate.cause, RepairCause::SentBack(_)),
         MessagePurpose::Verdict(notice) => is_sent_back(&notice.status.verdict),
         MessagePurpose::Nudge(_)
         | MessagePurpose::Comments { .. }
@@ -1240,6 +1402,13 @@ fn sent_back_to_an_archon(effect: &Effect) -> Option<u64> {
     is_told.then(|| purpose.pull_request()).flatten()
 }
 
+fn pull_request_of(stalled: &StalledRun) -> Option<u64> {
+    match stalled.run.work {
+        RunWork::PullRequest(number) => Some(number),
+        RunWork::Issue(_) => None,
+    }
+}
+
 /// Returns the pull request that `effect` would have a servitor work on.
 fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
     match effect {
@@ -1247,6 +1416,8 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
             LaunchIntent::CiRepair { candidate, .. } => Some(candidate.pr_number),
             LaunchIntent::ConflictRepair { conflict, .. } => Some(conflict.pr_number),
             LaunchIntent::Comments { batch, .. } => batch.work.pull_request(),
+            LaunchIntent::Resume { stalled, .. } => pull_request_of(stalled),
+            LaunchIntent::Replace(replacement) => pull_request_of(&replacement.stalled),
             LaunchIntent::Spec(_)
             | LaunchIntent::Implement(_)
             | LaunchIntent::HandOver { .. }
@@ -1255,6 +1426,8 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
         Effect::MessageAgent { purpose, .. } => purpose.pull_request(),
         Effect::RemoveWorktree { .. }
         | Effect::MailArchon { .. }
+        | Effect::PostMentionNotice(_)
+        | Effect::MailLetter { .. }
         | Effect::ClaimIssue { .. }
         | Effect::RemoveIssueLabels { .. }
         | Effect::MoveIssueStage(_)
@@ -1278,6 +1451,9 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
         | Effect::WithdrawSpec { .. }
         | Effect::HoldMessage(_)
         | Effect::StopAgent(_)
+        | Effect::AskAboutStall { .. }
+        | Effect::EndStall(_)
+        | Effect::SendBackStalled { .. }
         | Effect::RecordUsageLimit(_) => None,
     }
 }

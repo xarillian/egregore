@@ -1,21 +1,23 @@
 use egregore_factory_rules::daemon::work_state::{Step, WaitsOn};
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, PullRequestEnding,
-    PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, UsageLimitObservation, WaitObservation,
+    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, IssueState,
+    PullRequestEnding, PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, TrackedIssue,
+    UsageLimitObservation, WaitObservation,
 };
+use egregore_test_support::TempDatabase;
 use rusqlite::Connection;
 
 use super::SqliteLedger;
 use super::schema::init_schema;
 
 /// 2026-12-22T20:00:00Z.
-const T0: u64 = 1_797_969_600;
+pub(crate) const T0: u64 = 1_797_969_600;
 
 fn repo() -> RepoId {
     RepoId::parse("acme/app").expect("repo")
 }
 
-fn agent(terminal: &str, state: &str) -> AgentObservation {
+pub(crate) fn agent(terminal: &str, state: &str) -> AgentObservation {
     AgentObservation {
         repo: repo(),
         work: RunWork::Issue("#42".to_owned()),
@@ -29,11 +31,15 @@ fn agent(terminal: &str, state: &str) -> AgentObservation {
         branch: Some("egregore/issue-42".to_owned()),
         state: state.to_owned(),
         status_message: None,
+        fingerprint: None,
+        session: None,
     }
 }
 
 fn pull_request(head_sha: &str, ci: &str) -> PullRequestObservation {
     PullRequestObservation {
+        opened_at: None,
+        title: "Load the manifest".to_owned(),
         number: 51,
         issue: Some(IssueId::GitHub(42)),
         head_sha: head_sha.to_owned(),
@@ -67,6 +73,51 @@ fn lines(changes: &[Change]) -> Vec<String> {
 fn column(ledger: &SqliteLedger, sql: &str) -> Vec<Option<String>> {
     let mut stmt = ledger.conn.prepare(sql).expect("stmt");
     stmt.query_map([], |row| row.get(0)).expect("rows").map(|row| row.expect("value")).collect()
+}
+
+/// Returns what `write` returns when it starts while another connection holds the write lock of `database`.
+fn while_another_connection_writes<T>(database: &TempDatabase, write: impl FnOnce() -> T) -> T {
+    let other = Connection::open(database).expect("other connection");
+    other.execute_batch("BEGIN IMMEDIATE").expect("take the write lock");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        other.execute_batch("COMMIT").expect("release the write lock");
+    });
+    let written = write();
+    release.join().expect("release");
+    written
+}
+
+#[test]
+fn a_wait_observed_while_another_connection_writes_is_recorded_after_it() {
+    // Setup
+    let database = TempDatabase::new("busy-waits").expect("directory");
+    let ledger = SqliteLedger::open(&database).expect("ledger");
+    let observed = [wait("#42", "every slot is taken")];
+
+    // Execute
+    let changes = while_another_connection_writes(&database, || ledger.observe_waits(&repo(), &observed, T0));
+
+    // Assert
+    assert_eq!(changes.expect("changes").len(), 1);
+    assert_eq!(ledger.waits(&repo()).expect("waits"), observed);
+}
+
+#[test]
+fn changes_read_while_another_connection_writes_are_marked_read_after_it() {
+    // Setup
+    let database = TempDatabase::new("busy-changes").expect("directory");
+    let ledger = SqliteLedger::open(&database).expect("ledger");
+    drop(ledger.observe_waits(&repo(), &[wait("#42", "every slot is taken")], T0).expect("wait"));
+
+    // Execute
+    let taken = while_another_connection_writes(&database, || ledger.take_new_changes("aeon"));
+    let anchored = while_another_connection_writes(&database, || ledger.take_new_changes_from_tail("watcher"));
+
+    // Assert
+    assert_eq!(taken.expect("changes").len(), 1);
+    assert_eq!(ledger.take_new_changes("aeon").expect("changes"), []);
+    assert_eq!(anchored.expect("anchor"), []);
 }
 
 #[test]
@@ -485,4 +536,58 @@ fn a_pull_request_change_says_which_issue_it_is_for_and_which_run_failed() {
     let reasons = |changes: &[Change]| changes.iter().map(|change| change.entry.reason.clone()).collect::<Vec<_>>();
     assert_eq!(reasons(&opened), [Some("for #42".to_owned())]);
     assert_eq!(reasons(&turned_red), [Some(run)]);
+}
+
+#[test]
+fn an_issue_closed_and_reopened_keeps_one_row_and_the_newest_update_is_read_from() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let open = TrackedIssue {
+        id: IssueId::GitHub(42),
+        title: "Load the manifest".to_owned(),
+        state: IssueState::Open,
+        opened_at: T0,
+        closed_at: None,
+        updated_at: T0,
+    };
+    let closed =
+        TrackedIssue { state: IssueState::Closed, closed_at: Some(T0 + 60), updated_at: T0 + 60, ..open.clone() };
+    let reopened = TrackedIssue { title: "Load it lazily".to_owned(), updated_at: T0 + 120, ..open.clone() };
+    let row = "SELECT issue || ' ' || title || ' ' || state || ' ' || opened_at || ' ' || COALESCE(closed_at, '-')
+               FROM issues";
+
+    // Execute
+    let before = ledger.issues_read_until(&repo(), "linear, OPS").expect("nothing read");
+    ledger.observe_issues(&repo(), "linear, OPS", &[open]).expect("open");
+    ledger.observe_issues(&repo(), "linear, OPS", &[closed]).expect("closed");
+    let while_closed = column(&ledger, row);
+    ledger.observe_issues(&repo(), "linear, OPS", &[reopened]).expect("reopened");
+    let read_until = ledger.issues_read_until(&repo(), "linear, OPS").expect("read until");
+    let of_another =
+        ledger.issues_read_until(&RepoId::parse("acme/other").expect("repo"), "linear, OPS").expect("other");
+    let of_another_team = ledger.issues_read_until(&repo(), "linear, WEB").expect("other team");
+
+    // Assert
+    assert_eq!((before, read_until), (None, Some(T0 + 120)));
+    assert_eq!((of_another, of_another_team), (None, None));
+    let expected = "#42 Load the manifest closed 2026-12-22T20:00:00Z 2026-12-22T20:01:00Z";
+    assert_eq!(while_closed, [Some(expected.to_owned())]);
+    assert_eq!(column(&ledger, row), [Some("#42 Load it lazily open 2026-12-22T20:00:00Z -".to_owned())]);
+}
+
+#[test]
+fn a_new_title_of_an_open_pull_request_is_stored_without_a_change() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let opened = PullRequestObservation { opened_at: Some(T0 - 60), ..pull_request("abc", "unfinished") };
+    let renamed = PullRequestObservation { title: "Load it lazily".to_owned(), ..opened.clone() };
+    ledger.observe_pull_requests(&repo(), &[opened], &[], T0).expect("opened");
+
+    // Execute
+    let changes = ledger.observe_pull_requests(&repo(), &[renamed], &[], T0 + 60).expect("renamed");
+
+    // Assert
+    assert_eq!(changes, []);
+    let stored = column(&ledger, "SELECT title || ' ' || opened_at FROM pull_requests");
+    assert_eq!(stored, [Some("Load it lazily 2026-12-22T19:59:00Z".to_owned())]);
 }

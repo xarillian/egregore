@@ -32,12 +32,12 @@ use crate::ports::{
 
 use super::{
     BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueQuestions, IssueReturn, LintHolds,
-    Reconciler, ResumeStopped, ReviewJudgement, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch,
-    WaitingRepair, WorktreeCleanup, delayed_ci_failures, forecast_dispatch, waiting_repairs,
+    MissingClaims, Reconciler, ResumeStopped, ReviewJudgement, SpecHandover, StackedPullRequests, StageGuard,
+    TriageDispatch, WaitingRepair, WorktreeCleanup, delayed_ci_failures, forecast_dispatch, waiting_repairs,
 };
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, Slots};
-use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
+use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr, queued_issue};
 use crate::fingerprint::Fingerprint;
 
 fn repo(slug: &str) -> RepoId {
@@ -155,21 +155,8 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
 
 fn labelled_issue(issue_id: IssueId, labels: &[EgregoreLabel]) -> QueuedIssue {
     let labels: Vec<String> = labels.iter().map(|label| label.name().to_owned()).collect();
-    QueuedIssue {
-        repo: repo("acme/app"),
-        issue_id,
-        stage: Stage::from_labels(labels.iter().map(String::as_str)).expect("stage label"),
-        title: "Returned work".to_owned(),
-        priority: Priority::Position(1),
-        issue_type: None,
-        labels,
-        created_at: "2026-12-07T00:00:00Z".to_owned(),
-        branch_hint: None,
-        open_blockers: Vec::new(),
-        stage_actor: None,
-        previous_stage: None,
-        label_actors: Vec::new(),
-    }
+    let stage = Stage::from_labels(labels.iter().map(String::as_str)).expect("stage label");
+    QueuedIssue { labels, ..queued_issue(repo("acme/app"), issue_id, stage) }
 }
 
 fn unmerged_close(number: u64, body: &str, head_ref: &str) -> ClosedPullRequest {
@@ -683,38 +670,18 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 tracker: TrackerKind::GitLab,
                 default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                 issues: Observed::Fresh(vec![QueuedIssue {
-                    repo: red.clone(),
-                    issue_id: IssueId::GitHub(1),
-                    stage: Stage::Ready,
                     title: "Ignored on red".to_owned(),
                     priority: Priority::Position(0),
-                    issue_type: None,
-                    labels: Vec::new(),
-                    created_at: "2026-12-07T00:00:00Z".to_owned(),
-                    branch_hint: None,
-                    open_blockers: Vec::new(),
-                    stage_actor: None,
-                    previous_stage: None,
-                    label_actors: Vec::new(),
+                    ..queued_issue(red.clone(), IssueId::GitHub(1), Stage::Ready)
                 }]),
                 ..empty_project(red.clone())
             },
             ProjectWorld {
                 tracker: TrackerKind::GitLab,
                 issues: Observed::Fresh(vec![QueuedIssue {
-                    repo: green.clone(),
-                    issue_id: IssueId::GitHub(8),
-                    stage: Stage::Ready,
                     title: "Ship mirror".to_owned(),
                     priority: Priority::Position(1),
-                    issue_type: None,
-                    labels: Vec::new(),
-                    created_at: "2026-12-07T00:00:00Z".to_owned(),
-                    branch_hint: None,
-                    open_blockers: Vec::new(),
-                    stage_actor: None,
-                    previous_stage: None,
-                    label_actors: Vec::new(),
+                    ..queued_issue(green.clone(), IssueId::GitHub(8), Stage::Ready)
                 }]),
                 ..empty_project(green.clone())
             },
@@ -740,21 +707,64 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
 }
 
 fn issue_at(repo: &RepoId, number: u64, stage: Stage) -> QueuedIssue {
-    QueuedIssue {
-        repo: repo.clone(),
-        issue_id: IssueId::GitHub(number),
-        stage,
-        title: format!("Issue {number}"),
-        priority: Priority::Position(2),
-        issue_type: None,
-        labels: Vec::new(),
-        created_at: "2026-12-07T00:00:00Z".to_owned(),
-        branch_hint: None,
-        open_blockers: Vec::new(),
-        stage_actor: None,
-        previous_stage: None,
-        label_actors: Vec::new(),
+    QueuedIssue { priority: Priority::Position(2), ..queued_issue(repo.clone(), IssueId::GitHub(number), stage) }
+}
+
+#[test]
+fn a_launch_without_a_claim_is_claimed_while_its_agent_lives_and_the_issue_is_in_progress_or_may_be_picked_up() {
+    // Setup
+    let app = repo("acme/app");
+    let issue = (app.clone(), IssueId::GitHub(5));
+    let intents = |stage, unclaimed_launches, terminals| {
+        let mut world = SlotWorld::new(claude_slots(2), plain_project(&app, vec![issue_at(&app, 5, stage)]), terminals);
+        world.ledger.claim_episodes.insert(issue.clone(), 2);
+        world.ledger.fingerprints.insert(issue.clone(), issue_fingerprint("#5"));
+        world.ledger.unclaimed_launches = unclaimed_launches;
+        world.run(&MissingClaims)
+    };
+    let launched = || BTreeSet::from([issue.clone()]);
+    let agent = || vec![agent_on("t1", &app, "#5", "implementation", "working")];
+
+    // Execute
+    let agent_works = intents(Stage::Ready, launched(), agent());
+    let in_progress = intents(Stage::InProgress, launched(), agent());
+    let in_review = intents(Stage::InReview, launched(), agent());
+    let claimed_before = intents(Stage::Ready, BTreeSet::new(), agent());
+    let held_from_pickup = intents(Stage::UnderSpecified, launched(), agent());
+    let agent_gone = intents(Stage::Ready, launched(), Vec::new());
+
+    // Assert
+    let claim = [Intent::claim_issue(app.clone(), IssueId::GitHub(5), 2)];
+    assert_eq!(agent_works, claim);
+    assert_eq!(in_progress, claim);
+    assert_eq!(in_review, [], "a claim would move the issue back");
+    assert_eq!(claimed_before, []);
+    assert_eq!(held_from_pickup, []);
+    assert_eq!(agent_gone, []);
+}
+
+#[test]
+fn an_issue_whose_missing_claim_a_pass_applies_is_not_dispatched_in_that_pass() {
+    // Setup
+    let app = repo("acme/app");
+    let issues = vec![issue_at(&app, 5, Stage::Ready), issue_at(&app, 6, Stage::Ready)];
+    let agent = agent_on("t1", &app, "#5", "implementation", "working");
+    let mut world = SlotWorld::new(claude_slots(2), plain_project(&app, issues), vec![agent]);
+    let unclaimed = (app.clone(), IssueId::GitHub(5));
+    world.ledger.fingerprints.insert(unclaimed.clone(), issue_fingerprint("#5"));
+    world.ledger.unclaimed_launches.insert(unclaimed);
+
+    // Execute
+    for claim in world.run(&MissingClaims) {
+        assert_eq!(world.fold(&claim), None);
     }
+    // Drop the agent, since its fingerprint would hold the issue too.
+    world.snapshot.terminals.clear();
+    let dispatched = world.run(&Dispatch);
+
+    // Assert
+    assert_eq!(launches(&dispatched).len(), 1);
+    assert_eq!(dispatched[1..], [Intent::claim_issue(app, IssueId::GitHub(6), 0)]);
 }
 
 fn specced_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
@@ -829,7 +839,9 @@ fn dispatch_sends_a_ready_issue_to_a_spec_agent_only_where_the_project_enables_t
             | LaunchIntent::Respec { .. }
             | LaunchIntent::CiRepair { .. }
             | LaunchIntent::Comments { .. }
-            | LaunchIntent::ConflictRepair { .. }) => {
+            | LaunchIntent::ConflictRepair { .. }
+            | LaunchIntent::Resume { .. }
+            | LaunchIntent::Replace(_)) => {
                 panic!("dispatch launched {other:?}")
             }
         })
@@ -950,19 +962,9 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 tracker: TrackerKind::GitLab,
                 default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                 issues: Observed::Fresh(vec![QueuedIssue {
-                    repo: red.clone(),
-                    issue_id: IssueId::GitHub(1),
-                    stage: Stage::Ready,
                     title: "Blocked by red".to_owned(),
                     priority: Priority::Position(0),
-                    issue_type: None,
-                    labels: Vec::new(),
-                    created_at: "2026-12-07T00:00:00Z".to_owned(),
-                    branch_hint: None,
-                    open_blockers: Vec::new(),
-                    stage_actor: None,
-                    previous_stage: None,
-                    label_actors: Vec::new(),
+                    ..queued_issue(red.clone(), IssueId::GitHub(1), Stage::Ready)
                 }]),
                 closed_issues: Observed::Fresh(vec![closed.clone()]),
                 ..empty_project(red)
@@ -970,19 +972,10 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
             ProjectWorld {
                 tracker: TrackerKind::GitLab,
                 issues: Observed::Fresh(vec![QueuedIssue {
-                    repo: green.clone(),
-                    issue_id: IssueId::GitHub(9),
-                    stage: Stage::Ready,
                     title: "Blocked issue".to_owned(),
                     priority: Priority::Position(1),
-                    issue_type: None,
-                    labels: Vec::new(),
-                    created_at: "2026-12-07T00:00:00Z".to_owned(),
-                    branch_hint: None,
                     open_blockers: vec!["#2".to_owned()],
-                    stage_actor: None,
-                    previous_stage: None,
-                    label_actors: Vec::new(),
+                    ..queued_issue(green.clone(), IssueId::GitHub(9), Stage::Ready)
                 }]),
                 ..empty_project(green.clone())
             },
@@ -1512,7 +1505,7 @@ fn ci_repair_skips_when_checkouts_not_fresh_and_prioritizes_messages_over_launch
     assert_eq!(intents.len(), 2, "{intents:?}");
     assert!(matches!(
         &intents[0].effect,
-        Effect::MessageAgent { terminal, purpose: MessagePurpose::CiRepair(c), .. }
+        Effect::MessageAgent { terminal, purpose: MessagePurpose::CiRepair { candidate: c, .. }, .. }
             if terminal == "t-ready" && c.pr_number == 11
     ));
     assert!(matches!(
@@ -2548,30 +2541,45 @@ fn an_issue_triage_sent_back_leaves_the_queue_and_frees_its_slot_for_the_next() 
     assert_eq!(triaged(&intents), vec![&IssueId::GitHub(8)]);
 }
 
+#[test]
+fn an_issue_that_left_the_triage_stage_frees_its_slot_for_the_next() {
+    // Setup
+    let green = repo("acme/green");
+    let mut world = SlotWorld::new(claude_slots(1), github_project(&green, todo_issues(&green, 8..=9)), vec![]);
+    world.overlay.leave_triage_stage(&green, &IssueId::GitHub(8));
+
+    // Execute
+    let intents = world.run(&IssueTriage);
+
+    // Assert
+    assert_eq!(triaged(&intents), vec![&IssueId::GitHub(9)]);
+}
+
 fn todo_issues(repo: &RepoId, numbers: RangeInclusive<u64>) -> Vec<QueuedIssue> {
     numbers.map(|number| issue_at(repo, number, Stage::Triage)).collect()
 }
 
 #[test]
-fn the_pass_triages_at_most_ten_issues_counting_those_that_passed_were_sent_back_or_wait_for_the_operator() {
+fn the_pass_triages_at_most_ten_issues_whether_they_passed_were_sent_back_were_asked_about_or_left_the_stage() {
     // Setup
     let green = repo("acme/green");
-    let judged = |passed: RangeInclusive<u64>, sent_back: RangeInclusive<u64>| {
+    let triaged_before = |passed: RangeInclusive<u64>, sent_back: RangeInclusive<u64>| {
         let mut world = SlotWorld::new(claude_slots(8), github_project(&green, todo_issues(&green, 1..=20)), vec![]);
         passed.for_each(|number| world.overlay.pass_triage(&green, &IssueId::GitHub(number)));
         sent_back.for_each(|number| world.overlay.send_back(&green, &IssueId::GitHub(number)));
         world.overlay.ask_about_issue(&green, &IssueId::GitHub(20), "thr-1".to_owned());
+        world.overlay.leave_triage_stage(&green, &IssueId::GitHub(19));
         world
     };
-    let nine = judged(1..=3, 4..=8);
-    let ten = judged(1..=3, 4..=9);
+    let nine = triaged_before(1..=3, 4..=7);
+    let ten = triaged_before(1..=3, 4..=8);
 
     // Execute
     let after_nine = nine.run(&IssueTriage);
     let after_ten = ten.run(&IssueTriage);
 
     // Assert
-    assert_eq!(triaged(&after_nine), vec![&IssueId::GitHub(9)]);
+    assert_eq!(triaged(&after_nine), vec![&IssueId::GitHub(8)]);
     assert_eq!(after_ten, Vec::new());
 }
 
@@ -2782,6 +2790,7 @@ fn letter(subject: &str, about: &str, text: &str) -> Letter {
         subject: subject.to_owned(),
         about: about.to_owned(),
         text: text.to_owned(),
+        addressees: BTreeSet::new(),
     }
 }
 
@@ -2851,7 +2860,9 @@ fn board_news_waits_for_an_agent_that_was_asked_to_stop_even_with_a_slot_free() 
     for agent in &agents {
         let id = format!("thr-7 {}", agent.address);
         let (subject, about, text) = ("thr-7".to_owned(), "answered".to_owned(), "Go on.".to_owned());
-        ledger.letters.insert(agent.address.clone(), vec![Letter { id, subject, about, text }]);
+        ledger
+            .letters
+            .insert(agent.address.clone(), vec![Letter { id, subject, about, text, addressees: BTreeSet::new() }]);
     }
     ledger.stop_requests = vec![StopRequest::of(&agents[0], 100)];
     let config = base_config();

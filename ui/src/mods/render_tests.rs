@@ -235,7 +235,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
     let threads = values.get("inbox_threads").cloned().unwrap_or_else(|| json!([]));
     let inbox = json!({ "running": true, "error": null, "threads": threads.clone() });
     let issue = json!({
-        "id": "acme/app#7", "project": "acme/app", "issue": "#7", "title": "Load the manifest", "step": "queued",
+        "id": "acme/app#7", "project": "acme/app", "issue": "#7", "unique_key": true, "title": "Load the manifest", "step": "queued",
         "conditions": [], "labels": [], "url": "https://github.com/acme/app/issues/7",
     });
     HostModule::new("egregore")
@@ -252,6 +252,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .function("mergedPullRequests", |_| {
             Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))
         })
+        .function("workForOperator", |_| Ok(to_host(&json!({ "running": true, "error": null, "work": [] }))))
+        .function("mentionNames", |_| Ok(to_host(&json!({ "running": true, "error": null, "names": [] }))))
         .function("setPageCount", |_| Ok(HostValue::Null))
         .function("setFloatClearance", |_| Ok(HostValue::Null))
         .function("pages", move |_| Ok(to_host(&pages)))
@@ -287,6 +289,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .async_function("removeReaction", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("remind", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("removeReminder", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("reactToWork", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("removeWorkReaction", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("recordEngagement", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("setDaemon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))
@@ -1456,8 +1460,8 @@ fn describe_inbox_thread(cx: &mut TestAppContext, more: Value) -> String {
     let staged = Staged::new();
     let mut thread = json!({
         "id": "thr-1", "board": "egregore", "title": "The item", "body": "", "author": "alice", "author_role": "servitor",
-        "urgency": "normal", "status": "open", "parent_ref": "acme/app#7", "tags": [], "created_at": 0, "updated_at": 0,
-        "last_activity_at": 0, "unread": true, "message_count": 0, "unresolved_attachments": 1, "pinned": false,
+        "urgency": "normal", "status": "open", "parent_ref": "acme/app#7", "parent_kind": "issue", "tags": [],
+        "created_at": 0, "updated_at": 0, "last_activity_at": 0, "unread": true, "message_count": 0, "unresolved_attachments": 1, "pinned": false,
         "dismissed_at": null, "attachments": [], "messages": [],
     });
     thread.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());

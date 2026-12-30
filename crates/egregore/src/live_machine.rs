@@ -10,11 +10,11 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::decision::choose_decision_model;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, AgentSession, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId,
+    TerminalInfo,
 };
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, PolledProject};
-use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_interface::Update;
 use egregore_swarm_runtime::agent_limits::agent_limits_context;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_unit};
@@ -29,8 +29,7 @@ use crate::needed_secrets::{SecretNeed, needed_secrets, project_needs, unset_opt
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::ProjectScope;
 use crate::wiring::{
-    LoadedProject, build_classifier, build_herdr_launcher, connect_polled, digest_delivery, reconnect_project,
-    reload_projects,
+    LoadedProject, build_classifier, build_herdr_launcher, connect_polled, reconnect_project, reload_projects,
 };
 
 /// A value several threads read while the daemon may replace it. A reader keeps the value it took.
@@ -211,6 +210,10 @@ impl HarnessLauncher for LiveLauncher {
         self.strata.machine.current().herdr.finished_at(address)
     }
 
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        self.strata.machine.current().herdr.last_message(session)
+    }
+
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         self.strata.machine.current().herdr.name_pending_tabs(terminals)
     }
@@ -295,7 +298,7 @@ impl LiveMachine {
     /// Makes `own` the needs of `repo`, and reads what they name from the password managers that ask nobody.
     fn need(&self, repo: &RepoId, own: &[SecretNeed]) -> Result<()> {
         let before = self.needs.current();
-        let is_own = |need: &&SecretNeed| need.project.as_ref() == Some(repo);
+        let is_own = |need: &&SecretNeed| need.project == *repo;
         if before.iter().filter(is_own).eq(own) {
             return Ok(());
         }
@@ -309,18 +312,6 @@ impl LiveMachine {
     pub(crate) fn decision_model(&self, project: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
         let machine = self.strata.machine.current();
         build_classifier(&choose_decision_model(None, &project.classifier, machine.config.decision.as_ref())?)
-    }
-
-    pub(crate) fn digest_delivery(&self) -> Option<DigestDelivery> {
-        let mut delivery = digest_delivery(&self.strata.machine.current().config)?;
-        if let Ok(db_path) = crate::wiring::resolve_ledger_path(self.ledger_path.as_deref())
-            && let Ok(store) = egregore_swarm_store::SwarmStore::open(&db_path)
-            && let Ok(Some(section)) =
-                crate::commands::brief::persistent_digest_section(&store, crate::wiring::now_epoch_secs())
-        {
-            delivery.extra_sections.push(section);
-        }
-        Some(delivery)
     }
 }
 
@@ -380,6 +371,13 @@ mod tests {
     use crate::needed_secrets::{SecretNeed, Without};
     use crate::operator_bridge::OperatorBridge;
     use crate::projects::ProjectScope;
+
+    /// A Claude Code transcript in which the agent wrote `on it`.
+    const SAID_ON_IT: &str = concat!(
+        r#"{"type":"assistant","uuid":"u1","sessionId":"s1","timestamp":"2026-12-07T00:00:00.000Z","#,
+        r#""message":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}"#,
+        "\n"
+    );
 
     /// A live machine started on a config, whose Strata markers sit in a directory of their own.
     struct Fixture {
@@ -492,7 +490,7 @@ mod tests {
         let fixture = Fixture::started_on("");
         let need = |repo: &RepoId, secret| SecretNeed {
             secret,
-            project: Some(repo.clone()),
+            project: repo.clone(),
             reason: repo.to_string(),
             without: Without::NoAgents,
         };
@@ -636,21 +634,6 @@ mod tests {
         assert_eq!(fixture.tended(), [entry("first", 1), entry("running", 2), entry("new", 3)]);
     }
 
-    #[test]
-    fn an_applied_config_warns_about_a_feature_whose_secret_is_missing() {
-        // Setup
-        let fixture = Fixture::started_on("");
-        let digest =
-            parsed("[digest]\nhour = 7\nenabled = true\nto = \"me@example.com\"\nfrom = \"egregore@example.com\"\n");
-
-        // Execute
-        let applied = fixture.live.apply(&digest, &[]).expect("applied");
-
-        // Assert
-        assert_eq!(applied.warnings.len(), 1, "{:?}", applied.warnings);
-        assert!(applied.warnings[0].contains("RESEND_API_KEY"), "{:?}", applied.warnings);
-    }
-
     /// Lists one terminal whose agent runs on `model`.
     #[derive(Debug)]
     struct OneAgentOn(&'static str);
@@ -684,6 +667,10 @@ mod tests {
         }
 
         fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+            Ok(None)
+        }
+
+        fn last_message(&self, _: &egregore_factory_rules::ports::AgentSession) -> Result<Option<String>> {
             Ok(None)
         }
 
@@ -752,6 +739,28 @@ mod tests {
         // Assert
         assert!(cleared.is_ok(), "{cleared:?}");
         assert_eq!(fixture.tended(), [("local/old".to_owned(), server.base_url())]);
+    }
+
+    #[test]
+    fn the_last_message_of_a_session_is_read_from_its_transcript() {
+        // Setup
+        let fixture = Fixture::started_on("");
+        let launcher = LiveLauncher::new(fixture.live.strata.clone());
+        let transcript = fixture.dir.join("s1.jsonl");
+        fs::write(&transcript, SAID_ON_IT).expect("transcript");
+        let session = |harness: &str| egregore_factory_rules::ports::AgentSession {
+            harness: harness.to_owned(),
+            session_id: "s1".to_owned(),
+            transcript: transcript.clone(),
+        };
+
+        // Execute
+        let written = launcher.last_message(&session("claude"));
+        let unknown = launcher.last_message(&session("abacus"));
+
+        // Assert
+        assert_eq!(written.expect("last_message").as_deref(), Some("on it"));
+        assert!(unknown.is_err_and(|refused| refused.to_string().contains("`abacus` is no harness")));
     }
 
     #[test]

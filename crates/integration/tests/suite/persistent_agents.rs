@@ -530,6 +530,7 @@ impl SandboxedMachine {
         let room = ArchonRoom {
             agent_name: "herald",
             network: egregore_swarm_core::NetworkPolicy::None,
+            shared_access: egregore_swarm_runtime::sandbox::SharedAccess::Mounted,
             read_only_paths,
             checkouts,
             worktrees,
@@ -580,6 +581,49 @@ fn a_sandboxed_archon_writes_the_memory_database_and_neither_read_only_paths_nor
     assert!(
         !succeeds(&room, &format!("touch '{}/forbidden'", sibling.display()))? || !sibling.join("forbidden").exists()
     );
+    Ok(())
+}
+
+#[test]
+fn a_project_archon_reads_its_checkout_and_no_sibling_checkout() -> TestResult {
+    // Setup
+    let Some(machine) = SandboxedMachine::new("project")? else { return Ok(()) };
+    let [app, other] = [machine.checkout("app")?, machine.checkout("other")?];
+    fs::create_dir_all(app.join(".agents/archons"))?;
+    fs::write(app.join(".agents/archons/docs.toml"), "effort = \"low\"\n")?;
+    let listed = [("acme/app", &app), ("acme/other", &other)]
+        .map(|(repo, path)| format!("[projects.\"{repo}\"]\npath = \"{}\"\n", path.display()));
+    let config = machine.dir.join("config.toml");
+    fs::write(&config, listed.concat())?;
+    let config = DaemonConfig::load_with_projects(&config)?;
+
+    // Execute
+    let room = machine.room(&[], &[], &config.archons[0].read_only_paths)?;
+
+    // Assert
+    let reads = |checkout: &Path| succeeds(&room, &format!("test -r '{}/README.md'", checkout.display()));
+    assert!(reads(&app)?);
+    assert!(!reads(&other)?);
+    assert!(!succeeds(&room, &format!("touch '{}/.agents/archons/new.toml'", app.display()))?);
+    Ok(())
+}
+
+#[test]
+fn a_sandboxed_archon_finds_the_directories_that_agy_keeps_its_state_in_at_every_launch() -> TestResult {
+    // Setup
+    let Some(machine) = SandboxedMachine::new("agy")? else { return Ok(()) };
+    let gemini = machine.dir.join("home/.gemini");
+    let has_both = format!("test -d '{0}/antigravity-cli' && test -d '{0}/config/projects'", gemini.display());
+    let keep = format!("{has_both} && touch '{}/antigravity-cli/kept'", gemini.display());
+    let still_kept = format!("{has_both} && test -f '{}/antigravity-cli/kept'", gemini.display());
+
+    // Execute
+    let first = succeeds(&machine.room(&[], &[], &[])?, &keep)?;
+    let second = succeeds(&machine.room(&[], &[], &[])?, &still_kept)?;
+
+    // Assert
+    assert_eq!([first, second], [true, true]);
+    assert!(!gemini.exists(), "the sandbox wrote to the operator's home");
     Ok(())
 }
 

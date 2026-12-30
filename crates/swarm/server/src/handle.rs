@@ -26,6 +26,8 @@ pub type LaunchStopHook = Arc<dyn Fn(u64) -> Result<Option<u64>> + Send + Sync>;
 pub type StopRequestLister = Arc<dyn Fn() -> Result<Vec<StopRequest>> + Send + Sync>;
 /// Optional callback telling one agent, named by terminal address or name, to continue after a stop request.
 pub type ResumeHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+/// Optional callback ending the cooldowns of a harness and its models. It returns whether any was running.
+pub type EndCooldownHook = Arc<dyn Fn(&str) -> Result<bool> + Send + Sync>;
 /// Callback returning how long the operator can undo a change of the polling state.
 pub type UndoTime = Arc<dyn Fn() -> Duration + Send + Sync>;
 /// Callback logging a failure that no caller waits for, after the name of the call that failed.
@@ -46,6 +48,7 @@ pub struct SwarmHandle {
     pub launch_stop: LaunchStopHook,
     pub stop_requests: StopRequestLister,
     pub resume_agent: Option<ResumeHook>,
+    pub end_cooldown: Option<EndCooldownHook>,
     pub undo_time: UndoTime,
     pub log_failure: FailureLog,
     pub now_epoch_secs: Clock,
@@ -68,6 +71,7 @@ impl SwarmHandle {
             launch_stop: Arc::new(|_| Ok(None)),
             stop_requests: Arc::new(|| Ok(Vec::new())),
             resume_agent: None,
+            end_cooldown: None,
             undo_time: Arc::new(|| Duration::from_secs(8)),
             log_failure: Arc::new(|_, _| {}),
             now_epoch_secs: Arc::new(|| 100),

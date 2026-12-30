@@ -397,6 +397,26 @@ mod tests {
         GoesOn,
     }
 
+    #[test]
+    fn a_notice_that_a_mention_reached_no_agent_does_not_end_a_reminder_and_another_reply_by_the_factory_does() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = post(&store, SERVITOR, None);
+        remind(&store, &thread, RemindWhen::WhenSomethingChanges);
+        let mention = NewReply::by_operator(thread.clone(), "@issue-77 look".to_owned(), NOW);
+        let (mention, _) = store.add_reply(&mention).expect("mention");
+        let by_factory = reply_by("egregore", AuthorRole::Factory, &thread);
+        let notice = NewReply { parent_message_id: Some(mention.id), ..by_factory.clone() };
+
+        // Execute
+        store.add_reply(&notice).expect("notice");
+        let after_notice = reminder(&store, &thread, NOW);
+        store.add_reply(&by_factory).expect("reply");
+
+        // Assert
+        assert_eq!((after_notice, reminder(&store, &thread, NOW)), (ON_A_CHANGE, None));
+    }
+
     /// Records whether work waits on `thread`, as read at `read_at`.
     fn record(store: &DiviningStore, thread: &ThreadId, work: Work, read_at: u64) {
         let blocking: BTreeSet<ThreadId> = (work == Work::Waits).then(|| thread.clone()).into_iter().collect();
@@ -580,7 +600,7 @@ mod tests {
             vec![format!("{active} pin")],
             vec![EngagementKind::ReminderSet],
             vec!["pin"],
-            vec!["9".to_owned()],
+            vec!["12".to_owned()],
             7.0,
         );
         assert_eq!(upgraded, expected);

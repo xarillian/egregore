@@ -9,7 +9,8 @@ const REVIEW = {
   operator: { who: ["you"], what: "You approve the spec or send it back to the agent that wrote it." },
   both: { who: ["aeon", "you"], what: "The aeon reviews the spec, and then you do. Each of you approves it or sends it back to the agent that wrote it." },
 };
-const attempts = (v, p) => v.value(p, ["ci", "max_repair_attempts"]) ?? 2;
+// The limit also covers conflicts and the changes that review triage sends back.
+const noRepair = (v, p) => v.value(p, ["ci", "max_repair_attempts"]) === 0;
 
 // `who` acts in the step and `what` says how, unless a setting decides both. `column` and `row` place it, `page` holds its settings, and `prompts` are sent in it.
 export const STEPS = [
@@ -18,16 +19,16 @@ export const STEPS = [
   { id: "backlog", name: "Backlog", who: "you", column: 0, row: 1, what: "Issues here wait for you to mark them ready.", isOff: never },
   { id: "spec", name: "Spec", who: "agent", column: 1, row: 2, what: "An agent reads the issue and the code, and writes a plan.", isOff: noSpec, page: "spec", prompts: ["daemon_spec_prompt", "denied_spec_section", "spec_denied_message"] },
   { id: "specreview", name: "Spec review", column: 1, row: 3, isOff: noSpec, prompts: ["spec_review_request_message"] },
-  { id: "stall", name: "Stall watch", who: "egregore", column: 2, row: 3, what: "Nudges an agent that stops making progress, then stops it.", isOff: never, prompts: ["nudge"] },
+  { id: "stall", name: "Stall watch", who: "egregore", column: 2, row: 3, what: "Nudges an agent that stops making progress, then restarts its session, then asks you.", isOff: never, prompts: ["nudge", "resume", "stalled_agent_section", "stalled_repair_prompt"] },
   { id: "build", name: "Implementation", who: "agent", column: 1, row: 4, what: "An agent writes the change in the issue's worktree.", isOff: never, page: "build", prompts: ["daemon_kickoff_prompt", "kickoff_spec_section", "kickoff_review_passes_section", "decisions_prompt", "implementation-flow", "commit-standards"] },
   { id: "comments", name: "Comments", who: "you", column: 0, row: 4, what: "Your comment on the issue or on the change goes to its agent.", isOff: never, prompts: ["comment_message", "comment_handover_prompt"] },
   { id: "pr", name: "Pull request", who: "agent", column: 1, row: 5, what: "The agent opens it and ends its turn.", isOff: never, prompts: ["pr-authoring"] },
   { id: "closed", name: "Closed, not merged", who: "you", column: 0, row: 5, what: "If you close a change without merging it, the issue goes to the backlog.", isOff: never },
-  { id: "conflict", name: "Conflict repair", who: "agent", column: 2, row: 5, what: "An agent merges the target branch in and resolves the conflicts.", isOff: never, prompts: ["conflict_message", "conflict_repair_prompt"] },
+  { id: "conflict", name: "Conflict repair", who: "agent", column: 2, row: 5, what: "An agent merges the target branch in and resolves the conflicts.", isOff: noRepair, prompts: ["conflict_message", "conflict_repair_prompt"] },
   { id: "ci", name: "CI", who: "egregore", column: 1, row: 6, what: "The project's own checks and its lints.", isOff: never, page: "lints" },
-  { id: "cirepair", name: "CI repair", who: "agent", column: 2, row: 6, what: "An agent fixes a failed check.", isOff: (v, p) => attempts(v, p) === 0, page: "ci", prompts: ["ci_repair_message", "ci_repair_prompt", "ci_repair_sent_back"] },
-  { id: "review", name: "Review triage", who: "egregore", column: 1, row: 7, what: "Fixed rules, then the judge, decide whether you need to look.", isOff: never, page: "review", prompts: ["classify_prompt"] },
-  { id: "fix", name: "Review repair", who: "agent", column: 0, row: 7, what: "If review triage sends a change back, the agent fixes the problems that it found.", isOff: never, prompts: ["verdict_message", "sent_back_message"] },
+  { id: "cirepair", name: "CI repair", who: "agent", column: 2, row: 6, what: "An agent fixes a failed check.", isOff: noRepair, page: "ci", prompts: ["ci_repair_message", "lint_repair_message", "ci_repair_prompt"] },
+  { id: "review", name: "Review triage", who: "egregore", column: 1, row: 7, what: "Fixed rules, then the judge, decide whether you need to look.", isOff: never, page: "review", prompts: ["classify_prompt", "verdict_message"] },
+  { id: "fix", name: "Review repair", who: "agent", column: 0, row: 7, what: "If review triage sends a change back, the agent fixes the problems that it found.", isOff: noRepair, prompts: ["sent_back_message", "ci_repair_prompt"] },
   { id: "yours", name: "Review", who: "you", column: 2, row: 7, what: "Changes that review triage holds wait for you.", isOff: never },
   { id: "merge", name: "Merge queue", who: "egregore", column: 1, row: 8, what: "Brings each passing branch up to date, then merges it.", isOff: (v, p) => (v.value(p, ["review", "auto_merge"]) ?? "off") === "off", page: "merge", prompts: ["branch_update_message"] },
   { id: "merged", name: "Merged", who: null, column: 1, row: 9, what: "", isOff: never },
@@ -101,6 +102,7 @@ const STEP_NODES = { queued: "queue", spec: "spec", spec_review: "specreview", i
 export function placeOf(issue) {
   if (has(issue, "not_ready")) return "backlog";
   if (has(issue, "start_with_operator")) return "issues";
+  if (has(issue, "stalled_with_operator")) return "stall";
   if (issue.step !== "pull_request") return STEP_NODES[issue.step] ?? null;
   if (has(issue, "fixing_ci", "ci_repair_delay")) return "cirepair";
   if (has(issue, "resolving_conflict")) return "conflict";

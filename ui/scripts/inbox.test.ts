@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { Engagement } from "../defaults/mods/inbox/engagement.js";
 import {
   ageOf, bodyOf, choicesOf, countOf, diffNote, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
-  openAttachments, openCount, pagesFor, remindedThreads, replacementOf, returnTime, subjectOf,
+  newestUndo, openAttachments, openCount, openText, pagesFor, placeWork, reasonList, remindedThreads, replacementOf, returnTime,
+  sizeText, subjectOf, workText,
 } from "../defaults/mods/inbox/items.js";
+import { firstPick, markMentions, matching, projectOf, typedAt, withName } from "../defaults/mods/inbox/mentions.js";
 
 const thread = (id: string, more = {}) => ({
   id, unresolved_attachments: 1, dismissed_at: null, updated_at: 5, last_activity_at: 5, parent_ref: null, ...more,
@@ -34,8 +36,8 @@ test("the count takes the listed threads with an open attachment, and no thread 
   const threads = [thread("one"), thread("two", { unresolved_attachments: 2 }), thread("read", { unresolved_attachments: 0 }),
     thread("gone", { dismissed_at: 9 })];
 
-  expect(countOf(threads, held())).toBe(2);
-  expect(countOf(threads, held(waiting("one", "a"), waiting("two", "b")))).toBe(1);
+  expect(countOf(threads, held(), [])).toBe(2);
+  expect(countOf(threads, held(waiting("one", "a"), waiting("two", "b")), [])).toBe(1);
   expect(openCount(threads[1], held(waiting("two", "b")))).toBe(1);
 });
 
@@ -45,7 +47,7 @@ test("a thread with a reminder is in neither the list nor the count, and is amon
   const reminded = (...rows: ReturnType<typeof waiting>[]) => remindedThreads(threads, held(...rows)).map(({ id }) => id);
 
   expect(listedThreads(threads, held()).map(({ id }) => id)).toEqual(["one"]);
-  expect(countOf(threads, held())).toBe(1);
+  expect(countOf(threads, held(), [])).toBe(1);
   expect(reminded()).toEqual(["two"]);
   expect(reminded(waiting("two", "b"))).toEqual([]);
 });
@@ -120,8 +122,10 @@ test("each author has a name, and every other role is egregore", () => {
 test("a thread is about its parent, or the issue of its spec", () => {
   const spec = { attachments: [{ kind: "spec_draft", repo: "acme/app", issue: "#7" }] };
 
-  expect(subjectOf(thread("one", { parent_ref: "acme/app#4" }), null)).toEqual({ project: "acme/app", issue: "#4" });
-  expect(subjectOf(thread("one"), spec)).toEqual({ project: "acme/app", issue: "#7" });
+  expect(subjectOf(thread("one", { parent_ref: "acme/app#4" }), null)).toEqual({ project: "acme/app", issue: "#4", kind: null });
+  for (const kind of ["issue", "pull_request"])
+    expect(subjectOf(thread("one", { parent_ref: "acme/app#4", parent_kind: kind }), null)).toEqual({ project: "acme/app", issue: "#4", kind });
+  expect(subjectOf(thread("one"), spec)).toEqual({ project: "acme/app", issue: "#7", kind: "issue" });
   expect(subjectOf(thread("one", { parent_ref: "release" }), null)).toBe(null);
 });
 
@@ -139,19 +143,23 @@ test("only issues of the thread's project with a page become links, and none in 
   expect(issuePages(issues).has(undefined)).toBe(false);
 });
 
-test("a thread of the factory links its issue only when it asks about that issue's spec or whether to start it", () => {
+test("a thread about an issue links it, and any other thread only when no pull request can have its number", () => {
+  // Setup
   const pages = issuePages([{ project: "acme/app", issue: "#7", url: "https://x/7" }]);
   const spec = { attachments: [{ kind: "spec_draft", repo: "acme/app", issue: "#7" }] };
-  const linked = (author_role: string, info: object | null, parent_ref: string | null = "acme/app#7") =>
-    pagesFor(thread("one", { author_role, parent_ref }), info, pages).has("#7");
+  const linked = (more: object, uniquePages: typeof pages, info: object | null = null) =>
+    ["factory", "aeon", "servitor"].map((author_role) =>
+      pagesFor(subjectOf(thread("one", { author_role, parent_ref: "acme/app#7", ...more }), info), pages, uniquePages).has("#7"));
+  const [all, none] = [[true, true, true], [false, false, false]];
 
-  expect(linked("factory", spec)).toBe(true);
-  expect(linked("factory", { attachments: [{ kind: "poll" }] })).toBe(true);
-  expect(linked("factory", { attachments: [] })).toBe(false);
-  expect(linked("factory", null)).toBe(false);
-  expect(linked("aeon", { attachments: [] })).toBe(true);
-  expect(linked("aeon", null, "acme/other#7")).toBe(false);
-  expect(linked("aeon", null, null)).toBe(false);
+  // Execute and assert
+  for (const [parent_kind, whenUnique, whenShared] of [["issue", all, all], ["pull_request", all, none], [null, all, none]] as const) {
+    expect(linked({ parent_kind }, pages), `${parent_kind}`).toEqual(whenUnique);
+    expect(linked({ parent_kind }, new Map()), `${parent_kind}`).toEqual(whenShared);
+  }
+  expect(linked({ parent_kind: null }, new Map(), spec)).toEqual(all);
+  expect(linked({ parent_kind: "issue", parent_ref: "acme/other#7" }, pages)).toEqual(none);
+  expect(linked({ parent_kind: null, parent_ref: null }, pages)).toEqual(none);
 });
 
 test("a title becomes Markdown only for a link, with its own marks kept as text", () => {
@@ -233,4 +241,142 @@ test("a hidden page starts the time over and records no skip for it", () => {
   engagement.send(5000);
 
   expect(sent).toEqual([]);
+});
+
+const work = (id: string, more = {}) => ({
+  id, kind: "held_pull_request", hold: "review_triage", pinned: false, dismissed: false, undo: null, ...more,
+});
+const ranked = (id: string, unresolved_attachments: number, more = {}) =>
+  thread(id, { unresolved_attachments, urgency: "normal", pinned: false, ...more });
+const idsOf = (rows: { id: string }[]) => rows.map(({ id }) => id);
+
+test("work stands below threads that ask or are urgent, and above those that are only to read", () => {
+  const threads = [ranked("asks", 1), ranked("urgent", 0, { urgency: "soon" }), ranked("read", 0)];
+
+  expect(idsOf(placeWork(threads, [work("pr"), work("issue")]))).toEqual(["asks", "urgent", "pr", "issue", "read"]);
+  expect(idsOf(placeWork([ranked("asks", 1)], [work("pr")]))).toEqual(["asks", "pr"]);
+  expect(idsOf(placeWork([], [work("pr")]))).toEqual(["pr"]);
+});
+
+test("pinned work stands above unpinned threads, and below pinned ones that ask", () => {
+  const threads = [ranked("pinned", 1, { pinned: true }), ranked("asks", 1), ranked("read", 0)];
+
+  expect(idsOf(placeWork(threads, [work("pr"), work("issue", { pinned: true })]))).toEqual(["pinned", "issue", "asks", "pr", "read"]);
+  expect(idsOf(placeWork([ranked("pinned read", 0, { pinned: true })], [work("issue", { pinned: true }), work("pr")])))
+    .toEqual(["issue", "pinned read", "pr"]);
+});
+
+test("placing work keeps every thread and item, the order of the threads, and the order of the work of equal pins", () => {
+  const kinds = [true, false].flatMap((pinned) => [0, 1].flatMap((asks) => ["normal", "blocking"].map((urgency) => ({ pinned, asks, urgency }))));
+  const listsOf = <T>(items: T[], length: number): T[][] =>
+    length === 0 ? [[]] : listsOf(items, length - 1).flatMap((list) => [list, ...items.map((item) => [...list, item])]);
+
+  for (const threadKinds of listsOf(kinds, 2)) {
+    for (const pins of listsOf([true, false], 3)) {
+      const threads = threadKinds.map(({ asks, ...more }, index) => ranked(`thread-${index}`, asks, more));
+      const items = pins.map((pinned, index) => work(`work-${index}`, { pinned }));
+      const placed = placeWork(threads, items);
+
+      expect(placed.flatMap(({ thread }) => thread ?? [])).toEqual(threads);
+      for (const pinned of [true, false]) {
+        const samePins = (item: { pinned: boolean }) => item.pinned === pinned;
+        expect(placed.flatMap(({ work }) => work ?? []).filter(samePins)).toEqual(items.filter(samePins));
+      }
+      expect(placed.length).toBe(threads.length + items.length);
+    }
+  }
+});
+
+test("the count adds each item of work that is not dismissed", () => {
+  const items = [work("pr"), work("issue", { pinned: true }), work("gone", { dismissed: true })];
+
+  expect(countOf([thread("one")], held(), items)).toBe(3);
+  expect(countOf([], held(), [work("gone", { dismissed: true })])).toBe(0);
+});
+
+test("each kind of work says why it waits and what its button opens", () => {
+  const issue = { kind: "under_specified_issue", hold: null };
+
+  expect(workText(work("pr"))).toBe("Review triage held this change for you. CI passes.");
+  expect(workText(work("pr", { hold: "awaits_reapproval" })))
+    .toBe("egregore updated this change after you approved it, so it needs your approval again. CI passes.");
+  expect(workText(issue)).toBe("Issue triage marked this issue under-specified, so no agent started on it.");
+  expect([openText(work("pr")), openText(issue)]).toEqual(["Open pull request", "Open issue"]);
+});
+
+test("a size groups its thousands, and a reason of several lines stays one entry", () => {
+  expect(sizeText({ added: 1204, removed: 86 })).toEqual({ added: "+1,204", removed: "\u221286" });
+  expect(sizeText({ added: 0, removed: 1234567 })).toEqual({ added: "+0", removed: "\u22121,234,567" });
+  expect(reasonList(["One\nmore", "Two"])).toBe("- One\n  more\n- Two");
+});
+
+test("undo takes the newest of the waiting answers and the reactions to work, and none that has ended", () => {
+  const reacted = (id: string, undo_until: number) => work(id, { undo: { id, action: "pin", undo_until, undo_ms: 50 } });
+  const answers = [waiting("one", "a", { undo_ms: 50, undo_until: 100 })];
+
+  expect(newestUndo(answers, [reacted("work-1", 90)], 60)?.id).toBe("1");
+  expect(newestUndo(answers, [reacted("work-1", 110)], 60)?.id).toBe("work-1");
+  expect(newestUndo(answers, [reacted("work-1", 110)], 105)?.id).toBe("work-1");
+  expect(newestUndo([waiting("one", "a", { state: "not_applied" })], [reacted("work-1", 50)], 60)).toBe(null);
+});
+
+const names = [
+  { name: "aeon", kind: "aeon", about: "Watches every agent", project: null },
+  { name: "issue-12", kind: "agent", about: "Store the tags", project: "acme/web" },
+  { name: "issue-12", kind: "agent", about: "Update oneironautics", project: "acme/app" },
+  { name: "fuzzing", kind: "archon", about: "No prompt yet", project: null },
+];
+
+test("the list opens for an @ at the start of a word, with what is typed up to the caret", () => {
+  expect(["@", "ask @oneir", "a\n@pr-7"].map((text) => typedAt(text, text.length))).toEqual(["", "oneir", "pr-7"]);
+  expect(typedAt("ask @oneir", 7)).toBe("on");
+  expect(["ask", "ops@example", "@aeon ", "@a.b"].map((text) => typedAt(text, text.length))).toEqual([null, null, null, null]);
+});
+
+test("the list finds a name by what it is about, and shows the agent of the thread's project when two share a name", () => {
+  const listed = (typed: string, project: string | null) => matching(names, typed, project).map(({ about }) => about);
+
+  expect(listed("", "acme/app")).toEqual(["Watches every agent", "Update oneironautics", "No prompt yet"]);
+  expect(listed("ISSUE", null)).toEqual(["Store the tags"]);
+  expect(listed("oneir", "acme/app")).toEqual(["Update oneironautics"]);
+  expect(listed("nobody", null)).toEqual([]);
+});
+
+test("a whole name is picked before a longer one, and none is picked for work that is not listed", () => {
+  const agents = ["issue-52", "issue-5", "pr-12"].map((name) => ({ name, kind: "agent", about: "On issue-5", project: null }));
+  const picked = (typed: string) => {
+    const rows = matching(agents, typed, null);
+    return rows[firstPick(rows, typed)]?.name;
+  };
+
+  expect(["issue-5", "issue-52", "issue-", "pr-1", "5"].map(picked)).toEqual(["issue-5", "issue-52", "issue-52", undefined, "issue-52"]);
+});
+
+test("a thread's project is that of its issue, or else the one whose board holds it", () => {
+  const on = (board: string) => ({ ...thread("one"), board });
+
+  expect(projectOf(on("acme-app"), { project: "acme/web", issue: "#3" }, names)).toBe("acme/web");
+  expect(projectOf(on("acme-app"), null, names)).toBe("acme/app");
+  expect(projectOf(on("general"), null, names)).toBeNull();
+});
+
+test("a chosen name replaces what is typed and leaves one space before the rest", () => {
+  expect(withName("ask @oneir", 10, "issue-12")).toEqual({ text: "ask @issue-12 ", caret: 14 });
+  expect(withName("ask @on  about it", 7, "aeon")).toEqual({ text: "ask @aeon about it", caret: 10 });
+  expect(withName("@issue-528 go on", 8, "issue-528")).toEqual({ text: "@issue-528 go on", caret: 11 });
+});
+
+test("a mention of an agent is marked where the drawn Markdown has it, and other names, code, and links are not", () => {
+  const marked = (text: string) => {
+    const { text: drawn, ranges } = markMentions(text, names);
+    return { drawn, marks: ranges.map(({ start, end }) => drawn.slice(start, end)) };
+  };
+
+  expect(marked("@aeon and (@issue-OPS-7), @fuzzing: see **@pr-7**")).toEqual({
+    drawn: "__@aeon__ and (__@issue-OPS-7__), __@fuzzing__: see **__@pr-7__**",
+    marks: ["__@aeon__", "__@issue-OPS-7__", "__@fuzzing__", "__@pr-7__"],
+  });
+  for (const plain of ["@release", "ops@aeon", "`@aeon`", "```\n@aeon\n```", "[@aeon](https://a.example)", "@issue-", "@aeon-2"]) {
+    expect(marked(plain)).toEqual({ drawn: plain, marks: [] });
+  }
 });

@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use egregore_factory_rules::config::LintResult;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, OpenIssueQuestion,
-    OpenRequest, SpecOnBoard,
+    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, Mention, OpenIssueQuestion,
+    OpenRequest, SpecOnBoard, StallAnswer, StallQuestion,
 };
 use egregore_factory_rules::triage::lints::{LintVerdict, lint_report};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
@@ -70,6 +70,14 @@ impl BoardStore for HoldBoard {
         Ok(Vec::new())
     }
 
+    fn mentions(&self) -> Result<Vec<Mention>> {
+        Ok(Vec::new())
+    }
+
+    fn post_mention_notice(&self, _: &str, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
+    }
+
     fn post_lint_hold(&self, hold: &LintHold, _: u64) -> Result<HoldPost> {
         self.0.lock().map_err(|err| Error::Database(err.to_string()))?.push(hold.clone());
         Ok(HoldPost::Posted)
@@ -91,7 +99,13 @@ impl BoardStore for HoldBoard {
         Ok(IssueAnswer::Withdrawn)
     }
 
-    fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+    fn ask_about_stall(&self, _: &StallQuestion, _: u64) -> Result<String> {
+        Ok("thr-2".to_owned())
+    }
+    fn stall_answer(&self, _: &str) -> Result<StallAnswer> {
+        Ok(StallAnswer::Unanswered)
+    }
+    fn withdraw_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 

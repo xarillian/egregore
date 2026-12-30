@@ -1,5 +1,5 @@
-//! `egregore daemon pause`, `stop`, `resume`, `quit`, and `log`, with and without a daemon that serves `swarm.sock`,
-//! and `egregore status` against one.
+//! `egregore daemon pause`, `stop`, `resume`, `end-cooldown`, `quit`, and `log`, with and without a daemon
+//! that serves `swarm.sock`, and `egregore status` against one.
 
 use crate::isolated;
 use crate::support::write_stand_in;
@@ -84,7 +84,9 @@ fn serve_swarm(home: &Path, daemon: Daemon) -> io::Result<(oneshot::Sender<()>, 
         };
         LocalSet::new().block_on(&runtime, async move {
             let resumed = Arc::clone(&daemon.resumed);
+            let cooling = daemon.state.clone();
             let handle = SwarmHandle {
+                end_cooldown: Some(Arc::new(move |harness| Ok(!cooling.end_cooldowns(harness, 100)?.is_empty()))),
                 resume_agent: Some(Arc::new(move |agent| {
                     let mut resumed =
                         resumed.lock().map_err(|err| egregore_contracts::Error::Ipc(format!("poisoned: {err}")))?;
@@ -250,6 +252,36 @@ fn daemon_resume_asks_the_live_daemon_to_continue_the_named_agent() -> io::Resul
 }
 
 #[test]
+fn daemon_end_cooldown_ends_the_named_harnesss_cooldown_and_says_when_there_is_none() -> io::Result<()> {
+    // Setup
+    let home = scratch_home("end-cooldown")?;
+    let daemon = Daemon::new();
+    let state = daemon.state.clone();
+    state.set_harness_cooldown("claude", 200).map_err(io::Error::other)?;
+    state.set_harness_cooldown("pi", 300).map_err(io::Error::other)?;
+    let (stop, join) = serve_swarm(&home, daemon)?;
+    let end = || isolated::egregore(&home).args(["daemon", "end-cooldown", "claude"]).output();
+
+    // Execute
+    let (ended, again) = (end()?, end()?);
+
+    // Assert
+    assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&ended.stdout),
+        "Ended the cooldown of `claude`. The daemon's next pass can start agents on it.\n"
+    );
+    assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    assert_eq!(String::from_utf8_lossy(&again.stdout), "`claude` is not cooling down, so nothing changed.\n");
+    let left = state.cooldowns(100).map_err(io::Error::other)?;
+    assert_eq!(left.iter().map(|cooldown| cooldown.harness.as_str()).collect::<Vec<_>>(), ["pi"]);
+    stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
+    join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
+    drop(fs::remove_dir_all(&home));
+    Ok(())
+}
+
+#[test]
 fn daemon_log_prints_the_latest_records_the_daemon_holds() -> io::Result<()> {
     // Setup
     let home = scratch_home("log")?;
@@ -275,15 +307,18 @@ fn daemon_log_prints_the_latest_records_the_daemon_holds() -> io::Result<()> {
 }
 
 #[test]
-fn without_a_daemon_quit_succeeds_and_log_fails() -> io::Result<()> {
+fn without_a_daemon_quit_and_end_cooldown_succeed_and_log_fails() -> io::Result<()> {
     // Setup
     let home = scratch_home("none")?;
 
     // Execute
     let quit = isolated::egregore(&home).args(["daemon", "quit"]).output()?;
+    let ended = isolated::egregore(&home).args(["daemon", "end-cooldown", "claude"]).output()?;
     let logged = isolated::egregore(&home).args(["daemon", "log"]).output()?;
 
     // Assert
+    assert!(ended.status.success());
+    assert_eq!(String::from_utf8_lossy(&ended.stdout), "No daemon is running, so no harness is cooling down.\n");
     assert!(quit.status.success());
     assert_eq!(String::from_utf8_lossy(&quit.stdout), "No daemon is running.\n");
     assert!(!logged.status.success());
@@ -517,7 +552,6 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
         .output()?;
     let alarm_list = isolated::egregore(&home).args(["archon", "alarm", "--agent", "herald", "list"]).output()?;
     let tailed = isolated::egregore(&home).args(["archon", "tail", "herald", "--limit", "5"]).output()?;
-    let briefed = isolated::egregore(&home).args(["brief", "--ledger", &db_path.display().to_string()]).output()?;
 
     // Assert
     assert!(enq.status.success(), "{}", String::from_utf8_lossy(&enq.stderr));
@@ -547,14 +581,10 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
     assert!(String::from_utf8_lossy(&alarm_list.stdout).contains("check deploy"));
     assert!(tailed.status.success(), "{}", String::from_utf8_lossy(&tailed.stderr));
     assert!(String::from_utf8_lossy(&tailed.stdout).contains("herald completed a turn."));
-    assert!(briefed.status.success(), "{}", String::from_utf8_lossy(&briefed.stderr));
-    let brief_out = String::from_utf8_lossy(&briefed.stdout);
-    assert!(brief_out.contains("Subject: Egregore Digest"), "{brief_out}");
-    assert!(brief_out.contains("herald"), "{brief_out}");
 
     stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
     join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
-    let attach_offline = isolated::egregore(&home).args(["archon", "attach", "herald"]).output()?;
+    let attach_offline = isolated::egregore(&home).args(["archon", "attach", "aeon"]).output()?;
     assert!(!attach_offline.status.success());
     assert!(String::from_utf8_lossy(&attach_offline.stderr).contains("No daemon is running."));
     drop(fs::remove_dir_all(&home));

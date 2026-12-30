@@ -1,11 +1,11 @@
 //! Factory domain prompt section, usage-limit cooldown, and mail delivery for the `aeon` persistent agent.
 
-use egregore_contracts::{PromptSection, board_name};
+use egregore_contracts::{Cooldown, PromptSection, board_name};
 use egregore_factory_rules::aeon::{AEON_TERMINAL_NAME, AeonConfig, is_aeon_terminal};
 use egregore_factory_rules::aeon_mail::question_letter;
-use egregore_factory_rules::aeon_pause::AeonPause;
+use egregore_factory_rules::aeon_pause::{AeonPause, aeon_harness};
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
+use egregore_factory_rules::daemon::effect::EffectKind;
 use egregore_factory_rules::daemon::reconciler::{join_letters, letter_key};
 use egregore_factory_rules::daemon::stall::RecordedPause;
 use egregore_factory_rules::daemon::world::{HARNESS_LABEL, PassOverlay};
@@ -14,6 +14,7 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{Letter, TerminalInfo};
 use egregore_factory_rules::template::fill;
 
+use crate::cooldown::ended_cooldowns;
 use crate::daemon::{DaemonDeps, ObservedPass};
 
 const AEON_FACTORY_TEMPLATE: &str = include_str!("prompts/aeon_factory.md");
@@ -49,6 +50,8 @@ pub const fn factory_aeon_watch_prompt() -> &'static str {
 /// reset time is recorded once, since each pass would otherwise put off the end of its default cooldown. The first
 /// pass to see a pause logs it.
 ///
+/// A limit from before the operator ended the harness's cooldown does none of this.
+///
 /// # Errors
 ///
 /// Returns an error if a ledger or swarm state read or write fails, or if writing `daemon.log` fails.
@@ -66,7 +69,11 @@ pub(crate) fn cool_down_limited_aeon(
     let applied = deps.ledger.applied_effects(EffectKind::UsageLimit, &subject);
     let applied = deps.check(None, "read aeon usage limit", applied)?;
     let recorded: Vec<_> = applied.iter().filter_map(|effect| RecordedPause::parse(&effect.event)).collect();
-    let Some(pause) = AeonPause::paused(config, terminal, &recorded, now_epoch_secs) else {
+    let ended = match aeon_harness(config, terminal) {
+        Some(harness) => ended_cooldowns(deps, &harness)?,
+        None => Vec::new(),
+    };
+    let Some(pause) = AeonPause::paused(config, terminal, &recorded, &ended, now_epoch_secs) else {
         return Ok(());
     };
     let key = pause.key();
@@ -75,13 +82,16 @@ pub(crate) fn cool_down_limited_aeon(
         return Ok(());
     }
     let ends_at = pause.limit.resets_at.unwrap_or_else(|| config.default_cooldown_end(now_epoch_secs));
-    let recorded = deps.runtime_state.set_aeon_limit(&pause.terminal, ends_at);
-    deps.check(None, "record aeon usage limit", recorded)?;
     if let Some(harness) = &pause.harness {
-        let cooled = deps.runtime_state.set_harness_cooldown(harness, ends_at);
-        deps.check(None, "record harness cooldown", cooled)?;
+        let cooldown = Cooldown { harness: harness.clone(), model: None, until: ends_at };
+        let cooled = deps.runtime_state.set_cooldown_unless_ended(&cooldown, pause.rested_at);
+        if !deps.check(None, "record harness cooldown", cooled)? {
+            return Ok(());
+        }
         overlay.cool_down(harness, ends_at);
     }
+    let recorded = deps.runtime_state.set_aeon_limit(&pause.terminal, pause.harness.as_deref(), ends_at);
+    deps.check(None, "record aeon usage limit", recorded)?;
     if seen {
         return Ok(());
     }
@@ -89,8 +99,8 @@ pub(crate) fn cool_down_limited_aeon(
     deps.check(None, "record aeon pause", deps.ledger.record_effect(&key, now_epoch_secs))
 }
 
-/// Tells the running aeon the questions servitors have put to it and what was said on the threads it started, in one
-/// message.
+/// Tells the running aeon the questions servitors have put to it and what was said on the threads it started or to
+/// `@aeon`, in one message.
 ///
 /// While polling is paused or stopped, the mail waits. A failed send is logged and retried on the next pass.
 ///
@@ -108,14 +118,8 @@ pub(crate) fn deliver_aeon_mail(
         return Ok(());
     };
     let address = aeon.address.as_str();
-    let mut mail: Vec<(EffectKey, Letter)> = Vec::new();
-    for letter in unheard_questions(config, deps, observed, address)? {
-        // A question is new to each aeon, so one that starts later hears those its predecessor left open.
-        mail.push((letter_key(address, &letter.id), letter));
-    }
-    for letter in ledger.letters.get(AEON_TERMINAL_NAME).into_iter().flatten() {
-        mail.push((letter_key(AEON_TERMINAL_NAME, &letter.id), letter.clone()));
-    }
+    let mut mail = unheard_questions(config, deps, observed, address)?;
+    mail.extend(ledger.letters.get(AEON_TERMINAL_NAME).into_iter().flatten().cloned());
     if mail.is_empty() {
         return Ok(());
     }
@@ -124,13 +128,14 @@ pub(crate) fn deliver_aeon_mail(
     if polling.stands_by() {
         return Ok(());
     }
-    let letters: Vec<Letter> = mail.iter().map(|(_, letter)| letter.clone()).collect();
-    if deps.tolerate(None, "send board news to aeon", deps.launcher.send(address, &join_letters(&letters)))?.is_none() {
+    if deps.tolerate(None, "send board news to aeon", deps.launcher.send(address, &join_letters(&mail)))?.is_none() {
         return Ok(());
     }
     overlay.message_terminal(address);
-    for (key, letter) in &mail {
-        deps.check(None, "record board news", deps.ledger.record_effect(key, snapshot.now_epoch_secs))?;
+    for letter in &mail {
+        for key in letter.keys() {
+            deps.check(None, "record board news", deps.ledger.record_effect(&key, snapshot.now_epoch_secs))?;
+        }
         deps.log.record(&DaemonEvent::LetterDelivered { repo: None, terminal: address, letter })?;
     }
     Ok(())
@@ -149,9 +154,11 @@ fn unheard_questions(
     for request in &ledger.open_requests {
         let asker = snapshot.terminals.iter().find(|terminal| board_name(terminal) == Some(request.agent.as_str()));
         let remind = asker.and_then(|asker| asker.labels.get(HARNESS_LABEL)).map(|name| config.stall_minutes(name));
-        let Some(letter) = question_letter(request, remind, snapshot.now_epoch_secs) else { continue };
+        let Some(mut letter) = question_letter(request, remind, snapshot.now_epoch_secs) else { continue };
         let heard = deps.ledger.is_effect_applied(&letter_key(address, &letter.id));
         if !deps.check(None, "read board news", heard)? {
+            // A question is new to each aeon, so one that starts later hears those its predecessor left open.
+            letter.addressees.insert(address.to_owned());
             unheard.push(letter);
         }
     }

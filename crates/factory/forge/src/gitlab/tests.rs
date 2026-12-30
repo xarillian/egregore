@@ -54,6 +54,7 @@ fn gitlab_approval_commit_id_distinguishes_fresh_stale_and_single_version_approv
         body: "approved this merge request".to_owned(),
         created_at: "2026-12-13T02:05:00Z".to_owned(),
         system: true,
+        updated_at: None,
         author: GitLabUser { username: "Alice".to_owned(), bot: Some(false) },
     }];
     let stale_note = vec![GitLabNote {
@@ -61,6 +62,7 @@ fn gitlab_approval_commit_id_distinguishes_fresh_stale_and_single_version_approv
         body: "approved this merge request".to_owned(),
         created_at: "2026-12-13T01:30:00Z".to_owned(),
         system: true,
+        updated_at: None,
         author: GitLabUser { username: "alice".to_owned(), bot: Some(false) },
     }];
     let non_system_note = vec![GitLabNote {
@@ -68,6 +70,7 @@ fn gitlab_approval_commit_id_distinguishes_fresh_stale_and_single_version_approv
         body: "approved this merge request".to_owned(),
         created_at: "2026-12-13T02:05:00Z".to_owned(),
         system: false,
+        updated_at: None,
         author: GitLabUser { username: "alice".to_owned(), bot: Some(false) },
     }];
 
@@ -449,4 +452,39 @@ fn a_failed_pipeline_passes_ci_only_when_the_review_triage_hold_is_all_that_fail
     assert_eq!(held, [HeadCi::Passed, HeadCi::Passed]);
     assert!(failed_by_a_job.iter().all(|ci| matches!(ci, HeadCi::Failed(_))), "{failed_by_a_job:?}");
     assert!(matches!(failed_before_any_job_ran, HeadCi::Failed(_)), "{failed_before_any_job_ran:?}");
+}
+
+#[test]
+fn a_closed_issue_that_kept_the_triage_label_is_outside_the_triage_stage() {
+    // Setup
+    use egregore_factory_rules::ports::{IssueId, IssueReadinessState, IssueTracker as _, RepoId};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let issue = |state: &str| {
+        serde_json::json!({
+            "iid": 5,
+            "title": "Add the flag",
+            "labels": ["egregore:triage"],
+            "state": state,
+            "created_at": "2026-12-04T00:00:00Z",
+        })
+        .to_string()
+    };
+    let (opened, closed) = (issue("opened"), issue("closed"));
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        path if path.ends_with("/issues/5") => MockResponse::json(200, opened.clone()),
+        path if path.ends_with("/issues/6") => MockResponse::json(200, closed.clone()),
+        _ => MockResponse::json(200, "[]"),
+    })
+    .expect("server");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter = super::GitLabAdapter::with_api_base(repo, server.base_url(), "tok");
+
+    // Execute
+    let opened = adapter.get_issue(&IssueId::GitLab(5)).expect("opened issue");
+    let closed = adapter.get_issue(&IssueId::GitLab(6)).expect("closed issue");
+
+    // Assert
+    assert_eq!(opened.readiness_state, IssueReadinessState::ReadyForTriage);
+    assert_eq!(closed.readiness_state, IssueReadinessState::OutsideTriageStage("is closed".to_owned()));
 }

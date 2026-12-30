@@ -7,6 +7,7 @@ use crate::daemon::comment_handover::{
     CommentBatch, CommentSignature, SkipReason, comment_key, format_comment_message,
 };
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
+use crate::daemon::mentions::MentionNotice;
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
 use crate::daemon::reconciler::{BoardMail, JudgementCause, VerdictNotice, format_verdict_message};
 use crate::daemon::roles::PoolEntry;
@@ -16,8 +17,9 @@ use crate::daemon::world::HoldRelease;
 use crate::daemon::{CiRepairCandidate, DispatchPlan, FailedCheck, RepairCause};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
-    Approval, ArchonWorktree, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, ForgeComment, HeldMessage,
-    IssueId, MergeBasis, RepoId, SpecRuling, Stage, StatusVerdict,
+    AgentWork, Approval, ArchonWorktree, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, ForgeComment,
+    HeldMessage, IssueId, Letter, MergeBasis, OpenPullRequest, RepoId, SpecRuling, Stage, StallQuestion, StalledRun,
+    StatusVerdict,
 };
 use crate::template::fill;
 use crate::triage::review_rules::sent_back_findings;
@@ -42,6 +44,8 @@ pub enum EffectKind {
     Comment,
     /// A conflict hand-over on a pull request's head, counted apart from its CI repairs.
     Conflict,
+    /// The operator ended a harness's cooldown early.
+    CooldownEnded,
     /// A specced issue reached its implementing agent.
     Handover,
     /// Issue triage asked the operator whether to start an issue, keyed by the text it judged.
@@ -50,6 +54,8 @@ pub enum EffectKind {
     Launch,
     /// An agent heard that the system stopped one of its processes because memory ran out.
     MemoryStop,
+    /// The daemon told the operator that no agent took a mention.
+    MentionNotice,
     Merge,
     Nudge,
     /// A red default branch paused dispatch.
@@ -235,13 +241,55 @@ pub enum LaunchIntent {
     Comments { batch: CommentBatch, checkout: PathBuf, entry: PoolEntry },
     /// Agent resolving a pull request's conflicts with the default branch.
     ConflictRepair { conflict: ConflictRepair, entry: PoolEntry },
+    /// The session of a stalled agent, continued in the `worktree` where the agent worked, on `branch`.
+    Resume {
+        stalled: Box<StalledRun>,
+        work: AgentWork,
+        title: String,
+        issue: Option<IssueId>,
+        worktree: PathBuf,
+        branch: String,
+        entry: PoolEntry,
+    },
+    /// New agent at the stage of a stalled one, which continues from the stalled agent's worktree and branch.
+    Replace(Box<Replacement>),
+}
+
+/// New agent that takes over the work of a stalled one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replacement {
+    pub stalled: StalledRun,
+    pub work: ReplacedWork,
+    /// What the operator wrote for the new agent.
+    pub note: Option<String>,
+}
+
+/// The work a [`Replacement`] takes over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplacedWork {
+    Issue {
+        plan: Box<DispatchPlan>,
+        /// The denial of the issue's spec, which a spec agent answers with a new revision.
+        denial: Option<Box<SpecDenial>>,
+    },
+    PullRequest {
+        pr: Box<OpenPullRequest>,
+        issue: Option<IssueId>,
+        /// Existing checkout of the pull request's branch, or `None` when a new worktree must be created.
+        checkout: Option<PathBuf>,
+        entry: Box<PoolEntry>,
+    },
 }
 
 /// What a message to a live agent terminal is about. It carries everything the message text, its key, and its log line
 /// need.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessagePurpose {
-    CiRepair(Box<CiRepairCandidate>),
+    CiRepair {
+        candidate: Box<CiRepairCandidate>,
+        /// What the agent ends each comment it posts with.
+        signature: CommentSignature,
+    },
     Nudge(Box<StallNotice>),
     Comments {
         batch: Box<CommentBatch>,
@@ -264,7 +312,7 @@ impl MessagePurpose {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::CiRepair(candidate) => format_ci_repair_message(candidate),
+            Self::CiRepair { candidate, signature } => format_ci_repair_message(candidate, signature),
             Self::Nudge(notice) => notice.nudge_message(),
             Self::Comments { batch, signature } => format_comment_message(batch, signature),
             Self::StackSettled(settlement) => format_stack_message(settlement),
@@ -282,7 +330,7 @@ impl MessagePurpose {
     #[must_use]
     pub fn repo(&self) -> &RepoId {
         match self {
-            Self::CiRepair(candidate) => &candidate.repo,
+            Self::CiRepair { candidate, .. } => &candidate.repo,
             Self::Nudge(notice) => &notice.observation.agent.repo,
             Self::Comments { batch, .. } => &batch.repo,
             Self::StackSettled(settlement) => &settlement.repo,
@@ -300,7 +348,7 @@ impl MessagePurpose {
     #[must_use]
     pub const fn pull_request(&self) -> Option<u64> {
         match self {
-            Self::CiRepair(candidate) => Some(candidate.pr_number),
+            Self::CiRepair { candidate, .. } => Some(candidate.pr_number),
             Self::Comments { batch, .. } => batch.work.pull_request(),
             Self::StackSettled(settlement) => Some(settlement.pr_number),
             Self::BranchUpdated(notice) => Some(notice.pr_number),
@@ -315,7 +363,7 @@ impl MessagePurpose {
     /// verdict handed over per head, nor the request to continue, because the executor removes the stop request.
     fn key(&self) -> Option<EffectKey> {
         match self {
-            Self::CiRepair(candidate) => Some(repair_effect_key(candidate)),
+            Self::CiRepair { candidate, .. } => Some(repair_effect_key(candidate)),
             Self::Nudge(notice) => Some(stall_key(EffectKind::Nudge, &notice.observation, &notice.stall)),
             Self::Comments { .. } => None,
             Self::StackSettled(settlement) => Some(stack_handover_key(settlement)),
@@ -341,7 +389,7 @@ impl MessagePurpose {
                 let CommitStatus { verdict, created_at_epoch_secs, .. } = status;
                 format!("verdict {repo}#{pr_number} {head_sha} {} at {created_at_epoch_secs}", verdict.state)
             }
-            Self::CiRepair(_)
+            Self::CiRepair { .. }
             | Self::Nudge(_)
             | Self::StackSettled(_)
             | Self::BranchUpdated(_)
@@ -360,7 +408,7 @@ impl MessagePurpose {
     #[must_use]
     pub fn describe(&self) -> String {
         match self {
-            Self::CiRepair(candidate) => match candidate.cause {
+            Self::CiRepair { candidate, .. } => match candidate.cause {
                 RepairCause::Check(_) => format!("CI repair for pull request #{}", candidate.pr_number),
                 RepairCause::SentBack(_) => format!("review triage sending back pull request #{}", candidate.pr_number),
             },
@@ -504,6 +552,13 @@ pub enum Effect {
         description: String,
         report: Option<String>,
     },
+    /// Replies in a thread that no agent took the operator's mention.
+    PostMentionNotice(MentionNotice),
+    /// Puts a reply that mentions an archon's work in the mailbox of the archon.
+    MailLetter {
+        archon: String,
+        letter: Letter,
+    },
     RecordStackedBase {
         pr_number: u64,
         base_ref: String,
@@ -558,8 +613,21 @@ pub enum Effect {
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
-    /// Stops a stalled agent's terminal and releases its issue, if it has one.
+    /// Stops a stalled agent's terminal and records the stall. Its work stays claimed.
     StopAgent(Box<StallReport>),
+    /// Asks the operator on the board what becomes of a stalled agent's work.
+    AskAboutStall {
+        stalled: Box<StalledRun>,
+        question: Box<StallQuestion>,
+    },
+    /// Ends a stall whose work no longer needs the agent, and withdraws its question.
+    EndStall(Box<StalledRun>),
+    /// Releases the issue of a stalled agent with a report, because the operator sent it back with `note`.
+    SendBackStalled {
+        stalled: Box<StalledRun>,
+        issue_id: IssueId,
+        note: String,
+    },
     /// Cools an agent's harness down until its usage limit resets, and logs the pause.
     RecordUsageLimit(Box<UsageLimitPause>),
 }
@@ -633,6 +701,12 @@ impl Intent {
             key: Some(key),
             effect: Effect::StopAgent(Box::new(report)),
         }
+    }
+
+    /// Constructs an intent that follows the stop of the agent in `stalled`. It carries no key, because the ledger keeps
+    /// how far each stall got.
+    pub(crate) fn follow_stall(stalled: &StalledRun, effect: Effect) -> Self {
+        Self { repo: stalled.run.repo.clone(), key: None, effect }
     }
 
     /// Constructs the intent recording an agent paused at its harness's usage limit, once per pause.
@@ -733,6 +807,20 @@ impl Intent {
         let key =
             EffectKey { kind: EffectKind::LintHold, subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
         Self { repo, key: Some(key), effect: Effect::PostLintHold { pr_number, head_sha, description, report } }
+    }
+
+    /// Constructs the intent posting `notice`, keyed by the mentioned work and the reply.
+    #[must_use]
+    pub fn post_mention_notice(notice: MentionNotice) -> Self {
+        Self { repo: notice.work.repo().clone(), key: Some(notice.key()), effect: Effect::PostMentionNotice(notice) }
+    }
+
+    /// Constructs the intent putting `letter` in the mailbox of the archon that owns the branch in `owned`. It carries no
+    /// key, because the executor records one for each addressee of the letter.
+    #[must_use]
+    pub(crate) fn mail_letter(letter: Letter, owned: &ArchonWorktree) -> Self {
+        let effect = Effect::MailLetter { archon: owned.archon.clone(), letter };
+        Self { repo: owned.repo.clone(), key: None, effect }
     }
 
     /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still
@@ -1005,10 +1093,10 @@ pub fn pr_subject(repo: &RepoId, number: u64) -> String {
     format!("{repo} pull request {number}")
 }
 
-/// Formats the single-line prompt sent to an implementing agent when its pull request's CI fails or review triage sends
-/// the change back.
+/// Formats the message sent to an implementing agent when its pull request's CI fails or review triage sends the change
+/// back. Only the second asks for a comment, so only that one shows `signature`.
 #[must_use]
-pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
+pub fn format_ci_repair_message(candidate: &CiRepairCandidate, signature: &CommentSignature) -> String {
     let (repo, pr_number) = (candidate.repo.to_string(), candidate.pr_number.to_string());
     let pull_request = [
         ("repo", repo.as_str()),
@@ -1031,7 +1119,10 @@ pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
                 None => filled(CI_REPAIR_MESSAGE, &[("workflow_name", workflow_name), ("failed_run", &failed_run)]),
             }
         }
-        RepairCause::SentBack(verdict) => filled(SENT_BACK_MESSAGE, &[("findings", sent_back_findings(verdict))]),
+        RepairCause::SentBack(verdict) => {
+            let signature = signature.in_code_block();
+            filled(SENT_BACK_MESSAGE, &[("findings", sent_back_findings(verdict)), ("agent_marker", &signature)])
+        }
     }
 }
 
@@ -1137,12 +1228,9 @@ pub fn conflict_subject(repo: &RepoId, pr_number: u64, head_sha: &str) -> String
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{
-        Intent, MessagePurpose, SpecReviewRequest, StackOutcome, StackSettlement, format_ci_repair_message,
-        format_stack_message,
-    };
+    use super::{Intent, MessagePurpose, SpecReviewRequest, StackOutcome, StackSettlement, format_stack_message};
     use crate::config::ForgeKind;
-    use crate::daemon::comment_handover::{BranchWork, CommentBatch, CommentSignature};
+    use crate::daemon::comment_handover::{AgentMarker, BranchWork, CommentBatch, CommentSignature};
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::merge_queue::BranchUpdateNotice;
     use crate::daemon::reconciler::VerdictNotice;
@@ -1210,15 +1298,20 @@ mod tests {
         }
     }
 
+    fn repair_message(candidate: CiRepairCandidate) -> MessagePurpose {
+        let signature = CommentSignature::new("", None, AgentMarker::for_pull_request(47));
+        MessagePurpose::CiRepair { candidate: Box::new(candidate), signature }
+    }
+
     #[test]
     fn ci_repair_message_names_pr_sha_workflow_link_and_stays_single_line() {
-        let with_url = format_ci_repair_message(&candidate("https://ci.example/runs/9"));
+        let with_url = repair_message(candidate("https://ci.example/runs/9")).message();
         assert!(!with_url.contains('\n'), "{with_url}");
         assert!(with_url.contains("CI workflow `CI` failed on acme/app pull request #47 at deadbeef."), "{with_url}");
         assert!(with_url.contains("Failed run: https://ci.example/runs/9."), "{with_url}");
         assert!(with_url.contains("on branch `egregore/47-fix`"), "{with_url}");
 
-        let without_url = format_ci_repair_message(&candidate(""));
+        let without_url = repair_message(candidate("")).message();
         assert!(!without_url.contains("Failed run"), "{without_url}");
         assert!(!with_url.contains("{{") && !without_url.contains("{{"), "{with_url}\n{without_url}");
     }
@@ -1263,7 +1356,7 @@ mod tests {
             .role_pool(&Role::Implementation)
             .remove(0);
         let launched = Intent::repair_ci(c.clone(), None, entry);
-        let messaged = Intent::message_agent(MessagePurpose::CiRepair(Box::new(c)), "t1".to_owned());
+        let messaged = Intent::message_agent(repair_message(c), "t1".to_owned());
         assert_eq!(launched.key, messaged.key);
     }
 
@@ -1308,7 +1401,7 @@ mod tests {
     fn a_message_names_the_pull_request_it_is_about_and_a_spec_review_names_none() {
         // Setup
         let purposes = [
-            MessagePurpose::CiRepair(Box::new(candidate(""))),
+            repair_message(candidate("")),
             comments(1),
             MessagePurpose::StackSettled(Box::new(settlement(StackOutcome::Closed))),
             verdict(8, "failure", 900),
@@ -1328,8 +1421,8 @@ mod tests {
         // Setup
         let second_attempt = CiRepairCandidate { attempt: 2, ..candidate("") };
         let purposes = [
-            MessagePurpose::CiRepair(Box::new(candidate(""))),
-            MessagePurpose::CiRepair(Box::new(second_attempt)),
+            repair_message(candidate("")),
+            repair_message(second_attempt),
             comments(1),
             comments(2),
             MessagePurpose::StackSettled(Box::new(settlement(StackOutcome::Closed))),
@@ -1353,7 +1446,7 @@ mod tests {
         let merged = StackOutcome::Merged { merge_commit_sha: "abc123".to_owned(), new_base: "main".to_owned() };
         let about = |purpose: MessagePurpose| purpose.describe();
 
-        assert_eq!(about(MessagePurpose::CiRepair(Box::new(candidate("")))), "CI repair for pull request #47");
+        assert_eq!(about(repair_message(candidate(""))), "CI repair for pull request #47");
         assert_eq!(about(comments(1)), "1 comment on pull request #12 and issue #86");
         assert_eq!(about(comments(2)), "2 comments on pull request #12 and issue #86");
         assert_eq!(

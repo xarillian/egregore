@@ -1,4 +1,5 @@
 use super::{ConfigFile, ConfigText, Migration, MissingManifest};
+use crate::archon_files::ArchonFiles;
 use crate::config::{LintFallback, LintResult, ProjectConfig, ReviewPasses};
 use crate::error::Result;
 use crate::labels::Priority;
@@ -10,22 +11,20 @@ const MACHINE_SCHEMA_LINE: &str =
 const MANIFEST_SCHEMA_LINE: &str =
     "#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json\n";
 
+fn no_archon_files() -> ArchonFiles {
+    ArchonFiles::default()
+}
+
 /// Migrates `text` alone.
 fn migrate(file: ConfigFile, text: &str) -> Result<Migration> {
-    let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }], &[])?;
+    let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }], &[], &no_archon_files())?;
     Ok(migrations.remove(0))
 }
 
-/// The TECHNICOLOR machine config of 2026-12-11, with private values replaced.
+/// The TECHNICOLOR machine config of 2026-12-11, with private values replaced and its digest settings left out.
 const TECHNICOLOR: &str = r#"# Multi-project configuration for `egregore run`.
 
 poll_interval_secs = 300
-digest_hour = 6
-
-[digest]
-enabled = true
-hour = 7
-to = "maintainer@example.com"
 
 [[projects]]
 repo = "xarillian/egregore"
@@ -81,14 +80,13 @@ fn the_technicolor_config_of_2026_12_11_migrates_to_a_config_that_loads() {
     let harnesses: Vec<&str> = config.harnesses.iter().map(|harness| harness.name.as_str()).collect();
     assert_eq!(harnesses, ["claude", "antigravity"], "harnesses keep their file order");
     assert_eq!(config.strata[0].model, "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs");
-    assert_eq!(config.digest.hour, Some(7), "[digest].hour wins over digest_hour, as it did");
     let chain: Vec<String> = config.aeon_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
     assert_eq!(chain, ["antigravity/gemini-4-neon-low"]);
     assert!(migration.text.contains("# Claude by day and night.\n[harnesses.claude]"), "{}", migration.text);
     assert!(migration.text.contains("[projects.\"xarillian/egregore\"]"), "{}", migration.text);
     assert!(migration.text.contains("# [[routing]]\n# issue_type = \"Docs\""), "{}", migration.text);
     assert!(migration.text.starts_with("#:schema https://"), "{}", migration.text);
-    assert_eq!(migration.changes.len(), 10, "{:?}", migration.changes);
+    assert_eq!(migration.changes.len(), 9, "{:?}", migration.changes);
 }
 
 #[test]
@@ -118,16 +116,16 @@ fn a_current_config_with_a_schema_line_comes_back_unchanged() {
 }
 
 #[test]
-fn a_schema_line_above_a_moved_key_stays_the_first_line() {
+fn a_schema_line_above_a_deleted_key_stays_the_first_line() {
     // Setup
-    let old = "#:schema ./machine.schema.json\ndigest_hour = 6\npoll_interval_secs = 30\n";
+    let old = "#:schema ./machine.schema.json\nworktree_base_dir = \"/w\"\npoll_interval_secs = 30\n";
 
     // Execute
     let migration = migrate(ConfigFile::Machine, old).expect("migration");
 
     // Assert
-    assert_eq!(migration.text, "#:schema ./machine.schema.json\npoll_interval_secs = 30\n\n[digest]\nhour = 6\n");
-    assert_eq!(migration.changes, ["Moved digest_hour to [digest].hour."]);
+    assert_eq!(migration.text, "#:schema ./machine.schema.json\npoll_interval_secs = 30\n");
+    assert_eq!(migration.changes, ["Deleted worktree_base_dir, which no code read."]);
 }
 
 #[test]
@@ -138,7 +136,6 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
         "[[strata]]\nmodel = \"llama.cpp/q\"\nserve = [\"s\"]\n",
         "[[routing]]\nharness = \"claude\"\n",
-        "digest_hour = 7\n",
         "worktree_base_dir = \"/w\"\n",
         "[notify.discord]\nuser_id = \"1\"\n",
         "[demiurge]\nharness = \"claude\"\n",
@@ -171,12 +168,12 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         assert!(error.contains("no longer reads") && error.contains("egregore config migrate"), "{error}");
     }
     assert!(
-        errors[20].contains("archons.herald.budget.max_wakes_per_day") && errors[20].contains("agent_wakes_per_day")
+        errors[19].contains("archons.herald.budget.max_wakes_per_day") && errors[19].contains("agent_wakes_per_day")
     );
-    assert!(errors[21].contains("archons.herald.budget.max_writes_per_hour") && errors[21].contains("removed"));
-    assert!(errors[22].contains("archons.herald.budget.max_turn_secs") && errors[22].contains("removed"));
-    assert!(errors[23].contains("archons.herald.budget.max_budget_usd") && errors[23].contains("removed"));
-    assert!(errors[24].contains("archons.herald.budget") && errors[24].contains("removed"));
+    assert!(errors[20].contains("archons.herald.budget.max_writes_per_hour") && errors[20].contains("removed"));
+    assert!(errors[21].contains("archons.herald.budget.max_turn_secs") && errors[21].contains("removed"));
+    assert!(errors[22].contains("archons.herald.budget.max_budget_usd") && errors[22].contains("removed"));
+    assert!(errors[23].contains("archons.herald.budget") && errors[23].contains("removed"));
 }
 
 #[test]
@@ -188,7 +185,6 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
         "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n".to_owned(),
         "[[strata]]\nmodel = \"llama.cpp/q\"\nserve = [\"s\"]\n".to_owned(),
         "[[routing]]\nharness = \"claude\"\n".to_owned(),
-        "digest_hour = 7\n".to_owned(),
         "worktree_base_dir = \"/w\"\n".to_owned(),
         "[notify.discord]\nuser_id = \"1\"\n".to_owned(),
         format!("{harness}[demiurge]\nharness = \"claude\"\n"),
@@ -424,19 +420,6 @@ fn comments_on_the_key_line_move_to_the_table_header() {
 }
 
 #[test]
-fn digest_hour_moves_into_the_digest_table_when_it_sets_no_hour() {
-    // Execute
-    let migration = migrate(ConfigFile::Machine, "digest_hour = 6\n").expect("migration");
-
-    // Assert
-    assert_eq!(DaemonConfig::parse(&migration.text).expect("config").digest.hour, Some(6));
-    assert_eq!(
-        migration.changes,
-        ["Moved digest_hour to [digest].hour.", "Added a #:schema line that points editors at the file's schema."]
-    );
-}
-
-#[test]
 fn a_demiurge_without_a_harness_keeps_the_antigravity_then_claude_chain_with_its_model_overrides() {
     // Setup
     let old = "[harnesses.antigravity]\ndaytime_slots = 0\nnighttime_slots = 0\n\
@@ -593,7 +576,7 @@ fn manifest_paths_on_the_machine_move_to_the_machine_config_once_each() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migration");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migration");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
@@ -631,7 +614,7 @@ fn manifest_paths_on_the_machine_without_a_machine_config_migrate_nothing() {
     let files = [ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS }];
 
     // Execute
-    let refused = super::migrate(&files, &[]).expect_err("nowhere to go").to_string();
+    let refused = super::migrate(&files, &[], &no_archon_files()).expect_err("nowhere to go").to_string();
 
     // Assert
     assert!(refused.contains("no machine config"), "{refused}");
@@ -647,7 +630,7 @@ fn moving_paths_out_of_a_role_keeps_its_tables_that_were_already_empty() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migration");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migration");
 
     // Assert
     let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
@@ -664,7 +647,7 @@ fn refusal_with_machine(machine: &str) -> String {
         ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
         ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS },
     ];
-    super::migrate(&files, &[]).expect_err("refused").to_string()
+    super::migrate(&files, &[], &no_archon_files()).expect_err("refused").to_string()
 }
 
 #[test]
@@ -716,12 +699,12 @@ fn a_machine_agents_item_that_is_not_a_table_is_refused() {
 fn a_file_that_cannot_migrate_names_itself() {
     // Setup
     let files = [
-        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "digest_hour = 6\n" },
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "worktree_base_dir = \"/w\"\n" },
         ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: "[tracker\n" },
     ];
 
     // Execute
-    let refused = super::migrate(&files, &[]).expect_err("broken manifest").to_string();
+    let refused = super::migrate(&files, &[], &no_archon_files()).expect_err("broken manifest").to_string();
 
     // Assert
     assert!(refused.starts_with("Configuration error: egregore.toml: cannot migrate"), "{refused}");
@@ -742,7 +725,7 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
     ];
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migration");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migration");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
@@ -827,7 +810,7 @@ fn a_moved_setting_without_a_manifest_to_receive_it_migrates_nothing() {
     let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "ci_repair_delay_minutes = 20\n" }];
 
     // Execute
-    let refused = super::migrate(&files, &[]).expect_err("nowhere to go").to_string();
+    let refused = super::migrate(&files, &[], &no_archon_files()).expect_err("nowhere to go").to_string();
 
     // Assert
     assert!(refused.contains("ci_repair_delay_minutes = 20") && refused.contains("--manifest"), "{refused}");
@@ -843,7 +826,7 @@ fn a_moved_setting_with_a_listed_project_missing_its_manifest_migrates_nothing()
     let missing = [MissingManifest { project: "/src/red".into(), manifest: "/src/red/.agents/egregore.toml".into() }];
 
     // Execute
-    let refused = super::migrate(&files, &missing).expect_err("red has no manifest").to_string();
+    let refused = super::migrate(&files, &missing, &no_archon_files()).expect_err("red has no manifest").to_string();
 
     // Assert
     assert!(refused.contains("ci_repair_delay_minutes = 20"), "{refused}");
@@ -853,16 +836,19 @@ fn a_moved_setting_with_a_listed_project_missing_its_manifest_migrates_nothing()
 #[test]
 fn a_listed_project_missing_its_manifest_does_not_stop_a_migration_that_moves_no_setting() {
     // Setup
-    let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "digest_hour = 6\n" }];
+    let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "worktree_base_dir = \"/w\"\n" }];
     let missing = [MissingManifest { project: "/src/red".into(), manifest: "/src/red/.agents/egregore.toml".into() }];
 
     // Execute
-    let migrations = super::migrate(&files, &missing).expect("nothing to receive");
+    let migrations = super::migrate(&files, &missing, &no_archon_files()).expect("nothing to receive");
 
     // Assert
     assert_eq!(
         migrations[0].changes,
-        ["Moved digest_hour to [digest].hour.", "Added a #:schema line that points editors at the file's schema."]
+        [
+            "Deleted worktree_base_dir, which no code read.",
+            "Added a #:schema line that points editors at the file's schema."
+        ]
     );
 }
 
@@ -879,7 +865,7 @@ fn a_moved_setting_carries_its_trailing_comment_into_the_manifest() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migration");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migration");
 
     // Assert
     assert_eq!(migrations[1].text, format!("{MANIFEST_SCHEMA_LINE}[ci]\nrepair_delay_minutes = 20 # our CI is slow\n"));
@@ -1111,8 +1097,7 @@ fn migrating_refuses_conflicting_demiurge_and_aeon_tables() {
     assert!(agents_err.contains("both [agents.demiurge] and [agents.aeon]"), "{agents_err}");
 }
 
-const OLDEST_MACHINE: &str = r#"digest_hour = 6
-worktree_base_dir = "/worktrees"
+const OLDEST_MACHINE: &str = r#"worktree_base_dir = "/worktrees"
 ci_repair_delay_minutes = 20
 
 [[projects]]
@@ -1209,10 +1194,10 @@ fn a_machine_config_and_a_manifest_that_need_every_rewrite_at_once_load_after_on
         .collect();
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migrates");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migrates");
     let migrated =
         [ConfigText { text: &migrations[0].text, ..files[0] }, ConfigText { text: &migrations[1].text, ..files[1] }];
-    let second = super::migrate(&migrated, &[]).expect("migrates again");
+    let second = super::migrate(&migrated, &[], &no_archon_files()).expect("migrates again");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
@@ -1234,10 +1219,7 @@ mod properties {
 
     /// Any combination of retired top-level keys and tables, each in the form an old machine config wrote it.
     fn old_machine_config() -> impl Strategy<Value = (String, Option<u32>, Option<u32>)> {
-        let keys = prop::sample::subsequence(
-            vec!["poll_interval_secs = 300\n", "digest_hour = 7\n", "worktree_base_dir = \"/w\"\n"],
-            0..=3,
-        );
+        let keys = prop::sample::subsequence(vec!["poll_interval_secs = 300\n", "worktree_base_dir = \"/w\"\n"], 0..=2);
         let tables = prop::sample::subsequence(
             vec![
                 "[[projects]]\nrepo = \"a/b\"\npath = \"/r\"\n",
@@ -1380,7 +1362,7 @@ fn migrated_passes(file: ConfigFile, migrated: &str) -> ReviewPasses {
             let defaults = DaemonConfig::parse(migrated).expect("machine config").defaults;
             ProjectConfig::layered("", &defaults)
         }
-        ConfigFile::Manifest => ProjectConfig::parse(migrated),
+        ConfigFile::Manifest | ConfigFile::Archon => ProjectConfig::parse(migrated),
     };
     manifest.expect("manifest").review.passes
 }
@@ -1473,7 +1455,7 @@ proptest::proptest! {
         // Setup
         let review = match file {
             ConfigFile::Machine => "defaults.review",
-            ConfigFile::Manifest => "review",
+            ConfigFile::Manifest | ConfigFile::Archon => "review",
         };
         let old = match form {
             0 => format!("[{review}]\nmax_diff_lines = 300\npasses = {steps:?}\n"),
@@ -1610,7 +1592,7 @@ fn priorities_moved_from_the_machine_config_take_the_names_of_each_manifest() {
             .collect();
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migrates");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migrates");
 
     // Assert
     let thorough: Vec<Vec<String>> = migrations[1..]
@@ -1684,10 +1666,7 @@ fn a_review_min_probability_is_refused_with_what_to_write_and_config_migrate_lea
         (ConfigFile::Machine, "[defaults.review]\nmin_probability = 0.9\n", "defaults.review.min_probability"),
     ] {
         // Execute
-        let loaded = match file {
-            ConfigFile::Machine => DaemonConfig::parse(old).map(drop),
-            ConfigFile::Manifest => ProjectConfig::parse(old).map(drop),
-        };
+        let loaded = crate::edit::check(file, old, &no_archon_files());
         let refused = loaded.expect_err("removed key").to_string();
         let migrated = migrate(file, old).expect_err("no rewrite").to_string();
 

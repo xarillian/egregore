@@ -3,7 +3,8 @@ import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
 import { pages, work } from "egregore";
 import { run, setShared, settings, shared } from "herdr";
-import { ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
+import { ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf, openText } from "./items.js";
+import { markMentions } from "./mentions.js";
 
 const DISABLED = 0.45;
 export const COPY_WIDTH = 646;
@@ -66,7 +67,7 @@ function openIssue({ id, issue }) {
   run("page.open", { name: "Issue", title: issue, props: { item: id } });
 }
 
-// Opens the Inbox at a thread, with the field for the reason ready when `refuse` is set.
+// Opens the Inbox at an item, such as a thread, with the field for the reason ready when `refuse` is set.
 export function openThread(thread, { refuse = false } = {}) {
   // The Inbox follows each new `at`, so asking for the same thread again works too.
   const at = (shared("inbox.open")?.at ?? 0) + 1;
@@ -97,39 +98,56 @@ function linkedMarkdown(id, text) {
   return TextView.markdown(id, text).raw_html(false).on_link_click(openLink);
 }
 
-export function markdown(id, text, pages) {
-  const linked = linkIssues(text, pages);
-  const view = linked === text ? TextView.markdown(id, text).raw_html(false) : linkedMarkdown(id, linked);
+function textView(id, text, isLinked) {
+  const view = isLinked ? linkedMarkdown(id, text) : TextView.markdown(id, text).raw_html(false);
   return view.selectable(true);
 }
 
-const copy = ({ textSize }, ...children) => v_flex().w_full().max_w(COPY_WIDTH).mt(14).gap(10).text_size(textSize).children(children);
+export function markdown(id, text, pages) {
+  const linked = linkIssues(text, pages);
+  return textView(id, linked, linked !== text);
+}
+
+// What was said on a thread. Only the operator's replies reach the agents they name, so no other one is marked.
+function said(t, id, role, text, { pages }, names) {
+  if (role !== "operator") return markdown(id, text, pages);
+  const linked = linkIssues(text, pages);
+  const marked = markMentions(linked, names);
+  return marked.ranges.reduce((view, { start, end }) => view.highlight_range(start, end, t.selection),
+    textView(id, marked.text, linked !== text));
+}
+
+export const copy = ({ textSize }, ...children) => v_flex().w_full().max_w(COPY_WIDTH).mt(14).gap(10).text_size(textSize).children(children);
 
 // The text as a paragraph, or nothing when there is none.
 const prose = (id, text, item) => (text ? [copy(item, markdown(id, text, item.pages))] : []);
 
-function header(t, item, page) {
-  const { thread, subject, pages } = item;
-  const reply = `from-${thread.id}`;
+// Who an item is from and what it is about, with its buttons. `url` is the page of its subject. An item without
+// `dismiss` has that button elsewhere.
+export function header(t, { id, role, subject, url, age, pinned, pin, remind = [], dismiss }, page) {
   return h_flex().items_center().gap(6)
     .child(h_flex().flex_1().min_w(0).flex_wrap().items_center().gap(12).text_size(14).text_color(t.muted)
-      .child(h_flex().flex_none().items_center().gap(7).child(authorMark(t, thread.author_role)).child(nameOf(thread.author_role)))
-      .when(Boolean(subject), (el) => el.child(issueLink(reply, subject.issue, pages.get(subject.issue), page)).child(subject.project.split("/").at(-1)))
-      .child(ageOf(thread.last_activity_at, page.now)))
-    .child(iconButton(t, `pin-${thread.id}`, {
-      icon: "pin", label: thread.pinned ? "Unpin" : "Pin", on: thread.pinned, state: page.state,
-    }, (cx) => page.pin(thread, cx)))
-    .child(page.remindButton(t, thread))
-    .when(item.asks, (el) => el.child(iconButton(t, `dismiss-${thread.id}`, {
-      icon: "dismiss", label: "Dismiss", state: page.state,
-    }, (cx) => page.dismiss(thread, cx))));
+      .child(h_flex().flex_none().items_center().gap(7).child(authorMark(t, role)).child(nameOf(role)))
+      .when(Boolean(subject), (el) => el.child(issueLink(`from-${id}`, subject.issue, url, page)).child(subject.project.split("/").at(-1)))
+      .when(Boolean(age), (el) => el.child(age)))
+    .child(iconButton(t, `pin-${id}`, { icon: "pin", label: pinned ? "Unpin" : "Pin", on: pinned, state: page.state }, pin))
+    .children(remind)
+    .when(Boolean(dismiss), (el) =>
+      el.child(iconButton(t, `dismiss-${id}`, { icon: "dismiss", label: "Dismiss", state: page.state }, dismiss)));
 }
 
-function title(item, narrow) {
-  const { thread, pages } = item;
-  const linked = linkTitle(thread.title, pages);
+function threadHeader(t, { thread, subject, pages, asks }, page) {
+  return header(t, {
+    id: thread.id, role: thread.author_role, subject, url: pages.get(subject?.issue), pinned: thread.pinned,
+    age: ageOf(thread.last_activity_at, page.now), pin: (cx) => page.pin(thread, cx),
+    remind: [page.remindButton(t, thread)], dismiss: asks ? (cx) => page.dismiss(thread, cx) : null,
+  }, page);
+}
+
+export function title(id, text, pages, narrow) {
+  const linked = linkTitle(text, pages);
   return div().w_full().mt(12).mb(4).text_size(narrow ? 28 : 34).line_height(1.08).font_semibold()
-    .child(linked ? linkedMarkdown(`title-${thread.id}`, linked) : thread.title);
+    .child(linked ? linkedMarkdown(`title-${id}`, linked) : text);
 }
 
 function runOf(t, { kind, lines }) {
@@ -184,10 +202,20 @@ export function dismissButton(t, place, page, thread, fill) {
   return textButton(t, `${place}-dismiss-${thread.id}`, { label: "Dismiss", fill, state: page.state }, (cx) => page.dismiss(thread, cx));
 }
 
+// The one answer to a pull request or an issue that is no thread, which the web page takes. It works without the daemon.
+export function openButton(t, place, work, page) {
+  if (!work.url) return [];
+  const label = openText(work);
+  return [textButton(t, `${place}-open-${work.id}`, { label, main: true, state: "enabled" }, (cx) => page.openWork(work, cx))];
+}
+
+const tail = (t) => h_flex().flex_none().ml_auto().text_color(t.muted).whitespace_nowrap();
+
+export const workTail = (t, { id, key, url }, page) => tail(t).child(issueLink(`row-issue-${id}`, key, url, page));
+
 // The issue and the age of a thread, at the end of its row.
-export function threadTail(t, item, page) {
-  const { thread, subject, pages } = item;
-  return h_flex().flex_none().ml_auto().text_color(t.muted).whitespace_nowrap()
+export function threadTail(t, { thread, subject, pages }, page) {
+  return tail(t)
     .when(Boolean(subject), (el) => el.child(issueLink(`row-issue-${thread.id}`, subject.issue, pages.get(subject.issue), page)).child(", "))
     .child(ageOf(thread.last_activity_at, page.now));
 }
@@ -221,16 +249,21 @@ function saying(t, role, body, tail = []) {
 }
 
 function talk(t, item, page) {
-  const { info, replies, pages } = item;
+  const { info, replies } = item;
   if (!info.messages.length && !replies.length) return [];
-  const said = info.messages.map((message) => saying(t, message.author_role, markdown(`said-${message.id}`, message.body, pages)));
-  const waiting = replies.map((row) => saying(t, "operator", markdown(`sent-${row.id}`, row.text, pages), [
+  const onBoard = info.messages.map(({ id, author_role: role, body }) =>
+    saying(t, role, said(t, `said-${id}`, role, body, item, page.picker.names)));
+  const waiting = replies.map((row) => saying(t, "operator", said(t, `sent-${row.id}`, "operator", row.text, item, page.picker.names), [
     waits(t, row, page).mt(4),
   ]));
-  return [v_flex().w_full().max_w(COPY_WIDTH).mt(16).gap(10).children([...said, ...waiting])];
+  return [v_flex().w_full().max_w(COPY_WIDTH).mt(16).gap(10).children([...onBoard, ...waiting])];
 }
 
-export const itemPage = (t, item, page) => [header(t, item, page), title(item, page.narrow), ...itemBody(t, item, page)];
+export const itemPage = (t, item, page) => [
+  threadHeader(t, item, page),
+  title(item.id, item.thread.title, item.pages, page.narrow),
+  ...itemBody(t, item, page),
+];
 
 // What a thread says and asks, without its author and its title.
 export function itemBody(t, item, page) {
@@ -248,18 +281,23 @@ export function itemBody(t, item, page) {
 
 function replyField(t, item, page) {
   const { field, refusing } = item;
+  const box = h_flex().w_full().min_w(0).px(10).min_h(35).items_center().bg(t.raised)
+    .when(page.state === "disabled", (el) => el.opacity(DISABLED))
+    .when(Boolean(field), (el) => el.child(Input.new(refusing ? field.reason : field.reply).flex_1().min_w(0)));
   return h_flex().flex_1().min_w(200).gap(4).items_stretch()
-    .child(h_flex().flex_1().min_w(0).px(10).min_h(35).items_center().bg(t.raised)
-      .when(page.state === "disabled", (el) => el.opacity(DISABLED))
-      .when(Boolean(field), (el) => el.child(Input.new(refusing ? field.reason : field.reply).flex_1().min_w(0))))
+    .child(page.picker.over(t, box, authorMark))
     .child(textButton(t, `send-${item.thread.id}`, { label: "Send", state: page.state }, (cx) => page.pressSend(item.thread.id, cx)));
 }
+
+// The bar below an item, which holds its answers.
+export const barFrame = (t, page) =>
+  h_flex().w_full().flex_none().gap(8).py(12).items_stretch().border_t(1).border_color(t.border).bg(t.background)
+    .px(page.barPadding);
 
 export function answerBar(t, item, page) {
   const { thread, open, asks, refusing } = item;
   const inBar = open.length === 1 && open[0].kind !== "poll" && !refusing;
-  return h_flex().w_full().flex_none().gap(8).py(12).items_stretch().border_t(1).border_color(t.border).bg(t.background)
-    .px(page.barPadding)
+  return barFrame(t, page)
     .when(page.narrow, (el) => el.flex_wrap())
     .when(inBar, (el) => el.children(answerButtons(t, "bar", open[0], page, thread)))
     .when(!asks, (el) => el.child(dismissButton(t, "bar", page, thread)))

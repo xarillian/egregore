@@ -330,6 +330,7 @@ mod tests {
     use std::path::PathBuf;
 
     use egregore_contracts::keys::{Password, PasswordManager, Unlocking};
+    use egregore_factory_rules::ports::RepoId;
     use egregore_factory_rules::secrets::Secret;
     use egregore_swarm_runtime::secrets::{Keyring, OpSignIn, SecretTools, Terminal, WhyUnread};
     use egregore_test_support::{temp_socket_dir, write_executable};
@@ -382,7 +383,8 @@ mod tests {
     }
 
     fn need(secret: Secret) -> SecretNeed {
-        SecretNeed { secret, project: None, reason: "acme/widgets".to_owned(), without: Without::NoAgents }
+        let project = RepoId::parse("acme/widgets").expect("repo");
+        SecretNeed { secret, project, reason: "acme/widgets".to_owned(), without: Without::NoAgents }
     }
 
     fn typed(text: &str) -> Password {

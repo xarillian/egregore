@@ -10,7 +10,7 @@ pub use capabilities::{
     AgentDesks, BoardIdentity, ThreadScope, VerdictPermission, board_poster_client, board_reader_client,
     feed_viewer_client, service_client, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
 };
-pub use held::{HeldAnswers, HeldFailure};
+pub use held::{HeldAnswers, HeldFailure, now_ms};
 pub use worker::{StoreHandle, compute_ranked_feed};
 
 #[cfg(test)]
@@ -33,7 +33,7 @@ mod tests {
     use egregore_divining_domain::wire::{read_event, write_new_thread_request};
     use egregore_divining_domain::{
         Answer, AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewQuestion,
-        NewReply, NewSpec, NewThread, NewVerdict, ReactionKind, ReactionTarget, RequestedFile, ThreadEvent,
+        NewReply, NewSpec, NewThread, NewVerdict, ParentRef, ReactionKind, ReactionTarget, RequestedFile, ThreadEvent,
         ThreadFilter, Urgency, VerdictKind,
     };
     use egregore_divining_store::DiviningStore;
@@ -173,7 +173,7 @@ mod tests {
             title: title.to_owned(),
             body: "Needs review".to_owned(),
             urgency: Urgency::Urgent,
-            parent_ref: Some("acme/app#1".to_owned()),
+            parent_ref: Some(ParentRef::issue("acme/app", "#1")),
             attachments: vec![NewAttachment {
                 id: None,
                 payload: AttachmentPayload::FileRequest {
@@ -805,7 +805,7 @@ mod tests {
                         body: "Review v1".to_owned(),
                         urgency: Urgency::Normal,
                         tags: Vec::new(),
-                        parent_ref: Some("acme/app#7".to_owned()),
+                        parent_ref: Some(ParentRef::issue("acme/app", "#7")),
                         attachments: vec![NewAttachment {
                             id: None,
                             payload: AttachmentPayload::SpecDraft {

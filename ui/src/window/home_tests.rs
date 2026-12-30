@@ -242,6 +242,36 @@ fn home_empty_inbox(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_held_pull_request_is_the_first_item_once_no_thread_asks_and_its_button_waits_before_it_opens_the_web_page() {
+    with_a_runtime_dir("home_held_pull_request");
+}
+
+#[gpui::test]
+fn home_held_pull_request(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_held_pull_request") {
+        return;
+    }
+    // Setup
+    let read_only = FakeThread::attaching("read", "Read", Vec::new());
+    let (view, daemon, cx) = open_home(cx, two_queued(), vec![note_thread("thr-1"), read_only]);
+    once_drawn(cx, "first-title-thr-1");
+    daemon.answers().for_operator = Some(vec![held_pull_request()]);
+    tick(cx);
+    assert!(drawn(cx, "first-title-pr-12").is_none());
+
+    // Execute and assert: a press right after the button appears, one after the pause, and the title.
+    daemon.answers().threads.retain(|thread| thread.id == "read");
+    once_drawn(cx, "first-open-pr-12");
+    click(cx, "first-open-pr-12");
+    assert_eq!(cx.opened_url(), None);
+    click_answer(cx, "first-open-pr-12");
+    assert_eq!(cx.opened_url(), Some("https://forge.example/acme/app/12".to_owned()));
+    click(cx, "first-title-pr-12");
+    once_current(cx, "pr-12");
+    once_tab_named(&view, cx, "Inbox");
+}
+
+#[test]
 fn the_title_and_the_text_of_an_issue_open_the_inbox_at_the_thread() {
     with_a_runtime_dir("home_opens_thread");
 }

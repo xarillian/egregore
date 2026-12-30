@@ -6,7 +6,9 @@ use egregore_factory_rules::ports::{
     Approval, BranchUpdate, DaemonPollingState, RepoId, StackedBase, StopRequest, TerminalInfo,
 };
 
-use super::{DbResult as _, SqliteLedger, epoch_to_sql, pr_number_from_sql, pr_number_param, sql_to_epoch};
+use super::{
+    DbResult as _, SqliteLedger, epoch_to_sql, pr_number_from_sql, pr_number_param, sql_to_epoch, write_transaction,
+};
 
 impl SqliteLedger {
     pub(crate) fn do_is_effect_applied(&self, key: &EffectKey) -> Result<bool> {
@@ -197,7 +199,7 @@ impl SqliteLedger {
             DaemonPollingState::Stopped => (0, 1),
         };
         let updated = epoch_to_sql(updated_at)?;
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = write_transaction(&self.conn)?;
         tx.execute(
             "INSERT INTO daemon_state (id, polling, stopped, updated_at) VALUES (1, ?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET
@@ -272,9 +274,11 @@ const fn effect_kind_label(kind: EffectKind) -> &'static str {
         EffectKind::Claim => "claim",
         EffectKind::Comment => "comment",
         EffectKind::Conflict => "conflict",
+        EffectKind::CooldownEnded => "cooldown-ended",
         EffectKind::Handover => "handover",
         EffectKind::Launch => "launch",
         EffectKind::MemoryStop => "memory-stop",
+        EffectKind::MentionNotice => "mention-notice",
         EffectKind::Merge => "merge",
         EffectKind::Nudge => "nudge",
         EffectKind::Pause => "pause",

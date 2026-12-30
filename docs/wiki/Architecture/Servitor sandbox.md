@@ -93,7 +93,7 @@ The sandbox starts with `--new-session` and `--clearenv`, and passes on an expli
 Later mounts cover earlier ones. The order is:
 
 1. The system directories read-only, and an empty `/tmp` and `$XDG_RUNTIME_DIR`.
-2. `archons/<name>/home` as the home directory, writable.
+2. `archons/<name>/home` as the home directory, writable. The sandbox creates `.gemini/antigravity-cli` and `.gemini/config/projects` in it, because an environment for Antigravity links to them and `agy` does not start when these links lead nowhere.
 3. `$XDG_STATE_HOME/egregore/{environments,pi,bin}` read-only. `bin` holds the `gh` and `glab` that ask the daemon for a token.
 4. `archons/<name>/workspace`, where the archon starts, and `archons/<name>/sessions`, both writable. Their parent stays unmounted, so the archon cannot put a link in the place of its home. An archon does not start while one of its folders is a symbolic link. The folders of other archons stay hidden.
 5. Harness sign-in and tools from the operator's home read-only, and the directory of `memory.db` writable.
@@ -105,9 +105,13 @@ Later mounts cover earlier ones. The order is:
 11. Each directory between such a worktree and a guarded path, writable and mounted onto itself, so that the archon cannot move it aside.
 12. Every path that `.agents/guardrails` covers in the worktree, and the worktree's `.git` file, read-only.
 
+For an archon that a project defines, `read_only_paths` is the project's checkout or paths inside it, unless the machine config approves others. No mount shows it another project's checkout. It has every other mount and socket of this list, which includes `memory.db` and the harness sign-in. See [[Archons#What a project's archon may reach]].
+
 A project that leaves `implement_in` loses its mounts at the archon's next launch. [[Archons]] describes how an archon gets a worktree.
 
 An archon requests an [[#Approvals|approval]] as a servitor does, from inside the worktree. An archon has no terminal label and can have several worktrees, so the request carries the worktree's [[Fingerprints|fingerprint]]. The approval writer writes only into a worktree that the ledger records for that archon with that fingerprint. Otherwise it writes nothing and says so on the thread.
+
+The agent of [[config#Propose|`egregore config propose`]] runs in this sandbox too, with its folder at `archons/setup.agent`. The project is in its `read_only_paths`. It has no checkout to change, no worktree, no board or swarm socket, no `broker.sock`, no `gh` or `glab` that asks for a token, and no `memory.db`. The project's files are untrusted, so egregore also removes the tools that run commands, write files, or reach the network or other sessions. Claude Code and pi keep the tools that read. Antigravity cannot have tools removed, so there the sandbox is the only limit.
 
 ## Scopes and limits
 

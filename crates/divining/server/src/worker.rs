@@ -10,10 +10,11 @@ use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
     ActiveRankWeights, AttachmentId, AttachmentVerdict, AuthorRole, Board, HeldAction, HeldAnswer, Message,
     NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
-    SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary,
+    SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary, WorkReaction,
+    WorkReactionKind,
 };
 use egregore_divining_rank::{RankedThread, rank};
-use egregore_divining_store::{Application, BoardWrite, DiviningStore, UndoPeriod};
+use egregore_divining_store::{Application, BoardWrite, DiviningStore, GivenAnswer, SpecVerdictGiven, UndoPeriod};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 
 use crate::held::now_ms;
@@ -93,6 +94,24 @@ impl StoreHandle {
     /// Returns [`Error::Database`] on SQLite failure.
     pub async fn questions_about(&self, repo: String, issue: String) -> Result<Vec<Question>> {
         self.run(move |store| store.questions_about(&repo, &issue)).await
+    }
+
+    /// Returns every spec revision that has a verdict.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn spec_verdicts(&self) -> Result<Vec<SpecVerdictGiven>> {
+        self.run(DiviningStore::spec_verdicts).await
+    }
+
+    /// Returns every verdict on an attachment, and every answer to a question that no thread put before the operator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn given_answers(&self) -> Result<Vec<GivenAnswer>> {
+        self.run(DiviningStore::given_answers).await
     }
 
     /// Subscribes to live [`ThreadEvent`] notifications before replaying missed rows.
@@ -337,6 +356,48 @@ impl StoreHandle {
     /// Returns [`Error::Database`] on SQLite failure.
     pub async fn remove_reaction(&self, thread_id: ThreadId, kind: ReactionKind) -> Result<()> {
         self.run(move |store| store.remove_reaction(&thread_id, kind)).await
+    }
+
+    /// Records a reaction to `work` at `revision`, which can be undone for `undo_time`, and returns its id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
+    pub async fn react_to_work(
+        &self,
+        work: String,
+        revision: String,
+        kind: WorkReactionKind,
+        undo_time: Duration,
+    ) -> Result<u64> {
+        self.run(move |store| store.react_to_work(&work, &revision, kind, undo_period(undo_time))).await
+    }
+
+    /// Takes the reaction `id` to work back. See [`DiviningStore::undo_work_reaction`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] once its undo time has ended, or [`Error::Database`] on SQLite failure.
+    pub async fn undo_work_reaction(&self, id: u64) -> Result<()> {
+        self.run(move |store| store.undo_work_reaction(id, now_ms())).await
+    }
+
+    /// Takes every `kind` reaction off `work`. See [`DiviningStore::remove_work_reaction`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn remove_work_reaction(&self, work: String, kind: WorkReactionKind) -> Result<()> {
+        self.run(move |store| store.remove_work_reaction(&work, kind)).await
+    }
+
+    /// Lists every reaction to work, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn work_reactions(&self) -> Result<Vec<WorkReaction>> {
+        self.run(DiviningStore::work_reactions).await
     }
 
     /// Ends the reminder on `thread_id`. See [`DiviningStore::remove_reminder`].

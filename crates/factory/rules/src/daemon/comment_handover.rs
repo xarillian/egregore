@@ -60,6 +60,12 @@ impl AgentMarker {
         Self(format!("pr-{number}"))
     }
 
+    /// Returns the agent's work as the marker names it, such as `issue-12`. The operator mentions the agent by it.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
     /// Returns whether `body` carries this marker. Another issue's marker never matches.
     #[must_use]
     pub fn marks(&self, body: &str) -> bool {
@@ -275,7 +281,7 @@ pub(crate) fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (V
     let (Some(comments), Some(open_prs)) = (project.comments.as_ref(), project.open_prs.as_ref()) else {
         return (Vec::new(), Vec::new());
     };
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
+    let issues = project.issues.as_slice();
     let mut skips = Vec::new();
     let mut batches: BTreeMap<Fingerprint, CommentBatch> = BTreeMap::new();
     for comment in comments {
@@ -429,7 +435,7 @@ mod tests {
     use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::world::testing::{
-        branch_fingerprint, ci_verdict, empty_project, fingerprint_factory_work, passed_pr,
+        branch_fingerprint, ci_verdict, empty_project, fingerprint_factory_work, passed_pr, queued_issue,
     };
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec,
@@ -437,7 +443,6 @@ mod tests {
     };
     use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
     use crate::fingerprint::Fingerprint;
-    use crate::labels::Priority;
     use crate::ports::{
         Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeldMessage, IssueId, OpenPullRequest,
         RepoId, TerminalActivity, TerminalInfo, WatchedTargets,
@@ -511,19 +516,8 @@ mod tests {
 
     fn linear_issue(identifier: &str, branch: &str) -> QueuedIssue {
         QueuedIssue {
-            repo: repo(),
-            issue_id: IssueId::Linear(identifier.to_owned()),
-            stage: Stage::InProgress,
-            title: "Linear work".to_owned(),
-            priority: Priority::Unset,
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: Some(branch.to_owned()),
-            open_blockers: Vec::new(),
-            stage_actor: None,
-            previous_stage: None,
-            label_actors: Vec::new(),
+            ..queued_issue(repo(), IssueId::Linear(identifier.to_owned()), Stage::InProgress)
         }
     }
 
@@ -579,6 +573,8 @@ mod tests {
             | Effect::RemoveWorktree { .. }
             | Effect::RecordPause { .. }
             | Effect::PostLintHold { .. }
+            | Effect::PostMentionNotice(_)
+            | Effect::MailLetter { .. }
             | Effect::LaunchAgent(_)
             | Effect::ClaimIssue { .. }
             | Effect::RemoveIssueLabels { .. }
@@ -601,6 +597,9 @@ mod tests {
             | Effect::RevertReadyStage { .. }
             | Effect::RecordUsageLimit(_)
             | Effect::HoldMessage(_)
+            | Effect::AskAboutStall { .. }
+            | Effect::EndStall(_)
+            | Effect::SendBackStalled { .. }
             | Effect::StopAgent(_) => None,
         }
     }

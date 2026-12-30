@@ -14,6 +14,7 @@ const HOUR_SECS: u64 = 3_600;
 /// Returns when an agent can next start, or `None` while one can start at `now`.
 ///
 /// A stop recorded in `state` holds until its own end, since its harnesses may close or leave cooldown before then.
+/// Ending a harness's cooldown early clears the recorded stop.
 ///
 /// # Errors
 ///

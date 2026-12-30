@@ -9,12 +9,18 @@ pub mod gitlab;
 pub mod http;
 pub mod linear;
 
+mod updated_issue;
+
+#[cfg(test)]
+mod closed_issue_tests;
 #[cfg(test)]
 mod pickup_tests;
 #[cfg(test)]
 mod round_trip_tests;
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod updated_issue_tests;
 
 #[cfg(test)]
 mod tests {

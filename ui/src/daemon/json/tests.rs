@@ -1,10 +1,14 @@
-use super::{graph, inbox, thread, work_item};
+use super::{
+    for_operator, graph, inbox, read_daemon_change_id, read_work_reaction_id, thread, work_item, work_reaction_id,
+};
 use egregore_client::{
-    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, EdgeCourse,
-    FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, Message, MessageId,
-    NodeMembership, NodePlacement, RankedThread, Reminder, RequestedFile, Seq, SpecRuling, SpecVerdict, Step,
-    ThreadDetail, ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer,
-    WorkChange, WorkCondition, WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
+    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, Dismissal,
+    EdgeCourse, FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, LinesChanged,
+    Message, MessageId, NodeMembership, NodePlacement, OperatorAsk, ParentKind, ParentRef, PullRequestHold,
+    RankedThread, Reminder, RequestedFile, Seq, SpecRuling, SpecVerdict, Step, ThreadDetail, ThreadId, ThreadStatus,
+    ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkForOperator,
+    WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec,
+    WorkStepChange,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -20,7 +24,7 @@ fn summary(id: &str) -> ThreadSummary {
         body: "Body".into(),
         status: ThreadStatus::Open,
         urgency: Urgency::Blocking,
-        parent_ref: Some("acme/app#1".into()),
+        parent_ref: Some(ParentRef::issue("acme/app", "#1")),
         created_at: 1,
         updated_at: 2,
         last_activity_at: 3,
@@ -137,12 +141,35 @@ fn a_thread_has_its_fields_and_replies_with_times_in_milliseconds() {
         json!({
             "id": "thr-1", "board": "egregore", "author": "servitor-1", "author_role": "servitor",
             "title": "Title", "body": "Body", "status": "open", "urgency": "blocking", "parent_ref": "acme/app#1",
+            "parent_kind": "issue",
             "tags": ["ui"], "created_at": 1000, "updated_at": 2000, "last_activity_at": 3000,
             "unresolved_attachments": 5, "attachments": [],
             "messages": [{ "id": "msg-1", "parent": null, "author": "operator", "author_role": "operator",
                 "body": "Reply", "created_at": 6000 }],
         })
     );
+}
+
+#[test]
+fn a_thread_says_what_its_reference_names_and_null_when_that_is_unknown() {
+    // Setup
+    let name = String::from("acme/app#7");
+    let kinds = [Some(ParentKind::Issue), Some(ParentKind::PullRequest), None];
+    let references = kinds.map(|kind| Some(ParentRef { name: name.clone(), kind })).into_iter().chain([None]);
+
+    // Execute
+    let shown = references.map(|parent_ref| {
+        let feed = [RankedThread {
+            summary: ThreadSummary { parent_ref, ..summary("thr-1") },
+            ..ranked("thr-1", 1.0, vec![])
+        }];
+        let thread = inbox(&feed)[0].clone();
+        json!([thread["parent_ref"], thread["parent_kind"]])
+    });
+
+    // Assert
+    let expected = [json!([name, "issue"]), json!([name, "pull_request"]), json!([name, null]), json!([null, null])];
+    assert_eq!(shown.collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -271,6 +298,7 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
             id: "acme/app#4".into(),
             project: "acme/app".into(),
             issue: "#4".into(),
+            unique_key: true,
             title: None,
             priority: Some("p1".into()),
             step: Step::SpecReview,
@@ -334,7 +362,7 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
     assert_eq!(
         shown,
         json!({
-            "id": "acme/app#4", "project": "acme/app", "issue": "#4", "title": null, "priority": "p1",
+            "id": "acme/app#4", "project": "acme/app", "issue": "#4", "unique_key": true, "title": null, "priority": "p1",
             "step": "spec_review", "url": "https://example.com/4", "labels": ["bug", "p1"],
             "conditions": [{ "name": "ci", "reason": "CI", "waits_on": "egregore", "until": 2000 }],
             "pull_request": { "number": 7, "url": "https://example.com/pull/7" },
@@ -392,4 +420,56 @@ fn a_graph_names_the_issues_of_each_edge_and_hold_by_key() {
             "column": 1, "row": 2, "loose": true,
         })
     );
+}
+
+#[test]
+fn work_for_the_operator_names_its_hold_size_and_reactions_and_leaves_out_what_an_issue_has_none_of() {
+    // Setup
+    let undo = WorkReactionUndo { id: 7, kind: WorkReactionKind::Pin, undo_until_ms: 9_000, undo_ms: 8_000 };
+    let size = Some(LinesChanged { added: 1204, removed: 86 });
+    let held = WorkForOperator {
+        id: "pull_request:acme/app#12".into(),
+        project: "acme/app".into(),
+        key: "#12".into(),
+        title: "Split the store".into(),
+        url: Some("https://github.com/acme/app/pull/12".into()),
+        ask: OperatorAsk::HeldPullRequest { hold: PullRequestHold::ReviewTriage, size },
+        reasons: vec!["Too large".into()],
+        revision: "abc".into(),
+        reactions: WorkReactions { pinned: true, dismissal: Dismissal::None, undo: Some(undo) },
+    };
+    let unsized_hold = OperatorAsk::HeldPullRequest { hold: PullRequestHold::AwaitsReapproval, size: None };
+    let reapproval = WorkForOperator { ask: unsized_hold, ..held.clone() };
+    let reactions = WorkReactions { pinned: false, dismissal: Dismissal::Standing, undo: None };
+    let issue = WorkForOperator { ask: OperatorAsk::UnderSpecifiedIssue, url: None, reactions, ..held.clone() };
+
+    // Execute
+    let read = for_operator(&[held, reapproval, issue]);
+
+    // Assert
+    assert_eq!(
+        read[0],
+        json!({
+            "id": "pull_request:acme/app#12", "kind": "held_pull_request", "project": "acme/app", "key": "#12",
+            "title": "Split the store", "url": "https://github.com/acme/app/pull/12", "hold": "review_triage",
+            "reasons": ["Too large"], "size": { "added": 1204, "removed": 86 }, "revision": "abc", "pinned": true,
+            "dismissed": false,
+            "undo": { "id": "work-7", "action": "pin", "undo_until": 9_000, "undo_ms": 8_000 },
+        })
+    );
+    assert_eq!((&read[1]["hold"], &read[1]["size"]), (&json!("awaits_reapproval"), &Value::Null));
+    assert_eq!(read[2]["kind"], "under_specified_issue");
+    assert_eq!(["hold", "size", "url", "undo"].map(|field| &read[2][field]), [&Value::Null; 4]);
+    assert_eq!((&read[2]["pinned"], &read[2]["dismissed"]), (&json!(false), &json!(true)));
+}
+
+proptest! {
+    #[test]
+    fn the_undo_id_of_a_reaction_to_work_reads_back_and_is_no_other_kind_of_id(id: u64) {
+        let written = work_reaction_id(id);
+
+        prop_assert_eq!(read_work_reaction_id(&written), Some(id));
+        prop_assert_eq!(read_daemon_change_id(&written), None);
+        prop_assert_eq!(read_work_reaction_id(&id.to_string()), None);
+    }
 }

@@ -17,7 +17,6 @@ pub enum IssueReadinessState {
     /// The issue sits outside the stage triage reads from, and a verdict would move it out of a stage the maintainer
     /// chose. Triage refuses it without writing to the tracker.
     OutsideTriageStage(String),
-    Other(String),
 }
 
 /// Author classification used to exclude automated triage comments from classifier input.
@@ -69,6 +68,26 @@ pub struct ClosedIssue {
     pub labels: Vec<String>,
 }
 
+/// Whether an issue is open on its tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueState {
+    Open,
+    /// Closed, completed, or cancelled.
+    Closed,
+}
+
+/// What the ledger records of an issue, whatever stage it is at. Times are Unix epoch seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedIssue {
+    pub id: IssueId,
+    pub title: String,
+    pub state: IssueState,
+    pub opened_at: u64,
+    /// `None` for an open issue.
+    pub closed_at: Option<u64>,
+    pub updated_at: u64,
+}
+
 /// How far along an issue is, which sets the colour of its box on the dependency graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
@@ -103,6 +122,15 @@ pub struct RelatedIssue {
     pub blocked_by: Vec<String>,
 }
 
+/// What the comment that sent an issue back says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriageFeedback {
+    pub by: SentBackBy,
+    pub reasons: Vec<String>,
+    /// When the comment was last written (Unix epoch seconds).
+    pub sent_back_at: u64,
+}
+
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
 pub trait IssueTracker: Sync {
     /// Fetches a normalized issue snapshot by ID.
@@ -127,6 +155,24 @@ pub trait IssueTracker: Sync {
     /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] on query failure, or for an ID of another
     /// tracker.
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
+
+    /// Returns those of `issues` that are closed, completed, or cancelled. Leaves out a number the tracker does not know,
+    /// and one that names a pull request. An empty set asks the tracker nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] on query
+    /// failure, or for an ID of another tracker.
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
+
+    /// Lists the issues updated at or after `since` (Unix epoch seconds), open and closed, or every issue when `since` is
+    /// `None`. Leaves out pull requests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] on query
+    /// failure.
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>>;
 
     /// Lists closed issues that still carry a factory stage marker the tracker does not clear on close.
     ///
@@ -173,6 +219,19 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] if state update or commenting fails.
     fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()>;
+
+    /// Returns the status that [`Self::list_blocking_relations`] gives an issue at [`Stage::UnderSpecified`]. Compare it
+    /// without regard to case.
+    fn under_specified_status(&self) -> &str;
+
+    /// Reads the comment that last sent `id` back, or `None` when it has none.
+    ///
+    /// Returns `None` on a tracker whose issues the daemon triages at pickup, since the ledger has those verdicts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] on failure.
+    fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>>;
 
     /// Posts `body` on `id` as a new comment and changes nothing else.
     ///

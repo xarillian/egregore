@@ -2,6 +2,7 @@ use proptest::prelude::*;
 use serde_json::Value;
 
 use super::{Step, apply, check, parse_document};
+use crate::archon_files::ArchonFiles;
 use crate::error::Result;
 use crate::migration::ConfigFile;
 
@@ -36,7 +37,7 @@ fn with_value(file: ConfigFile, text: &str, steps: &[Step], new: Option<&Value>)
     let mut document = parse_document(text)?;
     apply(&mut document, steps, new)?;
     let changed = document.to_string();
-    check(file, &changed)?;
+    check(file, &changed, &ArchonFiles::default())?;
     Ok(changed)
 }
 
@@ -55,10 +56,11 @@ fn a_changed_value_changes_its_line_and_keeps_every_comment() {
 #[test]
 fn a_value_in_a_table_the_file_lacks_adds_the_table() {
     // Execute
-    let changed = with_value(ConfigFile::Machine, "", &[key("digest"), key("hour")], Some(&Value::from(7)));
+    let changed =
+        with_value(ConfigFile::Machine, "", &[key("schedule"), key("daytime_start_hour")], Some(&Value::from(7)));
 
     // Assert
-    assert_eq!(changed.expect("changes"), "[digest]\nhour = 7\n");
+    assert_eq!(changed.expect("changes"), "[schedule]\ndaytime_start_hour = 7\n");
 }
 
 #[test]
@@ -78,13 +80,13 @@ fn a_value_in_an_inline_table_stays_inline() {
     // Execute
     let changed = with_value(
         ConfigFile::Machine,
-        "digest = { enabled = true }\n",
-        &[key("digest"), key("hour")],
+        "schedule = { daytime_end_hour = 20 }\n",
+        &[key("schedule"), key("daytime_start_hour")],
         Some(&Value::from(7)),
     );
 
     // Assert
-    assert_eq!(changed.expect("changes"), "digest = { enabled = true , hour = 7 }\n");
+    assert_eq!(changed.expect("changes"), "schedule = { daytime_end_hour = 20 , daytime_start_hour = 7 }\n");
 }
 
 #[test]
@@ -265,4 +267,15 @@ fn take(value: &mut toml::Value, steps: &[Step]) -> Option<toml::Value> {
         [Step::Key(first), rest @ ..] => take(value.get_mut(first)?, rest),
         _ => None,
     }
+}
+
+#[test]
+fn an_archon_file_is_checked_against_the_keys_of_an_archon() {
+    // Execute
+    let [known, unknown] = ["effort = \"low\"\n", "moddel = \"opus\"\n"]
+        .map(|text| check(ConfigFile::Archon, text, &ArchonFiles::default()));
+
+    // Assert
+    assert!(known.is_ok(), "{known:?}");
+    assert!(unknown.expect_err("unknown key").to_string().contains("moddel"));
 }

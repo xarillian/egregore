@@ -150,8 +150,18 @@ pub(crate) fn written_field(req: &RecordedRequest, pointer: &str) -> Option<Stri
     body.pointer(pointer)?.as_str().map(str::to_owned)
 }
 
+/// What GitHub answers when the daemon asks for the issues that changed, and none did.
+pub(crate) const NO_UPDATED_ISSUES: &str =
+    r#"{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#;
+
 /// Login of the user a [`MockServer::github`] fake's credentials belong to.
 pub(crate) const GITHUB_LOGIN: &str = "egregore-operator";
+
+/// Reads the body and not the path, since the Linear fake answers GraphQL at its base URL.
+fn is_graphql_query(req: &RecordedRequest) -> bool {
+    let body = serde_json::from_str::<serde_json::Value>(&req.body);
+    body.is_ok_and(|body| body["query"].as_str().is_some_and(|query| !query.contains("mutation")))
+}
 
 pub(crate) struct MockServer {
     pub(crate) base_url: String,
@@ -220,6 +230,12 @@ impl MockServer {
             Ok(guard) => guard.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         }
+    }
+
+    /// Lists the requests that change something: anything but a read or a GraphQL query.
+    pub(crate) fn writes(&self) -> Vec<String> {
+        let requests = self.requests().into_iter().filter(|req| req.method != "GET" && !is_graphql_query(req));
+        requests.map(|req| format!("{} {} {}", req.method, req.path, req.body)).collect()
     }
 }
 
@@ -499,6 +515,13 @@ impl egregore_factory_rules::ports::HarnessCommandBuilder for TestHarnessBuilder
     fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<egregore_factory_rules::ports::UsageLimit> {
         egregore_harness_env::usage_limit::usage_limit_on_screen(screen, rested_at, &self.zone)
     }
+
+    fn last_message(&self, session: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        let harness = egregore_harness_core::HarnessKind::named(&session.harness);
+        let read = harness
+            .map(|harness| egregore_harness_adapters::transcript::activity::last_message(harness, &session.transcript));
+        Ok(read.transpose()?.flatten())
+    }
 }
 
 /// Returns a Herdr adapter that drives the fake `hc` script at `bin` and builds commands for a machine under the
@@ -540,6 +563,10 @@ impl egregore_factory_rules::ports::HarnessCommandBuilder for PlainBuilder {
         _rested_at: u64,
     ) -> Option<egregore_factory_rules::ports::UsageLimit> {
         None
+    }
+
+    fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        Ok(None)
     }
 }
 

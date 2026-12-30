@@ -1,10 +1,12 @@
 // Answers threads of the board from a page: the answers, the reply field, and the pause after an item leaves.
 import { div } from "gpui-kit";
 import { InputState } from "gpui-base";
-import { answer, react, reply, thread, undo, waitingAnswers, work } from "egregore";
+import { answer, mentionNames, react, reply, thread, undo, waitingAnswers, work } from "egregore";
 import { checking, notify, settings } from "herdr";
 import { knownIssues } from "./item.js";
 import { holdAnswers, issuePages, openAttachments, pagesFor, subjectOf } from "./items.js";
+import { projectOf } from "./mentions.js";
+import { Picker } from "./picker.js";
 
 const PAUSE = 500;
 export const LISTED_WITHIN = 3000;
@@ -20,6 +22,8 @@ export class AnsweringPage {
     this.held = new Map();
     this.locked = new Set();
     this.fields = new Map();
+    this.picker = new Picker();
+    if (!checking()) this.picker.listen(cx);
     // The first open attachment of each listed thread.
     this.asking = new Map();
     this.threads = [];
@@ -52,7 +56,9 @@ export class AnsweringPage {
     this.answers = waitingAnswers().answers;
     this.held = holdAnswers(this.held, this.answers, now, (row) => this.isOnBoard(row));
     for (const attachment of this.held.keys()) this.locked.delete(attachment);
-    this.pages = issuePages(work().issues);
+    const { issues } = work();
+    this.pages = issuePages(issues);
+    this.uniquePages = issuePages(issues.filter((issue) => issue.unique_key));
     this.known = new Map(knownIssues().filter(({ url }) => url).map((issue) => [issue.url, issue]));
   }
 
@@ -66,12 +72,14 @@ export class AnsweringPage {
   // What a page draws of a listed thread.
   itemOf(listed) {
     const { thread: info, error } = thread(listed.id);
+    const subject = subjectOf(listed, info);
     return {
+      id: listed.id,
       thread: listed,
       info,
       error,
-      subject: subjectOf(listed, info),
-      pages: pagesFor(listed, info, this.pages),
+      subject,
+      pages: pagesFor(subject, this.pages, this.uniquePages),
       open: openAttachments(info, this.held),
       asks: listed.unresolved_attachments > 0,
       replies: this.answers.filter((row) => row.thread === listed.id && row.action === "reply" && row.state === "waiting"),
@@ -79,6 +87,12 @@ export class AnsweringPage {
       field: this.fields.get(listed.id),
       refusing: this.refusing?.thread === listed.id,
     };
+  }
+
+  // What a page draws of a pull request or an issue that is no thread.
+  workItemOf(work) {
+    const subject = { project: work.project, kind: work.kind === "under_specified_issue" ? "issue" : "pull_request" };
+    return { id: work.id, work, open: [], pages: pagesFor(subject, this.pages, this.uniquePages), textSize: this.textSize };
   }
 
   // Drops the next press if it comes soon, since it may be meant for the item that has just left.
@@ -116,15 +130,24 @@ export class AnsweringPage {
     return this.ready && !this.failure ? "enabled" : "disabled";
   }
 
+  // Whether a press comes so soon after an item left that it may be meant for that one. Each such press starts the pause
+  // again.
+  dropsPress() {
+    const now = Date.now();
+    if (now >= this.pausedUntil) return false;
+    this.pauseAnswers(now);
+    return true;
+  }
+
+  openWork(work, cx) {
+    // Not a `press`, which does nothing without the daemon.
+    if (work.url && !this.dropsPress()) cx.open_url(work.url);
+  }
+
   // Runs what an answer button or key does, unless the board cannot be changed or the press may be meant for the item
   // that has just left.
   press(cx, act) {
-    const now = Date.now();
-    if (this.state === "disabled") return;
-    if (now < this.pausedUntil) {
-      this.pauseAnswers(now);
-      return;
-    }
+    if (this.state === "disabled" || this.dropsPress()) return;
     // Take the keyboard from the pressed button, which may go with its item.
     this.handle.focus();
     act();
@@ -170,20 +193,18 @@ export class AnsweringPage {
     this.type(listed.id, this.fieldOf(listed.id, cx).reason);
   }
 
-  dismiss(listed, cx) {
-    this.takeOut(listed, () => react({ thread: listed.id }, "dismiss"), "Could not dismiss", "thread_dismissed", cx);
+  dismiss({ id }, cx) {
+    this.takeOut(id, () => react({ thread: id }, "dismiss"), "Could not dismiss", cx, () => this.did(id, "thread_dismissed"));
   }
 
-  // Sends a change that takes a thread out of the list, one at a time. A rejected one shows its reason under `title`.
-  takeOut(listed, change, title, kind, cx) {
+  // Sends a change that takes an item out of the list, once however often it is pressed. A rejected one shows its reason
+  // under `title`.
+  takeOut(id, change, title, cx, done = () => {}) {
     this.press(cx, () => {
-      if (this.locked.has(listed.id)) return;
-      this.locked.add(listed.id);
-      const unlock = () => this.locked.delete(listed.id);
-      this.track(change(), title, cx, {
-        done: () => { unlock(); this.did(listed.id, kind); },
-        failed: unlock,
-      });
+      if (this.locked.has(id)) return;
+      this.locked.add(id);
+      const unlock = () => this.locked.delete(id);
+      this.track(change(), title, cx, { done: () => { unlock(); done(); }, failed: unlock });
     });
   }
 
@@ -198,18 +219,45 @@ export class AnsweringPage {
   fieldOf(id, cx) {
     if (!this.fields.has(id)) {
       const field = {
-        reply: InputState.new({ placeholder: "Reply" }),
+        reply: InputState.new({ placeholder: "Reply, or type @ for an agent" }),
         reason: InputState.new({ placeholder: "Why is it refused?" }),
       };
       for (const input of [field.reply, field.reason]) {
         input.on("submit", (_event, cx) => this.send(id, cx));
         input.on("focus", () => this.startTyping(id));
-        input.on("blur", () => { this.typing = null; });
+        input.on("blur", (_event, cx) => {
+          this.typing = null;
+          this.closeNames(cx);
+        });
       }
+      field.reply.on("change", (_event, cx) => {
+        if (this.picker.open(field.reply)) cx.notify();
+      });
       this.fields.set(id, field);
       cx.notify();
     }
     return this.fields.get(id);
+  }
+
+  // Reads who the reply to `item` can mention. The list closes when another item takes the place of the one typed in.
+  listNames(item) {
+    const { names } = mentionNames();
+    if (this.picker.field !== item?.field?.reply) this.picker.close();
+    this.picker.list(names, item && projectOf(item.thread, item.subject, names));
+  }
+
+  closeNames(cx) {
+    if (!this.picker.field) return;
+    this.picker.close();
+    cx.notify();
+  }
+
+  // Gives `event` to the open list of names. Returns whether the list took it.
+  keyInNames(event, cx) {
+    if (!this.picker.key(event.key)) return false;
+    cx.stop_propagation();
+    cx.notify();
+    return true;
   }
 
   type(id, input) {
@@ -244,6 +292,8 @@ export class AnsweringPage {
     const listed = this.threads.find((thread) => thread.id === id);
     if (!field || !listed || this.state === "disabled") return;
     if (this.refusing?.thread === id) return this.sendReason(listed, field, cx);
+    // The field gives Enter as a submit, which picks a name while the list is open.
+    if (this.picker.choose()) return cx.notify();
     const text = field.reply.value().trim();
     if (!text) return;
     field.reply.set_value("");
@@ -255,6 +305,7 @@ export class AnsweringPage {
 
   pressSend(id, cx) {
     this.handle.focus();
+    this.picker.close();
     this.send(id, cx);
   }
 

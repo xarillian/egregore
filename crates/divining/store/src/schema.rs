@@ -5,6 +5,7 @@ use egregore_divining_domain::RankWeights;
 use rusqlite::{Connection, params};
 
 use crate::migrate::table_has_column;
+use crate::threads::OPERATOR_MENTIONS;
 use crate::{DbResult, write_transaction};
 
 const SCHEMA_SQL: &str = r"
@@ -68,6 +69,8 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id);
+
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id),
@@ -75,6 +78,8 @@ CREATE TABLE IF NOT EXISTS attachments (
     kind TEXT NOT NULL CHECK(kind IN ('file_request', 'spec_draft', 'poll', 'note')),
     payload_json TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_attachments_thread ON attachments(thread_id);
 
 CREATE TABLE IF NOT EXISTS thread_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -195,6 +200,16 @@ CREATE TABLE IF NOT EXISTS held_answers (
 
 CREATE UNIQUE INDEX IF NOT EXISTS one_waiting_answer_per_attachment
     ON held_answers(attachment_id) WHERE state = 'waiting';
+
+CREATE TABLE IF NOT EXISTS work_reactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    work TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('pin', 'dismiss')),
+    undo_until_ms INTEGER NOT NULL,
+    undo_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_work_reactions_work ON work_reactions(work);
 
 CREATE VIEW IF NOT EXISTS open_approvals AS
 SELECT t.id AS thread_id, t.created_at AS at, t.author_id AS agent, t.title AS title, a.payload_json AS files
@@ -356,6 +371,46 @@ fn replace_snoozes(conn: &Connection) -> Result<()> {
     tx.commit().db()
 }
 
+/// Places the cursor of [`OPERATOR_MENTIONS`] after every event the database holds, so that no agent hears a reply from
+/// before the upgrade. The `divining` version 10 row marks it done.
+fn start_mentions_after_old_replies(conn: &Connection) -> Result<()> {
+    let tx = write_transaction(conn)?;
+    let started = tx
+        .execute(
+            "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 10, 0)",
+            [],
+        )
+        .db()?;
+    if started > 0 {
+        tx.execute(
+            "INSERT OR REPLACE INTO subscription_checkpoints (consumer, last_verdict_seq, updated_at)
+             SELECT ?1, COALESCE(MAX(seq), 0), 0 FROM thread_events",
+            params![OPERATOR_MENTIONS],
+        )
+        .db()?;
+    }
+    tx.commit().db()
+}
+
+/// Adds `threads.parent_kind`, which says what `parent_ref` names. The references of older threads keep `NULL`, because
+/// the author and the attachments of a thread only suggest whether one names an issue or a pull request. The `divining`
+/// version 11 row marks it done.
+fn add_parent_kind(conn: &Connection) -> Result<()> {
+    let tx = write_transaction(conn)?;
+    if !table_has_column(&tx, "threads", "parent_kind")? {
+        tx.execute_batch(
+            "ALTER TABLE threads ADD COLUMN parent_kind TEXT CHECK(parent_kind IN ('issue', 'pull_request'));",
+        )
+        .db()?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 11, 0)",
+        [],
+    )
+    .db()?;
+    tx.commit().db()
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
@@ -370,13 +425,16 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     drop_attention_checkpoints(conn)?;
     move_spec_verdicts(conn)?;
     drop_weight_proposals(conn)?;
-    // Version 8 added `held_answers`, which `SCHEMA_SQL` creates.
+    // `SCHEMA_SQL` creates the tables that these versions added: `held_answers` in 8 and `work_reactions` in 12.
     conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 8, 0)",
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
+         VALUES ('divining', 8, 0), ('divining', 12, 0)",
         [],
     )
     .db()?;
     replace_snoozes(conn)?;
+    start_mentions_after_old_replies(conn)?;
+    add_parent_kind(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;

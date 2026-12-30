@@ -7,11 +7,14 @@ use egregore_factory_rules::labels::EgregoreLabel;
 
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue,
+    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 
 use super::types::*;
 use super::*;
+use crate::http::encode_path_segment;
+use crate::updated_issue::UpdatedIssue;
+use egregore_contracts::time::rfc3339_utc;
 
 impl IssueTracker for GitLabAdapter {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
@@ -33,7 +36,9 @@ impl IssueTracker for GitLabAdapter {
             })
             .collect();
 
-        let readiness_state = if raw.labels.iter().any(|l| l == EgregoreLabel::Triage.name()) {
+        let readiness_state = if raw.is_closed() {
+            IssueReadinessState::OutsideTriageStage("is closed".to_owned())
+        } else if raw.labels.iter().any(|l| l == EgregoreLabel::Triage.name()) {
             IssueReadinessState::ReadyForTriage
         } else {
             IssueReadinessState::OutsideTriageStage(format!(
@@ -55,6 +60,14 @@ impl IssueTracker for GitLabAdapter {
             comments,
             open_blockers,
         })
+    }
+
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        let since = since.map(rfc3339_utc).transpose()?;
+        let updated = since.map_or_else(String::new, |since| format!("&updated_after={}", encode_path_segment(&since)));
+        let path = format!("/projects/{}/issues?scope=all&state=all{updated}", self.encoded_project());
+        let issues: Vec<UpdatedIssue> = self.rest_pages(&path)?;
+        issues.into_iter().map(|issue| issue.tracked(IssueId::GitLab)).collect()
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
@@ -104,17 +117,24 @@ impl IssueTracker for GitLabAdapter {
     }
 
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
-        let iids = issues.iter().map(|id| Ok(format!("&iids[]={}", Self::require_gitlab_iid(id)?)));
-        let iids = iids.collect::<Result<String>>()?;
+        let iids = iids_query(issues)?;
         let mut passing = BTreeSet::new();
         if iids.is_empty() {
             return Ok(passing);
         }
         for query in self.passing_queries(None) {
-            let found: Vec<GitLabIssueIid> = self.issues_matching("opened", &format!("{query}{iids}"))?;
+            let found: Vec<GitLabIssueIid> = self.issues_matching("opened", &format!("{query}&{iids}"))?;
             passing.extend(found.into_iter().map(|issue| IssueId::GitLab(issue.iid)));
         }
         Ok(passing)
+    }
+
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        if issues.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let closed: Vec<GitLabIssueIid> = self.issues_matching("closed", &iids_query(issues)?)?;
+        Ok(closed.into_iter().map(|issue| IssueId::GitLab(issue.iid)).collect())
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
@@ -185,6 +205,23 @@ impl IssueTracker for GitLabAdapter {
             "left this issue's labels as they are. Address these and re-apply `egregore:triage`"
         };
         self.upsert_feedback_note(iid, &crate::feedback::sent_back(by, action, reasons))
+    }
+
+    fn under_specified_status(&self) -> &str {
+        EgregoreLabel::UnderSpecified.name()
+    }
+
+    fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>> {
+        let Some(note) = self.feedback_note(Self::require_gitlab_iid(id)?)? else {
+            return Ok(None);
+        };
+        let Some((by, reasons)) = crate::feedback::read_sent_back(&note.body) else {
+            return Ok(None);
+        };
+        // A later verdict edits the note in place.
+        let written_at = note.updated_at.as_deref().unwrap_or(&note.created_at);
+        let sent_back_at = crate::http::forge_epoch_secs(&format_args!("note {} on {id}", note.id), written_at)?;
+        Ok(Some(TriageFeedback { by, reasons, sent_back_at }))
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
@@ -261,4 +298,10 @@ impl IssueTracker for GitLabAdapter {
     fn list_blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
         self.blocking_relations(finished)
     }
+}
+
+/// Returns the query parameters that select `issues`.
+fn iids_query(issues: &BTreeSet<IssueId>) -> Result<String> {
+    let of_issue = |id| Ok(format!("iids[]={}", GitLabAdapter::require_gitlab_iid(id)?));
+    Ok(issues.iter().map(of_issue).collect::<Result<Vec<_>>>()?.join("&"))
 }

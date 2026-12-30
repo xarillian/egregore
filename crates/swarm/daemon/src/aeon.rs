@@ -166,13 +166,11 @@ pub fn ensure_aeon_running(
                     reason: &reason,
                 })?;
             }
-            Err(err) => {
-                on_event(&AeonEvent::LaunchFailed { error: &err })?;
-                return match policy {
-                    AeonLaunchPolicy::Strict => Err(err),
-                    AeonLaunchPolicy::BestEffort => Ok(None),
-                };
+            // An aeon's launch names no session to continue.
+            Ok(LaunchOutcome::NotResumed { reason }) => {
+                return launch_failed(Error::Validation(reason), policy, on_event);
             }
+            Err(err) => return launch_failed(err, policy, on_event),
         }
     }
 
@@ -183,6 +181,19 @@ pub fn ensure_aeon_running(
     };
     on_event(&AeonEvent::Unavailable { reason })?;
     Ok(None)
+}
+
+/// Reports `error` and returns what `policy` makes of it.
+fn launch_failed(
+    error: Error,
+    policy: AeonLaunchPolicy,
+    on_event: &mut dyn FnMut(&AeonEvent<'_>) -> Result<()>,
+) -> Result<Option<AeonLaunched>> {
+    on_event(&AeonEvent::LaunchFailed { error: &error })?;
+    match policy {
+        AeonLaunchPolicy::Strict => Err(error),
+        AeonLaunchPolicy::BestEffort => Ok(None),
+    }
 }
 
 /// Sends the live `aeon` a scheduled watch prompt once each `[aeon].watch_minutes` boundary passes,
@@ -304,8 +315,8 @@ mod tests {
 
     use egregore_config::DaemonConfig;
     use egregore_contracts::{
-        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, Error, HarnessLauncher, LaunchOutcome,
-        NamedTab, Result, TerminalActivity, TerminalInfo,
+        AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, Error, HarnessLauncher,
+        LaunchOutcome, NamedTab, Result, TerminalActivity, TerminalInfo,
     };
     use egregore_swarm_core::InMemorySwarmState;
     use egregore_swarm_store::SwarmStore;
@@ -339,6 +350,10 @@ mod tests {
         fn finished_at(&self, _: &str) -> Result<Option<u64>> {
             Ok(None)
         }
+        fn last_message(&self, _: &AgentSession) -> Result<Option<String>> {
+            Ok(None)
+        }
+
         fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
             Ok(Vec::new())
         }

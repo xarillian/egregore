@@ -5,6 +5,7 @@ use egregore_contracts::{AEON_TERMINAL_NAME, LogTone};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
+use crate::daemon::mentions::MentionedWork;
 use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, Work};
@@ -12,14 +13,14 @@ use crate::daemon::world::LabelSubject;
 use crate::environment::missing_table_notice;
 use crate::error::Result;
 use crate::ports::{
-    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StateStore,
-    UsageLimitObservation,
+    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StallOutcome,
+    StateStore, UsageLimitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
 use crate::triage::review_rules::is_sent_back;
 
-use super::{ChangeLine, DaemonEvent, DaemonLog};
+use super::{ChangeLine, DaemonEvent, DaemonLog, RefusedArchons};
 
 /// `changes.field` of a call that failed.
 const FAULT: &str = "fault";
@@ -216,6 +217,17 @@ impl DaemonEvent<'_> {
                 let line = format!("Kept the last valid machine config, because {config} cannot be applied: {error}");
                 notice("config", LogTone::Warning, line)
             }
+            Self::ProjectArchonsReloaded { repo, folder } => {
+                let line = format!("Reloaded the archons of {repo} from {}.", folder.display());
+                notice("config", LogTone::Plain, line)
+            }
+            Self::ProjectArchonsRefused { repo, error, archons } => {
+                let line = match archons {
+                    RefusedArchons::Kept => format!("Kept the last valid archons of {repo}, because {error}"),
+                    RefusedArchons::Stopped => format!("Stopped the archons of {repo}, because {error}"),
+                };
+                notice("config", LogTone::Warning, line)
+            }
             Self::ManifestWarning { repo, warning } => {
                 let line = format!("The changed manifest of {repo} needs attention: {warning}");
                 notice("warning", LogTone::Warning, line)
@@ -325,6 +337,10 @@ impl DaemonEvent<'_> {
                     let why = (!reasons.is_empty()).then(|| reasons.join("; "));
                     change(repo, issue_id.to_string(), "issue triage", format!("asked the operator in {thread}"), why)
                 }
+                IssueTriageOutcome::OutsideTriageStage(description) => {
+                    let why = Some(description.clone());
+                    change(repo, issue_id.to_string(), "issue triage", "not judged".to_owned(), why)
+                }
             },
             Self::ReviewJudged { repo, pr_number, verdict } => {
                 let outcome = if verdict.passed() {
@@ -361,6 +377,21 @@ impl DaemonEvent<'_> {
                 let why = report.stall.describe(observation);
                 agent_change(&observation.agent, agent_in, "watch", "stopped", why)
             }
+            Self::SessionNotResumed { agent, reason } => {
+                agent_change(agent, agent_in, "stall", "session not resumed", one_line(reason))
+            }
+            Self::StallAsked { agent, thread } => {
+                agent_change(agent, agent_in, "stall", "asked the operator", format!("on {thread}"))
+            }
+            Self::StallEnded { agent, outcome } => {
+                let (event, why) = match outcome {
+                    StallOutcome::Resumed => ("resumed", "the session goes on in a new terminal"),
+                    StallOutcome::Replaced => ("replaced", "a new agent took the work over"),
+                    StallOutcome::SentBack => ("sent back", "the operator sent the issue back"),
+                    StallOutcome::Withdrawn => ("ended", "the work no longer needs the agent"),
+                };
+                agent_change(agent, agent_in, "stall", event, why.to_owned())
+            }
             Self::AgentAskedToStop { agent } => agent_change(
                 agent,
                 agent_in,
@@ -382,6 +413,10 @@ impl DaemonEvent<'_> {
                     |harness| format!("{harness} usage limit, until {until}"),
                 );
                 daemon_change(AEON_TERMINAL_NAME.to_owned(), "watch", "paused".to_owned(), Some(why))
+            }
+            Self::CooldownEnded { harness } => {
+                let by = "by the operator".to_owned();
+                daemon_change((*harness).to_owned(), "cooldown", "ended".to_owned(), Some(by))
             }
             Self::RepairMessaged { repo, pr_number, terminal, workflow_name, failed_run_url } => {
                 let run = if failed_run_url.is_empty() { String::new() } else { format!(" in {failed_run_url}") };
@@ -472,6 +507,13 @@ impl DaemonEvent<'_> {
             }
             Self::LintHoldPosted { repo, pr_number, description } => {
                 pr(repo, *pr_number, "lints", "put on the board".to_owned(), Some((*description).to_owned()))
+            }
+            Self::MentionNoticePosted { notice } => {
+                let (field, new, why) = ("mention", "heard by no agent".to_owned(), Some(notice.text()));
+                match &notice.work {
+                    MentionedWork::Issue(repo, issue) => change(repo, issue.to_string(), field, new, why),
+                    MentionedWork::PullRequest(repo, number) => pr(repo, *number, field, new, why),
+                }
             }
             Self::ProjectPaused { repo, failed_run_url } => {
                 let why = format!("default branch CI failed in {failed_run_url}");

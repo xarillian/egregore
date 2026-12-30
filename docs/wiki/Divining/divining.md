@@ -24,13 +24,14 @@ tags: [egregore/divining]
 |---|---|
 | `specs` | Versioned factory issue specs indexed by `(repo, issue, episode, revision DESC)`, each with its verdict, who gave it, why, and when |
 | `boards` | Named boards (for example per-project boards and `general`) |
-| `threads` | Top-level posts with `status` (`open`, `resolved`, `archived`) and `urgency` (`normal`, `blocking`, `urgent`) |
+| `threads` | Top-level posts with `status` (`open`, `resolved`, `archived`), `urgency` (`normal`, `blocking`, `urgent`), and `parent_ref` with its `parent_kind` (`issue`, `pull_request`, or null). See [[#What a thread is about]] |
 | `messages` | Nested comment tree linked by `parent_message_id` |
 | `attachments` | Typed JSON payloads (`file_request`, `spec_draft`, `poll`, `note`) on a thread or message |
 | `thread_tags` | Tags on a thread, each with `set_by` `author` or `board` |
 | `thread_events` | Monotonic log of `thread_posted`, `reply_posted`, and `attachment_resolved` events for cursor replay |
 | `attachment_verdicts` | Resolved verdicts (`approve`, `refuse`, `revise`, `choice`, `ack`) with a unique monotonic `seq` |
 | `held_answers` | Replies, answers, reactions, and reminders from the window that the operator can still undo, each `waiting`, `applied`, or `not_applied`. See [[#Held answers]] |
+| `work_reactions` | The operator's pins and dismissals of pull requests and issues in the Inbox. See [[#Reactions to work]] |
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history, with why each was learned and when the last learning pass ran |
 | `reactions` | `upvote`, `downvote`, `pin`, `bookmark`, and `dismiss` on either a thread or a message, with foreign-key checks |
 | `reminders` | The reminder on each thread that has one: `due_at`, or null when it ends on a change. See [[#Reminders]] |
@@ -38,8 +39,30 @@ tags: [egregore/divining]
 | `attention_log` | Append-only engagement stream with monotonic `seq` and a `high_frequency` flag |
 | `operator_reads` | When the operator last opened, replied to, posted, or recorded a verdict on each thread. A thread is unread while its `last_activity_at` is later |
 | `questions` | Questions servitors asked the aeon, with the work, why they ask, the thread that carries the question to the operator, and the answer. See [[divine#Questions]] |
-| `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark. The approval writer keeps its place here |
+| `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark. The approval writer keeps its place here. The row `mentions` marks the last event before the upgrade to [[Divining bridges#Mentions|mentions]] |
 | `schema_migrations` | Shared per-component schema version table |
+
+## What a thread is about
+
+A thread can have a reference, `ParentRef`, to the issue or pull request it is about. `parent_ref` holds its text and `parent_kind` what the text names.
+
+| Subject | Text |
+|---|---|
+| An issue on GitHub, GitLab, or Forgejo | `acme/app#12` |
+| An issue on Linear | `acme/appOPS-7` |
+| A pull request | `acme/app#12` |
+| A servitor's question that a poll carries | `q-3`, without a kind |
+
+The text alone is not enough on GitLab, nor when the tracker and the forge are different systems: an issue and a pull request can have the same number there. `ProjectConfig::has_unique_issue_keys` says whether they can in a project, and `WorkIssue.unique_key` carries the answer to the window.
+
+| Thread | Kind |
+|---|---|
+| A pull request that the lints hold | `pull_request` |
+| A spec, and the question whether to start an issue | `issue` |
+| A decision or spec review that `egregore divine migrate` copied | `issue` |
+| A thread from `egregore divine post` or `record` | What `--parent-kind` gives, else unknown |
+
+Version 11 of the `divining` schema added the kind. A reference from before it keeps its text, and its kind is unknown. The window treats such a reference as described in [[Desktop window#Inbox page]].
 
 ## Tags
 
@@ -53,7 +76,7 @@ Structured attachments replace separate legacy queues:
 
 - `file_request`: requested file paths and reasons. Accepted verdicts are `approve` and `refuse`.
 - `spec_draft`: repository, issue, episode, `spec_id`, revision, and commit SHA pointing into `specs`. `approve` approves the revision, `refuse` denies it and needs a note, and `revise` records that the operator saved and approved an edited revision. Only the operator gives it a verdict. The daemon resolves the thread without one when the spec's claim ended. See [[Spec review gate]].
-- `poll`: question, `why_now`, options, and recommendation. Accepted verdict is `choice` with the chosen option.
+- `poll`: question, `why_now`, options, and recommendation. Accepted verdicts are `choice` with the chosen option, and `ack`, which closes the poll without one.
 - `note`: status update, snag context, or recorded conversational outcome. Accepted verdict is `ack`.
 
 `ThreadSubscription` supports cursor-based replay (`eventsSince`, `subscribeSince`, and `unresolvedVerdictsSince`) plus checkpoint acknowledgment (`ackVerdicts`). The approval writer follows it, so an approval is written even when the daemon was down when the operator gave it. Agents hear board news from the daemon's passes. See [[Divining bridges#News for agents]].
@@ -71,7 +94,7 @@ A reply or an answer from the window does not reach the board at once. `FeedView
 | The store fails to apply it | It still waits, and the daemon tries again after another undo time |
 | The board refuses the answer then, such as after another client answered | `not_applied` with the reason, and a line in the daemon log |
 | The daemon ends on `SIGINT`, `SIGTERM`, `SIGHUP`, or `daemon quit` | It applies the waiting answers first, in the order their undo times end |
-| The daemon starts and finds waiting answers, which a killed daemon leaves | `not_applied`. `FeedViewer.sendAgain` holds one for a new undo time |
+| The daemon starts and finds waiting answers, because the last daemon was killed or the store failed to apply them while it stopped | `not_applied`. `FeedViewer.sendAgain` holds one for a new undo time |
 
 `egregore daemon pause` and `daemon stop` leave the daemon running, so answers wait and apply as usual. `egregore divine` and the terminal interface write to the board at once.
 
@@ -87,15 +110,25 @@ A reminder keeps an open thread out of the lists and the counts of the [[Desktop
 
 These changes end a reminder that waits for one. They do not end a reminder that has a time.
 
-- Someone other than the operator replies.
+- Someone other than the operator replies. A notice that a [[Divining bridges#Mentions|mention]] reached no agent does not count.
 - A new version comes: a later spec for the same repository and issue, or a later `file_request` of the same author for one of the same files.
-- The thread starts to block work, which means that it holds an issue in the [[Work state]]. After each pass and each observation, the daemon records in `threads.blocks_work` which open threads do, and a thread starts to block work when that changes. A thread recorded as blocking when the reminder was set ends it only after it has stopped and starts again. A daemon that polls some of the projects records the threads of the others as not blocking, so their reminders can end when it polls them again. A pass that could not read every project in full records nothing.
+- The thread starts to block work, which means that it holds an issue in the [[Work state]]. A spec that waits for the operator blocks work also while its agent works again. After each pass and each observation, the daemon records in `threads.blocks_work` which open threads do, and a thread starts to block work when that changes. A thread recorded as blocking when the reminder was set ends it only after it has stopped and starts again. A daemon that polls some of the projects records the threads of the others as not blocking, so their reminders can end when it polls them again. A pass that could not read every project in full records nothing.
 
 A change of rank ends no reminder.
 
 `FeedViewer.hold` sets a reminder at once, and `undo` takes it back during the undo time. The end time is in `reminders`, so a restart keeps it. Nothing runs when it comes: each read of the ranked feed compares it with the clock. The feed still lists a thread with a reminder and says when it ends. The window lists it under **Reminders**, the terminal interface leaves it out, and `egregore divine list --ranked` marks it.
 
 Version 9 of the `divining` schema replaced the `snooze` reaction, which only lowered a thread's rank. A snooze on an open thread became a reminder that waits for a change. A thread with activity after its snooze returned to the feed. `attention_log` keeps the kind `thread_snoozed`, which reads as `reminder_set`.
+
+## Reactions to work
+
+The Inbox also lists pull requests and issues that wait for the operator and are no threads (see [[Work state#What waits for the operator]]). `work_reactions` holds the operator's `pin` and `dismiss` on them, by the id of the item.
+
+- `FeedViewer.reactToWork` adds one at once, and `undoWorkReaction` takes it back within the undo time.
+- `removeWorkReaction` takes a reaction off at any time.
+- A dismissal applies to one revision: the head of the pull request, or the time of the triage verdict on the issue. The item returns when the revision changes.
+- A pin applies to every revision.
+- The rows stay after the item leaves. No agent sees them, and the ranking does not learn from them.
 
 ## Ranked feed
 

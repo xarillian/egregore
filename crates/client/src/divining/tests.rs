@@ -4,6 +4,7 @@ use std::rc::Rc as StdRc;
 use capnp::capability::Rc;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::ids::{BoardId, Cursor, MessageId, ThreadId};
+use egregore_contracts::wire::work::work_reaction_from_wire;
 use egregore_contracts::wire::{
     list_len, read_cursor, read_seq, read_texts, read_thread_id, text_str, write_list, write_seq,
 };
@@ -14,9 +15,9 @@ use egregore_divining_domain::wire::{
 };
 use egregore_divining_domain::{
     Answer, AttachmentId, AttachmentVerdict, AuthorRole, EngagementKind, HeldAction, HeldAnswer, HeldState, Message,
-    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
-    Reminder, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary,
-    Urgency, VerdictKind,
+    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, ParentRef, Question, ReactionKind,
+    ReactionTarget, Reminder, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus,
+    ThreadSummary, Urgency, VerdictKind,
 };
 use egregore_divining_rank::wire::write_ranked;
 use egregore_divining_rank::{FlagState, RankedThread};
@@ -63,7 +64,7 @@ fn summary() -> ThreadSummary {
         body: "Body".to_owned(),
         status: ThreadStatus::Resolved,
         urgency: Urgency::Blocking,
-        parent_ref: Some("acme/app#1".to_owned()),
+        parent_ref: Some(ParentRef::issue("acme/app", "#1")),
         created_at: 1,
         updated_at: 2,
         last_activity_at: 3,
@@ -432,6 +433,38 @@ impl dc::feed_viewer::Server for FakeBoard {
         Ok(())
     }
 
+    async fn react_to_work(
+        self: Rc<Self>,
+        params: dc::feed_viewer::ReactToWorkParams,
+        mut results: dc::feed_viewer::ReactToWorkResults,
+    ) -> capnp::Result<()> {
+        let asked = params.get()?;
+        let (work, revision) = (text_str(asked.get_work()?)?, text_str(asked.get_revision()?)?);
+        self.record(format!("react to {work} at {revision} {:?}", work_reaction_from_wire(asked.get_kind()?)));
+        results.get().set_id(5);
+        Ok(())
+    }
+
+    async fn undo_work_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::UndoWorkReactionParams,
+        _results: dc::feed_viewer::UndoWorkReactionResults,
+    ) -> capnp::Result<()> {
+        self.record(format!("undo work reaction {}", params.get()?.get_id()));
+        Ok(())
+    }
+
+    async fn remove_work_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveWorkReactionParams,
+        _results: dc::feed_viewer::RemoveWorkReactionResults,
+    ) -> capnp::Result<()> {
+        let asked = params.get()?;
+        let kind = work_reaction_from_wire(asked.get_kind()?);
+        self.record(format!("remove work reaction {} {kind:?}", text_str(asked.get_work()?)?));
+        Ok(())
+    }
+
     async fn remove_reminder(
         self: Rc<Self>,
         params: dc::feed_viewer::RemoveReminderParams,
@@ -742,6 +775,35 @@ async fn feed_calls_send_reactions_and_engagement() {
             "remove reminder thr-1".to_owned(),
             format!("engagement {opened:?}"),
             format!("engagement {skipped:?}"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn work_reaction_calls_name_the_item_or_the_reaction_and_return_its_id() {
+    // Setup
+    let board = FakeBoard::default();
+    let service = board.client();
+    let work = "issue:acme/app#4";
+
+    // Execute
+    let id = LocalSet::new()
+        .run_until(async {
+            let id = rpc_react_to_work(&service, work, "900", WorkReactionKind::Dismiss).await.expect("react");
+            rpc_undo_work_reaction(&service, id).await.expect("undo");
+            rpc_remove_work_reaction(&service, work, WorkReactionKind::Pin).await.expect("remove");
+            id
+        })
+        .await;
+
+    // Assert
+    assert_eq!(id, 5);
+    assert_eq!(
+        *board.asked.borrow(),
+        [
+            "react to issue:acme/app#4 at 900 Dismiss",
+            "undo work reaction 5",
+            "remove work reaction issue:acme/app#4 Pin"
         ]
     );
 }

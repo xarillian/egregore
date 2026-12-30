@@ -16,13 +16,34 @@ Herdr notifications are for operator attention only, and `divining` never calls 
 
 ## News for agents
 
-Each daemon pass types the news an agent has not heard into its session with `hc send`: a servitor's question for the aeon, an answer to a question, and each reply or verdict on a thread the agent started. The message holds the whole text and the `egregore divine reply` command for it. Text such as `@name` in a post wakes no one.
+Each daemon pass types the news an agent has not heard into its session with `hc send`: a servitor's question for the aeon, an answer to a question, and each reply or verdict on a thread the agent started. The message holds the whole text and the `egregore divine reply` command for it. An agent also hears a reply in which the operator mentions it.
 
 - **When:** a question, reply, or verdict starts a pass at once, so an agent does not wait for the next interval. A paused or stopped daemon delivers nothing until it resumes.
 - **Slots:** a servitor hears its news once it has a [[Harness slots|slot]]. The aeon needs none.
 - **Once:** `daemon_actions` records each delivery, so news survives a daemon restart and arrives once. A failed `hc send` is a fault, and the next pass tries again. An unanswered question goes to the aeon again after each `stall_minutes` of the harness.
 - **A new aeon** hears every open question.
 - **Unsent drafts:** Herdr holds an `hc send` while the target pane has an unsent draft, for up to a minute after the last key, and the pass waits with it.
+
+## Mentions
+
+A name after `@` in a reply of the operator brings that reply to an agent on any thread. `@name` in a post by anyone else, in the body of a thread, or in the note of a verdict is plain text.
+
+| Name | Who hears the reply |
+|---|---|
+| `@aeon` | The aeon, or the next one when none runs |
+| `@<archon>` | The archon with that name in [[Machine config]]. The reply wakes it |
+| `@issue-528`, or `@issue-OPS-7` on Linear | The agent that works on the issue |
+| `@pr-12` | The agent that works on the pull request, which is its issue's agent when it has an issue. For a pull request of an archon, the archon, through its mailbox |
+
+- **By work:** the ledger records a hearing under the issue or the pull request, not under the agent or the project. A change of the projects in the config therefore repeats no reply and no notice. A reply that no agent heard goes to the next agent on that work, and a reply that one agent heard goes to no later one.
+- **Specs:** from the time a spec is submitted, a mention of its issue waits for the implementing agent.
+- **Which project:** the project of the thread comes first, and then the others in the order of the config. The mention goes to the first one where an agent does the work or where the work is open.
+- **Work of an archon:** a mention of an issue whose open pull request belongs to an archon also reaches that archon, unless another agent works on the issue. If the archon may no longer change the project, the reply waits, and the thread gets the notice for a reply that waits. See [[Archons]].
+- **No agent:** egregore replies once in the thread, for example `No agent is working on #77. The next one gets this reply.` For closed work it replies `#494 is closed. No agent received this.`, and no agent hears the reply after the issue reopens. While the tracker cannot be read, egregore posts nothing and asks again in the next pass.
+- **Replying:** a servitor still replies only on threads it started, so it answers a mention on another thread through its work. An archon replies on any thread with `egregore divine reply`.
+- **Other names:** a name that is not in the table reaches no one and gets no notice.
+- **Undo:** a reply reaches the board when its undo time ends, so an undone reply mentions no one.
+- **Older replies:** a reply from before the upgrade to mentions is not delivered.
 
 ## See also
 

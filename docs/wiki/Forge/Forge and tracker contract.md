@@ -68,7 +68,7 @@ For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_
 
 ## GitHub's hourly GraphQL allowance
 
-GitHub gives an App installation or user a number of GraphQL points each hour, and the daemon and every agent on that identity share them. While they are used up, a pass reads nothing. GitHub counts a query by the sizes it asks for (`first: 50`), not by what comes back, and a list inside a list multiplies. The adapter therefore asks for small pages and follows the cursor to the end.
+GitHub gives an App installation or user a number of GraphQL points each hour, and the daemon and every agent on that identity share them. While they are used up, a pass reads nothing. GitHub counts a query by the sizes it asks for (`first: 50`), not by what comes back, and a list inside a list multiplies. The adapter therefore asks for small pages of issues and pull requests, and follows their cursor to the end. It reads a list inside one of them, such as the comments of an issue, only up to the size that the query asks for.
 
 To see what a query costs without paying for it, add `rateLimit(dryRun: true) { cost }` to it and send it with `gh api graphql`.
 
@@ -97,6 +97,16 @@ On GitLab and Linear, a move to `Ready` stands only when the maintainer made it.
 `issues_passing_pickup` takes a set of issues and returns those that are open and pass the filter, whatever their stage and without the filter's `status`. For an empty set, it does not call the tracker.
 
 `list_open_pull_requests` says whether each pull request comes from a fork: `isCrossRepository` on GitHub, and different source and target projects or repositories on GitLab and Forgejo. A pull request whose head repository the forge does not name counts as one from a fork.
+
+`pull_request_size` gives the lines a pull request adds and removes, for the Inbox:
+
+| Forge | Request |
+|---|---|
+| GitHub | `GET /repos/{owner}/{repo}/pulls/{number}`: `additions` and `deletions` |
+| Forgejo | `GET /repos/{owner}/{repo}/pulls/{number}/files`: the sum of `additions` and `deletions` of each file |
+| GitLab | `GET /projects/{id}/merge_requests/{iid}/diffs`, whose lines the adapter counts. GitLab leaves the lines of a collapsed or too large file out, and then the size is unknown |
+
+`under_specified_status` names the status that the [[graph|dependency graph]] gives an issue that triage sent back. `triage_feedback` reads the newest comment that sent an issue back, with who sent it. The daemon calls it on GitLab and Linear, where issue triage can run in CI and the machine then has no verdict. On GitHub and Forgejo it returns nothing.
 
 GitHub has no ready-move guard, because it has no `Ready` stage. Any issue in Todo can be triaged and picked up, whoever moved it there.
 

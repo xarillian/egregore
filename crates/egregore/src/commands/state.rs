@@ -20,8 +20,13 @@ use crate::wiring::resolve_ledger_path;
 /// Tables, with times as UTC text:
 ///
 ///   runs           repo, issue, `pull_request`, stage, agent, terminal, harness, model, effort, worktree, branch, state,
-///                  `state_since`, `status_message`, `started_at`, `ended_at`, outcome
-///   pull_requests  repo, number, issue, `head_sha`, ci, review, state, `updated_at`
+///                  `state_since`, `status_message`, `started_at`, `ended_at`, outcome, fingerprint,
+///                  `session_id`, transcript
+///   stalls         run, at, reason, `next_step`, report, `last_message`, `head_sha`, `resume_failure`, thread, outcome,
+///                  `ended_at`
+///   pull_requests  repo, number, issue, title, url, `head_sha`, ci, review, state, `opened_at`, `merged_at`,
+///                  `updated_at`
+///   issues         repo, issue, title, state, `opened_at`, `closed_at`, `updated_at`
 ///   waits          repo, work, condition, reason, `waits_on`, until, since
 ///   faults         repo, call, error, `first_seen`, `last_seen`, count, `cleared_at`
 ///   changes        id, at, repo, subject, field, old, new, reason
@@ -29,10 +34,10 @@ use crate::wiring::resolve_ledger_path;
 ///   step_changes   id, at, repo, issue, old, new, `waited_on`
 ///   usage_limits   id, at, harness, `resets_at`
 ///
-/// An `unknown` run is from before runs recorded how they ended. If it was still open, its `ended_at` is when the
-/// database was upgraded. An `issue_steps` row stays when the issue closes, with its last step. A `step_changes` row
-/// without `old` is when egregore first saw the issue. A `resets_at` is empty when the harness did not say when the
-/// limit resets.
+/// The `run` of a stall is the `id` of a row in `runs`. A stall without an `ended_at` is open. An `unknown` run is from
+/// before runs recorded how they ended. If it was still open, its `ended_at` is when the database was upgraded. An
+/// `issue_steps` row stays when the issue closes, with its last step. A `step_changes` row without `old` is when
+/// egregore first saw the issue. A `resets_at` is empty when the harness did not say when the limit resets.
 ///
 /// The questions servitors asked and the approvals they wait on, with times as epoch seconds:
 ///

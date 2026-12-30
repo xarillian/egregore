@@ -2,16 +2,17 @@
 
 use std::collections::BTreeSet;
 
-use egregore_contracts::ids::ThreadId;
+use egregore_contracts::ids::{MessageId, ThreadId};
 use egregore_divining_domain::{
-    Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, Question,
-    ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
+    Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, Message, NewAttachment, NewReply, NewThread, NewVerdict,
+    ParentRef, Question, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary,
+    Urgency, VerdictKind, mentions,
 };
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AnswerFrom, AskedQuestion, BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold,
-    OpenIssueQuestion, OpenRequest, RepoId, RequestKind, SpecOnBoard,
+    AgentWork, AnswerFrom, AskedQuestion, BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter,
+    LintHold, Mention, OpenIssueQuestion, OpenRequest, RepoId, RequestKind, SpecOnBoard, StallAnswer, StallQuestion,
 };
 
 use crate::divining_adapter::{DiviningSpecStore, spec_board};
@@ -27,6 +28,10 @@ const FACTORY: &str = "factory";
 const START: &str = "Start it";
 const SEND_BACK: &str = "Send it back";
 
+/// The answers a stall question offers, with [`SEND_BACK`] in place of [`LEAVE`] for an issue.
+const START_AGENT: &str = "Start a new agent";
+const LEAVE: &str = "Leave it to me";
+
 impl BoardStore for DiviningSpecStore {
     fn open_requests(&self) -> Result<Vec<OpenRequest>> {
         self.with_store(|store| {
@@ -41,7 +46,7 @@ impl BoardStore for DiviningSpecStore {
         self.with_store(|store| {
             let thread = lint_hold_thread(hold, at)?;
             let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
-            let Some(earlier) = open.iter().find(|earlier| is_lint_hold(earlier, &thread.title)) else {
+            let Some(earlier) = open.iter().find(|earlier| is_of_factory(earlier, &thread.title)) else {
                 return store.post_thread(&thread).map(|_| HoldPost::Posted);
             };
             if names_head(store, earlier, &hold.head_sha)? {
@@ -71,7 +76,27 @@ impl BoardStore for DiviningSpecStore {
         })
     }
 
-    fn withdraw_issue_question(&self, thread: &str, why: &str, at: u64) -> Result<()> {
+    fn ask_about_stall(&self, question: &StallQuestion, at: u64) -> Result<String> {
+        self.with_store(|store| {
+            let thread = stall_question_thread(question, at)?;
+            let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
+            let is_asked =
+                |earlier: &&ThreadSummary| is_of_factory(earlier, &thread.title) && earlier.unresolved_attachments > 0;
+            match open.iter().find(is_asked) {
+                Some(earlier) => Ok(earlier.id.to_string()),
+                None => Ok(store.post_thread(&thread)?.summary.id.to_string()),
+            }
+        })
+    }
+
+    fn stall_answer(&self, thread: &str) -> Result<StallAnswer> {
+        self.with_store(|store| {
+            let gone = StallAnswer::HandBack { note: String::new(), at: 0 };
+            Ok(store.get_thread(&ThreadId::parse(thread)?)?.map_or(gone, |thread| stall_answer_on(&thread)))
+        })
+    }
+
+    fn withdraw_question(&self, thread: &str, why: &str, at: u64) -> Result<()> {
         self.with_store(|store| {
             let Some(thread) = store.get_thread(&ThreadId::parse(thread)?)? else { return Ok(()) };
             for unanswered in thread.attachments.iter().filter(|attachment| attachment.verdict.is_none()) {
@@ -129,6 +154,52 @@ impl BoardStore for DiviningSpecStore {
             store.record_blocking_threads(&blocking, read_at)
         })
     }
+
+    fn mentions(&self) -> Result<Vec<Mention>> {
+        self.with_store(|store| {
+            let mut mentions = Vec::new();
+            for event in store.operator_replies_naming_agents()? {
+                mentions.extend(mention_in(store, &event)?);
+            }
+            Ok(mentions)
+        })
+    }
+
+    fn post_mention_notice(&self, thread: &str, answered: &str, text: &str, at: u64) -> Result<()> {
+        let notice = NewReply {
+            parent_message_id: Some(MessageId::parse(answered)?),
+            ..factory_reply(ThreadId::parse(thread)?, text.to_owned(), at)
+        };
+        self.with_store(|store| store.add_reply(&notice).map(drop))
+    }
+}
+
+/// Returns the mention in the reply `event` posts, or `None` when the reply names no one.
+fn mention_in(store: &DiviningStore, event: &ThreadEvent) -> Result<Option<Mention>> {
+    let ThreadEventBody::ReplyPosted(reply) = &event.body else { return Ok(None) };
+    let names = mentions(&reply.body);
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let thread = store.get_thread_summary(&event.thread_id)?;
+    Ok(thread.zip(event_letter(event)).map(|(thread, letter)| Mention {
+        letter: Letter { text: mention_text(&event.thread_id, reply), ..letter },
+        message: reply.id.to_string(),
+        names,
+        board: thread.board_id.to_string(),
+        parent_ref: thread.parent_ref.map(|parent| parent.name),
+    }))
+}
+
+/// Says when a servitor may reply, because the board refuses its reply on a thread that it did not start.
+fn mention_text(thread: &ThreadId, reply: &Message) -> String {
+    format!(
+        "{} ({}) mentioned you on thread {thread}:\n\n{}\n\nTo reply, run `egregore divine reply {thread} <text>`. A servitor \
+         can reply only on a thread that it started.",
+        reply.author_id,
+        reply.author_role.as_str(),
+        reply.body
+    )
 }
 
 /// Returns the threads that put `request` before the operator.
@@ -141,8 +212,8 @@ fn threads_of(store: &DiviningStore, request: &BlockingRequest) -> Result<Vec<Th
         BlockingRequest::Spec { repo, issue } => store.threads_with_spec(&repo.to_string(), &issue.to_string()),
         BlockingRequest::LintHold { repo, pull_request } => {
             let title = lint_hold_title(repo, *pull_request);
-            let open = store.list_threads(Some(&spec_board(&repo.to_string())?), ThreadFilter::OpenOnly)?;
-            Ok(open.into_iter().filter(|thread| is_lint_hold(thread, &title)).map(|thread| thread.id).collect())
+            let open = store.list_threads(Some(&spec_board(repo)?), ThreadFilter::OpenOnly)?;
+            Ok(open.into_iter().filter(|thread| is_of_factory(thread, &title)).map(|thread| thread.id).collect())
         }
     }
 }
@@ -151,36 +222,78 @@ fn lint_hold_title(repo: &RepoId, pr_number: u64) -> String {
     format!("Lints hold {repo} pull request #{pr_number}")
 }
 
-/// Returns whether `thread` tells the operator of the lint hold that `title` names.
-fn is_lint_hold(thread: &ThreadSummary, title: &str) -> bool {
+/// Returns whether the factory posted `thread` with `title`.
+fn is_of_factory(thread: &ThreadSummary, title: &str) -> bool {
     thread.author_role == AuthorRole::Factory && thread.title == title
+}
+
+/// A poll with which the factory holds work until the operator answers.
+struct FactoryPoll<'a> {
+    repo: &'a RepoId,
+    parent: ParentRef,
+    title: String,
+    body: String,
+    question: String,
+    options: [&'a str; 2],
+}
+
+impl FactoryPoll<'_> {
+    fn into_thread(self, at: u64) -> Result<NewThread> {
+        Ok(NewThread {
+            tags: Vec::new(),
+            id: None,
+            board_id: spec_board(self.repo)?,
+            author_id: FACTORY.to_owned(),
+            author_role: AuthorRole::Factory,
+            title: self.title,
+            body: self.body,
+            urgency: Urgency::Blocking,
+            parent_ref: Some(self.parent),
+            attachments: vec![NewAttachment {
+                id: None,
+                payload: AttachmentPayload::Poll {
+                    question: self.question,
+                    why_now: String::new(),
+                    options: self.options.map(str::to_owned).to_vec(),
+                    recommendation: String::new(),
+                },
+            }],
+            created_at: at,
+        })
+    }
 }
 
 /// Builds the board thread that asks the operator whether to start an issue.
 fn issue_question_thread(question: &IssueQuestion, at: u64) -> Result<NewThread> {
     let IssueQuestion { repo, issue_id, title, reasons } = question;
     let reasons: String = reasons.iter().map(|reason| format!("- {reason}\n")).collect();
-    Ok(NewThread {
-        tags: Vec::new(),
-        id: None,
-        board_id: spec_board(&repo.to_string())?,
-        author_id: FACTORY.to_owned(),
-        author_role: AuthorRole::Factory,
+    let poll = FactoryPoll {
+        repo,
+        parent: ParentRef::issue(repo, issue_id),
         title: format!("Start {repo} {issue_id}? {title}"),
         body: format!("Issue triage is not sure enough to start this issue by itself:\n\n{reasons}"),
-        urgency: Urgency::Blocking,
-        parent_ref: Some(format!("{repo}{issue_id}")),
-        attachments: vec![NewAttachment {
-            id: None,
-            payload: AttachmentPayload::Poll {
-                question: format!("Start {issue_id}?"),
-                why_now: String::new(),
-                options: vec![START.to_owned(), SEND_BACK.to_owned()],
-                recommendation: String::new(),
-            },
-        }],
-        created_at: at,
-    })
+        question: format!("Start {issue_id}?"),
+        options: [START, SEND_BACK],
+    };
+    poll.into_thread(at)
+}
+
+/// Builds the board thread that asks the operator what becomes of a stalled agent's work.
+fn stall_question_thread(question: &StallQuestion, at: u64) -> Result<NewThread> {
+    let StallQuestion { repo, work, title, body } = question;
+    let (parent, hand_back) = match work {
+        AgentWork::Spec(issue) | AgentWork::Implement(issue) => (ParentRef::issue(repo, issue), SEND_BACK),
+        AgentWork::Repair { pr_number } => (ParentRef::pull_request(repo, *pr_number), LEAVE),
+    };
+    let poll = FactoryPoll {
+        repo,
+        parent,
+        title: title.clone(),
+        body: body.clone(),
+        question: "How does this work go on?".to_owned(),
+        options: [START_AGENT, hand_back],
+    };
+    poll.into_thread(at)
 }
 
 /// Reads the open threads with an attachment that has no verdict, on every board.
@@ -204,7 +317,7 @@ fn open_issue_question(thread: &ThreadDetail) -> Option<OpenIssueQuestion> {
     if poll.verdict.is_some() || options != [START, SEND_BACK] {
         return None;
     }
-    let (repo, number) = thread.summary.parent_ref.as_deref()?.rsplit_once('#')?;
+    let (repo, number) = thread.summary.parent_ref.as_ref()?.name.rsplit_once('#')?;
     Some(OpenIssueQuestion {
         thread: thread.summary.id.to_string(),
         repo: repo.to_owned(),
@@ -222,6 +335,7 @@ fn spec_on_board(thread: &ThreadDetail) -> Option<SpecOnBoard> {
     })
 }
 
+/// Builds a reply in egregore's name. The role is not `System`, which only the answer to an approved file change has.
 fn factory_reply(thread_id: ThreadId, body: String, at: u64) -> NewReply {
     NewReply {
         id: None,
@@ -243,12 +357,35 @@ fn answer_on(thread: &ThreadDetail) -> IssueAnswer {
         Some(verdict) if verdict.actor_role == AuthorRole::Operator => match verdict.choice.as_deref() {
             Some(START) => IssueAnswer::Start,
             choice @ (Some(_) | None) => {
-                let own_words = choice.filter(|choice| *choice != SEND_BACK).unwrap_or("");
-                IssueAnswer::SendBack { note: format!("{own_words} {}", verdict.note).trim().to_owned() }
+                let own_words = choice.filter(|choice| *choice != SEND_BACK);
+                IssueAnswer::SendBack { note: written_with(verdict, own_words) }
             }
         },
         Some(_) | None => IssueAnswer::Withdrawn,
     }
+}
+
+/// Returns what the operator answered on the stall question in `thread`. Only [`START_AGENT`] starts an agent. Every other
+/// verdict, and a thread that closed without one, hands the work back with what the operator wrote.
+fn stall_answer_on(thread: &ThreadDetail) -> StallAnswer {
+    let verdict = thread.attachments.iter().find_map(|attachment| attachment.verdict.as_ref());
+    match verdict {
+        None if thread.summary.status == ThreadStatus::Open => StallAnswer::Unanswered,
+        Some(verdict) if verdict.actor_role == AuthorRole::Operator => match verdict.choice.as_deref() {
+            Some(START_AGENT) => StallAnswer::StartAgent { note: verdict.note.trim().to_owned() },
+            choice => StallAnswer::HandBack {
+                note: written_with(verdict, choice.filter(|choice| ![SEND_BACK, LEAVE].contains(choice))),
+                at: verdict.resolved_at,
+            },
+        },
+        Some(verdict) => StallAnswer::HandBack { note: String::new(), at: verdict.resolved_at },
+        None => StallAnswer::HandBack { note: String::new(), at: thread.summary.last_activity_at },
+    }
+}
+
+/// Joins the operator's `own_words` for an answer with the note on their `verdict`.
+fn written_with(verdict: &AttachmentVerdict, own_words: Option<&str>) -> String {
+    format!("{} {}", own_words.unwrap_or(""), verdict.note).trim().to_owned()
 }
 
 /// Returns whether the factory already told the operator of the hold on `head_sha`, in `thread` or a reply on it.
@@ -267,7 +404,7 @@ fn lint_hold_thread(hold: &LintHold, at: u64) -> Result<NewThread> {
     Ok(NewThread {
         tags: Vec::new(),
         id: None,
-        board_id: spec_board(&repo.to_string())?,
+        board_id: spec_board(repo)?,
         author_id: FACTORY.to_owned(),
         author_role: AuthorRole::Factory,
         title: lint_hold_title(repo, *pr_number),
@@ -275,7 +412,7 @@ fn lint_hold_thread(hold: &LintHold, at: u64) -> Result<NewThread> {
             "{description}\n\n{url} at {head_sha}\n\nApproving the head commit on the forge releases it.{quoted}"
         ),
         urgency: Urgency::Blocking,
-        parent_ref: Some(format!("{repo}#{pr_number}")),
+        parent_ref: Some(ParentRef::pull_request(repo, *pr_number)),
         attachments: Vec::new(),
         created_at: at,
     })
@@ -339,6 +476,7 @@ fn answer_letter(question: &Question, answer: &Answer) -> Letter {
         subject: id.clone(),
         about: format!("the answer from {by}"),
         text: format!("{by} answered question {id} ({}):\n\n{}", question.question, answer.text),
+        addressees: BTreeSet::new(),
     }
 }
 
@@ -360,7 +498,13 @@ fn event_letter(event: &ThreadEvent) -> Option<Letter> {
             (format!("verdict {} from {}", verdict.verdict.as_str(), verdict.actor_id), verdict_text(thread, verdict))
         }
     };
-    Some(Letter { id: format!("event {}", event.seq), subject: thread.to_string(), about, text })
+    Some(Letter {
+        id: format!("event {}", event.seq),
+        subject: thread.to_string(),
+        about,
+        text,
+        addressees: BTreeSet::new(),
+    })
 }
 
 fn verdict_text(thread: &ThreadId, verdict: &AttachmentVerdict) -> String {
@@ -378,13 +522,13 @@ fn verdict_text(thread: &ThreadId, verdict: &AttachmentVerdict) -> String {
 mod tests {
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, BoardId, HeldAction, NewAttachment, NewQuestion, NewReply, NewThread,
-        NewVerdict, ReactionKind, ReactionTarget, RemindWhen, RequestedFile, ThreadDetail, ThreadFilter, ThreadId,
-        ThreadStatus, Urgency, VerdictKind,
+        NewVerdict, ParentKind, ParentRef, ReactionKind, ReactionTarget, RemindWhen, RequestedFile, ThreadDetail,
+        ThreadFilter, ThreadId, ThreadStatus, Urgency, VerdictKind,
     };
     use egregore_divining_store::UndoPeriod;
     use egregore_factory_rules::ports::{
-        BlockingRequest, BoardStore as _, IssueAnswer, IssueId, IssueQuestion, LintHold, NewStoredSpec,
-        OpenIssueQuestion, RepoId, SpecReview, SpecStore as _,
+        AgentWork, BlockingRequest, BoardStore as _, IssueAnswer, IssueId, IssueQuestion, LintHold, NewStoredSpec,
+        OpenIssueQuestion, RepoId, SpecReview, SpecStore as _, StallAnswer, StallQuestion,
     };
 
     use crate::divining_adapter::DiviningSpecStore;
@@ -491,12 +635,79 @@ mod tests {
         assert_eq!(specs.open_issue_questions().expect("open questions"), [open]);
     }
 
+    /// Asks what becomes of `work`, whose agent stalled, and returns the thread.
+    fn ask_about_stall(specs: &DiviningSpecStore, work: AgentWork) -> String {
+        let question = StallQuestion {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            title: format!("Stalled agent on {work:?}"),
+            work,
+            body: "The agent stalled 2 times.".to_owned(),
+        };
+        specs.ask_about_stall(&question, 100).expect("ask")
+    }
+
+    #[test]
+    fn a_stall_question_starts_an_agent_only_on_that_answer_and_hands_the_work_back_on_every_other() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let [started, sent_back, own_words, by_agent, waiting] =
+            [1, 2, 3, 4, 5].map(|number| ask_about_stall(&specs, AgentWork::Implement(IssueId::GitHub(number))));
+        let left = ask_about_stall(&specs, AgentWork::Repair { pr_number: 6 });
+        let withdrawn = ask_about_stall(&specs, AgentWork::Spec(IssueId::GitHub(7)));
+        let closed = ask_about_stall(&specs, AgentWork::Spec(IssueId::GitHub(8)));
+
+        // Execute
+        answer(&specs, &started, AuthorRole::Operator, "Start a new agent", "Skip the slow test.");
+        answer(&specs, &sent_back, AuthorRole::Operator, "Send it back", "Name the flag.");
+        answer(&specs, &own_words, AuthorRole::Operator, "Drop the flag", "It is not needed.");
+        answer(&specs, &by_agent, AuthorRole::Aeon, "Start a new agent", "Go on.");
+        answer(&specs, &left, AuthorRole::Operator, "Leave it to me", "");
+        specs.withdraw_question(&withdrawn, "The work moved on.", 200).expect("withdraw");
+        specs.withdraw_spec(&closed, "Closed by hand.", 200).expect("close");
+        let answers = [&started, &sent_back, &own_words, &by_agent, &left, &withdrawn, &closed, &waiting]
+            .map(|thread| specs.stall_answer(thread).expect("answer"));
+
+        // Assert
+        let hand_back = |note: &str| StallAnswer::HandBack { note: note.to_owned(), at: 200 };
+        assert_eq!(
+            answers,
+            [
+                StallAnswer::StartAgent { note: "Skip the slow test.".to_owned() },
+                hand_back("Name the flag."),
+                hand_back("Drop the flag It is not needed."),
+                hand_back(""),
+                hand_back(""),
+                hand_back(""),
+                hand_back(""),
+                StallAnswer::Unanswered,
+            ]
+        );
+        assert_eq!(specs.open_issue_questions().expect("issue questions"), [], "a stall question is none");
+    }
+
+    #[test]
+    fn a_stall_asked_about_twice_keeps_one_open_thread_and_a_later_stall_after_an_answer_gets_its_own() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let work = AgentWork::Implement(IssueId::GitHub(7));
+
+        // Execute
+        let first = ask_about_stall(&specs, work.clone());
+        let repeated = ask_about_stall(&specs, work.clone());
+        answer(&specs, &first, AuthorRole::Operator, "Start a new agent", "");
+        let later = ask_about_stall(&specs, work);
+
+        // Assert
+        assert_eq!(repeated, first);
+        assert_ne!(later, first);
+    }
+
     #[test]
     fn another_poll_of_the_factory_and_an_agents_poll_with_the_same_options_are_no_issue_questions() {
         // Setup
         let specs = DiviningSpecStore::in_memory();
         let poll = |author: &str, role: AuthorRole, options: [&str; 2]| NewThread {
-            parent_ref: Some("acme/app#7".to_owned()),
+            parent_ref: Some(ParentRef::issue("acme/app", "#7")),
             ..thread(
                 author,
                 role,
@@ -548,8 +759,8 @@ mod tests {
         let by_agent = ask(&specs, 8);
 
         // Execute
-        specs.withdraw_issue_question(&withdrawn, "The issue changed.", 200).expect("withdraw");
-        specs.withdraw_issue_question(&withdrawn, "The issue changed.", 300).expect("a second withdrawal does nothing");
+        specs.withdraw_question(&withdrawn, "The issue changed.", 200).expect("withdraw");
+        specs.withdraw_question(&withdrawn, "The issue changed.", 300).expect("a second withdrawal does nothing");
         answer(&specs, &by_agent, AuthorRole::Servitor, "Start it", "");
 
         // Assert
@@ -582,6 +793,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_lint_hold_names_a_pull_request_and_an_issue_question_with_the_same_number_names_an_issue() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+
+        // Execute
+        specs.post_lint_hold(&hold(7, "abc1234"), 100).expect("lint hold");
+        let question = ask(&specs, 7);
+
+        // Assert
+        let threads = specs.with_store(|store| store.list_threads(None, ThreadFilter::OpenOnly)).expect("threads");
+        let (asked, held): (Vec<_>, Vec<_>) = threads.into_iter().partition(|thread| thread.id.as_str() == question);
+        let reference = |kind| Some(ParentRef { name: "acme/app#7".to_owned(), kind: Some(kind) });
+        assert_eq!((asked.len(), held.len()), (1, 1));
+        assert_eq!(asked[0].parent_ref, reference(ParentKind::Issue));
+        assert_eq!(held[0].parent_ref, reference(ParentKind::PullRequest));
+    }
+
     /// Returns the open threads that no reminder hides at `now`.
     fn unhidden(specs: &DiviningSpecStore, now: u64) -> Vec<String> {
         let snapshots = specs.with_store(|store| store.load_rank_snapshots(None, ThreadFilter::OpenOnly, 0, now));
@@ -608,7 +837,10 @@ mod tests {
                 })
             })
             .expect("ask");
-        let raised = NewThread { parent_ref: Some(asked.id.clone()), ..thread("aeon", AuthorRole::Aeon, note) };
+        let raised = NewThread {
+            parent_ref: Some(ParentRef::of_unknown_kind(asked.id.clone())),
+            ..thread("aeon", AuthorRole::Aeon, note)
+        };
         let question = specs.with_store(|store| store.post_thread(&raised)).expect("question").summary.id;
         let files = specs.with_store(|store| store.post_thread(&approval())).expect("files").summary.id;
         let stored = specs
@@ -680,6 +912,31 @@ mod tests {
         let detail = specs.with_store(|store| store.get_thread(&thread.summary.id)).expect("read").expect("thread");
         let [news] = detail.messages.as_slice() else { panic!("expected one reply: {:?}", detail.messages) };
         assert!(news.body.contains("def5678") && news.body.contains("Judge the names."), "{}", news.body);
+    }
+
+    #[test]
+    fn an_aeon_that_sent_a_spec_to_the_operator_hears_that_it_was_withdrawn() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let submitted = NewStoredSpec {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            issue: IssueId::GitHub(7),
+            episode: 1,
+            commit_sha: "abc1234".to_owned(),
+            author_id: "spec-#7".to_owned(),
+            body: "1. Add the flag.".to_owned(),
+            created_at: 90,
+        };
+        let spec = specs.save_spec(&submitted).expect("saved");
+        specs.send_spec_to_operator(&spec, "aeon", "The aeon approved this spec.", 100).expect("sent");
+        let on_board = specs.specs_on_board().expect("specs").remove(0);
+
+        // Execute
+        specs.withdraw_spec(&on_board.thread, "The issue closed.", 200).expect("withdrawn");
+
+        // Assert
+        let letters = specs.letters_to("aeon").expect("letters");
+        assert!(matches!(letters.as_slice(), [news] if news.text.contains("The issue closed.")), "{letters:?}");
     }
 
     #[test]
@@ -755,6 +1012,57 @@ mod tests {
                 format!("verdict approve from {}", egregore_contracts::operator_name()),
                 "a reply from egregore".to_owned()
             ]
+        );
+    }
+
+    #[test]
+    fn a_mention_notice_is_not_the_daemons_answer_to_an_approval_and_is_news_to_no_one() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let asked = specs.with_store(|store| store.post_thread(&approval())).expect("post");
+        rule(&specs, &asked, VerdictKind::Approve, "");
+        reply(&specs, &asked, "austin", AuthorRole::Operator, "@pr-7 rebase this");
+        let mentions = specs.mentions().expect("mentions");
+        let [mention] = mentions.as_slice() else { panic!("expected one mention: {mentions:?}") };
+
+        // Execute
+        specs
+            .post_mention_notice(
+                &mention.letter.subject,
+                &mention.message,
+                "#7 is closed. No agent received this.",
+                220,
+            )
+            .expect("notice");
+
+        // Assert
+        let detail = specs.with_store(|store| store.get_thread(&asked.summary.id)).expect("read").expect("thread");
+        let posted: Vec<_> = detail.messages.iter().map(|message| message.body.as_str()).collect();
+        assert!(posted.contains(&"#7 is closed. No agent received this."), "{posted:?}");
+        assert_eq!(news(&specs, SERVITOR), ["a reply from austin"]);
+    }
+
+    #[test]
+    fn a_reply_of_the_operator_is_a_mention_with_the_board_and_the_subject_of_its_thread() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let about = NewThread { parent_ref: Some(ParentRef::issue("acme/app", "#12")), ..approval() };
+        let asked = specs.with_store(|store| store.post_thread(&about)).expect("post");
+
+        // Execute
+        reply(&specs, &asked, SERVITOR, AuthorRole::Servitor, "@aeon help");
+        reply(&specs, &asked, "austin", AuthorRole::Operator, "@aeon and @issue-528, look");
+        let mentions = specs.mentions().expect("mentions");
+
+        // Assert
+        let [mention] = mentions.as_slice() else { panic!("expected one mention: {mentions:?}") };
+        assert_eq!(mention.names.iter().collect::<Vec<_>>(), ["aeon", "issue-528"]);
+        assert_eq!((&*mention.board, mention.parent_ref.as_deref()), ("general", Some("acme/app#12")));
+        let text = &mention.letter.text;
+        assert!(
+            text.contains("@aeon and @issue-528, look")
+                && text.contains("A servitor can reply only on a thread that it started."),
+            "{text}"
         );
     }
 

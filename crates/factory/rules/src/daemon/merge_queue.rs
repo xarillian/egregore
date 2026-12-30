@@ -243,7 +243,10 @@ fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
             ImplementingAgent::Absent => intents.push(Intent::conclude_branch_update(&notice)),
             // An agent stopped on an error still owns the branch, so it hears once the maintainer resumes it, and an
             // archon once it may change the project again.
-            ImplementingAgent::Busy | ImplementingAgent::Errored(_) | ImplementingAgent::BarredArchon(_) => {}
+            ImplementingAgent::Busy
+            | ImplementingAgent::Stalled(_)
+            | ImplementingAgent::Errored(_)
+            | ImplementingAgent::BarredArchon(_) => {}
         }
     }
     intents

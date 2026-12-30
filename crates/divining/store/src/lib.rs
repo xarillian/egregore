@@ -8,6 +8,7 @@ mod attention;
 mod cursors;
 mod held;
 mod learning;
+mod metrics;
 mod migrate;
 mod questions;
 mod reads;
@@ -18,6 +19,7 @@ mod specs;
 mod tags;
 mod threads;
 mod weights;
+mod work_reactions;
 
 use std::fmt;
 use std::fs;
@@ -28,6 +30,7 @@ use egregore_contracts::xdg::xdg_path;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 pub use held::{Application, BoardWrite, UndoPeriod};
+pub use metrics::{GivenAnswer, SpecVerdictGiven};
 pub use migrate::{MigrationReport, migrate_from_connection, migrate_from_legacy_ledger};
 
 /// Persistent SQLite store backing the `divining` subsystem in WAL mode.
@@ -116,24 +119,21 @@ pub(crate) fn to_u32(value: i64, field: &str) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
     use egregore_contracts::{SpecReview, SpecRuling, SpecVerdict};
     use egregore_divining_domain::{
         AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply,
-        NewSpec, NewThread, NewVerdict, RankWeights, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail,
-        ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
+        NewSpec, NewThread, NewVerdict, ParentKind, ParentRef, RankWeights, ReactionKind, ReactionTarget,
+        RequestedFile, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
     };
+    use egregore_test_support::TempDatabase;
     use rusqlite::Connection;
 
     use super::{DiviningStore, migrate_from_connection};
 
-    /// Returns the path of a database that does not exist yet.
-    pub(crate) fn new_database(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("egregore-{name}-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
-        path
+    pub(crate) fn new_database(name: &str) -> TempDatabase {
+        TempDatabase::new(name).expect("directory")
     }
 
     /// Posts a thread of the servitor `author` that carries `attachments`.
@@ -176,7 +176,7 @@ mod tests {
                 title: title.to_owned(),
                 body: "Context body".to_owned(),
                 urgency: Urgency::Blocking,
-                parent_ref: Some("acme/app#42".to_owned()),
+                parent_ref: Some(ParentRef::issue("acme/app", "#42")),
                 attachments: vec![NewAttachment {
                     id: None,
                     payload: AttachmentPayload::FileRequest {
@@ -211,7 +211,56 @@ mod tests {
         // Assert
         let thread = reopened.get_thread(&thread_id).expect("read").expect("thread");
         assert_eq!(thread.summary.author_role, AuthorRole::Operator);
-        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn a_thread_keeps_what_its_reference_names_in_every_read() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let name = "acme/app#7".to_owned();
+        let kinds = [Some(ParentKind::Issue), Some(ParentKind::PullRequest), None];
+        let references = kinds.map(|kind| Some(ParentRef { name: name.clone(), kind })).into_iter().chain([None]);
+
+        for parent_ref in references {
+            // Execute
+            let request =
+                NewThread { title: "Zebra".to_owned(), parent_ref: parent_ref.clone(), ..aeon_thread(Vec::new()) };
+            let id = store.post_thread(&request).expect("post").summary.id;
+            let listed = store.list_threads(Some(&request.board_id), ThreadFilter::All).expect("list");
+            let found = store.search_threads("zebra", 10).expect("search");
+
+            // Assert
+            assert_eq!(store.get_thread(&id).expect("read").expect("thread").summary.parent_ref, parent_ref);
+            for threads in [listed, found] {
+                let read = threads.into_iter().find(|thread| thread.id == id).expect("the posted thread");
+                assert_eq!(read.parent_ref, parent_ref);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reference_from_before_kinds_keeps_its_text_and_has_no_kind_however_often_the_database_opens() {
+        // Setup
+        let path = new_database("parent-kind");
+        let store = DiviningStore::open(&path).expect("open");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        drop(store);
+        Connection::open(&path)
+            .expect("raw connection")
+            .execute_batch(
+                "ALTER TABLE threads DROP COLUMN parent_kind;
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 11;",
+            )
+            .expect("make the older database");
+
+        for _ in 0..2 {
+            // Execute
+            let upgraded = DiviningStore::open(&path).expect("open again");
+
+            // Assert
+            let read = upgraded.get_thread(&thread).expect("read").expect("thread").summary.parent_ref;
+            assert_eq!(read, Some(ParentRef::of_unknown_kind("acme/app#42".to_owned())));
+        }
     }
 
     #[test]
@@ -244,7 +293,6 @@ mod tests {
             )
             .expect("count");
         assert_eq!(tables, 0);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -286,7 +334,6 @@ mod tests {
         assert_eq!(active.weights, approved);
         assert_eq!(active.rationale, "approved reason");
         assert_eq!((active.based_on_seq, active.activated_at, active.learned_at), (Seq::new(9), 110, 110));
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -341,7 +388,6 @@ mod tests {
             })
             .collect();
         assert_eq!(seqs, [(reply_seq.value(), false), (8, true)]);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -683,7 +729,7 @@ mod tests {
                 title: "Spec draft #42".to_owned(),
                 body: v2.body.clone(),
                 urgency: Urgency::Blocking,
-                parent_ref: Some("acme/app#42".to_owned()),
+                parent_ref: Some(ParentRef::issue("acme/app", "#42")),
                 attachments: vec![NewAttachment {
                     id: None,
                     payload: AttachmentPayload::SpecDraft {
@@ -743,12 +789,12 @@ mod tests {
     }
 
     /// Returns what `write` returns when it starts while another connection holds the write lock of `path`.
-    fn while_another_connection_writes<T>(path: &std::path::Path, write: impl FnOnce() -> T) -> T {
+    pub(crate) fn while_another_connection_writes<T>(path: &std::path::Path, write: impl FnOnce() -> T) -> T {
         while_another_connection_runs(path, "", write)
     }
 
     /// Returns what `write` returns when it starts after another connection ran `sql` and before it commits.
-    fn while_another_connection_runs<T>(path: &std::path::Path, sql: &str, write: impl FnOnce() -> T) -> T {
+    pub(crate) fn while_another_connection_runs<T>(path: &std::path::Path, sql: &str, write: impl FnOnce() -> T) -> T {
         let other = Connection::open(path).expect("other connection");
         other.execute_batch(&format!("BEGIN IMMEDIATE; {sql}")).expect("take the write lock");
         let release = std::thread::spawn(move || {
@@ -771,7 +817,6 @@ mod tests {
 
         // Assert
         assert_eq!(store.get_spec(&saved).expect("read").expect("spec").body, "# Spec");
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -788,7 +833,6 @@ mod tests {
         // Assert
         ruled.expect("rule");
         assert_eq!(verdict_of(&store, &spec), Some((SpecVerdict::Denied, "AC2 is missing.".to_owned())));
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -812,7 +856,6 @@ mod tests {
         // Assert
         let refusal = posted.expect_err("the spec is on the board").to_string();
         assert!(refusal.contains("already waits for the operator"), "{refusal}");
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -824,22 +867,39 @@ mod tests {
         let approval = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Approve, 300);
 
         // Execute
-        store
-            .resolve_with_reply(&NewReply {
-                id: None,
-                thread_id: thread.summary.id,
-                parent_message_id: None,
-                author_id: "egregore".to_owned(),
-                author_role: AuthorRole::Factory,
-                body: "The issue closed.".to_owned(),
-                created_at: 200,
-            })
-            .expect("withdraw");
+        store.resolve_with_reply(&withdrawal(&thread.summary.id)).expect("withdraw");
         let approved = store.submit_verdict(&approval);
 
         // Assert
         assert!(approved.is_err_and(|refusal| refusal.to_string().contains("no longer open")));
         assert_eq!(verdict_of(&store, &spec), None);
+    }
+
+    #[test]
+    fn a_spec_that_the_operator_approved_before_its_withdrawal_takes_no_reply() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "# Spec");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let approval = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Approve, 150);
+        store.submit_verdict(&approval).expect("approve");
+        let approved = store.get_thread(&thread.summary.id).expect("read").expect("thread");
+
+        // Execute
+        store.resolve_with_reply(&withdrawal(&thread.summary.id)).expect("withdraw");
+
+        // Assert
+        let withdrawn = store.get_thread(&thread.summary.id).expect("read").expect("thread");
+        assert_eq!(withdrawn, approved);
+        assert_eq!(withdrawn.summary.status, ThreadStatus::Resolved);
+    }
+
+    fn withdrawal(thread: &ThreadId) -> NewReply {
+        NewReply {
+            author_id: "egregore".to_owned(),
+            author_role: AuthorRole::Factory,
+            ..NewReply::by_operator(thread.clone(), "The issue closed.".to_owned(), 200)
+        }
     }
 
     fn verdict_of(store: &DiviningStore, spec: &str) -> Option<(SpecVerdict, String)> {
@@ -1266,5 +1326,97 @@ mod tests {
         assert_eq!(d2.summary.title, "Check note");
         assert_eq!(d2.summary.author_id, "legacy");
         assert_eq!(s1.attachments[0].verdict.as_ref().map(|v| v.verdict), Some(VerdictKind::Revise));
+    }
+
+    fn say(store: &DiviningStore, on: &ThreadId, role: AuthorRole, body: &str) {
+        let reply = NewReply {
+            id: None,
+            thread_id: on.clone(),
+            parent_message_id: None,
+            author_id: role.as_str().to_owned(),
+            author_role: role,
+            body: body.to_owned(),
+            created_at: 1_005,
+        };
+        store.add_reply(&reply).expect("reply");
+    }
+
+    fn replies(events: Vec<ThreadEvent>) -> Vec<String> {
+        let body = |event: ThreadEvent| match event.body {
+            ThreadEventBody::ReplyPosted(reply) => Some(reply.body),
+            ThreadEventBody::ThreadPosted(_) | ThreadEventBody::AttachmentResolved(_) => None,
+        };
+        events.into_iter().filter_map(body).collect()
+    }
+
+    #[test]
+    fn only_the_operators_replies_with_an_at_sign_name_agents() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+
+        // Execute
+        say(&store, &thread, AuthorRole::Operator, "@aeon first");
+        say(&store, &thread, AuthorRole::Operator, "No one");
+        for role in [AuthorRole::Servitor, AuthorRole::Aeon, AuthorRole::Archon, AuthorRole::Factory] {
+            say(&store, &thread, role, "@issue-5 from an agent");
+        }
+        say(&store, &thread, AuthorRole::Operator, "@issue-5 last");
+
+        // Assert
+        let naming = replies(store.operator_replies_naming_agents().expect("replies"));
+        assert_eq!(naming, ["@aeon first", "@issue-5 last"]);
+    }
+
+    #[test]
+    fn an_upgrade_to_mentions_leaves_out_the_replies_from_before_it_once() {
+        // Setup
+        let path = new_database("mentions-upgrade");
+        let store = DiviningStore::open(&path).expect("open");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        say(&store, &thread, AuthorRole::Operator, "@issue-5 before");
+        drop(store);
+        Connection::open(&path)
+            .expect("raw connection")
+            .execute_batch(
+                "DELETE FROM subscription_checkpoints WHERE consumer = 'mentions';
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 10;",
+            )
+            .expect("make the older database");
+
+        // Execute
+        let upgraded = DiviningStore::open(&path).expect("upgrade");
+        say(&upgraded, &thread, AuthorRole::Operator, "@issue-5 after");
+        let opened_again = DiviningStore::open(&path).expect("open again");
+
+        // Assert
+        assert_eq!(replies(opened_again.operator_replies_naming_agents().expect("replies")), ["@issue-5 after"]);
+    }
+
+    #[test]
+    fn a_reply_by_the_factory_to_a_message_is_no_answer_to_the_threads_author_and_any_other_one_is() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        let mention = NewReply::by_operator(thread.clone(), "@issue-77 look".to_owned(), 1_004);
+        let (mention, _) = store.add_reply(&mention).expect("reply");
+
+        // Execute
+        let notice = NewReply {
+            id: None,
+            thread_id: thread.clone(),
+            parent_message_id: Some(mention.id),
+            author_id: "egregore".to_owned(),
+            author_role: AuthorRole::Factory,
+            body: "No agent is working on #77. The next one gets this reply.".to_owned(),
+            created_at: 1_005,
+        };
+        store.add_reply(&notice).expect("notice");
+        say(&store, &thread, AuthorRole::Factory, "The issue closed.");
+        say(&store, &thread, AuthorRole::System, "Wrote the approved file.");
+
+        // Assert
+        let answers = store.answers_to("servitor-1", Cursor::START).expect("answers");
+        assert_eq!(replies(answers), ["@issue-77 look", "The issue closed.", "Wrote the approved file."]);
     }
 }

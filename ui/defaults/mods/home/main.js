@@ -1,14 +1,14 @@
 // The page a window opens on: the aeon's session, the queue, and the first item of the Inbox.
 import { View, div } from "gpui-kit";
 import { h_flex, Input, InputState, ScrollHandle, v_flex } from "gpui-base";
-import { configPlaces, configRevision, graph, inbox, setFloatClearance, Terminal, thread, work, workItem } from "egregore";
+import { configPlaces, configRevision, graph, inbox, setFloatClearance, Terminal, thread, work, workForOperator, workItem } from "egregore";
 import { checking, nextCommand, terminals, theme } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
 import { banner } from "./banner.js";
 import { queueGraph } from "./blockers.js";
 import { graphPage } from "./graph.js";
-import { answerButtons, authorMark, markdown, openThread, pressable, threadTail } from "./item.js";
-import { bodyOf, listedThreads, openCount } from "./items.js";
+import { answerButtons, authorMark, markdown, openButton, openThread, pressable, threadTail, workTail } from "./item.js";
+import { bodyOf, listedThreads, listedWork, openCount, placeWork, workText } from "./items.js";
 import { choice, iconButton, Menu, viewPanel } from "./menus.js";
 import {
   emptyText, firstParagraph, inQueue, inScope, keyWriter, knownScope, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom,
@@ -95,16 +95,17 @@ class HomePage extends AnsweringPage {
   }
 
   readFirst() {
-    const first = listedThreads(this.threads, this.held).find((listed) => openCount(listed, this.held) > 0);
-    this.items = first ? [this.itemOf(first)] : [];
-    this.followAsked(this.items[0]?.open[0]?.id ?? null);
+    const placed = placeWork(listedThreads(this.threads, this.held), listedWork(workForOperator().work));
+    const first = placed.find(({ thread, work }) => work || openCount(thread, this.held) > 0);
+    this.items = first ? [first.work ? this.workItemOf(first.work) : this.itemOf(first.thread)] : [];
+    this.followAsked(first?.work?.id ?? this.items[0]?.open[0]?.id ?? null);
   }
 
   // Pauses the answers when their buttons appear or change. They take the place of queue rows, so a press may be meant
   // for a row.
-  followAsked(attachment) {
-    if (attachment && attachment !== this.lastAsked) this.pauseAnswers(this.now);
-    this.lastAsked = attachment;
+  followAsked(asked) {
+    if (asked && asked !== this.lastAsked) this.pauseAnswers(this.now);
+    this.lastAsked = asked;
   }
 
   // The first thread that waits for the operator on this issue.
@@ -277,24 +278,26 @@ class HomePage extends AnsweringPage {
   first(t) {
     const [item] = this.items;
     if (!item) return [];
-    const { thread, info, open: [attachment] } = item;
-    const text = firstParagraph(bodyOf(thread, info), attachment);
+    const { id, thread, work, info, open: [attachment] } = item;
+    const { title, author_role } = thread ?? work;
+    const text = work ? workText(work) : firstParagraph(bodyOf(thread, info), attachment);
     const { size, line, lines } = FIRST_TEXT;
     return [v_flex().id("home-first").w_full().flex_none().px(14).pt(12).pb(14).border_color(t.solid)
       .when(!this.narrow, (el) => el.border_t(2))
       .when(this.narrow, (el) => el.border_b(2))
       .child(div().mb(8).text_size(18).font_semibold().child("Inbox"))
       .child(h_flex().w_full().items_start().gap(9)
-        .child(div().flex_none().pt(6).child(authorMark(t, thread.author_role)))
+        .child(div().flex_none().pt(6).child(authorMark(t, author_role)))
         .child(v_flex().flex_1().min_w(0)
-          .child(pressable(t, `first-title-${thread.id}`, "enabled", () => openThread(thread.id)).w_full().m(-2)
+          .child(pressable(t, `first-title-${id}`, "enabled", () => openThread(id)).w_full().m(-2)
             .text_size(16).line_height(1.3).font_semibold().hover((s) => s.underline())
-            .child(div().w_full().child(thread.title)))
+            .child(div().w_full().child(title)))
           .when(Boolean(text), (el) => el.child(div().id("first-text").w_full().mt(4).max_h(size * line * lines).overflow_hidden()
-            .text_size(size).line_height(line).text_color(t.muted).child(markdown(`first-body-${thread.id}`, text, item.pages))))
+            .text_size(size).line_height(line).text_color(t.muted).child(markdown(`first-body-${id}`, text, item.pages))))
           .child(h_flex().w_full().mt(10).flex_wrap().items_center().gap(6)
             .when(Boolean(attachment), (el) => el.children(answerButtons(t, "first", attachment, this, thread)))
-            .child(threadTail(t, item, this)))))];
+            .when(Boolean(work), (el) => el.children(openButton(t, "first", work, this)))
+            .child(work ? workTail(t, work, this) : threadTail(t, item, this)))))];
   }
 
   columns(t) {

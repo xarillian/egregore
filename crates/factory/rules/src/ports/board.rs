@@ -1,9 +1,10 @@
 //! Port trait for what agents and the operator say to each other through `divining` (`egregore.db`).
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::error::Result;
-use crate::ports::{IssueId, RepoId};
+use crate::ports::{AgentWork, IssueId, RepoId};
 
 /// Something a servitor asked for and cannot go on without.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +67,24 @@ pub struct Letter {
     /// What happened, such as `approved by xarillian`.
     pub about: String,
     pub text: String,
+    /// The ledger subjects under which hearing it is recorded: an agent's board name, or the work a mention names. A
+    /// [`BoardStore`] leaves them empty, and the pass that finds the reader fills them.
+    pub addressees: BTreeSet<String>,
+}
+
+/// Reply in which the operator names agents with `@`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mention {
+    /// The news of the reply.
+    pub letter: Letter,
+    /// The id of the reply on the board.
+    pub message: String,
+    /// The names after an `@`, such as `aeon` or `issue-528`.
+    pub names: BTreeSet<String>,
+    /// The board that holds the thread.
+    pub board: String,
+    /// The issue or pull request the thread is about, such as `acme/app#12` or `acme/appOPS-7`.
+    pub parent_ref: Option<String>,
 }
 
 /// Change that decision-model lints hold for the operator.
@@ -87,7 +106,8 @@ pub struct LintHold {
 pub enum BlockingRequest {
     /// A question, by its ID, such as `q-3`.
     Question(String),
-    /// A request to change files, or to say whether an issue starts, by its thread, such as `thr-7`.
+    /// A request to change files, or to say whether an issue starts or what becomes of a stalled agent's work, by its
+    /// thread, such as `thr-7`.
     Thread(String),
     /// The spec of `issue`.
     Spec { repo: RepoId, issue: IssueId },
@@ -122,6 +142,35 @@ impl OpenIssueQuestion {
     pub fn is_about(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
         self.repo == repo.to_string() && self.issue == issue_id.to_string()
     }
+}
+
+/// Work whose agents keep stalling, put to the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StallQuestion {
+    pub repo: RepoId,
+    pub work: AgentWork,
+    pub title: String,
+    /// Each stall and its reason, the agent's last message, and what each answer does, as Markdown.
+    pub body: String,
+}
+
+/// Where the thread of a [`StallQuestion`] stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StallAnswer {
+    Unanswered,
+    /// A new agent continues the work.
+    StartAgent {
+        /// What the operator wrote with the answer, or empty.
+        note: String,
+    },
+    /// No agent continues the work: its issue goes back to the maintainer, or its pull request stays with the operator.
+    /// A thread that closed without the operator's answer counts as one.
+    HandBack {
+        /// What the operator wrote, or empty.
+        note: String,
+        /// When the operator answered or the thread closed (Unix epoch seconds), and `0` for a thread that is gone.
+        at: u64,
+    },
 }
 
 /// Spec on the board that the operator has not ruled on.
@@ -175,6 +224,20 @@ pub trait BoardStore: Send + Sync {
     /// Returns database errors.
     fn letters_to(&self, agent: &str) -> Result<Vec<Letter>>;
 
+    /// Lists the operator's replies that name anyone with `@`, oldest first. It includes replies every agent has heard.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    fn mentions(&self) -> Result<Vec<Mention>>;
+
+    /// Replies `text` to the message `answered` on `thread` in egregore's name. The reply is news to no agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when there is no such thread.
+    fn post_mention_notice(&self, thread: &str, answered: &str, text: &str, at: u64) -> Result<()>;
+
     /// Puts `hold` before the operator on its repository's board. While the thread of an earlier hold on the same pull
     /// request is open, it replies there, which brings back a thread that the operator dismissed. A thread that already
     /// names the head gets nothing.
@@ -213,12 +276,27 @@ pub trait BoardStore: Send + Sync {
     /// Returns database errors, or a validation error when `thread` is no thread name.
     fn issue_answer(&self, thread: &str) -> Result<IssueAnswer>;
 
-    /// Closes the issue question in `thread` with `why`, unless it already closed.
+    /// Asks the operator on the repository's board what becomes of work whose agent stalled, and returns the thread. An
+    /// open thread that already asks about the work is returned instead of a second one.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when the repository gives no valid board name.
+    fn ask_about_stall(&self, question: &StallQuestion, at: u64) -> Result<String>;
+
+    /// Returns what the operator answered on the stall question in `thread`.
     ///
     /// # Errors
     ///
     /// Returns database errors, or a validation error when `thread` is no thread name.
-    fn withdraw_issue_question(&self, thread: &str, why: &str, at: u64) -> Result<()>;
+    fn stall_answer(&self, thread: &str) -> Result<StallAnswer>;
+
+    /// Closes the question in `thread` with `why`, unless it already closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when `thread` is no thread name.
+    fn withdraw_question(&self, thread: &str, why: &str, at: u64) -> Result<()>;
 
     /// Lists the specs the operator has not ruled on, on every board.
     ///

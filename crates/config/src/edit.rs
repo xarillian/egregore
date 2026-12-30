@@ -5,10 +5,12 @@ mod arrays;
 use serde::Deserialize;
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
+use crate::archon_files::ArchonFiles;
 use crate::config::ProjectConfig;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
+use crate::persistent::ArchonFields;
 
 /// One step from the top of a config file toward a value.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -25,11 +27,12 @@ pub(crate) fn parse_document(text: &str) -> Result<DocumentMut> {
     text.parse().map_err(|err| Error::Config(format!("the config file is not valid TOML: {err}")))
 }
 
-/// Checks that `text` loads as `file` on its own.
-pub(crate) fn check(file: ConfigFile, text: &str) -> Result<()> {
+/// Checks that `text` loads as `file`, a machine config beside its `archons` and any other file on its own.
+pub(crate) fn check(file: ConfigFile, text: &str, archons: &ArchonFiles) -> Result<()> {
     match file {
-        ConfigFile::Machine => DaemonConfig::parse(text).map(drop),
+        ConfigFile::Machine => DaemonConfig::parse_beside(text, archons).map(drop),
         ConfigFile::Manifest => ProjectConfig::parse(text).map(drop),
+        ConfigFile::Archon => ArchonFields::check(text),
     }
 }
 

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use egregore_contracts::work::LinesChanged;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
@@ -12,6 +13,7 @@ use egregore_factory_rules::ports::{
 
 use super::types::*;
 use super::*;
+use crate::http::opened_at;
 
 /// How every App installation token starts. A daemon hands one to the commands that run beside it, and GitHub refuses it
 /// on `GET /user`.
@@ -81,6 +83,11 @@ impl CodeForge for GitHubAdapter {
             labels: raw.labels.into_iter().map(|l| l.name).collect(),
             auto_merge_enabled: raw.auto_merge.is_some(),
         })
+    }
+
+    fn pull_request_size(&self, number: u64) -> Result<Option<LinesChanged>> {
+        let raw: RestPullRequestSize = self.rest_get(&format!("{}/pulls/{number}", self.repo_path()))?;
+        Ok(Some(LinesChanged { added: raw.additions, removed: raw.deletions }))
     }
 
     fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {
@@ -270,6 +277,7 @@ impl CodeForge for GitHubAdapter {
                   nodes {
                     number
                     title
+                    createdAt
                     body
                     headRefOid
                     headRefName
@@ -326,6 +334,7 @@ impl CodeForge for GitHubAdapter {
                 number: pr.number,
                 approval: egregore_factory_rules::ports::Approval::None,
                 title: pr.title,
+                opened_at: opened_at(pr.number, pr.created_at.as_deref())?,
                 head_sha: pr.head_ref_oid,
                 head_ref: pr.head_ref_name,
                 base_ref: pr.base_ref_name,

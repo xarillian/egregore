@@ -159,7 +159,9 @@ fn main() {
             && let Some(path) = link_check_path(&args[2..])
         {
             let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
-            match mods::check_link_mod(dir) {
+            // The parent of a bare file name is empty, and an empty path names no folder.
+            let dir = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
+            match mods::check_folder(dir) {
                 Ok(true) if dir.join("link.js").is_file() && !dir.join("main.js").is_file() => {
                     println!("check passed: {}", dir.display());
                     return;

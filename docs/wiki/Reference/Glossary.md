@@ -14,7 +14,7 @@ The operator-facing orchestrator and head of the swarm, working alongside any co
 
 ## Archon
 
-A long-lived persistent agent supervised by `swarm` that tends a domain, such as a repository, schedule, or inbox, working alongside the [[#Aeon|aeon]]. Configured under `[archons.<name>]` in [[Machine config]] and managed with `egregore archon`. It can open pull requests in the projects that `implement_in` lists. See [[Archons]], [[Usage optimization#Agent wake limit]], [[Capabilities and IPC]], and [[Servitor sandbox]].
+A long-lived persistent agent supervised by `swarm` that tends a domain, such as a repository, schedule, or inbox, working alongside the [[#Aeon|aeon]]. Defined under `[archons.<name>]` in [[Machine config]], in `~/.config/egregore/archons/`, or in the `.agents/archons/` of a project, and managed with `egregore archon`. It wakes for an answer on a thread it started, for a [[Divining bridges#Mentions|mention]] by the operator, for work on its pull requests, and for its watches and alarms. It can open pull requests in the projects that `implement_in` lists. See [[Archons]], [[Usage optimization#Agent wake limit]], [[Capabilities and IPC]], and [[Servitor sandbox]].
 
 ## Board
 

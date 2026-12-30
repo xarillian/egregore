@@ -9,6 +9,7 @@ use super::{
     DEFAULT_SPEC_DIR, ForgeKind, IssueResult, LintFallback, LintResult, LintRun, LintThresholds, ManifestDefaults,
     MergeMethod, ProjectConfig, ReviewResult, ReviewRuns, SnagTarget, SpecApproval, SpecConfig, Threshold, TrackerKind,
 };
+use crate::archon_files::{ArchonFiles, MachineText};
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::machine::DaemonConfig;
@@ -166,6 +167,35 @@ kind = "gitlab"
     assert_eq!(config.forge.effective_gitlab_api_base(), "https://gitlab.example.com/api/v4");
     assert_eq!(config.tracker.kind, TrackerKind::GitLab);
     assert!(ProjectConfig::parse("[forge]\nhost = \"  \"").is_err());
+}
+
+#[test]
+fn issue_keys_are_unique_only_on_linear_or_when_one_github_or_forgejo_numbers_issues_and_pull_requests() {
+    use ForgeKind as F;
+    use TrackerKind as T;
+    // Setup
+    let trackers = [T::GitHub, T::GitLab, T::Linear, T::Forgejo];
+    let forges = [F::GitHub, F::GitLab, F::Forgejo];
+    let pairs = trackers.into_iter().flat_map(|tracker| forges.map(|forge| (tracker, forge)));
+    let mut config = ProjectConfig::parse("").expect("defaults");
+
+    // Execute
+    let unique: Vec<_> = pairs
+        .filter(|&(tracker, forge)| {
+            (config.tracker.kind, config.forge.kind) = (tracker, forge);
+            config.has_unique_issue_keys()
+        })
+        .collect();
+
+    // Assert
+    let expected = [
+        (T::GitHub, F::GitHub),
+        (T::Linear, F::GitHub),
+        (T::Linear, F::GitLab),
+        (T::Linear, F::Forgejo),
+        (T::Forgejo, F::Forgejo),
+    ];
+    assert_eq!(unique, expected);
 }
 
 #[test]
@@ -908,6 +938,8 @@ fn the_shown_review_runs_is_the_one_the_checkout_runs_by() {
     let machine = "[defaults.review]\nruns = \"daemon\"\n";
     let shown = |text: &str, files: &[(&str, &str)]| {
         let checkout = Checkout::holding(files);
+        let archons = ArchonFiles::default();
+        let machine = MachineText { text: machine, archons: &archons };
         let fields = checkout_fields(&checkout.0.join(manifest), text, Some(machine)).expect("fields");
         let runs = fields.into_iter().find(|field| field.setting.key == "review.runs").expect("review.runs");
         (runs.text(), runs.setting.source)

@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use egregore_contracts::metrics::STEPS_PER_CLOCK_CHECK;
 use egregore_fulltext::websearch;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -15,8 +16,6 @@ use crate::log::table_columns;
 pub const DEFAULT_ROWS: usize = 10;
 /// How long a statement may run.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
-/// How many SQLite virtual machine steps pass between two looks at the clock.
-const STEPS_PER_CLOCK_CHECK: i32 = 10_000;
 
 const READABLE_PRAGMAS: [&str; 5] = ["data_version", "table_info", "table_xinfo", "foreign_key_list", "index_list"];
 /// The tables an error lists for an agent that guessed a name.

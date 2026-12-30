@@ -569,7 +569,6 @@ esac
             interval_override: Some(Duration::from_secs(300)),
             poll_step: Duration::from_secs(30),
             now_epoch_secs: || 1_796_602_200,
-            connect_digest: || None,
             stderr: &mut stderr,
         };
         let mut factory = FactoryController::new(&mut projects, &deps, &context, options);

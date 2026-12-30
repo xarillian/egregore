@@ -104,6 +104,10 @@ impl HarnessLauncher for FakeHerdr {
         Ok(None)
     }
 
+    fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }
@@ -215,7 +219,6 @@ impl Daemon {
             interval_override: None,
             poll_step: Duration::ZERO,
             now_epoch_secs: || NOON,
-            connect_digest: || None,
             stderr: &mut stderr,
         };
         let mut factory = FactoryController::new(&mut roster, &deps, &context, options);

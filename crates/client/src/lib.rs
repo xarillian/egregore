@@ -12,18 +12,19 @@ mod swarm;
 
 pub use divining::{
     rpc_ack_events, rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_hold, rpc_latest_spec,
-    rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_record_engagement, rpc_remove_reaction,
-    rpc_remove_reminder, rpc_reply, rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_send_again,
-    rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since, rpc_undo, rpc_waiting_answers,
+    rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_react_to_work, rpc_record_engagement,
+    rpc_remove_reaction, rpc_remove_reminder, rpc_remove_work_reaction, rpc_reply, rpc_revise_spec, rpc_save_spec,
+    rpc_search_threads, rpc_send_again, rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since,
+    rpc_undo, rpc_undo_work_reaction, rpc_waiting_answers,
 };
 pub use factory::{
-    rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_merged_pull_requests, rpc_usage,
-    rpc_work, rpc_work_item,
+    rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_mention_names, rpc_merged_pull_requests,
+    rpc_query_metrics, rpc_usage, rpc_work, rpc_work_for_operator, rpc_work_item,
 };
 pub use keys::{rpc_key_page, rpc_remove_key, rpc_save_key, rpc_skip_unlock, rpc_undo_key, rpc_unlock};
 pub use swarm::{
     SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_change_polling, rpc_clear_briefing,
-    rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages,
+    rpc_close_mailbox_item, rpc_complete_attach, rpc_end_cooldown, rpc_enqueue_mailbox_item, rpc_held_messages,
     rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state,
     rpc_polling_undo, rpc_prepare_attach, rpc_recent_logs, rpc_request_shutdown, rpc_resume_agent, rpc_schedule_alarm,
     rpc_set_briefing, rpc_set_mute, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
@@ -37,22 +38,24 @@ pub use egregore_contracts::keys::{
     KeyChange, KeyChangeKind, KeyLoss, KeyNeed, KeyPage, KeyRow, KeySource, KeyState, Password, PasswordManager,
     Unlocking,
 };
+pub use egregore_contracts::metrics::{MetricsAnswer, MetricsQuery, MetricsValue};
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{
-    MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
-    WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
+    Dismissal, LinesChanged, MentionKind, MentionName, MergedPullRequest, OperatorAsk, PullRequestHold, Step, WaitsOn,
+    WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkPullRequest,
+    WorkQuestion, WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec, WorkStepChange,
 };
 pub use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone,
-    PollingUndo, Result, SpecRuling, SpecVerdict, TerminalActivity, TerminalInfo, UsageLimit, divining_capnp,
-    factory_capnp, keys_capnp, swarm_capnp,
+    PollingUndo, PressureSpan, Result, SpecRuling, SpecVerdict, TerminalActivity, TerminalInfo, UsageLimit,
+    divining_capnp, factory_capnp, keys_capnp, swarm_capnp,
 };
 pub use egregore_divining_domain::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId,
     Cursor, EngagementKind, FileChange, HeldAction, HeldAnswer, HeldState, Message, MessageId, NewAttachment,
-    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
-    RemindWhen, Reminder, RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter,
-    ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
+    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, ParentKind, ParentRef, Question,
+    ReactionKind, ReactionTarget, RemindWhen, Reminder, RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent,
+    ThreadEventBody, ThreadFilter, ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
 };
 pub use egregore_divining_rank::{FlagState, RankedThread};
 pub use egregore_swarm_core::{

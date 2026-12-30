@@ -1,14 +1,15 @@
 ---
-summary: Plays, pauses, stops, and quits the dispatch and cleanup daemon, prints its log, and decides which projects it polls.
+summary: Plays, pauses, stops, and quits the dispatch and cleanup daemon, ends a harness's cooldown, prints the log, and decides which projects it polls.
 tags: [egregore/commands]
 ---
-# daemon run, pause, stop, resume, quit, and log
+# daemon run, pause, stop, resume, end-cooldown, quit, and log
 
 Usage:
 - `egregore daemon run [--once] [--paused] [--foreground] [--all] [--interval-secs <N>] [--config <path>] [--ledger <path>]`
 - `egregore daemon pause [--ledger <path>]`
 - `egregore daemon stop [--ledger <path>]`
 - `egregore daemon resume <agent> [--ledger <path>]`
+- `egregore daemon end-cooldown <harness>`
 - `egregore daemon quit`
 - `egregore daemon log [--limit <N>] [--follow]`
 
@@ -24,7 +25,7 @@ The operator sets one of three states, which the ledger keeps across restarts:
 | Pause (`Paused`) | `egregore daemon pause`, `p` in the interface, or **Pause** in the window | Starts no agent, wakes no archon, merges nothing, repairs no CI, and sends agents no message. Running agents finish their work. |
 | Stop (`Stopped`) | `egregore daemon stop`, or **Stop** in the window | Does everything Pause does, and asks each working servitor to finish its step and end its turn. |
 
-While paused or stopped, the daemon still [[Daemon pass#While polling is paused|observes its projects]]. A running daemon reads the state before each step of a pass and applies nothing more once it leaves Play. An issue triage verdict that arrives after that is dropped before the tracker, the ledger, or the daemon log hears it. The decision model's cost is spent, and the next pass in Play judges the issue again.
+While paused or stopped, the daemon still [[Daemon pass#While polling is paused|observes its projects]]. A running daemon reads the state before each step of a pass and applies nothing more once it leaves Play, except the claim of an issue whose agent already runs. An issue triage verdict that arrives after that is dropped before the tracker, the ledger, or the daemon log hears it. The decision model's cost is spent, and the next pass in Play judges the issue again.
 
 Pause after Stop leaves stopped agents stopped. Only Play or `egregore daemon resume` continues them.
 
@@ -54,6 +55,22 @@ On Play, each agent that was asked to stop hears that it can continue, in the te
 
 Without a running daemon, `egregore daemon stop` records the state and sends the messages itself through `hc`, and `egregore daemon resume` does the same. Because no daemon answers, a servitor's stop hook still runs its checks.
 
+## Ending a cooldown
+
+A harness that reached its usage limit cools down until the limit resets (see [[Stall watch#Agents paused at a usage limit]]). When the limit is gone earlier, for example because you reset your usage, run `egregore daemon end-cooldown <harness>`. `<harness>` is the name of its `[harnesses.<name>]` table.
+
+The command ends the cooldown of the harness and of every model on it. A pass then starts at once, launches agents on the harness, and sends the messages that the daemon held. A paused or stopped daemon does this only once it plays again. Mail from an archon turn that hit the limit still waits for the turn's retry backoff.
+
+The daemon log gets one line, `<harness> cooldown: ended (by the operator)`. The command prints one of these lines and exits 0:
+
+| Situation | Output |
+|---|---|
+| The harness or a model on it was cooling down | ``Ended the cooldown of `claude`. The daemon's next pass can start agents on it.`` |
+| Neither was cooling down | `` `claude` is not cooling down, so nothing changed.`` |
+| No daemon runs, so there are no cooldowns | `No daemon is running, so no harness is cooling down.` |
+
+A limit notice from before the end does not start the cooldown again, also after a daemon restart. A new limit does. The command does not wake the agents that stopped at the limit.
+
 ## Quitting and reading the log
 
 `egregore daemon quit` asks the daemon serving `swarm.sock` to end its process, as `q` in the [[Daemon interface]] does. The daemon finishes the step in progress first. Closing the [[Desktop window]] that the daemon runs in quits it the same way. Without a running daemon, the command says so and exits 0. Agents the daemon launched, the aeon included, keep running.
@@ -81,7 +98,7 @@ Nothing stops a daemon started inside a project from running beside an `--all` d
 
 The daemon stops the Strata servers that Egregore started once no agent uses them (see [[Strata launch check]]). At startup, and as a `--once` run exits, it stops only a server that no agent has used for the entry's `idle_stop_minutes`, so a `--once` run leaves alone the servers that a looping daemon beside it holds. A looping daemon checks every minute for servers that have gone unused that long. As it exits on SIGINT, SIGTERM, or SIGHUP, it stops every server no agent uses at once. More SIGTERM and SIGHUP signals do not cut that shutdown short, and a second SIGINT ends the daemon at once with status 1.
 
-Startup refuses to run while any project it would poll has no `[pickup]` section, and the error lists every such project with its manifest path (see [[Pickup filter]]). Bare `egregore` runs the same check before it launches the aeon or the standby daemon. Startup then validates the machine config, project manifests, SQLite ledger, and daemon log before entering the loop. A project whose forge or tracker token is missing does not stop the start. It waits, and the daemon warns and polls the others ([[Secrets#What the daemon reads]]). Once in loop mode, pass, sleep inhibitor, digest, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, skips the digest for that pass, and waits for the next pass. A failed digest leaves the cursor unchanged so the next pass in `[digest].hour` retries it. An error in one check of the wait between passes is logged with the name of the check, and the wait goes on, so a slot that frees afterwards still starts the next pass early (see [[Daemon pass]]). With `--once`, any pass, sleep inhibitor, digest, or log error exits non-zero.
+Startup refuses to run while any project it would poll has no `[pickup]` section, and the error lists every such project with its manifest path (see [[Pickup filter]]). Bare `egregore` runs the same check before it launches the aeon or the standby daemon. Startup then validates the machine config, project manifests, SQLite ledger, and daemon log before entering the loop. A project whose forge or tracker token is missing does not stop the start. It waits, and the daemon warns and polls the others ([[Secrets#What the daemon reads]]). Once in loop mode, pass, sleep inhibitor, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, and waits for the next pass. An error in one check of the wait between passes is logged with the name of the check, and the wait goes on, so a slot that frees afterwards still starts the next pass early (see [[Daemon pass]]). With `--once`, any pass, sleep inhibitor, or log error exits non-zero, and so does an archon turn that cannot be settled (see [[Archons#Work on an open pull request]]).
 
 ## Manifest changes
 
@@ -93,15 +110,24 @@ A manifest that does not parse, has no `[pickup]` section, lacks a required Line
 
 ## Machine config changes
 
-A looping daemon reads the machine config again before every pass, ahead of the manifests. When a setting changed, the daemon rebuilds what depends on it, such as credentials, sandbox settings, and the project list. It logs `Reloaded the machine config from <path>.`, and the pass that follows runs by the new config. This covers every key except `[aeon] show`, which only picks the pane that bare `egregore` focuses as it starts. An edit that changes no setting, such as a comment, logs nothing. A changed file is applied once two reads 100 ms apart agree, so the daemon does not act on a half-saved one. If the new config turns on a feature whose secret is missing, the daemon also logs a warning that names the secret. A paused or stopped daemon runs no passes, so it applies the change before its first pass after it resumes. Until then, its observations use the machine config and manifests from before the pause. `--interval-secs` still wins over `poll_interval_secs`.
+A looping daemon reads the machine config and the [[Archons|archon]] files again before every pass, ahead of the manifests. When a setting changed, the daemon rebuilds what depends on it, such as credentials, sandbox settings, and the project list. It logs `Reloaded the machine config from <path>.`, and the pass that follows runs by the new config. This covers every key except `[aeon] show`, which only picks the pane that bare `egregore` focuses as it starts. An edit that changes no setting, such as a comment, logs nothing. A changed file is applied once two reads 100 ms apart agree, so the daemon does not act on a half-saved one. If the new config turns on a feature whose secret is missing, the daemon also logs a warning that names the secret. A paused or stopped daemon runs no passes, so it applies the change before its first pass after it resumes. Until then, its observations use the machine config and manifests from before the pause. `--interval-secs` still wins over `poll_interval_secs`.
 
 A change applies as a whole or not at all. The daemon keeps the last valid config when the file does not parse, or when it names something that the daemon cannot use, such as a new project without `[pickup]` or an App key that it cannot read. It then logs `Kept the last valid machine config, because <path> cannot be applied: <error>` once. It logs the line again only when the error changes, or when the file breaks again after it was valid. The daemon tries again before each pass, so a problem outside the file, such as a missing key file, needs no second edit. An edit that adds a project whose key is missing or locked is applied. The project waits, the daemon logs a warning, and it connects the project once the key arrives (see [[Secrets#What the daemon reads]]).
 
 The daemon also reads `secrets.env` again before every pass. A changed key takes effect as a change of the config does, and the daemon logs `Reloaded the keys.` A change in the window starts a pass at once.
 
+The archon files beside the machine config are part of it, so one that does not load keeps the whole last valid machine config. The files of each project stand alone. A change to them logs one of these lines:
+
+- `Reloaded the archons of <repo> from <folder>.`
+- `Kept the last valid archons of <repo>, because <error>`. The other projects and the machine config still change.
+- `Stopped the archons of <repo>, because <error>`. The files do not load, and the machine config no longer allows the last valid archons, for example because an approval is gone.
+
+At startup, an archon file that does not load stops the daemon, whichever place it is in.
+
 Changes affect agents that are already running as follows:
 
 - **Model, harness, and environment:** agents keep what they launched with.
+- **Archons:** an archon that is not defined any more is retired, and an edited one changes at its next wake. See [[Archons#Adding, changing, and removing an archon]].
 - **Sleep:** after a change to `keep_awake`, the next pass replaces or releases the sleep inhibitor. See [[Machine config]].
 - **Fewer slots:** a harness with more running agents than slots launches nothing new, and its agents keep running. An idle agent gets no messages until a slot is free, so on a harness with zero slots its messages wait. An agent whose `[harnesses.<name>]` table is gone needs no slot and still gets its messages.
 - **Credentials:** agents ask the daemon for a credential on each call, so they act as the new identity after `identity` or `[github_app]` changes. See [[Secrets#The credential socket]].

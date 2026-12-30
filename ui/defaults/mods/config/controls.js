@@ -344,7 +344,7 @@ export class Controls {
           ...row.of.map(([choice, name]) => this.choice(`${id}-${choice}`, name, on.includes(choice), () => set(toggled(choice)), own))]);
       }
       case "menu": return this.select(id, row.of, shown, picked => set(picked || null), { width: row.width, label: row.name });
-      case "hour": return this.select(id, [...(row.def === null ? [[null, "Not set"]] : []), ...Array.from({ length: 24 }, (_, h) => [h, hour(h)])], shown, set, { width: 110, label: row.name });
+      case "hour": return this.select(id, Array.from({ length: 24 }, (_, h) => [h, hour(h)]), shown, set, { width: 110, label: row.name });
       case "model": return this.model(id, row, shown, set, row.width);
       case "list": return this.list(id, row, shown ?? [], items => set(items.length ? items : row.def?.length === 0 && own ? null : items), held);
       case "lines": return this.ordered(id, row, shown ?? [], set, false);
@@ -389,9 +389,11 @@ export class Controls {
     return text.includes("`") ? TextView.markdown(id, text).text_color(color) : text;
   }
 
-  alert(text) {
+  // A warning above the settings, with a button at its right if there is something to press.
+  alert(text, action = null) {
     const { t } = this.page;
-    return div().w_full().max_w(860).mb(10).py(8).px(14).bg(t.raised).border_l_6().border_color(t.red).child(text);
+    return h_flex().w_full().max_w(860).mb(10).py(8).px(14).gap(8).items_center().bg(t.raised).border_l_6().border_color(t.red)
+      .child(div().flex_1().min_w(0).child(text)).when(action !== null, el => el.child(action));
   }
 
   // A row: the name, the control, the button that puts the default back, and the help below.

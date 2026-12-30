@@ -88,7 +88,7 @@ fn listed_entry(daemon_cfg: &DaemonConfig, root: &Path) -> Option<ProjectEntry> 
 /// Builds an entry for a project the machine config does not list, named by its `origin` remote.
 fn unlisted_entry(root: PathBuf) -> Result<ProjectEntry> {
     let repo = origin_slug(&root)?;
-    Ok(ProjectEntry { repo: repo.to_string(), path: root, max_concurrent: None })
+    Ok(ProjectEntry { repo: repo.to_string(), path: root, max_concurrent: None, archons: Vec::new() })
 }
 
 /// Reads the `owner/repo` slug from the `origin` remote of the checkout at `root`.
@@ -109,10 +109,10 @@ mod tests {
     use std::fs;
     use std::io;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use egregore_factory_rules::daemon::{DaemonConfig, ProjectEntry};
+    use egregore_test_support::git::git_as_author as git;
 
     use super::{ProjectScope, chosen_projects};
 
@@ -163,13 +163,6 @@ mod tests {
     }
 
     const WIDGETS_REMOTE: &str = "https://github.com/acme/widgets.git";
-
-    fn git(dir: &Path, args: &[&str]) -> io::Result<()> {
-        let identity =
-            ["-c", "user.name=egregore", "-c", "user.email=test@egregore.invalid", "-c", "commit.gpgsign=false"];
-        let status = Command::new("git").args(identity).args(args).current_dir(dir).status()?;
-        if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {args:?} failed"))) }
-    }
 
     /// Returns a machine config listing `listed` as `acme/listed` with a cap of 2, plus an unrelated project.
     fn machine_config(listed: &Path) -> DaemonConfig {

@@ -1,12 +1,15 @@
 //! Pure-RAM runtime state for `swarm` (zero SQLite tables).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{
-    ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo, RepoId, Result, SwarmRuntimeState,
+    ActivityMark, AgentReadings, AgentSession, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo,
+    PressureSpan, RepoId, Result, SwarmRuntimeState,
 };
+use egregore_harness_core::HarnessKind;
 
 use crate::mailbox::Mailbox;
 
@@ -17,10 +20,36 @@ pub struct PollingMark {
     pub resumes: u64,
 }
 
+/// Most sessions that the daemon keeps for one agent. Without a limit, an agent could fill the daemon's memory.
+const MAX_SESSIONS: usize = 64;
+
+/// A session that an agent runs, as its hooks report it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedSession {
+    pub harness: HarnessKind,
+    pub session_id: String,
+    /// The session that started this one as a subagent, or `session_id` itself when none did.
+    pub root_session_id: String,
+    /// The absolute path of the session's transcript, which may not exist yet.
+    pub transcript: PathBuf,
+}
+
+impl ReportedSession {
+    /// Returns the session as the ledger stores it, or `None` for a subagent's session, which is not the agent's own.
+    fn as_agent_session(&self) -> Option<AgentSession> {
+        (self.session_id == self.root_session_id).then(|| AgentSession {
+            harness: self.harness.as_str().to_owned(),
+            session_id: self.session_id.clone(),
+            transcript: self.transcript.clone(),
+        })
+    }
+}
+
 /// The aeon's usage limit as a pass last saw it.
 #[derive(Debug)]
 struct AeonLimit {
     terminal: String,
+    harness: Option<String>,
     until: u64,
 }
 
@@ -33,11 +62,16 @@ struct Inner {
     /// Whether something asked for a pass that has not started yet.
     pass_requested: bool,
     activity: Vec<ActivityMark>,
+    /// The sessions of each agent, by board name, with the one reported last at the back.
+    sessions: BTreeMap<String, VecDeque<ReportedSession>>,
+    readings: AgentReadings,
     mailbox: Mailbox,
     /// When each harness leaves cooldown, in epoch seconds.
     harness_cooldowns: BTreeMap<String, u64>,
     /// When each `(harness, model)` leaves cooldown, in epoch seconds.
     model_cooldowns: BTreeMap<(String, String), u64>,
+    /// When a cooldown of each harness last ended early, in epoch seconds.
+    cooldowns_ended_at: BTreeMap<String, u64>,
     /// The limits that each harness last reported.
     allowances: BTreeMap<String, Vec<AllowanceLimit>>,
     aeon_limit: Option<AeonLimit>,
@@ -54,6 +88,35 @@ impl Inner {
         if state == DaemonPollingState::Polling {
             self.polling.resumes += 1;
         }
+    }
+
+    /// Starts `cooldown`. A harness keeps the later end, and a model takes the new one.
+    fn cool_down(&mut self, cooldown: &Cooldown) {
+        let Cooldown { harness, model, until } = cooldown;
+        match model {
+            Some(model) => {
+                self.model_cooldowns.insert((harness.clone(), model.clone()), *until);
+            }
+            None => {
+                let end = self.harness_cooldowns.entry(harness.clone()).or_default();
+                *end = (*until).max(*end);
+            }
+        }
+    }
+
+    /// Returns the cooldowns still running at `now`: whole harnesses first, then models, each in name order.
+    fn running_cooldowns(&self, now: u64) -> impl Iterator<Item = Cooldown> {
+        let harnesses = self.harness_cooldowns.iter().map(|(harness, until)| Cooldown {
+            harness: harness.clone(),
+            model: None,
+            until: *until,
+        });
+        let models = self.model_cooldowns.iter().map(|((harness, model), until)| Cooldown {
+            harness: harness.clone(),
+            model: Some(model.clone()),
+            until: *until,
+        });
+        harnesses.chain(models).filter(move |cooldown| cooldown.until > now)
     }
 
     fn take_polling_undo(&mut self, id: u64) -> Option<PollingUndo> {
@@ -237,6 +300,78 @@ impl InMemorySwarmState {
         Ok(limits.filter(|limit| !limit.has_reset(now_epoch_secs)).cloned().collect())
     }
 
+    /// Keeps `session` as the newest one of `agent`. Beyond 64 sessions, the oldest one drops out. The first session that
+    /// no other one started stays the agent's own in [`AgentReadings::sessions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn report_session(&self, agent: &str, session: ReportedSession) -> Result<()> {
+        let mut inner = self.lock()?;
+        if let Some(own) = session.as_agent_session() {
+            inner.readings.sessions.entry(agent.to_owned()).or_insert(own);
+        }
+        let sessions = inner.sessions.entry(agent.to_owned()).or_default();
+        sessions.retain(|kept| *kept != session);
+        sessions.push_back(session);
+        if sessions.len() > MAX_SESSIONS {
+            sessions.pop_front();
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Returns each reported session with the board name of its agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn reported_sessions(&self) -> Result<Vec<(String, ReportedSession)>> {
+        let inner = self.lock()?;
+        let sessions = inner.sessions.iter();
+        Ok(sessions.flat_map(|(agent, kept)| kept.iter().map(|session| (agent.clone(), session.clone()))).collect())
+    }
+
+    /// Forgets the sessions of `agent` and its last entry, so that a new agent with the name starts without them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn forget_sessions(&self, agent: &str) -> Result<()> {
+        let mut inner = self.lock()?;
+        inner.sessions.remove(agent);
+        inner.readings.last_entries.remove(agent);
+        inner.readings.sessions.remove(agent);
+        drop(inner);
+        Ok(())
+    }
+
+    /// Records that `session` of `agent` got an entry at `at` (Unix epoch seconds). An entry older than the agent's last
+    /// one changes nothing, and neither does one of a session that was forgotten while its transcript was read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn record_entry(&self, agent: &str, session: &ReportedSession, at: u64) -> Result<()> {
+        let mut inner = self.lock()?;
+        if inner.sessions.get(agent).is_some_and(|sessions| sessions.contains(session)) {
+            let last = inner.readings.last_entries.entry(agent.to_owned()).or_default();
+            *last = at.max(*last);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Replaces the memory pressure of every agent with `pressure`, by terminal name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn set_memory_pressure(&self, pressure: BTreeMap<String, Vec<PressureSpan>>) -> Result<()> {
+        self.lock()?.readings.pressure = pressure;
+        Ok(())
+    }
+
     /// Records since when agents are at their shared memory limit, or that they are below it.
     ///
     /// # Errors
@@ -289,6 +424,10 @@ impl SwarmRuntimeState for InMemorySwarmState {
         Ok(())
     }
 
+    fn agent_readings(&self) -> Result<AgentReadings> {
+        Ok(self.lock()?.readings.clone())
+    }
+
     fn replace_held_messages(&self, repo: &RepoId, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
         self.lock()?.mailbox.replace(repo, held, at_epoch_secs);
         Ok(())
@@ -303,9 +442,7 @@ impl SwarmRuntimeState for InMemorySwarmState {
     }
 
     fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
-        let mut inner = self.lock()?;
-        let end = inner.harness_cooldowns.entry(harness.to_owned()).or_default();
-        *end = until_epoch_secs.max(*end);
+        self.lock()?.cool_down(&Cooldown { harness: harness.to_owned(), model: None, until: until_epoch_secs });
         Ok(())
     }
 
@@ -318,27 +455,45 @@ impl SwarmRuntimeState for InMemorySwarmState {
     }
 
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
-        self.lock()?.model_cooldowns.insert((harness.to_owned(), model.to_owned()), until_epoch_secs);
+        let model = Some(model.to_owned());
+        self.lock()?.cool_down(&Cooldown { harness: harness.to_owned(), model, until: until_epoch_secs });
         Ok(())
     }
 
     fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>> {
-        let inner = self.lock()?;
-        let harnesses = inner.harness_cooldowns.iter().map(|(harness, until)| Cooldown {
-            harness: harness.clone(),
-            model: None,
-            until: *until,
-        });
-        let models = inner.model_cooldowns.iter().map(|((harness, model), until)| Cooldown {
-            harness: harness.clone(),
-            model: Some(model.clone()),
-            until: *until,
-        });
-        Ok(harnesses.chain(models).filter(|cooldown| cooldown.until > now_epoch_secs).collect())
+        Ok(self.lock()?.running_cooldowns(now_epoch_secs).collect())
     }
 
-    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()> {
-        self.lock()?.aeon_limit = Some(AeonLimit { terminal: terminal.to_owned(), until: until_epoch_secs });
+    fn end_cooldowns(&self, harness: &str, ended_at_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        let mut inner = self.lock()?;
+        let ended: Vec<_> =
+            inner.running_cooldowns(ended_at_epoch_secs).filter(|cooldown| cooldown.harness == harness).collect();
+        if ended.is_empty() {
+            return Ok(ended);
+        }
+        inner.harness_cooldowns.remove(harness);
+        inner.model_cooldowns.retain(|(cooling, _), _| cooling != harness);
+        inner.cooldowns_ended_at.insert(harness.to_owned(), ended_at_epoch_secs);
+        inner.launch_stop = None;
+        inner.aeon_limit.take_if(|limit| limit.harness.as_deref() == Some(harness));
+        drop(inner);
+        Ok(ended)
+    }
+
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, limited_at_epoch_secs: u64) -> Result<bool> {
+        let mut inner = self.lock()?;
+        let ended = inner.cooldowns_ended_at.get(&cooldown.harness).is_some_and(|at| *at >= limited_at_epoch_secs);
+        if !ended {
+            inner.cool_down(cooldown);
+        }
+        drop(inner);
+        Ok(!ended)
+    }
+
+    fn set_aeon_limit(&self, terminal: &str, harness: Option<&str>, until_epoch_secs: u64) -> Result<()> {
+        let limit =
+            AeonLimit { terminal: terminal.to_owned(), harness: harness.map(str::to_owned), until: until_epoch_secs };
+        self.lock()?.aeon_limit = Some(limit);
         Ok(())
     }
 
@@ -363,10 +518,11 @@ pub(crate) mod tests {
         ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, SwarmRuntimeState,
     };
 
+    use egregore_harness_core::HarnessKind;
     use proptest::prelude::*;
     use proptest::sample::select;
 
-    use super::{InMemorySwarmState, PollingMark};
+    use super::{InMemorySwarmState, MAX_SESSIONS, PollingMark, ReportedSession};
 
     pub(crate) const POLLING_STATES: [DaemonPollingState; 3] =
         [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
@@ -497,11 +653,6 @@ pub(crate) mod tests {
         state.set_harness_cooldown("pi", 300).expect("pi");
         state.set_harness_cooldown("claude", 200).expect("claude");
         state.set_model_cooldown("claude", "fable", 250).expect("fable");
-        let cooldown = |harness: &str, model: Option<&str>, until| Cooldown {
-            harness: harness.to_owned(),
-            model: model.map(str::to_owned),
-            until,
-        };
 
         // Execute
         let before = state.cooldowns(199).expect("before");
@@ -570,7 +721,7 @@ pub(crate) mod tests {
     fn the_aeons_limit_holds_for_its_own_terminal_until_it_ends() {
         // Setup
         let state = InMemorySwarmState::new();
-        state.set_aeon_limit("t-aeon", 200).expect("limit");
+        state.set_aeon_limit("t-aeon", Some("claude"), 200).expect("limit");
 
         // Execute
         let limits = [("t-aeon", 199), ("t-aeon", 200), ("t-other", 199)]
@@ -578,6 +729,86 @@ pub(crate) mod tests {
 
         // Assert
         assert_eq!(limits, [Some(200), None, None]);
+    }
+
+    fn cooldown(harness: &str, model: Option<&str>, until: u64) -> Cooldown {
+        Cooldown { harness: harness.to_owned(), model: model.map(str::to_owned), until }
+    }
+
+    #[test]
+    fn ending_a_harnesss_cooldown_also_ends_its_models_the_polling_stop_and_the_limit_of_an_aeon_on_it() {
+        // Setup
+        let aeon_harnesses = [Some("claude"), Some("pi"), None];
+        let states = aeon_harnesses.map(|aeon_harness| {
+            let state = InMemorySwarmState::new();
+            state.set_harness_cooldown("claude", 200).expect("claude");
+            state.set_model_cooldown("claude", "fable", 250).expect("fable");
+            state.set_model_cooldown("claude", "opus", 100).expect("opus");
+            state.set_harness_cooldown("pi", 300).expect("pi");
+            state.set_model_cooldown("pi", "qwen", 350).expect("qwen");
+            state.set_launch_stop(Some(200)).expect("stop");
+            state.set_aeon_limit("t-aeon", aeon_harness, 200).expect("aeon limit");
+            state
+        });
+
+        // Execute
+        let ended = states.each_ref().map(|state| state.end_cooldowns("claude", 100).expect("end"));
+
+        // Assert
+        let claudes = [cooldown("claude", None, 200), cooldown("claude", Some("fable"), 250)];
+        assert_eq!(ended, [claudes.clone(), claudes.clone(), claudes], "opus had cooled down already");
+        for state in &states {
+            assert_eq!(
+                state.cooldowns(0).expect("left"),
+                [cooldown("pi", None, 300), cooldown("pi", Some("qwen"), 350)]
+            );
+            assert_eq!(state.launch_stop(100).expect("stop"), None);
+        }
+        let limits = states.each_ref().map(|state| state.aeon_limit("t-aeon", 100).expect("aeon limit"));
+        assert_eq!(limits, [None, Some(200), Some(200)]);
+    }
+
+    #[test]
+    fn ending_the_cooldown_of_a_harness_that_is_not_cooling_down_changes_nothing() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_harness_cooldown("claude", 100).expect("claude");
+        state.set_harness_cooldown("pi", 300).expect("pi");
+        state.set_launch_stop(Some(200)).expect("stop");
+        state.set_aeon_limit("t-aeon", Some("claude"), 200).expect("aeon limit");
+
+        // Execute
+        let ended = ["claude", "codex"].map(|harness| state.end_cooldowns(harness, 100).expect("end"));
+        let cools_again = state.set_cooldown_unless_ended(&cooldown("claude", None, 400), 50).expect("cool");
+
+        // Assert
+        assert_eq!(ended, [[], []]);
+        assert!(cools_again, "no end was kept");
+        assert_eq!(state.launch_stop(100).expect("stop"), Some(200));
+        assert_eq!(state.aeon_limit("t-aeon", 100).expect("aeon limit"), Some(200));
+    }
+
+    #[test]
+    fn only_a_limit_that_showed_after_the_end_starts_a_cooldown_again() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_harness_cooldown("claude", 200).expect("claude");
+        state.end_cooldowns("claude", 100).expect("end");
+        let (harness, model) = (cooldown("claude", None, 400), cooldown("claude", Some("fable"), 500));
+        let other = cooldown("pi", None, 300);
+
+        // Execute
+        let old = [99, 100].map(|at| {
+            [&harness, &model].map(|cooldown| state.set_cooldown_unless_ended(cooldown, at).expect("old limit"))
+        });
+        let after_old = state.cooldowns(0).expect("cooldowns");
+        let elsewhere = state.set_cooldown_unless_ended(&other, 99).expect("another harness");
+        let new = [&harness, &model].map(|cooldown| state.set_cooldown_unless_ended(cooldown, 101).expect("new limit"));
+
+        // Assert
+        assert_eq!((old, after_old), ([[false; 2]; 2], Vec::new()));
+        assert_eq!((elsewhere, new), (true, [true; 2]));
+        assert_eq!(state.cooldowns(0).expect("cooldowns"), [harness, other, model]);
     }
 
     #[test]
@@ -621,6 +852,7 @@ pub(crate) mod tests {
             status_message: Some("Running".to_owned()),
             foreground: None,
             since: 10,
+            pressure: Vec::new(),
         };
         let held = HeldMessage { terminal: "t2".to_owned(), about: "CI".to_owned(), reason: "full".to_owned() };
         let repo = RepoId::parse("acme/app").expect("repo");
@@ -639,5 +871,79 @@ pub(crate) mod tests {
         assert!(state.is_model_in_cooldown("pi", "local", 250).expect("cooling"));
         assert_eq!(state.held_messages(&repo).expect("held"), [(held, 50)]);
         assert_eq!(state.polling_state().expect("polling"), DaemonPollingState::Paused);
+    }
+
+    fn session(session_id: &str) -> ReportedSession {
+        let transcript = format!("/transcripts/{session_id}.jsonl").into();
+        ReportedSession {
+            harness: HarnessKind::Claude,
+            session_id: session_id.to_owned(),
+            root_session_id: session_id.to_owned(),
+            transcript,
+        }
+    }
+
+    #[test]
+    fn the_first_session_that_no_other_one_started_stays_the_agents_own_until_it_is_forgotten() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let subagent = ReportedSession { root_session_id: "s1".to_owned(), ..session("sub") };
+        let own = || {
+            let sessions = state.agent_readings().expect("readings").sessions;
+            sessions.get("ldthmrgp").map(|session| session.session_id.clone())
+        };
+
+        // Execute
+        let owned = [subagent, session("s1"), session("s2")].map(|reported| {
+            state.report_session("ldthmrgp", reported).expect("report");
+            own()
+        });
+        let reported = state.reported_sessions().expect("sessions").len();
+        state.forget_sessions("ldthmrgp").expect("forget");
+
+        // Assert
+        assert_eq!(owned, [None, Some("s1".to_owned()), Some("s1".to_owned())]);
+        assert_eq!(reported, 3, "the activity watch still reads the subagent's transcript");
+        assert_eq!(own(), None);
+    }
+
+    #[test]
+    fn an_agent_keeps_its_newest_sessions_once_each() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let ids: Vec<String> = (0..=MAX_SESSIONS).map(|id| id.to_string()).collect();
+        let report = |id: &str| state.report_session("ldthmrgp", session(id)).expect("report");
+
+        // Execute
+        ids[..MAX_SESSIONS].iter().for_each(|id| report(id));
+        report("0");
+        report(&ids[MAX_SESSIONS]);
+
+        // Assert
+        let kept: Vec<String> =
+            state.reported_sessions().expect("sessions").into_iter().map(|(_, kept)| kept.session_id).collect();
+        let newest = [&ids[2..MAX_SESSIONS], &["0".to_owned(), ids[MAX_SESSIONS].clone()]].concat();
+        assert_eq!(kept, newest);
+    }
+
+    #[test]
+    fn the_last_entry_only_moves_forward_and_a_forgotten_session_sets_none() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let last_entry = || state.agent_readings().expect("readings").last_entries.get("ldthmrgp").copied();
+        state.report_session("ldthmrgp", session("s1")).expect("report");
+
+        // Execute
+        let entries = [50, 40].map(|at| {
+            state.record_entry("ldthmrgp", &session("s1"), at).expect("record");
+            last_entry()
+        });
+        state.forget_sessions("ldthmrgp").expect("forget");
+        let forgotten = last_entry();
+        state.record_entry("ldthmrgp", &session("s1"), 60).expect("record");
+
+        // Assert
+        assert_eq!(entries, [Some(50), Some(50)]);
+        assert_eq!((forgotten, last_entry()), (None, None));
     }
 }

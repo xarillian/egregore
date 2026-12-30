@@ -18,6 +18,8 @@ mod board_store;
 mod commands;
 mod credentials;
 mod divining_adapter;
+#[cfg(test)]
+mod fake_terminals;
 mod github_token;
 mod held_secrets;
 mod interface;
@@ -28,16 +30,22 @@ mod live_machine;
 #[cfg(test)]
 mod logged_lines;
 mod memory_limit;
+mod memory_pressure;
 mod memory_stops;
+mod metrics_viewer;
 mod needed_secrets;
+mod off_thread;
 mod operator_bridge;
 mod persistent_runner;
 mod projects;
 mod repeated_failure;
 mod rounds;
 mod rpc;
+mod setup_agent;
 mod snag_desk;
 mod snag_filing;
+mod transcript_desk;
+mod transcript_watcher;
 mod usage_desk;
 mod usage_viewer;
 mod usage_watcher;
@@ -92,8 +100,8 @@ enum Commands {
     State(commands::state::StateArgs),
     /// Draw each project's dependency graph from its tracker.
     Graph(commands::graph::GraphArgs),
-    /// Rewrite configuration files that still use removed or reshaped keys, and print their schemas and keys (migrate,
-    /// schema, explain).
+    /// Rewrite configuration files that still use removed or reshaped keys, print their schemas and keys, and have an
+    /// agent propose a project's settings (migrate, show, schema, explain, propose).
     Config {
         #[command(subcommand)]
         action: commands::config::ConfigAction,
@@ -140,8 +148,6 @@ enum Commands {
     Diagnose(commands::diagnose::DiagnoseArgs),
     /// Summarize token usage and ledger statistics.
     Tally(commands::tally::TallyArgs),
-    /// Generate a digest brief of recent factory activity.
-    Brief(commands::brief::BriefArgs),
     /// Install the head of `main` over the running binary, and over an `oneironautics` or `egregore-ui` installed beside it.
     Update,
     /// List the hooks agents run (list).
@@ -204,7 +210,6 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Sync(args) => commands::sync::handle_sync(&args),
         Commands::Diagnose(args) => commands::diagnose::handle_diagnose(&args),
         Commands::Tally(args) => commands::tally::handle_tally(&args),
-        Commands::Brief(args) => commands::brief::handle_brief(args),
         Commands::Update => commands::update::handle_update(),
         Commands::Hook { action } => commands::hook::handle_hook(action),
         Commands::Prompt { action } => commands::prompt::handle_prompt(&action),
@@ -309,6 +314,15 @@ mod tests {
         for args in cases {
             assert!(Cli::try_parse_from(*args).is_ok(), "failed to parse {args:?}");
         }
+    }
+
+    #[test]
+    fn brief_is_an_unknown_subcommand() {
+        // Execute
+        let refused = Cli::try_parse_from(["egregore", "brief"]).map(drop).expect_err("no such subcommand");
+
+        // Assert
+        assert_eq!(refused.kind(), clap::error::ErrorKind::InvalidSubcommand);
     }
 
     #[test]
