@@ -9,7 +9,7 @@ use egregore_contracts::wire::{list_len, write_list};
 use egregore_contracts::work::{
     MergedPullRequest, WorkAnswer, WorkChange, WorkItem, WorkQuestion, WorkSpec, WorkStepChange,
 };
-use egregore_contracts::{Error, Result};
+use egregore_contracts::{Error, Result, SpecReview};
 use egregore_divining_domain::{Question, SpecRecord};
 use egregore_divining_server::StoreHandle;
 use egregore_factory_ledger::StateReader;
@@ -92,10 +92,21 @@ impl WorkSources {
     async fn complete(&self, found: FoundWork) -> Result<WorkItem> {
         let FoundWork { repo, issue_id, issue: published, pull_request, agents } = found;
         let (project, issue) = (repo.to_string(), issue_id.to_string());
-        let spec = self.divining.latest_spec(project.clone(), issue.clone(), None).await?.map(work_spec);
+        let spec = self.spec(project.clone(), issue.clone()).await?;
         let questions = self.divining.questions_about(project, issue).await?.into_iter().map(work_question).collect();
         let (history, steps) = self.history(repo, issue_id).await?;
         Ok(WorkItem { issue: published, pull_request, agents, spec, questions, history, steps })
+    }
+
+    /// Returns the latest spec of the issue with the ruling on it.
+    async fn spec(&self, project: String, issue: String) -> Result<Option<WorkSpec>> {
+        let Some(spec) = self.divining.latest_spec(project, issue, None).await? else { return Ok(None) };
+        let ruling = match self.divining.spec_review(spec.id.clone()).await? {
+            SpecReview::Ruled(ruling) => Some(ruling),
+            SpecReview::WithAeon | SpecReview::WithOperator => None,
+        };
+        let SpecRecord { revision, author_id: author, body: text, created_at, .. } = spec;
+        Ok(Some(WorkSpec { revision, author, text, created_at, ruling }))
     }
 
     /// Returns the newest changes to the issue and every step it moved to.
@@ -120,10 +131,6 @@ impl WorkSources {
         let read = move || read(&StateReader::open(&db_path)?);
         tokio::task::spawn_blocking(read).await.map_err(|err| Error::Database(err.to_string()))?
     }
-}
-
-fn work_spec(spec: SpecRecord) -> WorkSpec {
-    WorkSpec { revision: spec.revision, author: spec.author_id, text: spec.body, created_at: spec.created_at }
 }
 
 fn work_question(asked: Question) -> WorkQuestion {
@@ -159,6 +166,7 @@ mod tests {
     use egregore_contracts::DaemonPollingState;
     use egregore_contracts::factory_capnp as fc;
     use egregore_contracts::work::{Step, WaitsOn, WorkIssue, WorkStepChange};
+    use egregore_contracts::{SpecRuling, SpecVerdict};
     use egregore_divining_domain::{NewQuestion, NewSpec};
     use egregore_divining_server::StoreHandle;
     use egregore_divining_store::DiviningStore;
@@ -266,7 +274,11 @@ mod tests {
         }
     }
 
-    /// Records a spec, a question, a change, and two steps of `#4` in the database at `path`.
+    fn ruling() -> SpecRuling {
+        SpecRuling { verdict: SpecVerdict::Approved, by: "aeon".to_owned(), reason: String::new(), at: 45 }
+    }
+
+    /// Records an approved spec, a question, a change, and two steps of `#4` in the database at `path`.
     fn record(path: &Path) {
         let board = DiviningStore::open(path).expect("board");
         let spec = NewSpec {
@@ -278,7 +290,8 @@ mod tests {
             body: "## Spec".to_owned(),
             created_at: 40,
         };
-        board.save_spec(&spec).expect("spec");
+        let spec = board.save_spec(&spec).expect("spec");
+        board.rule_on_spec(&spec.id, &ruling()).expect("ruling");
         for issue in ["#4", "#5"] {
             let asked = NewQuestion {
                 at: 50,
@@ -377,7 +390,8 @@ mod tests {
         assert_eq!(merged.iter().map(|merged| &*merged.title).collect::<Vec<_>>(), ["Store the tags"]);
         assert_eq!(condition_names(&polling), [Vec::<&str>::new()]);
         assert_eq!(condition_names(&paused), [["polling_paused"]]);
-        assert_eq!(item.spec.map(|spec| (spec.revision, spec.text)), Some((1, "## Spec".to_owned())));
+        let spec = item.spec.map(|spec| (spec.revision, spec.text, spec.ruling));
+        assert_eq!(spec, Some((1, "## Spec".to_owned(), Some(ruling()))));
         let asked: Vec<_> = item.questions.iter().map(|asked| &*asked.question).collect();
         assert_eq!(asked, ["Which store for #4?"]);
         assert_eq!(item.history.iter().map(|change| &*change.subject).collect::<Vec<_>>(), ["#4/scribe"]);

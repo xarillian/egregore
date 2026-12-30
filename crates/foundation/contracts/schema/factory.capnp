@@ -108,6 +108,16 @@ struct WorkSpec {
   author @1 :Text;
   text @2 :Text;
   createdAt @3 :UInt64;
+  hasRuling @4 :Bool;
+  ruling @5 :WorkRuling;
+}
+
+struct WorkRuling {
+  # "approved" or "denied".
+  verdict @0 :Text;
+  by @1 :Text;
+  reason @2 :Text;
+  at @3 :UInt64;
 }
 
 struct WorkAnswer {

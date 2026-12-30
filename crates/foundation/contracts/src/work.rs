@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crate::spec_review::SpecRuling;
+
 /// The step of the factory an issue is at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -140,6 +142,8 @@ pub struct WorkSpec {
     pub author: String,
     pub text: String,
     pub created_at: u64,
+    /// `None` while it waits for one. A daemon from before this field sends none.
+    pub ruling: Option<SpecRuling>,
 }
 
 /// The answer to a [`WorkQuestion`].
