@@ -97,7 +97,7 @@ mod tests {
         ActionStatus, AgentLifecycle, AgentScheduleState, ArchonState, BatchOutcome, ItemClosure, MailboxPriority,
         MailboxStatus, PacingRecord, PeerRole, TriggerKind, WakeSource,
     };
-    use egregore_test_support::temp_database;
+    use egregore_test_support::TempDatabase;
 
     use super::{
         EnqueueResult, FinishWakeBatch, NewActionEntry, NewMailboxItem, NewWakeBatch, PendingMailboxCounts,
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn an_upgrade_forgets_each_archons_session_once_and_keeps_its_handoff_note() {
         // Setup
-        let (_dir, path) = temp_database("swarm-v3").expect("database");
+        let path = TempDatabase::new("swarm-v3").expect("database");
         let bind = |store: &SwarmStore, session: &str| {
             let binding = SessionBinding {
                 terminal_address: None,

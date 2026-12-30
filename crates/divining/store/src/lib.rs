@@ -115,7 +115,6 @@ pub(crate) fn to_u32(value: i64, field: &str) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
     use egregore_contracts::{SpecReview, SpecRuling, SpecVerdict};
@@ -124,15 +123,13 @@ mod tests {
         NewSpec, NewThread, NewVerdict, RankWeights, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail,
         ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
     };
+    use egregore_test_support::TempDatabase;
     use rusqlite::Connection;
 
     use super::{DiviningStore, migrate_from_connection};
 
-    /// Returns the path of a database that does not exist yet.
-    pub(crate) fn new_database(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("egregore-{name}-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
-        path
+    pub(crate) fn new_database(name: &str) -> TempDatabase {
+        TempDatabase::new(name).expect("directory")
     }
 
     pub(crate) fn thread_opened(thread: &ThreadId, created_at: u64) -> NewEngagementEvent {
@@ -192,7 +189,6 @@ mod tests {
         // Assert
         let thread = reopened.get_thread(&thread_id).expect("read").expect("thread");
         assert_eq!(thread.summary.author_role, AuthorRole::Operator);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -225,7 +221,6 @@ mod tests {
             )
             .expect("count");
         assert_eq!(tables, 0);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -267,7 +262,6 @@ mod tests {
         assert_eq!(active.weights, approved);
         assert_eq!(active.rationale, "approved reason");
         assert_eq!((active.based_on_seq, active.activated_at, active.learned_at), (Seq::new(9), 110, 110));
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -322,7 +316,6 @@ mod tests {
             })
             .collect();
         assert_eq!(seqs, [(reply_seq.value(), false), (8, true)]);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -752,7 +745,6 @@ mod tests {
 
         // Assert
         assert_eq!(store.get_spec(&saved).expect("read").expect("spec").body, "# Spec");
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -769,7 +761,6 @@ mod tests {
         // Assert
         ruled.expect("rule");
         assert_eq!(verdict_of(&store, &spec), Some((SpecVerdict::Denied, "AC2 is missing.".to_owned())));
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
@@ -793,7 +784,6 @@ mod tests {
         // Assert
         let refusal = posted.expect_err("the spec is on the board").to_string();
         assert!(refusal.contains("already waits for the operator"), "{refusal}");
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
