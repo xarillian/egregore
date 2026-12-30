@@ -100,7 +100,7 @@ pub(crate) fn spec_thread(spec: &SpecRecord, why: &str, sender: SpecSender, at: 
     Ok(NewThread {
         tags: Vec::new(),
         id: None,
-        board_id: spec_board(repo)?,
+        board_id: spec_board(&RepoId::parse(repo)?)?,
         author_id: sender.id,
         author_role: sender.role,
         title: format!("Spec for {repo} {issue}, revision {revision}"),
@@ -124,8 +124,8 @@ pub(crate) fn spec_thread(spec: &SpecRecord, why: &str, sender: SpecSender, at: 
 }
 
 /// Returns the board a repository's specs go to, named after `owner/repo` as `owner-repo`.
-pub(crate) fn spec_board(repo: &str) -> Result<BoardId> {
-    BoardId::parse(&repo.replace('/', "-"))
+pub(crate) fn spec_board(repo: &RepoId) -> Result<BoardId> {
+    BoardId::parse(&repo.board_slug())
 }
 
 fn to_stored(rec: &SpecRecord, repo: &RepoId, issue: &IssueId) -> StoredSpec {

@@ -3,11 +3,11 @@
 use std::collections::BTreeSet;
 
 use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox, PullRequestMail, RepoId};
+use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox, Letter, PullRequestMail, RepoId};
 use egregore_swarm_core::{ItemClosure, MailboxPriority, MailboxStatus, PULL_REQUEST_SOURCE, PeerRole};
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 
-use crate::persistent_runner::PersistentPoolHandle;
+use crate::persistent_runner::{PersistentPoolHandle, item_of_letter};
 
 /// The archons of this machine, as a daemon pass reaches them.
 pub(crate) struct MachineArchons {
@@ -42,6 +42,10 @@ impl ArchonMailbox for MachineArchons {
                 next_eligible_at: now_epoch_secs,
             })
             .map(drop)
+    }
+
+    fn queue_letter(&self, archon: &str, letter: &Letter, now_epoch_secs: u64) -> Result<()> {
+        self.store.enqueue_item(&item_of_letter(archon, letter, now_epoch_secs)).map(drop)
     }
 
     fn mailed_pull_requests(&self) -> Result<BTreeSet<(RepoId, u64)>> {
@@ -99,7 +103,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
-    use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox as _, PullRequestMail, RepoId};
+    use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox as _, Letter, PullRequestMail, RepoId};
     use egregore_swarm_core::{
         AgentLifecycle, ArchonState, MailboxPriority, PULL_REQUEST_SOURCE, PeerRole, TriggerKind, WakeSource,
     };
@@ -169,6 +173,31 @@ mod tests {
         assert_eq!(in_flight, BTreeSet::from([(repo(), 7), (repo(), 8)]));
         assert_eq!(after_turn, BTreeSet::from([(repo(), 8)]));
         assert_eq!(archons.mailed_pull_requests().expect("mailed"), after_turn);
+    }
+
+    #[test]
+    fn a_letter_wakes_the_archon_once_and_is_no_unfinished_work_on_a_pull_request() {
+        // Setup
+        let path = TempDatabase::new("letter").expect("database");
+        let (archons, store) = archons_at(&path);
+        let letter = Letter {
+            id: "event 4".to_owned(),
+            subject: "thr-1".to_owned(),
+            about: String::new(),
+            text: "@pr-7 rebase this".to_owned(),
+            addressees: BTreeSet::new(),
+        };
+
+        // Execute
+        for now in [200, 210] {
+            archons.queue_letter("herald", &letter, now).expect("queue");
+        }
+        let pending = store.list_pending_items("herald").expect("pending");
+
+        // Assert
+        assert!(matches!(pending.as_slice(), [item] if item.body == letter.text), "{pending:?}");
+        assert!(pending.iter().all(|item| item.priority == MailboxPriority::Waking));
+        assert_eq!(archons.mailed_pull_requests().expect("mailed"), BTreeSet::new());
     }
 
     #[test]

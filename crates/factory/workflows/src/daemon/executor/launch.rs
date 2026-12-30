@@ -8,7 +8,7 @@ use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::{
     EffectKey, EffectKind, LaunchIntent, MessagePurpose, SpecDenial, StackOutcome, WithdrawalCause, issue_subject,
 };
-use egregore_factory_rules::daemon::reconciler::{BoardMail, letter_key};
+use egregore_factory_rules::daemon::reconciler::BoardMail;
 use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
 use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
 use egregore_factory_rules::daemon::stall::{StallReport, UsageLimitPause};
@@ -20,7 +20,7 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree, Cooldown,
-    GuardedFiles, IssueId, JobLog, LaunchOutcome, PullRequestMail, RefusalCause, RepoId, RunWork,
+    GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RefusalCause, RepoId, RunWork,
 };
 use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 
@@ -483,14 +483,26 @@ impl Executor<'_> {
         Ok(Applied::Deferred)
     }
 
-    /// Records one effect for each letter of `mail`, so its servitor hears each once.
+    /// Records each letter of `mail` as heard by all its addressees, so that no agent hears it again.
     fn record_letters(&self, mail: &BoardMail, terminal: &str) -> Outcome<()> {
-        for letter in &mail.letters {
-            let key = letter_key(&mail.to, &letter.id);
+        mail.letters.iter().try_for_each(|letter| self.record_letter(&mail.repo, letter, terminal))
+    }
+
+    fn record_letter(&self, repo: &RepoId, letter: &Letter, reader: &str) -> Outcome<()> {
+        for key in letter.keys() {
             attempt("record board news", self.deps.ledger.record_effect(&key, self.now_epoch_secs))?;
-            self.log(&DaemonEvent::LetterDelivered { repo: Some(&mail.repo), terminal, letter })?;
         }
-        Ok(())
+        self.log(&DaemonEvent::LetterDelivered { repo: Some(repo), terminal: reader, letter })
+    }
+
+    /// Queues `letter` for `archon`, and records it as heard.
+    pub(super) fn mail_letter(&self, repo: &RepoId, archon: &str, letter: &Letter) -> Outcome<Applied> {
+        let Some(archons) = self.deps.archons else {
+            return Ok(Applied::Deferred);
+        };
+        attempt("queue a mention for an archon", archons.queue_letter(archon, letter, self.now_epoch_secs))?;
+        self.record_letter(repo, letter, archon)?;
+        Ok(Applied::Done)
     }
 
     /// Stops a stalled agent's terminal, then releases its issue with the report as a comment.

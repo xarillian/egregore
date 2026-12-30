@@ -530,6 +530,7 @@ impl SandboxedMachine {
         let room = ArchonRoom {
             agent_name: "herald",
             network: egregore_swarm_core::NetworkPolicy::None,
+            shared_access: egregore_swarm_runtime::sandbox::SharedAccess::Mounted,
             read_only_paths,
             checkouts,
             worktrees,

@@ -1,4 +1,5 @@
 use crate::support;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -762,6 +763,7 @@ fn an_agent_waiting_for_an_answer_is_left_alone_until_the_answer_wakes_it() {
         subject: "thr-7".to_owned(),
         about: "a decline verdict from operator".to_owned(),
         text: "operator answered thread thr-7 with decline.".to_owned(),
+        addressees: BTreeSet::new(),
     };
     store.send_letter("t-impl", verdict).expect("verdict");
     pass(T0 + 301 * MINUTE);
