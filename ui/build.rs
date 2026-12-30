@@ -9,8 +9,17 @@
 
 use std::path::Path;
 
-/// The files of the Inbox that the page of one issue uses too. A mod can only import from its own folder.
-const SHARED_WITH_ITEM: [&str; 3] = ["answering.js", "item.js", "items.js"];
+/// The files of one mod that another mod uses too, as source, target, and files. A mod can only import from its own
+/// folder.
+const SHARED_FILES: [(&str, &str, &[&str]); 4] = [
+    ("inbox", "item", THREAD_FILES),
+    ("inbox", "home", THREAD_FILES),
+    ("item", "home", &["drawing.js", "work.js"]),
+    ("sheet-pane", "home", &["banner.js"]),
+];
+
+/// The files that draw and answer a thread of the Inbox.
+const THREAD_FILES: &[&str] = &["answering.js", "item.js", "items.js"];
 
 fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
@@ -40,6 +49,13 @@ fn files(base: &Path, folder: &str) -> Vec<String> {
     lines
 }
 
+/// Embeds each file of [`SHARED_FILES`] in its target mod.
+fn shared_files() -> impl Iterator<Item = String> {
+    SHARED_FILES.iter().flat_map(|(source, target, files)| {
+        files.iter().map(move |file| include(&format!("{target}/{file}"), &format!("defaults/mods/{source}/{file}")))
+    })
+}
+
 fn embed(lines: &[String], name: &str, file: &str) {
     let code = format!("pub const {name}: &[(&str, &[u8])] = &[\n{}\n];\n", lines.join("\n"));
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join(file), code).unwrap();
@@ -49,7 +65,7 @@ fn main() {
     egregore_build_commit::embed().expect("cannot name the commit");
     let base = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut mods = files(&base, "defaults/mods");
-    mods.extend(SHARED_WITH_ITEM.map(|file| include(&format!("item/{file}"), &format!("defaults/mods/inbox/{file}"))));
+    mods.extend(shared_files());
     embed(&mods, "DEFAULT_MODS", "default_mods.rs");
     embed(&files(&base, "defaults/icons"), "DEFAULT_ICONS", "default_icons.rs");
     embed(&files(&base, "defaults/frame"), "FRAME_MODS", "frame_mods.rs");

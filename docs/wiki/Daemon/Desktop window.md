@@ -94,7 +94,7 @@ What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/
 | `daemon()` | `polling`: `polling`, `paused`, or `stopped`. `stopping` and `stopped`: how many agents were asked to stop and are still on their step, and how many of them rest now. `change`: the last change from `setDaemon`, while it can be undone |
 | `inbox()` | `threads`: the open threads in ranked order, without scores or reasons. `pinned` and `dismissed_at` say what the operator did with each |
 | `thread(id)` | `thread`: one thread, open or not, with its replies, attachments, and spec text |
-| `work()` | `issues`: the queue and what is in progress in every polled project, each with its step and [[Work state|conditions]] |
+| `work()` | `issues`: the queue and what is in progress in every polled project, each with its step, its [[Work state|conditions]], and the labels of its tracker |
 | `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, history, and the steps it moved to |
 | `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
 | `mergedPullRequests(count)` | `pull_requests`: the last `count` pull requests that the daemon saw merge, the newest first |
@@ -112,6 +112,23 @@ A copy of a mod in a pane reads for its space, so in a space on another machine 
 The shipped `undo` mod draws a bar for each reply, answer, or dismissal, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
 
 `setFloatClearance({ right, bottom })` keeps the undo bar off a page's own controls. While the pane of the calling copy is on screen, a frameless block that floats at the bottom is centered over the rest of that pane.
+
+## Home page
+
+The `home` mod in `ui/defaults/mods/home` shows the session of the aeon, the queue, and the first item of the Inbox. The session and the banner are on the left. The queue is on the right, with the Inbox item below it. When nothing waits for the operator, the queue takes the whole right side. A page of 608 px or narrower is one column without the banner, with the Inbox item above the queue.
+
+- **Aeon.** The page draws the live terminal of this computer that is labelled `egregore.role=aeon`. Without one, it says how to start an aeon.
+- **Queue.** The tabs are **All**, **Needs you**, **Queued**, **Running**, **In review**, and **Merged**. **All** leaves out merged issues. **Find** matches the title, the project, the key, and the labels.
+- **Order.** **Active first** puts the issues that wait for the operator on top, then those at a later step. **Priority** is the order in which egregore takes the issues. The others are **Newest** and **Oldest**.
+- **Row.** Each row shows the first [[Work state|condition]] of the issue. It is red only when it waits on the operator. When a thread asks about the issue, the red text opens that thread in the Inbox. A click on the title shows the steps and every condition.
+- **Project.** The menu beside **Queue** limits the queue and the graph to one project. It does not limit the Inbox item.
+- **Graph.** The page draws the issues of the queue and what blocks them, from `graph()` of each project. A dashed box is a blocker that `work()` does not list. An arrow is left out when a longer path implies it. `blockers.js` places the boxes, because each project's graph has places of its own.
+- **Inbox item.** It is the first listed thread with an open attachment, and it is answered here as in the Inbox. Refusing a spec opens the Inbox with the field for the reason.
+- **What stays.** The tab, the order, the project, the text in **Find**, and the **View** panel's choices are kept over a restart.
+
+To replace the page, clone it with `mod.clone` or write a mod whose page is named Home, as for [[#The Config page]].
+
+`openThread(id, { refuse })` in `inbox/item.js` opens the Inbox at a thread. It sets the shared value `inbox.open`, which the Inbox follows once for each new `at`. A thread that the Inbox does not list changes nothing.
 
 ## Inbox page
 
@@ -131,7 +148,7 @@ Held pull requests and issues that need detail are not threads, so the page does
 
 ## The page of one issue
 
-The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step, its conditions, what waits for the operator, its spec, the session of its agent, and its history. The search and the issue numbers in the Inbox open it with `page.open`. It is unlisted, and it has one tab, which changes to the next issue that is opened.
+The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step, its conditions, what waits for the operator, its spec, the session of its agent, and its history. The search and the issue numbers on Home and in the Inbox open it with `page.open`. It is unlisted, and it has one tab, which changes to the next issue that is opened.
 
 - **Tabs.** **Question** has the threads about the issue, one at a time. **Review** has why review triage or the lints hold the pull request, with a link to the forge and no diff. **Session** is the live terminal of the agent that fits the step. **Spec** has the latest revision, and Approve and Refuse while it waits for the operator.
 - **Which tab shows.** What waits for the operator shows first. A tab that the operator picks stays until the issue moves to another step or another thread waits first.
@@ -140,7 +157,13 @@ The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step,
 - **History.** Each visit to a step has a heading with how long it took. `history.js` turns the changes in the ledger into sentences, and leaves out those that only egregore needs. A change it does not know shows its field and value. The ledger records only the rulings on a spec that `egregore spec review` gives. The operator's verdict on the board comes from the `ruling` of the latest spec, so one on an earlier revision is missing.
 - **After the merge.** Once `work()` no longer lists the issue, the page keeps the last state it read, without the conditions and the live session.
 
-A mod can only import from its own folder, so `ui/build.rs` embeds the files that draw and answer threads in both `inbox/` and `item/`. Their source is in `inbox/`.
+A mod can only import from its own folder, so `ui/build.rs` embeds the files that several pages share in the folder of each. `SHARED_FILES` lists them:
+
+| Source | Copied to | Files |
+|---|---|---|
+| `inbox/` | `item/`, `home/` | `answering.js`, `item.js`, `items.js` |
+| `item/` | `home/` | `drawing.js`, `work.js` |
+| `sheet-pane/` | `home/` | `banner.js` |
 
 `Terminal` only registers what it draws, in `ui/src/mods/embedded_terminals.rs`. The window attaches and detaches the terminals after the draw. The same terminal can be in a tab and on the page at once.
 
