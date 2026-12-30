@@ -14,18 +14,11 @@ use crate::rounds::run_rounds;
 /// How often the running daemon reads the memory pressure of the scopes.
 const ROUND_INTERVAL: Duration = Duration::from_secs(5);
 
-const MICROS_PER_SEC: u64 = 1_000_000;
+/// How long a scope that matched no terminal waits before the watcher looks again. A list can miss a terminal that is just
+/// starting, but each list runs `hc`, on a machine that is short of memory.
+const LOOK_UP_AGAIN_SECS: u64 = 60;
 
-/// The agent in a scope.
-#[derive(Debug)]
-enum Holder {
-    /// Not looked up yet, because nothing held the scope back so far.
-    Unknown,
-    /// No live terminal matches the scope.
-    NoTerminal,
-    /// The agent in the terminal of this name.
-    Terminal(String),
-}
+const MICROS_PER_SEC: u64 = 1_000_000;
 
 /// What the watcher knows of one running scope.
 #[derive(Debug)]
@@ -33,12 +26,14 @@ struct Scope {
     total_micros: u64,
     read_at: u64,
     spans: Vec<PressureSpan>,
-    holder: Holder,
+    /// The terminal whose agent runs in the scope, once it is found.
+    terminal: Option<String>,
+    looked_up_at: Option<u64>,
 }
 
 impl Scope {
     const fn first_read(total_micros: u64, now: u64) -> Self {
-        Self { total_micros, read_at: now, spans: Vec::new(), holder: Holder::Unknown }
+        Self { total_micros, read_at: now, spans: Vec::new(), terminal: None, looked_up_at: None }
     }
 
     /// Takes the next reading, and adds the time since the last one as a span when the kernel held the scope back for
@@ -61,8 +56,10 @@ impl Scope {
         }
     }
 
-    const fn needs_holder(&self) -> bool {
-        matches!(self.holder, Holder::Unknown) && !self.spans.is_empty()
+    /// Returns whether to look up the scope's terminal at `now`. A scope that was never held back needs none.
+    fn needs_terminal(&self, now: u64) -> bool {
+        let due = self.looked_up_at.is_none_or(|at| now.saturating_sub(at) >= LOOK_UP_AGAIN_SECS);
+        self.terminal.is_none() && !self.spans.is_empty() && due
     }
 }
 
@@ -112,20 +109,20 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryPressureWatcher<'a, L, G> {
                 .and_modify(|scope| scope.read(total_micros, now))
                 .or_insert_with(|| Scope::first_read(total_micros, now));
         }
-        self.look_up_holders()?;
+        self.look_up_terminals(now)?;
         self.state.set_memory_pressure(self.pressure())
     }
 
-    /// Looks up the agent of each scope that got its first span. The unit name does not give the terminal's name back,
-    /// because it replaces some characters.
-    fn look_up_holders(&mut self) -> Result<()> {
-        if !self.scopes.values().any(Scope::needs_holder) {
+    /// Looks up the terminal of each scope that needs one. The unit name does not give the terminal's name back, because
+    /// it replaces some characters.
+    fn look_up_terminals(&mut self, now: u64) -> Result<()> {
+        if !self.scopes.values().any(|scope| scope.needs_terminal(now)) {
             return Ok(());
         }
         let terminals = self.launcher.list_terminals()?;
-        for (unit, scope) in self.scopes.iter_mut().filter(|(_, scope)| scope.needs_holder()) {
-            scope.holder =
-                terminal_in(unit, &terminals).map_or(Holder::NoTerminal, |(name, _)| Holder::Terminal(name.to_owned()));
+        for (unit, scope) in self.scopes.iter_mut().filter(|(_, scope)| scope.needs_terminal(now)) {
+            scope.terminal = terminal_in(unit, &terminals).map(|(name, _)| name.to_owned());
+            scope.looked_up_at = Some(now);
         }
         Ok(())
     }
@@ -133,8 +130,8 @@ impl<'a, L: HarnessLauncher, G: StructuredLog> MemoryPressureWatcher<'a, L, G> {
     fn pressure(&self) -> BTreeMap<String, Vec<PressureSpan>> {
         let mut pressure: BTreeMap<String, Vec<PressureSpan>> = BTreeMap::new();
         for scope in self.scopes.values() {
-            if let Holder::Terminal(name) = &scope.holder {
-                pressure.entry(name.clone()).or_default().extend(&scope.spans);
+            if let Some(terminal) = &scope.terminal {
+                pressure.entry(terminal.clone()).or_default().extend(&scope.spans);
             }
         }
         pressure

@@ -73,14 +73,17 @@ pub fn sources(transcript: &Path, session_id: &str) -> Vec<TranscriptSource> {
     out
 }
 
-/// Lists the transcript of each subagent of the session at `transcript`, including the agents of a workflow, which
-/// [`sources`] leaves out.
-pub(super) fn subagent_transcripts(transcript: &Path, session_id: &str) -> io::Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    if let Some(project) = transcript.parent() {
-        add_jsonl_files(&project.join(session_id).join("subagents"), &mut files)?;
-    }
-    Ok(files)
+/// Adds the transcript of each subagent of the session at `transcript` to `paths`, including the agents of a workflow,
+/// which [`sources`] leaves out.
+pub(super) fn add_subagent_transcripts(
+    transcript: &Path,
+    session_id: &str,
+    paths: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    let Some(project) = transcript.parent() else {
+        return Ok(());
+    };
+    add_jsonl_files(&project.join(session_id).join("subagents"), paths)
 }
 
 /// Adds each `.jsonl` file below `dir` to `files`, at any depth, since the agents of a workflow write to
