@@ -91,7 +91,7 @@ The **Archons** page lists the aeon, the archons of this computer, and those of 
 
 The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the Config page, which `ui/build.rs` copies into it. A mod of your own whose page is named Archons opens in its place.
 
-## Setup
+### Setup
 
 **Setup**, at the bottom of a project's list of pages, opens a panel that asks about the settings the project does not have, one question at a time. It covers the tracker, the queue filter, the priorities, the spec stage, merging, and where snags go. A setting that the project's file, Global, or the draft has is not asked about. egregore's own defaults do not count as set.
 
