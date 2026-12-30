@@ -1009,6 +1009,15 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         Ok(())
     }
 
+    async fn remove_reminder(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveReminderParams,
+        _results: dc::feed_viewer::RemoveReminderResults,
+    ) -> capnp::Result<()> {
+        self.handle.remove_reminder(read_thread_id(params.get()?.get_thread_id()?)?).await?;
+        Ok(())
+    }
+
     async fn record_engagement(
         self: Rc<Self>,
         params: dc::feed_viewer::RecordEngagementParams,

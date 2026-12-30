@@ -174,7 +174,14 @@ pub struct BoardThreadDetail {
 pub enum BoardReaction {
     Upvote,
     Dismiss,
-    Snooze,
+}
+
+/// When the operator wants a thread back in the feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardRemindWhen {
+    InAnHour,
+    TomorrowMorning,
+    WhenSomethingChanges,
 }
 
 /// Attention event kind emitted by `Panel::Board`.
@@ -187,7 +194,7 @@ pub enum EngagementEventKind {
     ReplySent,
     ReactionSet,
     ThreadDismissed,
-    ThreadSnoozed,
+    ReminderSet,
 }
 
 /// Single engagement event buffered or sent immediately via `FeedViewer::record_engagement`.

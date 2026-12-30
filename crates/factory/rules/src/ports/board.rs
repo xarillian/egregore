@@ -82,6 +82,19 @@ pub struct LintHold {
     pub report: Option<String>,
 }
 
+/// A request to the operator that work waits on, by what names its board thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockingRequest {
+    /// A question, by its ID, such as `q-3`.
+    Question(String),
+    /// A request to change files, or to say whether an issue starts, by its thread, such as `thr-7`.
+    Thread(String),
+    /// The spec of `issue`.
+    Spec { repo: RepoId, issue: IssueId },
+    /// The lints that hold `pull_request`.
+    LintHold { repo: RepoId, pull_request: u64 },
+}
+
 /// Issue that issue triage neither starts nor sends back by itself, put to the operator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueQuestion {
@@ -170,6 +183,14 @@ pub trait BoardStore: Send + Sync {
     ///
     /// Returns database errors, or a validation error when the repository gives no valid board name.
     fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<HoldPost>;
+
+    /// Records that `requests` are the ones work waits on, as read at `read_at` (Unix epoch seconds). A thread posted
+    /// at `read_at` or later keeps what was recorded of it, and a request without an open thread counts for nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    fn record_blocking_requests(&self, requests: &[BlockingRequest], read_at: u64) -> Result<()>;
 
     /// Asks the operator on the repository's board whether to start an issue, and returns the thread.
     ///
