@@ -6,11 +6,13 @@ use std::sync::Mutex;
 
 use egregore_factory_rules::config::LintResult;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{BoardStore, HeadCi, HoldPost, Letter, LintHold, Mention, OpenRequest};
+use egregore_factory_rules::ports::{
+    BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, Mention, OpenIssueQuestion, OpenRequest,
+};
 use egregore_factory_rules::triage::lints::{LintVerdict, lint_report};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 
-use crate::world::{Factory, TestResult};
+use crate::world::{Factory, TestResult, open_for_review_under};
 
 const MANIFEST: &str =
     "[ci]\nmax_repair_attempts = 1\nrepair_delay_minutes = 0\n[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n";
@@ -35,19 +37,6 @@ fn two_failed_lints() -> String {
 /// Opens a factory whose agent on #42 has opened pull request 7 with passing CI, and returns the agent's name.
 fn open_for_review() -> TestResult<(Factory, String)> {
     open_for_review_under(MANIFEST)
-}
-
-/// Opens as [`open_for_review`] does, with the daemon holding `manifest` for `acme/app`.
-fn open_for_review_under(manifest: &str) -> TestResult<(Factory, String)> {
-    let factory = Factory::new("", manifest)?;
-    factory.app.file(42, "Load the manifest");
-    factory.pass(1_000)?;
-    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
-    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
-    factory.app.open_pull_request(7, 42);
-    factory.app.mark_all(&fingerprint.marker());
-    factory.app.forge.finish_ci(&HeadCi::Passed);
-    Ok((factory, agent))
 }
 
 fn triage_passed(factory: &Factory) {
@@ -91,6 +80,22 @@ impl BoardStore for HoldBoard {
     fn post_lint_hold(&self, hold: &LintHold, _: u64) -> Result<HoldPost> {
         self.0.lock().map_err(|err| Error::Database(err.to_string()))?.push(hold.clone());
         Ok(HoldPost::Posted)
+    }
+
+    fn ask_about_issue(&self, _: &IssueQuestion, _: u64) -> Result<String> {
+        Ok("thr-1".to_owned())
+    }
+
+    fn open_issue_questions(&self) -> Result<Vec<OpenIssueQuestion>> {
+        Ok(Vec::new())
+    }
+
+    fn issue_answer(&self, _: &str) -> Result<IssueAnswer> {
+        Ok(IssueAnswer::Withdrawn)
+    }
+
+    fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
     }
 }
 

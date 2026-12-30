@@ -48,7 +48,7 @@ export interface ConfigRule {
     question: string;
     /** `passes`: whether the answer lets the work go on. */
     answers: { name: string; text: string; passes: boolean }[];
-    /** What else the file sets, such as `min_probability`, `enabled`, `files` and `thresholds`. */
+    /** What else the file sets, such as `enabled`, `files` and `thresholds`. */
     options: Record<string, unknown>;
   } | null;
 }

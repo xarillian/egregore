@@ -38,7 +38,7 @@ use egregore_factory_rules::ports::{
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
 use egregore_factory_rules::triage::lints::{is_lint_failure, is_lint_hold, report_on_head, trusted_reports};
-use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
+use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE, is_sent_back};
 
 use super::{DaemonDeps, ProjectHandle};
 use crate::claim::claim_episode;
@@ -317,6 +317,10 @@ fn triage_statuses(
 ) -> Result<BTreeMap<u64, CommitStatus>> {
     let mut statuses = BTreeMap::new();
     for pr in open_prs {
+        // CI repair hands over a verdict that sends the change back.
+        if pr.review_triage.as_ref().is_some_and(is_sent_back) {
+            continue;
+        }
         let heard =
             pr.review_triage.is_some() && view.handed_over_verdict(&project.repo, pr) == pr.review_triage.as_ref();
         if heard || !matches!(view.pr_agent(&project.repo, pr), ImplementingAgent::Ready(_)) {
@@ -874,6 +878,8 @@ fn load_ledger_snapshot(
         cooling_models: cooldowns.models,
         memory_limit_since: deps.check(None, "read memory limit", deps.runtime_state.memory_limit_since())?,
         ci_repair_attempts: pull_requests.ci_repair_attempts,
+        sent_back_heads: pull_requests.sent_back_heads,
+        issue_questions: deps.check(None, "read issue questions", deps.board.open_issue_questions())?,
         claim_episodes: issues.claim_episodes,
         awaiting_handover: issues.spec_stage.awaiting_handover,
         handled_comments: handled_comments(deps, snapshot)?,
@@ -1029,6 +1035,7 @@ fn handled_comments(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<B
 #[derive(Default)]
 struct PullRequestLedger {
     ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
+    sent_back_heads: BTreeMap<(RepoId, u64), BTreeSet<String>>,
     conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
     failed_judgements: BTreeMap<(RepoId, u64, String), FailedJudgement>,
     returns: BTreeMap<(RepoId, u64), u64>,
@@ -1064,6 +1071,12 @@ impl PullRequestLedger {
             let attempts = deps.ledger.ci_repair_attempts(repo, pr.number, &pr.head_sha);
             self.ci_repair_attempts.insert(head.clone(), deps.check(Some(repo), "read CI repair attempts", attempts)?);
         }
+        if pr.review_triage.as_ref().is_some_and(is_sent_back) {
+            let taken = deps.ledger.applied_effects(EffectKind::SendBack, &pr_subject(repo, pr.number));
+            let taken = deps.check(Some(repo), "read send-backs", taken)?;
+            let heads = taken.into_iter().map(|effect| effect.event).collect();
+            self.sent_back_heads.insert((repo.clone(), pr.number), heads);
+        }
         if conflicts_with_default_branch(pr, &project.default_branch) {
             let attempts =
                 deps.ledger.count_effects(EffectKind::Conflict, &conflict_subject(repo, pr.number, &pr.head_sha));
@@ -1072,9 +1085,7 @@ impl PullRequestLedger {
         }
         if project.review_runs == ReviewRuns::Daemon {
             let key = failed_judgement_key(repo, pr.number, &pr.head_sha);
-            let judged =
-                deps.check(Some(repo), "read judgements", deps.ledger.applied_effects(key.kind, &key.subject))?;
-            let failed = judged.into_iter().find(|effect| effect.event == key.event);
+            let failed = deps.check(Some(repo), "read judgements", deps.ledger.applied_effect(&key))?;
             let failed = failed.map(|effect| FailedJudgement { failed_at: effect.applied_at, reason: effect.detail });
             self.failed_judgements.extend(failed.map(|failure| (head.clone(), failure)));
         }

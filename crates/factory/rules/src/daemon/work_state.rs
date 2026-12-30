@@ -25,7 +25,7 @@ use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents};
 use crate::daemon::merge_queue::{MergeHold, merge_holds, queue_hold};
 use crate::daemon::reconciler::{
     DenialRoute, aeon_to_ask, ci_repair, denial, denial_route, forecast_dispatch, handover_fingerprint, is_triage_due,
-    judgement_due, pickup_hold, review_hold, unheard_verdict,
+    judgement_due, pickup_hold, review_hold, sent_back, unheard_verdict,
 };
 use crate::daemon::repair_fingerprint::{may_be_repaired, unmarked_issue_fingerprint};
 use crate::daemon::roles::Role;
@@ -431,7 +431,7 @@ impl<'p, 'w> Pass<'p, 'w> {
             waits.extend(lints_condition(world, project, pr).map(Wait::Now));
         }
         waits.extend(repair_due.map(|due| {
-            due.map_or_else(Wait::Now, |due| repair(due.fingerprint.as_fingerprint(), Condition::FixingCi))
+            due.map_or_else(Wait::Now, |due| repair(due.fingerprint.as_fingerprint(), due.cause.working()))
         }));
         waits.extend(conflict_repair(world, project, pr).map(|due| {
             due.map_or_else(Wait::Now, |due| repair(due.fingerprint.as_fingerprint(), Condition::ResolvingConflict))
@@ -631,7 +631,7 @@ fn passed_waits(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequ
         .into_iter()
         .filter_map(|hold| match hold {
             MergeHold::Base => Some(Condition::StackedOn { base: pr.base_ref.clone() }),
-            MergeHold::ReviewTriage => Some(review_triage_condition(world, project, pr)),
+            MergeHold::ReviewTriage => review_triage_condition(world, project, pr),
             MergeHold::Lints => lints_condition(world, project, pr),
             MergeHold::UnresolvedThreads => Some(Condition::AnsweringReview),
             MergeHold::Mergeability => (pr.mergeable == Mergeability::Blocked).then_some(Condition::MergeBlocked),
@@ -652,13 +652,17 @@ fn lints_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullR
     }
 }
 
-fn review_triage_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Condition {
+/// Returns what `pr` waits for from review triage, or `None` when CI repair takes the change that it sent back.
+fn review_triage_condition(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Option<Condition> {
+    if sent_back(world, project, pr).is_some() {
+        return None;
+    }
     let ruled = pr.review_triage.as_ref().filter(|verdict| {
         verdict.state != "pending" && verdict.is_trusted_triage_status(project.forge, &project.maintainer)
     });
-    match ruled {
+    Some(match ruled {
         None => Condition::ReviewTriage,
         Some(_) if world.awaits_reapproval(&project.repo, pr) => Condition::AwaitsReapproval,
         Some(verdict) => Condition::HeldByReviewTriage { reason: verdict.description.clone() },
-    }
+    })
 }

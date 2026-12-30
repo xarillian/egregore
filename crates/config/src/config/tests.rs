@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::{
     AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_LINEAR_CLAIMED_STATE, DEFAULT_LINEAR_CLOSED_STATE,
     DEFAULT_LINEAR_NOT_READY_STATE, DEFAULT_LINEAR_READY_STATE, DEFAULT_LINEAR_TRIAGE_STATE, DEFAULT_SIZE_EXCLUDE,
-    DEFAULT_SPEC_DIR, ForgeKind, LintFallback, LintResult, LintRun, LintThreshold, LintThresholds, ManifestDefaults,
-    MergeMethod, ProbabilityFloor, ProjectConfig, ReviewRuns, SnagTarget, SpecApproval, SpecConfig, TrackerKind,
+    DEFAULT_SPEC_DIR, ForgeKind, IssueResult, LintFallback, LintResult, LintRun, LintThresholds, ManifestDefaults,
+    MergeMethod, ProjectConfig, ReviewResult, ReviewRuns, SnagTarget, SpecApproval, SpecConfig, Threshold, TrackerKind,
 };
 use crate::error::Error;
 use crate::labels::Priority;
@@ -189,7 +189,7 @@ samples = 5
 
 [review]
 max_diff_lines = 400
-min_probability = 0.85
+thresholds = [{ at_least = 0.85, result = "pass" }, { at_least = 0.5, result = "fix" }, { at_least = 0, result = "hold" }]
 auto_merge = "squash"
 
 [worktree]
@@ -206,7 +206,8 @@ shared_target_dir = false
     assert_eq!(config.classifier.backend, ClassifierBackendKind::Harness);
     assert_eq!(config.classifier.samples.get(), 5);
     assert_eq!(config.review.max_diff_lines, NonZeroUsize::new(400));
-    assert_eq!(config.review.min_probability.get(), 0.85);
+    let judged = [0.85, 0.5, 0.49].map(|confidence| config.review.thresholds.judge(confidence));
+    assert_eq!(judged, [ReviewResult::Pass, ReviewResult::Fix, ReviewResult::Hold]);
     assert_eq!(config.review.auto_merge, AutoMergeMode::Squash);
     assert!(!config.worktree.shared_target_dir);
 }
@@ -219,7 +220,6 @@ fn defaults_populate_github_and_jev() {
     assert_eq!(config.classifier.backend, ClassifierBackendKind::Jev);
     assert_eq!(config.classifier.model, "jev-1.14.0");
     assert_eq!(config.review.max_diff_lines, NonZeroUsize::new(500));
-    assert_eq!(config.review.min_probability.get(), 0.8);
     assert_eq!(config.review.auto_merge, AutoMergeMode::Off);
     assert!(config.worktree.shared_target_dir);
 }
@@ -250,7 +250,7 @@ fn zero_max_diff_lines_turns_the_size_limit_off() {
 
 #[test]
 fn review_table_without_max_diff_lines_keeps_the_default_limit() {
-    let config = ProjectConfig::parse("[review]\nmin_probability = 0.9").expect("no max_diff_lines");
+    let config = ProjectConfig::parse("[review]\nauto_merge = \"squash\"").expect("no max_diff_lines");
 
     assert_eq!(config.review.max_diff_lines, NonZeroUsize::new(500));
 }
@@ -296,29 +296,64 @@ fn classifier_records_whether_the_manifest_named_a_backend() {
 }
 
 #[test]
-fn rejects_invalid_probabilities_missing_linear_team_and_zero_bounds() {
-    assert!(ProbabilityFloor::new(0.0).is_err());
-    assert!(ProbabilityFloor::new(1.01).is_err());
-    assert!(ProbabilityFloor::new(f64::NAN).is_err());
-    assert!(ProbabilityFloor::new(1.0).is_ok());
-
+fn rejects_a_missing_linear_team_and_zero_bounds() {
     assert!(ProjectConfig::parse("default_branch = \"  \"").is_err());
     assert!(ProjectConfig::parse("[tracker]\nkind = \"linear\"").is_err());
     assert!(ProjectConfig::parse("[classifier]\nsamples = 0").is_err());
-    assert!(ProjectConfig::parse("[review]\nmin_probability = 0.0").is_err());
     assert!(ProjectConfig::parse("review_rules_cmd = []").is_err());
 }
 
 #[test]
-fn lint_thresholds_default_to_passing_at_the_review_floor_and_failing_below_it() {
+fn thresholds_default_to_passing_at_0_8_and_below_it_a_lint_fails_an_issue_fails_and_a_change_is_held() {
     // Setup
-    let config = ProjectConfig::parse("[review]\nmin_probability = 0.6").expect("review only");
+    let config = ProjectConfig::parse("").expect("empty manifest");
 
     // Execute
-    let judged = [0.8, 0.79].map(|confidence| config.lint.thresholds.judge(confidence));
+    let lints = [0.8, 0.79].map(|confidence| config.lint.thresholds.judge(confidence));
+    let issues = [0.8, 0.79].map(|confidence| config.triage.thresholds.judge(confidence));
+    let changes = [0.8, 0.79].map(|confidence| config.review.thresholds.judge(confidence));
 
     // Assert
-    assert_eq!(judged, [LintResult::Pass, LintResult::Fail]);
+    assert_eq!(lints, [LintResult::Pass, LintResult::Fail]);
+    assert_eq!(issues, [IssueResult::Pass, IssueResult::Fail]);
+    assert_eq!(changes, [ReviewResult::Pass, ReviewResult::Hold]);
+}
+
+#[test]
+fn a_confidence_under_the_lowest_passing_one_names_it_as_the_floor_and_any_other_names_none() {
+    // Setup
+    let list = |entries: &[(f64, LintResult)]| {
+        LintThresholds::new(entries.iter().map(|&(at_least, result)| Threshold { at_least, result }).collect())
+            .expect("valid list")
+    };
+    let passes_from_the_top = list(&[(0.8, LintResult::Pass), (0.0, LintResult::Fail)]);
+    let refuses_above_a_pass = list(&[(0.9, LintResult::Hold), (0.5, LintResult::Pass), (0.0, LintResult::Fail)]);
+    let never_passes = list(&[(0.0, LintResult::Warn)]);
+
+    // Execute
+    let floors = [0.79, 0.8, 0.95].map(|confidence| passes_from_the_top.unmet_floor(confidence));
+    let refused = [0.49, 0.95].map(|confidence| refuses_above_a_pass.unmet_floor(confidence));
+
+    // Assert
+    assert_eq!(floors, [Some(0.8), None, None]);
+    assert_eq!(refused, [Some(0.5), None]);
+    assert_eq!(never_passes.unmet_floor(0.3), None);
+}
+
+#[test]
+fn issue_triage_reads_its_own_thresholds_and_not_those_of_review_triage() {
+    // Setup
+    let review = "[review]\nthresholds = [{ at_least = 0, result = \"fix\" }]\n";
+    let triage = "[triage]\nthresholds = [{ at_least = 0.6, result = \"ask\" }, { at_least = 0, result = \"fail\" }]\n";
+
+    // Execute
+    let review_only = ProjectConfig::parse(review).expect("review only");
+    let both = ProjectConfig::parse(&format!("{review}{triage}")).expect("both tables");
+
+    // Assert
+    assert_eq!([0.8, 0.6].map(|c| review_only.triage.thresholds.judge(c)), [IssueResult::Pass, IssueResult::Fail]);
+    assert_eq!([0.8, 0.59].map(|c| both.triage.thresholds.judge(c)), [IssueResult::Ask, IssueResult::Fail]);
+    assert_eq!(both.review.thresholds.judge(1.0), ReviewResult::Fix);
 }
 
 #[test]
@@ -373,10 +408,12 @@ fn threshold_lists_that_leave_a_confidence_without_one_result_are_refused() {
     ];
 
     for (entries, problem) in refused {
-        let manifest = format!("[lint]\nthresholds = [{}]", entries.join(", "));
-        let message = ProjectConfig::parse(&manifest).expect_err(&manifest).to_string();
+        for table in ["lint", "triage", "review"] {
+            let manifest = format!("[{table}]\nthresholds = [{}]", entries.join(", "));
+            let message = ProjectConfig::parse(&manifest).expect_err(&manifest).to_string();
 
-        assert!(message.contains(problem), "{manifest}: {message}");
+            assert!(message.contains(problem), "{manifest}: {message}");
+        }
     }
     assert!(ProjectConfig::parse("[lint]\nfloor = 0.9").is_err());
 }
@@ -401,11 +438,11 @@ proptest::proptest! {
         // Setup
         above.insert(0);
         let result = |index: usize| [LintResult::Pass, LintResult::Warn, LintResult::Hold, LintResult::Fail][results[index]];
-        let listed: Vec<LintThreshold> = above
+        let listed: Vec<Threshold<LintResult>> = above
             .iter()
             .rev()
             .enumerate()
-            .map(|(index, permille)| LintThreshold { at_least: f64::from(*permille) / 1000.0, result: result(index) })
+            .map(|(index, permille)| Threshold { at_least: f64::from(*permille) / 1000.0, result: result(index) })
             .collect();
         let reached: Vec<LintResult> = listed.iter().filter(|t| confidence >= t.at_least).map(|t| t.result).collect();
 

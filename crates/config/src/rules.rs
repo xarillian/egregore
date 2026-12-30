@@ -9,7 +9,10 @@ use egregore_contracts::guardrails::covers;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::config::{ClassifierBackendKind, LintThresholds, ProbabilityFloor, ProjectConfig};
+use crate::config::{
+    ClassifierBackendKind, IssueResult, IssueThresholds, LintResult, LintThresholds, ProjectConfig, ReviewResult,
+    ReviewThresholds, ThresholdResult, Thresholds,
+};
 use crate::error::{Error, Result};
 
 pub use edit::with_rule_value;
@@ -90,9 +93,9 @@ pub struct IssueClassifier {
     pub instructions: String,
     pub criteria: BTreeMap<String, String>,
     pub starts_on: Vec<String>,
-    /// Replaces the project's `[review].min_probability` for this classifier alone.
+    /// Replaces the project's `[triage] thresholds` for this classifier alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_probability: Option<ProbabilityFloor>,
+    pub thresholds: Option<IssueThresholds>,
 }
 
 impl IssueClassifier {
@@ -100,8 +103,10 @@ impl IssueClassifier {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Classifier`] if the YAML is invalid, a text is empty, or a passing answer is not a criterion.
+    /// Returns [`Error::Classifier`] if the YAML is invalid, a text is empty, a passing answer is not a criterion, or the
+    /// file sets `min_probability`.
     pub fn parse(name: &str, raw: &str) -> Result<Self> {
+        refuse_min_probability::<IssueResult>(name, raw)?;
         let parsed: Self = serde_yaml_ng::from_str(raw)
             .map_err(|err| Error::Classifier(format!("invalid issue classifier `{name}`: {err}")))?;
         validate_classifier(name, &parsed.instructions, &parsed.criteria, &parsed.starts_on, "starts_on")?;
@@ -109,13 +114,28 @@ impl IssueClassifier {
     }
 }
 
-/// Pull request review classifier loaded from `.agents/classifiers/review/*.yml`, and the rubric of a lint in
-/// `.agents/lints/*.yml`.
+/// What a decision model is asked about a change, by a review classifier or a lint.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct ReviewClassifier {
+pub struct Rubric {
     pub instructions: String,
     pub criteria: BTreeMap<String, String>,
     pub merges_on: Vec<String>,
+}
+
+impl Rubric {
+    fn validate(&self, name: &str) -> Result<()> {
+        validate_classifier(name, &self.instructions, &self.criteria, &self.merges_on, "merges_on")
+    }
+}
+
+/// Pull request review classifier loaded from `.agents/classifiers/review/*.yml`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ReviewClassifier {
+    #[serde(flatten)]
+    pub rubric: Rubric,
+    /// Replaces the project's `[review] thresholds` for this classifier alone.
+    #[serde(default)]
+    pub thresholds: Option<ReviewThresholds>,
 }
 
 impl ReviewClassifier {
@@ -123,16 +143,14 @@ impl ReviewClassifier {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Classifier`] if the YAML is invalid, a text is empty, or a passing answer is not a criterion.
+    /// Returns [`Error::Classifier`] if the YAML is invalid, a text is empty, a passing answer is not a criterion, or the
+    /// file sets `min_probability`.
     pub fn parse(name: &str, raw: &str) -> Result<Self> {
+        refuse_min_probability::<ReviewResult>(name, raw)?;
         let parsed: Self = serde_yaml_ng::from_str(raw)
             .map_err(|err| Error::Classifier(format!("invalid review classifier `{name}`: {err}")))?;
-        parsed.validate(name)?;
+        parsed.rubric.validate(name)?;
         Ok(parsed)
-    }
-
-    fn validate(&self, name: &str) -> Result<()> {
-        validate_classifier(name, &self.instructions, &self.criteria, &self.merges_on, "merges_on")
     }
 }
 
@@ -140,7 +158,7 @@ impl ReviewClassifier {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Lint {
     #[serde(flatten)]
-    pub rubric: ReviewClassifier,
+    pub rubric: Rubric,
     /// Whether the lint runs at all.
     #[serde(default = "lint_enabled")]
     enabled: bool,
@@ -157,8 +175,10 @@ impl Lint {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Classifier`] if the YAML is invalid, a text is empty, or a passing answer is not a criterion.
+    /// Returns [`Error::Classifier`] if the YAML is invalid, a text is empty, a passing answer is not a criterion, or the
+    /// file sets `min_probability`.
     pub fn parse(name: &str, raw: &str) -> Result<Self> {
+        refuse_min_probability::<LintResult>(name, raw)?;
         let lint: Self =
             serde_yaml_ng::from_str(raw).map_err(|err| Error::Classifier(format!("invalid lint `{name}`: {err}")))?;
         lint.rubric.validate(name)?;
@@ -180,6 +200,20 @@ impl Lint {
 
 const fn lint_enabled() -> bool {
     true
+}
+
+/// Refuses the rule file `raw` if it still sets `min_probability`, which a parse would otherwise ignore in favour of the
+/// project's thresholds.
+fn refuse_min_probability<R: ThresholdResult + Serialize>(name: &str, raw: &str) -> Result<()> {
+    // Leave a file that is not a YAML mapping to the typed parse, whose error says what is wrong with it.
+    if !mapping(raw).is_ok_and(|rule| rule.contains_key("min_probability")) {
+        return Ok(());
+    }
+    let example = serde_json::to_string(&Thresholds::<R>::default())
+        .map_err(|err| Error::Classifier(format!("cannot write example thresholds: {err}")))?;
+    Err(Error::Classifier(format!(
+        "`{name}` sets min_probability, which egregore no longer reads: write `thresholds: {example}` instead"
+    )))
 }
 
 fn validate_classifier(
@@ -221,7 +255,7 @@ pub struct RuleAnswer {
 pub struct RuleText {
     pub question: String,
     pub answers: Vec<RuleAnswer>,
-    /// The keys that a file may leave out, such as `min_probability` or `thresholds`, as the file writes them.
+    /// The keys that a file may leave out, such as `files` or `thresholds`, as the file writes them.
     pub options: BTreeMap<String, serde_json::Value>,
 }
 
@@ -244,7 +278,7 @@ impl RuleText {
             .flatten()
             .map(|(name, text)| RuleAnswer { name: string(name), text: string(text), passes: passes(name) })
             .collect();
-        let options = ["min_probability", "enabled", "files", "thresholds"]
+        let options = ["enabled", "files", "thresholds"]
             .into_iter()
             .filter_map(|key| Some((key.to_owned(), serde_json::to_value(file.get(key)?).ok()?)))
             .collect();

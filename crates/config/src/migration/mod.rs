@@ -1,5 +1,5 @@
 //! Keys removed from or reshaped in the machine config and the project manifest. Each one has the error that loading
-//! reports and the rewrite that `egregore config migrate` applies, so no removal ships without its upgrade.
+//! reports, and says whether `egregore config migrate` rewrites it or the maintainer does.
 
 mod aeon;
 mod agents;
@@ -52,6 +52,8 @@ enum Rewrite {
     ToMachine(fn(&mut DocumentMut, &mut Vec<agents::MovedPath>) -> Result<Vec<String>>),
     /// Takes keys out of the machine config for every manifest to receive.
     ToManifests(fn(&mut DocumentMut, &mut Vec<settings::MovedSetting>) -> Result<Vec<String>>),
+    /// Leaves the file to the maintainer, whom the load error tells what to write.
+    ByHand,
 }
 
 /// What rewrites took out of one file for the others to receive.
@@ -65,7 +67,7 @@ struct Carried {
 /// `[harnesses.<name>]`, and the handoff keys come last, because their rewrite loads the whole file. Legacy
 /// `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and `[agents.demiurge]` renames before
 /// machine-path extraction so moved paths carry role `aeon`.
-const REMOVALS: [Removal; 31] = [
+const REMOVALS: [Removal; 33] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
@@ -94,6 +96,8 @@ const REMOVALS: [Removal; 31] = [
     archon_budget::ARCHON_WAKES,
     archon_budget::ARCHON_BUDGET,
     manifest::LINT_MIN_PROBABILITY,
+    manifest::REVIEW_MIN_PROBABILITY,
+    manifest::DEFAULT_REVIEW_MIN_PROBABILITY,
     review_passes::MANIFEST_LIST,
     review_passes::MACHINE_LIST,
     handoff_tokens::HANDOFF_TOKENS,
@@ -144,17 +148,24 @@ pub fn listed_project_paths(machine_text: &str) -> Vec<PathBuf> {
     entries.into_iter().filter_map(|entry| entry.get("path")?.as_str()).map(PathBuf::from).collect()
 }
 
-/// Refuses a parsed `file` that still has a removed key or shape, naming its replacement and `egregore config migrate`.
+/// Refuses a parsed `file` that still has a removed key or shape, naming its replacement, and `egregore config migrate`
+/// where that rewrites it.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] for the first removed key or shape that `table` holds.
 pub(crate) fn reject_removed(file: ConfigFile, table: &toml::Table) -> Result<()> {
-    match removals(file).find_map(|removal| Some(((removal.found)(table)?, removal.replacement))) {
+    match removals(file).find_map(|removal| Some(((removal.found)(table)?, removal))) {
         None => Ok(()),
-        Some((old, replacement)) => Err(Error::Config(format!(
-            "egregore no longer reads {old}: {replacement}. Run `egregore config migrate` to rewrite the file"
-        ))),
+        Some((old, Removal { replacement, rewrite, .. })) => {
+            let upgrade = match rewrite {
+                Rewrite::InPlace(_) | Rewrite::ToMachine(_) | Rewrite::ToManifests(_) => {
+                    ". Run `egregore config migrate` to rewrite the file"
+                }
+                Rewrite::ByHand => "",
+            };
+            Err(Error::Config(format!("egregore no longer reads {old}: {replacement}{upgrade}")))
+        }
     }
 }
 
@@ -237,6 +248,7 @@ fn rewrite_one(file: ConfigFile, text: &str, carried: &mut Carried) -> Result<(D
                 Rewrite::InPlace(rewrite) => rewrite(&mut document)?,
                 Rewrite::ToMachine(rewrite) => rewrite(&mut document, &mut carried.paths)?,
                 Rewrite::ToManifests(rewrite) => rewrite(&mut document, &mut carried.settings)?,
+                Rewrite::ByHand => Vec::new(),
             });
         }
     }

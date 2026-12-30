@@ -18,6 +18,8 @@ The command checks that each rewritten file loads before it prints the changes. 
 
 Config loading refuses a removed key. The error names the replacement and ends with "Run `egregore config migrate` to rewrite the file". Until you run the command, `egregore diagnose` fails its `machine-config` or `manifest` check.
 
+The command does not rewrite `[review] min_probability` or `[defaults.review] min_probability`. The error for these keys names `[triage] thresholds` and `[review] thresholds`, and you write the lists yourself (see [[triage review#Thresholds]] and [[triage issue#Thresholds]]).
+
 ## Rewrites
 
 The command applies these rewrites:
