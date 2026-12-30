@@ -9,7 +9,7 @@ Each project owns domain correctness, and Egregore owns delivery orchestration.
 | Owner | Responsibility | Artifacts |
 |---|---|---|
 | Project repository | Domain correctness and safety checks | Test suite (`verify_cmd`), linters, domain static rules (`review_rules_cmd`, `guard_cmd`), `.agents/guardrails`, `.agents/protected`, `.agents/classifiers/`, `.agents/lints/`, `.agents/templates/`, `.agents/egregore.toml` |
-| Egregore | Delivery orchestration and process quality | Issue and review triage runners, Jev client, guardrail enforcement, worktree lifecycle, harness scheduling, PR and commit formatting checks, CI self-repair, snag intake, SQLite ledger, email digest |
+| Egregore | Delivery orchestration and process quality | Issue and review triage runners, Jev client, guardrail enforcement, worktree lifecycle, harness scheduling, PR and commit formatting checks, CI self-repair, snag intake, SQLite ledger |
 
 Keeping domain rules inside each repository ensures any contributor can build and verify the project without Egregore installed. Egregore invokes project checks through `.agents/egregore.toml` rather than hardcoding language rules.
 

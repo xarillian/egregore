@@ -18,7 +18,7 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat,
-    ClosedObservation, DaemonPollingState, DigestSnapshot, FinishedTerminal, IssueId, LedgerStore, OverrideRecord,
+    ClosedObservation, DaemonPollingState, FinishedTerminal, IssueId, LedgerStore, OverrideRecord,
     PullRequestObservation, PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SentBackIssue, SnagInput,
     SnagRecord, StackedBase, StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict,
     TriageVerdictRecord, UsageLimitObservation, WaitObservation,
@@ -1229,18 +1229,6 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn list_recent_snags(&self, _limit: usize) -> Result<Vec<SnagRecord>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn last_digest_cursor(&self) -> Result<Option<String>, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_digest_sent(&self, _sent_at: &str, _cursor_at: &str) -> Result<(), Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn digest_snapshot(&self, _since: Option<&str>) -> Result<DigestSnapshot, Error> {
         Err(unused_ledger_method())
     }
 

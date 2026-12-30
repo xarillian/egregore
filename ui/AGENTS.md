@@ -6,7 +6,40 @@
 
 Herdr and egregore share each machine's `herdr-app` document in herdr-core, which holds the spaces, tabs, and splits. An unmodified Herdr must still parse what egregore writes there.
 
-The mod API (`gpui-kit.d.ts`, `defaults/herdr.d.ts`, and `defaults/egregore.d.ts`) is locked in `api/` and `api/released/`. After adding to it, run `cargo xtask ui api` so the new declarations show up in the diff. A change that breaks existing mods fails `cargo xtask ui mods` until the maintainer agrees and `cargo xtask ui api --bless` records it. Mods still import the module `herdr`, so that mods written for Herdr load here. A function that egregore adds for mods goes in the module `egregore`, never in `herdr`, so that it cannot collide with what Herdr adds there.
+The mod API is `gpui-kit.d.ts`, `defaults/herdr.d.ts`, and `defaults/egregore.d.ts`. Mods still import the module `herdr`, so that mods written for Herdr load here. A function that egregore adds for mods goes in the module `egregore`, never in `herdr`, so that it cannot collide with what Herdr adds there.
+
+### Versions of the mod API
+
+One whole number covers all three files. `apiVersion()` declares it, `MOD_API_VERSION` in `src/mods/api_version.rs` is what the window enforces, and the window supports only that version.
+
+The declarations are locked in `api/`, and the ones of the current version in `api/released/`. The tests hold both to these rules:
+
+- `api/` and `api/released/` match the declarations. After any change to them, run `cargo xtask ui api --bless` (needs Bun).
+- A removed or changed declaration needs the next version. Without it, `cargo xtask ui mods` fails and `--bless` records nothing. Widening a type that a function returns is a break too, such as a new word in `polling`.
+
+No test sees a function that keeps its type and changes its meaning. That needs the next version too. An added or deprecated function does not.
+
+To deprecate a function:
+
+1. Put ``/** @deprecated Use `newName` from "egregore". */`` directly above its `export function` or `export const`. The text starts with "Use" and names the replacement.
+2. Keep the function registered and working.
+3. List it in `defaults/mod-api-changelog.md` under **Deprecated** of the current version.
+
+To raise the version:
+
+1. Change `MOD_API_VERSION`, `apiVersion(): N` in `defaults/egregore.d.ts`, and `api_version` in every `defaults/mods/*/mod.json`.
+2. Remove the functions that were deprecated.
+3. Add a `## Version N` entry at the top of `defaults/mod-api-changelog.md`, with **Removed**, **Changed**, and **Deprecated** lists that name what to use instead.
+4. Update the `api_version` that `defaults/AGENTS.md` and `src/SKILL.md` tell authors to set.
+5. Run `cargo xtask ui api --bless`.
+
+To change a function that the same branch added, restore `api/released/` from the base branch, then run `--bless` again.
+
+Until `epic/agentic-ide` merges into `main`, nobody has version 1 of the module `egregore`. A branch that has to break a function of that module keeps version 1 and says so in its pull request. From the repository root, it runs this command instead of `--bless`, which records the declarations without the check. The exception does not cover `herdr` and `gpui-kit`, so check that the diff of their files in `api/released/` breaks nothing. Remove this paragraph when the epic merges.
+
+```sh
+cargo test --manifest-path ui/Cargo.toml --locked --test api_lock bless_api_baseline -- --ignored
+```
 
 ## What belongs in the app
 

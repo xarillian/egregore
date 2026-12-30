@@ -26,5 +26,5 @@ Agents never merge their own pull requests, whatever their harness. The daemon m
 
 - [[Merge queue]]
 - [[triage review]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]
 - [[Forge and tracker contract]]
