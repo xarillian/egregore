@@ -384,8 +384,13 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
-        let path = format!("{}/pulls?state=closed&sort=updated&direction=desc&per_page=50", self.repo_path());
-        let closed: Vec<RestClosedPr> = self.rest_get(&path)?;
+        let path = format!("{}/pulls?state=closed&sort=updated&direction=desc", self.repo_path());
+        let updated_before = |pr: &RestClosedPr| {
+            pr.updated_at.as_deref().and_then(crate::http::parse_rfc3339_epoch_secs).is_some_and(|at| at < since)
+        };
+        let page_size = crate::http::PAGE_SIZE;
+        let read_page = |paged: &str| self.rest_get(paged);
+        let closed = crate::http::read_pages_until(&path, "per_page", page_size, read_page, updated_before)?;
         Ok(closed
             .into_iter()
             .filter_map(|pr| {
