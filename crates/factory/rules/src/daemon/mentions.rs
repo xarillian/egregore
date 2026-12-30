@@ -14,7 +14,7 @@ use crate::daemon::effect::{EffectKey, EffectKind, issue_subject, pr_subject};
 use crate::daemon::implementing_agent::is_errored;
 use crate::daemon::work_state::{issue_of_agent, issue_of_pull_request};
 use crate::daemon::world::{MentionedIssue, ProjectWorld, REPO_LABEL, WorldSnapshot, WorldView, fingerprint_of};
-use crate::ports::{ArchonWorktree, IssueId, Letter, Mention, OpenPullRequest, RepoId, TerminalInfo};
+use crate::ports::{AgentStage, ArchonWorktree, IssueId, Letter, Mention, OpenPullRequest, RepoId, TerminalInfo};
 
 /// The work a mention names in one project.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,6 +82,8 @@ impl MentionedWork {
 pub enum Unheard {
     /// The next agent on the work gets the reply.
     Waits,
+    /// A spec agent works on the issue's spec, so the implementing agent gets the reply.
+    SpecAgentWorks,
     /// The work is closed, so no agent gets the reply.
     Closed,
 }
@@ -93,7 +95,7 @@ pub enum Reception<'a> {
     /// The archon that owns the branch of the pull request, which reads the reply in its mailbox.
     Archon(&'a ArchonWorktree),
     Unheard(Unheard),
-    /// The tracker has not said whether the issue is closed.
+    /// The tracker has not said whether the project has the issue, or whether it is closed.
     Unread,
 }
 
@@ -125,6 +127,9 @@ impl MentionNotice {
         };
         match self.unheard {
             Unheard::Waits => format!("No agent is working on {work}. The next one gets this reply."),
+            Unheard::SpecAgentWorks => {
+                format!("A spec agent is working on the spec of {work}. The implementing agent gets this reply.")
+            }
             Unheard::Closed => format!("{work} is closed. No agent received this."),
         }
     }
@@ -186,14 +191,20 @@ fn named_mentions<'a>(world: &WorldView<'a>) -> impl Iterator<Item = (&'a Mentio
     world.ledger.mentions.iter().flat_map(|mention| mention.names.iter().map(move |name| (mention, name)))
 }
 
-/// Returns the issues of `project` that the tracker has to look up before a mention of them gets an answer.
+/// Returns the issues of `project` that the tracker has to look up before a mention of them gets an answer or reaches an
+/// agent. A mention with a notice needs no other answer, so its issue counts only while an agent or an archon does the
+/// work in some project.
 #[must_use]
 pub fn issues_to_look_up(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
-    let unanswered = unanswered_mentions(world).filter_map(|(_, work, reception)| match (work, reception) {
-        (MentionedWork::Issue(repo, issue), Reception::Unread) if repo == project.repo => Some(issue),
+    let unread = named_mentions(world).filter_map(|(mention, name)| match resolve(world, mention, name)? {
+        (MentionedWork::Issue(repo, issue), Reception::Unread) if repo == project.repo => {
+            let has_taker =
+                || candidates(world.snapshot, mention, name).iter().any(|(of, work)| taker(world, of, work).is_some());
+            (!has_notice(world, mention, name) || has_taker()).then_some(issue)
+        }
         _ => None,
     });
-    unanswered.collect()
+    unread.collect()
 }
 
 /// Returns the notices for the mentions that no agent took, leaving out those already posted.
@@ -226,47 +237,82 @@ pub fn mentionable_work(world: &WorldView<'_>) -> Vec<MentionedWork> {
 
 /// Returns each unheard mention that names work and has no notice, with what becomes of it.
 fn unanswered_mentions<'a>(world: &WorldView<'a>) -> impl Iterator<Item = (&'a Mention, MentionedWork, Reception<'a>)> {
-    named_mentions(world).filter_map(|(mention, name)| {
-        let posted =
-            |subject: &String| world.ledger.mention_notices.contains(&mention_notice_key(subject, &mention.letter.id));
-        if subjects_of(world.snapshot, mention, name).iter().any(posted) {
-            return None;
-        }
+    let unanswered = named_mentions(world).filter(|(mention, name)| !has_notice(world, mention, name));
+    unanswered.filter_map(|(mention, name)| {
         let (work, reception) = resolve(world, mention, name)?;
         Some((mention, work, reception))
     })
 }
 
+/// Returns whether the thread already has the notice that no agent took `name` in `mention`.
+fn has_notice(world: &WorldView<'_>, mention: &Mention, name: &str) -> bool {
+    let posted =
+        |subject: &String| world.ledger.mention_notices.contains(&mention_notice_key(subject, &mention.letter.id));
+    subjects_of(world.snapshot, mention, name).iter().any(posted)
+}
+
 /// Returns the work `name` stands for in `mention`, and what becomes of the mention. `None` when `name` names no work, or
 /// when a listing that decides the project was not read.
 ///
-/// The project is the first one where a live agent or an archon does that work or where the work is open, starting with
-/// the thread's project. With no such project, it is the first one.
+/// The project is the thread's own when it has the issue, open or closed. Else it is the first one where a live agent or
+/// an archon does that work or where the work is open, starting with the thread's project. With no such project, it is
+/// the first one.
 fn resolve<'a>(world: &WorldView<'a>, mention: &Mention, name: &str) -> Option<(MentionedWork, Reception<'a>)> {
+    let of_thread = thread_project(world.snapshot, mention).map(|project| &project.repo);
     let candidates = candidates(world.snapshot, mention, name);
     for (project, work) in &candidates {
-        if let Some(agent) = live_agent(world, work) {
-            return Some((work.clone(), Reception::Agent(agent)));
-        }
-        if let Some(owned) = owning_archon(world, project, work) {
-            return Some((work.clone(), Reception::Archon(owned)));
-        }
-        if work.is_open(project)? {
-            return Some((work.clone(), Reception::Unheard(Unheard::Waits)));
+        let reception = match taker(world, project, work) {
+            Some(taken) => Some(taken),
+            None if work.is_open(project)? => Some(Reception::Unheard(unheard_while_open(world, work))),
+            None if Some(&project.repo) == of_thread => looked_up_reception(world, project, work),
+            None => None,
+        };
+        if let Some(reception) = reception {
+            return Some((work.clone(), reception));
         }
     }
     let (project, work) = candidates.into_iter().next()?;
     let reception = match &work {
         MentionedWork::PullRequest(..) => Reception::Unheard(Unheard::Closed),
-        MentionedWork::Issue(_, issue) => {
-            match project.mentioned_issues.as_ref().and_then(|looked_up| looked_up.get(issue)) {
-                Some(MentionedIssue::Closed) => Reception::Unheard(Unheard::Closed),
-                Some(MentionedIssue::NotClosed) => Reception::Unheard(Unheard::Waits),
-                None => Reception::Unread,
-            }
+        MentionedWork::Issue(..) => {
+            looked_up_reception(world, project, &work).unwrap_or(Reception::Unheard(Unheard::Waits))
         }
     };
     Some((work, reception))
+}
+
+/// Returns the agent, or else the archon, that does `work` in `project`.
+fn taker<'a>(world: &WorldView<'a>, project: &ProjectWorld, work: &MentionedWork) -> Option<Reception<'a>> {
+    live_agent(world, work).map(Reception::Agent).or_else(|| owning_archon(world, project, work).map(Reception::Archon))
+}
+
+/// Returns what becomes of a mention of `work` that no agent does and that the open listing of `project` leaves out.
+/// `None` when the tracker does not know the issue, and for a pull request, which no tracker is asked about.
+fn looked_up_reception<'a>(
+    world: &WorldView<'a>,
+    project: &ProjectWorld,
+    work: &MentionedWork,
+) -> Option<Reception<'a>> {
+    let MentionedWork::Issue(_, issue) = work else { return None };
+    match project.mentioned_issues.as_ref().and_then(|looked_up| looked_up.get(issue)) {
+        Some(MentionedIssue::Closed) => Some(Reception::Unheard(Unheard::Closed)),
+        Some(MentionedIssue::Open) => Some(Reception::Unheard(unheard_while_open(world, work))),
+        Some(MentionedIssue::Unknown) => None,
+        None => Some(Reception::Unread),
+    }
+}
+
+/// Returns why no agent took a mention of `work`, which is open.
+fn unheard_while_open(world: &WorldView<'_>, work: &MentionedWork) -> Unheard {
+    let MentionedWork::Issue(repo, issue) = work else { return Unheard::Waits };
+    let Some(spec) = world.awaiting_handover(repo, issue) else { return Unheard::Waits };
+    let has_work = |agent: &TerminalInfo| spec.denied_ruling().is_some() || world.is_terminal_busy(agent);
+    let mut spec_agents = world.agents_on(repo, issue, AgentStage::Spec);
+    if spec_agents.any(|agent| !is_errored(agent) && has_work(agent)) {
+        Unheard::SpecAgentWorks
+    } else {
+        Unheard::Waits
+    }
 }
 
 /// Returns the work `name` names in each project, the thread's project first and the others in config order.
@@ -351,6 +397,7 @@ mod tests {
     use std::path::PathBuf;
 
     use proptest::prelude::*;
+    use proptest::sample::select;
 
     use super::{
         MentionedWork, Reception, Unheard, issues_to_look_up, mention_letters, mention_notice_key, mentionable_work,
@@ -362,12 +409,13 @@ mod tests {
     use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
     use crate::daemon::world::{
         FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MentionedIssue, Observed, PassOverlay,
-        REPO_LABEL, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
+        REPO_LABEL, STAGE_LABEL, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, QueuedIssue};
     use crate::fingerprint::Fingerprint;
     use crate::ports::{
-        ArchonWorktree, IssueId, Letter, Mention, OpenPullRequest, RepoId, Stage, TerminalActivity, TerminalInfo,
+        AgentStage, ArchonWorktree, IssueId, Letter, Mention, OpenPullRequest, RepoId, SpecReview, SpecRuling,
+        SpecVerdict, Stage, TerminalActivity, TerminalInfo,
     };
 
     const PROJECTS: [&str; 3] = ["acme/app", "acme/app-web", "acme/other"];
@@ -435,6 +483,7 @@ mod tests {
             Reception::Agent(terminal) => terminal.address.clone(),
             Reception::Archon(owned) => owned.archon.clone(),
             Reception::Unheard(Unheard::Waits) => "waits".to_owned(),
+            Reception::Unheard(Unheard::SpecAgentWorks) => "spec agent works".to_owned(),
             Reception::Unheard(Unheard::Closed) => "closed".to_owned(),
             Reception::Unread => "unread".to_owned(),
         };
@@ -454,12 +503,12 @@ mod tests {
 
     /// Returns a ledger in which the spec of `acme/app#12` waits for its implementing agent.
     fn awaiting_implementation(ledger: LedgerSnapshot) -> LedgerSnapshot {
-        let spec = SubmittedSpec {
-            episode: 1,
-            revision: 1,
-            review: egregore_contracts::SpecReview::WithAeon,
-            delivered: BTreeSet::new(),
-        };
+        with_spec(ledger, SpecReview::WithAeon)
+    }
+
+    /// Returns a ledger in which the submitted spec of `acme/app#12` stands at `review`.
+    fn with_spec(ledger: LedgerSnapshot, review: SpecReview) -> LedgerSnapshot {
+        let spec = SubmittedSpec { episode: 1, revision: 1, review, delivered: BTreeSet::new() };
         let awaiting_handover = BTreeMap::from([((repo("acme/app"), IssueId::GitHub(12)), spec)]);
         LedgerSnapshot { awaiting_handover, ..ledger }
     }
@@ -527,6 +576,64 @@ mod tests {
         ];
         assert_eq!(first, expected);
         assert_eq!(later, expected[1..]);
+    }
+
+    #[test]
+    fn the_notice_of_a_submitted_spec_names_the_spec_agent_only_while_that_agent_has_work_on_it() {
+        // Setup
+        let denied = || {
+            SpecReview::Ruled(SpecRuling {
+                verdict: SpecVerdict::Denied,
+                by: "aeon".to_owned(),
+                reason: "Say which file.".to_owned(),
+                at: 900,
+            })
+        };
+        let spec_agent = |status: &str| {
+            let mut agent = TerminalInfo { status_state: status.to_owned(), ..agent("acme/app", "#12") };
+            agent.labels.insert(STAGE_LABEL.to_owned(), AgentStage::Spec.as_str().to_owned());
+            vec![agent]
+        };
+        let notice = |terminals: Vec<TerminalInfo>, review: SpecReview| {
+            let mut snapshot = world(terminals);
+            snapshot.projects[0].issues = Observed::Fresh(vec![listed("acme/app", IssueId::GitHub(12))]);
+            notice_texts(&snapshot, &with_spec(unheard(&["issue-12"]), review))
+        };
+
+        // Execute
+        let working = [
+            notice(spec_agent("working"), SpecReview::WithAeon),
+            notice(spec_agent("working"), denied()),
+            notice(spec_agent("idle"), denied()),
+        ];
+        let without_work = [
+            notice(spec_agent("idle"), SpecReview::WithAeon),
+            notice(spec_agent("error"), denied()),
+            notice(Vec::new(), denied()),
+        ];
+
+        // Assert
+        let named = "A spec agent is working on the spec of #12. The implementing agent gets this reply.";
+        assert_eq!(working, [[named], [named], [named]]);
+        let unnamed = "No agent is working on #12. The next one gets this reply.";
+        assert_eq!(without_work, [[unnamed], [unnamed], [unnamed]]);
+    }
+
+    #[test]
+    fn a_mention_with_a_notice_is_looked_up_again_only_while_an_agent_elsewhere_would_hear_it() {
+        // Setup
+        let ledger = LedgerSnapshot {
+            mention_notices: BTreeSet::from([mention_notice_key("@issue-12", "event 1")]),
+            ..unheard(&["issue-12"])
+        };
+        let worlds = [world(Vec::new()), world(vec![agent("acme/other", "#12")])];
+
+        // Execute
+        let looked_up =
+            worlds.map(|snapshot| seen("", &snapshot, &ledger, |view| issues_to_look_up(view, &snapshot.projects[0])));
+
+        // Assert
+        assert_eq!(looked_up, [BTreeSet::new(), BTreeSet::from([IssueId::GitHub(12)])]);
     }
 
     #[test]
@@ -687,10 +794,15 @@ mod tests {
         }
 
         #[test]
-        fn a_mention_goes_to_the_first_project_that_does_the_work_whatever_the_order_of_the_terminals(
+        fn a_mention_stays_in_the_threads_project_that_has_the_issue_else_goes_to_the_first_that_does_the_work(
             thread in prop::option::of(0..PROJECTS.len()),
             live in any::<[bool; 3]>(),
             open in any::<[bool; 3]>(),
+            looked_up in prop::array::uniform3(prop::option::of(select(vec![
+                MentionedIssue::Closed,
+                MentionedIssue::Open,
+                MentionedIssue::Unknown,
+            ]))),
         ) {
             // Setup
             let terminals = (0..3).filter(|at| live[*at]).map(|at| agent(PROJECTS[at], "#12")).collect();
@@ -698,6 +810,10 @@ mod tests {
             for (project, _) in snapshot.projects.iter_mut().zip(open).filter(|(_, open)| *open) {
                 let issue = listed(&project.repo.to_string(), IssueId::GitHub(12));
                 project.issues = Observed::Fresh(vec![issue]);
+            }
+            for (project, state) in snapshot.projects.iter_mut().zip(looked_up) {
+                let states = state.map(|state| BTreeMap::from([(IssueId::GitHub(12), state)]));
+                project.mentioned_issues = states.map_or(Observed::Skipped, Observed::Fresh);
             }
             let parent = thread.map(|at| format!("{}#3", PROJECTS[at]));
             let mention = mention("general", parent.as_deref());
@@ -710,13 +826,20 @@ mod tests {
             // Assert
             let mut order: Vec<usize> = (0..3).collect();
             order.sort_by_key(|at| Some(*at) != thread);
-            let first = order.iter().copied().find(|at| live[*at] || open[*at]);
-            let reception = match first {
-                Some(at) if live[at] => format!("t-{}", PROJECTS[at]),
-                Some(_) => "waits".to_owned(),
+            let has_or_may_have = |at: usize| looked_up[at] != Some(MentionedIssue::Unknown);
+            let first = order
+                .iter()
+                .copied()
+                .find(|at| live[*at] || open[*at] || (Some(*at) == thread && has_or_may_have(*at)))
+                .unwrap_or(order[0]);
+            let reception = match looked_up[first] {
+                _ if live[first] => format!("t-{}", PROJECTS[first]),
+                _ if open[first] => "waits".to_owned(),
+                Some(MentionedIssue::Closed) => "closed".to_owned(),
+                Some(MentionedIssue::Open | MentionedIssue::Unknown) => "waits".to_owned(),
                 None => "unread".to_owned(),
             };
-            let project = PROJECTS[first.unwrap_or(order[0])].to_owned();
+            let project = PROJECTS[first].to_owned();
             prop_assert_eq!(&taken, &Some((project, reception)));
             prop_assert_eq!(taken, reversed);
         }

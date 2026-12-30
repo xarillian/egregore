@@ -55,12 +55,11 @@ pub(super) fn passing_issues_filter(
     })))
 }
 
-/// Returns the filter for the finished issues of `team_key` with one of `numbers`.
-pub(super) fn finished_issues_filter(team_key: &str, numbers: &[u64]) -> Value {
+/// Returns the filter for the issues of `team_key` with one of `numbers`, in any state.
+pub(super) fn numbered_issues_filter(team_key: &str, numbers: &[u64]) -> Value {
     json!({
         "team": { "key": { "eq": team_key } },
-        "number": { "in": numbers },
-        "state": { "type": { "in": FINISHED_TYPES } }
+        "number": { "in": numbers }
     })
 }
 

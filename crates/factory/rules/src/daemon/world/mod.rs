@@ -186,8 +186,9 @@ pub struct HeadReview {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MentionedIssue {
     Closed,
-    /// Open, or unknown to the tracker.
-    NotClosed,
+    Open,
+    /// The tracker has no such issue, or the number is of a pull request.
+    Unknown,
 }
 
 /// Observed state for one managed repository at the start of a pass.
@@ -239,8 +240,8 @@ pub struct ProjectWorld {
     /// pull request number, read after the ledger. A pull request has an entry only while its repair would otherwise
     /// wait out the repair delay and its runs could be read.
     pub failing_since: Observed<BTreeMap<u64, u64>>,
-    /// Whether each issue that the operator mentioned is closed, for the issues that no agent works on and the open listing
-    /// leaves out, read after the ledger.
+    /// What the tracker says of the issues of
+    /// [`issues_to_look_up`](crate::daemon::mentions::issues_to_look_up), read after the ledger.
     pub mentioned_issues: Observed<BTreeMap<IssueId, MentionedIssue>>,
     /// What the forge shows of each open pull request's head, by number, where review triage runs in the daemon.
     pub head_reviews: Observed<BTreeMap<u64, HeadReview>>,
