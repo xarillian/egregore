@@ -203,6 +203,7 @@ The `metrics` mod in `ui/defaults/mods/metrics` draws dashboards of charts over 
 - **Reading a chart.** The pointer or the keyboard on a mark shows its values. The button beside the title shows the chart as a table. A chart has four colors at most, and the rest of a split is **Other**. A series keeps its color when the time or the project changes.
 - **Files.** Each dashboard is one JSON file, and `ui/defaults/AGENTS.md` has the format. `mods/<mod>/dashboards/` holds those of a mod, and `dashboards/` in the window's home holds the operator's own.
 - **Copies.** egregore restores the shipped mods on every start, so a change to a mod's dashboard is saved as a copy in `dashboards/<mod>/`, which the page shows instead. **Restore the original** deletes the copy. A copy does not get what a later version changes in the original.
+- **Undo.** A bar offers to undo the last save or removal for 8 seconds. It writes the old file back.
 - **New data.** The page asks again every 5 minutes while it is on screen, when the daemon starts again after a failure, and when the day changes. It asks one query at a time. A dashboard file that another program saves appears at once. If it changes or removes the chart in the editor, the draft can no longer be saved.
 - **Limits.** `queryMetrics` returns 2,000 rows at most, and a chart of a longer answer says so.
 

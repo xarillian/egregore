@@ -158,14 +158,14 @@ impl<'a> MetricsPage<'a> {
 
     #[track_caller]
     fn save(&mut self) {
-        once_drawn(self.cx, "metrics-editor");
         self.until("the save", |page| {
             // Do not wait for the button to be drawn again: an earlier click can close the editor by then.
             if let Some(button) = drawn(page.cx, "metrics-save") {
                 page.cx.simulate_click(button.center(), gpui::Modifiers::default());
             }
-            drawn(page.cx, "metrics-editor").is_none()
+            drawn(page.cx, "metrics-undo").is_some()
         });
+        self.hides("metrics-editor");
     }
 
     /// Returns the queries with parameters that the daemon got from the one at `from` on, once there are `count`.
@@ -274,25 +274,44 @@ fn metrics_adds_a_chart(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn a_removed_chart_leaves_the_copy_of_the_dashboard() {
-    with_a_runtime_dir("metrics_removes");
+fn undo_puts_back_an_added_a_saved_and_a_removed_chart() {
+    with_a_runtime_dir("metrics_undoes");
 }
 
 #[gpui::test]
-fn metrics_removes(cx: &mut gpui::TestAppContext) {
-    if !running_alone("metrics_removes") {
+fn metrics_undoes(cx: &mut gpui::TestAppContext) {
+    if !running_alone("metrics_undoes") {
         return;
     }
     // Setup
     let mut page = MetricsPage::open(cx);
+    let has_no_copy = |page: &mut MetricsPage| {
+        page.hides("remove-dashboard");
+        assert!(!metrics_file(USAGE_COPY).exists());
+    };
 
-    // Execute
+    // Execute and assert: each change makes the person's copy, and its undo deletes it.
+    page.press("add-chart");
+    page.save();
+    page.shows("Added New chart");
+    assert_eq!(metrics_charts(USAGE_COPY).len(), 6);
+    page.press("metrics-undo");
+    has_no_copy(&mut page);
+
+    page.press_nth("edit-chart-", 0);
+    page.write("metrics-title", "Written");
+    page.save();
+    page.shows("Saved Written");
+    assert_eq!(metrics_charts(USAGE_COPY)[0], "Written");
+    page.press("metrics-undo");
+    has_no_copy(&mut page);
+
     page.press_nth("edit-chart-", 0);
     page.press("metrics-remove");
-    page.hides("metrics-editor");
-
-    // Assert
+    page.shows("Removed Tokens written");
     assert_eq!(metrics_charts(USAGE_COPY), USAGE_TITLES[1..]);
+    page.press("metrics-undo");
+    has_no_copy(&mut page);
 }
 
 #[test]
@@ -316,6 +335,8 @@ fn metrics_restores(cx: &mut gpui::TestAppContext) {
     page.save();
     page.shows("Restore the original");
     let was_copied = metrics_file(USAGE_COPY).exists();
+    page.cx.executor().advance_clock(std::time::Duration::from_secs(8));
+    page.hides("metrics-undo");
     page.press("remove-dashboard");
     page.hides("remove-dashboard");
 

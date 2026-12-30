@@ -13,6 +13,7 @@ import { Queries, reasonOf } from "./queries.js";
 import { isSame, result } from "./result.js";
 import { dayOf, sinceOf } from "./shape.js";
 import { FIRST_TOKENS, PROJECTS, isOwn, readsTokens } from "./sql.js";
+import { UndoBar } from "./undobar.js";
 
 const RANGES = [[7, "7 days"], [30, "30 days"], [0, "All time"]];
 const FIRST = "metrics/usage.json";
@@ -27,6 +28,7 @@ export default class Metrics extends View {
     this.queries = new Queries();
     this.controls = new Controls(this);
     this.charts = new Charts(this);
+    this.undoBar = new UndoBar(this);
     this.key = localStorage.getItem("dashboard") ?? FIRST;
     this.range = Number(localStorage.getItem("range") ?? 30);
     this.project = localStorage.getItem("project") || null;
@@ -287,7 +289,8 @@ export default class Metrics extends View {
     const { editor, dashboard } = this;
     if (!editor.isReady) return;
     editor.isSaving = true;
-    this.write(cx, () => this.dashboards.save(dashboard, this.drawn), reason => {
+    const text = `${editor.isNew ? "Added" : "Saved"} ${editor.chart.title || "Untitled"}`;
+    this.write(cx, text, () => this.dashboards.save(dashboard, this.drawn), reason => {
       editor.isSaving = false;
       editor.refused = reason;
     });
@@ -296,32 +299,38 @@ export default class Metrics extends View {
 
   removeChart(cx) {
     const { editor, dashboard } = this;
-    this.write(cx, () => this.dashboards.save(dashboard, dashboard.charts.filter(({ id }) => id !== editor.chart.id)), reason => { editor.refused = reason; });
+    const { id, title } = dashboard.charts.find(({ id }) => id === editor.chart.id) ?? editor.chart;
+    this.write(cx, `Removed ${title || "Untitled"}`, () => this.dashboards.save(dashboard, dashboard.charts.filter(chart => chart.id !== id)), reason => { editor.refused = reason; });
   }
 
   // Deletes the file of a person's own dashboard, or their copy of a mod's, which then shows again.
   removeDashboard(cx) {
     const { dashboard } = this;
-    this.write(cx, () => this.dashboards.remove(dashboard));
+    this.write(cx, `${dashboard.hasOriginal ? "Restored" : "Removed"} ${dashboard.name}`, () => this.dashboards.remove(dashboard));
   }
 
   addDashboard(cx) {
     const name = this.naming?.value().trim();
     if (!name) return;
     this.closeNaming();
-    this.write(cx, async () => this.open(await this.dashboards.add(name)));
+    this.write(cx, `Added ${name}`, async () => {
+      const { change, key } = await this.dashboards.add(name);
+      this.open(key);
+      return change;
+    });
   }
 
-  // Runs `write`, which changes a file. A refusal goes to `refused`.
-  write(cx, write, refused = reason => notify({ title: "Could not change the dashboard", body: reason, level: "error" })) {
-    const { editor } = this;
+  // Runs `write`, which returns the change of a file, and offers to undo it as `text`. A refusal goes to `refused`.
+  write(cx, text, write, refused = reason => notify({ title: "Could not change the dashboard", body: reason, level: "error" })) {
+    const { key, editor } = this;
     cx.spawn(async cx => {
       try {
-        await write();
+        const change = await write();
         // Read before the editor closes, because the next change is made to what the list holds.
         await this.readAgain();
         // The person can have opened another chart by now.
         if (this.editor === editor) this.dropEditor();
+        this.undoBar.show(text, cx => this.undo(change, key, cx), cx);
       } catch (error) {
         refused(reasonOf(error));
         await this.readAgain();
@@ -332,6 +341,18 @@ export default class Metrics extends View {
 
   async readAgain() {
     await this.dashboards.read().catch(error => { this.failure = reasonOf(error); });
+  }
+
+  undo(change, key, cx) {
+    cx.spawn(async cx => {
+      try {
+        await this.dashboards.undo(change);
+        if (change.after === null) this.open(key);
+      } catch (error) {
+        notify({ title: "Could not undo", body: reasonOf(error), level: "error" });
+      }
+      await this.reread(cx);
+    });
   }
 
   toggleNaming(cx) {
@@ -354,11 +375,11 @@ export default class Metrics extends View {
     return this.width < NARROW;
   }
 
-  // Keeps the window's own undo bar over the charts.
+  // Keeps the window's own undo bar over the charts, and above the bar of this page.
   clearFloats() {
     const isOpen = this.editor !== null;
     const right = isOpen && !this.isNarrow ? EDITOR_WIDTH : 0;
-    const bottom = isOpen && this.isNarrow ? EDITOR_SHARE * this.height : 0;
+    const bottom = (isOpen && this.isNarrow ? EDITOR_SHARE * this.height : 0) + (this.undoBar.last ? this.undoBar.height : 0);
     const next = JSON.stringify([right, bottom]);
     if (next === this.cleared) return;
     this.cleared = next;
@@ -496,7 +517,8 @@ export default class Metrics extends View {
     this.colors = colorsOn(t.background);
     this.focused = this.byKeyboard ? [...this.handles].find(([, handle]) => handle.is_focused())?.[0] ?? null : null;
     const charts = v_flex().relative().flex_1().min_w(0).min_h(0).h_full()
-      .child(v_flex().id("metrics-charts").size_full().overflow_y_scroll().track_scroll(this.scroll).px(20).pt(4).pb(60).children(this.main()));
+      .child(v_flex().id("metrics-charts").size_full().overflow_y_scroll().track_scroll(this.scroll).px(20).pt(4).pb(60).children(this.main()))
+      .children(this.undoBar.draw());
     const isBeside = !this.isNarrow;
     return v_flex().id("metrics").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4).track_focus(this.handle)
       // The window moves the focus at the press of Tab and does not pass it on, so only its release comes here.
