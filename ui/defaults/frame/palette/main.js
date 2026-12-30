@@ -1,4 +1,4 @@
-// The frame's command palette: every page, space and running agent, and
+// The frame's command palette: every page, issue, space and running agent, and
 // everything you can do, by name, with its key. Fuzzy: your letters in
 // order, word starts and runs rank higher. Empty: recent first, then every
 // group. Choices are entries of their own ("Layout: Zen"); commands that need
@@ -9,7 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { pages } from "egregore";
+import { pages, work } from "egregore";
 import { agents, appHome, commands, layout, layouts, keys, panes, run, spaces, terminals, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
 
 // The list keeps one height while you move: rows and group titles have fixed
@@ -20,7 +20,7 @@ const SHOWN = 9;
 const ROW_H = 36;
 const HEAD_H = 26;
 const LIST_H = SHOWN * ROW_H;
-const GROUPS = ["Recent", "Page", "Space", "Agent", "Tab", "Pane", "Layout", "Terminal", "Window", "Mod", "App"];
+const GROUPS = ["Recent", "Page", "Issue", "Space", "Agent", "Tab", "Pane", "Layout", "Terminal", "Window", "Mod", "App"];
 
 // The palette's names for commands: [command, args, group, title, keywords].
 const NAMED = [
@@ -224,7 +224,13 @@ function workRows(terminals, agents, panes, spaces) {
   return rows.filter(row => waits(row.address) || !helps(row.address, byAddress, listed)).map(row => ({ ...row, mark: mark(row.address, row.name) }));
 }
 
-// The places to go: every page, space and running agent.
+// The page of an issue that egregore lists.
+function issuePage({ id, issue, title }) {
+  const args = { name: "Issue", mod: "item", title: issue, props: { item: id } };
+  return { name: "page.open", args, group: "Issue", title: title ? `${issue} ${title}` : issue, words: "issue" };
+}
+
+// The places to go: every listed page, issue, space and running agent.
 function places() {
   const listedPanes = panes();
   const listedSpaces = spaces();
@@ -233,7 +239,8 @@ function places() {
     ? { name: "pane.focus", args: { terminal } }
     : { name: "terminal.keep", args: { terminal, place: "tab" } };
   return [
-    ...pages().map((p) => ({ name: "page.open", args: { name: p.name, mod: p.mod }, group: "Page", title: p.name, words: "page" })),
+    ...pages().filter((p) => p.listed).map((p) => ({ name: "page.open", args: { name: p.name, mod: p.mod }, group: "Page", title: p.name, words: "page" })),
+    ...work().issues.map(issuePage),
     ...listedSpaces.map((s) => ({ name: "space.select", args: { id: s.id }, group: "Space", title: s.name, words: "space" })),
     ...workRows(terminals(), agents(), listedPanes, listedSpaces)
       .map((a) => ({ ...open(a.address), group: "Agent", title: a.name, words: `agent ${a.title ?? ""}` })),

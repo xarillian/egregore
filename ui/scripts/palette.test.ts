@@ -11,11 +11,11 @@ const home = "/home/app";
 let disk: Record<string, string> = {};
 const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
 // The pages, spaces and agents the window shows.
-let world = { pages: [] as any[], spaces: [] as any[], panes: [] as any[], agents: [] as any[], terminals: [] as any[] };
+let world = { pages: [] as any[], issues: [] as any[], spaces: [] as any[], panes: [] as any[], agents: [] as any[], terminals: [] as any[] };
 const ran: unknown[][] = [];
 let tree: unknown = null;
 const values = {
-  pages: () => world.pages, spaces: () => world.spaces, panes: () => world.panes, agents: () => world.agents,
+  pages: () => world.pages, work: () => ({ issues: world.issues }), spaces: () => world.spaces, panes: () => world.panes, agents: () => world.agents,
   terminals: () => world.terminals, layout: () => tree, run: (...args: unknown[]) => ran.push(args), props: () => ({}), closeOverlay() {},
   localStorage: { getItem: () => null, setItem() {} },
   View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
@@ -88,7 +88,11 @@ test("palette follows small pixel movements and converted wheel deltas", () => {
 const sidebarRows = await load("sheet-side", "work.js", "workRows");
 const paletteRows = new Function(...Object.keys(values), `${body}\nreturn workRows;`)(...Object.values(values));
 const running = {
-  pages: [{ mod: "inbox", name: "Inbox" }],
+  pages: [{ mod: "inbox", name: "Inbox", listed: true }, { mod: "item", name: "Issue", listed: false }],
+  issues: [
+    { id: "acme/app#547", issue: "#547", title: "Update both programs" },
+    { id: "acme/app#548", issue: "#548", title: null },
+  ],
   spaces: [{ id: "s1", name: "chorus-rust", tabs: [{ id: "t1", name: "1" }, { id: "t2", name: "fix login", named: true }] }],
   panes: [{ pane: "p1", tab: "t2", terminal: "a2", program: { name: "Claude Code", agent: true } }],
   agents: [{ address: "a2", tab: "t2", status: "working", program: { name: "Claude Code" } }],
@@ -107,10 +111,13 @@ test("search names each running agent as the sidebar does", () => {
   expect(sidebarRows(...args).map((r: any) => r.name)).toEqual(["aeon", "impl-528", "fix login"]);
 });
 
-test("search finds a page, a space, and an agent by its work or its title, and Enter runs it", () => {
+test("search finds a page, an issue by its number or its title, a space, and an agent by its work or its title, and Enter runs it", () => {
   world = running;
   for (const [query, command, args] of [
     ["inbox", "page.open", { name: "Inbox", mod: "inbox" }],
+    ["547", "page.open", { name: "Issue", mod: "item", title: "#547", props: { item: "acme/app#547" } }],
+    ["both programs", "page.open", { name: "Issue", mod: "item", title: "#547", props: { item: "acme/app#547" } }],
+    ["548", "page.open", { name: "Issue", mod: "item", title: "#548", props: { item: "acme/app#548" } }],
     ["chorus", "space.select", { id: "s1" }],
     ["impl-528", "terminal.keep", { terminal: "a1", place: "tab" }],
     ["merge guarded", "terminal.keep", { terminal: "a1", place: "tab" }],
@@ -123,7 +130,21 @@ test("search finds a page, a space, and an agent by its work or its title, and E
     view.go(view.rows()[0]?.e);
     expect(ran, query).toEqual([[command, args]]);
   }
-  world = { pages: [], spaces: [], panes: [], agents: [], terminals: [] };
+  world = { pages: [], issues: [], spaces: [], panes: [], agents: [], terminals: [] };
+});
+
+test("search leaves out a page that only a command shows", () => {
+  // Setup
+  world = running;
+  const view = new Palette();
+  view.query = ""; view.recent = [];
+
+  // Execute
+  const pages = view.rows().flatMap((row: any) => (row.e?.group === "Page" ? [row.e.title] : []));
+
+  // Assert
+  expect(pages).toEqual(["Inbox"]);
+  world = { pages: [], issues: [], spaces: [], panes: [], agents: [], terminals: [] };
 });
 
 test("search offers to fold the sidebar only in a layout with the tab row that folds it", () => {

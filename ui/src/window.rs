@@ -11023,6 +11023,8 @@ export default class Probe extends View {
     include!("window/daemon_action_tests.rs");
     #[cfg(unix)]
     include!("window/inbox_tests.rs");
+    #[cfg(unix)]
+    include!("window/item_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one
