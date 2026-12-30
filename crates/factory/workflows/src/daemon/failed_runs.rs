@@ -50,7 +50,7 @@ fn log_run_once(
     now_epoch_secs: u64,
 ) -> Result<()> {
     let repo = &project.repo;
-    let open_prs = project.open_prs.as_ref().map_or(&[][..], Vec::as_slice);
+    let open_prs = project.open_prs.as_slice();
     let Some(pr) = run_pull_request(run, open_prs) else {
         return Ok(());
     };

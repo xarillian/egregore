@@ -275,7 +275,7 @@ pub(crate) fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (V
     let (Some(comments), Some(open_prs)) = (project.comments.as_ref(), project.open_prs.as_ref()) else {
         return (Vec::new(), Vec::new());
     };
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
+    let issues = project.issues.as_slice();
     let mut skips = Vec::new();
     let mut batches: BTreeMap<Fingerprint, CommentBatch> = BTreeMap::new();
     for comment in comments {
@@ -594,6 +594,7 @@ mod tests {
             | Effect::ChangePullRequestBase { .. }
             | Effect::ConcludeHandover
             | Effect::SendSpecToOperator { .. }
+            | Effect::WithdrawSpec { .. }
             | Effect::MergePullRequest { .. }
             | Effect::UpdatePullRequestBranch { .. }
             | Effect::NotifyReapprovalNeeded { .. }

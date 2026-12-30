@@ -27,6 +27,7 @@ use crate::ports::{
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
+use crate::triage::review_rules::SENT_BACK_TO_AGENT;
 
 const ISSUE: IssueId = IssueId::GitHub(11);
 
@@ -581,7 +582,7 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
     let error = Error::Config("TOML parse error at line 3".to_owned());
     let reloaded = DaemonEvent::MachineConfigReloaded { config };
     let refused = DaemonEvent::MachineConfigRefused { config, error: &error };
-    let warned = DaemonEvent::MachineConfigWarning { warning: "no Resend key" };
+    let warned = DaemonEvent::MachineConfigWarning { warning: "TYPESAFE_API_KEY is not set" };
 
     // Execute
     let sentences = [line(&reloaded), line(&refused), line(&warned)];
@@ -594,7 +595,7 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
             "Reloaded the machine config from /home/me/.config/egregore/config.toml.",
             "Kept the last valid machine config, because /home/me/.config/egregore/config.toml cannot be applied: \
              Configuration error: TOML parse error at line 3",
-            "The reloaded machine config needs attention: no Resend key"
+            "The reloaded machine config needs attention: TYPESAFE_API_KEY is not set"
         ]
     );
     assert_eq!(looks, [("config", LogTone::Plain), ("config", LogTone::Warning), ("warning", LogTone::Warning)]);
@@ -638,6 +639,37 @@ fn a_spec_review_reads_as_its_outcome_and_the_reason_given() {
             "#11 spec review: approved [app]",
             "#11 spec review: revised [app]",
             "#11 spec review: denied (No tests.) [app]",
+        ]
+    );
+}
+
+#[test]
+fn a_change_that_review_triage_sends_back_to_its_agent_does_not_read_as_held() {
+    // Setup
+    let app = app();
+    let judged = |state: &str, description: &str| {
+        let verdict = StatusVerdict {
+            state: state.to_owned(),
+            description: description.to_owned(),
+            source: StatusSource::Ledger,
+        };
+        line(&DaemonEvent::ReviewJudged { repo: &app, pr_number: 9, verdict: &verdict })
+    };
+
+    // Execute
+    let lines = [
+        judged("success", "May merge"),
+        judged("failure", &format!("{SENT_BACK_TO_AGENT}: comments")),
+        judged("failure", "Requires maintainer review: Classifier held diff"),
+    ];
+
+    // Assert
+    assert_eq!(
+        lines,
+        [
+            "PR 9 review triage: passed (May merge) [app]",
+            "PR 9 review triage: sent back (Sent back to the agent: comments) [app]",
+            "PR 9 review triage: held (Requires maintainer review: Classifier held diff) [app]",
         ]
     );
 }

@@ -138,8 +138,9 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
-  setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
-  configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts,
+  setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, remind, removeReminder, undo, sendAgain,
+  recordEngagement, setDaemon,
+  configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts, apiVersion,
 } from "egregore";
 
 class ChildCard extends View {
@@ -442,6 +443,7 @@ export default class KitchenSink extends View {
     void resolvedConfig("s1");
     void configPlaces();
     void configRevision();
+    void apiVersion();
     void prompts();
     void daemon();
     void inbox();
@@ -506,6 +508,8 @@ export default class KitchenSink extends View {
       await previewConfig([{ path: "/tmp/config.toml", key: ["undo_secs"], value: 5 }]);
       await saveConfig([{ path: "/tmp/AGENTS.md", text: null }], { "/tmp/AGENTS.md": "" });
       await removeReaction("thr-1", "pin");
+      await remind("thr-1", "tomorrow_morning");
+      await removeReminder("thr-1");
       await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
       await setDaemon("paused");
       await localStorage.flush();

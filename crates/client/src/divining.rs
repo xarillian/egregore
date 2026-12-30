@@ -348,6 +348,19 @@ pub async fn rpc_remove_reaction(
     Ok(())
 }
 
+/// Requests a `FeedViewer` capability and ends the reminder on a thread. Succeeds when there is none.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails.
+pub async fn rpc_remove_reminder(service: &dc::divining_service::Client, thread_id: &ThreadId) -> Result<()> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.remove_reminder_request();
+    write_thread_id(req.get().init_thread_id(), thread_id);
+    req.send().promise.await?;
+    Ok(())
+}
+
 /// Requests a `FeedViewer` capability and appends a batch of engagement events.
 ///
 /// # Errors
@@ -365,7 +378,7 @@ pub async fn rpc_record_engagement(
 }
 
 /// Requests a `FeedViewer` capability and has the daemon hold `action` for the undo time, and returns its id. A reply
-/// or an answer reaches the board when that time ends. A reaction is on the board at once.
+/// or an answer reaches the board when that time ends. A reaction or a reminder is set at once.
 ///
 /// # Errors
 ///

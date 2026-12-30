@@ -68,6 +68,7 @@ impl ResumeWork {
             | Effect::RecheckIssueQuestion { .. }
             | Effect::WithdrawIssueQuestion { .. }
             | Effect::SendSpecToOperator { .. }
+            | Effect::WithdrawSpec { .. }
             | Effect::MergePullRequest { .. }
             | Effect::UpdatePullRequestBranch { .. }
             | Effect::DispatchTriage { .. }
@@ -99,7 +100,7 @@ impl ResumeWork {
                     .find(|listed| listed.address == terminal && !world.is_terminal_busy(listed));
                 self.issues.extend(resting.and_then(|agent| issue_of_agent(world, agent)));
             }
-            MessagePurpose::CiRepair(_)
+            MessagePurpose::CiRepair { .. }
             | MessagePurpose::Conflict(_)
             | MessagePurpose::SpecReview(_)
             | MessagePurpose::SpecDenied(_)

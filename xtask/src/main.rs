@@ -61,6 +61,12 @@ enum Command {
         #[arg(long, requires = "workspace")]
         shard: Option<String>,
     },
+    /// List the jobs that run the mutation tests of this branch's diff, for the pull request workflow
+    MutantsPlan {
+        /// Ref the branch is compared with
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+    },
     /// Run the mutation tests of one subsystem's packages, for the weekly workflow
     MutantsSubsystem {
         /// Name of the subsystem in `.cargo/mutants-policy.toml`, such as `foundation`
@@ -132,12 +138,15 @@ fn dispatch(
         Command::Mutants { base, workspace, shard } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
             let _turn = mutation_turn(machine, stderr)?;
-            let summary = step_summary(env::var_os("GITHUB_STEP_SUMMARY"));
+            let summary = github_file(env::var_os("GITHUB_STEP_SUMMARY"));
             let workspaces = workspace.map_or_else(|| Workspace::value_variants().to_vec(), |one| vec![one]);
             workspaces.into_iter().try_for_each(|workspace| {
                 let diff = DiffRun { workspace, base: &base, shard: shard.as_deref() };
                 mutants::run_diff(runner, machine, &diff, summary.as_deref(), stdout)
             })
+        }
+        Command::MutantsPlan { base } => {
+            mutants::plan_shards(runner, &base, github_file(env::var_os("GITHUB_OUTPUT")).as_deref())
         }
         Command::MutantsSubsystem { subsystem, shard } => {
             let machine = machine(env::var_os("GITHUB_ACTIONS"));
@@ -146,7 +155,7 @@ fn dispatch(
         }
         Command::PlainMutants { .. } => mutants::refuse_plain_mutants(),
         Command::MutantsScore { floors, results_dir } => {
-            let summary = step_summary(env::var_os("GITHUB_STEP_SUMMARY"));
+            let summary = github_file(env::var_os("GITHUB_STEP_SUMMARY"));
             mutants::score(runner, floors, &results_dir, summary.as_deref())
         }
         Command::Fuzz { target, seconds } => run(runner, &fuzz_invocation(&target, seconds)),
@@ -173,8 +182,8 @@ fn absolute_path() -> impl TypedValueParser<Value = PathBuf> {
     PathBufValueParser::new().try_map(std::path::absolute)
 }
 
-/// Returns the file that `$GITHUB_STEP_SUMMARY` names. GitHub Actions shows it as the job summary.
-fn step_summary(variable: Option<OsString>) -> Option<PathBuf> {
+/// Returns the file that a variable of GitHub Actions names, such as `$GITHUB_STEP_SUMMARY` for the job summary.
+fn github_file(variable: Option<OsString>) -> Option<PathBuf> {
     variable.filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
@@ -236,7 +245,7 @@ mod tests {
     use clap::error::ErrorKind;
     use clap::{CommandFactory as _, Parser as _, ValueEnum as _};
 
-    use super::{Cli, dispatch, install_invocation, machine, step_summary};
+    use super::{Cli, dispatch, github_file, install_invocation, machine};
     use crate::checks::Check;
     use crate::run_cap::Machine;
     use crate::runner::Result;
@@ -282,10 +291,6 @@ mod tests {
                 "ui api",
                 "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock update_api_baseline -- --ignored",
             ),
-            (
-                "ui api --bless",
-                "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock bless_api_baseline -- --ignored",
-            ),
             ("ui notices", "bun run --cwd=ui scripts/notices.ts"),
         ];
 
@@ -297,6 +302,29 @@ mod tests {
             // Assert
             assert_eq!(runner.lines(), [command]);
         }
+    }
+
+    #[test]
+    fn ui_api_bless_records_the_declarations_only_when_the_version_check_passes() {
+        // Setup
+        let compatible = FakeRunner::default();
+        let broken = FakeRunner::default().answer("bun run --cwd=ui scripts/api-version.ts", 1, "");
+        let steps = [
+            "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock update_api_baseline -- --ignored",
+            "bun install --cwd=ui --frozen-lockfile",
+            "bun run --cwd=ui scripts/api-version.ts",
+            "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock bless_api_baseline -- --ignored",
+        ];
+
+        // Execute
+        let passed = xtask(&["ui", "api", "--bless"], &compatible);
+        let failed = xtask(&["ui", "api", "--bless"], &broken);
+
+        // Assert
+        assert_eq!(passed, Ok(()));
+        assert!(failed.expect_err("the check fails").contains("exited with 1"));
+        assert_eq!(compatible.lines(), steps);
+        assert_eq!(broken.lines(), steps[..3]);
     }
 
     #[test]
@@ -485,12 +513,12 @@ mod tests {
     }
 
     #[test]
-    fn the_step_summary_needs_a_variable_that_is_set_and_not_empty() {
+    fn a_file_of_github_actions_needs_a_variable_that_is_set_and_not_empty() {
         // Setup
         let variables = [None, Some("".into()), Some("/summary.md".into())];
 
         // Execute
-        let files = variables.map(step_summary);
+        let files = variables.map(github_file);
 
         // Assert
         assert_eq!(files, [None, None, Some("/summary.md".into())]);

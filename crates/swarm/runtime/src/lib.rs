@@ -2,7 +2,7 @@
 
 //! Process and host runtime adapters for `swarm`: Herdr terminals and panes, Strata local model servers, `agy` usage,
 //! git, worktrees, merging a default branch that changed guarded files, Docker Compose projects, generic structured
-//! logging, email, sleep inhibition, the secrets file and credential socket, the systemd slice that limits agents and
+//! logging, sleep inhibition, the secrets file and credential socket, the systemd slice that limits agents and
 //! what an agent hears about its limits, `tokio::signal` shutdown handling, and build stamps.
 
 pub mod agent_limits;
@@ -13,7 +13,6 @@ pub mod agy_usage;
 pub mod build_stamp;
 pub mod daemon_log;
 pub mod docker;
-pub mod email;
 pub mod git;
 pub mod guarded_merge;
 pub mod herdr;
