@@ -139,6 +139,22 @@ fn replacements_count_in_a_row_until_a_resume_or_an_answered_question_breaks_the
 }
 
 #[test]
+fn an_agent_that_finished_without_a_stall_breaks_the_row_of_replacements() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let replaced = stop(&ledger, &agent("t1", None), "idle", T0);
+    ledger.end_stall(replaced.id, StallOutcome::Replaced, T0).expect("end");
+
+    // Execute
+    drop(ledger.record_run_start(&agent("t2", None), T0 + 60).expect("start"));
+    drop(ledger.end_run("t2", "finished", T0 + 120).expect("end"));
+    let next = stop(&ledger, &agent("t3", None), "idle", T0 + 180);
+
+    // Assert
+    assert_eq!((replaced.unanswered_replacements, next.unanswered_replacements), (1, 1));
+}
+
+#[test]
 fn upgrading_a_version_7_ledger_adds_the_stalls_and_keeps_its_runs() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
