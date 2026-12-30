@@ -240,10 +240,12 @@ mod tests {
     use egregore_ipc::rpc::connect_uds;
     use egregore_swarm_core::InMemorySwarmState;
     use egregore_test_support::temp_socket_dir;
+    use jiff::tz::TimeZone;
     use tokio::task::LocalSet;
 
     use super::{WorkSources, work_viewer_client};
     use crate::live_machine::Live;
+    use crate::metrics_viewer::{MetricsSources, metrics_viewer_client};
     use crate::usage_viewer::{UsageSources, usage_viewer_client};
 
     /// Publishes `acme/app` with the one queued issue `#4`.
@@ -426,7 +428,14 @@ mod tests {
                     state: state.clone(),
                     output: Live::new(Vec::new()),
                 });
-                let viewers = CallerViewers { work: work_viewer_client(sources), usage };
+                let metrics = metrics_viewer_client(MetricsSources {
+                    divining: sources.divining.clone(),
+                    db_path: db_path.clone(),
+                    memory_path: dir.join("memory.db"),
+                    config: sources.config.clone(),
+                    zone: TimeZone::UTC,
+                });
+                let viewers = CallerViewers { work: work_viewer_client(sources), usage, metrics };
                 let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
                 let unread = rpc_work(&service).await;

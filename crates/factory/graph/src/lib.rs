@@ -287,8 +287,14 @@ mod rpc_tests {
 
     impl fc::usage_viewer::Server for NoViewer {}
 
+    impl fc::metrics_viewer::Server for NoViewer {}
+
     fn no_viewers() -> CallerViewers {
-        CallerViewers { work: capnp_rpc::new_client(NoViewer), usage: capnp_rpc::new_client(NoViewer) }
+        CallerViewers {
+            work: capnp_rpc::new_client(NoViewer),
+            usage: capnp_rpc::new_client(NoViewer),
+            metrics: capnp_rpc::new_client(NoViewer),
+        }
     }
 
     /// A `WorkViewer` of a factory with no issues.
