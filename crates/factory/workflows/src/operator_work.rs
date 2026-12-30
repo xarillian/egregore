@@ -10,7 +10,7 @@ use egregore_factory_rules::daemon::world::{ProjectWorld, WorldView};
 use egregore_factory_rules::daemon_log::DaemonLog;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    IssueId, LedgerStore, OpenPullRequest, RepoId, ReviewVerdicts, SentBackBy, TriageFeedback,
+    FeedbackVerdict, IssueId, LedgerStore, OpenPullRequest, RepoId, ReviewVerdicts, SentBackBy, TriageFeedback,
 };
 
 use crate::daemon::{ProjectHandle, logged, tolerated};
@@ -149,15 +149,20 @@ impl OperatorWorkSource<'_> {
         let mut sent_back = self.logged("read the issues that triage sent back", sent_back)?;
         let mut issues = Vec::new();
         for (issue, node) in marked {
-            let recorded = sent_back.remove(&issue.telemetry_number()).map(|verdict| TriageFeedback::SentBack {
-                by: SentBackBy::IssueTriage,
-                reasons: verdict.reasons,
+            let recorded = sent_back.remove(&issue.telemetry_number()).map(|verdict| TriageFeedback {
+                verdict: FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons: verdict.reasons },
                 at: verdict.recorded_at_epoch_secs,
             });
             // The ledger can hold the verdict of an older `egregore triage issue` where triage runs in CI.
             let written = self.feedback(&issue, feedback)?;
-            let newest = [recorded, written].into_iter().flatten().max_by_key(TriageFeedback::at);
-            let Some(TriageFeedback::SentBack { by: SentBackBy::IssueTriage, reasons, at }) = newest else { continue };
+            let newest = [recorded, written].into_iter().flatten().max_by_key(|feedback| feedback.at);
+            let Some(TriageFeedback {
+                verdict: FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons },
+                at,
+            }) = newest
+            else {
+                continue;
+            };
             issues.push(WorkForOperator {
                 id: format!("issue:{}", work_id(&self.handle.repo, &issue)),
                 project: self.handle.repo.to_string(),

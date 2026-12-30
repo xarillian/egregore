@@ -1,10 +1,7 @@
 //! The triage feedback comment egregore keeps on an issue, which each later verdict edits in place.
 
-use egregore_factory_rules::error::Result;
-use egregore_factory_rules::ports::{SentBackBy, TriageFeedback};
-
-/// The feedback of a passing verdict without a note. The note about open blockers opens with the same sentence.
-pub(crate) const PASSED: &str = "Issue triage passed this issue.";
+use egregore_factory_rules::ports::{FeedbackVerdict, SentBackBy};
+use egregore_factory_rules::triage::blocker_note::PASSED;
 
 /// Marks egregore's feedback comment, so a later verdict finds and edits it instead of posting another.
 pub(crate) const MARKER: &str = "<!-- egregore:triage-feedback -->";
@@ -30,22 +27,12 @@ pub(crate) fn sent_back_text(by: SentBackBy, action: &str, reasons: &[String]) -
     text
 }
 
-/// Reads the verdict that a comment of egregore states, written at `at`. Returns `None` for any other comment.
-///
-/// # Errors
-///
-/// Returns the error of `at`, which is asked only for a comment that states a verdict.
-pub(crate) fn read_verdict(body: &str, at: impl FnOnce() -> Result<u64>) -> Result<Option<TriageFeedback>> {
+/// Reads the verdict that a comment of egregore states. Returns `None` for any other comment.
+pub(crate) fn read_verdict(body: &str) -> Option<FeedbackVerdict> {
     let text = body.strip_prefix(MARKER).map_or(body, |rest| rest.trim_start_matches(['\r', '\n']));
     if text.starts_with(PASSED) {
-        return Ok(Some(TriageFeedback::Passed { at: at()? }));
+        return Some(FeedbackVerdict::Passed);
     }
-    let Some((by, reasons)) = read_sent_back(text) else { return Ok(None) };
-    Ok(Some(TriageFeedback::SentBack { by, reasons, at: at()? }))
-}
-
-/// Reads who sent an issue back, and each reason, from what [`sent_back_text`] wrote.
-fn read_sent_back(text: &str) -> Option<(SentBackBy, Vec<String>)> {
     let mut lines = text.split('\n');
     let opening = lines.next()?.trim_end();
     let by = [SentBackBy::IssueTriage, SentBackBy::SpecAgent]
@@ -61,21 +48,16 @@ fn read_sent_back(text: &str) -> Option<(SentBackBy, Vec<String>)> {
             reason.push_str(further);
         }
     }
-    Some((by, reasons))
+    Some(FeedbackVerdict::SentBack { by, reasons })
 }
 
 #[cfg(test)]
 mod tests {
-    use egregore_factory_rules::error::Error;
-    use egregore_factory_rules::ports::{SentBackBy, TriageFeedback};
-    use egregore_factory_rules::triage::blocker_note::blocker_note;
+    use egregore_factory_rules::ports::{FeedbackVerdict, SentBackBy};
+    use egregore_factory_rules::triage::blocker_note::{PASSED, blocker_note};
     use proptest::prelude::*;
 
-    use super::{MARKER, PASSED, read_verdict, ready, sent_back, sent_back_text};
-
-    fn read(body: &str) -> Option<TriageFeedback> {
-        read_verdict(body, || Ok(900)).expect("a readable time")
-    }
+    use super::{MARKER, read_verdict, ready, sent_back, sent_back_text};
 
     proptest! {
         #[test]
@@ -85,11 +67,11 @@ mod tests {
             reasons in prop::collection::vec("[a-zA-Zé*\\- \n]{0,30}", 0..4),
         ) {
             // Execute
-            let marked = read(&sent_back(by, &action, &reasons));
-            let unmarked = read(&sent_back_text(by, &action, &reasons));
+            let marked = read_verdict(&sent_back(by, &action, &reasons));
+            let unmarked = read_verdict(&sent_back_text(by, &action, &reasons));
 
             // Assert
-            let written = Some(TriageFeedback::SentBack { by, reasons, at: 900 });
+            let written = Some(FeedbackVerdict::SentBack { by, reasons });
             prop_assert_eq!(&marked, &written);
             prop_assert_eq!(&unmarked, &written);
         }
@@ -101,11 +83,11 @@ mod tests {
         let body = "Issue triage moved this issue back to Backlog:\n\n* no criteria\n* unbounded\n\nFix these.";
 
         // Execute
-        let verdict = read(body);
+        let verdict = read_verdict(body);
 
         // Assert
         let reasons = vec!["no criteria".to_owned(), "unbounded".to_owned()];
-        assert_eq!(verdict, Some(TriageFeedback::SentBack { by: SentBackBy::IssueTriage, reasons, at: 900 }));
+        assert_eq!(verdict, Some(FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons }));
     }
 
     #[test]
@@ -115,19 +97,19 @@ mod tests {
         let bodies = [ready(PASSED), PASSED.to_owned(), ready(&blocked), blocked];
 
         // Execute
-        let verdicts = bodies.map(|body| read(&body));
+        let verdicts = bodies.map(|body| read_verdict(&body));
 
         // Assert
-        assert_eq!(verdicts, [const { Some(TriageFeedback::Passed { at: 900 }) }; 4]);
+        assert_eq!(verdicts, [const { Some(FeedbackVerdict::Passed) }; 4]);
     }
 
     #[test]
-    fn a_comment_that_states_no_verdict_needs_no_readable_time() {
+    fn a_comment_of_anyone_else_states_no_verdict() {
         // Setup
         let bodies = ["Issue triage was wrong here.", "- a list"];
 
         // Execute
-        let verdicts = bodies.map(|body| read_verdict(body, || Err(Error::Forge("no time".to_owned()))).expect("read"));
+        let verdicts = bodies.map(read_verdict);
 
         // Assert
         assert_eq!(verdicts, [None, None]);

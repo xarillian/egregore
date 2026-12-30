@@ -281,6 +281,33 @@ fn a_rule_that_fails_an_issue_beats_one_that_asks_and_puts_no_question() -> Test
 }
 
 #[test]
+fn an_issue_that_passes_is_told_so_only_when_its_last_feedback_sent_it_back() -> TestResult {
+    let sent_back = FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons: vec!["No criteria".to_owned()] };
+    for (last, note) in [
+        (None, "no note"),
+        (Some(FeedbackVerdict::Passed), "no note"),
+        (Some(sent_back), "Issue triage passed this issue."),
+    ] {
+        // Setup
+        let bench = Bench::new("pass-note")?;
+        bench.factory.app.offer(42, "Load the manifest");
+        *lock(&bench.factory.app.tracker.triage_feedback) = last.map(|verdict| Ok(TriageFeedback { verdict, at: 900 }));
+        let [app, _] = bench.factory.projects();
+        let project = TriagedProject { config: &app.config, path: &bench.checkout.path };
+        let judge = Judge { asked: Arc::default() };
+
+        // Execute
+        run_issue_triage(app.tracker, Some(&judge), &app.repo, &IssueId::GitHub(42), project, None)?;
+
+        // Assert
+        let passed: Vec<String> =
+            bench.factory.writes().into_iter().filter(|write| write.starts_with("mark_ready")).collect();
+        assert_eq!(passed, [format!("mark_ready #42: {note}")]);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_triage_with_no_board_sends_the_issue_back_for_the_operator_to_decide() -> TestResult {
     // Setup
     let bench = Bench::new("ask-ci")?;

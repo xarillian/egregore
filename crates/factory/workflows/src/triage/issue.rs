@@ -6,11 +6,11 @@ use egregore_factory_rules::config::{IssueResult, ProjectConfig, ThresholdResult
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    ClassificationRequest, ClassifierBackend, IssueAnswer, IssueId, IssueReadiness, IssueReadinessState, IssueTracker,
-    RepoId, SentBackBy, TrackerIssue, TriageVerdict, TriageVerdictRecord,
+    ClassificationRequest, ClassifierBackend, FeedbackVerdict, IssueAnswer, IssueId, IssueReadiness,
+    IssueReadinessState, IssueTracker, RepoId, SentBackBy, TrackerIssue, TriageVerdict, TriageVerdictRecord,
 };
 pub use egregore_factory_rules::triage::IssueTriageOutcome;
-use egregore_factory_rules::triage::blocker_note::blocker_note;
+use egregore_factory_rules::triage::blocker_note::{PASSED, blocker_note};
 use egregore_factory_rules::triage::classifiers::{
     IssueRefusal, issue_choice_questions, load_issue_classifiers, score_issue_answers,
 };
@@ -226,7 +226,7 @@ pub(crate) fn publish_judgement(
 
     let on_fail = config.triage.on_fail;
     let (readiness, outcome) = if result == IssueResult::Pass {
-        tracker.mark_ready(&issue.id, blocker_note(&issue.open_blockers).as_deref())?;
+        tracker.mark_ready(&issue.id, passing_note(tracker, issue)?.as_deref())?;
         (IssueReadiness::Ready, IssueTriageOutcome::Ready)
     } else {
         tracker.mark_not_ready(&issue.id, SentBackBy::IssueTriage, &reasons, on_fail)?;
@@ -246,4 +246,15 @@ pub(crate) fn publish_judgement(
         },
     )?;
     Ok(outcome)
+}
+
+/// Returns the feedback for an `issue` that passed. One without open blockers gets it only after feedback that sent it
+/// back, which would otherwise stay the last word on the issue.
+fn passing_note(tracker: &dyn IssueTracker, issue: &TrackerIssue) -> Result<Option<String>> {
+    let note = blocker_note(&issue.open_blockers);
+    if note.is_some() {
+        return Ok(note);
+    }
+    let last = tracker.triage_feedback(&issue.id)?.map(|feedback| feedback.verdict);
+    Ok(matches!(last, Some(FeedbackVerdict::SentBack { .. })).then(|| PASSED.to_owned()))
 }

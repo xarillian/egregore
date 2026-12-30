@@ -495,8 +495,8 @@ impl IssueTracker for Tracker {
         wrote(&self.writes, "claim_issue");
         self.set_stage(id, Stage::InProgress)
     }
-    fn mark_ready(&self, id: &IssueId, _: Option<&str>) -> Result<()> {
-        wrote(&self.writes, &format!("mark_ready {id}"));
+    fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
+        wrote(&self.writes, &format!("mark_ready {id}: {}", note.unwrap_or("no note")));
         Ok(())
     }
     fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
