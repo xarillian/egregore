@@ -137,18 +137,31 @@ fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &StalledR
             claimed.filter(|issue| !is_done(world, project, run.stage, issue)).map(StalledWork::Issue)
         }
         RunWork::PullRequest(number) => {
-            let open = project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number);
-            open.filter(|pr| !moved_past_question(world, stalled, pr)).map(StalledWork::PullRequest)
+            project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number).map(StalledWork::PullRequest)
         }
     };
-    Some(open.map_or(Need::Over, Need::Open))
+    let Some(work) = open else { return Some(Need::Over) };
+    let is_over = moved_past_question(world, project, stalled, work)?;
+    Some(if is_over { Need::Over } else { Need::Open(work) })
 }
 
-/// Returns whether someone pushed to `pr` after the daemon asked the operator about `stalled`. The question is about the
-/// head at the stop, so CI and the comments decide again what the new head needs.
-fn moved_past_question(world: &WorldView<'_>, stalled: &StalledRun, pr: &OpenPullRequest) -> bool {
+/// Returns whether someone pushed to the pull request of `work` after the daemon asked the operator about `stalled`, or
+/// `None` while the open pull requests were not freshly read. The question is about the head at the stop, so CI and the
+/// comments decide again what the new head needs.
+fn moved_past_question(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    stalled: &StalledRun,
+    work: StalledWork<'_>,
+) -> Option<bool> {
     let is_asked = stalled.thread.is_some() || world.overlay.asked_stalls.contains_key(&stalled.id);
-    is_asked && stalled.stall.head_sha.as_ref().is_some_and(|head| *head != pr.head_sha)
+    if !is_asked {
+        return Some(false);
+    }
+    Some(match open_pull_request_of(world, project, stalled, work)? {
+        StalledWork::PullRequest(pr) => stalled.stall.head_sha.as_ref().is_some_and(|head| *head != pr.head_sha),
+        StalledWork::Issue(_) => false,
+    })
 }
 
 /// Returns whether the step of an agent at `stage` on the claimed `issue` is done: its spec waits for a ruling or for the

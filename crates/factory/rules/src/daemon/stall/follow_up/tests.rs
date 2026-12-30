@@ -336,6 +336,27 @@ fn a_question_about_a_pull_request_ends_once_its_head_moves_and_an_answer_keeps_
 }
 
 #[test]
+fn a_push_to_the_pull_request_of_a_stalled_implementing_agent_ends_the_question_about_its_issue() {
+    // Setup
+    let asked_at = |head: &str| {
+        let mut scene = Scene::new().answered(StallAnswer::Unanswered);
+        scene.stalled.stall.head_sha = Some(head.to_owned());
+        let mut own = passed_pr(7, "egregore/issue-21");
+        own.body = fingerprint().marker();
+        scene.project.open_prs = Observed::Fresh(vec![own]);
+        scene
+    };
+    let mut unread_pull_requests = asked_at("sha-6");
+    unread_pull_requests.project.open_prs = unread();
+
+    // Execute
+    let next = [asked_at("sha-7"), asked_at("sha-6"), unread_pull_requests].map(|scene| scene.follow_up());
+
+    // Assert
+    assert_eq!(next, [Some("wait"), Some("end"), None]);
+}
+
+#[test]
 fn a_new_agent_for_an_issue_with_an_open_pull_request_takes_over_the_pull_request() {
     // Setup
     let mut scene = Scene::new();
