@@ -370,7 +370,7 @@ fn inbox_list_closes(cx: &mut gpui::TestAppContext) {
     once_gone(cx, "inbox-names");
     cx.simulate_input("a");
     once_drawn(cx, "inbox-names");
-    click(cx, "row-thr-2");
+    click(cx, "row-title-thr-2");
     once_current(cx, "thr-2");
 
     // Assert
