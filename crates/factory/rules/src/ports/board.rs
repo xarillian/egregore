@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::error::Result;
-use crate::ports::RepoId;
+use crate::ports::{IssueId, RepoId};
 
 /// Something a servitor asked for and cannot go on without.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +82,48 @@ pub struct LintHold {
     pub report: Option<String>,
 }
 
+/// Issue that issue triage neither starts nor sends back by itself, put to the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueQuestion {
+    pub repo: RepoId,
+    pub issue_id: IssueId,
+    pub title: String,
+    /// What the rules that ask for the operator found.
+    pub reasons: Vec<String>,
+}
+
+/// Board thread of an [`IssueQuestion`] that has no answer yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenIssueQuestion {
+    /// The board thread, such as `thr-7`.
+    pub thread: String,
+    /// The repository, as `owner/repo`.
+    pub repo: String,
+    /// The issue, as its tracker writes it, such as `#42`.
+    pub issue: String,
+}
+
+impl OpenIssueQuestion {
+    /// Returns whether the question is about `issue_id` in `repo`.
+    #[must_use]
+    pub fn is_about(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.repo == repo.to_string() && self.issue == issue_id.to_string()
+    }
+}
+
+/// Where the thread of an [`IssueQuestion`] stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueAnswer {
+    Unanswered,
+    Start,
+    SendBack {
+        /// What the operator wrote with the answer, or empty.
+        note: String,
+    },
+    /// The thread closed, or is gone, without an answer from the operator.
+    Withdrawn,
+}
+
 /// Storage port for the requests servitors wait on and the news agents have yet to hear.
 pub trait BoardStore: Send + Sync {
     /// Lists the approvals and questions no one has answered, oldest first.
@@ -106,6 +148,34 @@ pub trait BoardStore: Send + Sync {
     ///
     /// Returns database errors, or a validation error when the repository gives no valid board name.
     fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<HoldPost>;
+
+    /// Asks the operator on the repository's board whether to start an issue, and returns the thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when the repository gives no valid board name.
+    fn ask_about_issue(&self, question: &IssueQuestion, at: u64) -> Result<String>;
+
+    /// Lists the issue questions the operator has not answered, on every board.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    fn open_issue_questions(&self) -> Result<Vec<OpenIssueQuestion>>;
+
+    /// Returns what the operator answered on the issue question in `thread`.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when `thread` is no thread name.
+    fn issue_answer(&self, thread: &str) -> Result<IssueAnswer>;
+
+    /// Closes the issue question in `thread` with `why`, unless it already closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when `thread` is no thread name.
+    fn withdraw_issue_question(&self, thread: &str, why: &str, at: u64) -> Result<()>;
 }
 
 /// What posting a lint hold did.

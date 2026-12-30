@@ -166,8 +166,7 @@ pub fn trusted_reports(
 /// Returns whether `status`, read from a `Lints` status, says a lint failed, which CI repair hands to an agent.
 #[must_use]
 pub fn is_lint_failure(status: &StatusVerdict) -> bool {
-    // GitLab names the state `failed` where GitHub and Forgejo name it `failure`.
-    matches!(status.state.as_str(), "failure" | "failed") && status.description.starts_with(FAILED)
+    status.failed() && status.description.starts_with(FAILED)
 }
 
 /// Returns whether `status`, read from a `Lints` status, holds the change for the operator.
