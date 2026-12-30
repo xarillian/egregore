@@ -1,4 +1,4 @@
-// What the queue lists, in which order, and for which project. Every function here is pure.
+// What the queue lists, and in which order. Every function here is pure.
 import { placeOf } from "./work.js";
 
 const RUNNING = ["spec", "spec_review", "implementation"];
@@ -30,7 +30,7 @@ export const SORTS = [
   { id: "oldest", name: "Oldest", compare: (a, b) => newestFirst(b, a) },
 ];
 
-const START = { tab: "all", sort: "active", scope: null, find: "", labels: false, number: true };
+const START = { tab: "all", sort: "active", find: "", labels: false, number: true };
 
 // The remembered view of the queue. Whatever is missing or unknown in it starts over.
 export function viewFrom(text) {
@@ -44,14 +44,11 @@ export function viewFrom(text) {
   return {
     tab: known(TABS, kept.tab) ? kept.tab : START.tab,
     sort: known(SORTS, kept.sort) ? kept.sort : START.sort,
-    scope: typeof kept.scope === "string" ? kept.scope : null,
     find: String(kept.find),
     labels: kept.labels === true,
     number: kept.number !== false,
   };
 }
-
-export const inScope = (scope) => ({ project }) => scope === null || project === scope;
 
 function matches({ title, project, issue, labels }, find) {
   const text = find.trim().toLowerCase();
@@ -59,10 +56,10 @@ function matches({ title, project, issue, labels }, find) {
 }
 
 // The issues of `work()` that the queue shows, in their order there.
-export function listedIssues(issues, { tab, sort, scope, find }) {
+export function listedIssues(issues, { tab, sort, find }) {
   const { lists } = TABS.find(({ id }) => id === tab);
   const { compare } = SORTS.find(({ id }) => id === sort);
-  const listed = issues.filter(inScope(scope)).filter(lists).filter((issue) => matches(issue, find));
+  const listed = issues.filter(lists).filter((issue) => matches(issue, find));
   return compare ? listed.sort(compare) : listed;
 }
 
@@ -73,21 +70,17 @@ export function emptyText({ tab, find }) {
 
 const lastPart = (project) => project.split("/").at(-1);
 
-// The projects that the queue can be scoped to, each with its short name, or with its owner too when two share one.
-export function projectNames(configured, issues) {
-  const projects = [...new Set([...configured, ...issues.map(({ project }) => project)])];
+// The projects of the issues, each with its short name, or with its owner too when two share one.
+export function projectNames(issues) {
+  const projects = [...new Set(issues.map(({ project }) => project))];
   const isShared = (name) => projects.filter((project) => lastPart(project) === name).length > 1;
   return new Map(projects.map((project) => [project, isShared(lastPart(project)) ? project : lastPart(project)]));
 }
 
-// A remembered project that no place lists any more does not hide the queue.
-export const knownScope = (scope, names) => (names.has(scope) ? scope : null);
-
-// Returns how to write the key of an issue: after its project while the queue holds several and shows them all.
-export function keyWriter(issues, scope, names) {
-  const isSingle = new Set(issues.map(({ project }) => project)).size <= 1;
+// Returns how to write the key of an issue: after its project when the issues are of several.
+export function keyWriter(names) {
   return ({ project, issue }) => {
-    if (scope === null ? isSingle : project === scope) return issue;
+    if (names.size <= 1) return issue;
     const name = names.get(project) ?? lastPart(project);
     return issue.startsWith("#") ? `${name}${issue}` : `${name} ${issue}`;
   };

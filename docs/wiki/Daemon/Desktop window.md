@@ -170,10 +170,9 @@ The `home` mod in `ui/defaults/mods/home` shows the session of the aeon, the que
 - **Queue.** The tabs are **All**, **Needs you**, **Queued**, **Running**, **In review**, and **Merged**. **All** leaves out merged issues. **Find** matches the title, the project, the key, and the labels.
 - **Order.** **Active first** puts the issues that wait for the operator on top, then those at a later step. **Priority** is the order in which egregore takes the issues. The others are **Newest** and **Oldest**.
 - **Row.** Each row shows the first [[Work state|condition]] of the issue. It is red only when it waits on the operator. When a thread asks about the issue, the red text opens that thread in the Inbox. A click on the title shows the steps and every condition.
-- **Project.** The menu beside **Queue** limits the queue and the graph to one project. It does not limit the Inbox item.
 - **Graph.** The page draws the issues of the queue and what blocks them, from `graph()` of each project. A dashed box is a blocker that `work()` does not list. An arrow is left out when a longer path implies it. `blockers.js` places the boxes, because each project's graph has places of its own.
 - **Inbox item.** It is the first item in the order of the Inbox that needs the operator: a thread with an open attachment, a held pull request, or an under-specified issue. It is answered here as in the Inbox. Refusing a spec opens the Inbox with the field for the reason. The answer buttons do nothing for 500 ms after they appear or change, because they take the place of queue rows.
-- **What stays.** The tab, the order, the project, the text in **Find**, and the **View** panel's choices are kept over a restart.
+- **What stays.** The tab, the order, the text in **Find**, and the **View** panel's choices are kept over a restart.
 
 To replace the page, clone it with `mod.clone` or write a mod whose page is named Home, as for [[#The Config page]].
 

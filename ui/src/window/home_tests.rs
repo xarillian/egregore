@@ -418,39 +418,6 @@ fn home_graph(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn the_project_menu_scopes_the_queue_and_the_graph_but_not_the_inbox() {
-    with_a_runtime_dir("home_scope");
-}
-
-#[gpui::test]
-fn home_scope(cx: &mut gpui::TestAppContext) {
-    if !running_alone("home_scope") {
-        return;
-    }
-    // Setup
-    let items = vec![queued(528, Step::Queued), queued(530, Step::Queued), of_web(queued(7, Step::Queued))];
-    let (_view, daemon, cx) = open_home(cx, items, vec![question_thread("thr-1")]);
-    daemon.answers().graphs = vec![blocking_graph(), graph_of("acme/web")];
-    once_drawn(cx, ROW_528);
-
-    // Execute
-    click(cx, "queue-project");
-    click(cx, "queue-project-acme/web");
-    once_gone(cx, ROW_528);
-
-    // Assert
-    assert!(drawn(cx, "queue-row-acme/web#7").is_some());
-    assert!(drawn(cx, "first-title-thr-1").is_some());
-    click(cx, "queue-graph");
-    once_drawn(cx, "graph-loose-acme/web#7");
-    tick(cx);
-    assert!(drawn(cx, "graph-box-acme/egregore#528").is_none());
-    click(cx, "graph-back");
-    once_drawn(cx, "queue-row-acme/web#7");
-    assert!(drawn(cx, ROW_528).is_none());
-}
-
-#[test]
 fn keys_typed_on_home_reach_the_aeon_that_started_after_it() {
     with_a_runtime_dir("home_aeon_keys");
 }

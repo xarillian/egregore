@@ -92,7 +92,7 @@ export class Menu {
     const { id, options, picked, at } = this.shown;
     const row = (option, index) => {
       const isPicked = option.id === picked;
-      return div().id(`${id}-${option.id ?? "all"}`).role("menu_item_radio").aria_selected(isPicked).flex_none().px(12).py(8).cursor_pointer()
+      return div().id(`${id}-${option.id}`).role("menu_item_radio").aria_selected(isPicked).flex_none().px(12).py(8).cursor_pointer()
         .when(isPicked, (el) => el.bg(t.solid).text_color(t.solid_foreground))
         .when(!isPicked, (el) => el.hover((s) => s.bg(t.raised)).when(index === at, (el) => el.bg(t.raised)))
         .when(isPicked && index === at, (el) => el.underline())
