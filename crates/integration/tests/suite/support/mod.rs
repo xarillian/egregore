@@ -578,5 +578,6 @@ pub(crate) fn path_snag() -> SnagInput {
         model: "claude-sonnet".into(),
         summary: "node is missing from PATH in daemon-launched shells".into(),
         hypothesis: None,
+        reporter: None,
     }
 }

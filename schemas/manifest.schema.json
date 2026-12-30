@@ -848,7 +848,7 @@
     },
     "snags": {
       "additionalProperties": false,
-      "description": "Where `egregore snag` files issues met in this repository, and at which priorities.",
+      "description": "Where `egregore snag` files snags about this project, and at which priorities.",
       "properties": {
         "improvement_priority": {
           "description": "Priority of an `improvement` snag, by its name in the list of the place it goes to. Defaults to the third priority, or to the last one of a shorter list.",

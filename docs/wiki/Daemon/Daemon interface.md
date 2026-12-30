@@ -70,6 +70,8 @@ Actions in `Panel::Board` emit engagement events into `divining`'s `attention_lo
 - High-frequency events (`feed_impression`, `scroll_skip`, `dwell_sample`) buffer in memory and flush every 3 seconds, at 64 buffered events, or on panel switch and exit.
 - Immediate events (`thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, `thread_snoozed`) flush right away.
 
+The window's [[Desktop window#Inbox page|Inbox page]] records engagement through the same method.
+
 ## Image and modes
 
 In egregore's own window, which `EGREGORE_WINDOW` names, the interface paints the bands in cell backgrounds. In any other terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition draws as an image over the ground color and under the text. Elsewhere, it paints cell backgrounds too. Day mode uses Studio White with Bauhaus Black ink; night mode uses Bauhaus Black with Studio White ink. `[aeon] interface_mode` picks `day`, `night`, or `auto`, and the interface redraws when a running daemon applies a change to it. `[aeon] show = "aeon"` focuses the aeon pane instead of the interface as bare `egregore` starts, so a change to it waits for the next start.

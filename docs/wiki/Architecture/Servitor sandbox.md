@@ -37,6 +37,8 @@ The sandbox unsets `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE`, and m
 
 `egregore.db` stays hidden, so `egregore spec submit` and `egregore issue resolve` go through the servitor's board socket, and the daemon runs them outside the sandbox. The daemon reads the servitor's repository, issue, and worktree from the labels it set on the servitor's terminal, and refuses a command for any other issue. See [[spec submit#From a servitor's sandbox]].
 
+`egregore snag` goes through the same socket. A servitor can report a snag about any project that the machine config lists. See [[report#From an agent's socket]].
+
 ## Approvals
 
 A servitor cannot write a guardrailed file, even after an approval. To change one, it writes the whole new file outside its worktree and runs `egregore divine approval --file <path> <new file> <reason>`, which posts a `file_request`. The request records the file as the servitor saw it and the proposed content, so the operator approves an exact change, which the board shows as a diff. The servitor then ends its turn and gives up its slot.
