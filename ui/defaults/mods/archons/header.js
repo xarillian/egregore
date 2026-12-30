@@ -1,6 +1,6 @@
 // The top of the page of an archon: its name, what it does now, and what you can do with it.
 import { div } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { archons, daemon, wakeArchon } from "egregore";
 import { notify, panes, run, terminals } from "herdr";
 import { archonMark } from "./list.js";
@@ -52,14 +52,20 @@ export class Header {
     ];
   }
 
+  // What is wrong with the archon, and below it the button that corrects it.
+  alert(text, id, label, act) {
+    const { controls } = this.page;
+    return v_flex().w_full().mb(10).items_start().child(controls.alert(text)).child(controls.button(id, label, act));
+  }
+
   alerts(archon) {
     const { controls, v } = this.page;
     if (!archon.error) {
       if (archon.isAeon || !v.isPromptUnused(archon)) return [];
-      return [controls.alert(`The archon does not read ${archon.prompt.path}, because its settings name no prompt.`, controls.button("archon-use-prompt", "Use it", () => v.namePrompt(archon)))];
+      return [this.alert(`The archon does not read ${archon.prompt.path}, because its settings name no prompt.`, "archon-use-prompt", "Use it", () => v.namePrompt(archon))];
     }
-    const isAsking = needsApproval(v, archon);
-    return [controls.alert(archon.error, isAsking ? controls.button("archon-approve", "Approve", () => approve(v, archon)) : null)];
+    if (!needsApproval(v, archon)) return [controls.alert(archon.error)];
+    return [this.alert(archon.error, "archon-approve", "Approve", () => approve(v, archon))];
   }
 
   draw(archon) {
