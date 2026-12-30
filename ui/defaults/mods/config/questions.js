@@ -38,8 +38,10 @@ export const QUESTIONS = [
 // Gives the settings that the project sets the names at the same positions in `names`, and the last one for a position past
 // the end. egregore refuses most of them with a name that is not a priority, and the others would match no issue.
 function renamed(v, project, names) {
-  const old = priorityNames(v, project);
-  const rename = name => old.includes(name) ? names[old.indexOf(name)] ?? names.at(-1) : name;
+  // egregore reads `review.thorough_priorities` without regard to case or the spaces around a name.
+  const plain = name => name.trim().toLowerCase();
+  const old = priorityNames(v, project).map(plain);
+  const rename = name => old.includes(plain(name)) ? names[old.indexOf(plain(name))] ?? names.at(-1) : name;
   return NAMING_PRIORITIES.map(key => [key, v.read(project, key)]).filter(([, { own }]) => own)
     .map(([key, { value }]) => [key, Array.isArray(value) ? [...new Set(value.map(rename))] : rename(value)]);
 }
