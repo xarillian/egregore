@@ -78,19 +78,20 @@ impl DiviningStore {
         }
         for att in &request.attachments {
             att.payload.validate()?;
-            if let AttachmentPayload::SpecDraft { spec_id, .. } = &att.payload {
-                check_postable(&self.conn, spec_id)?;
-            }
         }
         validate_author_tags(&request.tags)?;
+        let created_at = to_i64(request.created_at, "created_at")?;
 
+        let tx = write_transaction(&self.conn)?;
+        for att in &request.attachments {
+            if let AttachmentPayload::SpecDraft { spec_id, .. } = &att.payload {
+                check_postable(&tx, spec_id)?;
+            }
+        }
         let thread_id = match &request.id {
             Some(id) => id.clone(),
             None => self.next_id("thr")?,
         };
-        let created_at = to_i64(request.created_at, "created_at")?;
-
-        let tx = self.conn.unchecked_transaction().db()?;
         tx.execute(
             "INSERT INTO boards (id, slug, project_scope, description, created_at)
              VALUES (?1, ?2, ?3, '', ?4)
