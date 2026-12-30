@@ -145,6 +145,8 @@ pub(crate) struct FakeKeys {
     pub(crate) typed: Vec<String>,
     /// Why the fake refuses to save anything, when set.
     pub(crate) refusal: Option<String>,
+    /// Why the fake refuses to show its keys and to skip one, when set.
+    pub(crate) unread: Option<String>,
     /// The row before the last change.
     before: Option<KeyRow>,
 }
@@ -157,6 +159,7 @@ impl FakeKeys {
             saved: Vec::new(),
             typed: Vec::new(),
             refusal: None,
+            unread: None,
             before: None,
         }
     }
@@ -566,8 +569,13 @@ impl kc::key_desk::Server for Server {
         _params: kc::key_desk::PageParams,
         mut results: kc::key_desk::PageResults,
     ) -> capnp::Result<()> {
-        self.with_keys(|keys| write_page(results.get().init_page(), &keys.page));
-        Ok(())
+        self.with_keys(|keys| {
+            if let Some(reason) = &keys.unread {
+                return Err(refused(reason));
+            }
+            write_page(results.get().init_page(), &keys.page);
+            Ok(())
+        })
     }
 
     async fn save(
@@ -643,8 +651,13 @@ impl kc::key_desk::Server for Server {
         _params: kc::key_desk::SkipParams,
         _results: kc::key_desk::SkipResults,
     ) -> capnp::Result<()> {
-        self.with_keys(|keys| keys.page.request = None);
-        Ok(())
+        self.with_keys(|keys| {
+            if let Some(reason) = &keys.unread {
+                return Err(refused(reason));
+            }
+            keys.page.request = None;
+            Ok(())
+        })
     }
 }
 

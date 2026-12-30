@@ -89,9 +89,10 @@ fn checked_session(
     let Some(harness) = HarnessKind::named(harness) else {
         return refused(format!("`{harness}` is no harness that Egregore knows"));
     };
-    let names_a_session = |id: &str| !id.is_empty() && !id.contains('/') && id.len() <= MAX_ID_BYTES;
     if !names_a_session(session_id) || !names_a_session(root_session_id) {
-        return refused(format!("a session ID has 1 to {MAX_ID_BYTES} bytes and no `/`"));
+        return refused(format!(
+            "a session ID has 1 to {MAX_ID_BYTES} letters, digits, `-`, or `_`, and does not start with `-`"
+        ));
     }
     if transcript.len() > MAX_PATH_BYTES || !Path::new(transcript).is_absolute() {
         return refused(format!("a transcript path is absolute and has at most {MAX_PATH_BYTES} bytes"));
@@ -102,6 +103,11 @@ fn checked_session(
         root_session_id: root_session_id.to_owned(),
         transcript: PathBuf::from(transcript),
     })
+}
+
+fn names_a_session(id: &str) -> bool {
+    let is_plain = id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    is_plain && !id.is_empty() && !id.starts_with('-') && id.len() <= MAX_ID_BYTES
 }
 
 /// Reports `session` to the daemon at `socket`. Without a daemon, it does nothing.
@@ -182,5 +188,24 @@ mod tests {
         // Assert
         let expected = ["/state/archons/herald/home/.claude/s1.jsonl", "/state/archons/herald/sessions/s1.jsonl"];
         assert_eq!(transcripts, expected.map(PathBuf::from));
+    }
+
+    #[test]
+    fn a_session_id_has_letters_digits_hyphens_and_underscores_and_starts_with_no_hyphen() {
+        // Setup
+        let desk = TranscriptDeskServer { state: InMemorySwarmState::new(), agent: "ldthmrgp".to_owned(), home: None };
+        let is_taken = |id: &str| {
+            let as_session = desk.take("claude", id, "s0", "/t.jsonl").is_ok();
+            let as_root = desk.take("claude", "s1", id, "/t.jsonl").is_ok();
+            [as_session, as_root]
+        };
+
+        // Execute
+        let plain = ["01a2c8b5-a085-73d7-b045-f9185442a4df", "agent-a5fe955a", "s_1", "_1"].map(is_taken);
+        let other = ["-s1", "--s1", "-", " -s1", "s1 ", "s.1", "sé"].map(is_taken);
+
+        // Assert
+        assert_eq!(plain, [[true; 2]; 4]);
+        assert_eq!(other, [[false; 2]; 7]);
     }
 }

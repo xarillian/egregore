@@ -50,10 +50,19 @@ pub(super) struct RawLinearComment {
     pub(super) user: Option<RawLinearUser>,
 }
 
+impl RawLinearComment {
+    /// Whether the account that reads the comment wrote it.
+    pub(super) fn is_own(&self) -> bool {
+        self.user.as_ref().is_some_and(|user| user.is_me == Some(true))
+    }
+}
+
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct RawLinearUser {
     pub(super) name: String,
     pub(super) app: Option<bool>,
+    is_me: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
