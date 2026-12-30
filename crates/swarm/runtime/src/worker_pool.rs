@@ -2,7 +2,7 @@
 //! timeouts, proactive context-handoff rotation, live event streaming, and interactive attach
 //! pause/resume.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -770,6 +770,13 @@ impl WarmWorkerPool {
         self.in_flight.contains_key(agent_name) || self.attached.contains_key(agent_name)
     }
 
+    /// Returns the agents with a warm worker that are neither in `configured` nor occupied.
+    #[must_use]
+    pub fn idle_workers_outside(&self, configured: &BTreeSet<&str>) -> Vec<String> {
+        let is_outside = |name: &&String| !configured.contains(name.as_str()) && !self.is_occupied(name);
+        self.workers.keys().filter(is_outside).cloned().collect()
+    }
+
     /// Hibernates any warm worker for `agent_name` and marks it attached so background turns wait.
     ///
     /// # Errors
@@ -830,6 +837,7 @@ impl WarmWorkerPool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -917,6 +925,27 @@ mod tests {
         assert_eq!(first_event.agent_name, "herald");
         assert!(matches!(first_event.event, WorkerEvent::SessionStarted { .. }));
 
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn only_a_worker_that_is_neither_configured_nor_in_a_turn_is_idle_outside_the_config() {
+        // Setup
+        let dir = scratch("outside");
+        let script = fake_claude_worker(&dir, 1_000);
+        let mut pool = WarmWorkerPool::new();
+        for agent in ["herald", "scribe", "smith"] {
+            drop(pool.run_turn(&spawn_config(agent, &script, &dir, 600, 300_000), "wake", 100).await.expect("turn"));
+        }
+        let busy = pool.checkout_worker(&spawn_config("smith", &script, &dir, 600, 300_000)).expect("checkout");
+
+        // Execute
+        let outside = pool.idle_workers_outside(&BTreeSet::from(["scribe"]));
+
+        // Assert
+        assert_eq!(outside, ["herald"]);
+        drop(busy);
+        pool.shutdown_all().await;
         drop(fs::remove_dir_all(&dir));
     }
 

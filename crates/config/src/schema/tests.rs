@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::{REFERENCE_END, REFERENCE_START, explain, generated_files, keys, names, reference};
 use crate::migration::ConfigFile;
 
-const FILES: [ConfigFile; 2] = [ConfigFile::Machine, ConfigFile::Manifest];
+const FILES: [ConfigFile; 3] = [ConfigFile::Machine, ConfigFile::Manifest, ConfigFile::Archon];
 const NOTES: [&str; 2] = ["docs/wiki/Configuration/Machine config.md", "docs/wiki/Configuration/Project manifest.md"];
 
 /// A checkout holding only the two notes, removed when the test ends.
@@ -31,7 +31,7 @@ impl Drop for Checkout {
 }
 
 #[test]
-fn every_key_in_both_files_has_a_description() {
+fn every_key_in_every_file_has_a_description() {
     // Execute
     let undocumented = FILES.map(|file| {
         let keys = keys(file).iter().filter(|doc| doc.description.is_none());
@@ -70,8 +70,9 @@ fn generated_files_replace_only_the_text_between_the_markers() {
     // Assert
     let paths: Vec<&Path> = files.iter().filter_map(|file| file.path.strip_prefix(&checkout.0).ok()).collect();
     let [machine_note, manifest_note] = NOTES.map(Path::new);
-    let schemas = ["schemas/machine.schema.json", "schemas/manifest.schema.json"].map(Path::new);
-    assert_eq!(paths, [schemas[0], machine_note, schemas[1], manifest_note]);
+    let [machine, manifest, archon] =
+        ["machine", "manifest", "archon"].map(|file| PathBuf::from(format!("schemas/{file}.schema.json")));
+    assert_eq!(paths, [machine.as_path(), machine_note, &manifest, manifest_note, &archon]);
     let table = reference(ConfigFile::Machine);
     assert_eq!(files[1].content, format!("before\n{REFERENCE_START}\n\n{table}\n{REFERENCE_END}\nafter\n"));
 }

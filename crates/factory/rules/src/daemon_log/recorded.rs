@@ -20,7 +20,7 @@ use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
 use crate::triage::review_rules::is_sent_back;
 
-use super::{ChangeLine, DaemonEvent, DaemonLog};
+use super::{ChangeLine, DaemonEvent, DaemonLog, RefusedArchons};
 
 /// `changes.field` of a call that failed.
 const FAULT: &str = "fault";
@@ -215,6 +215,17 @@ impl DaemonEvent<'_> {
             Self::MachineConfigRefused { config, error } => {
                 let config = config.display();
                 let line = format!("Kept the last valid machine config, because {config} cannot be applied: {error}");
+                notice("config", LogTone::Warning, line)
+            }
+            Self::ProjectArchonsReloaded { repo, folder } => {
+                let line = format!("Reloaded the archons of {repo} from {}.", folder.display());
+                notice("config", LogTone::Plain, line)
+            }
+            Self::ProjectArchonsRefused { repo, error, archons } => {
+                let line = match archons {
+                    RefusedArchons::Kept => format!("Kept the last valid archons of {repo}, because {error}"),
+                    RefusedArchons::Stopped => format!("Stopped the archons of {repo}, because {error}"),
+                };
                 notice("config", LogTone::Warning, line)
             }
             Self::ManifestWarning { repo, warning } => {

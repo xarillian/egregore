@@ -81,8 +81,8 @@ use crate::transcript_watcher::TranscriptWatcher;
 use crate::usage_watcher::{UsageWatcher, logged_output};
 use crate::window::WindowLink;
 use crate::wiring::{
-    build_local_git, connect_projects, daemon_config_path, load_daemon_config, load_runnable_projects, now_epoch_secs,
-    open_ledger, resolve_ledger_path,
+    build_local_git, connect_projects, daemon_config_path, load_daemon_config_with_projects, load_runnable_projects,
+    now_epoch_secs, open_ledger, resolve_ledger_path,
 };
 
 /// How long a project's `review_rules_cmd` may hold up a pass.
@@ -360,7 +360,7 @@ fn run_foreground(
     if let Some(link) = link {
         link.stop_with_window(shutdown.clone())?;
     }
-    let daemon_cfg = load_daemon_config(config_path)?;
+    let daemon_cfg = load_daemon_config_with_projects(config_path)?;
     let (sender, updates) = mpsc::channel();
     let log_hub = Arc::new(LogHub::default());
     let shared_log = Arc::new(FaceLog::open(face, Arc::clone(&log_hub))?);

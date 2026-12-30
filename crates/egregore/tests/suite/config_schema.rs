@@ -39,12 +39,17 @@ fn explain_fails_on_a_key_neither_file_has() {
 #[test]
 fn schema_prints_the_committed_schema() {
     // Setup
-    let committed = include_str!("../../../../schemas/manifest.schema.json");
+    let committed = [
+        ("manifest", include_str!("../../../../schemas/manifest.schema.json")),
+        ("archon", include_str!("../../../../schemas/archon.schema.json")),
+    ];
 
-    // Execute
-    let printed = config(&["schema", "manifest"]).expect("egregore");
+    for (file, committed) in committed {
+        // Execute
+        let printed = config(&["schema", file]).expect("egregore");
 
-    // Assert
-    assert!(printed.status.success());
-    assert_eq!(String::from_utf8_lossy(&printed.stdout), committed);
+        // Assert
+        assert!(printed.status.success());
+        assert_eq!(String::from_utf8_lossy(&printed.stdout), committed);
+    }
 }
