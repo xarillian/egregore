@@ -8,8 +8,8 @@ use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{Letter, OpenRequest, StateStore as _, WaitObservation};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
+use egregore_test_support::TempDatabase;
 use egregore_test_support::git::TempRepo;
-use egregore_test_support::temp_database;
 
 use crate::world::{Factory, TestResult, question, red};
 
@@ -24,12 +24,13 @@ fn implementing(machine: &str) -> TestResult<(Factory, String)> {
     Ok((factory, agent))
 }
 
-/// Keeps the ledger of `factory` in a file, so the test can read its rows with SQL. The file goes when the returned
-/// directory drops.
-fn readable_ledger(factory: &mut Factory) -> TestResult<(TempRepo, StateReader)> {
-    let (dir, path) = temp_database("passes")?;
+/// Keeps the ledger of `factory` in a file, so the test can read its rows with SQL. Dropping the returned
+/// path removes the file.
+fn readable_ledger(factory: &mut Factory) -> TestResult<(TempDatabase, StateReader)> {
+    let path = TempDatabase::new("passes")?;
     factory.ledger = SqliteLedger::open(&path)?;
-    Ok((dir, StateReader::open(&path)?))
+    let state = StateReader::open(&path)?;
+    Ok((path, state))
 }
 
 /// Returns each change of step, as `<old>><new> <who it waited on>`.
@@ -43,7 +44,7 @@ fn step_changes(state: &StateReader) -> TestResult<Vec<String>> {
 fn an_issue_followed_from_the_queue_to_its_merge_leaves_one_row_per_change_of_step() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let (_dir, state) = readable_ledger(&mut factory)?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.app.tracker.change(42, |issue| issue.open_blockers = vec!["#41".to_owned()]);
 
@@ -79,7 +80,7 @@ fn an_issue_followed_from_the_queue_to_its_merge_leaves_one_row_per_change_of_st
 fn a_pass_that_cannot_read_pull_requests_records_no_change_of_step() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let (_dir, state) = readable_ledger(&mut factory)?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     factory.app.open_pull_request(7, 42);
@@ -132,7 +133,7 @@ fn an_agent_is_told_to_sign_with_the_projects_text_or_the_shipped_one_when_that_
 fn a_merge_first_seen_by_a_pass_that_cannot_list_issues_is_still_recorded() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let (_dir, state) = readable_ledger(&mut factory)?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     factory.app.open_pull_request(7, 42);
@@ -158,7 +159,7 @@ fn a_merge_first_seen_by_a_pass_that_cannot_list_issues_is_still_recorded() -> T
 fn a_pass_that_cannot_list_closed_pull_requests_keeps_the_step_of_an_issue_whose_pull_request_left() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let (_dir, state) = readable_ledger(&mut factory)?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     factory.app.open_pull_request(7, 42);
@@ -180,7 +181,7 @@ fn a_pass_that_cannot_list_closed_pull_requests_keeps_the_step_of_an_issue_whose
 fn a_run_ends_at_the_time_its_agent_finished() -> TestResult {
     // Setup
     let mut factory = Factory::new("", MANIFEST)?;
-    let (_dir, state) = readable_ledger(&mut factory)?;
+    let (_path, state) = readable_ledger(&mut factory)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
