@@ -47,11 +47,11 @@ pub use swarm::{
     Checkout, Controller, Cooldown, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME, DaemonPollingState, EnvironmentBundle,
     FINGERPRINT_LABEL, GuardedFiles, HARNESS_LABEL, HarnessCommandBuilder, HarnessLauncher, HeldMessage, HookProfile,
     KeepAwake, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_ROLE_VALUE, LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome,
-    MODEL_LABEL, NamedTab, OPEN_TERMINAL_TIMEOUT, PaneManager, PollingUndo, PressureSpan, PromptSection, REPO_LABEL,
-    RefusalCause, Rested, STAGE_LABEL, SleepInhibitor, Slept, StopProgress, StopRequest, SubagentAccess,
-    SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo, WORKTREE_LABEL, WorkRef, WorktreeManager,
-    advance_activity, archon_in, board_name, is_aeon_name, is_aeon_terminal, is_busy_status, is_daemon_terminal,
-    is_known_status,
+    MODEL_LABEL, NamedTab, NotResumedCause, OPEN_TERMINAL_TIMEOUT, PaneManager, PollingUndo, PressureSpan,
+    PromptSection, REPO_LABEL, RefusalCause, Rested, STAGE_LABEL, SleepInhibitor, Slept, StopProgress, StopRequest,
+    SubagentAccess, SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo, WORKTREE_LABEL, WorkRef,
+    WorktreeManager, advance_activity, archon_in, board_name, is_aeon_name, is_aeon_terminal, is_busy_status,
+    is_daemon_terminal, is_known_status,
 };
 pub use usage_limit::UsageLimit;
 pub use xdg::xdg_path;

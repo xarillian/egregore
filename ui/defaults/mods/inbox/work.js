@@ -2,8 +2,8 @@
 // marked under-specified.
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { barFrame, copy, header, markdown, monospace, textButton, title } from "./item.js";
-import { openText, reasonList, sizeText, workText } from "./items.js";
+import { barFrame, copy, header, markdown, monospace, openButton, title } from "./item.js";
+import { reasonList, sizeText, workText } from "./items.js";
 
 function changed(t, size) {
   const { added, removed } = sizeText(size);
@@ -26,13 +26,6 @@ export function workPage(t, item, page) {
         div().id(`reasons-${id}`).child(markdown(`reasons-text-${id}`, reasonList(reasons), pages))))
       .when(Boolean(size), (el) => el.child(changed(t, size).id(`size-${id}`))),
   ];
-}
-
-// The one answer to the item, which the web page takes. It works without the daemon.
-export function openButton(t, place, work, page) {
-  if (!work.url) return [];
-  const label = openText(work);
-  return [textButton(t, `${place}-open-${work.id}`, { label, main: true, state: "enabled" }, (cx) => page.openWork(work, cx))];
 }
 
 export const workBar = (t, { work }, page) => barFrame(t, page).min_h(60).children(openButton(t, "bar", work, page));

@@ -94,7 +94,7 @@ fn upgrading_a_version_4_ledger_adds_the_step_and_usage_limit_tables() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn upgrading_a_version_5_ledger_adds_the_pull_request_fingerprint_table() {
         .conn
         .query_row("SELECT MAX(version) FROM schema_migrations WHERE component = 'ledger'", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
 }
 
 #[test]
@@ -399,6 +399,24 @@ fn an_issue_counts_as_sent_back_only_while_its_newest_verdict_in_the_repository_
 }
 
 #[test]
+fn an_issue_that_the_operator_sent_back_counts_only_once_triage_sends_it_back_too() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let by_triage = issue_verdict(&repo, 4, IssueReadiness::NotReady, &["No criteria"]);
+    let by_operator = issue_verdict(&repo, 4, IssueReadiness::SentBackByOperator, &["The operator sent it back."]);
+
+    // Execute
+    let counted = [&by_triage, &by_operator, &by_triage].map(|record| {
+        ledger.record_triage_verdict(record).expect("record");
+        ledger.issues_sent_back(&repo).expect("sent back").len()
+    });
+
+    // Assert
+    assert_eq!(counted, [1, 0, 1]);
+}
+
+#[test]
 fn verdicts_stored_before_their_new_columns_existed_still_load() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -406,9 +424,11 @@ fn verdicts_stored_before_their_new_columns_existed_still_load() {
         .conn
         .execute_batch(
             "ALTER TABLE triage_verdicts DROP COLUMN description;
+             ALTER TABLE triage_verdicts DROP COLUMN sent_back_by;
              ALTER TABLE verdict_handovers DROP COLUMN source;
              INSERT INTO triage_verdicts (kind, repo, target_number, head_sha, verdict, reasons_json, classifiers_json)
-             VALUES ('review', 'acme/app', 9, 'abc', 'action_required', '[]', '[]');
+             VALUES ('review', 'acme/app', 9, 'abc', 'action_required', '[]', '[]'),
+                    ('issue', 'acme/app', 4, NULL, 'not_ready', '[\"No criteria\"]', '[]');
              INSERT INTO verdict_handovers (repo, pr_number, head_sha, state, description, creator)
              VALUES ('acme/app', 9, 'abc', 'failure', 'Held', 'github-actions[bot]');",
         )
@@ -423,6 +443,7 @@ fn verdicts_stored_before_their_new_columns_existed_still_load() {
     assert_eq!(verdicts[&(9, "abc".to_owned())].description, "");
     let heard = ledger.handed_over_verdict(&repo, 9, "abc").expect("heard").expect("a verdict");
     assert_eq!(heard.source, StatusSource::Forge(Some("github-actions[bot]".to_owned())));
+    assert_eq!(ledger.issues_sent_back(&repo).expect("sent back")[&4].reasons, ["No criteria"]);
 }
 
 #[test]

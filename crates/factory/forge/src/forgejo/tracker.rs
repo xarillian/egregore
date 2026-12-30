@@ -31,7 +31,13 @@ impl ForgejoAdapter {
             .collect())
     }
 
-    /// Returns the keys of the issues that block `number`.
+    /// Returns the keys of the open issues that block `number`.
+    pub(super) fn open_blockers(&self, number: u64) -> Result<Vec<String>> {
+        let blockers = self.dependencies(number)?;
+        Ok(blockers.iter().filter(|issue| !issue.is_closed()).map(|issue| self.key_of(issue)).collect())
+    }
+
+    /// Returns the keys of the issues that block `number`, closed ones included.
     pub(super) fn blocked_by(&self, number: u64) -> Result<Vec<String>> {
         Ok(self.dependencies(number)?.iter().map(|issue| self.key_of(issue)).collect())
     }

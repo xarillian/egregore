@@ -87,6 +87,7 @@ struct WorkIssue {
   hasUrl @9 :Bool;
   url @10 :Text;
   uniqueKey @11 :Bool; # whether no pull request of the project can have the key `issue`
+  labels @12 :List(Text);
 }
 
 struct WorkPullRequest {

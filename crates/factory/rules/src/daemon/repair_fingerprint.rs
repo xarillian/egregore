@@ -119,6 +119,22 @@ pub(crate) fn unmarked_issue_fingerprint<'a>(
     world.issue_fingerprint(&project.repo, &branch_issue(&pr.head_ref, issues, project.tracker)?)
 }
 
+/// Returns whether a repair of `pr` carries `fingerprint`, now or once the other open pull requests with its marker close.
+pub(crate) fn can_carry(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+    fingerprint: &Fingerprint,
+) -> bool {
+    if pr.origin == PullRequestOrigin::Fork {
+        return false;
+    }
+    let marked = Fingerprint::in_body(&pr.body);
+    let own = world.own_fingerprint(&project.repo, pr.number);
+    let carried = own.or(marked.as_ref()).or_else(|| unmarked_issue_fingerprint(world, project, pr));
+    carried == Some(fingerprint)
+}
+
 /// Mints from the pull request and not from its issue, so that two pull requests which close one issue share no agent.
 fn minted(project: &ProjectWorld, pr: &OpenPullRequest) -> Fingerprint {
     Fingerprint::mint(&project.repo, &format!("pull request {}", pr.number), &pr.title)

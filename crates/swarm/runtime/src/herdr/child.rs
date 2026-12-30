@@ -74,7 +74,7 @@ impl HerdrAdapter {
     }
 
     /// Shows terminal `address`, which has no pane, in a new pane beside the one showing terminal `anchor`: to its
-    /// right when that pane is wider than it is tall, and below it otherwise.
+    /// right when that pane is wider than it is tall, and below it otherwise. egregore's window keeps the tab it shows.
     ///
     /// # Errors
     ///
@@ -85,13 +85,23 @@ impl HerdrAdapter {
         // The window learns of a new terminal a moment after herdr-core starts it, and refuses to keep it until then.
         let deadline = Instant::now() + self.start_timeout;
         loop {
-            self.app.focus_terminal(anchor)?;
-            match self.app.keep_terminal(address, side.place()) {
+            // Fail at once when no pane shows the anchor, which no retry changes.
+            self.app.focus_in_tab(anchor)?;
+            match self.app.keep_beside(address, anchor, side.place()) {
                 Ok(()) => return Ok(()),
                 Err(err) if Instant::now() >= deadline => return Err(err),
                 Err(_not_yet) => thread::sleep(self.poll_interval),
             }
         }
+    }
+
+    /// Makes the pane showing terminal `address` the focused one of its tab. egregore's window keeps the tab it shows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when the Herdr window does not answer, or no pane shows the terminal.
+    pub fn focus_in_tab(&self, address: &str) -> Result<()> {
+        self.app.focus_in_tab(address)
     }
 
     /// Puts the maintainer's terminal on terminal `name` and waits until they detach.
@@ -113,7 +123,53 @@ pub enum DaemonLabel {
 
 #[cfg(test)]
 mod tests {
-    use super::Side;
+    use std::fs;
+    use std::time::Duration;
+
+    use egregore_test_support::write_executable;
+
+    use super::{HerdrAdapter, Side};
+    use crate::herdr::app::HerdrApp;
+
+    /// Returns the calls that the desktop program named `program` gets when the aeon `t2` is shown beside the
+    /// interface `t1` and the interface is then focused.
+    fn calls_showing_the_aeon(program: &str) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("egregore-beside-{program}-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("scratch dir");
+        let (hc, app, calls) = (dir.join("hc"), dir.join(program), dir.join("calls"));
+        write_executable(&hc, "#!/bin/sh\necho '{\"address\":\"t1\",\"cols\":200,\"rows\":40}'\n").expect("fake hc");
+        write_executable(&app, &format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display())).expect("fake app");
+        let mut adapter = HerdrAdapter::with_bin(hc.display().to_string(), Duration::from_secs(1), Duration::ZERO);
+        adapter.app = HerdrApp::new(app);
+
+        adapter.show_beside("t2", "t1").expect("shown");
+        adapter.focus_in_tab("t1").expect("focused");
+
+        let recorded = fs::read_to_string(&calls).expect("calls");
+        fs::remove_dir_all(&dir).expect("remove the scratch dir");
+        recorded.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn egregores_window_shows_the_aeon_beside_the_interface_without_selecting_their_tab() {
+        // Execute
+        let calls = calls_showing_the_aeon("egregore-ui");
+
+        // Assert
+        let focus = r#"do pane.focus {"select":false,"terminal":"t1"}"#;
+        let keep = r#"do terminal.keep {"beside":"t1","place":"right","terminal":"t2"}"#;
+        assert_eq!(calls, [focus, keep, focus]);
+    }
+
+    #[test]
+    fn herdrs_own_app_gets_only_the_arguments_it_knows() {
+        // Execute
+        let calls = calls_showing_the_aeon("herdr-app");
+
+        // Assert
+        let focus = r#"do pane.focus {"terminal":"t1"}"#;
+        assert_eq!(calls, [focus, r#"do terminal.keep {"place":"right","terminal":"t2"}"#, focus]);
+    }
 
     #[test]
     fn a_wide_pane_takes_its_neighbour_on_the_right_and_a_tall_one_below() {

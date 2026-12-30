@@ -276,9 +276,19 @@ impl ArchonModelCandidate {
 }
 
 impl DaemonConfig {
-    /// Returns the roles and archons that may run on `harness` by day or by night.
+    /// Returns whether agents may start on `harness`. One whose `[harnesses.<name>]` table has no slot by day or by night
+    /// is turned off, whatever slots its roles have on it. One without a table is not, since the aeon's
+    /// [`AeonConfig::default_chain`] can run on it.
+    fn may_start_agents_on(&self, harness: &str) -> bool {
+        self.harness(harness).is_none_or(HarnessPoolEntry::has_slots)
+    }
+
+    /// Returns the roles and archons that may run on `harness` by day or by night. Empty for a harness that is turned off.
     #[must_use]
     pub fn roles_on(&self, harness: &str) -> Vec<Role> {
+        if !self.may_start_agents_on(harness) {
+            return Vec::new();
+        }
         let runs = |role: &Role| match role {
             Role::Spec | Role::Implementation => {
                 self.role_pool(role).iter().any(|entry| entry.has_slots() && entry.harness == harness)
@@ -596,6 +606,33 @@ nighttime_slots = 2
         assert_eq!(roles[0], [vec![], both(), both()]);
         assert_eq!(roles[1], [vec![], both(), vec![Role::Implementation]]);
         assert_eq!(roles[2], [vec![], both(), both()]);
+    }
+
+    #[test]
+    fn a_harness_that_is_turned_off_runs_no_role_whatever_slots_its_entries_have_and_an_unlisted_one_is_not_off() {
+        // Setup
+        let entries = ["spec", "implementation", "aeon", "herald"].map(|role| {
+            format!(
+                "[[role_slots]]\nrole = \"{role}\"\nharness = \"antigravity\"\ndaytime_slots = 1\nnighttime_slots = 1\n"
+            )
+        });
+        let with_slots = |nighttime_slots: usize| {
+            parse(&format!(
+                "[harnesses.antigravity]\ndaytime_slots = 0\nnighttime_slots = {nighttime_slots}\n\
+                 default_model = \"gemini\"\n[aeon]\n[archons.herald]\n{}",
+                entries.concat()
+            ))
+            .expect("config")
+        };
+        let (off, on) = (with_slots(0), with_slots(1));
+        let unlisted = parse("[aeon]\n").expect("config");
+
+        // Execute
+        let roles = [&off, &on, &unlisted].map(|config| config.roles_on("antigravity"));
+
+        // Assert
+        let every_role = vec![Role::Spec, Role::Implementation, Role::Aeon, Role::Archon("herald".to_owned())];
+        assert_eq!(roles, [vec![], every_role, vec![Role::Aeon]]);
     }
 
     #[test]

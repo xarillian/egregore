@@ -16,7 +16,7 @@ use egregore_factory_rules::ports::{
     RequiredCheck, RunOutcome, StatusVerdict, WatchedTargets,
 };
 use egregore_factory_rules::triage::lints::LINTS;
-use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
+use egregore_factory_rules::triage::review_rules::{REVIEW_TRIAGE, SignOff, maintainer_sign_off};
 
 use crate::http::TransportResult as _;
 use crate::http::opened_at;
@@ -105,9 +105,7 @@ impl CodeForge for ForgejoAdapter {
     }
 
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
-        let path = format!("{}/pulls/{number}/reviews", self.encoded_repo());
-        let reviews: Vec<ForgejoReview> = self.rest_pages(&path)?;
-        Ok(reviews.into_iter().map(ForgejoReview::into_pr_review).collect())
+        Ok(self.reviews(number)?.into_iter().map(ForgejoReview::into_pr_review).collect())
     }
 
     fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
@@ -243,7 +241,7 @@ impl CodeForge for ForgejoAdapter {
 
     fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/update", self.encoded_repo());
-        crate::http::read_head_guarded("POST", &path, self.post(&path, &serde_json::json!({}))?, Some(409))
+        crate::http::read_head_guarded("POST", &path, self.post(&path, &serde_json::json!({}))?, None)
     }
 
     fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
@@ -258,6 +256,9 @@ impl CodeForge for ForgejoAdapter {
             let statuses = self.head_statuses(&pull.head.sha)?;
             let review_triage = latest_in(statuses.clone(), REVIEW_TRIAGE).map(ForgejoCommitStatus::into_verdict);
             let passed = review_triage.as_ref().is_some_and(StatusVerdict::passed);
+            let reviews = self.reviews(pull.number)?;
+            let approval = self.approval(&pull.head.sha, &reviews);
+            let may_merge = passed || approval.is_maintainer();
             let head_sha = pull.head.sha.clone();
             let head_sha_for_ci = pull.head.sha.clone();
             let head_ref = pull.head.branch.clone();
@@ -265,11 +266,7 @@ impl CodeForge for ForgejoAdapter {
             let origin = pull.origin();
             open.push(OpenPullRequest {
                 number: pull.number,
-                approval: if self.maintainer_approved(pull.number, &head_sha_for_ci)? {
-                    Approval::Maintainer
-                } else {
-                    Approval::None
-                },
+                approval,
                 title: pull.title,
                 opened_at: opened_at(pull.number, pull.created_at.as_deref())?,
                 head_sha,
@@ -283,14 +280,14 @@ impl CodeForge for ForgejoAdapter {
                 label_actors: Vec::new(),
                 mergeable: mergeability(pull.mergeable),
                 origin,
-                unresolved_threads: passed && self.reads_unresolved_threads(pull.number)?,
+                unresolved_threads: may_merge && self.reads_unresolved_threads(pull.number, &reviews)?,
             });
         }
         Ok(open)
     }
 
     fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
-        self.reads_unresolved_threads(pr.number)
+        self.reads_unresolved_threads(pr.number, &self.reviews(pr.number)?)
     }
 
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
@@ -521,45 +518,57 @@ impl ForgejoAdapter {
         if !on_head.is_empty() || self.has_ci_workflow()? { Ok(HeadCi::Unfinished) } else { Ok(HeadCi::Passed) }
     }
 
-    /// Returns whether the maintainer approved `head_sha` on pull request `number`, with the review still standing.
-    fn maintainer_approved(&self, number: u64, head_sha: &str) -> Result<bool> {
-        let reviews: Vec<ForgejoReview> =
-            self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))?;
-        Ok(reviews.into_iter().any(|review| {
-            review.user.as_ref().is_some_and(|user| user.login.eq_ignore_ascii_case(&self.maintainer))
-                && review.state.eq_ignore_ascii_case("APPROVED")
-                && review.dismissed != Some(true)
-                && review.stale != Some(true)
-                && review.commit_id.as_deref() == Some(head_sha)
-        }))
+    /// Returns whether the maintainer's latest review approves `head_sha`.
+    fn approval(&self, head_sha: &str, reviews: &[ForgejoReview]) -> Approval {
+        let reviews: Vec<PrReview> = reviews.iter().cloned().map(ForgejoReview::into_pr_review).collect();
+        match maintainer_sign_off(&self.maintainer, head_sha, &reviews) {
+            Some(SignOff::ApprovedByMaintainer) => Approval::Maintainer,
+            None => Approval::None,
+        }
     }
 
-    fn reads_unresolved_threads(&self, number: u64) -> Result<bool> {
-        let path = format!("{}/pulls/{number}/comments", self.encoded_repo());
-        let comments: Vec<ForgejoReviewComment> = self.rest_pages(&path)?;
-        Ok(comments.iter().any(|comment| comment.resolver.is_none()))
+    /// Returns whether a conversation in the `reviews` of pull request `number` is unresolved.
+    fn reads_unresolved_threads(&self, number: u64, reviews: &[ForgejoReview]) -> Result<bool> {
+        for review in reviews {
+            if has_unresolved_conversation(&self.review_comments(number, review.id)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Returns the submitted reviews. Forgejo also lists a draft to its author and to administrators.
+    fn reviews(&self, number: u64) -> Result<Vec<ForgejoReview>> {
+        let reviews: Vec<ForgejoReview> =
+            self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))?;
+        Ok(reviews.into_iter().filter(|review| !review.is_draft()).collect())
+    }
+
+    /// Returns every inline comment of one review. Forgejo does not page this list, and has no list of a pull request's
+    /// inline comments across reviews.
+    fn review_comments(&self, number: u64, review_id: u64) -> Result<Vec<ForgejoReviewComment>> {
+        self.rest_get(&format!("{}/pulls/{number}/reviews/{review_id}/comments", self.encoded_repo()))
     }
 
     fn pull_request_comments(&self, since: u64, number: u64) -> Result<Vec<(String, ForgejoCommentRow)>> {
         let mut comments = self.issue_thread_comments(since, CommentTarget::PullRequest(number))?;
         let web_page = self.web_page("pulls", number);
-        let inline: Vec<ForgejoReviewComment> =
-            self.rest_pages(&format!("{}/pulls/{number}/comments", self.encoded_repo()))?;
-        for comment in inline {
-            if comment_epoch(&comment.created_at) < since {
-                continue;
+        for review in self.reviews(number)? {
+            let submitted_at_epoch_secs = review.updated_at.as_deref().map_or(0, comment_epoch);
+            for comment in self.review_comments(number, review.id)? {
+                // Forgejo dates an inline comment from its draft, which nobody else sees before the review is submitted.
+                let visible_at_epoch_secs = comment_epoch(&comment.created_at).max(submitted_at_epoch_secs);
+                if visible_at_epoch_secs < since {
+                    continue;
+                }
+                let mut view = comment.into_comment(CommentTarget::PullRequest(number), &web_page)?;
+                view.comment.created_at_epoch_secs = visible_at_epoch_secs;
+                comments.push((view.author, view.comment));
             }
-            let view = comment.into_comment(CommentTarget::PullRequest(number), &web_page)?;
-            comments.push((view.author, view.comment));
-        }
-        let reviews: Vec<ForgejoReview> =
-            self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))?;
-        for review in reviews {
             let Some(body) = review.body.as_deref().map(str::trim).filter(|body| !body.is_empty()) else {
                 continue;
             };
-            let created_at_epoch_secs = review.submitted_at.as_deref().map(comment_epoch).unwrap_or(0);
-            if created_at_epoch_secs < since {
+            if submitted_at_epoch_secs < since {
                 continue;
             }
             let row = ForgejoCommentRow {
@@ -568,7 +577,7 @@ impl ForgejoAdapter {
                 id: review.id,
                 body: body.to_owned(),
                 url: web_page.clone(),
-                created_at_epoch_secs,
+                created_at_epoch_secs: submitted_at_epoch_secs,
                 location: None,
             };
             comments.push((review.user.map(|user| user.login).unwrap_or_default(), row));
@@ -662,6 +671,14 @@ fn required_checks(protection: &ForgejoBranchProtection) -> Vec<RequiredCheck> {
 
 fn bypassers(protection: &ForgejoBranchProtection) -> Vec<Bypasser> {
     if protection.apply_to_admins == Some(true) { Vec::new() } else { vec![Bypasser::RepositoryAdmin] }
+}
+
+/// Returns whether a conversation in one review's `comments` is unresolved. Forgejo records the resolver on only one
+/// comment of a conversation, so a reply without one can still belong to a resolved conversation.
+fn has_unresolved_conversation(comments: &[ForgejoReviewComment]) -> bool {
+    comments.iter().any(|comment| {
+        !comments.iter().any(|other| other.resolver.is_some() && other.shares_conversation_with(comment))
+    })
 }
 
 fn comment_epoch(created_at: &str) -> u64 {
