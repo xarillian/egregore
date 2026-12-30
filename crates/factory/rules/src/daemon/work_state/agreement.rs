@@ -13,7 +13,7 @@ use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
-use crate::daemon::world::testing::{ci_verdict, empty_project};
+use crate::daemon::world::testing::{ci_verdict, empty_project, queued_issue};
 use crate::daemon::world::{
     FINGERPRINT_LABEL, HARNESS_LABEL, HeadReview, HoldRelease, ISSUE_LABEL, LedgerSnapshot, LintRequirement,
     MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, SubmittedSpec,
@@ -545,19 +545,12 @@ impl Case {
 
     fn queued(&self, id: IssueId, number: u64) -> QueuedIssue {
         QueuedIssue {
-            repo: repo(),
-            issue_id: id,
-            stage: self.stage,
             title: format!("Issue {number}"),
             priority: Priority::Position(2),
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
-            branch_hint: None,
             open_blockers: (self.waiting == Waiting::Blocker).then(|| "#99".to_owned()).into_iter().collect(),
             stage_actor: (self.marker == Marker::Stranger).then(|| "mallory".to_owned()),
             previous_stage: Some(Stage::Triage),
-            label_actors: Vec::new(),
+            ..queued_issue(repo(), id, self.stage)
         }
     }
 

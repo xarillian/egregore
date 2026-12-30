@@ -7,6 +7,7 @@ use std::time::Duration;
 use egregore_contracts::SpecReview;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
+use egregore_contracts::time::{as_ms, now_ms};
 use egregore_divining_domain::{
     ActiveRankWeights, AttachmentId, AttachmentVerdict, AuthorRole, Board, HeldAction, HeldAnswer, Message,
     NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
@@ -16,8 +17,6 @@ use egregore_divining_domain::{
 use egregore_divining_rank::{RankedThread, rank};
 use egregore_divining_store::{Application, BoardWrite, DiviningStore, GivenAnswer, SpecVerdictGiven, UndoPeriod};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-
-use crate::held::now_ms;
 
 const WORKER_QUEUE_CAPACITY: usize = 64;
 const EVENT_BROADCAST_CAPACITY: usize = 128;
@@ -571,7 +570,7 @@ impl StoreHandle {
 
 /// Returns an undo time of `length` that starts now.
 fn undo_period(length: Duration) -> UndoPeriod {
-    UndoPeriod { now_ms: now_ms(), undo_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX) }
+    UndoPeriod { now_ms: now_ms(), undo_ms: as_ms(length) }
 }
 
 /// Announces `message` to live subscribers.

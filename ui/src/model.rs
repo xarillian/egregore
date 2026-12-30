@@ -4,6 +4,7 @@
 //! seen) with egregore's rollup. Pure data; the window drives it.
 
 use crate::layout::{Axis, Content, Node};
+pub use egregore_contracts::time::now_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -696,10 +697,6 @@ pub fn folder_name(path: &str, home: &str) -> String {
 }
 
 /// Terminal addresses in a subtree, in tree order.
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 pub fn addresses(node: &Node) -> Vec<String> {
     node.terminals().iter().filter_map(|n| n.terminal().map(str::to_owned)).collect()
 }

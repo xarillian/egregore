@@ -1,12 +1,25 @@
-//! RFC 3339 timestamps, the form the ledger, the board, and memory store times in.
+//! The clock that undo times end by, and RFC 3339 timestamps, the form the ledger, the board, and memory store times in.
 
 use std::fmt::Display;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 
 use crate::error::{Error, Result};
+
+/// Returns the time now, in milliseconds since the Unix epoch, or 0 on a clock before 1970.
+#[must_use]
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, as_ms)
+}
+
+/// Returns `length` in whole milliseconds, or `u64::MAX` when it is longer than that.
+#[must_use]
+pub fn as_ms(length: Duration) -> u64 {
+    u64::try_from(length.as_millis()).unwrap_or(u64::MAX)
+}
 
 /// Formats `epoch_secs` (Unix epoch seconds) as an RFC 3339 UTC timestamp, `YYYY-MM-DDTHH:MM:SSZ`.
 ///
@@ -45,11 +58,14 @@ pub fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use jiff::Timestamp;
     use jiff::civil::date;
     use jiff::tz::{TimeZone, offset};
     use proptest::prelude::*;
 
-    use super::{local_datetime, parse_rfc3339_epoch_secs, rfc3339_utc};
+    use super::{as_ms, local_datetime, now_ms, parse_rfc3339_epoch_secs, rfc3339_utc};
 
     proptest! {
         #[test]
@@ -58,6 +74,30 @@ mod tests {
 
             prop_assert_eq!(parse_rfc3339_epoch_secs(&formatted), Some(secs));
         }
+    }
+
+    #[test]
+    fn a_length_is_counted_in_whole_milliseconds_up_to_the_highest_count() {
+        // Setup
+        let lengths = [Duration::from_micros(2_999), Duration::from_secs(90), Duration::MAX];
+
+        // Execute
+        let counted = lengths.map(as_ms);
+
+        // Assert
+        assert_eq!(counted, [2, 90_000, u64::MAX]);
+    }
+
+    #[test]
+    fn the_time_now_is_the_time_of_the_system_clock() {
+        // Setup
+        let before = Timestamp::now().as_millisecond();
+
+        // Execute
+        let now = i64::try_from(now_ms()).expect("a time that fits");
+
+        // Assert
+        assert!((before..=Timestamp::now().as_millisecond()).contains(&now), "{now} is not after {before}");
     }
 
     #[test]

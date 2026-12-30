@@ -259,7 +259,7 @@ mod tests {
 
             // Assert
             let read = upgraded.get_thread(&thread).expect("read").expect("thread").summary.parent_ref;
-            assert_eq!(read, Some(ParentRef::of_unknown_kind("acme/app#42".to_owned())));
+            assert_eq!(read, Some(ParentRef { name: "acme/app#42".to_owned(), kind: None }));
         }
     }
 
