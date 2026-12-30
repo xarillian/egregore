@@ -70,26 +70,9 @@ The **Config** page edits every setting of this computer and of each project tha
 
 The space's folder decides its project. A worktree's settings come from its main checkout ([[Project boundary]]). The config of a space on another machine can be read only on that machine.
 
-The page shows only the names of MCP servers, because their definitions can hold secrets. The keys of the aeon, the archons, and `[pickup]` have no row yet, so edit the file for them. [[#Setup]] can write a first filter in `[pickup]`. A test in `ui/scripts/config.test.ts` fails when a new key has neither a row nor an entry in its list of exceptions.
+The page shows only the names of MCP servers, because their definitions can hold secrets. The keys of the aeon, the archons, and `[pickup]` have no row yet, so edit the file for them. A test in `ui/scripts/config.test.ts` fails when a new key has neither a row nor an entry in its list of exceptions.
 
 The page is the mod `ui/defaults/mods/config/`, and it uses only what every mod has. The Keys page is the one part that the window draws itself. The mod places the component `keys_page()` from the module `egregore-ui`, which only keeps the space free, and the window draws the rows over it (`ui/src/config_keys/`). A mod therefore hears no key that is typed there. The mod learns only whether a needed key is missing or locked, from `needsKey()`. A mod of your own whose page is named Config opens in its place. A saved tab that names `egregore:config`, the former list of settings, opens the page.
-
-### Setup
-
-**Setup**, at the bottom of a project's list of pages, opens a panel that asks about the settings the project does not have, one question at a time. It covers the tracker, the queue filter, the priorities, the spec stage, merging, and where snags go. A setting that the project's file, Global, or the draft has is not asked about. egregore's own defaults do not count as set.
-
-The panel opens by itself for a project that you add. The **General** page also offers it as **Set it up** while the project has no queue filter.
-
-- Each answer is a change in the draft. Only **Save** writes it. You can close the panel at any time and keep the changes.
-- An answered question stays above the current one while its setting has the value of the answer. After **Discard**, Setup asks again.
-- If you give the priorities new names, every setting of the project that names a priority gets the name at the same position: the filter, `snags.repair_priority`, `snags.improvement_priority`, and `review.thorough_priorities`. A position past the end gets the last name.
-- Linear has fixed priorities, so Setup does not ask about them there.
-
-When the panel opens, [[config#Propose|`egregore config propose`]] has an agent read the project and propose answers. The panel marks a proposed answer with a dot and shows the reason below. The agent only proposes: it cannot save, and its sandbox cannot write the project or the machine config ([[Servitor sandbox#The archon sandbox]]). The questions work without it, and the panel says why there are no proposals.
-
-The agent sends what it reads in the project to the provider of its model. It uses the models of the spec role.
-
-### Functions
 
 | Function | Use |
 |---|---|

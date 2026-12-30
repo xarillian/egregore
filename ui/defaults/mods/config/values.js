@@ -39,8 +39,6 @@ export class Values {
     this.bases = new Map();
     // The projects that a change adds, as the first preview after it reads them.
     this.added = [];
-    // The name of a project just added, until the page can show it.
-    this.adding = null;
     // What the last preview says of the draft at its `version`. Its `ids` are those of the changes.
     this.preview = null;
     this.version = 0;
@@ -140,7 +138,6 @@ export class Values {
     if (this.draft.size) return;
     this.preview = null;
     this.added = [];
-    this.adding = null;
   }
 
   discard() {
@@ -224,22 +221,6 @@ export class Values {
 
   value(project, key, inCi) {
     return this.read(project, key, inCi).value;
-  }
-
-  // Whether a project's file is TOML that egregore can read. `forge.kind` has a value in every file that is.
-  isRead(project) {
-    return (this.place(project)?.settings["forge.kind"]?.value ?? null) !== null;
-  }
-
-  // Whether the place or Global sets a key, now or in the draft. egregore's own default does not count.
-  isSet(project, key) {
-    const { own, fromGlobal } = this.read(project, key);
-    return own || fromGlobal;
-  }
-
-  // Whether the place's own file or the draft sets any key of a table.
-  hasOwn(project, table) {
-    return this.names(project, table).some(name => this.read(project, [...table, name]).own);
   }
 
   set(project, key, value) {
