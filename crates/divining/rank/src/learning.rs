@@ -34,10 +34,10 @@ pub struct AttendedThread {
 }
 
 impl AttendedThread {
-    /// Returns how long the newest post or message by someone else had waited at `at`.
-    fn waited_secs(&self, at: u64) -> u64 {
+    /// Returns since when the newest post or message by someone else had waited at `at`.
+    fn waiting_since(&self, at: u64) -> u64 {
         let written = self.others_wrote_at.iter().copied().filter(|written| *written <= at);
-        at.saturating_sub(written.fold(self.summary.created_at, u64::max))
+        written.fold(self.summary.created_at, u64::max)
     }
 }
 
@@ -217,12 +217,19 @@ fn learn_recency(draft: &mut Draft, telling: &[Engagement<'_>]) {
     }
 }
 
+/// Returns the usual time from a message to the first time the operator opened or answered it. What the operator adds
+/// later, with no message in between, is no answer.
 fn median_answer_delay_secs(telling: &[Engagement<'_>]) -> Option<u64> {
-    let mut delays: Vec<u64> = telling
-        .iter()
-        .filter(|e| matches!(e.event.kind, EngagementKind::ThreadOpened | EngagementKind::ReplySent))
-        .filter_map(|e| Some(e.attended?.waited_secs(e.event.created_at)))
-        .collect();
+    let mut first_answers: BTreeMap<(&ThreadId, u64), u64> = BTreeMap::new();
+    let answers =
+        telling.iter().filter(|e| matches!(e.event.kind, EngagementKind::ThreadOpened | EngagementKind::ReplySent));
+    for (answer, attended) in answers.filter_map(|e| Some((e.event, e.attended?))) {
+        let written = attended.waiting_since(answer.created_at);
+        let delay = answer.created_at.saturating_sub(written);
+        let first = first_answers.entry((&attended.summary.id, written)).or_insert(delay);
+        *first = delay.min(*first);
+    }
+    let mut delays: Vec<u64> = first_answers.into_values().collect();
     if delays.len() < 3 {
         return None;
     }
@@ -291,6 +298,8 @@ mod tests {
         (id, AttendedThread { summary, others_wrote_at: Vec::new() })
     }
 
+    const FIVE: [&str; 5] = ["t1", "t2", "t3", "t4", "t5"];
+
     /// Engagements on `thread`, each `delay` seconds after it was posted.
     fn engage(thread: &str, delay: u64, kinds: &[EngagementKind]) -> Vec<EngagementEvent> {
         kinds
@@ -319,10 +328,12 @@ mod tests {
     fn answering_one_urgent_thread_and_dismissing_a_blocking_one_moves_each_weight_by_a_tenth() {
         // Setup
         let current = RankWeights::default();
-        let threads =
-            BTreeMap::from([thread("hot", "alice", Urgency::Urgent), thread("cold", "bob", Urgency::Blocking)]);
-        let mut events =
-            engage("hot", 60, &[EngagementKind::ThreadOpened, EngagementKind::ReplySent, EngagementKind::ThreadOpened]);
+        let (hot, mut attended) = thread("hot", "alice", Urgency::Urgent);
+        attended.others_wrote_at = vec![POSTED + 1_000, POSTED + 2_000];
+        let threads = BTreeMap::from([(hot, attended), thread("cold", "bob", Urgency::Blocking)]);
+        let mut events = engage("hot", 60, &[EngagementKind::ThreadOpened]);
+        events.extend(engage("hot", 1_060, &[EngagementKind::ReplySent]));
+        events.extend(engage("hot", 2_060, &[EngagementKind::ThreadOpened]));
         events.extend(engage("cold", 60, &[EngagementKind::ThreadDismissed, EngagementKind::ThreadDismissed]));
 
         // Execute
@@ -454,8 +465,8 @@ mod tests {
     #[test]
     fn coming_back_hours_later_lets_threads_age_slower() {
         // Setup
-        let threads = BTreeMap::from([thread("t", "alice", Urgency::Normal)]);
-        let answers = |delay| engage("t", delay, &[EngagementKind::ReplySent; 5]);
+        let threads = FIVE.map(|id| thread(id, "alice", Urgency::Normal)).into();
+        let answers = |delay| FIVE.map(|id| engage(id, delay, &[EngagementKind::ReplySent])).concat();
 
         // Execute
         let [fast, steady, slow] = [1_799, 14_400, 14_401]
@@ -533,12 +544,17 @@ mod tests {
     #[test]
     fn an_answer_is_as_late_as_the_newest_message_it_answers() {
         // Setup
-        let (id, mut attended) = thread("t", "alice", Urgency::Normal);
-        attended.others_wrote_at = vec![POSTED + 30_000, POSTED + 90_000];
-        attended.summary.last_activity_at = POSTED + 90_000;
-        let threads = BTreeMap::from([(id, attended)]);
-        let answers =
-            |delay| changes(&RankWeights::default(), &engage("t", delay, &[EngagementKind::ReplySent; 5]), &threads);
+        let threads = FIVE.map(|id| {
+            let (id, mut attended) = thread(id, "alice", Urgency::Normal);
+            attended.others_wrote_at = vec![POSTED + 30_000, POSTED + 90_000];
+            attended.summary.last_activity_at = POSTED + 90_000;
+            (id, attended)
+        });
+        let threads = BTreeMap::from(threads);
+        let answers = |delay| {
+            let replies = FIVE.map(|id| engage(id, delay, &[EngagementKind::ReplySent])).concat();
+            changes(&RankWeights::default(), &replies, &threads)
+        };
 
         // Execute
         let soon = answers(30_060).expect("a proposal");
@@ -552,10 +568,11 @@ mod tests {
     #[test]
     fn the_usual_answer_delay_is_the_middle_one() {
         // Setup
-        let threads = BTreeMap::from([thread("t", "alice", Urgency::Normal)]);
-        let events: Vec<EngagementEvent> = [20, 20_000, 10, 20_000, 20_000]
+        let threads = FIVE.map(|id| thread(id, "alice", Urgency::Normal)).into();
+        let events: Vec<EngagementEvent> = FIVE
             .into_iter()
-            .flat_map(|delay| engage("t", delay, &[EngagementKind::ReplySent]))
+            .zip([20, 20_000, 10, 20_000, 20_000])
+            .flat_map(|(id, delay)| engage(id, delay, &[EngagementKind::ReplySent]))
             .collect();
 
         // Execute
@@ -563,6 +580,20 @@ mod tests {
 
         // Assert
         assert!(learned.contains("recency_half_life_secs 21600.00->23760.00"), "{learned}");
+    }
+
+    #[test]
+    fn a_note_added_hours_after_a_prompt_answer_is_no_late_answer() {
+        // Setup
+        let threads = FIVE.map(|id| thread(id, "alice", Urgency::Normal)).into();
+        let prompt = FIVE.map(|id| engage(id, 60, &[EngagementKind::ReplySent])).concat();
+        let notes = FIVE.map(|id| engage(id, 18_000, &[EngagementKind::ReplySent; 2])).concat();
+
+        // Execute
+        let learned = changes(&RankWeights::default(), &[prompt, notes].concat(), &threads).expect("new weights");
+
+        // Assert
+        assert!(learned.contains("recency_half_life_secs 21600.00->19440.00"), "{learned}");
     }
 }
 
