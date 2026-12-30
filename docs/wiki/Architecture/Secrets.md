@@ -97,6 +97,8 @@ The daemon makes every change and starts every password manager. The window read
 
 When a daemon in the window needs a locked password manager at startup, a request covers the window until you unlock it or skip it. It names each key, what needs it, and what stops without it. After you skip it, the key stays marked on the Keys page, where **Unlock** opens the request again. Saving a reference that a project needs opens it too.
 
+The request has the keyboard for as long as it is open, and it stays open with what you typed while the daemon refuses or does not answer a read. It closes when nothing needs the password manager any more, when you skip it, or when the daemon stops. If you skip the request of a start while the daemon answers no read, it closes at once, and it opens again if the start still waits when the daemon answers.
+
 - **Bitwarden:** you type the master password. Egregore passes it to `bw unlock --raw` on standard input, and never puts it in an argument, a file, or a log. The daemon keeps neither the password nor the Bitwarden session.
 - **1Password:** it asks for its own approval, and Egregore gets no password.
 

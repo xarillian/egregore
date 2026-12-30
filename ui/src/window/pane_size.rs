@@ -384,6 +384,8 @@ impl AppWindow {
     /// after the window changed size draws its old screens, then jumps once the programs
     /// redraw. Once the window settles (the same at two ticks), they are sized as their
     /// panes would be, so the programs redraw out of sight.
+    ///
+    /// A terminal that is also on screen, such as on a page, keeps the size it has there.
     pub(super) fn fit_hidden_tabs(&mut self, window: &Window, cx: &App) {
         let Some((_, area)) = self.context_area() else { return };
         let cell = crate::terminal::cell_size(window);
@@ -398,9 +400,10 @@ impl AppWindow {
         }
         let scale = window.scale_factor();
         let active = self.model.active_tab().map(|t| t.id.clone());
+        let on_screen = self.visible_addresses();
         for tab in self.model.tabs().filter(|t| Some(&t.id) != active.as_ref()) {
             for pane in tab.shown().panes() {
-                if let Some(t) = self.terms.get(&pane.id)
+                if let Some(t) = self.terms.get(&pane.id).filter(|term| !on_screen.contains(&term.address))
                     && let Some((cols, rows)) = self.shown_size(tab, &pane.id, window)
                 {
                     t.view.read(cx).fit(cols, rows, cell, scale);

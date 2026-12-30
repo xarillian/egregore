@@ -5,27 +5,25 @@ import { h_flex, v_flex } from "gpui-base";
 import { inbox, setFloatClearance, Terminal, thread, workItem } from "egregore";
 import { checking, nextCommand, props, theme } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
+import { conditionList, markOf, stepBar } from "./drawing.js";
 import { historyOf } from "./history.js";
-import { answerBar, authorMark, COPY_WIDTH, forgeLink, itemBody, markdown, monospace, pressable } from "./item.js";
+import { answerBar, COPY_WIDTH, forgeLink, itemBody, markdown, monospace, pressable } from "./item.js";
 import { ageOf } from "./items.js";
 import {
   agentOf, approverOf, capitalized, conditionText, firstCondition, holdOf, lastAgentOf, needsOf, pickMark, placeOf,
-  specAndQuestions, STEPS, viewShown, viewsOf,
+  specAndQuestions, viewShown, viewsOf,
 } from "./work.js";
 
 const TICK = 250;
 const NARROW = 900;
 const NARROW_SECTION = 0.8;
 const PADDING = 32;
+const STEP_BAR = { line: 6, gap: 4, padding: 5, textSize: 14 };
 // The window and the undo bar leave 21 px below a float, and the page wants 10 above its answer bar.
 const EXTRA_FLOAT_GAP = 11;
-const ALL_SHARES = STEPS.reduce((sum, { share }) => sum + share, 0);
 const APPROVED_BY = { operator: "Approved by you", aeon: "Approved by the aeon" };
 
 const infoOf = (id) => thread(id).thread;
-
-// The mark of who acts. The Inbox names an agent by its role.
-const markOf = (t, who) => authorMark(t, who === "agent" ? "servitor" : who);
 
 const pullRequestLink = (id, { url, number }) => forgeLink(id, url, `Pull request #${number}`);
 
@@ -160,24 +158,6 @@ class IssuePage extends AnsweringPage {
       .when(name !== "egregore", (el) => el.child(name));
   }
 
-  steps(t) {
-    const now = placeOf(this.item.step);
-    return h_flex().id("item-steps").w_full().items_start().mt(20).gap(4).text_size(14).line_height(1.2)
-      .children(STEPS.map(({ step, name, share }, at) => div().id(`item-step-${step}`).min_w(0).flex_shrink(1)
-        .w(`${(100 * share) / ALL_SHARES}%`).pt(5).border_t(6)
-        .border_color(at < now ? t.solid : at === now ? t.yellow : t.border)
-        .text_color(at === now ? t.foreground : t.muted)
-        .when(at === now, (el) => el.font_semibold())
-        .child(name)));
-  }
-
-  conditions(t) {
-    return v_flex().id("item-conditions").w_full().mt(14).gap(3).text_size(15).children(this.item.conditions.map((condition) =>
-      h_flex().w_full().items_start().gap(8)
-        .child(div().flex_none().pt(6).child(markOf(t, condition.waits_on)))
-        .child(div().flex_1().min_w(0).child(conditionText(condition)))));
-  }
-
   tabs(t) {
     return h_flex().id("item-tabs").w_full().mt(18).gap(2).border_b(2).border_color(t.solid).children(this.views.map(({ id, name, waits }) => {
       const shown = id === this.shown;
@@ -194,8 +174,8 @@ class IssuePage extends AnsweringPage {
     return v_flex().w_full().flex_none().px(PADDING).pt(22)
       .child(this.about(t))
       .child(div().id("item-title").w_full().mt(8).text_size(this.narrow ? 26 : 30).line_height(1.1).font_semibold().child(this.item.title ?? this.item.issue))
-      .child(this.steps(t))
-      .when(this.item.conditions.length > 1, (el) => el.child(this.conditions(t)))
+      .child(stepBar(t, "item", this.item.step, STEP_BAR).mt(20))
+      .when(this.item.conditions.length > 1, (el) => el.child(conditionList(t, "item", this.item.conditions, { textSize: 15 }).mt(14)))
       .when(this.views.length > 0, (el) => el.child(this.tabs(t)));
   }
 

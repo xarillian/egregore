@@ -29,7 +29,7 @@ A terminal has an address such as `t7`, or a name. A terminal also carries **lab
 | Put the maintainer's terminal on an agent | `hc attach` |
 | Name an agent's tab | `egregore-ui do tab.rename` |
 | Focus or peek at the aeon | `egregore-ui do agent.focus`, `egregore-ui do terminal.peek` |
-| Show the aeon beside the [[Daemon interface]] | `egregore-ui do pane.focus`, then `terminal.keep` with `place: "right"` or `"down"` |
+| Show the aeon beside the [[Daemon interface]] | `egregore-ui do pane.focus` with `select: false`, then `terminal.keep` with `beside`, and `place: "right"` or `"down"`. `herdr-app` gets neither `select` nor `beside` |
 
 On a machine without `egregore-ui`, egregore calls `herdr-app` instead. These commands talk only to an open window and never open one, so a launch never depends on a window. When it is closed, the daemon names tabs on a later pass.
 

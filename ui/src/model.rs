@@ -551,10 +551,15 @@ impl Model {
 
     /// Focuses a pane anywhere: selects its space and tab.
     pub fn focus_pane(&mut self, pane_id: &str) -> bool {
+        let Some(ctx) = self.tab_of(pane_id).map(|c| c.id.clone()) else { return false };
+        self.focus_pane_in_tab(pane_id) && self.select_tab(&ctx)
+    }
+
+    /// Makes a pane the focused one of its tab, and leaves the selected tab and space.
+    pub fn focus_pane_in_tab(&mut self, pane_id: &str) -> bool {
         let Some(c) = self.tab_of_mut(pane_id) else { return false };
         c.focus(pane_id);
-        let ctx = c.id.clone();
-        self.select_tab(&ctx)
+        true
     }
 
     /// The address shown in a pane block.
