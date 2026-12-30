@@ -115,6 +115,8 @@ pub struct WorkIssue {
     /// Ordered by who they wait on.
     pub conditions: Vec<WorkCondition>,
     pub url: Option<String>,
+    /// Empty for an issue that its tracker no longer lists. A daemon from before this field sends none.
+    pub labels: Vec<String>,
 }
 
 /// The open pull request of an issue.

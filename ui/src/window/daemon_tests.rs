@@ -583,6 +583,7 @@ fn issue(title: &str) -> egregore_client::WorkIssue {
             until: None,
         }],
         url: None,
+        labels: Vec::new(),
     }
 }
 

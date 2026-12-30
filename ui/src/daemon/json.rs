@@ -193,6 +193,7 @@ fn work_issue(issue: &WorkIssue) -> Value {
         "step": step_name(issue.step),
         "conditions": issue.conditions.iter().map(condition).collect::<Value>(),
         "url": issue.url,
+        "labels": issue.labels,
     })
 }
 
