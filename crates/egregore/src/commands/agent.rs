@@ -20,6 +20,7 @@ use egregore_contracts::xdg::{
 };
 use egregore_contracts::{ARCHON_ENV, Error, LogBlock, LogRecord, Result};
 use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_factory_rules::ports::{ArchonWorktree, LedgerStore as _};
@@ -40,7 +41,9 @@ use serde::Serialize;
 use crate::OutputFormat;
 use crate::archon_room::{ArchonLaunch, archon_launch};
 use crate::rpc::call_if_live;
-use crate::wiring::{agent_identity, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
+use crate::wiring::{
+    agent_identity, load_optional_daemon_config_with_valid_archons, now_epoch_secs, open_ledger, resolve_ledger_path,
+};
 
 const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -367,6 +370,10 @@ fn handle_status(args: &AgentStatusArgs) -> Result<ExitCode> {
         writeln!(io::stderr().lock(), "Archon `{}` is not registered.", args.name)?;
         return Ok(ExitCode::FAILURE);
     };
+    if agent.retired_at.is_some() {
+        writeln!(io::stderr().lock(), "Archon `{}` is retired, because no config defines it any more.", args.name)?;
+        return Ok(ExitCode::FAILURE);
+    }
     let now = now_epoch_secs();
     let snapshot = ArchonStatusSnapshot {
         agent,
@@ -801,8 +808,15 @@ fn parse_absolute_timestamp(raw: &str) -> Result<u64> {
 
 fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
     let swarm = resolve_swarm_socket_path()?;
-    let daemon_cfg = load_optional_daemon_config(args.config.as_deref())?;
+    let daemon_cfg = load_optional_daemon_config_with_valid_archons(args.config.as_deref())?;
     let agent_cfg = daemon_cfg.as_ref().and_then(|cfg| cfg.archons.iter().find(|a| a.name == args.name));
+    // An archon without a config would resume outside its sandbox.
+    if agent_cfg.is_none() && args.name != Role::Aeon.as_str() {
+        return Err(Error::Config(format!(
+            "no config defines an archon `{}`, so there is no sandbox to resume it in",
+            args.name
+        )));
+    }
     let agent = args.name.clone();
     let prep = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
         rpc_prepare_attach(&service, &agent).await

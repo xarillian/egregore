@@ -4,7 +4,7 @@ use std::path::Path;
 
 use egregore_contracts::{LogRecord, LogTone, StructuredLog};
 
-use super::{CleanupReason, DaemonEvent, DaemonLog as _, LedgerLog, StructuredDaemonLog};
+use super::{CleanupReason, DaemonEvent, DaemonLog as _, LedgerLog, RefusedArchons, StructuredDaemonLog};
 use crate::aeon_pause::AeonPause;
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
@@ -616,6 +616,32 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
         ]
     );
     assert_eq!(looks, [("config", LogTone::Plain), ("config", LogTone::Warning), ("warning", LogTone::Warning)]);
+}
+
+#[test]
+fn a_change_to_a_projects_archons_names_the_project_and_what_became_of_them() {
+    // Setup
+    let error = Error::Config("/work/app/.agents/archons/docs.toml: unknown field `moddel`".to_owned());
+    let reloaded =
+        DaemonEvent::ProjectArchonsReloaded { repo: "acme/app", folder: Path::new("/work/app/.agents/archons") };
+    let refused = |archons| DaemonEvent::ProjectArchonsRefused { repo: "acme/app", error: &error, archons };
+    let events = [reloaded, refused(RefusedArchons::Kept), refused(RefusedArchons::Stopped)];
+
+    // Execute
+    let sentences = events.each_ref().map(line);
+    let tones = events.each_ref().map(|event| verb_and_tone(event).1);
+
+    // Assert
+    let reason = "Configuration error: /work/app/.agents/archons/docs.toml: unknown field `moddel`";
+    assert_eq!(
+        sentences,
+        [
+            "Reloaded the archons of acme/app from /work/app/.agents/archons.".to_owned(),
+            format!("Kept the last valid archons of acme/app, because {reason}"),
+            format!("Stopped the archons of acme/app, because {reason}"),
+        ]
+    );
+    assert_eq!(tones, [LogTone::Plain, LogTone::Warning, LogTone::Warning]);
 }
 
 #[test]

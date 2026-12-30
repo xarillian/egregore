@@ -11,6 +11,7 @@ use egregore_contracts::files::{StagedFile, stage_through_links, write_through_l
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::archon_files::ArchonFiles;
 use crate::changed_lines::{ChangedLine, Tables, changed_lines};
 use crate::config::{ManifestDefaults, ProjectConfig};
 use crate::edit::{self, Step};
@@ -191,7 +192,7 @@ impl Attempt {
     /// Applies `changes` to the file at `path`, and leaves the file out when they are refused.
     fn apply(&mut self, scope: &Scope, path: &Path, changes: &[&Change], on_disk: &Texts) -> Result<()> {
         let before = on_disk.read(path)?;
-        match scope.target(path).and_then(|target| after(&target, before.as_deref(), changes)) {
+        match scope.target(path).and_then(|target| after(scope, &target, before.as_deref(), changes)) {
             Ok(after) => {
                 self.texts.draft(path.to_path_buf(), after.clone());
                 if before != after {
@@ -213,7 +214,7 @@ impl Attempt {
                 continue;
             }
             let manifest = self.texts.read(&ProjectConfig::manifest_path(&root))?.unwrap_or_default();
-            let defaults = defaults_in(self.texts.read(&machine.config)?.as_deref());
+            let defaults = defaults_in(&machine.config, self.texts.read(&machine.config)?.as_deref());
             if ProjectConfig::layered(&manifest, &defaults).is_ok_and(|config| kind.is_judged(&config)) {
                 let reason = reason(no_rules_in(&root.join(kind.dir())));
                 return Ok(Some(Refusal { change: None, path: file.path.clone(), reason }));
@@ -223,8 +224,8 @@ impl Attempt {
     }
 }
 
-/// Returns the text of a file after `changes`, checked as egregore loads it on its own.
-fn after(target: &Target, before: Option<&str>, changes: &[&Change]) -> Result<Option<String>> {
+/// Returns the text of a file after `changes`, checked as egregore loads it.
+fn after(scope: &Scope, target: &Target, before: Option<&str>, changes: &[&Change]) -> Result<Option<String>> {
     let (mut removals, mut ordered): (Vec<&Change>, Vec<&Change>) =
         changes.iter().partition(|change| change.removed_index().is_some());
     removals.sort_by_key(|change| std::cmp::Reverse(change.removed_index()));
@@ -234,7 +235,7 @@ fn after(target: &Target, before: Option<&str>, changes: &[&Change]) -> Result<O
         text = changed(target, text, change)?;
     }
     if let Some(text) = &text {
-        target.check(text)?;
+        target.check(text, scope)?;
     }
     Ok(text)
 }
@@ -271,9 +272,10 @@ fn names(key: &[Step]) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Returns the `[defaults]` in a machine config. A config that does not load has none.
-fn defaults_in(machine: Option<&str>) -> ManifestDefaults {
-    machine.and_then(|text| DaemonConfig::parse(text).ok()).map(|config| config.defaults).unwrap_or_default()
+/// Returns the `[defaults]` in `text`, the machine config at `path`. A config that does not load has none.
+fn defaults_in(path: &Path, text: Option<&str>) -> ManifestDefaults {
+    let load = |text| DaemonConfig::parse_beside(text, &ArchonFiles::beside(path).ok()?).ok();
+    text.and_then(load).map(|config| config.defaults).unwrap_or_default()
 }
 
 /// Returns what went wrong, without the kind of error in front of it.

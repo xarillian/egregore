@@ -26,7 +26,8 @@ pub struct SessionBinding {
 }
 
 impl SwarmStore {
-    /// Ensures a row exists for `name` with `lifecycle`, updating `lifecycle` and `updated_at` if already present.
+    /// Ensures a row exists for `name` with `lifecycle`, updating `lifecycle` and `updated_at` if already present. A
+    /// retired agent returns with its session, handoff note, and history.
     ///
     /// # Errors
     ///
@@ -37,7 +38,8 @@ impl SwarmStore {
             .execute(
                 "INSERT INTO archons (name, lifecycle, state, updated_at)
                  VALUES (?1, ?2, 'sleeping', ?3)
-                 ON CONFLICT(name) DO UPDATE SET lifecycle = excluded.lifecycle, updated_at = excluded.updated_at",
+                 ON CONFLICT(name) DO UPDATE SET lifecycle = excluded.lifecycle, updated_at = excluded.updated_at,
+                                                 retired_at = NULL",
                 params![name, lifecycle.as_str(), now],
             )
             .map_err(|err| db_err(&err))?;
@@ -45,7 +47,22 @@ impl SwarmStore {
             .ok_or_else(|| egregore_contracts::Error::Database(format!("persistent agent `{name}` disappeared")))
     }
 
-    /// Reads one persistent agent row by name.
+    /// Retires `name`, which left the config: it leaves [`Self::list_agents`] and loses its schedule cursor, so it starts
+    /// a new interval when it returns. The row keeps everything else.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`egregore_contracts::Error::Database`] on SQLite failure.
+    pub fn retire_archon(&self, name: &str, now_epoch_secs: u64) -> Result<()> {
+        let now = to_i64(now_epoch_secs, "retired_at")?;
+        let tx = self.conn.unchecked_transaction().map_err(|err| db_err(&err))?;
+        tx.execute("UPDATE archons SET retired_at = ?2, updated_at = ?2 WHERE name = ?1", params![name, now])
+            .map_err(|err| db_err(&err))?;
+        self.forget_schedule(name)?;
+        tx.commit().map_err(|err| db_err(&err))
+    }
+
+    /// Reads one persistent agent row by name, retired or not.
     ///
     /// # Errors
     ///
@@ -57,7 +74,8 @@ impl SwarmStore {
                 "SELECT name, lifecycle, state, terminal_address, active_session_id, session_harness,
                         session_model, last_context_tokens, handoff_note, handoff_session_id,
                         last_wake_at, last_turn_ended_at, idle_until,
-                        consecutive_failures, refused_wakes_today, refused_day_utc, updated_at
+                        consecutive_failures, refused_wakes_today, refused_day_utc, updated_at,
+                        retired_at
                  FROM archons
                  WHERE name = ?1",
                 params![name],
@@ -68,7 +86,7 @@ impl SwarmStore {
         row.map(decode_agent_row).transpose()
     }
 
-    /// Lists all persistent agent rows ordered by name.
+    /// Lists the persistent agent rows that are not retired, ordered by name.
     ///
     /// # Errors
     ///
@@ -80,8 +98,10 @@ impl SwarmStore {
                 "SELECT name, lifecycle, state, terminal_address, active_session_id, session_harness,
                         session_model, last_context_tokens, handoff_note, handoff_session_id,
                         last_wake_at, last_turn_ended_at, idle_until,
-                        consecutive_failures, refused_wakes_today, refused_day_utc, updated_at
+                        consecutive_failures, refused_wakes_today, refused_day_utc, updated_at,
+                        retired_at
                  FROM archons
+                 WHERE retired_at IS NULL
                  ORDER BY name ASC",
             )
             .map_err(|err| db_err(&err))?;
@@ -320,6 +340,7 @@ type RawAgentRow = (
     i64,
     Option<String>,
     i64,
+    Option<i64>,
 );
 
 fn read_agent_row(r: &Row<'_>) -> rusqlite::Result<RawAgentRow> {
@@ -341,6 +362,7 @@ fn read_agent_row(r: &Row<'_>) -> rusqlite::Result<RawAgentRow> {
         r.get(14)?,
         r.get(15)?,
         r.get(16)?,
+        r.get(17)?,
     ))
 }
 
@@ -363,5 +385,6 @@ fn decode_agent_row(row: RawAgentRow) -> Result<ArchonRecord> {
         refused_wakes_today: to_u32(row.14, "refused_wakes_today")?,
         refused_day_utc: row.15,
         updated_at: to_u64(row.16, "updated_at")?,
+        retired_at: row.17.map(|v| to_u64(v, "retired_at")).transpose()?,
     })
 }
