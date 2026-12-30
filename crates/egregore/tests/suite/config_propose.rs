@@ -3,7 +3,8 @@
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::thread;
 
@@ -68,11 +69,15 @@ impl Machine {
     }
 
     fn propose(&self) -> TestResult<Output> {
+        self.propose_for(&self.project())
+    }
+
+    fn propose_for(&self, project: &Path) -> TestResult<Output> {
         let mut command = isolated::egregore(&self.home());
         let inherited = env::var_os("PATH").unwrap_or_default();
         let path = [self.home().join(".local/bin")].into_iter().chain(env::split_paths(&inherited));
         command.env("PATH", env::join_paths(path)?);
-        Ok(command.args(["config", "propose"]).arg(self.project()).args(["--questions", QUESTIONS]).output()?)
+        Ok(command.args(["config", "propose"]).arg(project).args(["--questions", QUESTIONS]).output()?)
     }
 }
 
@@ -302,6 +307,37 @@ fn the_agent_reads_its_own_sign_in_and_none_of_another_harness_or_role() -> Test
 
     // Execute
     let output = machine.propose()?;
+
+    // Assert
+    proposals(&output)?;
+    Ok(())
+}
+
+#[test]
+fn a_mounted_directory_that_holds_the_sign_in_of_another_harness_hides_it() -> TestResult {
+    // Setup
+    let machine = Machine::new(&config_with(&[]), "")?;
+    let dotfiles = machine.dir.path.join("dotfiles");
+    machine.dir.write("dotfiles/notes.md", "shared")?;
+    machine.dir.write("dotfiles/auth.json", "{}")?;
+    machine.dir.write("home/.pi/agent/README.md", "pi")?;
+    machine.dir.write("home/.pi/agent/extensions/tool.ts", "pi")?;
+    machine.dir.write("home/.claude/.credentials.json", "{}")?;
+    symlink(&dotfiles, machine.home().join(".claude/shared"))?;
+    symlink(dotfiles.join("auth.json"), machine.home().join(".pi/agent/auth.json"))?;
+    let project = machine.home().join(".pi");
+    git(&project, &["init", "--quiet", "--initial-branch=main"])?;
+    let script = format!(
+        "read -r prompt\ncd '{}' || exit 1\n[ -s notes.md ] && [ ! -s auth.json ] || exit 1\n\
+         cd '{}/agent' || exit 1\n[ -s README.md ] && [ ! -s auth.json ] && [ ! -e extensions/tool.ts ] || exit 1\n{}",
+        dotfiles.display(),
+        project.display(),
+        answers(PROPOSED)
+    );
+    write_stand_in(&machine.home().join(".local/bin/claude"), &script)?;
+
+    // Execute
+    let output = machine.propose_for(&project)?;
 
     // Assert
     proposals(&output)?;
