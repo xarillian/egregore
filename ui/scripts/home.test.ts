@@ -195,6 +195,8 @@ test("the first item says its first paragraph, or else what it asks", () => {
   const request = { kind: "file_request", files: [{ path: "a", reason: "Run it faster" }] };
 
   expect(firstParagraph("# Title\n\nOne\ntwo\n\nthree", request)).toBe("One\ntwo");
+  expect(firstParagraph("## Title\nOne\n\ntwo", request)).toBe("One");
+  expect(firstParagraph("#953 needs more tests.\n\nDetails follow.", request)).toBe("#953 needs more tests.");
   expect(firstParagraph("", request)).toBe("Run it faster");
   expect(firstParagraph("# Title", { kind: "poll", question: "Which?" })).toBe("Which?");
   expect(firstParagraph("", { kind: "note", text: "Found nothing" })).toBe("Found nothing");

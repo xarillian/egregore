@@ -95,8 +95,8 @@ export function keyWriter(issues, scope, names) {
 
 // What the first item of the Inbox says in one paragraph: of its text, or else of what it asks.
 export function firstParagraph(body, attachment) {
-  const isHeading = (part) => part.startsWith("#");
-  const paragraph = body.split(/\n\s*\n/).map((part) => part.trim()).find((part) => part && !isHeading(part));
+  const withoutHeadings = (part) => part.trim().replace(/^(#{1,6}\s.*(\n|$))+/, "").trim();
+  const paragraph = body.split(/\n\s*\n/).map(withoutHeadings).find(Boolean);
   if (paragraph) return paragraph;
   if (!attachment) return "";
   return attachment.files?.[0]?.reason ?? attachment.question ?? (attachment.kind === "note" ? attachment.text : null) ?? "";

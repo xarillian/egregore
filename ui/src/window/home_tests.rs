@@ -74,6 +74,13 @@ fn list_the_aeon(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTes
     });
 }
 
+/// Clicks an answer button of the first item, once the pause after it appeared is over.
+fn click_answer(cx: &mut gpui::VisualTestContext, id: &str) {
+    once_drawn(cx, id);
+    wait_out_the_pause(cx);
+    click(cx, id);
+}
+
 #[test]
 fn the_number_and_open_lead_to_the_page_of_an_issue() {
     with_a_runtime_dir("home_opens_issue");
@@ -192,6 +199,7 @@ fn home_answers(cx: &mut gpui::TestAppContext) {
     let (_view, daemon, cx) = open_home(cx, two_queued(), threads);
     let position = once_drawn(cx, "first-att-thr-1-0").center();
     assert!(drawn(cx, "first-title-read").is_none());
+    wait_out_the_pause(cx);
 
     // Execute: the second click comes when the next item has the place of the first.
     for click_count in [1, 2] {
@@ -278,7 +286,7 @@ fn home_refuses_spec(cx: &mut gpui::TestAppContext) {
     let (_view, daemon, cx) = open_home(cx, two_queued(), vec![spec_thread(), note_thread("thr-1")]);
 
     // Execute
-    click(cx, "first-att-1-1");
+    click_answer(cx, "first-att-1-1");
     once_current(cx, "spec");
     tick(cx);
     tick(cx);
@@ -305,7 +313,7 @@ fn home_undo_bar(cx: &mut gpui::TestAppContext) {
     let (view, _daemon, cx) = open_home(cx, two_queued(), three_notes());
 
     // Execute
-    click(cx, "first-att-thr-1-0");
+    click_answer(cx, "first-att-thr-1-0");
     let bounds = view.update(cx, |this, _| this.bounds.clone());
     let bar = once(cx, "the undo bar", |_| {
         bounds.borrow().get("float:undo").copied().filter(|bar| bar.size.height == gpui::px(62.))
@@ -462,7 +470,7 @@ fn home_no_daemon(cx: &mut gpui::TestAppContext) {
     // Execute
     daemon.stop();
     once_drawn(cx, "home-error");
-    click(cx, "first-att-thr-1-0");
+    click_answer(cx, "first-att-thr-1-0");
     tick(cx);
 
     // Assert
@@ -520,7 +528,7 @@ fn home_replaced(cx: &mut gpui::TestAppContext) {
     // Execute
     script(&view, cx, "page.open", json!({ "name": "Mine" }));
     once_drawn(cx, ROW_528);
-    click(cx, "first-att-thr-1-0");
+    click_answer(cx, "first-att-thr-1-0");
 
     // Assert
     assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-thr-1", "ack", None, "")]);
@@ -628,4 +636,30 @@ fn home_aeon_size(cx: &mut gpui::TestAppContext) {
     let after = hidden(cx);
     assert_eq!(after[0], before[0]);
     assert_ne!(after[1], before[1]);
+}
+
+#[test]
+fn a_press_on_an_answer_that_has_just_taken_the_place_of_a_queue_row_answers_nothing() {
+    with_a_runtime_dir("home_answer_appears");
+}
+
+#[gpui::test]
+fn home_answer_appears(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_answer_appears") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_home(cx, two_queued(), vec![]);
+    once_drawn(cx, ROW_528);
+
+    // Execute
+    daemon.answers().threads = three_notes();
+    click(cx, "first-att-thr-1-0");
+    wait_out_the_pause(cx);
+    let after_the_press = drawn(cx, "first-att-thr-1-0").is_some();
+    click(cx, "first-att-thr-1-0");
+
+    // Assert
+    assert!(after_the_press, "the first press answers nothing");
+    once_drawn(cx, "first-att-thr-2-0");
 }

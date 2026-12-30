@@ -107,12 +107,15 @@ export class Menu {
   }
 }
 
+// Tells assistive technology whether `button` is on. A Button does not take `aria_selected` itself.
+export const choice = (role, isOn, button) => div().flex_none().role(role).aria_selected(isOn).child(button);
+
 export function viewPanel(t, { labels, number }, toggle) {
-  const flag = (id, name, isOn) => pressable(t, `queue-view-${id}`, "enabled", (cx) => toggle(id, cx))
-    .px(6).py(1).text_size(14).aria_selected(isOn)
+  const flag = (id, name, isOn) => choice("switch", isOn, pressable(t, `queue-view-${id}`, "enabled", (cx) => toggle(id, cx))
+    .px(6).py(1).text_size(14)
     .bg(isOn ? t.solid : t.background).text_color(isOn ? t.solid_foreground : t.foreground)
     .when(!isOn, (el) => el.hover((s) => s.bg(t.hover)))
-    .child(name);
+    .child(name));
   return h_flex().id("queue-view-panel").mx(14).mb(10).px(12).py(10).items_center().gap(4).bg(t.raised)
     .child(div().w(80).flex_none().text_color(t.muted).child("Show"))
     .child(flag("labels", "Labels", labels))
