@@ -9,11 +9,15 @@ use egregore_harness_core::transcript::{HookSession, NormalizedEvent, RequestUsa
 
 use super::{skill_read, str_at, text_event, tokens_at};
 
+/// Returns the session that a hook's `payload` describes. The transcript is the file itself, since `payload` names it
+/// through the agent's environment directory, which changes between launches of one session. A transcript that does
+/// not exist yet keeps the path that `payload` gives.
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
     let session_id = str_at(payload, "conversationId").to_owned();
     let raw_transcript = str_at(payload, "transcriptPath");
-    let transcript = expand_tilde(raw_transcript);
+    let named = expand_tilde(raw_transcript);
+    let transcript = fs::canonicalize(&named).unwrap_or(named);
     let cwd = antigravity::hook_cwd(payload)
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
