@@ -195,16 +195,17 @@ pub fn check_shell_command(command: &str, project_forge_host: Option<&str>) -> S
         return ShellVerdict::Refuse(format!(
             "{REFUSED} (substitution-in-forge-text): this command writes to a forge, a tracker, or the board, and it \
              holds command substitution (`$( )` or backticks), a variable, `~`, or a glob, which the shell would \
-             expand and send. Put the text in a file and pass the file by its plain path, such as `--body-file \
-             body.md`. A command that takes no file, such as `egregore divine reply`, takes the text in single quotes, \
-             with each apostrophe in it as `'\\''`."
+             expand and send. Put the text in a file and pass the file by its literal path, such as `--body-file \
+             body.md`. For a command that takes no file, such as `egregore divine reply`, write the text itself in \
+             single quotes instead of `\"$(cat body.md)\"`, with each apostrophe in it as `'\\''`."
         ));
     }
     if writes_to_forge && forge::changes_directory(&script) {
         return ShellVerdict::Refuse(format!(
             "{REFUSED} (directory-change-in-forge-command): this command changes directory and writes to a forge, a \
-             tracker, or the board, so the guard cannot tell which files it sends. Run the forge command on its own \
-             from the working directory."
+             tracker, or the board, so the guard cannot tell which files it sends. Run `cd` in a call of its own, \
+             then this command in the next one. If each call starts in the same directory again, leave `cd` out and \
+             write each path in full."
         ));
     }
     let files = if writes_to_forge { forge::sent_files(&script, project_forge_host) } else { Vec::new() };
@@ -626,16 +627,16 @@ mod tests {
     }
 
     #[test]
-    fn text_in_single_quotes_reaches_the_board_as_it_is_written() {
+    fn text_that_the_shell_hands_over_as_it_is_written_reaches_the_board() {
         // Setup
         let commands = [
-            "egregore divine reply q-3 'Run `cargo xtask clippy`, and leave $HOME and ~/notes*.md alone.'",
-            r"egregore divine reply q-3 'It'\''s `x` that costs $5, and I can'\''t say why.'",
+            "egregore divine reply q-3 'First line.\n\n- `a` costs $1.\n- Leave ~/notes*.md alone.'",
             r#"egregore divine reply q-3 'It'"'"'s $(date), not `date`.'"#,
-            "egregore divine reply q-3 'First line.\n\n- `a`: $1\n- `b`: $2'",
             r"egregore divine ask 'Should `$TMPDIR` win, or the operator'\''s key?' --why 'I can'\''t start without it.'",
-            "egregore divine post --question 'Which of `a` and `b`?' --why '$PATH differs.' --option '`a`' --option '`b`'",
-            r"egregore divine post --title 'The daemon'\''s log' --body 'It holds `$(x)`.'",
+            r"egregore divine post --title 'The daemon'\''s log' --body 'It holds `$(x)`.' --option '`a`' --option '`b`'",
+            r#"egregore divine reply q-3 "It's done, and \"all\" tests pass.""#,
+            r#"egregore divine ask "Should \`a\` win?" --why "It's \`b\` that costs \$5.""#,
+            r#"env -S 'egregore divine reply q-3' "It's done.""#,
         ];
 
         for command in commands {
@@ -648,12 +649,16 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_of_text_for_a_command_without_a_file_option_names_single_quotes() {
+    fn a_refusal_names_a_form_that_the_guard_passes() {
         // Execute
-        let reason = refusal("egregore divine reply q-3 \"Run `date`.\"");
+        let expansion = refusal("egregore divine reply q-3 \"$(cat body.md)\"");
+        let directory = refusal("cd sub && egregore divine reply q-3 'Done.'");
 
         // Assert
-        assert!(reason.contains(r"takes the text in single quotes, with each apostrophe in it as `'\''`"), "{reason}");
+        assert!(expansion.contains("pass the file by its literal path"), "{expansion}");
+        assert!(expansion.contains(r#"in single quotes instead of `"$(cat body.md)"`"#), "{expansion}");
+        assert!(expansion.contains(r"each apostrophe in it as `'\''`"), "{expansion}");
+        assert!(directory.contains("Run `cd` in a call of its own"), "{directory}");
     }
 
     #[test]
