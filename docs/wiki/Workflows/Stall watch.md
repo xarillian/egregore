@@ -1,5 +1,5 @@
 ---
-summary: How the daemon spots an agent that stopped doing what its stage expects, nudges it, then stops it.
+summary: How the daemon spots an agent that stopped doing what its stage expects, nudges it, resumes its session, and asks the operator after repeated stalls.
 tags: [egregore/workflows]
 ---
 # Stall watch
@@ -17,13 +17,66 @@ An agent is stalled when it shows one of these for its harness's `stall_minutes`
 
 An implementing agent that rests with an open pull request waits for CI or review and is never stalled. A repair agent rests the same way once CI passes or a newer run starts. The stall watch skips an agent the daemon launched or messaged earlier in the pass, and skips a pass whose issue, pull request, or checkout reads failed for the agent's project.
 
-The first time it sees a stall, the daemon sends the agent one `hc send` message. The message names the agent's stage and issue or pull request, what the daemon saw, the step its stage expects (`egregore spec submit` or `--blocked`, opening a pull request, or pushing a CI fix), and when the daemon stops it. A resting agent gets the nudge only once it has a [[Harness slots|slot]], and until then the nudge waits for a later pass and the stop timer does not start. A working agent already holds its slot. The ledger records the nudge against the agent and the stall, so each stall gets one nudge, including across daemon restarts. A working agent that moves to a new status and sticks there is a new stall. A resting agent that answers the nudge with a few words and rests again is the same stall.
+The first time it sees a stall, the daemon sends the agent one `hc send` message. The message names the agent's stage and issue or pull request, what the daemon saw, the step its stage expects (`egregore spec submit` or `--blocked`, opening a pull request, or pushing a CI fix), and when the daemon closes its terminal. A resting agent gets the nudge only once it has a [[Harness slots|slot]], and until then the nudge waits for a later pass and the stop timer does not start. A working agent already holds its slot. The ledger records the nudge against the agent and the stall, so each stall gets one nudge, including across daemon restarts. A working agent that moves to a new status and sticks there is a new stall. A resting agent that answers the nudge with a few words and rests again is the same stall.
 
 When the agent is still stalled `stall_minutes` after its nudge, the daemon stops it:
 
-1. It closes the agent's terminal with `hc kill` and `hc rm`. From then on the agent takes no harness slot and does not hold the sleep inhibitor.
-2. For a spec or implementing agent, it releases the issue. It moves a GitHub issue to Backlog, removes `egregore:in-progress` on GitLab, or moves a Linear issue to `not_ready_state`, and comments on the issue. The comment names the stage, the stall, the last status message, the foreground command, how long before the stop the nudge went out, the last commit on the agent's branch, and its pull request or the absence of one. It ends with the stopped agent's marker, so [[Comment hand-over|comment hand-over]] takes it for that agent's own comment and launches nothing. The issue waits until the maintainer marks it ready again, which on GitHub means moving it back to Todo.
-3. It ends the agent's run with the outcome `stalled` and logs the stop. A CI repair agent has no claimed issue, so its stop goes to `egregore.db` and the daemon log only.
+1. It records the stall in the ledger's `stalls` table: the reason, the step the agent owed, a report, and the last message in the agent's transcript. The record comes first, so a daemon that exits between the steps still follows the stall up.
+2. It closes the agent's terminal with `hc kill` and `hc rm`. From then on the agent takes no harness slot and does not hold the sleep inhibitor.
+3. It ends the agent's run with the outcome `stalled` and logs the stop.
+
+The issue keeps its status and its claim, and the worktree and branch stay as they are.
+
+## After a stop
+
+From the next pass, the stalled runs reconciler follows up each open stall. The first rule that matches decides:
+
+| Order | Rule | What the daemon does |
+|---|---|---|
+| 1 | The work no longer needs the agent | Ends the stall, and withdraws its question |
+| 2 | The operator answered | Does what the [[#What the operator can answer\|answer]] says |
+| 3 | The daemon asked, and has no answer | Waits |
+| 4 | The session stalled `max_session_stalls` times, or as many agents in a row stalled on this work | Asks the operator on the board |
+| 5 | The session can go on | Resumes it |
+| 6 | Otherwise | Starts a new agent |
+
+Work no longer needs the agent when its issue is no longer claimed, its pull request closed or merged, its spec was submitted, or another live agent carries its [[Fingerprints|fingerprint]]. The daemon ends no stall while the listing that would say so could not be read.
+
+### Resuming the session
+
+The daemon starts the harness again with the ID of the same session, in the same worktree and with the same model and effort. Its first message names what the daemon saw, the step the agent owes, and what the next stall does. No spec agent starts, and a resume counts neither a claim nor a repair attempt.
+
+The session goes on only on its own harness, so it waits for a slot there even when another harness has one free. While the harness cools down, the issue has the condition `no_free_slot`.
+
+### Starting a new agent
+
+A session cannot go on in these cases:
+
+- The agent reported no session, or its transcript is gone.
+- The harness ended at once, or did not start working in time, when the daemon tried to resume the session. The log says why.
+- The harness left the role's pool.
+- The worktree is gone, or no longer carries the fingerprint of the work.
+
+Then a new agent of the same stage continues from the approved spec, the branch, and the uncommitted changes in the worktree. Its prompt holds an `## Earlier agent` section with each stall and the last message of the agent before it. A new repair agent reads the state of the pull request itself, because the CI, conflicts, and threads can have changed.
+
+A new agent has a new session, whose count starts at zero. The daemon also counts the new agents in a row that stalled on the same work at the same stage, so sessions that can never be resumed reach the operator too. An answer of the operator starts that row again.
+
+### Asking the operator
+
+`max_session_stalls` in the [[Machine config]] is `2` by default, so a session is resumed after its first stall, and the operator is asked after its second. The count comes from the ledger, so it survives a daemon restart.
+
+The question goes on the board. It names the issue or pull request, the time and reason of each stall, the agent's last message, and a report with the stage, the last status message, the foreground command, the last commit, and the pull request. The issue has the condition `stalled_with_operator` until the operator answers.
+
+### What the operator can answer
+
+- **Start a new agent:** a new agent continues as above, and its prompt holds the operator's note.
+- **Send it back**, for an issue: the daemon releases the issue. It moves a GitHub issue to Backlog, removes `egregore:in-progress` on GitLab, or moves a Linear issue to `not_ready_state`, and comments with the report and the note. The comment ends with the stopped agent's marker, so [[Comment hand-over|comment hand-over]] launches nothing for it. The issue waits until the maintainer marks it ready again, which on GitHub means moving it back to Todo.
+- **Leave it to me**, for a pull request: no agent works on the pull request until its head changes or someone comments on it after the answer. It has the condition `left_to_operator`.
+- **An answer in other words**, or an acknowledgement, does what the second option does, with the words as the note.
+
+### What an open stall holds
+
+Nothing else starts or messages an agent on work whose stall is open. This covers dispatch, [[CI repair]], conflict hand-over, comment hand-over, and spec hand-over. Comments wait, and reach the agent that goes on.
 
 ## What counts as a transcript entry
 
@@ -35,13 +88,13 @@ A Claude Code agent in the sandbox shows no status message, and its foreground c
 
 Every 5 seconds, the running daemon reads the newest entry of each session from the end of its files, up to 8 MiB of each file. It skips a file that has not changed since it was last read. A transcript that it cannot read is logged as a fault, and the other files of the session still count. An agent whose hooks could not report a session is judged on its terminal alone.
 
-A command that runs for longer than `stall_minutes` adds no entry until it ends, so its agent is nudged, and stopped one window later. Raise `stall_minutes` for a project with longer commands.
+A command that runs for longer than `stall_minutes` adds no entry until it ends, so its agent is nudged, and stopped and resumed one window later. Raise `stall_minutes` for a project with longer commands.
 
 ## Time under memory pressure
 
 An agent cannot act while the kernel holds all of its processes back for lack of memory. That time counts neither toward the quiet time nor toward the window after a nudge.
 
-Every 5 seconds, the running daemon reads the `full` line of `memory.pressure` in each servitor's scope. When the kernel held the scope back for at least half of the time since the last reading, all of that time is left out. Below half, the agent still makes progress, so its entries show that it acts. The nudge, the log line, and the stop comment say how much time was left out, such as `working 30m with no status message in bwrap, not counting 20m of memory pressure`.
+Every 5 seconds, the running daemon reads the `full` line of `memory.pressure` in each servitor's scope. When the kernel held the scope back for at least half of the time since the last reading, all of that time is left out. Below half, the agent still makes progress, so its entries show that it acts. The nudge, the log line, and the report say how much time was left out, such as `working 30m with no status message in bwrap, not counting 20m of memory pressure`.
 
 On a machine that starts agents without scopes, such as macOS, or whose kernel has no `memory.pressure`, no time is left out. See [[Usage optimization#Memory pressure on one agent]].
 

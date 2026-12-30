@@ -144,7 +144,7 @@ What the daemon does for each stage of an agent's work.
 - [[Comment hand-over]]: How a new comment on a pull request or issue reaches the agent working on it.
 - [[Stacked pull requests]]: How the daemon moves a pull request stacked on another when the one underneath merges or closes.
 - [[Spec stage]]: The optional stage where a spec agent saves a spec in `egregore.db` before implementation starts.
-- [[Stall watch]]: How the daemon spots an agent that stopped doing what its stage expects, nudges it, then stops it.
+- [[Stall watch]]: How the daemon spots an agent that stopped doing what its stage expects, nudges it, resumes its session, and asks the operator after repeated stalls.
 - [[Already-solved issues]]: The check an implementing agent makes before changing anything, and what follows when every criterion already holds.
 
 ### Aeon

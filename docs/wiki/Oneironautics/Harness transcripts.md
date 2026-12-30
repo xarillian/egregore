@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # Harness transcripts
 
-Each harness writes transcripts differently. The shared parsers live in `crates/harness/adapters` (with shared types in `crates/harness/core`), so both `oneironautics` and the `egregore` factory use one implementation per harness. The factory reads only when a session last acted, for the [[Stall watch#What counts as a transcript entry|stall watch]]. Adding a harness means adding one adapter and one harness variant.
+Each harness writes transcripts differently. The shared parsers live in `crates/harness/adapters` (with shared types in `crates/harness/core`), so both `oneironautics` and the `egregore` factory use one implementation per harness. For the [[Stall watch]], the factory reads when a session last acted and, when it stops a stalled agent, the agent's last message. Adding a harness means adding one adapter and one harness variant.
 
 ## Event kinds
 

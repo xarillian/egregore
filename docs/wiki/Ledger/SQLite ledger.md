@@ -31,11 +31,12 @@ These hold the factory as the daemon last saw it. [[state]] reads them. Times ar
 
 | Table | Holds |
 |---|---|
-| `runs` | One row for each agent run: its repository, issue or pull request, stage, agent, terminal, harness, model, worktree, state and since when, status message, start, end, and outcome. |
+| `runs` | One row for each agent run: its repository, issue or pull request, stage, agent, terminal, harness, model, worktree, state and since when, status message, start, end, and outcome. The fingerprint, the session ID, and the transcript path were added in `ledger` schema v9. |
+| `stalls` | One row for each run that the [[Stall watch#After a stop\|stall watch]] stopped: when and why, the step the agent owed, the report, its last message, the head of its pull request, why its session could not be resumed, the board thread, and how and when the stall ended. An open stall has no `ended_at`. Added in `ledger` schema v9. |
 | `pull_requests` | Each factory pull request's issue, head SHA, CI, review triage verdict, and state. |
 | `waits` | One row for each work and condition: the reason, who it waits on, since when, and until when if known. A row is deleted when the wait ends. See [[Work state]]. |
 | `faults` | Calls that failed, with the error, when it was first and last seen, in how many passes, and when it cleared. |
-| `changes` | Every change to the tables above, and every other daemon action on agent work, with the old and new values and the reason. |
+| `changes` | Every change to `runs`, `pull_requests`, `waits`, and `faults`, and every other daemon action on agent work, with the old and new values and the reason. |
 | `change_reads` | The last change each reader of `egregore state --new` has seen. |
 | `issue_steps` | Each issue's [[Work state\|step]], who it waits on, and since when, as last recorded. A closed issue keeps its row. |
 | `step_changes` | One row for each change of step: the issue, the old and new step, who the issue waited on in the step it left, and when the pass saw the change. |

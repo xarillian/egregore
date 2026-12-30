@@ -16,15 +16,16 @@ The daemon decides which of its agents hold a slot on their harness, so an agent
   2. verdict handover
   3. answers, replies, and board verdicts for servitors
   4. stall nudges to resting agents
-  5. stacked pull request messages
-  6. branch-update notices
-  7. CI repair messages and launches
-  8. conflict hand-over messages and launches
-  9. comment hand-over messages and launches
-  10. spec handovers and denied specs
-  11. new issues in queue order, by priority and then age
+  5. stalled sessions that go on, and the agents that replace them
+  6. stacked pull request messages
+  7. branch-update notices
+  8. CI repair messages and launches
+  9. conflict hand-over messages and launches
+  10. comment hand-over messages and launches
+  11. spec handovers and denied specs
+  12. new issues in queue order, by priority and then age
 
-  Tiers 2 and 5 to 9 are agents with work on an open pull request. Comments on an issue whose branch has no pull request yet share the comment tier. The merge queue's merges and branch updates wake no agent and take no slot. The order applies inside each role's pool. Harnesses and pool entries are not interchangeable for a message, so a message waiting in one pool does not stop work in another pool, or on another harness with room, from starting. When a launch finds no free entry, the issue has the condition `no_free_slot`, which names the role and each entry it skipped with the reason. The reason for a new issue counts the slots that agents hold apart from the slots planned for issues ahead of it, as in `no free claude slot (0 of 2 held, 2 planned for other issues)`.
+  Tiers 2 and 6 to 10 are agents with work on an open pull request. Comments on an issue whose branch has no pull request yet share the comment tier. The merge queue's merges and branch updates wake no agent and take no slot. The order applies inside each role's pool. Harnesses and pool entries are not interchangeable for a message, so a message waiting in one pool does not stop work in another pool, or on another harness with room, from starting. When a launch finds no free entry, the issue has the condition `no_free_slot`, which names the role and each entry it skipped with the reason. The reason for a new issue counts the slots that agents hold apart from the slots planned for issues ahead of it, as in `no free claude slot (0 of 2 held, 2 planned for other issues)`.
 - **At the shared memory limit:** no launch and no message gets a slot, whatever is free. A launch waits with the condition `at_memory_limit`. A message is held with the reason `agents are at their shared memory limit`. An agent that already holds its slot still gets its messages. See [[Usage optimization#At the shared memory limit]].
 - **Agents outside the daemon:** a terminal without `egregore.harness`, such as the maintainer's own agent in the main checkout, holds no slot, and messages to it go out without a grant. So do messages to an agent whose harness has left the config. A maintainer who types into an idle agent's terminal wakes it without a grant, and the harness can run over its limit until that agent stops. Meanwhile the daemon holds messages and dispatch for that harness.
 - **Sleep:** the sleep inhibitor counts the same agents, the working ones, so a waiting agent's terminal keeps no machine awake. `keep_awake` in the [[Machine config]] decides whether the computer, the computer and its screen, or nothing stays awake. The aeon carries no `egregore.harness`, so it holds no slot and no sleep block, whatever its role pool says. See [[Aeon configuration]].
