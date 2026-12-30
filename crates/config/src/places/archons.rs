@@ -80,7 +80,7 @@ pub(super) fn of_project(repo: &str, root: &Path, texts: &Texts, checked: &Check
 /// Returns why the archon files of the folder at `dir` cannot be listed.
 pub(super) fn folder_error(dir: &Path, checked: &CheckedArchons) -> Option<String> {
     let file = checked.files.iter().find(|file| file.path == dir)?;
-    file.archon.as_ref().err().map(reason)
+    file.archon.as_ref().err().map(Error::reason)
 }
 
 /// Returns the prompt files that the archons of the machine config `text` name on disk, with each path absolute.
@@ -112,12 +112,12 @@ impl Folder<'_> {
         let read = self.texts.read(&path).and_then(|text| fields(ConfigFile::Archon, &text.unwrap_or_default()));
         let settings = placed(read.as_deref().unwrap_or(&[]), ConfigFile::Archon);
         let refused = self.checked.files.iter().find(|file| file.path == path);
-        let refused = refused.and_then(|file| file.archon.as_ref().err()).map(reason);
+        let refused = refused.and_then(|file| file.archon.as_ref().err()).map(Error::reason);
         PlacedArchon {
             full_name: full_name(&name).unwrap_or_else(|_| name.clone()),
             prompt: self.prompt(&name, &settings, &path),
             key: Vec::new(),
-            error: refused.or_else(|| read.as_ref().err().map(reason)),
+            error: refused.or_else(|| read.as_ref().err().map(Error::reason)),
             settings,
             name,
             path,
@@ -146,11 +146,6 @@ impl Folder<'_> {
         // The daemon says why it cannot read a prompt, when the archon starts.
         may_read.then(|| self.texts.read(path).ok().flatten()).flatten()
     }
-}
-
-/// Returns what went wrong, without the kind of error in front of it.
-fn reason(err: &Error) -> String {
-    if let Error::Config(reason) = err { reason.clone() } else { err.to_string() }
 }
 
 /// Returns the settings of each `[archons.<name>]` table of the machine config `text`, without that part of their keys.

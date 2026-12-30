@@ -5,7 +5,7 @@ use std::path::Path;
 use super::Refusal;
 use crate::archon_checks::{CheckedArchons, CheckedFile};
 use crate::archon_files::{ArchonFiles, archon_stem, archons_dir};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
 use crate::persistent::{ArchonConfig, ArchonSource};
 use crate::places::{MachineFiles, Texts};
@@ -39,9 +39,8 @@ fn matters_to_archons(machine: &MachineFiles, path: &Path) -> bool {
     path == machine.config || path.parent().is_some_and(is_beside_archons)
 }
 
-fn refused(path: &Path, err: &crate::error::Error) -> Refusal {
-    let reason = if let crate::error::Error::Config(reason) = err { reason.clone() } else { err.to_string() };
-    Refusal { change: None, path: path.to_path_buf(), reason }
+fn refused(path: &Path, err: &Error) -> Refusal {
+    Refusal { change: None, path: path.to_path_buf(), reason: err.reason() }
 }
 
 /// The machine config and the archon files of `texts`, each with its own result.
@@ -89,6 +88,6 @@ impl Checked {
 /// name it still load. A file whose name is none for an archon has no entries.
 fn stand_in(path: &Path) -> Option<ArchonConfig> {
     let source = ArchonSource::MachineFile(path.to_path_buf());
-    let archon = ArchonConfig::without_settings(archon_stem(path).ok()?, source);
+    let archon = ArchonConfig::without_settings(archon_stem(path).ok()?, source).ok()?;
     archon.validate().is_ok().then_some(archon)
 }

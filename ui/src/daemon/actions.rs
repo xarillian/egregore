@@ -120,11 +120,14 @@ impl TryFrom<Act> for Action {
                 Self::Board(BoardAction::RemoveWorkReaction(work, work_reaction(&reaction)?))
             }
             Act::Undo { id } => {
-                match (read_daemon_change_id(&id), read_archon_change_id(&id), read_work_reaction_id(&id)) {
-                    (Some(change), _, _) => Self::Daemon(DaemonAction::Undo(change)),
-                    (None, Some(change), _) => Self::Daemon(DaemonAction::UndoArchonChange(change)),
-                    (None, None, Some(reaction)) => Self::Board(BoardAction::UndoWorkReaction(reaction)),
-                    (None, None, None) => Self::Board(BoardAction::Undo(held_id(&id)?)),
+                if let Some(change) = read_daemon_change_id(&id) {
+                    Self::Daemon(DaemonAction::Undo(change))
+                } else if let Some(change) = read_archon_change_id(&id) {
+                    Self::Daemon(DaemonAction::UndoArchonChange(change))
+                } else if let Some(reaction) = read_work_reaction_id(&id) {
+                    Self::Board(BoardAction::UndoWorkReaction(reaction))
+                } else {
+                    Self::Board(BoardAction::Undo(held_id(&id)?))
                 }
             }
             Act::SendAgain { id } => Self::Board(BoardAction::SendAgain(held_id(&id)?)),

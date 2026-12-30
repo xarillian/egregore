@@ -42,24 +42,24 @@ impl Target {
 /// The machine config and the checkouts of the projects that it lists.
 #[derive(Debug)]
 pub(super) struct Scope {
-    machine: PathBuf,
+    machine: MachineFiles,
+    /// The text of the machine config on disk. A change can name any file as a prompt, so only the prompts that this text
+    /// and the archon files on disk name are part of the configuration.
+    on_disk: String,
     /// The machine's templates.
     templates: PathBuf,
     /// The machine's archon files, and the prompts beside them.
     archons: PathBuf,
-    /// The prompt files that the machine's archons name on disk. A change can name any file as a prompt, so a drafted name
-    /// makes no file part of the configuration.
-    prompts: Vec<PathBuf>,
     roots: Vec<PathBuf>,
 }
 
 impl Scope {
     pub(super) fn of(machine: &MachineFiles, text: Option<&str>) -> Self {
         let mut scope = Self {
-            machine: machine.config.clone(),
+            machine: machine.clone(),
+            on_disk: text.unwrap_or_default().to_owned(),
             templates: machine.templates_dir(),
             archons: archons_dir(&machine.config),
-            prompts: machine_prompts(machine, text.unwrap_or_default()),
             roots: Vec::new(),
         };
         scope.add_projects(text);
@@ -77,7 +77,7 @@ impl Scope {
     ///
     /// Returns [`Error::Config`] for a file that is no part of the configuration.
     pub(super) fn target(&self, path: &Path) -> Result<Target> {
-        if path == self.machine {
+        if path == self.machine.config {
             return Ok(Target::Config(ConfigFile::Machine));
         }
         if TEMPLATES.iter().any(|template| path == template.machine_path(&self.templates)) {
@@ -88,14 +88,16 @@ impl Scope {
         {
             return Ok(target);
         }
-        if self.prompts.iter().any(|prompt| prompt == path) {
-            return Ok(Target::Text);
-        }
         // The longest root holds the file when one checkout is inside another.
         let root = self.roots.iter().filter(|root| path.starts_with(root)).max_by_key(|root| root.components().count());
-        root.and_then(|root| target_in(root, path)).ok_or_else(|| {
-            Error::Config(format!("{} is not part of the configuration of a listed project", path.display()))
-        })
+        // The prompts come last, because finding them reads every archon file.
+        root.and_then(|root| target_in(root, path)).or_else(|| self.is_prompt(path).then_some(Target::Text)).ok_or_else(
+            || Error::Config(format!("{} is not part of the configuration of a listed project", path.display())),
+        )
+    }
+
+    fn is_prompt(&self, path: &Path) -> bool {
+        machine_prompts(&self.machine, &self.on_disk).iter().any(|prompt| prompt == path)
     }
 }
 
