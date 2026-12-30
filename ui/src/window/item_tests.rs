@@ -218,9 +218,7 @@ fn item_session_keys(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("b");
 
     // Assert
-    let typed: Vec<u8> =
-        frames.filter(|(_, kind, _)| *kind == crate::hc::DATA).flat_map(|(_, _, bytes)| bytes).collect();
-    assert_eq!(String::from_utf8(typed).unwrap(), "ab");
+    assert_eq!(super::TerminalView::typed_input(frames), "ab");
     assert_eq!(page_terminals(&view, cx).len(), 1);
 }
 

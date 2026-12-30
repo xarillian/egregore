@@ -138,7 +138,7 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
-  setFloatClearance, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
+  setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
 } from "egregore";
 
 class ChildCard extends View {
@@ -438,6 +438,7 @@ export default class KitchenSink extends View {
     setPageCount(1);
     setFloatClearance({ right: 0, bottom: 0 });
     void terminals();
+    void Terminal.new("agent", { terminal: "t1" });
     void resolvedConfig("s1");
     void daemon();
     void inbox();

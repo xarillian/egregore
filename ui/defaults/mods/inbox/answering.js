@@ -1,11 +1,15 @@
 // Answers threads of the board from a page: the answers, the reply field, and the pause after an item leaves.
+import { div } from "gpui-kit";
 import { InputState } from "gpui-base";
 import { answer, react, reply, thread, undo, waitingAnswers, work } from "egregore";
-import { notify } from "herdr";
+import { checking, notify, settings } from "herdr";
 import { holdAnswers, issuePages, openAttachments, subjectOf } from "./items.js";
 
 const PAUSE = 500;
 const LISTED_WITHIN = 3000;
+
+export const minuteOf = (time) => Math.floor(time / 60_000);
+export const zoomed = (size) => size / (settings().zoom || 1);
 
 // The part that the pages that answer threads share. A page sets `threads`, `failure`, and `ready` at each read, and
 // overrides the members that come first where it differs.
@@ -39,12 +43,14 @@ export class AnsweringPage {
 
   // ---------- What there is ----------
 
-  // Reads the answers that wait, and the web pages of the known issues.
+  // Reads the answers that wait, and the known issues with their web pages.
   readAnswers(now) {
     this.answers = waitingAnswers().answers;
     this.held = holdAnswers(this.held, this.answers, now, (row) => this.isOnBoard(row));
     for (const attachment of this.held.keys()) this.locked.delete(attachment);
-    this.pages = issuePages(work().issues);
+    const { issues } = work();
+    this.pages = issuePages(issues);
+    this.known = new Map(issues.filter(({ url }) => url).map((issue) => [issue.url, issue]));
   }
 
   isOnBoard(row) {
@@ -84,6 +90,23 @@ export class AnsweringPage {
     const asking = new Map(this.items.filter(({ open }) => open.length).map(({ thread, open }) => [thread.id, open[0].id]));
     if ([...asking].some(([id, attachment]) => (this.asking.get(id) ?? attachment) !== attachment)) this.pauseAnswers(now);
     this.asking = asking;
+  }
+
+  // ---------- Drawing ----------
+
+  // Calls `afterDraw` once this draw is over.
+  followDraw(cx) {
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      // A task starts during the draw, which can neither focus nor ask for another draw.
+      await cx.sleep(0);
+      this.afterDraw(cx);
+    });
+  }
+
+  errorBar(t, id) {
+    return div().id(id).w_full().flex_none().px(this.barPadding).py(10).border_b(1).border_color(t.border)
+      .text_color(t.red_text).child(this.failure);
   }
 
   // ---------- Acting on the board ----------

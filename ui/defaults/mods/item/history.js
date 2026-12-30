@@ -1,5 +1,5 @@
 // What happened to an issue, by step and in sentences. Every function here is pure.
-import { placeOf, STEPS } from "./work.js";
+import { nameIn, placeOf, reviewerOf, STEPS } from "./work.js";
 
 const STAGES = ["spec", "implement", "repair"];
 const LEFT_OUT = ["wait", "label", "stage", "review", "comment", "told"];
@@ -13,7 +13,7 @@ const unknown = ({ field, new: value, reason }) => egregore(`${field}: ${value ?
 
 function sentenceOfAgent(change) {
   const { subject, field } = change;
-  if (STAGES.includes(field)) return agent(`${subject.slice(subject.indexOf("/") + 1)} started`);
+  if (STAGES.includes(field)) return agent(`${nameIn(subject)} started`);
   return LEFT_OUT_OF_AGENTS.includes(field) ? null : { ...unknown(change), who: "agent" };
 }
 
@@ -65,10 +65,14 @@ export function sentenceOf(change, reviewer = "aeon") {
   return change.subject.startsWith("PR ") ? sentenceOfPullRequest(change) : sentenceOfIssue(change, reviewer);
 }
 
-// Who judged the spec at `at`: the operator when the review that was open then ended on a wait for them.
-function reviewerAt(steps, at) {
+const isSentToOperator = ({ field, new: value }) => field === "spec review" && value === "with the operator";
+
+// Who judged the spec at `at`. The review that was open then ended on a wait for them, except that where both approve
+// a spec, it goes to the operator only after the aeon approved it.
+function reviewerAt({ history, steps }, at) {
   const ended = steps.find((change, index) => steps[index - 1]?.step === "spec_review" && change.at >= at);
-  return ended?.waited_on === "operator" ? "operator" : "aeon";
+  if (!ended || history.some((change) => isSentToOperator(change) && change.at >= at && change.at <= ended.at)) return "aeon";
+  return reviewerOf(ended);
 }
 
 // Only the aeon and the operator may answer a question, and the operator goes by the name of their account.
@@ -82,7 +86,7 @@ function questionEntries({ asked_at, answer }) {
 // Every entry of the issue, oldest first.
 function entriesOf({ history, steps, questions }) {
   const changes = history.flatMap((change) => {
-    const said = sentenceOf(change, reviewerAt(steps, change.at));
+    const said = sentenceOf(change, reviewerAt({ history, steps }, change.at));
     return said ? [{ at: change.at, ...said }] : [];
   });
   const entered = steps[0]?.step === "queued" ? [{ at: steps[0].at, ...egregore("Entered the queue") }] : [];
@@ -94,9 +98,9 @@ function entriesOf({ history, steps, questions }) {
 export function historyOf(item, now) {
   const steps = [...item.steps].sort((a, b) => a.at - b.at);
   const visits = steps.map(({ step, at }, index) => ({
-    step, name: STEPS[placeOf(step)]?.name ?? step, took: Math.max(0, (steps[index + 1]?.at ?? now) - at), entries: [],
+    name: STEPS[placeOf(step)]?.name ?? step, took: Math.max(0, (steps[index + 1]?.at ?? now) - at), entries: [],
   }));
-  if (!visits.length) visits.push({ step: null, name: null, took: null, entries: [] });
+  if (!visits.length) visits.push({ name: null, entries: [] });
   for (const entry of entriesOf({ ...item, steps })) {
     // An entry from before the first step belongs to it: an upgraded ledger learns the step late.
     visits[Math.max(0, steps.findLastIndex(({ at }) => at <= entry.at))].entries.unshift(entry);

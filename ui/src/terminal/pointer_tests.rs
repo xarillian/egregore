@@ -1,7 +1,6 @@
 //! Uses the mouse on a drawn terminal, and checks what the program gets and what the window does.
 
 use super::{TerminalEvent, TerminalView};
-use crate::hc::DATA;
 use gpui::{
     ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px, size,
@@ -65,8 +64,7 @@ impl Program<'_> {
 
     /// What the program got since the last call.
     fn input(&mut self) -> String {
-        let sent = self.frames.by_ref().filter(|(channel, kind, _)| (*channel, *kind) == (7, DATA));
-        String::from_utf8(sent.flat_map(|(_, _, bytes)| bytes).collect()).unwrap()
+        TerminalView::typed_input(self.frames.by_ref())
     }
 
     fn drag(&mut self, button: MouseButton, from: Point<Pixels>, to: Point<Pixels>, modifiers: Modifiers) {

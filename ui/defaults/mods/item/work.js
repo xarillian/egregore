@@ -1,13 +1,14 @@
 // What the page of one issue shows of its work. Every function here is pure.
-import { listedThreads, openAttachments, subjectOf } from "./items.js";
+import { listedThreads, subjectOf } from "./items.js";
 
+// `share` is how wide a step is beside the others.
 export const STEPS = [
-  { step: "queued", name: "Queued" },
-  { step: "spec", name: "Spec" },
-  { step: "spec_review", name: "Spec review" },
-  { step: "implementation", name: "Implementation" },
-  { step: "pull_request", name: "Pull request" },
-  { step: "merged", name: "Merged" },
+  { step: "queued", name: "Queued", share: 1 },
+  { step: "spec", name: "Spec", share: 0.8 },
+  { step: "spec_review", name: "Spec review", share: 0.9 },
+  { step: "implementation", name: "Implementation", share: 1.9 },
+  { step: "pull_request", name: "Pull request", share: 1 },
+  { step: "merged", name: "Merged", share: 1 },
 ];
 
 export const placeOf = (step) => STEPS.findIndex((known) => known.step === step);
@@ -38,6 +39,12 @@ export function conditionText({ name, reason, waits_on }) {
   return SHORT[name] ?? waiting ?? capitalized(reason);
 }
 
+// Whether the listed thread alone names other work than the issue or its pull request, so that nobody has to read it.
+function isAboutOther(item, thread) {
+  const named = subjectOf(thread, null);
+  return Boolean(named) && (named.project !== item.project || ![item.issue, `#${item.pull_request?.number}`].includes(named.issue));
+}
+
 // A thread by the factory without a spec names a pull request, in the form in which others name an issue.
 function isAbout(item, thread, info) {
   const subject = subjectOf(thread, info);
@@ -51,15 +58,14 @@ function isAbout(item, thread, info) {
 // it is, and those that put a question of its agents on the board. `infoOf` gives what `thread` read of one.
 export function needsOf(item, threads, held, infoOf) {
   const asked = new Set(item.questions.filter(({ answer }) => !answer).map(({ thread }) => thread));
-  return listedThreads(threads, held).filter((thread) => asked.has(thread.id) || isAbout(item, thread, infoOf(thread.id)));
+  return listedThreads(threads, held).filter((thread) =>
+    asked.has(thread.id) || (!isAboutOther(item, thread) && isAbout(item, thread, infoOf(thread.id))));
 }
 
-const asksForSpec = (info, held) => openAttachments(info, held).some(({ kind }) => kind === "spec_draft");
-
-// The thread with the spec that waits for the operator, and the other threads that do.
-export function specAndQuestions(needs, held, infoOf) {
-  const spec = needs.find(({ id }) => asksForSpec(infoOf(id), held)) ?? null;
-  return { spec, questions: needs.filter((thread) => thread !== spec) };
+// The item with the spec that waits for the operator, and the other items.
+export function specAndQuestions(items) {
+  const spec = items.find(({ open }) => open.some(({ kind }) => kind === "spec_draft")) ?? null;
+  return { spec, questions: items.filter((item) => item !== spec) };
 }
 
 const HOLDS = ["held_by_review_triage", "held_by_lints"];
@@ -91,17 +97,19 @@ export function viewShown(views, step, picked, mark) {
   return waiting ?? (step === "spec_review" && has("spec") ? "spec" : views[0]?.id ?? null);
 }
 
+// Who judged the spec in the review that the issue left with `change`.
+export const reviewerOf = (change) => (change.waited_on === "operator" ? "operator" : "aeon");
+
 // Who approved the spec: "operator" or "aeon", or null when the steps do not tell.
 export function approverOf(steps) {
   const left = steps.findLastIndex(({ step }) => step === "spec_review") + 1;
-  if (!left || !steps[left]) return null;
-  return steps[left].waited_on === "operator" ? "operator" : "aeon";
+  return left && steps[left] ? reviewerOf(steps[left]) : null;
 }
 
-const nameIn = (subject) => (subject.includes("/") ? subject.slice(subject.indexOf("/") + 1) : null);
+// The name of the agent that a change is about, or null when it is about the work itself.
+export const nameIn = (subject) => (subject.includes("/") ? subject.slice(subject.indexOf("/") + 1) : null);
 
 // The name of the agent that worked on the issue last, or null when none has.
 export function lastAgentOf(history) {
-  const last = history.findLast(({ subject }) => nameIn(subject));
-  return last ? nameIn(last.subject) : null;
+  return history.map(({ subject }) => nameIn(subject)).findLast(Boolean) ?? null;
 }

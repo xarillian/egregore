@@ -6,10 +6,10 @@ import { run, settings } from "herdr";
 import { ageOf, answerName, bodyOf, choicesOf, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
 
 const DISABLED = 0.45;
-const COPY_WIDTH = 646;
+export const COPY_WIDTH = 646;
 const CLEAR = "#00000000";
 
-const monospace = () => settings().font_family ?? "JetBrains Mono";
+export const monospace = () => settings().font_family ?? "JetBrains Mono";
 
 export function authorMark(t, role) {
   const mark = div().size(10).flex_none();
@@ -59,24 +59,26 @@ function iconButton(t, id, { icon, label, on = false, state }, press) {
     .child(svg(`mods/inbox/${icon}.svg`).size(18).flex_none());
 }
 
-const knownIssue = (url) => work().issues.find((issue) => issue.url === url);
-
 function openIssue({ id, issue }) {
   run("page.open", { name: "Issue", mod: "item", title: issue, props: { item: id } });
 }
 
 // Opens the page of an issue that egregore lists, and any other address on the web.
 function openLink(url, cx) {
-  const issue = knownIssue(url);
+  const issue = work().issues.find((issue) => issue.url === url);
   if (issue) openIssue(issue);
   else cx.open_url(url);
 }
 
+const asLink = (element, text) => element.flex_none().cursor_pointer().underline().child(text);
+
+export const forgeLink = (id, url, text) => asLink(Link.new(id).href(url), text);
+
 // A link to an issue that egregore lists opens its page. Any other one opens the forge.
-export function issueLink(id, key, url) {
+export function issueLink(id, key, url, page) {
   if (!url) return div().flex_none().child(key);
-  const link = knownIssue(url) ? Button.new(id).on_click((_event, cx) => openLink(url, cx)) : Link.new(id).href(url);
-  return link.flex_none().cursor_pointer().underline().child(key);
+  const issue = page.known.get(url);
+  return issue ? asLink(Button.new(id).on_click(() => openIssue(issue)), key) : forgeLink(id, url, key);
 }
 
 // Text whose issue numbers have links. Only that text needs its own handler for a click on a link.
@@ -101,7 +103,7 @@ function header(t, item, page) {
   return h_flex().items_center().gap(6)
     .child(h_flex().flex_1().min_w(0).flex_wrap().items_center().gap(12).text_size(14).text_color(t.muted)
       .child(h_flex().flex_none().items_center().gap(7).child(authorMark(t, thread.author_role)).child(nameOf(thread.author_role)))
-      .when(Boolean(subject), (el) => el.child(issueLink(reply, subject.issue, pages.get(subject.issue))).child(subject.project.split("/").at(-1)))
+      .when(Boolean(subject), (el) => el.child(issueLink(reply, subject.issue, pages.get(subject.issue), page)).child(subject.project.split("/").at(-1)))
       .child(ageOf(thread.last_activity_at, page.now)))
     .child(iconButton(t, `pin-${thread.id}`, {
       icon: "pin", label: thread.pinned ? "Unpin" : "Pin", on: thread.pinned, state: page.state,

@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
-import { listedThreads, openAttachments, subjectOf } from "../defaults/mods/inbox/items.js";
+import { listedThreads, subjectOf } from "../defaults/mods/inbox/items.js";
 import { load } from "./test-support";
 
 const {
-  agentOf, approverOf, conditionText, firstCondition, lastAgentOf, needsOf, pickMark, placeOf, specAndQuestions, STEPS,
+  agentOf, approverOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, reviewerOf, specAndQuestions, STEPS,
   viewShown, viewsOf,
 } = await load("item", "work.js",
-  "({ agentOf, approverOf, conditionText, firstCondition, lastAgentOf, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf })",
-  { listedThreads, openAttachments, subjectOf });
-const { historyOf, sentenceOf } = await load("item", "history.js", "({ historyOf, sentenceOf })", { placeOf, STEPS });
+  "({ agentOf, approverOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, reviewerOf, specAndQuestions, STEPS, viewShown, viewsOf })",
+  { listedThreads, subjectOf });
+const { historyOf, sentenceOf } = await load("item", "history.js", "({ historyOf, sentenceOf })", { nameIn, placeOf, reviewerOf, STEPS });
 
 const HOUR = 3_600_000;
 const ORDER = ["queued", "spec", "spec_review", "implementation", "pull_request", "merged"];
@@ -101,13 +101,24 @@ test("a thread is about its issue, about a question of its agents, or, by the fa
   expect(needs({ issue: "#7", questions: [], pull_request: { number: 9 } })).toEqual([]);
 });
 
-test("the spec that waits is apart from the questions until its answer waits", () => {
-  const infoOf = (id: string) => (id === "draft" ? { attachments: [draft] } : null);
-  const needs = [thread("one"), thread("draft")];
-  const split = (held: Map<string, unknown>) => specAndQuestions(needs, held, infoOf);
+test("the spec that waits is apart from the questions until it has an answer", () => {
+  const question = { thread: thread("one"), open: [] };
+  const [asked, answered] = [[draft], []].map((open) => ({ thread: thread("draft"), open }));
 
-  expect(split(new Map())).toEqual({ spec: needs[1], questions: [needs[0]] });
-  expect(split(new Map([["draft", {}]])).spec).toBe(null);
+  expect(specAndQuestions([question, asked])).toEqual({ spec: asked, questions: [question] });
+  expect(specAndQuestions([question, answered])).toEqual({ spec: null, questions: [question, answered] });
+});
+
+test("only a thread that could be about the issue is read", () => {
+  // Setup
+  const threads = [thread("own"), thread("other", { parent_ref: "acme/app#5" }), thread("elsewhere", { parent_ref: "acme/web#4" }), thread("unnamed", { parent_ref: null })];
+  const read: string[] = [];
+
+  // Execute
+  needsOf(item(), threads, new Map(), (id: string) => { read.push(id); return null; });
+
+  // Assert
+  expect(read).toEqual(["own", "unnamed"]);
 });
 
 test("the head names what waits for the operator, else the first condition", () => {
@@ -190,6 +201,21 @@ test("the history has a heading for each visit to a step, newest first, with how
     ["Spec", 1],
     ["Queued", 1, "egregore: Entered the queue"],
   ]);
+});
+
+test("where both approve a spec, the first approval is the aeon's and the second the operator's", () => {
+  // Setup
+  const steps = [moved("spec_review", 0), moved("implementation", 5, "operator")];
+  const history = [
+    change("#4", "spec review", "approved", null, 1), change("#4", "spec review", "with the operator", null, 1),
+    change("#4", "spec review", "approved", null, 4),
+  ];
+
+  // Execute
+  const visits = historyOf(item({ steps, history }), 9);
+
+  // Assert
+  expect(visits[1].entries.map(({ who }: any) => who)).toEqual(["operator", "egregore", "aeon"]);
 });
 
 test("an issue without steps lists its entries without a heading", () => {
