@@ -157,6 +157,12 @@ pub struct PoolEntry {
 }
 
 impl PoolEntry {
+    /// Returns whether the entry has a slot by day or by night.
+    #[must_use]
+    pub const fn has_slots(&self) -> bool {
+        has_slots(self.daytime_slots, self.nighttime_slots)
+    }
+
     fn configured(entry: &RoleSlotEntry, archon: Option<&ArchonConfig>, harness: &HarnessPoolEntry) -> Self {
         Self {
             role: entry.role.clone(),
@@ -239,12 +245,13 @@ impl DaemonConfig {
     /// Returns the roles and archons that may run on `harness` by day or by night.
     #[must_use]
     pub fn roles_on(&self, harness: &str) -> Vec<Role> {
-        let open_entry = |entry: &PoolEntry| has_slots(entry.daytime_slots, entry.nighttime_slots);
         let runs = |role: &Role| match role {
             Role::Spec | Role::Implementation => {
-                self.role_pool(role).iter().any(|entry| open_entry(entry) && entry.harness == harness)
+                self.role_pool(role).iter().any(|entry| entry.has_slots() && entry.harness == harness)
             }
-            Role::Aeon => self.aeon_chain_where(open_entry).iter().any(|candidate| candidate.harness == harness),
+            Role::Aeon => {
+                self.aeon_chain_where(PoolEntry::has_slots).iter().any(|candidate| candidate.harness == harness)
+            }
             Role::Archon(name) => {
                 self.archon_chain_where(name, has_slots).iter().any(|candidate| candidate.harness == harness)
             }
@@ -439,7 +446,7 @@ fn require_role_options(entry: &RoleSlotEntry) -> Result<()> {
 }
 
 /// Returns whether either window has a slot.
-fn has_slots(daytime_slots: usize, nighttime_slots: usize) -> bool {
+pub(crate) const fn has_slots(daytime_slots: usize, nighttime_slots: usize) -> bool {
     daytime_slots > 0 || nighttime_slots > 0
 }
 
