@@ -164,7 +164,7 @@ fn end_reminders_on_change(conn: &Connection, changed: &str, params: impl Params
 mod tests {
     use std::collections::BTreeSet;
 
-    use egregore_contracts::ids::ThreadId;
+    use egregore_contracts::ids::{Cursor, ThreadId};
     use egregore_divining_domain::{
         AttachmentPayload, AuthorRole, EngagementKind, HeldAction, HeldState, NewReply, NewSpec, NewVerdict,
         RankWeights, ReactionKind, ReactionTarget, RemindWhen, Reminder, RequestedFile, ThreadFilter, VerdictKind,
@@ -565,7 +565,8 @@ mod tests {
             };
             let reminders = rows("SELECT thread_id || ' ' || COALESCE(due_at, 'change') FROM reminders");
             let reactions = rows("SELECT thread_id || ' ' || kind FROM reactions");
-            let events = rows("SELECT kind FROM attention_log");
+            let events = store.read_attention_since(Cursor::START, 10).expect("events");
+            let events: Vec<_> = events.iter().map(|event| event.kind).collect();
             let held: Vec<_> = store.held_answers().expect("held").iter().map(|held| held.action.name()).collect();
             let version = rows("SELECT CAST(MAX(version) AS TEXT) FROM schema_migrations WHERE component = 'divining'");
             (reminders, reactions, events, held, version, store.active_weights().expect("weights").weights.pin_boost)
@@ -577,7 +578,7 @@ mod tests {
         let expected = (
             vec![format!("{quiet} change")],
             vec![format!("{active} pin")],
-            vec![EngagementKind::ReminderSet.as_str().to_owned()],
+            vec![EngagementKind::ReminderSet],
             vec!["pin"],
             vec!["9".to_owned()],
             7.0,
