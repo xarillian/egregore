@@ -1,10 +1,4 @@
-import { checkApiCompatibility, loadRepoApi, type CompatReport } from "./api-lock";
-
-/** The declarations of every module that the version of the mod API covers. */
-export interface ModApi {
-  kit: string;
-  host: { herdr: string; egregore: string };
-}
+import { checkApiCompatibility, loadRepoApi, type CompatReport, type ModApi } from "./api-lock";
 
 /** Returns the version that the declarations of the `egregore` module give. */
 export function apiVersion(egregoreDts: string): number {
@@ -18,21 +12,20 @@ export function apiVersion(egregoreDts: string): number {
  * break, because a function that keeps its type and changes its meaning raises the version too.
  */
 export function checkApiVersion(released: ModApi, current: ModApi): CompatReport {
-  const from = apiVersion(released.host.egregore);
-  const to = apiVersion(current.host.egregore);
-  if (to === from) return checkApiCompatibility(released.kit, released.host, current.kit, current.host);
+  const from = apiVersion(released.egregore);
+  const to = apiVersion(current.egregore);
+  if (to === from) {
+    // The type check takes almost 4 GB of memory.
+    if (Bun.deepEquals(released, current)) return { ok: true, failures: [] };
+    return checkApiCompatibility(released.kit, hostOf(released), current.kit, hostOf(current));
+  }
   if (to === from + 1) return { ok: true, failures: [] };
   const message = `the released version is ${from}, so the current one is ${from} or ${from + 1}, not ${to}`;
   return { ok: false, failures: [{ target: "apiVersion", message }] };
 }
 
-/** Returns the released declarations of this repository and the current ones. */
-export function loadModApis(): { released: ModApi; current: ModApi } {
-  const api = loadRepoApi();
-  return {
-    released: { kit: api.releasedKit, host: { herdr: api.releasedHerdr, egregore: api.releasedEgregore } },
-    current: { kit: api.currentKit, host: { herdr: api.currentHerdr, egregore: api.currentEgregore } },
-  };
+function hostOf({ herdr, egregore }: ModApi) {
+  return { herdr, egregore };
 }
 
 /** Returns what a failed check prints. */
@@ -47,7 +40,7 @@ export function describeBreak(report: CompatReport): string {
 }
 
 if (import.meta.main) {
-  const { released, current } = loadModApis();
+  const { released, current } = loadRepoApi();
   const report = checkApiVersion(released, current);
   if (!report.ok) {
     console.error(describeBreak(report));

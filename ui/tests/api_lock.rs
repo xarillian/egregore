@@ -90,49 +90,39 @@ fn write_lf(path: &Path, content: &str) {
     std::fs::write(path, content.replace("\r\n", "\n")).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
 }
 
+/// Returns the declaration files in `dir` that differ from what this build generates.
+fn stale_in(dir: &Path) -> String {
+    let differs = |(name, current): &(&str, String)| {
+        let path = dir.join(name);
+        let committed = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("missing {} ({e}); run `cargo xtask ui api --bless`", path.display()))
+            .replace("\r\n", "\n");
+        strip_comments(&committed) != strip_comments(current)
+    };
+    current_api().iter().filter(|file| differs(file)).map(|(name, _)| *name).collect::<Vec<_>>().join(", ")
+}
+
 #[test]
 fn api_baseline_matches_generated() {
-    let api_dir = repo_root().join("api");
-    let mut stale = Vec::new();
-    for (name, current) in current_api() {
-        let path = api_dir.join(name);
-        let committed = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("missing {} ({e}); run `cargo xtask ui api`", path.display()))
-            .replace("\r\n", "\n");
-        if strip_comments(&committed) != strip_comments(&current) {
-            stale.push(name);
-        }
-    }
+    let stale = stale_in(&repo_root().join("api"));
+
     assert!(
         stale.is_empty(),
-        "Mod API baseline in api/ is out of date ({}).\n\
-         Run `cargo xtask ui api` to regenerate api/ so the change appears in the PR diff.",
-        stale.join(", ")
+        "Mod API baseline in api/ is out of date ({stale}).\n\
+         Run `cargo xtask ui api` to regenerate api/ so the change appears in the PR diff."
     );
 }
 
 /// Gate 2 compares with the floor, so it cannot see the removal of a declaration that the floor lacks.
 #[test]
 fn released_floor_holds_the_current_declarations() {
-    let api_dir = repo_root().join("api");
-    let read = |path: PathBuf| {
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())).replace("\r\n", "\n")
-    };
-
-    let stale: Vec<&str> = current_api()
-        .into_iter()
-        .map(|(name, _)| name)
-        .filter(|name| {
-            strip_comments(&read(api_dir.join(name))) != strip_comments(&read(api_dir.join("released").join(name)))
-        })
-        .collect();
+    let stale = stale_in(&repo_root().join("api/released"));
 
     assert!(
         stale.is_empty(),
-        "The compatibility floor in api/released/ does not match api/ ({}).\n\
-         Merge the base branch, then run `cargo xtask ui api --bless` to record the declarations. It refuses a \
-         change that breaks mods without a new version of the mod API.",
-        stale.join(", ")
+        "The compatibility floor in api/released/ does not match the declarations ({stale}).\n\
+         Merge the base branch, then run `cargo xtask ui api --bless` to record them. It refuses a change that \
+         breaks mods without a new version of the mod API."
     );
 }
 

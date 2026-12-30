@@ -41,9 +41,11 @@ fn copy_state(
     })
 }
 
-fn status_errors(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+/// Returns the errors of mods that `egregore-ui status` lists.
+fn mod_errors(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
     let status = view.update_in(cx, |this, window, cx| this.control(serde_json::json!({ "status": true }), window, cx));
-    serde_json::from_value(status["errors"].clone()).unwrap()
+    let errors: Vec<String> = serde_json::from_value(status["errors"].clone()).unwrap();
+    errors.into_iter().filter(|error| error.starts_with("mod ")).collect()
 }
 
 const UNSUPPORTED: &str =
@@ -74,7 +76,7 @@ fn unsupported_mod_beside_others(cx: &mut gpui::TestAppContext) {
     assert_eq!(copy_state(&view, cx, "current"), (true, None));
     assert_eq!(crate::mods::shared("probe.newer"), None, "the unsupported mod runs no code");
     let line = format!("mod newer: {UNSUPPORTED}");
-    assert_eq!(status_errors(&view, cx).iter().filter(|error| **error == line).count(), 1);
+    assert_eq!(mod_errors(&view, cx).iter().filter(|error| **error == line).count(), 1);
 }
 
 #[test]
@@ -97,7 +99,8 @@ fn running_mod_becomes_unsupported(cx: &mut gpui::TestAppContext) {
             this.files_changed(vec!["mods/probe/mod.json".into(), "mods/probe/main.js".into()], window, cx);
         });
         cx.run_until_parked();
-        (copy_state(&view, cx, "probe"), crate::mods::shared("probe.probe"))
+        let runs = view.update(cx, |this, _| this.copies["probe"].root.is_some());
+        (runs, crate::mods::shared("probe.probe"), mod_errors(&view, cx))
     };
 
     // Execute
@@ -106,10 +109,10 @@ fn running_mod_becomes_unsupported(cx: &mut gpui::TestAppContext) {
     let corrected = save(cx, "corrected", 1);
 
     // Assert
-    let first_still_runs = ((true, Some(UNSUPPORTED.to_owned())), Some("first".into()));
+    let first_still_runs = (true, Some("first".into()), vec![format!("mod probe: {UNSUPPORTED}")]);
     assert_eq!(unsupported, first_still_runs);
     assert_eq!(saved_again, first_still_runs);
-    assert_eq!(corrected, ((true, None), Some("corrected".into())));
+    assert_eq!(corrected, (true, Some("corrected".into()), Vec::new()));
 }
 
 #[test]
@@ -145,5 +148,5 @@ export function handleLink() { setShared("probe.opened", true); return "handled"
     // Assert
     view.update(cx, |this, _| assert_eq!(this.link_errors["opener"], UNSUPPORTED));
     assert_eq!(crate::mods::shared("probe.opened"), None);
-    assert!(status_errors(&view, cx).contains(&format!("mod opener: {UNSUPPORTED}")));
+    assert!(mod_errors(&view, cx).contains(&format!("mod opener: {UNSUPPORTED}")));
 }
