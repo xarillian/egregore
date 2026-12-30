@@ -12,6 +12,7 @@ use egregore_contracts::{
 use egregore_harness_core::HarnessKind;
 
 use crate::mailbox::Mailbox;
+use crate::rpc::{ArchonChange, ArchonChangeKind};
 
 /// The polling state and how often polling was resumed, so a resume while already polling still reads as a change.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,12 +41,39 @@ struct AeonLimit {
     until: u64,
 }
 
+/// Returns the error of an undo after the undo time.
+#[must_use]
+pub fn too_late_to_undo() -> Error {
+    Error::Validation("This can no longer be undone.".to_owned())
+}
+
+/// What the operator did to an archon, with what an undo needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchonAct {
+    Wake,
+    Message { item: String },
+    Dismiss { item: String },
+}
+
+impl ArchonAct {
+    const fn kind(&self) -> ArchonChangeKind {
+        match self {
+            Self::Wake => ArchonChangeKind::Wake,
+            Self::Message { .. } => ArchonChangeKind::Message,
+            Self::Dismiss { .. } => ArchonChangeKind::Dismiss,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     polling: PollingMark,
     /// The one change that can be undone.
     polling_undo: Option<PollingUndo>,
     last_polling_undo_id: u64,
+    /// The changes of archons that can be undone, in the order the operator made them.
+    archon_changes: Vec<(ArchonChange, ArchonAct)>,
+    last_archon_change_id: u64,
     /// Whether something asked for a pass that has not started yet.
     pass_requested: bool,
     activity: Vec<ActivityMark>,
@@ -213,8 +241,7 @@ impl InMemorySwarmState {
     /// poisoned.
     pub fn undo_polling(&self, id: u64) -> Result<PollingUndo> {
         let mut inner = self.lock()?;
-        let undo =
-            inner.take_polling_undo(id).ok_or_else(|| Error::Validation("This can no longer be undone.".to_owned()))?;
+        let undo = inner.take_polling_undo(id).ok_or_else(too_late_to_undo)?;
         inner.poll(undo.from);
         drop(inner);
         Ok(undo)
@@ -233,6 +260,55 @@ impl InMemorySwarmState {
         }
         drop(inner);
         Ok(())
+    }
+
+    /// Keeps what the operator did to `agent` so that it can be undone, and returns its id. Returns `None` for a wake
+    /// while another wake of `agent` waits, whose undo time goes on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn add_archon_change(
+        &self,
+        agent: &str,
+        act: ArchonAct,
+        undo_until_ms: u64,
+        undo_ms: u64,
+    ) -> Result<Option<u64>> {
+        let mut inner = self.lock()?;
+        let waits = |(change, held): &(ArchonChange, ArchonAct)| change.agent == agent && *held == ArchonAct::Wake;
+        if act == ArchonAct::Wake && inner.archon_changes.iter().any(waits) {
+            return Ok(None);
+        }
+        inner.last_archon_change_id += 1;
+        let id = inner.last_archon_change_id;
+        let change = ArchonChange { id, kind: act.kind(), agent: agent.to_owned(), undo_until_ms, undo_ms };
+        inner.archon_changes.push((change, act));
+        drop(inner);
+        Ok(Some(id))
+    }
+
+    /// Returns the changes of archons that can still be undone, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn archon_changes(&self) -> Result<Vec<ArchonChange>> {
+        Ok(self.lock()?.archon_changes.iter().map(|(change, _)| change.clone()).collect())
+    }
+
+    /// Takes the change `id` of an archon, which can no longer be undone from then on. Returns `None` when it was
+    /// already taken.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn take_archon_change(&self, id: u64) -> Result<Option<(ArchonChange, ArchonAct)>> {
+        let mut inner = self.lock()?;
+        let at = inner.archon_changes.iter().position(|(change, _)| change.id == id);
+        let taken = at.map(|at| inner.archon_changes.remove(at));
+        drop(inner);
+        Ok(taken)
     }
 
     /// Returns when the usage limit of the aeon in `terminal` ends, or `None` when it shows none at `now_epoch_secs`.

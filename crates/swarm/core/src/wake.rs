@@ -574,6 +574,16 @@ impl HoldReason {
             Self::AgentBusy | Self::Settling | Self::Paced => false,
         }
     }
+
+    /// Returns whether the archon wakes at the time that the hold gives. Any other hold gives the time at which the
+    /// daemon looks again, and at the limit of wakes by other agents the schedule can wake the archon before it.
+    #[must_use]
+    pub const fn ends_with_a_wake(self) -> bool {
+        match self {
+            Self::Settling | Self::Paced | Self::HarnessCooling | Self::ModelCooling => true,
+            Self::AgentBusy | Self::SlotUnavailable | Self::AtMemoryLimit | Self::AgentWakeLimit => false,
+        }
+    }
 }
 
 /// Concrete execution plan returned when [`WakeEvaluator::evaluate`] decides to wake an agent.
@@ -874,11 +884,16 @@ impl WakeEvaluator {
         }
 
         let Some(plan) = candidate_plan else {
+            // An alarm, a retry, or the schedule can wake the archon before the hold ends.
+            let hold = |reason, until: u64| WakeDecision::Hold {
+                reason,
+                retry_at: next_check_at.map_or(until, |next| next.min(until)),
+            };
             if let Some(ready_at) = settle_ready_at {
-                return WakeDecision::Hold { reason: HoldReason::Settling, retry_at: ready_at };
+                return hold(HoldReason::Settling, ready_at);
             }
             if let Some(paced_at) = classified.next_paced_at {
-                return WakeDecision::Hold { reason: HoldReason::Paced, retry_at: paced_at };
+                return hold(HoldReason::Paced, paced_at);
             }
             if classified.held_agent_items > 0 || held_agent_manual {
                 return WakeDecision::Hold { reason: HoldReason::AgentWakeLimit, retry_at: ctx.next_local_day_start };
@@ -1233,6 +1248,44 @@ mod tests {
         assert_eq!(holding, WakeDecision::Hold { reason: HoldReason::Settling, retry_at: 2_000 });
         assert!(matches!(ready, WakeDecision::Wake(plan) if plan.waking_items.len() == 2));
         assert!(matches!(bounded, WakeDecision::Wake(plan) if plan.waking_items.len() == 2));
+    }
+
+    #[test]
+    fn the_next_wake_covers_settling_mail_alarms_and_the_schedule() {
+        // Setup
+        let spec = test_spec();
+        let items = [waking_item("mbx-1", "peer-a", PeerRole::Archon, "thr-1", 1_000)];
+        let quiet = BTreeSet::new();
+        let alarms = [AgentAlarm {
+            id: "alm-1".to_owned(),
+            agent_name: "delvetown".to_owned(),
+            fire_at: 1_300,
+            reason: "check CI".to_owned(),
+            created_by: "delvetown".to_owned(),
+            status: AlarmStatus::Pending,
+            created_at: 900,
+        }];
+        let next = |items, alarms, due_at| {
+            let mut ctx = base_ctx(&spec, items, &quiet, 1_100);
+            (ctx.pending_alarms, ctx.schedule_next_due_at) = (alarms, due_at);
+            match WakeEvaluator::evaluate(&ctx) {
+                WakeDecision::Sleep { next_check_at } => next_check_at,
+                WakeDecision::Hold { reason, retry_at } => reason.ends_with_a_wake().then_some(retry_at),
+                WakeDecision::Wake(plan) => panic!("nothing is due yet: {plan:?}"),
+            }
+        };
+
+        // Execute
+        let times = [
+            next(&items, &[], None),
+            next(&items, &alarms, Some(1_500)),
+            next(&items, &[], Some(1_200)),
+            next(&[], &alarms, Some(1_500)),
+            next(&[], &[], None),
+        ];
+
+        // Assert
+        assert_eq!(times, [Some(1_600), Some(1_300), Some(1_200), Some(1_300), None]);
     }
 
     #[test]

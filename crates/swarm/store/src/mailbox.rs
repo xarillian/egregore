@@ -6,6 +6,9 @@ use rusqlite::{OptionalExtension as _, Row, params};
 
 use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
 
+/// The `action_kind` of a dismissal in `archon_action_ledger`.
+const DISMISSED_ACTION: &str = "mailbox_dismissed";
+
 /// Input payload for inserting a new durable mailbox item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewMailboxItem {
@@ -305,6 +308,97 @@ impl SwarmStore {
         })?;
         self.get_mailbox_item(item_id)?
             .ok_or_else(|| Error::Database(format!("mailbox item `{item_id}` disappeared after close")))
+    }
+
+    /// Dismisses a `pending` item of `agent_name`, records it in `archon_action_ledger`, and returns whether the item was
+    /// pending. An item that a turn reads or that is closed stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn dismiss_pending_item(&self, agent_name: &str, item_id: &str, reason: &str, closed_at: u64) -> Result<bool> {
+        let closed = to_i64(closed_at, "closed_at")?;
+        self.change_item(|| {
+            let changed = self
+                .conn
+                .execute(
+                    "UPDATE archon_mailbox
+                     SET status = 'dismissed', close_reason = ?3, closed_at = ?4
+                     WHERE id = ?1 AND agent_name = ?2 AND status = 'pending'",
+                    params![item_id, agent_name, reason, closed],
+                )
+                .map_err(|err| db_err(&err))?;
+            if changed > 0 {
+                self.record_action(&crate::NewActionEntry {
+                    agent_name,
+                    batch_id: None,
+                    action_kind: DISMISSED_ACTION,
+                    target_ref: item_id,
+                    status: ActionStatus::Recorded,
+                    detail_json: "{}",
+                    created_at: closed_at,
+                })?;
+            }
+            Ok(changed > 0)
+        })
+    }
+
+    /// Makes a dismissed item of `agent_name` pending again, removes the entry that its last dismissal wrote to
+    /// `archon_action_ledger`, and returns whether the item was dismissed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn reopen_item(&self, agent_name: &str, item_id: &str) -> Result<bool> {
+        self.change_item(|| {
+            let changed = self
+                .conn
+                .execute(
+                    "UPDATE archon_mailbox
+                     SET status = 'pending', close_reason = NULL, closed_at = NULL
+                     WHERE id = ?1 AND agent_name = ?2 AND status = 'dismissed'",
+                    params![item_id, agent_name],
+                )
+                .map_err(|err| db_err(&err))?;
+            if changed > 0 {
+                self.conn
+                    .execute(
+                        "DELETE FROM archon_action_ledger
+                         WHERE rowid = (SELECT MAX(rowid) FROM archon_action_ledger
+                                        WHERE agent_name = ?1 AND target_ref = ?2 AND action_kind = ?3)",
+                        params![agent_name, item_id, DISMISSED_ACTION],
+                    )
+                    .map_err(|err| db_err(&err))?;
+            }
+            Ok(changed > 0)
+        })
+    }
+
+    /// Deletes a `pending` item of `agent_name` that no turn can get yet at `now_epoch_secs`, and returns whether there
+    /// was one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn delete_held_item(&self, agent_name: &str, item_id: &str, now_epoch_secs: u64) -> Result<bool> {
+        let now = to_i64(now_epoch_secs, "now_epoch_secs")?;
+        self.conn
+            .execute(
+                "DELETE FROM archon_mailbox
+                 WHERE id = ?1 AND agent_name = ?2 AND status = 'pending' AND next_eligible_at > ?3",
+                params![item_id, agent_name, now],
+            )
+            .map(|deleted| deleted > 0)
+            .map_err(|err| db_err(&err))
+    }
+
+    /// Runs `change` in one transaction, which an error rolls back.
+    fn change_item(&self, change: impl FnOnce() -> Result<bool>) -> Result<bool> {
+        let transaction = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
+            .map_err(|err| db_err(&err))?;
+        let changed = change()?;
+        transaction.commit().map_err(|err| db_err(&err))?;
+        Ok(changed)
     }
 
     /// Returns any `in_flight` items from `batch_id` back to `pending` so retries or reoffers never drop them.

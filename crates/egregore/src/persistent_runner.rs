@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -48,7 +48,7 @@ use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::strata::StrataServer;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
-use egregore_swarm_server::{CompleteAttachHook, PrepareAttachHook, WakeTriggerHook};
+use egregore_swarm_server::{CompleteAttachHook, NextWakeHook, PrepareAttachHook, WakeTriggerHook};
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 use jiff::tz::TimeZone;
 use tokio::runtime::Handle as RuntimeHandle;
@@ -92,6 +92,39 @@ impl ManualWakeQueue {
         let mut map = self.pending.lock().map_err(|err| Error::Ipc(format!("manual wake queue poisoned: {err}")))?;
         drop(map.remove(agent));
         Ok(())
+    }
+}
+
+/// When each archon wakes next, as the runner last evaluated it, for `ArchonControl::archonActivity`.
+#[derive(Clone, Default)]
+pub(crate) struct NextWakes {
+    at: Arc<Mutex<BTreeMap<String, u64>>>,
+}
+
+impl NextWakes {
+    pub(crate) fn hook(&self) -> NextWakeHook {
+        let next = self.clone();
+        Arc::new(move |archon| Ok(next.lock()?.get(archon).copied()))
+    }
+
+    /// Keeps the time at which `outcome` lets `archon` wake, or forgets the last one when `outcome` has none.
+    fn record(&self, archon: &str, outcome: Option<&RouteOutcome>) -> Result<()> {
+        let at = match outcome {
+            Some(RouteOutcome::Slept { next_check_at }) => *next_check_at,
+            Some(RouteOutcome::Held { reason, retry_at }) => reason.ends_with_a_wake().then_some(*retry_at),
+            Some(RouteOutcome::Dispatched { .. }) | None => None,
+        };
+        let mut next = self.lock()?;
+        match at {
+            Some(at) => next.insert(archon.to_owned(), at),
+            None => next.remove(archon),
+        };
+        drop(next);
+        Ok(())
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, BTreeMap<String, u64>>> {
+        self.at.lock().map_err(|err| Error::Ipc(format!("next wakes poisoned: {err}")))
     }
 }
 
@@ -248,6 +281,7 @@ pub(crate) struct PersistentRunner {
     sandbox_host: SandboxHost,
     machine_env: Machine,
     manual_wakes: ManualWakeQueue,
+    next_wakes: NextWakes,
     strata_server: StrataServer,
     shutdown: ShutdownSignal,
     in_flight: BTreeMap<String, InFlightTurn>,
@@ -277,11 +311,18 @@ impl PersistentRunner {
             sandbox_host,
             machine_env,
             manual_wakes,
+            next_wakes: NextWakes::default(),
             strata_server,
             shutdown,
             in_flight: BTreeMap::new(),
             tz,
         })
+    }
+
+    /// Keeps `next_wakes` current in every pass.
+    pub(crate) fn with_next_wakes(mut self, next_wakes: NextWakes) -> Self {
+        self.next_wakes = next_wakes;
+        self
     }
 
     /// Runs one non-blocking supervision pass across every configured archon:
@@ -314,7 +355,9 @@ impl PersistentRunner {
             }
             let eval =
                 EvalContext { config, agent_cfg: cfg, spec, store, ledger, runtime_state, current_hour, now_secs };
-            match self.evaluate_and_spawn(eval) {
+            let evaluated = self.evaluate_and_spawn(eval);
+            self.next_wakes.record(&spec.name, evaluated.as_ref().ok().and_then(Option::as_ref))?;
+            match evaluated {
                 Ok(Some(outcome)) => outcomes.push((spec.name.clone(), outcome)),
                 Ok(None) => {}
                 Err(err) => {
@@ -1984,6 +2027,31 @@ nighttime_slots = 1
             assert!(argv.windows(2).any(|w| w == ["--resume", "sess-1"]), "{argv:?}");
         }
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn the_next_wake_of_an_archon_is_known_only_while_a_time_ends_its_sleep() {
+        // Setup
+        use egregore_swarm_core::HoldReason;
+        use egregore_swarm_daemon::RouteOutcome;
+
+        let next_wakes = super::NextWakes::default();
+        let hook = next_wakes.hook();
+        let outcomes = [
+            Some(RouteOutcome::Slept { next_check_at: Some(500) }),
+            Some(RouteOutcome::Held { reason: HoldReason::AgentBusy, retry_at: 130 }),
+            Some(RouteOutcome::Held { reason: HoldReason::Settling, retry_at: 600 }),
+            None,
+        ];
+
+        // Execute
+        let known = outcomes.map(|outcome| {
+            next_wakes.record("herald", outcome.as_ref()).expect("record");
+            hook("herald").expect("read")
+        });
+
+        // Assert
+        assert_eq!(known, [Some(500), None, Some(600), None]);
     }
 
     #[test]
