@@ -84,8 +84,7 @@ fn unlock_with(bw: &Path, typed: &Password) -> std::result::Result<String, Unloc
     let failed = |reason: &str| UnlockFailure::Failed(reason.to_owned());
     let mut command = Command::new(bw);
     command.args(["unlock", "--raw"]);
-    let asked = output_within(&mut command, &format!("{}\n", typed.expose()))
-        .map_err(|err| launch_error(err, bw, NEEDED_FOR))?;
+    let asked = output_within(&mut command, bw, NEEDED_FOR, &format!("{}\n", typed.expose()))?;
     let Asked::Ended(output) = asked else {
         return Err(failed("Bitwarden did not answer in a minute"));
     };

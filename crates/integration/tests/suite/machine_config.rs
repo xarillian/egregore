@@ -26,7 +26,7 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_workflows::daemon::{
     Applied, ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster,
-    PassContext, PolledProject,
+    PassContext, PolledProject, WatchedKeys,
 };
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
@@ -186,7 +186,9 @@ impl Daemon {
         let apply = |changed: &DaemonConfig, _: &[&PolledProject]| {
             Ok(Applied { projects: self.projects(changed)?, warnings: Vec::new() })
         };
-        let mut roster = MachineRoster::new(self.config_path(), config, ManifestRoster::new(started, &connect), &apply);
+        let keys = WatchedKeys::new(&|| Ok(0), 0);
+        let projects = ManifestRoster::new(started, &connect);
+        let mut roster = MachineRoster::new(self.config_path(), config, projects, keys, &apply);
         let ledger = SqliteLedger::open_in_memory()?;
         let written = daemon_log_in(&self.work.path)?;
         let log = PassRecorder { log: &written, passes: &self.passes };

@@ -1,6 +1,8 @@
 //! Which keys the window lists, who needs each one, and where it is kept.
 
+use std::panic::resume_unwind;
 use std::sync::{Arc, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use egregore_contracts::keys::{KeyNeed, KeyRow, KeySource, KeyState};
@@ -43,9 +45,18 @@ impl KeyDesk {
         if let Some(last) = seen.as_ref().filter(|last| holds(last)) {
             return last.rows.clone();
         }
-        let rows: Vec<KeyRow> = listed(identity).into_iter().map(|secret| self.row(secret, &needs)).collect();
+        let rows = self.look_up_rows(identity, &needs);
         *seen = Some(SeenRows { revision, identity, needs, at: Instant::now(), rows: rows.clone() });
         rows
+    }
+
+    /// Looks up every row at the same time, because each lookup can wait for a program.
+    fn look_up_rows(&self, identity: Identity, needs: &[SecretNeed]) -> Vec<KeyRow> {
+        thread::scope(|scope| {
+            let lookups: Vec<_> =
+                listed(identity).into_iter().map(|secret| scope.spawn(move || self.row(secret, needs))).collect();
+            lookups.into_iter().map(|lookup| lookup.join().unwrap_or_else(|panic| resume_unwind(panic))).collect()
+        })
     }
 
     fn row(&self, secret: Secret, needs: &[SecretNeed]) -> KeyRow {

@@ -48,7 +48,7 @@ pub use launch_stop::launch_stop;
 pub use mirror::{InMemoryMirrorStore, ObservedPass, ReadPolicy, observe_world};
 pub use roster::{
     Applied, ApplyMachine, ConnectProject, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, PolledProject,
-    ProjectRoster, RereadKeys, WaitingProject,
+    ProjectRoster, RereadKeys, WaitingProject, WatchedKeys,
 };
 
 /// Managed repository handle passed into [`run_pass`].

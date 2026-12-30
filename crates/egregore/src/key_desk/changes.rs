@@ -15,17 +15,17 @@ use egregore_factory_rules::secrets::{Secret, SecretSource, with_reference, with
 
 use super::{KeyDesk, named};
 
-/// The last change to a key, and both sides of it. It has no `Debug`, so a value cannot slip into a log line.
+/// The last change to a key, and what it replaced. It has no `Debug`, so a value cannot slip into a log line.
 pub(super) struct Undoable {
     change: KeyChange,
     until: Instant,
     secret: Secret,
     before: Stored,
-    after: Stored,
+    /// The text of `secrets.env` after the change.
+    file_after: Option<String>,
 }
 
 /// What the two places that egregore writes to hold for one key.
-#[derive(Clone, PartialEq, Eq)]
 struct Stored {
     keyring: Option<String>,
     /// The whole text of `secrets.env`, or `None` when there is no file.
@@ -77,7 +77,7 @@ impl KeyDesk {
         self.put(secret, &before, &after)?;
         changing.count();
         changing.reread(&needs)?;
-        self.keep_undoable(secret, kind, before, after);
+        self.keep_undoable(secret, kind, before, after.file);
         drop(changing);
         self.use_changed_keys();
         Ok(())
@@ -87,13 +87,13 @@ impl KeyDesk {
     pub(super) fn undo(&self, id: u64) -> Result<()> {
         let changing = self.secrets.change();
         let mut undoable = self.undoable.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(Undoable { secret, before, after, .. }) =
+        let Some(Undoable { secret, before, file_after, .. }) =
             undoable.as_ref().filter(|undoable| undoable.change.id == id && undoable.until > Instant::now())
         else {
             return Err(Error::Validation("it is too late to undo this change".to_owned()));
         };
         let now = self.stored(*secret)?;
-        if now.file != after.file {
+        if now.file != *file_after {
             return Err(Error::Validation("secrets.env changed since, so egregore cannot undo this".to_owned()));
         }
         self.put(*secret, &now, before)?;
@@ -116,19 +116,18 @@ impl KeyDesk {
     }
 
     pub(super) fn change_to_undo(&self) -> Option<KeyChange> {
-        self.forget_expired()?;
         let undoable = self.undoable.lock().unwrap_or_else(PoisonError::into_inner);
-        undoable.as_ref().map(|undoable| undoable.change.clone())
+        undoable.as_ref().filter(|undoable| undoable.until > Instant::now()).map(|undoable| undoable.change.clone())
     }
 
-    fn keep_undoable(&self, secret: Secret, kind: KeyChangeKind, before: Stored, after: Stored) {
+    fn keep_undoable(&self, secret: Secret, kind: KeyChangeKind, before: Stored, file_after: Option<String>) {
         let undo_time = self.config.current().undo_secs.as_duration();
         let mut undoable = self.undoable.lock().unwrap_or_else(PoisonError::into_inner);
         let undo_until_ms = epoch_ms(SystemTime::now() + undo_time);
         // The time a change was made at tells it apart from the changes of an earlier daemon.
         let id = undoable.as_ref().map_or(0, |last| last.change.id + 1).max(undo_until_ms);
         let change = KeyChange { id, name: secret.name().to_owned(), kind, undo_until_ms };
-        *undoable = Some(Undoable { change, until: Instant::now() + undo_time, secret, before, after });
+        *undoable = Some(Undoable { change, until: Instant::now() + undo_time, secret, before, file_after });
     }
 
     fn stored(&self, secret: Secret) -> Result<Stored> {
@@ -143,23 +142,19 @@ impl KeyDesk {
     /// Moves `secret` from what is stored `now` to `next`. Writes the place that gains the key first, and restores it
     /// when the other one fails.
     fn put(&self, secret: Secret, now: &Stored, next: &Stored) -> Result<()> {
-        let keyring = |to: &Stored| self.put_in_keyring(secret, to.keyring.as_deref());
-        let file = |to: &Stored| write_file(self.secrets.path(), to.file.as_deref());
-        let (is_keyring_changed, is_file_changed) = (now.keyring != next.keyring, now.file != next.file);
-        if !is_keyring_changed {
-            return if is_file_changed { file(next) } else { Ok(()) };
-        }
+        let keyring = |from: &Stored, to: &Stored| {
+            if from.keyring == to.keyring { Ok(()) } else { self.put_in_keyring(secret, to.keyring.as_deref()) }
+        };
+        let file = |from: &Stored, to: &Stored| {
+            if from.file == to.file { Ok(()) } else { write_file(self.secrets.path(), to.file.as_deref()) }
+        };
         if next.keyring.is_some() {
-            keyring(next)?;
-            if is_file_changed {
-                file(next).map_err(|err| restored(err, keyring(now)))?;
-            }
-            return Ok(());
+            keyring(now, next)?;
+            file(now, next).map_err(|err| restored(err, keyring(next, now)))
+        } else {
+            file(now, next)?;
+            keyring(now, next).map_err(|err| restored(err, file(next, now)))
         }
-        if is_file_changed {
-            file(next)?;
-        }
-        keyring(next).map_err(|err| restored(err, if is_file_changed { file(now) } else { Ok(()) }))
     }
 
     fn put_in_keyring(&self, secret: Secret, value: Option<&str>) -> Result<()> {

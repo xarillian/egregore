@@ -275,12 +275,8 @@ impl Held {
             before.is_some() && before == file.source(secret)
         };
         next.values.absorb(self.values.only(stayed));
-        for unread in &self.unread {
-            let secrets: Vec<Secret> = unread.secrets.iter().copied().filter(|secret| stayed(*secret)).collect();
-            if !secrets.is_empty() {
-                next.unread.push(Unread { secrets, why: unread.why.clone() });
-            }
-        }
+        next.unread.clone_from(&self.unread);
+        next.keep_unread(stayed);
         next.file = Some(Arc::new(file));
         next
     }
@@ -295,8 +291,12 @@ impl Held {
     }
 
     fn forget_unread(&mut self, secrets: &[Secret]) {
+        self.keep_unread(|secret| !secrets.contains(&secret));
+    }
+
+    fn keep_unread(&mut self, is_kept: impl Fn(Secret) -> bool) {
         for unread in &mut self.unread {
-            unread.secrets.retain(|secret| !secrets.contains(secret));
+            unread.secrets.retain(|secret| is_kept(*secret));
         }
         self.unread.retain(|unread| !unread.secrets.is_empty());
     }

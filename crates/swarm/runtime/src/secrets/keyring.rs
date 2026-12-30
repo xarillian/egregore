@@ -1,12 +1,11 @@
 //! The OS keyring entry `service egregore key <NAME>`: the Secret Service on Linux, the login Keychain on macOS.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use egregore_contracts::error::{Error, Result};
 
-use super::{Asked, launch_error, output_within};
+use super::{Asked, output_within};
 
 /// What the keyring program is needed for, as errors say it.
 const NEEDED_FOR: &str = "a key is kept in the system keyring";
@@ -84,7 +83,7 @@ impl Keyring {
 }
 
 fn run(program: &Path, command: &mut Command, typed: &str) -> Result<Output> {
-    match output_within(command, typed).map_err(|err: io::Error| launch_error(err, program, NEEDED_FOR))? {
+    match output_within(command, program, NEEDED_FOR, typed)? {
         Asked::Ended(output) => Ok(output),
         Asked::TookTooLong => Err(refused("did not answer in a minute", "")),
     }

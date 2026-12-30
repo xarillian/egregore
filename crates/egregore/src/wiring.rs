@@ -207,14 +207,25 @@ pub(crate) fn connect_polled(
         .collect();
     let ready = checked.iter().filter(|(_, reason)| reason.is_none()).map(|(project, _)| project);
     let github_auth = shared_github_auth(ready, daemon_cfg)?;
-    let connect = |(project, reason): (LoadedProject, Option<String>)| match reason {
-        Some(reason) => {
-            let LoadedProject { repo, path, config } = project;
-            Ok(PolledProject::Waiting(WaitingProject { repo, path, config, reason }))
-        }
-        None => connect_project(project, github_auth.as_ref(), daemon_cfg, ledger_path).map(PolledProject::Connected),
+    checked
+        .into_iter()
+        .map(|(project, reason)| connect_or_wait(project, reason, github_auth.as_ref(), daemon_cfg, ledger_path))
+        .collect()
+}
+
+/// Connects `project`, unless there is a `reason` that it waits.
+fn connect_or_wait(
+    project: LoadedProject,
+    reason: Option<String>,
+    github: Option<&GitHubAuth>,
+    daemon_cfg: &DaemonConfig,
+    ledger_path: Option<&Path>,
+) -> Result<PolledProject> {
+    let Some(reason) = reason else {
+        return connect_project(project, github, daemon_cfg, ledger_path).map(PolledProject::Connected);
     };
-    checked.into_iter().map(connect).collect()
+    let LoadedProject { repo, path, config } = project;
+    Ok(PolledProject::Waiting(WaitingProject { repo, path, config, reason }))
 }
 
 fn connect_project(
@@ -236,11 +247,8 @@ pub(crate) fn reconnect_project(
     ledger_path: Option<&Path>,
 ) -> Result<PolledProject> {
     require_runnable(slice::from_ref(&project))?;
-    if let Some(reason) = why_it_waits(&project_needs(daemon_cfg, &project), require_key) {
-        let LoadedProject { repo, path, config } = project;
-        return Ok(PolledProject::Waiting(WaitingProject { repo, path, config, reason }));
-    }
-    connect_project(project, None, daemon_cfg, ledger_path).map(PolledProject::Connected)
+    let reason = why_it_waits(&project_needs(daemon_cfg, &project), require_key);
+    connect_or_wait(project, reason, None, daemon_cfg, ledger_path)
 }
 
 /// Loads the projects `egregore daemon run` would poll in `scope`, refusing them all when any manifest is not fit to

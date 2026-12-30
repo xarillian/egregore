@@ -23,7 +23,7 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, MachineRoster, ManifestRoster, PassContext, PassSummary,
-    PolledProject, run_pass,
+    PolledProject, WatchedKeys, run_pass,
 };
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
@@ -540,8 +540,9 @@ esac
             |_: &DaemonConfig, _: &[&PolledProject]| Err(Error::Config("the machine config is fixed".to_owned()));
         let machine_path = self.work.path.join("machine.toml");
         std::fs::write(&machine_path, self.machine_text())?;
-        let mut projects =
-            MachineRoster::new(machine_path, config, ManifestRoster::new(vec![started.into()], &connect), &unchanged);
+        let keys = WatchedKeys::new(&|| Ok(0), 0);
+        let watched = ManifestRoster::new(vec![started.into()], &connect);
+        let mut projects = MachineRoster::new(machine_path, config, watched, keys, &unchanged);
         let launcher = self.launcher();
         let ledger = SqliteLedger::open_in_memory()?;
         let log = daemon_log_in(&self.work.path)?;

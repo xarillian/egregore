@@ -29,7 +29,7 @@ use egregore_factory_rules::templates::machine_templates_dir;
 use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, PassContext,
-    PolledProject, ProjectRoster as _, ReviewTools, WaitingProject, launch_stop, run_once,
+    PolledProject, ProjectRoster as _, ReviewTools, WaitingProject, WatchedKeys, launch_stop, run_once,
 };
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
 use egregore_factory_workflows::time::regina_hour;
@@ -526,8 +526,7 @@ fn run_foreground(
     };
     let reconnect = |repo: &RepoId, path: &Path, config| {
         let (project, warnings) = live.reconnect(repo, path, config)?;
-        // A project that waits is rebuilt before every pass, so warn once it connects.
-        for warning in warnings.iter().filter(|_| project.connected().is_some()) {
+        for warning in &warnings {
             log.record(&DaemonEvent::ManifestWarning { repo, warning })?;
         }
         Ok(project)
@@ -538,9 +537,9 @@ fn run_foreground(
         daemon_config_path(config_path)?,
         daemon_cfg.clone(),
         ManifestRoster::new(polled, &reconnect),
+        WatchedKeys::new(&reread_keys, connected_with),
         &apply,
-    )
-    .with_keys(&reread_keys, connected_with);
+    );
     let start_dir = env::current_dir()?;
     let cli_help = crate::render_cli_help();
     let graph_dir = dependency_graph_dir()?;

@@ -19,7 +19,6 @@ use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use egregore_config::secrets::{PasswordManager, Secret, SecretSource, SecretsFile};
@@ -27,6 +26,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::keys::Password;
 
 use self::terminal::Answer;
+use crate::logged_command::exit_by;
 use crate::xdg_path;
 
 /// How long a program that was handed input may run.
@@ -413,9 +413,11 @@ enum Asked {
     TookTooLong,
 }
 
-/// Runs `command` with `typed` as its whole standard input, and captures what it prints.
-fn output_within(command: &mut Command, typed: &str) -> io::Result<Asked> {
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+/// Runs `command`, which starts `program`, with `typed` as its whole standard input, and captures what it prints.
+/// `purpose` names what the run is for in any error.
+fn output_within(command: &mut Command, program: &Path, purpose: &str, typed: &str) -> Result<Asked> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|err| launch_error(err, program, purpose))?;
     if let Some(mut stdin) = child.stdin.take()
         && let Err(err) = stdin.write_all(typed.as_bytes())
         // A program that ends without reading its input says why in its output.
@@ -423,18 +425,14 @@ fn output_within(command: &mut Command, typed: &str) -> io::Result<Asked> {
     {
         child.kill()?;
         child.wait()?;
-        return Err(err);
+        return Err(err.into());
     }
-    let deadline = Instant::now() + ANSWER_WITHIN;
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
-            return Ok(Asked::TookTooLong);
-        }
-        thread::sleep(END_CHECK);
+    if exit_by(&mut child, Instant::now() + ANSWER_WITHIN, END_CHECK)?.is_none() {
+        child.kill()?;
+        child.wait()?;
+        return Ok(Asked::TookTooLong);
     }
-    child.wait_with_output().map(Asked::Ended)
+    Ok(Asked::Ended(child.wait_with_output()?))
 }
 
 /// Runs `command`, which starts `program`, returning its standard output without the final newline. `purpose` names what
