@@ -59,11 +59,18 @@ pub(crate) fn written_limit(
         let key = format!("context_limit of the [[role_slots]] entry for role {} on {}", slot.role, slot.harness);
         set(slot.context_limit, key)
     })
-    .or_else(|| archon.and_then(|archon| set(archon.context_limit, format!("archons.{}.context_limit", archon.name))))
+    .or_else(|| archon.and_then(|archon| set(archon.context_limit, archon_limit_key(archon))))
     .or_else(|| {
         harness.and_then(|harness| set(harness.context_limit, format!("harnesses.{}.context_limit", harness.name)))
     })
     .unwrap_or(ContextLimit::Default)
+}
+
+fn archon_limit_key(archon: &ArchonConfig) -> String {
+    archon.path().map_or_else(
+        || format!("archons.{}.context_limit", archon.name),
+        |path| format!("context_limit of {}", path.display()),
+    )
 }
 
 /// Checks each written limit against every harness and model that it reaches, whatever the hour.

@@ -75,6 +75,11 @@ pub(crate) fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonCon
     DaemonConfig::load(&daemon_config_path(config_path)?)
 }
 
+/// Loads the machine config with the archons that each of its projects defines.
+pub(crate) fn load_daemon_config_with_projects(config_path: Option<&Path>) -> Result<DaemonConfig> {
+    DaemonConfig::load_with_projects(&daemon_config_path(config_path)?)
+}
+
 /// Returns `path`, or else where the machine config lives by default.
 pub(crate) fn daemon_config_path(path: Option<&Path>) -> Result<PathBuf> {
     path.map_or_else(DaemonConfig::default_path, |path| Ok(path.to_path_buf()))
@@ -90,6 +95,13 @@ pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<
         return Ok(Some(DaemonConfig::load(p)?));
     }
     DaemonConfig::load_if_present(&DaemonConfig::default_path()?)
+}
+
+/// Loads the machine config with the archons that each of its projects defines, or returns `None` when `path` names no
+/// file and none is at the default path.
+pub(crate) fn load_optional_daemon_config_with_projects(path: Option<&Path>) -> Result<Option<DaemonConfig>> {
+    let is_expected = path.is_some() || DaemonConfig::default_path()?.is_file();
+    is_expected.then(|| load_daemon_config_with_projects(path)).transpose()
 }
 
 /// Returns the file whose `[defaults]` manifests run over: the machine config at `config`, or else the file the daemon

@@ -1,8 +1,11 @@
+use std::path::Path;
+
 use proptest::collection::vec;
 use proptest::option::weighted;
 use proptest::prelude::*;
 
 use super::ManifestDefaults;
+use crate::archon_files::{ArchonFiles, MachineText};
 use crate::config::{ClassifierBackendKind, ProjectConfig};
 use crate::decision::{DecisionChoice, choose_decision_model};
 use crate::edit::Step;
@@ -344,7 +347,9 @@ proptest! {
         let run_by = defaults(&machine).under(written);
 
         // Execute
-        let fields = layered_fields(&manifest, Some(&machine)).expect("fields");
+        let archons = ArchonFiles::none(Path::new("config.toml"));
+        let fields =
+            layered_fields(&manifest, Some(MachineText { text: &machine, archons: &archons })).expect("fields");
 
         // Assert
         for field in fields {

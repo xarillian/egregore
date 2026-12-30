@@ -19,7 +19,7 @@ pub(crate) enum ConfigAction {
     /// Print every effective key that starts with a prefix, with the file and line that set it or `default`, and each
     /// role's resolved pool.
     Show(show::ShowArgs),
-    /// Print the JSON schema of the machine config or the project manifest.
+    /// Print the JSON schema of the machine config, the project manifest, or the file of an archon.
     Schema(schema::SchemaArgs),
     /// Print what a key means, its type, its default, and the values it accepts, from whichever file has it.
     Explain(schema::ExplainArgs),

@@ -4,6 +4,7 @@ mod aeon_cli;
 mod agent_issue_commands;
 mod agent_limits;
 mod agent_snags;
+mod archon_files;
 mod archon_worktrees;
 mod board_agent_socket;
 mod claude_status_line;
