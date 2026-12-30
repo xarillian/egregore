@@ -791,7 +791,6 @@ mod tests {
 
         // Assert
         assert_eq!(other.held_answers().expect("held")[0].state, HeldState::Waiting);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]

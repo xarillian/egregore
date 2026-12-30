@@ -8,6 +8,7 @@ pub mod http;
 
 use std::fs;
 use std::io::{self, Write as _};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,16 +25,38 @@ pub fn temp_socket_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("eg-{label}-{}-{seq}", std::process::id()))
 }
 
-/// Returns the path of a database that does not exist yet, and the directory that holds it, which is removed when it
-/// drops.
-///
-/// # Errors
-///
-/// Returns the error from creating the directory.
-pub fn temp_database(label: &str) -> io::Result<(git::TempRepo, PathBuf)> {
-    let dir = git::TempRepo::new(label)?;
-    let path = dir.path.join("egregore.db");
-    Ok((dir, path))
+/// The path of a database that does not exist yet, in a directory of its own. Dropping it removes the database with the
+/// files that SQLite keeps beside it.
+#[derive(Debug)]
+pub struct TempDatabase {
+    path: PathBuf,
+    _dir: git::TempRepo,
+}
+
+impl TempDatabase {
+    /// Creates the directory, and leaves the database to the store that opens it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from creating the directory.
+    pub fn new(label: &str) -> io::Result<Self> {
+        let dir = git::TempRepo::new(label)?;
+        Ok(Self { path: dir.path.join("egregore.db"), _dir: dir })
+    }
+}
+
+impl Deref for TempDatabase {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for TempDatabase {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// Writes `body` to `path` as an executable script, creating its directory.
