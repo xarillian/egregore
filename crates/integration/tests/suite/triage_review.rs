@@ -1396,7 +1396,7 @@ fn workflow_run_for_a_commit_no_open_pull_request_heads_is_stale_and_publishes_n
     let outcome = run_review_triage(&deps, &input).expect("a stale run is not an error");
 
     assert_eq!(outcome, ReviewOutcome::Stale { head_sha });
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert_eq!(server.writes(), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a stale run records no verdict");
     assert!(model.requests_seen().is_empty());
 }
@@ -1443,16 +1443,6 @@ fn decide(
     }
 }
 
-/// Lists the requests that change something on the forge: anything but a read or a GraphQL query.
-fn forge_writes(server: &MockServer) -> Vec<String> {
-    server
-        .requests()
-        .into_iter()
-        .filter(|r| r.method != "GET" && !(r.path == "/graphql" && !r.body.contains("mutation")))
-        .map(|r| format!("{} {} {}", r.method, r.path, r.body))
-        .collect()
-}
-
 #[test]
 fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_status() {
     let (repo, _head_sha, server) = auto_merging_pr("review-dry-run-hold", ForgeAnswers::FAILING_CI).expect("fixture");
@@ -1463,7 +1453,7 @@ fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_s
     assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
     let lines = verdict.lines();
     assert!(lines.contains(&"[FAIL] fixed rules          CI has not passed".to_owned()), "{lines:?}");
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert_eq!(server.writes(), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
 }
 
@@ -1482,7 +1472,7 @@ fn dry_run_passes_a_classified_pull_request_without_publishing_a_status() {
     assert!(lines.contains(&"[PASS] diff                 same_intent; passing choices 0.95".to_owned()), "{lines:?}");
     assert_eq!(lines.last().map(String::as_str), Some("Verdict: May merge on its own"));
     assert_eq!(model.diffs_seen().len(), 1, "the classifiers judged the pull request");
-    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert_eq!(server.writes(), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
 }
 

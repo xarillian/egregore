@@ -2,15 +2,14 @@
 //! the same pass; one that fails goes back to Backlog with feedback, and its slot goes to the next Todo issue.
 
 use crate::support;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::support::TestResult;
 use crate::support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, github_status_moves,
-    github_status_reply, logged_messages,
+    ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in,
+    github_status_moves, github_status_reply, logged_messages,
 };
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
@@ -18,8 +17,8 @@ use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result as EgregoreResult;
 use egregore_factory_rules::ports::{
-    ClassificationRequest, ClassificationResponse, ClassifierBackend, ClassifierUsage, DaemonPollingState, IssueId,
-    LedgerStore as _, RepoId,
+    ClassificationRequest, ClassificationResponse, ClassifierBackend, DaemonPollingState, IssueId, LedgerStore as _,
+    RepoId,
 };
 use egregore_factory_workflows::daemon::{
     DaemonDeps, DecisionModel, PassContext, PassSummary, ProjectHandle, run_pass,
@@ -133,13 +132,9 @@ impl ClassifierBackend for PausingModel {
         "pausing"
     }
 
-    fn evaluate(&self, _request: &ClassificationRequest) -> EgregoreResult<ClassificationResponse> {
+    fn evaluate(&self, request: &ClassificationRequest) -> EgregoreResult<ClassificationResponse> {
         SqliteLedger::open(&self.ledger)?.set_daemon_polling_state(DaemonPollingState::Paused, NOW)?;
-        Ok(ClassificationResponse {
-            model: "pausing".to_owned(),
-            usage: ClassifierUsage::default(),
-            answers: BTreeMap::new(),
-        })
+        FixedModel::default().evaluate(request)
     }
 }
 
@@ -153,13 +148,9 @@ impl ClassifierBackend for MovingModel {
         "moving"
     }
 
-    fn evaluate(&self, _request: &ClassificationRequest) -> EgregoreResult<ClassificationResponse> {
+    fn evaluate(&self, request: &ClassificationRequest) -> EgregoreResult<ClassificationResponse> {
         self.moved.store(true, Ordering::SeqCst);
-        Ok(ClassificationResponse {
-            model: "moving".to_owned(),
-            usage: ClassifierUsage::default(),
-            answers: BTreeMap::new(),
-        })
+        FixedModel::default().evaluate(request)
     }
 }
 

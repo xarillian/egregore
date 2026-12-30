@@ -14,10 +14,9 @@ use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_factory_rules::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::Stage;
-use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, StageStore as _};
+use egregore_factory_rules::ports::{IssueId, IssueTracker, LedgerStore as _, RepoId, StageStore as _};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use egregore_factory_workflows::triage::operator_questions::TriageStores;
-use rusqlite::Connection;
 
 fn github_issue_graphql(
     number: u64,
@@ -586,7 +585,7 @@ fn triage_on(
     kind: TrackerKind,
     tracker: &dyn IssueTracker,
     issue_id: &IssueId,
-) -> TestResult<(IssueTriageOutcome, i64)> {
+) -> TestResult<(IssueTriageOutcome, u64)> {
     let kind_name = kind.as_str();
     let repo = TempRepo::new(&format!("outside-triage-{kind_name}"))?;
     let required = match kind {
@@ -598,8 +597,7 @@ fn triage_on(
         ".agents/egregore.toml",
         &format!("default_branch = \"main\"\n\n[tracker]\nkind = \"{kind_name}\"\n{required}"),
     )?;
-    let database = repo.path.join("egregore.db");
-    let ledger = SqliteLedger::open(&database)?;
+    let ledger = SqliteLedger::open_in_memory()?;
     let outcome = run_issue_triage(
         tracker,
         None,
@@ -608,19 +606,7 @@ fn triage_on(
         TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
         Some(TriageStores { ledger: &ledger, board: support::spec_store::empty_specs(), now_epoch_secs: 1_000 }),
     )?;
-    let verdicts = Connection::open(&database)
-        .and_then(|connection| connection.query_row("SELECT COUNT(*) FROM triage_verdicts", [], |row| row.get(0)))?;
-    Ok((outcome, verdicts))
-}
-
-/// Returns the method and path of each request that changes something: a GraphQL mutation, or a REST call that is not a `GET`.
-fn writes(server: &MockServer) -> Vec<(String, String)> {
-    let is_graphql_query = |req: &RecordedRequest| {
-        serde_json::from_str::<serde_json::Value>(&req.body)
-            .is_ok_and(|body| body["query"].as_str().is_some_and(|query| !query.contains("mutation")))
-    };
-    let requests = server.requests().into_iter().filter(|req| req.method != "GET" && !is_graphql_query(req));
-    requests.map(|req| (req.method, req.path)).collect()
+    Ok((outcome, ledger.digest_snapshot(None)?.issue_triages))
 }
 
 /// A body that the fixed rules fail, so an issue that triage judges is sent back.
@@ -646,7 +632,7 @@ fn a_github_issue_in_progress_is_not_judged_and_nothing_is_written() {
     // Assert
     let description = "has status `In progress`, not `Todo`".to_owned();
     assert_eq!(triaged, (IssueTriageOutcome::OutsideTriageStage(description), 0));
-    assert_eq!(writes(&server), []);
+    assert_eq!(server.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -664,7 +650,7 @@ fn a_linear_issue_outside_the_triage_state_is_not_judged_and_nothing_is_written(
 
     // Assert
     assert_eq!(triaged, (IssueTriageOutcome::OutsideTriageStage("is in Todo, not Queued".to_owned()), 0));
-    assert_eq!(writes(&server), []);
+    assert_eq!(server.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -695,7 +681,7 @@ fn a_gitlab_issue_without_the_triage_label_is_not_judged_and_nothing_is_written(
     // Assert
     let description = "does not carry the `egregore:triage` label".to_owned();
     assert_eq!(triaged, (IssueTriageOutcome::OutsideTriageStage(description), 0));
-    assert_eq!(writes(&server), []);
+    assert_eq!(server.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -728,7 +714,7 @@ fn a_forgejo_issue_in_progress_is_not_judged_and_nothing_is_written() {
     // Assert
     let description = "is in the `in-progress` stage, not the triage stage".to_owned();
     assert_eq!(triaged, (IssueTriageOutcome::OutsideTriageStage(description), 0));
-    assert_eq!(writes(&server), []);
+    assert_eq!(server.writes(), Vec::<String>::new());
     let recorded = stages.stages(&repo, TrackerKind::Forgejo).expect("stages");
     assert_eq!(recorded.get(&IssueId::Forgejo(5)), Some(&Stage::InProgress));
 }

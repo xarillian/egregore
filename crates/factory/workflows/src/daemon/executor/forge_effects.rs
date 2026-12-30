@@ -254,8 +254,8 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
-    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and one that fails, waits
-    /// for the operator, or left the triage stage leaves the queue and frees the slot planned for it.
+    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and any other
+    /// leaves the queue and frees the slot planned for it.
     pub(super) fn triage_issue(
         &self,
         repo: &RepoId,

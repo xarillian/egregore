@@ -31,7 +31,7 @@ pub struct TriagedProject<'a> {
 ///
 /// # Errors
 ///
-/// Returns what [`run_issue_triage`] returns, or [`Error::Io`] if the log line cannot be written.
+/// Returns what [`run_issue_triage`] returns, or [`Error::Io`](egregore_factory_rules::error::Error::Io) if the log line cannot be written.
 pub fn run_logged_issue_triage(
     log: &dyn DaemonLog,
     tracker: &dyn IssueTracker,
@@ -124,9 +124,6 @@ pub(crate) fn judge_issue(
     stores: Option<TriageStores<'_>>,
 ) -> Result<Judgement> {
     let issue = tracker.get_issue(issue_id)?;
-    if let Some(outside) = Ruling::outside_triage_stage(&issue) {
-        return Ok(Judgement::without_classifiers(issue, outside, Vec::new()));
-    }
     if let Some((ruling, reasons)) = settled_ruling(repo, &issue, stores)? {
         return Ok(Judgement::without_classifiers(issue, ruling, reasons));
     }
@@ -144,13 +141,16 @@ pub(crate) fn judge_issue(
     Ok(Judgement { issue, ruling, reasons, held_classifiers })
 }
 
-/// Returns the ruling that the fixed rules or the operator's answer give with its reasons, or `None` when the
-/// classifiers decide.
+/// Returns the ruling that the issue's stage, the fixed rules, or the operator's answer give with its reasons, or `None`
+/// when the classifiers decide.
 fn settled_ruling(
     repo: &RepoId,
     issue: &TrackerIssue,
     stores: Option<TriageStores<'_>>,
 ) -> Result<Option<(Ruling, Vec<String>)>> {
+    if let Some(outside) = Ruling::outside_triage_stage(issue) {
+        return Ok(Some((outside, Vec::new())));
+    }
     let reasons = check_issue(issue);
     if !reasons.is_empty() {
         return Ok(Some((Ruling::Judged(IssueResult::Fail), reasons)));
