@@ -20,8 +20,8 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     AgentObservation, AgentSession, AgentStage, Checkout, ClosedPullRequest, CommentKind, CommentTarget, ForgeComment,
-    IssueId, OpenPullRequest, RepoId, RunWork, SessionStall, SpecReview, SpecRuling, SpecVerdict, StallAnswer,
-    StallOutcome, StallRecord, StalledRun, TerminalActivity, TerminalInfo,
+    IssueId, OpenPullRequest, PullRequestOrigin, RepoId, RunWork, SessionStall, SpecReview, SpecRuling, SpecVerdict,
+    StallAnswer, StallOutcome, StallRecord, StalledRun, TerminalActivity, TerminalInfo,
 };
 
 const WORKTREE: &str = "/repo/.agents/worktrees/issue-21";
@@ -539,9 +539,10 @@ fn an_issue_sent_back_keeps_agents_off_its_open_pull_request_until_the_maintaine
 }
 
 #[test]
-fn an_issue_sent_back_is_held_over_a_push_and_a_comment_and_let_go_once_it_has_no_open_pull_request() {
+fn an_issue_sent_back_is_held_over_a_push_a_comment_and_another_agent_and_let_go_without_an_open_pull_request() {
     // Setup
-    let changes: [fn(&mut Scene); 9] = [
+    let changes: [fn(&mut Scene); 12] = [
+        |taken_over| *taken_over = taken_over.clone().with_carrier("t-by-hand", Some(700)),
         |release_failed_after_the_move| release_failed_after_the_move.stalled.is_sent_back = false,
         |without_a_marker| {
             without_a_marker.project.open_prs = Observed::Fresh(vec![passed_pr(7, "egregore/issue-21")]);
@@ -557,6 +558,15 @@ fn an_issue_sent_back_is_held_over_a_push_and_a_comment_and_let_go_once_it_has_n
         |commented| commented.project.comments = Observed::Fresh(vec![comment_on_pull_request(601)]),
         |closed| closed.project.open_prs = Observed::Fresh(Vec::new()),
         |of_other_work| of_other_work.project.open_prs = Observed::Fresh(vec![passed_pr(8, "typo")]),
+        |opened_by_hand| {
+            let body = "Closes #21".to_owned();
+            opened_by_hand.project.open_prs = Observed::Fresh(vec![OpenPullRequest { body, ..passed_pr(8, "typo") }]);
+        },
+        |from_a_fork| {
+            let (origin, body) = (PullRequestOrigin::Fork, fingerprint().marker());
+            let copied = OpenPullRequest { origin, body, ..passed_pr(8, "egregore/issue-21") };
+            from_a_fork.project.open_prs = Observed::Fresh(vec![copied]);
+        },
         |pull_requests_unread| pull_requests_unread.project.open_prs = unread(),
         |issues_unread| issues_unread.project.issues = unread(),
     ];
@@ -569,8 +579,8 @@ fn an_issue_sent_back_is_held_over_a_push_and_a_comment_and_let_go_once_it_has_n
     });
 
     // Assert
-    assert_eq!(next[..5], [Some("wait"); 5]);
-    assert_eq!(next[5..], [Some("end"), Some("end"), None, None]);
+    assert_eq!(next[..6], [Some("wait"); 6]);
+    assert_eq!(next[6..], [Some("end"), Some("end"), Some("end"), Some("end"), None, None]);
 }
 
 #[test]
