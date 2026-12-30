@@ -2,7 +2,6 @@
 use std::{
     collections::BTreeMap,
     sync::{LazyLock, Mutex},
-    time::Duration,
 };
 use tokio::sync::watch;
 
@@ -17,8 +16,8 @@ struct Rounds {
     ended: usize,
 }
 
-/// Waits between two rounds of the reader of `service`, for less than `wait` when a test asks for a round.
-pub(super) async fn rest(service: &'static str, wait: Duration) {
+/// Waits for `time_up` between two rounds of the reader of `service`, or until a test asks for a round.
+pub(super) async fn or_sooner(service: &'static str, time_up: impl Future<Output = ()>) {
     let begun = {
         let mut rounds = ROUNDS.lock().unwrap();
         let own = rounds.entry(service).or_default();
@@ -26,8 +25,10 @@ pub(super) async fn rest(service: &'static str, wait: Duration) {
         own.begun
     };
     let mut wanted = WANTED.subscribe();
-    // Without a round to begin, the reader reads again once the time is over.
-    drop(tokio::time::timeout(wait, wanted.wait_for(|wanted| *wanted > begun)).await);
+    tokio::select! {
+        () = time_up => {}
+        _ = wanted.wait_for(|wanted| *wanted > begun) => {}
+    }
     ROUNDS.lock().unwrap().entry(service).or_default().begun = *WANTED.borrow();
 }
 
