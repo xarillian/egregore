@@ -1,7 +1,7 @@
 //! Reminders, which keep a thread out of the Inbox until a time or a change.
 
 use egregore_contracts::error::{Error, Result};
-use jiff::Timestamp;
+use egregore_contracts::time::local_datetime;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
@@ -40,14 +40,12 @@ impl RemindWhen {
 }
 
 fn tomorrow_morning(now: u64, zone: &TimeZone) -> Result<u64> {
-    let out_of_range = |err: &dyn std::fmt::Display| Error::Validation(format!("no morning follows {now}: {err}"));
-    let now = i64::try_from(now).map_err(|err| out_of_range(&err))?;
-    let today = zone.to_datetime(Timestamp::from_second(now).map_err(|err| out_of_range(&err))?).date();
-    let morning = today
+    let morning = local_datetime(now, zone)?
+        .date()
         .tomorrow()
         .and_then(|tomorrow| zone.to_timestamp(tomorrow.at(MORNING_HOUR, 0, 0, 0)))
-        .map_err(|err| out_of_range(&err))?;
-    u64::try_from(morning.as_second()).map_err(|err| out_of_range(&err))
+        .map_err(|err| Error::Validation(format!("no morning follows {now}: {err}")))?;
+    u64::try_from(morning.as_second()).map_err(|err| Error::Validation(format!("no morning follows {now}: {err}")))
 }
 
 /// A reminder that stands on a thread.

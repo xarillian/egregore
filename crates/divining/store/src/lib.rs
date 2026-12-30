@@ -136,6 +136,24 @@ mod tests {
         path
     }
 
+    /// Posts a thread of the servitor `author` that carries `attachments`.
+    pub(crate) fn post_by(store: &DiviningStore, author: &str, attachments: Vec<AttachmentPayload>) -> ThreadDetail {
+        let thread = NewThread {
+            id: None,
+            board_id: BoardId::parse("acme").expect("board"),
+            author_id: author.to_owned(),
+            author_role: AuthorRole::Servitor,
+            title: "Bump ureq?".to_owned(),
+            body: String::new(),
+            urgency: Urgency::Normal,
+            parent_ref: None,
+            attachments: attachments.into_iter().map(|payload| NewAttachment { id: None, payload }).collect(),
+            tags: Vec::new(),
+            created_at: 1_000,
+        };
+        store.post_thread(&thread).expect("post thread")
+    }
+
     pub(crate) fn thread_opened(thread: &ThreadId, created_at: u64) -> NewEngagementEvent {
         NewEngagementEvent {
             kind: EngagementKind::ThreadOpened,

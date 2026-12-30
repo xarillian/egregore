@@ -413,7 +413,7 @@ impl StoreHandle {
             match &application {
                 Application::Written(BoardWrite::Reply(message, seq)) => publish_reply(&events, message, *seq),
                 Application::Written(BoardWrite::Verdict(verdict)) => publish_verdict(store, &events, verdict),
-                Application::Written(BoardWrite::Reaction(_) | BoardWrite::Reminder(_))
+                Application::Written(BoardWrite::Reaction(_) | BoardWrite::Reminder)
                 | Application::Refused { .. }
                 | Application::Gone => {}
             }

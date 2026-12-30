@@ -9,7 +9,22 @@ use rusqlite::{Connection, Params, params};
 
 use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
 
+/// Selects the threads that carry a spec for the issue `?2` of the repository `?1`.
+const THREADS_WITH_SPEC: &str = "SELECT thread_id FROM attachments WHERE kind = 'spec_draft'
+     AND json_extract(payload_json, '$.repo') = ?1 AND json_extract(payload_json, '$.issue') = ?2";
+
 impl DiviningStore {
+    /// Returns the threads, open or not, that carry a spec for `issue` of `repo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if a stored thread ID is malformed.
+    pub fn threads_with_spec(&self, repo: &str, issue: &str) -> Result<Vec<ThreadId>> {
+        let mut stmt = self.conn.prepare(THREADS_WITH_SPEC).db()?;
+        let rows = stmt.query_map([repo, issue], |r| r.get::<_, String>(0)).db()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().db()?.iter().map(|thread| ThreadId::parse(thread)).collect()
+    }
+
     /// Ends the reminder on `thread_id`, and forgets what [`Self::undo_held`] could take back of it. Succeeds when the
     /// thread has none.
     ///
@@ -75,12 +90,12 @@ fn open_threads_before(conn: &Connection, read_at: u64) -> Result<Vec<(ThreadId,
     rows.into_iter().map(|(thread, blocks)| Ok((ThreadId::parse(&thread)?, blocks))).collect()
 }
 
-/// Sets `reminder` on `thread_id` in place of an earlier one, and returns its row id.
+/// Sets `reminder` on `thread_id` in place of an earlier one.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Validation`] if the thread is not open.
-pub(crate) fn set_reminder(conn: &Connection, thread_id: &ThreadId, reminder: Reminder, set_at: u64) -> Result<i64> {
+pub(crate) fn set_reminder(conn: &Connection, thread_id: &ThreadId, reminder: Reminder) -> Result<()> {
     let open: bool = conn
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1 AND status = 'open')",
@@ -93,18 +108,15 @@ pub(crate) fn set_reminder(conn: &Connection, thread_id: &ThreadId, reminder: Re
     }
     end_reminder(conn, thread_id)?;
     let due_at = reminder.due_at.map(|at| to_i64(at, "due_at")).transpose()?;
-    conn.execute(
-        "INSERT INTO reminders (thread_id, due_at, set_at) VALUES (?1, ?2, ?3)",
-        params![thread_id.as_str(), due_at, to_i64(set_at, "set_at")?],
-    )
-    .db()?;
-    Ok(conn.last_insert_rowid())
+    conn.execute("INSERT INTO reminders (thread_id, due_at) VALUES (?1, ?2)", params![thread_id.as_str(), due_at])
+        .db()?;
+    Ok(())
 }
 
-/// Deletes the reminder on `thread_id`, and the held row that could undo it.
-fn end_reminder(conn: &Connection, thread_id: &ThreadId) -> Result<()> {
+/// Deletes the reminder on `thread_id`, and the held row that could undo it, which could otherwise end a later one.
+pub(crate) fn end_reminder(conn: &Connection, thread_id: &ThreadId) -> Result<()> {
     conn.execute(
-        "DELETE FROM held_answers WHERE reminder_id IN (SELECT id FROM reminders WHERE thread_id = ?1)",
+        "DELETE FROM held_answers WHERE thread_id = ?1 AND json_extract(action_json, '$.kind') = 'reminder'",
         [thread_id.as_str()],
     )
     .db()?;
@@ -125,12 +137,9 @@ pub(crate) fn end_reminders_on_older_versions(
     payload: &AttachmentPayload,
 ) -> Result<()> {
     match payload {
-        AttachmentPayload::SpecDraft { repo, issue, .. } => end_reminders_on_change(
-            conn,
-            "thread_id IN (SELECT thread_id FROM attachments WHERE kind = 'spec_draft'
-                 AND json_extract(payload_json, '$.repo') = ?1 AND json_extract(payload_json, '$.issue') = ?2)",
-            [repo, issue],
-        ),
+        AttachmentPayload::SpecDraft { repo, issue, .. } => {
+            end_reminders_on_change(conn, &format!("thread_id IN ({THREADS_WITH_SPEC})"), [repo, issue])
+        }
         AttachmentPayload::FileRequest { files } => files.iter().try_for_each(|file| {
             end_reminders_on_change(
                 conn,
@@ -155,17 +164,16 @@ fn end_reminders_on_change(conn: &Connection, changed: &str, params: impl Params
 mod tests {
     use std::collections::BTreeSet;
 
-    use egregore_contracts::ids::{BoardId, ThreadId};
+    use egregore_contracts::ids::ThreadId;
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, EngagementKind, HeldAction, HeldState, NewAttachment, NewReply, NewSpec,
-        NewThread, NewVerdict, RankWeights, ReactionKind, ReactionTarget, RemindWhen, Reminder, RequestedFile,
-        ThreadFilter, VerdictKind,
+        AttachmentPayload, AuthorRole, EngagementKind, HeldAction, HeldState, NewReply, NewSpec, NewVerdict,
+        RankWeights, ReactionKind, ReactionTarget, RemindWhen, Reminder, RequestedFile, ThreadFilter, VerdictKind,
     };
     use jiff::tz::TimeZone;
     use proptest::prelude::*;
     use rusqlite::Connection;
 
-    use crate::tests::{new_database, thread_opened};
+    use crate::tests::{new_database, post_by, thread_opened};
     use crate::{DiviningStore, UndoPeriod};
 
     const NOW: u64 = 10_000;
@@ -174,20 +182,7 @@ mod tests {
     const SERVITOR: &str = "servitor-1";
 
     fn post(store: &DiviningStore, author: &str, payload: Option<AttachmentPayload>) -> ThreadId {
-        let thread = NewThread {
-            id: None,
-            board_id: BoardId::parse("acme").expect("board"),
-            author_id: author.to_owned(),
-            author_role: AuthorRole::Servitor,
-            title: "Bump ureq?".to_owned(),
-            body: String::new(),
-            urgency: egregore_divining_domain::Urgency::Normal,
-            parent_ref: None,
-            attachments: payload.map(|payload| NewAttachment { id: None, payload }).into_iter().collect(),
-            tags: Vec::new(),
-            created_at: 1_000,
-        };
-        store.post_thread(&thread).expect("post thread").summary.id
+        post_by(store, author, payload.into_iter().collect()).summary.id
     }
 
     fn files(paths: &[&str]) -> Option<AttachmentPayload> {
@@ -568,8 +563,7 @@ mod tests {
                 let mut stmt = store.conn.prepare(sql).expect("prepare");
                 stmt.query_map([], |r| r.get(0)).expect("query").collect::<rusqlite::Result<_>>().expect("rows")
             };
-            let reminders =
-                rows("SELECT thread_id || ' ' || COALESCE(due_at, 'change') || ' ' || set_at FROM reminders");
+            let reminders = rows("SELECT thread_id || ' ' || COALESCE(due_at, 'change') FROM reminders");
             let reactions = rows("SELECT thread_id || ' ' || kind FROM reactions");
             let events = rows("SELECT kind FROM attention_log");
             let held: Vec<_> = store.held_answers().expect("held").iter().map(|held| held.action.name()).collect();
@@ -581,7 +575,7 @@ mod tests {
 
         // Assert
         let expected = (
-            vec![format!("{quiet} change 2000")],
+            vec![format!("{quiet} change")],
             vec![format!("{active} pin")],
             vec![EngagementKind::ReminderSet.as_str().to_owned()],
             vec!["pin"],

@@ -33,7 +33,7 @@ tags: [egregore/divining]
 | `held_answers` | Replies, answers, reactions, and reminders from the window that the operator can still undo, each `waiting`, `applied`, or `not_applied`. See [[#Held answers]] |
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history, with why each was learned and when the last learning pass ran |
 | `reactions` | `upvote`, `downvote`, `pin`, `bookmark`, and `dismiss` on either a thread or a message, with foreign-key checks |
-| `reminders` | The reminder on each thread that has one: when it was set, and `due_at`, or null when it ends on a change. See [[#Reminders]] |
+| `reminders` | The reminder on each thread that has one: `due_at`, or null when it ends on a change. See [[#Reminders]] |
 | `bridge_cursors` | Where each bridge has read up to. The operator bridge keeps the creation time of the last thread it announced |
 | `attention_log` | Append-only engagement stream with monotonic `seq` and a `high_frequency` flag |
 | `operator_reads` | When the operator last opened, replied to, posted, or recorded a verdict on each thread. A thread is unread while its `last_activity_at` is later |

@@ -4,11 +4,11 @@ use std::io::{self, Write as _};
 use std::process::ExitCode;
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::time::local_datetime;
 use egregore_divining_domain::{
     Attachment, AttachmentPayload, FileChange, Question, Reminder, ThreadDetail, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
@@ -196,9 +196,7 @@ fn describe_reminder(reminder: Reminder, zone: &TimeZone) -> Result<String> {
     let Some(due_at) = reminder.due_at else {
         return Ok(" (reminder: when something changes)".to_owned());
     };
-    let out_of_range = |err: &dyn std::fmt::Display| Error::Validation(format!("reminder time {due_at}: {err}"));
-    let secs = i64::try_from(due_at).map_err(|err| out_of_range(&err))?;
-    let due = zone.to_datetime(Timestamp::from_second(secs).map_err(|err| out_of_range(&err))?);
+    let due = local_datetime(due_at, zone)?;
     Ok(format!(" (reminder: {})", due.strftime("%Y-%m-%d %H:%M")))
 }
 
