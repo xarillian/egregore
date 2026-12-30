@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use egregore_contracts::ids::{Cursor, ThreadId};
+use egregore_contracts::ids::{Cursor, Seq, ThreadId};
 use egregore_contracts::{Cooldown, Error, HarnessLauncher as _, Result, SwarmRuntimeState, archon_in};
 use egregore_divining_domain::{AuthorRole, ThreadEvent, ThreadEventBody, mentions};
 use egregore_divining_store::DiviningStore;
@@ -19,7 +19,8 @@ use egregore_factory_rules::persistent::{
     ArchonConfig, FactoryWatchConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig,
 };
 use egregore_factory_rules::ports::{
-    ArchonWorktree, Change, DaemonPollingState, LedgerStore as _, Letter, StateStore as _, UsageLimitObservation,
+    ArchonActivity, ArchonWorktree, Change, DaemonPollingState, LedgerStore as _, Letter, StateStore as _,
+    UsageLimitObservation,
 };
 use egregore_factory_rules::roles::ArchonModelCandidate;
 use egregore_factory_rules::strata::strata_model_for;
@@ -28,8 +29,8 @@ use egregore_harness_adapters::transcript::activity::requests_since;
 use egregore_harness_env::environment::Machine as HarnessMachine;
 use egregore_swarm_core::{
     ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority,
-    MailboxStatus, ManualWakeRequest, PeerRole, SlotAvailability, TriggerKind, TurnOutcome, TurnUsage, WakeBatchRecord,
-    WakeSource, WakeStart,
+    MailboxStatus, ManualWakeRequest, PeerRole, ReportedSession, SlotAvailability, TriggerKind, TurnOutcome, TurnUsage,
+    WakeBatchRecord, WakeSource, WakeStart,
 };
 use egregore_swarm_daemon::{
     PrepareOutcome, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, spec_from_config, sync_archon_registry,
@@ -37,16 +38,19 @@ use egregore_swarm_daemon::{
 use egregore_swarm_runtime::herdr::{ArchonTerminal, HerdrAdapter, Sent};
 use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
-use egregore_swarm_runtime::strata::StrataServer;
 use egregore_swarm_server::{NextWakeHook, WakeTriggerHook};
 use egregore_swarm_store::{NewMailboxItem, SessionBinding, SwarmStore};
 use jiff::tz::TimeZone;
 
 use crate::archon_mailbox::close_pull_request_items;
-use crate::archon_session::{LaunchSite, SessionLaunch, TurnProgress, WatchedTurn, draft_in, takes_a_wake, wake_text};
+use crate::archon_session::{
+    LaunchSite, SessionLaunch, TurnProgress, WatchedTurn, close_terminal_at_rest, draft_in, takes_a_wake, wake_text,
+};
 use crate::archon_watch::ArchonRequest;
 use crate::divining_adapter::DiviningSpecStore;
 use crate::live_machine::{Live, Machine};
+use crate::local_models::LocalModels;
+use crate::repeated_failure::record_new_failure;
 
 /// How long a wake waits for the operator to finish a draft before the archon's thread turns to the other archons.
 const SEND_PATIENCE: Duration = Duration::from_secs(20);
@@ -122,7 +126,8 @@ impl NextWakes {
     }
 }
 
-/// A claimed wake that has not reached the archon's terminal, because the operator types there.
+/// A claimed wake that has not reached the archon's terminal, because the operator types there or the server of its model
+/// starts.
 #[derive(Debug)]
 struct UnsentWake {
     batch: WakeBatchRecord,
@@ -138,7 +143,7 @@ pub(crate) struct ArchonSite {
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) sandbox_host: SandboxHost,
     pub(crate) machine_env: HarnessMachine,
-    pub(crate) strata_server: StrataServer,
+    pub(crate) local_models: LocalModels,
 }
 
 /// Supervises all configured archons without waiting for their turns.
@@ -155,10 +160,12 @@ pub(crate) struct PersistentRunner {
     unsent: BTreeMap<String, UnsentWake>,
     /// The configured archons when no other archon had a terminal any more.
     tidied_for: Option<BTreeSet<String>>,
+    /// The newest event of the board, and the configured archons, when the board was last read for their mail.
+    board_read: Option<(Seq, BTreeSet<String>)>,
     /// The last hold of each archon that its caller learned of.
     held: BTreeMap<String, (HoldReason, u64)>,
     /// The last failure logged for each call.
-    failing: BTreeMap<String, String>,
+    failing: BTreeMap<String, Option<String>>,
 }
 
 impl PersistentRunner {
@@ -179,6 +186,7 @@ impl PersistentRunner {
             specs: Vec::new(),
             unsent: BTreeMap::new(),
             tidied_for: None,
+            board_read: None,
             held: BTreeMap::new(),
             failing: BTreeMap::new(),
         }
@@ -224,7 +232,7 @@ impl PersistentRunner {
 
     /// Wakes each configured archon that is due. An archon's failure is logged once, and does not hold up the others.
     fn wake_archons(&mut self, services: ArchonServices<'_>, now_secs: u64) -> Result<Vec<(String, RouteOutcome)>> {
-        let ArchonServices { config, store, divining, ledger, .. } = services;
+        let ArchonServices { config, store, ledger, .. } = services;
         let _expired: usize = self.router.expire_stale(store, now_secs)?;
         self.sync_specs(services, now_secs)?;
         let closed = self.close_retired_terminals(services);
@@ -232,7 +240,7 @@ impl PersistentRunner {
         if config.archons.is_empty() {
             return Ok(Vec::new());
         }
-        let _queued: usize = ingest_board_events(store, divining, config)?;
+        self.collect_board_mail(services)?;
         let _queued: usize = ingest_factory_events(store, ledger, config, now_secs)?;
 
         let mut outcomes = Vec::new();
@@ -265,9 +273,20 @@ impl PersistentRunner {
         Ok(())
     }
 
+    /// Queues what the board holds for the configured archons, when either changed since the last time.
+    fn collect_board_mail(&mut self, services: ArchonServices<'_>) -> Result<()> {
+        let ArchonServices { config, store, divining, .. } = services;
+        let read = Some((divining.with_store(DiviningStore::latest_event_seq)?, archon_names(config)));
+        if self.board_read != read {
+            let _queued: usize = ingest_board_events(store, divining, config)?;
+            self.board_read = read;
+        }
+        Ok(())
+    }
+
     /// Closes the terminal of each archon that left the config, once its wake is settled and nobody uses the terminal.
     fn close_retired_terminals(&mut self, services: ArchonServices<'_>) -> Result<()> {
-        let configured: BTreeSet<String> = services.config.archons.iter().map(|archon| archon.name.clone()).collect();
+        let configured = archon_names(services.config);
         if self.tidied_for.as_ref() == Some(&configured) {
             return Ok(());
         }
@@ -278,12 +297,7 @@ impl PersistentRunner {
             let Some(archon) = archon_in(&terminal).filter(|archon| !configured.contains(*archon)) else {
                 continue;
             };
-            let resting = herdr.archon_terminal(archon)?.is_none_or(|terminal| takes_a_wake(herdr, &terminal));
-            if resting && running_wake(services.store, archon)?.is_none() {
-                herdr.kill_and_remove(&terminal.address)?;
-            } else {
-                all_closed = false;
-            }
+            all_closed &= close_terminal_at_rest(services.store, herdr, archon)? == ArchonActivity::Resting;
         }
         self.tidied_for = all_closed.then_some(configured);
         Ok(())
@@ -342,7 +356,7 @@ impl PersistentRunner {
 
     fn terminal_availability(&self, archon: &str, now_secs: u64) -> Result<(SlotAvailability, CooldownState)> {
         let machine = self.site.machine.current();
-        let live = machine.herdr.archon_terminal(archon)?.filter(ArchonTerminal::is_live);
+        let live = machine.herdr.live_archon_terminal(archon)?;
         let availability = if live.is_none_or(|terminal| takes_a_wake(&machine.herdr, &terminal)) {
             SlotAvailability::Open
         } else {
@@ -375,7 +389,7 @@ impl PersistentRunner {
     /// Types `wake` into the archon's terminal, or starts the terminal with it when none is live or the live one was started
     /// with other settings.
     fn send(
-        &self,
+        &mut self,
         services: ArchonServices<'_>,
         archon: &ArchonConfig,
         wake: &UnsentWake,
@@ -385,15 +399,16 @@ impl PersistentRunner {
         let UnsentWake { batch, candidate, envelope, resumed_session_id } = wake;
         let machine = self.site.machine.current();
         let herdr = &machine.herdr;
+        let live = herdr.live_archon_terminal(&archon.name)?;
+        if live.as_ref().is_some_and(|terminal| !takes_a_wake(herdr, terminal))
+            || !self.serves_model_of(candidate, services.config)?
+        {
+            return Ok(Sent::StillWaiting);
+        }
         // The daemon records each worktree before the alarm that wakes for it, and the wake is claimed by now.
         let worktrees = services.ledger.archon_worktrees()?;
         let launch = SessionLaunch::new(self.launch_site(services.config, &worktrees), archon, candidate)?;
         let text = wake_text(launch.folder(), envelope)?;
-        let live = herdr.archon_terminal(&archon.name)?.filter(ArchonTerminal::is_live);
-        if live.as_ref().is_some_and(|terminal| !takes_a_wake(herdr, terminal)) {
-            return Ok(Sent::StillWaiting);
-        }
-        self.ready_strata(services.config, candidate)?;
         if let Some(terminal) = live.filter(|terminal| terminal.was_started_as(&launch.hash)) {
             let cost_microusd = counted_cost(store, runtime_state, &archon.name)?;
             let started = Instant::now();
@@ -440,17 +455,22 @@ impl PersistentRunner {
     }
 
     /// Returns the address of the terminal of `archon`. Without a live one, it starts one that resumes the archon's session
-    /// and waits.
+    /// and waits. Returns `None` while the server of the archon's model starts. The caller asks again.
     ///
     /// # Errors
     ///
     /// Returns an error when the config has no such archon or no model for it, or its terminal does not start.
-    pub(crate) fn open_terminal(&self, services: ArchonServices<'_>, archon: &str, now_secs: u64) -> Result<String> {
+    pub(crate) fn open_terminal(
+        &mut self,
+        services: ArchonServices<'_>,
+        archon: &str,
+        now_secs: u64,
+    ) -> Result<Option<String>> {
         let ArchonServices { config, store, runtime_state, .. } = services;
         let configured = config.archons.iter().find(|configured| configured.name == archon);
         let configured = configured.ok_or_else(|| Error::Validation(format!("the config has no archon `{archon}`")))?;
-        if let Some(live) = self.site.machine.current().herdr.archon_terminal(archon)?.filter(ArchonTerminal::is_live) {
-            return Ok(live.address);
+        if let Some(live) = self.site.machine.current().herdr.live_archon_terminal(archon)? {
+            return Ok(Some(live.address));
         }
         let hour = regina_hour(now_secs);
         let candidate = match select_persistent_candidate(config, archon, hour, runtime_state, now_secs)? {
@@ -460,12 +480,14 @@ impl PersistentRunner {
         };
         let candidate =
             candidate.ok_or_else(|| Error::Config(format!("no [[role_slots]] candidate available for `{archon}`")))?;
+        if !self.serves_model_of(&candidate, config)? {
+            return Ok(None);
+        }
         let stored = store.ensure_agent(archon, spec_from_config(configured).lifecycle, now_secs)?;
         let resumed = stored.active_session_id.filter(|_| stored.session_harness.as_ref() == Some(&candidate.harness));
         let worktrees = services.ledger.archon_worktrees()?;
         let launch = SessionLaunch::new(self.launch_site(config, &worktrees), configured, &candidate)?;
-        self.ready_strata(config, &candidate)?;
-        self.start(services, configured, &launch, None, resumed.as_deref(), now_secs)
+        self.start(services, configured, &launch, None, resumed.as_deref(), now_secs).map(Some)
     }
 
     fn launch_site<'a>(&'a self, config: &'a DaemonConfig, worktrees: &'a [ArchonWorktree]) -> LaunchSite<'a> {
@@ -473,10 +495,10 @@ impl PersistentRunner {
         LaunchSite { config, config_path: config_path.as_deref(), host: sandbox_host, machine_env, worktrees }
     }
 
-    /// Makes sure that the local server of the candidate's model runs, when it has one.
-    fn ready_strata(&self, config: &DaemonConfig, candidate: &ArchonModelCandidate) -> Result<()> {
+    /// Returns whether the model of `candidate` can answer. Only one on a local server may have to start first.
+    fn serves_model_of(&mut self, candidate: &ArchonModelCandidate, config: &DaemonConfig) -> Result<bool> {
         let entry = strata_model_for(&config.strata, &candidate.harness, &candidate.model);
-        entry.map_or(Ok(()), |entry| self.site.strata_server.ensure_ready(entry))
+        entry.map_or(Ok(true), |entry| self.site.local_models.is_ready(entry))
     }
 
     /// Settles the running wake of `spec` if its turn is over.
@@ -504,7 +526,7 @@ impl PersistentRunner {
         delivery.map(|delivery| self.settle(services, spec, &batch, &delivery, now_secs)).transpose()
     }
 
-    /// Returns how the turn of `batch` went, or `None` while it runs.
+    /// Returns how the turn of `batch` went, or `None` while it runs. Closes the terminal when the archon cannot go on in it.
     fn finished_turn(
         &self,
         services: ArchonServices<'_>,
@@ -549,13 +571,8 @@ impl PersistentRunner {
             (outcome, error_text) = (TurnOutcome::RateLimited, Some(limit.notice.clone()));
         }
         let session = runtime_state.newest_own_session(archon)?;
-        let requests =
-            session.as_ref().map(|it| requests_since(it.harness, &it.transcript, batch.fired_at)).transpose();
-        let requests = requests.unwrap_or_else(|err| {
-            services.log_failure(&format!("read the transcript of archon `{archon}`"), &Error::Io(err));
-            None
-        });
-        let requests = requests.unwrap_or_default();
+        let (usage, context_tokens) =
+            session.as_ref().map(|session| turn_usage(services, session, batch)).unwrap_or_default();
         let session_works = turn.session_works();
         let stored_session = stored.as_ref().and_then(|agent| agent.active_session_id.clone());
         let session_id = session.map(|session| session.session_id).or(stored_session);
@@ -565,15 +582,8 @@ impl PersistentRunner {
             terminal_address: live.map(|terminal| terminal.address.clone()),
             harness,
             model: terminal.as_ref().and_then(ArchonTerminal::model).map(str::to_owned),
-            usage: requests.iter().fold(TurnUsage::default(), |sum, request| TurnUsage {
-                input_tokens: sum.input_tokens + request.input_tokens + request.cache_write_tokens,
-                cache_read_tokens: sum.cache_read_tokens + request.cache_read_tokens,
-                output_tokens: sum.output_tokens + request.output_tokens,
-            }),
-            context_tokens: requests.first().map_or_else(
-                || stored.map_or(0, |agent| agent.last_context_tokens),
-                |it| it.input_tokens + it.cache_write_tokens + it.cache_read_tokens + it.output_tokens,
-            ),
+            usage,
+            context_tokens: context_tokens.unwrap_or_else(|| stored.map_or(0, |agent| agent.last_context_tokens)),
             cost_microusd: counted.map_or(0, |counted| start.cost_until(counted)),
             outcome,
             error_text,
@@ -659,25 +669,18 @@ impl PersistentRunner {
 
     /// Returns the value of `outcome`, or logs why `call` failed unless the last failure of the same call was the same.
     fn logged<T>(&mut self, services: ArchonServices<'_>, call: &str, outcome: Result<T>) -> Option<T> {
-        match outcome {
-            Ok(value) => {
-                self.failing.remove(call);
-                Some(value)
-            }
-            Err(err) => {
-                let why = err.to_string();
-                if self.failing.insert(call.to_owned(), why.clone()) != Some(why) {
-                    services.log_failure(call, &err);
-                }
-                None
-            }
-        }
+        record_new_failure(services.log, call, &outcome, self.failing.entry(call.to_owned()).or_default());
+        outcome.ok()
     }
 }
 
 /// Returns the wake of `archon` whose turn is not settled yet. An archon has at most one.
 fn running_wake(store: &SwarmStore, archon: &str) -> Result<Option<WakeBatchRecord>> {
     Ok(store.recent_batches(archon, 1)?.pop().filter(|batch| batch.outcome == BatchOutcome::Running))
+}
+
+fn archon_names(config: &DaemonConfig) -> BTreeSet<String> {
+    config.archons.iter().map(|archon| archon.name.clone()).collect()
 }
 
 /// Stores the session that `archon` last reported as the one that its next terminal resumes.
@@ -710,11 +713,31 @@ fn counted_cost(store: &SwarmStore, state: &InMemorySwarmState, archon: &str) ->
     Ok(last.map_or(0, |(start, cost)| start.cost_microusd.saturating_add(cost)))
 }
 
+/// Returns the tokens of the turn of `batch` in `session`, and how many are in its context after the turn. The second is
+/// `None` when the turn asked the model for nothing.
+fn turn_usage(
+    services: ArchonServices<'_>,
+    session: &ReportedSession,
+    batch: &WakeBatchRecord,
+) -> (TurnUsage, Option<u64>) {
+    let requests = requests_since(session.harness, &session.transcript, batch.fired_at).unwrap_or_else(|err| {
+        services.log_failure(&format!("read the transcript of archon `{}`", batch.agent_name), &Error::Io(err));
+        Vec::new()
+    });
+    let usage = requests.iter().fold(TurnUsage::default(), |sum, request| TurnUsage {
+        input_tokens: sum.input_tokens + request.input_tokens + request.cache_write_tokens,
+        cache_read_tokens: sum.cache_read_tokens + request.cache_read_tokens,
+        output_tokens: sum.output_tokens + request.output_tokens,
+    });
+    let context =
+        requests.first().map(|it| it.input_tokens + it.cache_write_tokens + it.cache_read_tokens + it.output_tokens);
+    (usage, context)
+}
+
 /// Returns `why` with the last line that `terminal` shows, which often holds the harness's own reason.
 fn with_last_line(why: &str, herdr: &HerdrAdapter, terminal: Option<&ArchonTerminal>) -> String {
-    let screen = terminal.and_then(|terminal| herdr.last_screen(&terminal.address));
-    match screen.as_deref().and_then(|screen| screen.lines().rfind(|line| !line.trim().is_empty())) {
-        Some(line) => format!("{why}. Its screen ends with: {}", line.trim()),
+    match terminal.and_then(|terminal| herdr.last_line(&terminal.address)) {
+        Some(line) => format!("{why}. Its screen ends with: {line}"),
         None => why.to_owned(),
     }
 }

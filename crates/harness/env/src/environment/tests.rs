@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use egregore_contracts::model_attribution::ModelAttribution;
 use egregore_harness_core::environment::{
-    AntigravityEnvironment, ClaudeEnvironment, CodeIntelligence, Compaction, DeclaredEnvironment as RoleEnvironment,
+    AntigravityEnvironment, ClaudeEnvironment, CodeIntelligence, CompactAt, DeclaredEnvironment as RoleEnvironment,
     EmbeddedSkill, EmbeddedSkillFile, EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
 };
 use egregore_harness_core::{HarnessKind as Harness, HookEvent};
@@ -90,7 +90,7 @@ fn environment_spec(role: Role, repo_root: Option<PathBuf>, declared: RoleEnviro
         },
         code_intelligence: if role == Role::Aeon { CodeIntelligence::Disabled } else { CodeIntelligence::Enabled },
         subagents: Subagents::Herdr,
-        compaction: Compaction::At(400_000),
+        compaction: CompactAt(400_000),
         limits: None,
     }
 }
@@ -501,7 +501,7 @@ fn antigravity_is_told_to_compact_at_the_agents_limit() {
     // Setup
     let fixture = Fixture::new();
     let mut spec = fixture.restricted();
-    spec.compaction = Compaction::At(250_000);
+    spec.compaction = CompactAt(250_000);
 
     // Execute
     let (launch, _) = fixture.build(&spec, Harness::Antigravity);

@@ -29,6 +29,7 @@ mod issue_command;
 mod issue_desk;
 mod key_desk;
 mod live_machine;
+mod local_models;
 #[cfg(test)]
 mod logged_lines;
 mod memory_limit;

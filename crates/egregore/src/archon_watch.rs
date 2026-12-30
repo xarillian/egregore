@@ -37,6 +37,13 @@ pub(crate) enum ArchonRequest {
     },
 }
 
+/// What became of a request for a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    Answered,
+    Waits,
+}
+
 /// Returns the hook that asks the archons' thread for a terminal and waits for its address.
 pub(crate) fn terminal_hook(requests: Sender<ArchonRequest>) -> OpenTerminalHook {
     Arc::new(move |archon| {
@@ -67,20 +74,15 @@ impl ArchonWatch<'_> {
     pub(crate) fn watch(mut self, shutdown: &ShutdownSignal) {
         let mut woken_at: Option<Instant> = None;
         let mut failing = None;
+        let mut opening = Vec::new();
         while !shutdown.requested() {
             match self.requests.recv_timeout(SETTLE_EVERY) {
                 Ok(ArchonRequest::Wake) => woken_at = None,
-                Ok(ArchonRequest::OpenTerminal { archon, reply }) => {
-                    // An operator who gave up waiting has nothing left to hear.
-                    drop(
-                        reply.send(
-                            self.with_runner(|runner, services, now| runner.open_terminal(services, &archon, now)),
-                        ),
-                    );
-                }
+                Ok(ArchonRequest::OpenTerminal { archon, reply }) => opening.push((archon, reply)),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => shutdown.sleep(SETTLE_EVERY),
             }
+            opening.retain(|(archon, reply)| self.open_terminal(archon, reply) == Opening::Waits);
             let is_due = woken_at.is_none_or(|at| at.elapsed() >= WAKE_EVERY);
             let routed = if is_due {
                 woken_at = Some(Instant::now());
@@ -96,6 +98,17 @@ impl ArchonWatch<'_> {
             };
             log_new_failure(self.log, "supervise archons", &routed, &mut failing);
         }
+    }
+
+    /// Answers `reply` with the address of the terminal of `archon`, unless the server of its model still starts.
+    fn open_terminal(&mut self, archon: &str, reply: &Sender<Result<String>>) -> Opening {
+        let opened = self.with_runner(|runner, services, now| runner.open_terminal(services, archon, now));
+        let Some(answer) = opened.transpose() else {
+            return Opening::Waits;
+        };
+        // An operator who gave up waiting has nothing left to hear.
+        drop(reply.send(answer));
+        Opening::Answered
     }
 
     /// Settles the wakes whose turns are over, and wakes the archons that are due.

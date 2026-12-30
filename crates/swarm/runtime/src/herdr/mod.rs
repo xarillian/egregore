@@ -264,9 +264,7 @@ impl HerdrAdapter {
 
     /// Returns that the session in terminal `name` was not resumed because of `why`, with the last line that it shows.
     fn not_resumed(&self, name: &str, cause: NotResumedCause, why: &str) -> LaunchOutcome {
-        let screen = self.last_screen(name).unwrap_or_default();
-        let shown = screen.lines().map(str::trim).rfind(|line| !line.is_empty());
-        let shown = shown.map(|line| format!(", and its terminal shows: {line}"));
+        let shown = self.last_line(name).map(|line| format!(", and its terminal shows: {line}"));
         LaunchOutcome::NotResumed { reason: format!("{why}{}", shown.unwrap_or_default()), cause }
     }
 
@@ -331,17 +329,46 @@ impl HerdrAdapter {
         self
     }
 
-    /// Returns the usage-limit notice on a resting agent's screen. Only agents, archons, and the aeon are read, and
+    /// Returns the usage-limit notice on a resting agent's screen. Only servitors and the aeon are read, and
     /// only at rest, which keeps the cost to one `hc read` per resting agent per listing. An agent with no rest time is not read
     /// either: its reset time cannot be resolved, and the current time would move a passed reset to the next day.
     fn usage_limit_shown(&self, terminal: &TerminalInfo) -> Option<UsageLimit> {
-        let builder = self.command_builder.as_deref()?;
-        if !runs_an_agent(terminal) || is_busy_status(&terminal.status_state) {
+        // The limit of an archon is read once its turn ends, with `archon_usage_limit`.
+        if !runs_an_agent(terminal) || archon_in(terminal).is_some() || is_busy_status(&terminal.status_state) {
             return None;
         }
-        let rested_at = terminal.activity.status_since_epoch_secs?;
-        let screen = self.last_screen(&terminal.address)?;
-        builder.usage_limit_on_screen(&screen, rested_at)
+        self.usage_limit_since(&terminal.address, terminal.activity.status_since_epoch_secs?)
+    }
+
+    /// Returns the usage-limit notice on the screen of terminal `address`, whose agent rests since `rested_at`.
+    fn usage_limit_since(&self, address: &str, rested_at: u64) -> Option<UsageLimit> {
+        let builder = self.command_builder.as_deref()?;
+        builder.usage_limit_on_screen(&self.last_screen(address)?, rested_at)
+    }
+
+    /// Returns the last line on the screen of terminal `id` that is not blank.
+    #[must_use]
+    pub fn last_line(&self, id: &str) -> Option<String> {
+        let screen = self.last_screen(id)?;
+        screen.lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_owned)
+    }
+
+    /// Returns the terminal that egregore itself runs in, or `None` outside Herdr.
+    #[must_use]
+    pub fn own_terminal(&self) -> Option<&str> {
+        self.own_terminal.as_deref()
+    }
+
+    /// Returns the terminals that `hc ls` lists with the arguments `filter`.
+    fn list(&self, filter: &[&str]) -> Result<Vec<HcTerminalEntry>> {
+        let output = Command::new(&self.hc_bin).args(["ls", "--json"]).args(filter).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Config(format!("`hc ls --json` failed: {}", stderr.trim())));
+        }
+        let listed: HcListResponse = serde_json::from_slice(&output.stdout)
+            .map_err(|err| Error::Config(format!("invalid `hc ls --json` output: {err}")))?;
+        Ok(listed.terminals)
     }
 
     /// Returns what terminal `id` last showed, finished terminals included, or `None` when `hc` cannot read it.
@@ -462,14 +489,7 @@ fn unnamed_agent_tab<'a>(terminal: &'a TerminalInfo, tabs: &[AppTab]) -> Option<
 
 impl HarnessLauncher for HerdrAdapter {
     fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
-        let output = Command::new(&self.hc_bin).args(["ls", "--json"]).output().map_err(Error::Io)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Config(format!("`hc ls --json` failed: {}", stderr.trim())));
-        }
-        let parsed: HcListResponse = serde_json::from_slice(&output.stdout)
-            .map_err(|err| Error::Config(format!("invalid `hc ls --json` output: {err}")))?;
-        Ok(parsed.terminals.into_iter().map(|entry| self.terminal_info(entry)).collect())
+        Ok(self.list(&[])?.into_iter().map(|entry| self.terminal_info(entry)).collect())
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {

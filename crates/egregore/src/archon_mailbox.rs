@@ -2,14 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use egregore_contracts::HarnessLauncher as _;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox, Letter, PullRequestMail, RepoId};
 use egregore_swarm_core::{ItemClosure, MailboxPriority, MailboxStatus, PULL_REQUEST_SOURCE, PeerRole};
-use egregore_swarm_runtime::herdr::ArchonTerminal;
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 
-use crate::archon_session::takes_a_wake;
+use crate::archon_session::{activity_in, close_terminal_at_rest};
 use crate::live_machine::{Live, Machine};
 use crate::persistent_runner::item_of_letter;
 
@@ -22,11 +20,6 @@ pub(crate) struct MachineArchons {
 impl MachineArchons {
     pub(crate) const fn new(store: SwarmStore, machine: Live<Machine>) -> Self {
         Self { store, machine }
-    }
-
-    /// Returns the terminal that `archon` has open.
-    fn terminal(&self, archon: &str) -> Result<Option<ArchonTerminal>> {
-        Ok(self.machine.current().herdr.archon_terminal(archon)?.filter(ArchonTerminal::is_live))
     }
 }
 
@@ -68,21 +61,12 @@ impl ArchonMailbox for MachineArchons {
     }
 
     fn activity(&self, archon: &str) -> Result<ArchonActivity> {
-        // A wake is claimed in the store before it reaches the terminal.
-        let is_claimed = self.store.get_agent(archon)?.is_some_and(|agent| agent.state.is_busy());
-        let is_resting = !is_claimed
-            && self.terminal(archon)?.is_none_or(|terminal| takes_a_wake(&self.machine.current().herdr, &terminal));
-        Ok(if is_resting { ArchonActivity::Resting } else { ArchonActivity::Occupied })
+        let herdr = &self.machine.current().herdr;
+        activity_in(&self.store, herdr, archon, herdr.live_archon_terminal(archon)?.as_ref())
     }
 
     fn close_terminal(&self, archon: &str) -> Result<ArchonActivity> {
-        let activity = self.activity(archon)?;
-        if activity == ArchonActivity::Resting
-            && let Some(terminal) = self.terminal(archon)?
-        {
-            self.machine.current().herdr.kill_and_remove(&terminal.address)?;
-        }
-        Ok(activity)
+        close_terminal_at_rest(&self.store, &self.machine.current().herdr, archon)
     }
 }
 

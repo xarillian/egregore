@@ -1,6 +1,8 @@
 //! Decodes how much of its allowance a harness says is used, and what a session cost. Each decoder skips a limit that is absent, null, or
 //! malformed, so that a harness release that changes one limit leaves the others.
 
+use std::str::FromStr;
+
 use egregore_contracts::time::parse_rfc3339_epoch_secs;
 use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
 use serde_json::Value;
@@ -15,7 +17,7 @@ const CLAUDE_WINDOWS: [(&str, LimitWindow); 3] =
 pub fn claude_status_line_limits(payload: &Value) -> Vec<AllowanceLimit> {
     let limit = |(name, window)| {
         let limit = payload.get("rate_limits")?.get(name)?;
-        let used_percent = percent(limit.get("used_percentage")?.as_f64()?)?;
+        let used_percent = rounded(limit.get("used_percentage")?.as_f64()?)?;
         let resets_at = limit.get("resets_at").and_then(Value::as_u64);
         Some(AllowanceLimit { window, group: None, used_percent, resets_at })
     };
@@ -27,7 +29,7 @@ pub fn claude_status_line_limits(payload: &Value) -> Vec<AllowanceLimit> {
 #[must_use]
 pub fn claude_status_line_cost(payload: &Value) -> Option<u64> {
     let usd = payload.pointer("/cost/total_cost_usd")?.as_f64()?;
-    (usd >= 0.0).then(|| format!("{:.0}", usd.abs() * 1_000_000.0).parse().ok()).flatten()
+    rounded(usd * 1_000_000.0)
 }
 
 /// Returns the limits in `reply`, what `agy usage --json` prints. Each group of models has limits of its own.
@@ -50,15 +52,15 @@ fn antigravity_group_limits(group: &Value) -> impl Iterator<Item = AllowanceLimi
         Some(AllowanceLimit {
             window,
             group: name.map(str::to_owned),
-            used_percent: percent((1.0 - remaining) * 100.0)?,
+            used_percent: rounded((1.0 - remaining) * 100.0)?,
             resets_at: bucket.get("reset_time").and_then(Value::as_str).and_then(parse_rfc3339_epoch_secs),
         })
     })
 }
 
-/// Rounds `used` to a whole percentage, or returns `None` when it is negative or not a number.
-fn percent(used: f64) -> Option<u32> {
-    (used >= 0.0).then(|| format!("{:.0}", used.abs()).parse().ok()).flatten()
+/// Rounds `value` to a whole number, or returns `None` when it is negative, not a number, or too large for `T`.
+fn rounded<T: FromStr>(value: f64) -> Option<T> {
+    (value >= 0.0).then(|| format!("{:.0}", value.abs()).parse().ok()).flatten()
 }
 
 #[cfg(test)]

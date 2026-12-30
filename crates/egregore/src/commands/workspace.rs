@@ -53,10 +53,10 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
     let scope = ProjectScope::StartedIn(env::current_dir()?);
     // Check before anything starts, so a refusal reaches the operator as plain text.
     load_runnable_projects(&daemon_cfg, &scope)?;
-    let here = env::var("HC_TERMINAL_ID").ok().filter(|id| !id.is_empty());
+    let here = launcher.own_terminal();
     let terminals = launcher.list_terminals()?;
     let running =
-        terminals.iter().find(|terminal| is_daemon_terminal(terminal) && Some(&terminal.address) != here.as_ref());
+        terminals.iter().find(|terminal| is_daemon_terminal(terminal) && Some(terminal.address.as_str()) != here);
     let link = WindowLink::open()?;
     let opens_window = link.is_none() && has_desktop(|name| env::var(name).ok());
     let window = if opens_window { Window::installed() } else { None };
@@ -74,9 +74,9 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
     let Some(here) = here else {
         return start_in_herdr(&launcher, config_path, ledger_path);
     };
-    launcher.label_daemon(&here, DaemonLabel::Set)?;
+    launcher.label_daemon(here, DaemonLabel::Set)?;
     let ran = run_interface(config_path, &scope, ledger_path, link);
-    warn_on_failure("clear this terminal's daemon label", launcher.label_daemon(&here, DaemonLabel::Clear))?;
+    warn_on_failure("clear this terminal's daemon label", launcher.label_daemon(here, DaemonLabel::Clear))?;
     ran
 }
 

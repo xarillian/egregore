@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use serde_json::{Map, Value, json};
 
 use egregore_contracts::error::{Error, Result};
-use egregore_harness_core::environment::Compaction;
+use egregore_harness_core::environment::CompactAt;
 use egregore_harness_core::{HarnessKind, HookEvent};
 
 use super::Word;
@@ -131,7 +131,7 @@ impl EgregoreHooks {
 
     /// Returns the pi flags that load the extension written at [`PI_EXTENSION_ENTRY`] and tell it which binary to run,
     /// which hooks, and where to compact.
-    pub(super) fn pi_flags(&self, Compaction::At(limit): Compaction) -> Vec<Word> {
+    pub(super) fn pi_flags(&self, CompactAt(limit): CompactAt) -> Vec<Word> {
         let events: Vec<_> =
             LAUNCH_EVENTS.into_iter().filter(|event| self.events.contains(event)).map(HookEvent::name).collect();
         vec![
@@ -191,7 +191,7 @@ mod tests {
     use serde_json::{Map, Value, json};
 
     use egregore_harness_core::HookEvent;
-    use egregore_harness_core::environment::Compaction;
+    use egregore_harness_core::environment::CompactAt;
 
     use super::{ANTIGRAVITY_HOOK_NAME, EgregoreHooks};
 
@@ -325,7 +325,7 @@ mod tests {
     fn pi_is_told_to_run_every_requested_hook_event() {
         // Setup
         let hooks_flag = |events: &[HookEvent]| {
-            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags(Compaction::At(400_000));
+            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags(CompactAt(400_000));
             flags
                 .into_iter()
                 .map(|word| word.resolve(std::path::Path::new("/env")))
@@ -346,7 +346,7 @@ mod tests {
         let hooks = EgregoreHooks::at("/bin/egregore", SECRETS_AND_FILTER);
 
         // Execute
-        let words = hooks.pi_flags(Compaction::At(250_000));
+        let words = hooks.pi_flags(CompactAt(250_000));
 
         // Assert
         let flags: Vec<String> = words.into_iter().map(|word| word.resolve(std::path::Path::new("/env"))).collect();
