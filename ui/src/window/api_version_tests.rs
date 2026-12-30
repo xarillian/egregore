@@ -95,6 +95,9 @@ fn running_mod_becomes_unsupported(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     let save = |cx: &mut gpui::VisualTestContext, code: &str, version: u32| {
         write_versioned_mod("probe", code, Some(version));
+        if code == "broken" {
+            std::fs::write(crate::mods::app_dir().join("mods/probe/main.js"), "export default class {").unwrap();
+        }
         view.update_in(cx, |this, window, cx| {
             this.files_changed(vec!["mods/probe/mod.json".into(), "mods/probe/main.js".into()], window, cx);
         });
@@ -104,15 +107,44 @@ fn running_mod_becomes_unsupported(cx: &mut gpui::TestAppContext) {
     };
 
     // Execute
+    let (broken_runs, broken_code, broken_errors) = save(cx, "broken", 1);
     let unsupported = save(cx, "second", 2);
     let saved_again = save(cx, "third version", 2);
     let corrected = save(cx, "corrected", 1);
 
     // Assert
     let first_still_runs = (true, Some("first".into()), vec![format!("mod probe: {UNSUPPORTED}")]);
+    assert_eq!((broken_runs, broken_code, broken_errors.len()), (true, Some("first".into()), 1));
     assert_eq!(unsupported, first_still_runs);
     assert_eq!(saved_again, first_still_runs);
     assert_eq!(corrected, (true, Some("corrected".into()), Vec::new()));
+}
+
+#[test]
+fn a_page_opened_by_name_is_the_one_that_the_window_supports() {
+    in_own_process("page_open_skips_unsupported");
+}
+
+#[gpui::test]
+fn page_open_skips_unsupported(cx: &mut gpui::TestAppContext) {
+    if !running_alone("page_open_skips_unsupported") {
+        return;
+    }
+    // Setup
+    let folder = crate::mods::app_dir().join("mods/better-notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let manifest = r#"{"place":"none","api_version":2,"page":{"name":"Notes","icon":"i.svg","order":1}}"#;
+    std::fs::write(folder.join("mod.json"), manifest).unwrap();
+    std::fs::write(folder.join("main.js"), version_probe("better", "first")).unwrap();
+    let (view, cx) = open_with_notes(cx, tab_block());
+
+    // Execute
+    let opened = script(&view, cx, "page.open", serde_json::json!({ "name": "Notes" }));
+    cx.run_until_parked();
+
+    // Assert
+    let pane = opened["pane"].as_str().unwrap();
+    view.update(cx, |this, _| assert_eq!(this.copies[pane].inst.name, "notes"));
 }
 
 #[test]

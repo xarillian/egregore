@@ -3469,7 +3469,7 @@ impl AppWindow {
     }
 
     /// Shows the page called `name`, of mod `owner` when two pages share the
-    /// name: the pane of this computer that already shows it, else a new tab
+    /// name, else of a mod that the window supports: the pane of this computer that already shows it, else a new tab
     /// called `title` in a space of this computer. An open page takes `props`
     /// and `title` when the props differ from its own, and keeps both without `props`.
     fn open_page(
@@ -3481,7 +3481,8 @@ impl AppWindow {
     ) -> Result<Value, String> {
         let id = mods::pages(&self.folders)
             .into_iter()
-            .find(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
+            .filter(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
+            .min_by_key(|(id, _)| self.unsupported(id).is_some())
             .map(|(id, _)| id.to_owned())
             .ok_or_else(|| format!("no page {name:?}"))?;
         if let Some((space, tab, pane)) = self.pane_showing_page(&id) {
@@ -5698,6 +5699,8 @@ impl AppWindow {
             .copies
             .iter()
             .filter(|(_, c)| c.error.is_some() && (edited.contains(&c.inst.name) || added))
+            // A load would fail and end the version that still runs.
+            .filter(|(_, c)| c.root.is_none() || self.unsupported(&c.inst.name).is_none())
             .map(|(s, _)| s.clone())
             .collect();
         for slot in &retry {
