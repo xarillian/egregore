@@ -52,7 +52,7 @@ fn changes(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<serde_json::Value> {
         .iter()
         .filter_map(|asked| match asked.split_once(' ')? {
             ("hold", action) => Some(serde_json::from_str(action).unwrap()),
-            ("undo" | "send_again" | "change_polling" | "undo_polling", _) => Some(serde_json::json!(asked)),
+            ("undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "engage", _) => Some(serde_json::json!(asked)),
             _ => None,
         })
         .collect()
@@ -122,6 +122,47 @@ fn mod_changes_board(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_pin_is_added_and_removed_and_each_engagement_names_its_thread_and_the_current_time() {
+    with_a_runtime_dir("mod_pins_and_engages");
+}
+
+#[gpui::test]
+fn mod_pins_and_engages(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_pins_and_engages") {
+        return;
+    }
+    // Setup: a resolved thread is not in the feed.
+    let daemon = daemon_with(&[("thr-1", "Add a dependency?"), ("thr-2", "Done")]);
+    daemon.answers().thread("thr-2").answer("go");
+    let started = crate::model::now_ms() / 1000;
+
+    // Execute
+    let (_view, cx) = open_action_probe(
+        cx,
+        json!([
+            ["react", { "thread": "thr-1" }, "pin"],
+            ["removeReaction", "thr-1", "pin"],
+            ["recordEngagement", [
+                { "thread": "thr-1", "kind": "thread_opened" }, { "thread": "thr-2", "kind": "reply_sent" },
+            ]],
+            ["recordEngagement", [{ "thread": "thr-1", "kind": "stared_at" }]],
+        ]),
+    );
+    let acted = acted(cx, 4);
+
+    // Assert
+    assert_eq!(acted[1..3], [json!({ "value": null }), json!({ "value": null })]);
+    assert!(acted[3]["error"].as_str().unwrap().contains("stared_at"), "{acted:?}");
+    assert_eq!(
+        changes(&daemon)[1..],
+        ["remove_reaction thr-1 Pin", "engage thr-1 ThreadOpened", "engage thr-2 ReplySent"]
+    );
+    let (engaged_at, ended) = (daemon.answers().engaged_at.clone(), crate::model::now_ms() / 1000);
+    assert!(engaged_at.iter().all(|at| (started..=ended).contains(at)), "{started} {engaged_at:?} {ended}");
+}
+
+#[test]
 fn a_change_the_daemon_does_not_take_rejects_with_the_reason() {
     with_a_runtime_dir("mod_change_refused");
 }
@@ -178,12 +219,14 @@ fn mod_changes_no_daemon(cx: &mut gpui::TestAppContext) {
             ["react", { "message": "msg-1" }, "upvote"],
             ["undo", "1"],
             ["sendAgain", "1"],
+            ["removeReaction", "thr-1", "pin"],
+            ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
             ["setDaemon", "paused"],
             ["undo", "daemon-1"],
         ]),
     );
 
-    let acted = acted(cx, 7);
+    let acted = acted(cx, 9);
     let waiting = until(cx, "waiting", "/error", json!(NOT_RUNNING));
 
     for acted in &acted {
@@ -207,8 +250,13 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
     let layout = json!({ "id": "main", "type": "block", "content": { "tab": "active" } });
     let (view, cx) = open_window(cx, "action-probe", ACTION_PROBE, layout);
 
-    show_a_pane_on_another_machine(&view, cx, "action-probe", json!({ "calls": [["reply", "thr-1", "Yes"], ["setDaemon", "stopped"]] }));
-    let acted = acted(cx, 2);
+    show_a_pane_on_another_machine(&view, cx, "action-probe", json!({ "calls": [
+        ["reply", "thr-1", "Yes"],
+        ["removeReaction", "thr-1", "pin"],
+        ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
+        ["setDaemon", "stopped"],
+    ] }));
+    let acted = acted(cx, 4);
 
     let away = "This space is on far, and the daemon can only be reached there.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
@@ -222,7 +270,7 @@ fn the_undo_bar_stays_inside_the_window_and_its_button_takes_the_answer_back() {
 
 #[gpui::test]
 fn undo_bar_takes_back(cx: &mut gpui::TestAppContext) {
-    use egregore_client::{HeldAction, HeldState};
+    use egregore_client::HeldAction;
     use gpui::{point, px};
     use serde_json::json;
     if !running_alone("undo_bar_takes_back") {
@@ -232,7 +280,7 @@ fn undo_bar_takes_back(cx: &mut gpui::TestAppContext) {
     let daemon = daemon_with(&[("thr-1", &"Add a dependency? ".repeat(20))]);
     let approve = r#"{"kind":"verdict","attachment_id":"att-1","verdict":"approve","choice":null,"note":""}"#;
     let action = HeldAction::from_json(approve).unwrap();
-    daemon.answers().held.push(crate::daemon::fake::FakeHeld { id: 1, action, state: HeldState::Waiting, reason: String::new() });
+    daemon.answers().held.push(crate::daemon::fake::FakeHeld::waiting(1, action));
     let layout = json!({ "id": "root", "type": "row", "titlebar": "none",
         "children": [ { "id": "main", "type": "block", "content": { "mod": "blank" } } ],
         "floating": [ { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "frame": "none" } ] });
@@ -256,6 +304,222 @@ fn undo_bar_takes_back(cx: &mut gpui::TestAppContext) {
     assert_eq!(changes(&daemon), [json!("undo 1")]);
     // 12 px in from the bottom, and no wider than the window less 12 px on each side.
     assert_eq!((x, width, y + height), (12., 800. - 24., 500. - 12.));
+}
+
+#[test]
+fn the_undo_bar_stands_clear_of_what_a_shown_pane_keeps_free() {
+    with_a_runtime_dir("undo_bar_clearance");
+}
+
+#[gpui::test]
+fn undo_bar_clearance(cx: &mut gpui::TestAppContext) {
+    use egregore_client::HeldAction;
+    use gpui::{Bounds, Pixels, point, px, size};
+    use serde_json::json;
+    if !running_alone("undo_bar_clearance") {
+        return;
+    }
+    // Setup: a sidebar beside the tab, so that the pane is not the whole window. A copy outside a pane keeps nothing free.
+    let daemon = daemon_with(&[("thr-1", "Forks?")]);
+    let approve = r#"{"kind":"verdict","attachment_id":"att-1","verdict":"approve","choice":null,"note":""}"#;
+    daemon.answers().held.push(crate::daemon::fake::FakeHeld::waiting(1, HeldAction::from_json(approve).unwrap()));
+    let clearing = r#"
+        import { View, div } from "gpui-kit";
+        import { setFloatClearance } from "egregore";
+        export default class Clearing extends View {
+          init() { setFloatClearance({ right: 200, bottom: 60 }); }
+          render() { return div(); }
+        }"#;
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none",
+        "children": [
+            { "id": "side", "type": "block", "size": { "px": 100 }, "content": { "mod": "clearing" } },
+            { "id": "main", "type": "block", "content": { "tab": "active" } },
+        ],
+        "floating": [ { "id": "undo", "content": { "mod": "undo" }, "edge": "bottom", "frame": "none" } ] });
+    let (view, cx) = open_window(cx, "clearing", clearing, layout);
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    view.update_in(cx, |this, window, cx| {
+        this.model.add_space("s1", "one", "", super::Tab::new("a", "a", "pa", "t1"));
+        this.sync(window, cx);
+    });
+    let drawn = view.update(cx, |this, _| this.bounds.clone());
+    let bar = || drawn.borrow().get("float:undo").copied().filter(|bar| bar.size.height == px(62.));
+    let place = |bar: Bounds<Pixels>| point(f32::from(bar.center().x), f32::from(bar.bottom()));
+    let bar_at = |cx: &mut gpui::VisualTestContext, x: f32, bottom: f32| {
+        wait_for(cx, &format!("the bar at {x}, {bottom}"), || bar().filter(|bar| place(*bar) == point(x, bottom)))
+    };
+
+    // Execute and Assert: over the whole window without the pane.
+    bar_at(cx, 500., 588.);
+    view.update_in(cx, |this, window, cx| {
+        let content = super::Content::Mod { name: "clearing".into(), props: json!({}) };
+        this.model.add_space("s2", "two", "", super::Tab::with_pane("b", "", super::Node::block("pb", content)));
+        this.sync(window, cx);
+    });
+    bar_at(cx, 450., 528.);
+    cx.simulate_resize(size(px(900.), px(500.)));
+    bar_at(cx, 400., 428.);
+    script(&view, cx, "space.select", json!({ "id": "s1" }));
+    bar_at(cx, 450., 488.);
+}
+
+/// With the prop `box`, draws a small box to float. Without it, gives `setFloatClearance` each command it gets, as JSON.
+const CLEARANCE_PROBE: &str = r#"
+    import { View, div } from "gpui-kit";
+    import { setFloatClearance } from "egregore";
+    import { nextCommand, props, setShared } from "herdr";
+    export default class Probe extends View {
+      init(_props, cx) {
+        if (!props()?.box) cx.spawn(async () => {
+          for (;;) {
+            const clearance = JSON.parse(await nextCommand());
+            try { setFloatClearance(clearance); } catch (error) { setShared("refused", error.message); }
+          }
+        });
+      }
+      render() { return props()?.box ? div().w(40).h(20) : div(); }
+    }"#;
+
+/// Opens a window of 1000 x 600 px with a sidebar of 100 px. Beside it stand a pane that takes clearances, and over the
+/// pane the floats `low` and `framed` at the bottom and `high` at the top.
+fn open_clearance_probe(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<super::AppWindow>, &mut gpui::VisualTestContext) {
+    use serde_json::json;
+    let drawn_box = json!({ "mod": "clearance-probe", "props": { "box": true } });
+    let float = |id: &str, edge: &str, frame: &str| {
+        json!({ "id": id, "content": drawn_box, "edge": edge, "frame": frame })
+    };
+    let floats = [float("low", "bottom", "none"), float("framed", "bottom", "drawn"), float("high", "top", "none")];
+    let layout = json!({ "id": "root", "type": "row", "titlebar": "none", "children": [
+        { "id": "side", "type": "block", "size": { "px": 100 }, "content": drawn_box },
+        { "id": "work", "type": "row", "floating": floats, "children": [
+            { "id": "main", "type": "block", "content": { "tab": "active" } },
+        ] },
+    ] });
+    let (view, cx) = open_window(cx, "clearance-probe", CLEARANCE_PROBE, layout);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));
+    view.update_in(cx, |this, window, cx| {
+        let content = super::Content::Mod { name: "clearance-probe".into(), props: json!({}) };
+        this.model.add_space("s1", "one", "", super::Tab::with_pane("a", "", super::Node::block("pa", content)));
+        this.sync(window, cx);
+    });
+    let drawn = view.update(cx, |this, _| this.bounds.clone());
+    wait_for(cx, "the floats", || {
+        ["low", "framed", "high"].iter().all(|id| drawn.borrow().contains_key(&format!("float:{id}"))).then_some(())
+    });
+    draw_until_still(cx);
+    (view, cx)
+}
+
+/// Draws the frames that the window asks for, and fails if it keeps asking while nothing moves.
+fn draw_until_still(cx: &mut gpui::VisualTestContext) {
+    for _ in 0..20 {
+        cx.run_until_parked();
+        if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            return;
+        }
+    }
+    panic!("the window keeps asking for frames");
+}
+
+/// Has the pane give `setFloatClearance` this value, and returns why it was refused, if it was.
+fn set_clearance(cx: &mut gpui::VisualTestContext, clearance: serde_json::Value) -> Option<serde_json::Value> {
+    crate::mods::set_shared("refused".into(), serde_json::Value::Null);
+    assert!(crate::mods::send_command("clearance-probe", &clearance.to_string()));
+    draw_until_still(cx);
+    crate::mods::shared("refused").filter(|refused| !refused.is_null())
+}
+
+/// Returns the center, top, and bottom of a float, in px.
+fn float_place(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str) -> [f32; 3] {
+    let bounds = view.update(cx, |this, _| this.bounds.borrow()[&format!("float:{id}")]);
+    [bounds.center().x, bounds.top(), bounds.bottom()].map(f32::from)
+}
+
+#[test]
+fn a_clearance_moves_only_the_frameless_floats_at_the_bottom_and_a_negative_one_is_refused() {
+    in_own_process("clearance_moves_floats");
+}
+
+#[gpui::test]
+fn clearance_moves_floats(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("clearance_moves_floats") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_clearance_probe(cx);
+    let others = ["framed", "high"].map(|id| float_place(&view, cx, id));
+    let whole = float_place(&view, cx, "low");
+
+    // Execute
+    let taken = set_clearance(cx, json!({ "right": 200, "bottom": 60 }));
+    let cleared = float_place(&view, cx, "low");
+    let others_after = ["framed", "high"].map(|id| float_place(&view, cx, id));
+    let refused = [(-1, 0), (0, -1)].map(|(right, bottom)| {
+        set_clearance(cx, json!({ "right": right, "bottom": bottom })).is_some()
+    });
+    let after_refusals = float_place(&view, cx, "low");
+    let none_kept_free = set_clearance(cx, json!({ "right": 0, "bottom": 0 }));
+
+    // Assert
+    assert_eq!((taken, none_kept_free, refused), (None, None, [true, true]));
+    assert_eq!((whole, cleared), ([550., 568., 588.], [450., 508., 528.]));
+    assert_eq!((others_after, after_refusals), (others, cleared));
+    assert_eq!(float_place(&view, cx, "low"), whole);
+}
+
+#[test]
+fn a_float_follows_its_pane_after_a_resize_and_then_the_window_stops_drawing() {
+    in_own_process("float_follows_resized_pane");
+}
+
+#[gpui::test]
+fn float_follows_resized_pane(cx: &mut gpui::TestAppContext) {
+    if !running_alone("float_follows_resized_pane") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_clearance_probe(cx);
+    set_clearance(cx, serde_json::json!({ "right": 200, "bottom": 60 }));
+
+    // Execute
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(500.)));
+    draw_until_still(cx);
+
+    // Assert
+    assert_eq!(float_place(&view, cx, "low"), [400., 408., 428.]);
+}
+
+#[test]
+fn a_pane_keeps_its_clearance_when_another_mod_is_saved() {
+    in_own_process("clearance_outlasts_a_save");
+}
+
+#[gpui::test]
+fn clearance_outlasts_a_save(cx: &mut gpui::TestAppContext) {
+    if !running_alone("clearance_outlasts_a_save") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_clearance_probe(cx);
+    set_clearance(cx, serde_json::json!({ "right": 200, "bottom": 60 }));
+    let before = float_place(&view, cx, "low");
+    let other = crate::mods::app_dir().join("mods/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("mod.json"), r#"{ "place": "none" }"#).unwrap();
+    std::fs::write(other.join("main.js"), fixed_size_mod(10, 10)).unwrap();
+
+    // Execute
+    view.update_in(cx, |this, window, cx| {
+        this.files_changed(vec!["mods/other/main.js".into()], window, cx);
+        cx.notify();
+    });
+    draw_until_still(cx);
+
+    // Assert
+    assert_eq!((before[0], float_place(&view, cx, "low")), (450., before));
 }
 
 #[test]
@@ -314,11 +578,13 @@ fn check_change_rejected(cx: &mut gpui::TestAppContext) {
             ["react", { "thread": "thr-1" }, "dismiss"],
             ["undo", "1"],
             ["sendAgain", "1"],
+            ["removeReaction", "thr-1", "pin"],
+            ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
             ["setDaemon", "paused"],
             ["undo", "daemon-1"],
         ]),
     );
-    let acted = acted(cx, 7);
+    let acted = acted(cx, 9);
 
     // Assert
     for acted in &acted {

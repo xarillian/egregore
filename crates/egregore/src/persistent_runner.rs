@@ -1063,6 +1063,11 @@ mod tests {
     };
     use crate::divining_adapter::DiviningSpecStore;
 
+    fn merged(number: u64) -> ClosedObservation {
+        let (title, url) = (format!("Title of {number}"), format!("https://github.com/owner/app/pull/{number}"));
+        ClosedObservation { number, ending: PullRequestEnding::Merged, title, url, ended_at: 100 }
+    }
+
     #[test]
     fn ingest_board_events_enqueues_new_replies_and_reconciles_when_agent_replies() {
         // Setup
@@ -1252,16 +1257,7 @@ priority = "waking"
                 )
                 .expect("historical open"),
         );
-        drop(
-            ledger
-                .observe_pull_requests(
-                    &app,
-                    &[],
-                    &[ClosedObservation { number: 1, ending: PullRequestEnding::Merged }],
-                    110,
-                )
-                .expect("historical merge"),
-        );
+        drop(ledger.observe_pull_requests(&app, &[], &[merged(1)], 110).expect("historical merge"));
 
         // Execute: first call anchors at tail and replays nothing.
         let initial = ingest_factory_events(&swarm_store, &ledger, &cfg, 120).expect("initial");
@@ -1301,26 +1297,8 @@ priority = "waking"
                 )
                 .expect("open 3"),
         );
-        drop(
-            ledger
-                .observe_pull_requests(
-                    &app,
-                    &[],
-                    &[ClosedObservation { number: 2, ending: PullRequestEnding::Merged }],
-                    210,
-                )
-                .expect("merge 2"),
-        );
-        drop(
-            ledger
-                .observe_pull_requests(
-                    &other,
-                    &[],
-                    &[ClosedObservation { number: 3, ending: PullRequestEnding::Merged }],
-                    215,
-                )
-                .expect("merge 3"),
-        );
+        drop(ledger.observe_pull_requests(&app, &[], &[merged(2)], 210).expect("merge 2"));
+        drop(ledger.observe_pull_requests(&other, &[], &[merged(3)], 215).expect("merge 3"));
 
         let after_merge = ingest_factory_events(&swarm_store, &ledger, &cfg, 220).expect("after merge");
         let after_noop = ingest_factory_events(&swarm_store, &ledger, &cfg, 230).expect("after noop");

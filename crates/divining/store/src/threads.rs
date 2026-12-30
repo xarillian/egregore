@@ -418,6 +418,43 @@ impl DiviningStore {
         insert_reaction(&self.conn, target, actor_id, kind, created_at).map(drop)
     }
 
+    /// Takes every `kind` reaction off the thread, whoever added it, because the ranking reads a reaction of any actor.
+    /// Also forgets what [`Self::undo_held`] could take back of them. Succeeds when the thread has no such reaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn remove_reaction(&self, thread_id: &ThreadId, kind: ReactionKind) -> Result<()> {
+        let tx = write_transaction(&self.conn)?;
+        let removed = params![thread_id.as_str(), kind.as_str()];
+        tx.execute(
+            "DELETE FROM held_answers WHERE reaction_id IN
+             (SELECT id FROM reactions WHERE target_kind = 'thread' AND thread_id = ?1 AND kind = ?2)",
+            removed,
+        )
+        .db()?;
+        tx.execute("DELETE FROM reactions WHERE target_kind = 'thread' AND thread_id = ?1 AND kind = ?2", removed)
+            .db()?;
+        tx.commit().db()
+    }
+
+    /// Returns when each dismissed thread was last dismissed.
+    fn dismissal_times(&self) -> Result<BTreeMap<ThreadId, u64>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT thread_id, MAX(created_at) FROM reactions
+                 WHERE target_kind = 'thread' AND kind = ?1 GROUP BY thread_id",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map([ReactionKind::Dismiss.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        rows.into_iter().map(|(thread, at)| Ok((ThreadId::parse(&thread)?, to_u64(at, "created_at")?))).collect()
+    }
+
     /// Loads [`ThreadSnapshot`] values suitable for passing directly into `egregore_divining_rank::rank`.
     ///
     /// # Errors
@@ -431,7 +468,7 @@ impl DiviningStore {
     ) -> Result<Vec<ThreadSnapshot>> {
         let summaries = self.list_threads(board_id, filter)?;
         let pinned = self.thread_ids_with_reaction(ReactionKind::Pin)?;
-        let dismissed = self.thread_ids_with_reaction(ReactionKind::Dismiss)?;
+        let dismissals = self.dismissal_times()?;
         let snoozed = self.thread_ids_with_reaction(ReactionKind::Snooze)?;
         let recent_replies = self.recent_reply_counts(recent_since_epoch_secs)?;
         let snapshots = summaries.into_iter().map(|summary| {
@@ -440,7 +477,7 @@ impl DiviningStore {
                 || summary.title.contains("@operator");
             ThreadSnapshot {
                 pinned: FlagState::from(pinned.contains(&summary.id)),
-                dismissed: FlagState::from(dismissed.contains(&summary.id)),
+                dismissed_at: dismissals.get(&summary.id).copied(),
                 snoozed: FlagState::from(snoozed.contains(&summary.id)),
                 unresolved_mention: FlagState::from(has_mention),
                 recent_reply_count: recent_replies.get(&summary.id).copied().unwrap_or(0),

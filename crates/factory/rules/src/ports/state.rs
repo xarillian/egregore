@@ -67,10 +67,13 @@ pub struct PullRequestObservation {
 }
 
 /// A pull request that closed since the last pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedObservation {
     pub number: u64,
     pub ending: PullRequestEnding,
+    pub title: String,
+    pub url: String,
+    pub ended_at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

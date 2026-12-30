@@ -29,7 +29,7 @@ pub const SNAG: Template = Template {
         Placeholder { name: "summary", meaning: "What the reporting agent observed" },
         Placeholder { name: "hypothesis", meaning: "The suspected cause, marked as not verified" },
         Placeholder { name: "kind", meaning: "`repair` or `improvement`" },
-        Placeholder { name: "repo", meaning: "The repository the snag was seen in" },
+        Placeholder { name: "repo", meaning: "The project that the snag is about" },
         Placeholder { name: "model", meaning: "The model of the reporting agent" },
         Placeholder { name: "occurrences", meaning: "How many times the ledger recorded the snag" },
         Placeholder { name: "fingerprint", meaning: "The ID that the ledger groups repeats of the snag by" },

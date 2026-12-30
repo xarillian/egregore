@@ -4,9 +4,9 @@ tags: [egregore/ledger]
 ---
 # Self-repair loops
 
-Coding agents record snags with `egregore snag`. Each snag carries a `fingerprint`, `kind` (`repair` or `improvement`), `repo`, `model`, `summary`, and optional `hypothesis`. The fingerprint is a hash of the kind, the repository, and the whitespace-normalized summary, so repeat reports increment one record.
+Coding agents record snags with `egregore snag`. Each snag carries a `fingerprint`, `kind` (`repair` or `improvement`), `repo`, `model`, `summary`, and optional `hypothesis`. `repo` is the project that the snag is about, which `--project` names when it is not the one the agent works in. A snag that an agent sends through its socket also carries the agent's name as `reporter`. The fingerprint is a hash of the kind, the repository, and the whitespace-normalized summary, so repeat reports increment one record.
 
-The first report of a fingerprint files an issue on the project's snag target, unless the target is `ledger` or the report passes `--no-issue`. A `repair` snag becomes a `[self-repair]` `Bug`, and an `improvement` snag becomes a `[self-improvement]` `Enhancement`. Both carry a `snag:<kind>` label and a [[#Priority|priority]]. The issue's body comes from the `snag` [[Templates|template]]. The one that egregore ships labels the summary as the reporting agent's observation and the hypothesis as its unverified inference, and it has no acceptance criteria.
+The first report of a fingerprint files an issue on the snag target of the project that the snag is about, unless the target is `ledger` or the report passes `--no-issue`. A `repair` snag becomes a `[self-repair]` `Bug`, and an `improvement` snag becomes a `[self-improvement]` `Enhancement`. Both carry a `snag:<kind>` label and a [[#Priority|priority]]. The issue's body comes from the `snag` [[Templates|template]]. The one that egregore ships labels the summary as the reporting agent's observation and the hypothesis as its unverified inference, and it has no acceptance criteria.
 
 A new snag issue is not queued for triage. Where it starts depends on the tracker:
 

@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS snags (
     hypothesis TEXT,
     occurrences INTEGER NOT NULL DEFAULT 1,
     github_issue_number INTEGER,
+    reporter TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
@@ -207,6 +208,9 @@ CREATE TABLE IF NOT EXISTS pull_requests (
     review TEXT,
     state TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    title TEXT,
+    url TEXT,
+    merged_at TEXT,
     PRIMARY KEY (repo, number)
 );
 
@@ -305,6 +309,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "daemon_state", "stopped", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "daemon_actions", "detail", "TEXT")?;
+    ensure_column(conn, "snags", "reporter", "TEXT")?;
     drop_retired_ram_tables(conn)?;
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 2, 0)",
@@ -327,6 +332,9 @@ fn add_state_tables(conn: &Connection) -> Result<()> {
         tx.execute_batch("DROP TABLE IF EXISTS waits;").db()?;
     }
     tx.execute_batch(STATE_SQL).db()?;
+    for column in ["title", "url", "merged_at"] {
+        ensure_column(&tx, "pull_requests", column, "TEXT")?;
+    }
     if has_legacy_runs {
         tx.execute_batch(COPY_LEGACY_RUNS_SQL).db()?;
     }

@@ -1,6 +1,6 @@
 //! What mods read of the daemon, with `daemon()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`, `workItem(id)`,
-//! `graph(project)`, and `usage()`, and what they have it do, with `reply`, `answer`, `react`, `undo`, `sendAgain`, and
-//! `setDaemon`.
+//! `graph(project)`, `mergedPullRequests(count)`, and `usage()`, and what they have it do, with `reply`, `answer`,
+//! `react`, `removeReaction`, `undo`, `sendAgain`, `recordEngagement`, and `setDaemon`.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
@@ -26,8 +26,10 @@ pub(crate) enum Act {
     Reply { thread: String, body: String, parent: Option<String> },
     Answer { attachment: String, answer: Value },
     React { target: Value, reaction: String },
+    RemoveReaction { thread: String, reaction: String },
     Undo { id: String },
     SendAgain { id: String },
+    RecordEngagement { events: Value },
     SetDaemon { state: String },
 }
 
@@ -55,10 +57,20 @@ pub(crate) enum Key {
     WorkItem(String),
     /// The dependency graph of this project.
     Graph(String),
+    /// This many of the newest merged pull requests.
+    Merged(u32),
     Usage,
 }
 
 impl Key {
+    /// Returns how many merged pull requests the key wants, or `None` for another key.
+    fn merged_count(&self) -> Option<u32> {
+        match self {
+            Self::Merged(count) => Some(*count),
+            _ => None,
+        }
+    }
+
     /// Returns the name of the mod function.
     pub(crate) fn function(&self) -> &'static str {
         match self {
@@ -69,6 +81,7 @@ impl Key {
             Self::Work => "work",
             Self::WorkItem(_) => "workItem",
             Self::Graph(_) => "graph",
+            Self::Merged(_) => "mergedPullRequests",
             Self::Usage => "usage",
         }
     }
@@ -84,6 +97,7 @@ impl Key {
             Self::Work => Some("issues"),
             Self::WorkItem(_) => Some("item"),
             Self::Graph(_) => Some("graph"),
+            Self::Merged(_) => Some("pull_requests"),
             Self::Usage => Some("harnesses"),
         }
     }
@@ -92,7 +106,7 @@ impl Key {
     fn empty(&self) -> Value {
         match self {
             Self::State => json!({ "polling": null, "stopping": 0, "stopped": 0, "change": null }),
-            Self::Inbox | Self::Waiting | Self::Work | Self::Usage => json!([]),
+            Self::Inbox | Self::Waiting | Self::Work | Self::Merged(_) | Self::Usage => json!([]),
             Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,
         }
     }
