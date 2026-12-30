@@ -530,23 +530,14 @@ pub enum LaunchOutcome {
         terminal_address: String,
         tab: TabNaming,
     },
+    /// The harness said it is at a usage or rate limit.
     RateLimited {
         reason: String,
-        cause: RefusalCause,
     },
     /// The harness could not continue the session that the launch names. No terminal of the launch is left.
     NotResumed {
         reason: String,
     },
-}
-
-/// Why a launch counts as rate-limited, which starts a cooldown either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefusalCause {
-    /// The harness said it is at a usage or rate limit.
-    UsageLimit,
-    /// The terminal did not start working in time, for a reason egregore does not know.
-    StartTimeout,
 }
 
 /// How naming an agent's Herdr tab went at launch.
