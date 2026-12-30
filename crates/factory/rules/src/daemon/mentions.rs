@@ -66,6 +66,13 @@ impl MentionedWork {
         marker.name().to_owned()
     }
 
+    /// Returns whether the name stands for the same work in every project that has it. A Linear team can serve several
+    /// repositories, and its identifiers name one issue in all of them. Other trackers number the issues of each project
+    /// on their own.
+    const fn is_same_in_every_project(&self) -> bool {
+        matches!(self, Self::Issue(_, IssueId::Linear(_)))
+    }
+
     /// Returns whether the work is open in `project`, or `None` when its listing was not read.
     fn is_open(&self, project: &ProjectWorld) -> Option<bool> {
         match self {
@@ -246,7 +253,7 @@ fn has_notice(world: &WorldView<'_>, mention: &Mention, name: &str) -> bool {
 ///
 /// The project is the thread's own when it has the issue, open or closed. Else it is the first one where a live agent or
 /// an archon does that work or where the work is open, starting with the thread's project. With no such project, it is
-/// the first one.
+/// the first one. A Linear issue always takes the second rule, since the agent on it in another project does that same issue.
 fn resolve<'a>(world: &WorldView<'a>, mention: &Mention, name: &str) -> Option<(MentionedWork, Reception<'a>)> {
     let of_thread = thread_project(world.snapshot, mention).map(|project| &project.repo);
     let candidates = candidates(world.snapshot, mention, name);
@@ -254,7 +261,9 @@ fn resolve<'a>(world: &WorldView<'a>, mention: &Mention, name: &str) -> Option<(
         let reception = match taker(world, project, work) {
             Some(taken) => Some(taken),
             None if work.is_open(project)? => Some(Reception::Unheard(unheard_while_open(world, work))),
-            None if Some(&project.repo) == of_thread => looked_up_reception(world, project, work),
+            None if Some(&project.repo) == of_thread && !work.is_same_in_every_project() => {
+                looked_up_reception(world, project, work)
+            }
             None => None,
         };
         if let Some(reception) = reception {
@@ -765,6 +774,28 @@ mod tests {
         // Assert
         assert_eq!(taken, Some(("acme/other".to_owned(), "t-acme/other".to_owned())));
         assert_eq!(name, "issue-OPS-7");
+    }
+
+    #[test]
+    fn a_linear_issue_of_a_shared_team_reaches_its_agent_in_another_project_whatever_the_tracker_says_of_it() {
+        // Setup
+        let shared = |state: Option<MentionedIssue>, terminals: Vec<TerminalInfo>| {
+            let mut snapshot = world(terminals);
+            snapshot.projects.iter_mut().for_each(|project| project.tracker = TrackerKind::Linear);
+            let states = state.map(|state| BTreeMap::from([(IssueId::Linear("OPS-7".to_owned()), state)]));
+            snapshot.projects[0].mentioned_issues = states.map_or(Observed::Skipped, Observed::Fresh);
+            resolved(&snapshot, &mention("general", Some("acme/app#3")), "issue-OPS-7")
+        };
+        let states = [None, Some(MentionedIssue::Open), Some(MentionedIssue::Closed)];
+
+        // Execute
+        let with_agent = states.map(|state| shared(state, vec![agent("acme/other", "OPS-7")]));
+        let without_agent = states.map(|state| shared(state, Vec::new()));
+
+        // Assert
+        let in_project = |project: &str, reception: &str| Some((project.to_owned(), reception.to_owned()));
+        assert_eq!(with_agent, [(); 3].map(|()| in_project("acme/other", "t-acme/other")));
+        assert_eq!(without_agent, ["unread", "waits", "closed"].map(|reception| in_project("acme/app", reception)));
     }
 
     proptest! {
