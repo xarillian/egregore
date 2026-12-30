@@ -204,28 +204,64 @@ fn feedback_that_cannot_be_read_is_logged_and_read_again_on_the_next_pass() -> T
 }
 
 #[test]
-fn the_tracker_is_asked_again_an_hour_after_it_had_no_feedback_and_never_after_it_had_some() -> TestResult {
+fn the_tracker_is_asked_for_feedback_once_an_hour_and_its_last_answer_stands_when_it_fails() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
     factory.app.file(42, "Load the manifest");
     factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
     let published = Published::new("ask-feedback-again");
-    let reads_after = |times: [u64; 3]| -> TestResult<usize> {
-        for now in times {
-            factory.pass_with(now, &published.context())?;
-        }
-        Ok(factory.app.tracker.feedback_reads())
+    let answer = |answer| *lock(&factory.app.tracker.triage_feedback) = answer;
+    let sent_back =
+        |sent_back_at| Some(Ok(TriageFeedback { by: SentBackBy::IssueTriage, reasons: Vec::new(), sent_back_at }));
+    let after = |now| -> TestResult<(Vec<String>, usize)> {
+        factory.pass_with(now, &published.context())?;
+        let revisions = listed(&published)?.into_iter().map(|work| work.revision).collect();
+        Ok((revisions, factory.app.tracker.feedback_reads()))
     };
 
     // Execute
-    let without = reads_after([1_000, 1_060, 4_540])?;
-    let feedback = TriageFeedback { by: SentBackBy::IssueTriage, reasons: Vec::new(), sent_back_at: 4_550 };
-    *lock(&factory.app.tracker.triage_feedback) = Some(Ok(feedback));
-    let with = reads_after([4_600, 4_660, 9_000])?;
+    let without = after(1_000)?;
+    answer(sent_back(1_500));
+    let within_the_hour = after(4_599)?;
+    let first = after(4_600)?;
+    answer(sent_back(5_000));
+    let kept = after(8_199)?;
+    let judged_again = after(8_200)?;
+    answer(Some(Err("HTTP 502".to_owned())));
+    let failed = after(11_800)?;
 
     // Assert
-    assert_eq!((without, with), (1, 2));
-    assert_eq!(listed_ids(&published)?, ["issue:acme/app#42"]);
+    let revision = |at: &str| vec![at.to_owned()];
+    assert_eq!([without, within_the_hour], [(Vec::new(), 1), (Vec::new(), 1)]);
+    assert_eq!([first, kept], [(revision("1500"), 2), (revision("1500"), 2)]);
+    assert_eq!([judged_again, failed], [(revision("5000"), 3), (revision("5000"), 4)]);
+    Ok(())
+}
+
+#[test]
+fn the_newer_of_the_stored_verdict_and_the_comment_counts_where_triage_runs_in_ci() -> TestResult {
+    let newer = u64::MAX;
+    for (by, sent_back_at, reasons) in [
+        (SentBackBy::IssueTriage, 0, vec!["Stored"]),
+        (SentBackBy::IssueTriage, newer, vec!["Written"]),
+        (SentBackBy::SpecAgent, newer, vec![]),
+    ] {
+        // Setup
+        let factory = Factory::new("", "")?;
+        factory.app.file(42, "Load the manifest");
+        factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
+        judge(&factory, 42, IssueReadiness::NotReady, &["Stored"])?;
+        let feedback = TriageFeedback { by, reasons: vec!["Written".to_owned()], sent_back_at };
+        *lock(&factory.app.tracker.triage_feedback) = Some(Ok(feedback));
+        let published = Published::new("ask-newer");
+
+        // Execute
+        factory.pass_with(1_000, &published.context())?;
+
+        // Assert
+        let read: Vec<String> = listed(&published)?.into_iter().flat_map(|work| work.reasons).collect();
+        assert_eq!(read, reasons, "{by:?} at {sent_back_at}");
+    }
     Ok(())
 }
 

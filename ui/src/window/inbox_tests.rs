@@ -1148,6 +1148,32 @@ fn inbox_opens_work(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_second_press_that_answered_a_thread_does_not_open_the_next_item() {
+    with_a_runtime_dir("inbox_second_press_opens_nothing");
+}
+
+#[gpui::test]
+fn inbox_second_press_opens_nothing(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_second_press_opens_nothing") {
+        return;
+    }
+    // Setup
+    let (_view, _daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1")]);
+    once_current(cx, "thr-1");
+
+    // Execute
+    cx.simulate_keystrokes("y");
+    once_current(cx, PULL_REQUEST);
+    cx.simulate_keystrokes("y");
+    let at_once = cx.opened_url();
+    wait_out_the_pause(cx);
+    cx.simulate_keystrokes("y");
+
+    // Assert
+    assert_eq!((at_once, cx.opened_url()), (None, held_pull_request().url));
+}
+
+#[test]
 fn work_that_no_longer_waits_leaves_and_the_page_moves_on() {
     with_a_runtime_dir("inbox_work_leaves");
 }

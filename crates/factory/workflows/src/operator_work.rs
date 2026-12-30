@@ -16,7 +16,7 @@ use egregore_factory_rules::ports::{
 use crate::daemon::{ProjectHandle, logged, tolerated};
 use crate::work_registry::work_id;
 
-/// How long the answer that issue triage did not send an issue back stands before the tracker is asked again.
+/// How long the answer of the tracker about who sent an issue back stands before the daemon asks it again.
 const ASK_AGAIN_SECS: u64 = 3600;
 
 /// Where the verdicts of triage are read from, and where a failed read is logged.
@@ -49,8 +49,8 @@ type Sizes = BTreeMap<(u64, String), Option<LinesChanged>>;
 #[derive(Debug, Clone)]
 struct Feedback {
     asked_at: u64,
-    /// `None` when issue triage did not send the issue back.
-    findings: Option<Findings>,
+    /// `None` when nothing on the issue says that it was sent back.
+    sent_back: Option<TriageFeedback>,
 }
 
 /// What the [`OperatorWork`] of one project is read from.
@@ -66,13 +66,6 @@ pub(crate) struct OperatorWorkSource<'a> {
     pub(crate) verdicts: VerdictSource<'a>,
     /// What the project last published.
     pub(crate) kept: &'a OperatorWork,
-}
-
-/// What triage said about an issue, and when.
-#[derive(Debug, Clone)]
-struct Findings {
-    reasons: Vec<String>,
-    revision: String,
 }
 
 impl OperatorWorkSource<'_> {
@@ -156,15 +149,16 @@ impl OperatorWorkSource<'_> {
         let mut sent_back = self.logged("read the issues that triage sent back", sent_back)?;
         let mut issues = Vec::new();
         for (issue, node) in marked {
-            let recorded = sent_back.remove(&issue.telemetry_number()).map(|verdict| Findings {
+            let recorded = sent_back.remove(&issue.telemetry_number()).map(|verdict| TriageFeedback {
+                by: SentBackBy::IssueTriage,
                 reasons: verdict.reasons,
-                revision: verdict.recorded_at_epoch_secs.to_string(),
+                sent_back_at: verdict.recorded_at_epoch_secs,
             });
-            let findings = match recorded {
-                Some(findings) => Some(findings),
-                None => self.feedback(&issue, feedback)?,
-            };
-            issues.extend(findings.map(|Findings { reasons, revision }| WorkForOperator {
+            // The ledger can hold the verdict of an older `egregore triage issue` where triage runs in CI.
+            let written = self.feedback(&issue, feedback)?;
+            let newest = [recorded, written].into_iter().flatten().max_by_key(|sent_back| sent_back.sent_back_at);
+            let judged = newest.filter(|sent_back| sent_back.by == SentBackBy::IssueTriage);
+            issues.extend(judged.map(|TriageFeedback { reasons, sent_back_at, .. }| WorkForOperator {
                 id: format!("issue:{}", work_id(&self.handle.repo, &issue)),
                 project: self.handle.repo.to_string(),
                 key: node.key.clone(),
@@ -172,7 +166,7 @@ impl OperatorWorkSource<'_> {
                 url: node.url.clone(),
                 ask: OperatorAsk::UnderSpecifiedIssue,
                 reasons,
-                revision,
+                revision: sent_back_at.to_string(),
                 reactions: WorkReactions::default(),
             }));
         }
@@ -196,25 +190,26 @@ impl OperatorWorkSource<'_> {
         self.agents.contains_key(&key) || state.is_some_and(|state| state.step != Step::Queued)
     }
 
-    /// Returns what issue triage wrote on `issue` in a project whose triage runs in CI, where the ledger of this machine
-    /// has no verdict, and keeps the answer of the tracker in `answers`. An issue that stays marked keeps what issue
-    /// triage wrote. The answer that it wrote nothing stands for [`ASK_AGAIN_SECS`].
-    fn feedback(&self, issue: &IssueId, answers: &mut BTreeMap<IssueId, Feedback>) -> Result<Option<Findings>> {
+    /// Returns what the tracker says about who sent `issue` back, and keeps the answer in `answers` for
+    /// [`ASK_AGAIN_SECS`]. After a failed read, the last answer stands. Returns `None` for a project whose issues the daemon
+    /// triages, since the ledger of this machine has each of their verdicts.
+    fn feedback(&self, issue: &IssueId, answers: &mut BTreeMap<IssueId, Feedback>) -> Result<Option<TriageFeedback>> {
         if self.project.tracker.triages_at_pickup() {
             return Ok(None);
         }
         let now = self.view.snapshot.now_epoch_secs;
-        let stands = |kept: &&Feedback| kept.findings.is_some() || now.saturating_sub(kept.asked_at) < ASK_AGAIN_SECS;
-        let answer = match self.kept.feedback.get(issue).filter(stands) {
+        let kept = self.kept.feedback.get(issue);
+        let answer = match kept.filter(|kept| now.saturating_sub(kept.asked_at) < ASK_AGAIN_SECS) {
             Some(kept) => Some(kept.clone()),
             None => self
                 .tolerated("read the feedback of issue triage", self.handle.tracker.triage_feedback(issue))?
-                .map(|feedback| Feedback { asked_at: now, findings: findings_of_issue_triage(feedback) }),
+                .map(|sent_back| Feedback { asked_at: now, sent_back })
+                .or_else(|| kept.cloned()),
         };
         let Some(answer) = answer else { return Ok(None) };
-        let findings = answer.findings.clone();
+        let sent_back = answer.sent_back.clone();
         answers.insert(issue.clone(), answer);
-        Ok(findings)
+        Ok(sent_back)
     }
 
     fn logged<T>(&self, call: &str, read: Result<T>) -> Result<T> {
@@ -224,12 +219,6 @@ impl OperatorWorkSource<'_> {
     fn tolerated<T>(&self, call: &str, read: Result<T>) -> Result<Option<T>> {
         tolerated(self.verdicts.log, Some(&self.handle.repo), call, read)
     }
-}
-
-fn findings_of_issue_triage(feedback: Option<TriageFeedback>) -> Option<Findings> {
-    feedback
-        .filter(|feedback| feedback.by == SentBackBy::IssueTriage)
-        .map(|feedback| Findings { reasons: feedback.reasons, revision: feedback.sent_back_at.to_string() })
 }
 
 /// Returns why review triage held the head of `pr`. The status description is cut to the length that a forge accepts, so

@@ -114,15 +114,19 @@ export class AnsweringPage {
     return this.ready && !this.failure ? "enabled" : "disabled";
   }
 
+  // Whether a press comes so soon after an item left that it may be meant for that one. Each such press starts the pause
+  // again.
+  dropsPress() {
+    const now = Date.now();
+    if (now >= this.pausedUntil) return false;
+    this.pauseAnswers(now);
+    return true;
+  }
+
   // Runs what an answer button or key does, unless the board cannot be changed or the press may be meant for the item
   // that has just left.
   press(cx, act) {
-    const now = Date.now();
-    if (this.state === "disabled") return;
-    if (now < this.pausedUntil) {
-      this.pauseAnswers(now);
-      return;
-    }
+    if (this.state === "disabled" || this.dropsPress()) return;
     // Take the keyboard from the pressed button, which may go with its item.
     this.handle.focus();
     act();
