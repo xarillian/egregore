@@ -187,11 +187,6 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 | `defaults.worktree` | table |  | How agent worktrees share build output, and what the daemon runs before it removes one. |
 | `defaults.worktree.shared_target_dir` | boolean | `true` | Shares compiled dependencies between agent worktrees. Each worktree keeps the workspace's own crates to itself. |
 | `defaults.worktree.teardown_cmd` | list of strings |  | Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the worktree's Docker Compose stack. A failure is logged and the worktree is still removed. |
-| `digest` | table |  | The morning digest email. |
-| `digest.enabled` | boolean | `true` | Sends the morning digest email. |
-| `digest.from` | string |  | Address the digest comes from. |
-| `digest.hour` | integer |  | Local hour (0 to 23) the digest goes out. |
-| `digest.to` | string |  | Address the digest goes to. |
 | `github_app` | table |  | The GitHub App that agents act as when the machine runs as the servitor. |
 | `github_app.app_id` | integer |  | ID of the GitHub App that agents act as when the machine runs as the servitor. |
 | `github_app.installation_id` | integer |  | ID of the App's installation on the repositories egregore manages. |

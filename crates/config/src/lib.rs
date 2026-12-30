@@ -43,7 +43,6 @@ pub use aeon::InterfaceConfig;
 pub use archon_files::{ArchonFiles, MachineText};
 pub use egregore_contracts::error::{self, Error, Result};
 pub use machine::{
-    DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
-    ScheduleConfig,
+    DEFAULT_STALL_MINUTES, DaemonConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry, ScheduleConfig,
 };
 pub use persistent::{ArchonConfig, ArchonSource};

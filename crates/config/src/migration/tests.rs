@@ -21,16 +21,10 @@ fn migrate(file: ConfigFile, text: &str) -> Result<Migration> {
     Ok(migrations.remove(0))
 }
 
-/// The TECHNICOLOR machine config of 2026-12-11, with private values replaced.
+/// The TECHNICOLOR machine config of 2026-12-11, with private values replaced and its digest settings left out.
 const TECHNICOLOR: &str = r#"# Multi-project configuration for `egregore run`.
 
 poll_interval_secs = 300
-digest_hour = 6
-
-[digest]
-enabled = true
-hour = 7
-to = "maintainer@example.com"
 
 [[projects]]
 repo = "xarillian/egregore"
@@ -86,14 +80,13 @@ fn the_technicolor_config_of_2026_12_11_migrates_to_a_config_that_loads() {
     let harnesses: Vec<&str> = config.harnesses.iter().map(|harness| harness.name.as_str()).collect();
     assert_eq!(harnesses, ["claude", "antigravity"], "harnesses keep their file order");
     assert_eq!(config.strata[0].model, "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs");
-    assert_eq!(config.digest.hour, Some(7), "[digest].hour wins over digest_hour, as it did");
     let chain: Vec<String> = config.aeon_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
     assert_eq!(chain, ["antigravity/gemini-4-neon-low"]);
     assert!(migration.text.contains("# Claude by day and night.\n[harnesses.claude]"), "{}", migration.text);
     assert!(migration.text.contains("[projects.\"xarillian/egregore\"]"), "{}", migration.text);
     assert!(migration.text.contains("# [[routing]]\n# issue_type = \"Docs\""), "{}", migration.text);
     assert!(migration.text.starts_with("#:schema https://"), "{}", migration.text);
-    assert_eq!(migration.changes.len(), 10, "{:?}", migration.changes);
+    assert_eq!(migration.changes.len(), 9, "{:?}", migration.changes);
 }
 
 #[test]
@@ -123,16 +116,16 @@ fn a_current_config_with_a_schema_line_comes_back_unchanged() {
 }
 
 #[test]
-fn a_schema_line_above_a_moved_key_stays_the_first_line() {
+fn a_schema_line_above_a_deleted_key_stays_the_first_line() {
     // Setup
-    let old = "#:schema ./machine.schema.json\ndigest_hour = 6\npoll_interval_secs = 30\n";
+    let old = "#:schema ./machine.schema.json\nworktree_base_dir = \"/w\"\npoll_interval_secs = 30\n";
 
     // Execute
     let migration = migrate(ConfigFile::Machine, old).expect("migration");
 
     // Assert
-    assert_eq!(migration.text, "#:schema ./machine.schema.json\npoll_interval_secs = 30\n\n[digest]\nhour = 6\n");
-    assert_eq!(migration.changes, ["Moved digest_hour to [digest].hour."]);
+    assert_eq!(migration.text, "#:schema ./machine.schema.json\npoll_interval_secs = 30\n");
+    assert_eq!(migration.changes, ["Deleted worktree_base_dir, which no code read."]);
 }
 
 #[test]
@@ -143,7 +136,6 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
         "[[strata]]\nmodel = \"llama.cpp/q\"\nserve = [\"s\"]\n",
         "[[routing]]\nharness = \"claude\"\n",
-        "digest_hour = 7\n",
         "worktree_base_dir = \"/w\"\n",
         "[notify.discord]\nuser_id = \"1\"\n",
         "[demiurge]\nharness = \"claude\"\n",
@@ -176,12 +168,12 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         assert!(error.contains("no longer reads") && error.contains("egregore config migrate"), "{error}");
     }
     assert!(
-        errors[20].contains("archons.herald.budget.max_wakes_per_day") && errors[20].contains("agent_wakes_per_day")
+        errors[19].contains("archons.herald.budget.max_wakes_per_day") && errors[19].contains("agent_wakes_per_day")
     );
-    assert!(errors[21].contains("archons.herald.budget.max_writes_per_hour") && errors[21].contains("removed"));
-    assert!(errors[22].contains("archons.herald.budget.max_turn_secs") && errors[22].contains("removed"));
-    assert!(errors[23].contains("archons.herald.budget.max_budget_usd") && errors[23].contains("removed"));
-    assert!(errors[24].contains("archons.herald.budget") && errors[24].contains("removed"));
+    assert!(errors[20].contains("archons.herald.budget.max_writes_per_hour") && errors[20].contains("removed"));
+    assert!(errors[21].contains("archons.herald.budget.max_turn_secs") && errors[21].contains("removed"));
+    assert!(errors[22].contains("archons.herald.budget.max_budget_usd") && errors[22].contains("removed"));
+    assert!(errors[23].contains("archons.herald.budget") && errors[23].contains("removed"));
 }
 
 #[test]
@@ -193,7 +185,6 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
         "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n".to_owned(),
         "[[strata]]\nmodel = \"llama.cpp/q\"\nserve = [\"s\"]\n".to_owned(),
         "[[routing]]\nharness = \"claude\"\n".to_owned(),
-        "digest_hour = 7\n".to_owned(),
         "worktree_base_dir = \"/w\"\n".to_owned(),
         "[notify.discord]\nuser_id = \"1\"\n".to_owned(),
         format!("{harness}[demiurge]\nharness = \"claude\"\n"),
@@ -425,19 +416,6 @@ fn comments_on_the_key_line_move_to_the_table_header() {
     assert_eq!(
         migration.text,
         format!("{MACHINE_SCHEMA_LINE}# work laptop checkout\n[projects.\"a/b\"]  # main\npath = \"/r\"\n")
-    );
-}
-
-#[test]
-fn digest_hour_moves_into_the_digest_table_when_it_sets_no_hour() {
-    // Execute
-    let migration = migrate(ConfigFile::Machine, "digest_hour = 6\n").expect("migration");
-
-    // Assert
-    assert_eq!(DaemonConfig::parse(&migration.text).expect("config").digest.hour, Some(6));
-    assert_eq!(
-        migration.changes,
-        ["Moved digest_hour to [digest].hour.", "Added a #:schema line that points editors at the file's schema."]
     );
 }
 
@@ -721,7 +699,7 @@ fn a_machine_agents_item_that_is_not_a_table_is_refused() {
 fn a_file_that_cannot_migrate_names_itself() {
     // Setup
     let files = [
-        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "digest_hour = 6\n" },
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "worktree_base_dir = \"/w\"\n" },
         ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: "[tracker\n" },
     ];
 
@@ -858,7 +836,7 @@ fn a_moved_setting_with_a_listed_project_missing_its_manifest_migrates_nothing()
 #[test]
 fn a_listed_project_missing_its_manifest_does_not_stop_a_migration_that_moves_no_setting() {
     // Setup
-    let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "digest_hour = 6\n" }];
+    let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "worktree_base_dir = \"/w\"\n" }];
     let missing = [MissingManifest { project: "/src/red".into(), manifest: "/src/red/.agents/egregore.toml".into() }];
 
     // Execute
@@ -867,7 +845,10 @@ fn a_listed_project_missing_its_manifest_does_not_stop_a_migration_that_moves_no
     // Assert
     assert_eq!(
         migrations[0].changes,
-        ["Moved digest_hour to [digest].hour.", "Added a #:schema line that points editors at the file's schema."]
+        [
+            "Deleted worktree_base_dir, which no code read.",
+            "Added a #:schema line that points editors at the file's schema."
+        ]
     );
 }
 
@@ -1116,8 +1097,7 @@ fn migrating_refuses_conflicting_demiurge_and_aeon_tables() {
     assert!(agents_err.contains("both [agents.demiurge] and [agents.aeon]"), "{agents_err}");
 }
 
-const OLDEST_MACHINE: &str = r#"digest_hour = 6
-worktree_base_dir = "/worktrees"
+const OLDEST_MACHINE: &str = r#"worktree_base_dir = "/worktrees"
 ci_repair_delay_minutes = 20
 
 [[projects]]
@@ -1239,10 +1219,7 @@ mod properties {
 
     /// Any combination of retired top-level keys and tables, each in the form an old machine config wrote it.
     fn old_machine_config() -> impl Strategy<Value = (String, Option<u32>, Option<u32>)> {
-        let keys = prop::sample::subsequence(
-            vec!["poll_interval_secs = 300\n", "digest_hour = 7\n", "worktree_base_dir = \"/w\"\n"],
-            0..=3,
-        );
+        let keys = prop::sample::subsequence(vec!["poll_interval_secs = 300\n", "worktree_base_dir = \"/w\"\n"], 0..=2);
         let tables = prop::sample::subsequence(
             vec![
                 "[[projects]]\nrepo = \"a/b\"\npath = \"/r\"\n",

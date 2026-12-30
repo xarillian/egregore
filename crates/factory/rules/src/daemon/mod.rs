@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use egregore_config::machine::{
-    DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
-    ScheduleConfig,
+    DEFAULT_STALL_MINUTES, DaemonConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry, ScheduleConfig,
 };
 pub use egregore_config::persistent::{ArchonConfig, ArchonSource};
 pub use egregore_config::roles;

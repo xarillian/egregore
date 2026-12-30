@@ -213,27 +213,6 @@ impl HarnessPoolEntry {
     }
 }
 
-/// Morning digest delivery settings configured under `[digest]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DigestConfig {
-    /// Sends the morning digest email.
-    #[serde(default = "default_digest_enabled")]
-    pub enabled: bool,
-    /// Local hour (0 to 23) the digest goes out.
-    pub hour: Option<u8>,
-    /// Address the digest goes to.
-    pub to: Option<String>,
-    /// Address the digest comes from.
-    pub from: Option<String>,
-}
-
-impl Default for DigestConfig {
-    fn default() -> Self {
-        Self { enabled: true, hour: None, to: None, from: None }
-    }
-}
-
 /// GitHub App authentication settings configured under `[github_app]` in `~/.config/egregore/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -340,9 +319,6 @@ pub struct DaemonConfig {
     /// What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen.
     #[serde(default)]
     pub keep_awake: KeepAwake,
-    /// The morning digest email.
-    #[serde(default)]
-    pub digest: DigestConfig,
     /// Local decision models for triage.
     pub decision: Option<DecisionConfig>,
     /// Turns the aeon on and sets its effort and watch interval.
@@ -507,11 +483,6 @@ impl DaemonConfig {
         if config.poll_interval_secs == 0 {
             return Err(Error::Config("poll_interval_secs must be greater than zero".to_owned()));
         }
-        if let Some(hour) = config.digest.hour
-            && hour >= 24
-        {
-            return Err(Error::Config(format!("digest.hour must be in 0..24, got {hour}")));
-        }
         if let Some(decision) = &config.decision {
             decision.validate()?;
         }
@@ -627,10 +598,6 @@ const fn default_cooldown_minutes() -> u64 {
 
 const fn default_stall_minutes() -> u64 {
     DEFAULT_STALL_MINUTES
-}
-
-const fn default_digest_enabled() -> bool {
-    true
 }
 
 #[cfg(test)]

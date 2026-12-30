@@ -1,4 +1,5 @@
 {
+  "api_version": 1,
   "place": "none",
   "palette": [
     { "title": "Machines", "command": "app.settings", "args": { "section": "machines" }, "group": "App" }

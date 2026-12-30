@@ -72,12 +72,11 @@ struct Carried {
 /// `[harnesses.<name>]`, and the handoff keys come last, because their rewrite loads the whole file. Legacy
 /// `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and `[agents.demiurge]` renames before
 /// machine-path extraction so moved paths carry role `aeon`.
-const REMOVALS: [Removal; 33] = [
+const REMOVALS: [Removal; 32] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
     machine::ROUTING,
-    machine::DIGEST_HOUR,
     machine::WORKTREE_BASE_DIR,
     machine::NOTIFY_DISCORD,
     aeon::HARNESS_AND_MODELS,

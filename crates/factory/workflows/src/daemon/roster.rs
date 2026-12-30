@@ -684,13 +684,13 @@ mod tests {
     fn what_an_applied_config_cannot_do_is_logged_after_its_reload() {
         // Setup
         let mut machine = Machine::new();
-        machine.warnings.push("no digest is emailed".to_owned());
+        machine.warnings.push("TYPESAFE_API_KEY is not set".to_owned());
 
         // Execute
         let (logged, _, _) = machine.reloads(&[&|| machine.write("poll_interval_secs = 90\n"), &|| {}]);
 
         // Assert
-        let warning = "The reloaded machine config needs attention: no digest is emailed".to_owned();
+        let warning = "The reloaded machine config needs attention: TYPESAFE_API_KEY is not set".to_owned();
         assert_eq!(logged, [vec![machine.reloaded(), warning], Vec::new()]);
     }
 
