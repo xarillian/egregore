@@ -427,3 +427,43 @@ fn a_harness_that_fails_to_resume_one_session_is_not_tried_with_another_until_th
     assert_eq!(resumes(&stalling), ["s1", "s2"]);
     Ok(())
 }
+
+#[test]
+fn a_new_agent_that_the_harness_refuses_leaves_the_stall_open_and_no_terminal_behind() -> TestResult {
+    // Setup
+    let mut stalling = Stalling::new("")?;
+    stalling.stall_to_the_limit()?;
+    let answer = StallAnswer::StartAgent { note: String::new() };
+    stalling.factory.specs.answer_stall_questions(&answer)?;
+    stalling.factory.herdr.refuse_launches("usage limit reached");
+
+    // Execute
+    stalling.pass()?;
+
+    // Assert
+    assert_eq!(stalling.factory.herdr.agent("implement"), None);
+    assert_eq!(stalling.factory.ledger.open_stalls()?.len(), 1);
+    assert!(!stalling.factory.runtime.cooldowns().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_new_agent_for_an_issue_whose_pull_request_is_open_continues_the_pull_request() -> TestResult {
+    // Setup
+    let mut stalling = Stalling::new("")?;
+    stalling.factory.app.open_pull_request(7, 42);
+    stalling.factory.app.mark_all(&stalling.fingerprint.marker());
+    stalling.factory.herdr.refuse_resumes("the harness did not reach its prompt");
+
+    // Execute
+    stalling.stall()?;
+    stalling.pass()?;
+    stalling.pass()?;
+
+    // Assert
+    let replacing = stalling.factory.herdr.launches().pop().ok_or("no launch")?;
+    assert_eq!((&replacing.resume, replacing.work.kind.as_str()), (&None, "repair"));
+    assert!(replacing.prompt.starts_with("# Continue the Repair of PR #7 (acme/app)"), "{}", replacing.prompt);
+    assert!(replacing.prompt.contains("## Earlier agent"), "{}", replacing.prompt);
+    Ok(())
+}

@@ -279,15 +279,49 @@ fn a_session_waits_for_its_own_harness_while_another_has_a_free_slot() {
 }
 
 #[test]
-fn a_pull_request_stays_with_the_operator_until_its_head_moves() {
+fn a_question_about_a_pull_request_ends_once_its_head_moves_and_an_answer_keeps_the_head_that_was_asked_about() {
     // Setup
-    let answer = StallAnswer::HandBack { note: String::new(), at: 600 };
-    let same_head = Scene::on_pull_request().answered(answer.clone());
-    let mut new_head = Scene::on_pull_request().answered(answer);
-    new_head.stalled.stall.head_sha = Some("sha-6".to_owned());
+    let stopped_at = |head: Option<&str>, answer: Option<StallAnswer>| {
+        let mut scene = Scene::on_pull_request();
+        scene.stalled.stall.head_sha = head.map(str::to_owned);
+        answer.into_iter().fold(scene, Scene::answered)
+    };
+    let kept = StallAnswer::HandBack { note: String::new(), at: 600 };
+    let scenes = [
+        stopped_at(Some("sha-7"), Some(kept.clone())),
+        stopped_at(None, Some(kept.clone())),
+        stopped_at(Some("sha-6"), Some(kept)),
+        stopped_at(Some("sha-6"), Some(StallAnswer::Unanswered)),
+        stopped_at(Some("sha-6"), None),
+    ];
 
-    // Execute / Assert
-    assert_eq!((same_head.follow_up(), new_head.follow_up()), (Some("wait"), Some("end")));
+    // Execute
+    let next = scenes.map(|scene| scene.follow_up());
+
+    // Assert
+    assert_eq!(next, [Some("wait"), Some("wait"), Some("end"), Some("end"), Some("resume")]);
+}
+
+#[test]
+fn a_new_agent_for_an_issue_with_an_open_pull_request_takes_over_the_pull_request() {
+    // Setup
+    let mut scene = Scene::new();
+    scene.stalled.run.session = None;
+    let mut own = passed_pr(7, "egregore/issue-21");
+    own.body = fingerprint().marker();
+    let without = scene.look(|world, stalled| {
+        matches!(follow_up(world, stalled), Some(StallFollowUp::Replace(StalledWork::Issue(_), _)))
+    });
+
+    // Execute
+    scene.project.open_prs = Observed::Fresh(vec![own]);
+    let with = scene.look(|world, stalled| match follow_up(world, stalled) {
+        Some(StallFollowUp::Replace(StalledWork::PullRequest(pr), _)) => Some(pr.number),
+        _ => None,
+    });
+
+    // Assert
+    assert_eq!((without, with), (true, Some(7)));
 }
 
 #[test]

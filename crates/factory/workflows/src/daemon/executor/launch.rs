@@ -149,6 +149,9 @@ impl Executor<'_> {
         let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
             LaunchOutcome::Launched { terminal_address, .. } => terminal_address,
             LaunchOutcome::RateLimited { reason, cause } => {
+                if matches!(launch, LaunchIntent::Replace(_)) {
+                    self.close_refused(&spec.name)?;
+                }
                 return self.cool_down(&spec.harness, &reason, cause, overlay, summary);
             }
             LaunchOutcome::NotResumed { reason } => return self.keep_from_resuming(launch, &reason, overlay),

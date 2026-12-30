@@ -234,3 +234,26 @@ fn a_resume_that_meets_a_usage_limit_is_rate_limited_and_leaves_no_terminal() ->
     assert_eq!(closed, "kill fxbg\nrm fxbg\n");
     Ok(())
 }
+
+#[test]
+fn a_failed_resume_whose_terminal_is_already_gone_is_still_not_resumed() -> Result<()> {
+    // Setup
+    let dir = launch_dir("already-gone");
+    // The fake `hc rm` fails, because it cannot write to a directory.
+    std::fs::create_dir_all(dir.join("closed"))?;
+    let transcript = dir.join("8ee3ad3c.jsonl");
+    std::fs::write(&transcript, "{}")?;
+    let session = AgentSession { harness: "claude".to_owned(), session_id: "8ee3ad3c".to_owned(), transcript };
+    let open = r#"{"address":"t9","status":"idle"}"#;
+
+    // Execute
+    let [gone, still_open] = ["'; exit 3; echo '", open]
+        .map(|terminal| launch_in(&dir, ":", terminal, |spec| spec.resume = Some(session.clone())));
+    std::fs::remove_dir_all(&dir)?;
+
+    // Assert
+    let outcome = gone?;
+    assert!(still_open.is_err(), "a terminal that stays open would pass for the agent: {still_open:?}");
+    assert!(matches!(&outcome, LaunchOutcome::NotResumed { .. }), "{outcome:?}");
+    Ok(())
+}

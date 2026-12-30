@@ -17,11 +17,11 @@ An agent is stalled when it shows one of these for its harness's `stall_minutes`
 
 An implementing agent that rests with an open pull request waits for CI or review and is never stalled. A repair agent rests the same way once CI passes or a newer run starts. The stall watch skips an agent the daemon launched or messaged earlier in the pass, and skips a pass whose issue, pull request, or checkout reads failed for the agent's project.
 
-The first time it sees a stall, the daemon sends the agent one `hc send` message. The message names the agent's stage and issue or pull request, what the daemon saw, the step its stage expects (`egregore spec submit` or `--blocked`, opening a pull request, or pushing a CI fix), and when the daemon closes its terminal. A resting agent gets the nudge only once it has a [[Harness slots|slot]], and until then the nudge waits for a later pass and the stop timer does not start. A working agent already holds its slot. The ledger records the nudge against the agent and the stall, so each stall gets one nudge, including across daemon restarts. A working agent that moves to a new status and sticks there is a new stall. A resting agent that answers the nudge with a few words and rests again is the same stall.
+The first time it sees a stall, the daemon sends the agent one `hc send` message. The message names the agent's stage and issue or pull request, what the daemon saw, the step its stage expects (`egregore spec submit` or `--blocked`, opening a pull request, or pushing a CI fix), and when the daemon closes its terminal. A resting agent gets the nudge only once it has a [[Harness slots|slot]], and until then the nudge waits for a later pass and the stop timer does not start. A working agent already holds its slot. The ledger records the nudge against the agent and the stall, so each stall gets one nudge, including across daemon restarts. A nudge in an earlier terminal does not count for a resumed session. A working agent that moves to a new status and sticks there is a new stall. A resting agent that answers the nudge with a few words and rests again is the same stall.
 
 When the agent is still stalled `stall_minutes` after its nudge, the daemon stops it:
 
-1. It records the stall in the ledger's `stalls` table: the reason, the step the agent owed, a report, and the last message in the agent's transcript. The record comes first, so a daemon that exits between the steps still follows the stall up.
+1. It records the stall in the ledger's `stalls` table: the reason, the step the agent owed, a report, and the last 8,000 characters of the last message in the agent's transcript. The record comes first, so a daemon that exits between the steps still follows the stall up.
 2. It closes the agent's terminal with `hc kill` and `hc rm`. From then on the agent takes no harness slot and does not hold the sleep inhibitor.
 3. It ends the agent's run with the outcome `stalled` and logs the stop.
 
@@ -40,7 +40,7 @@ From the next pass, the stalled runs reconciler follows up each open stall. The 
 | 5 | The session can go on | Resumes it |
 | 6 | Otherwise | Starts a new agent |
 
-Work no longer needs the agent when its issue is no longer claimed, its pull request closed or merged, its spec was submitted, or another live agent carries its [[Fingerprints|fingerprint]]. The daemon ends no stall while the listing that would say so could not be read.
+Work no longer needs the agent when its issue is no longer claimed, its pull request closed or merged, its spec was submitted, or another live agent carries its [[Fingerprints|fingerprint]]. Once the daemon has asked about a pull request, a push to it ends the stall too, and [[CI repair]] and the hand-overs decide what the new head needs. The daemon ends no stall while the listing that would say so could not be read.
 
 ### Resuming the session
 
@@ -57,7 +57,7 @@ A session cannot go on in these cases:
 - The harness left the role's pool.
 - The worktree is gone, or no longer carries the fingerprint of the work.
 
-Then a new agent of the same stage continues from the approved spec, the branch, and the uncommitted changes in the worktree. Its prompt holds an `## Earlier agent` section with each stall and the last message of the agent before it. A new repair agent reads the state of the pull request itself, because the CI, conflicts, and threads can have changed.
+Then a new agent of the same stage continues from the approved spec, the branch, and the uncommitted changes in the worktree. Its prompt holds an `## Earlier agent` section with each stall and the last message of the agent before it. A new repair agent reads the state of the pull request itself, because the CI, conflicts, and threads can have changed. So does the agent that replaces an implementing agent whose issue has an open pull request, because the first agent already got the comments.
 
 A new agent has a new session, whose count starts at zero. The daemon also counts the new agents in a row that stalled on the same work at the same stage, so sessions that can never be resumed reach the operator too. An answer of the operator starts that row again.
 

@@ -53,14 +53,15 @@ pub(crate) fn follow_up<'a>(world: &WorldView<'a>, stalled: &'a StalledRun) -> O
     match world.stall_answer(stalled) {
         Some(StallAnswer::Unanswered) => Some(StallFollowUp::WaitForOperator),
         Some(StallAnswer::StartAgent { note }) => {
-            Some(StallFollowUp::Replace(work, Some(note.as_str()).filter(|note| !note.is_empty())))
+            let note = Some(note.as_str()).filter(|note| !note.is_empty());
+            Some(StallFollowUp::Replace(open_pull_request_of(world, project, stalled, work)?, note))
         }
         Some(StallAnswer::HandBack { note, at }) => match work {
             StalledWork::Issue(issue) => Some(StallFollowUp::SendBack(issue, note)),
-            StalledWork::PullRequest(pr) => Some(after_hand_back(world, project, stalled, pr, *at)),
+            StalledWork::PullRequest(_) => Some(after_hand_back(world, project, stalled, *at)),
         },
         None if is_at_limit(stalled, world.config.max_session_stalls) => Some(StallFollowUp::Ask(work)),
-        None => go_on(world, stalled, work),
+        None => go_on(world, project, stalled, work),
     }
 }
 
@@ -71,7 +72,12 @@ fn is_at_limit(stalled: &StalledRun, limit: NonZeroU32) -> bool {
 }
 
 /// Resumes the session of `stalled` where its harness and its checkout are still there, or else starts a new agent.
-fn go_on<'a>(world: &WorldView<'a>, stalled: &'a StalledRun, work: StalledWork<'a>) -> Option<StallFollowUp<'a>> {
+fn go_on<'a>(
+    world: &WorldView<'a>,
+    project: &'a ProjectWorld,
+    stalled: &'a StalledRun,
+    work: StalledWork<'a>,
+) -> Option<StallFollowUp<'a>> {
     let run = &stalled.run;
     let checkouts = world.active_checkouts(&run.repo)?;
     let failed = stalled.resume_failure.is_some() || world.overlay.failed_resumes.contains_key(&stalled.id);
@@ -81,22 +87,33 @@ fn go_on<'a>(world: &WorldView<'a>, stalled: &'a StalledRun, work: StalledWork<'
         .filter(|checkout| checkout.fingerprint == run.fingerprint);
     Some(match checkout {
         Some(checkout) if can_resume => StallFollowUp::Resume(work, checkout),
-        Some(_) | None => StallFollowUp::Replace(work, None),
+        Some(_) | None => StallFollowUp::Replace(open_pull_request_of(world, project, stalled, work)?, None),
     })
 }
 
-/// Leaves `pr` with the operator until its head changes or someone comments after the answer at `answered_at`.
+/// Returns the open pull request of an implementing agent's `work` in its place, so that a new agent reads the threads
+/// that the stalled agent already got. Returns `None` while the open pull requests were not freshly read.
+fn open_pull_request_of<'a>(
+    world: &WorldView<'_>,
+    project: &'a ProjectWorld,
+    stalled: &StalledRun,
+    work: StalledWork<'a>,
+) -> Option<StalledWork<'a>> {
+    if stalled.run.stage != AgentStage::Implement {
+        return Some(work);
+    }
+    let mut open = project.open_prs.as_ref()?.iter();
+    let own = open.find(|pr| world.pr_fingerprint(&project.repo, pr) == stalled.run.fingerprint.as_ref());
+    Some(own.map_or(work, StalledWork::PullRequest))
+}
+
+/// Leaves the pull request of `stalled` with the operator until someone comments after the answer at `answered_at`.
 fn after_hand_back<'a>(
     world: &WorldView<'a>,
     project: &ProjectWorld,
     stalled: &StalledRun,
-    pr: &OpenPullRequest,
     answered_at: u64,
 ) -> StallFollowUp<'a> {
-    let has_moved = stalled.stall.head_sha.as_ref() != Some(&pr.head_sha);
-    if has_moved {
-        return StallFollowUp::End;
-    }
     let (_, waiting) = sort_comments(world, project);
     let of_work = waiting.iter().filter(|batch| Some(&batch.fingerprint) == stalled.run.fingerprint.as_ref());
     let commented = of_work.flat_map(|batch| &batch.comments).any(|c| c.created_at_epoch_secs > answered_at);
@@ -120,10 +137,18 @@ fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &StalledR
             claimed.filter(|issue| !is_done(world, project, run.stage, issue)).map(StalledWork::Issue)
         }
         RunWork::PullRequest(number) => {
-            project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number).map(StalledWork::PullRequest)
+            let open = project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number);
+            open.filter(|pr| !moved_past_question(world, stalled, pr)).map(StalledWork::PullRequest)
         }
     };
     Some(open.map_or(Need::Over, Need::Open))
+}
+
+/// Returns whether someone pushed to `pr` after the daemon asked the operator about `stalled`. The question is about the
+/// head at the stop, so CI and the comments decide again what the new head needs.
+fn moved_past_question(world: &WorldView<'_>, stalled: &StalledRun, pr: &OpenPullRequest) -> bool {
+    let is_asked = stalled.thread.is_some() || world.overlay.asked_stalls.contains_key(&stalled.id);
+    is_asked && stalled.stall.head_sha.as_ref().is_some_and(|head| *head != pr.head_sha)
 }
 
 /// Returns whether the step of an agent at `stage` on the claimed `issue` is done: its spec waits for a ruling or for the

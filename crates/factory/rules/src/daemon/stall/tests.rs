@@ -33,6 +33,11 @@ fn minutes_ago(minutes: u64) -> u64 {
     NOW - minutes * 60
 }
 
+/// Returns `event` as the ledger records it for the terminal of a [`Scene`].
+fn recorded(event: &str) -> String {
+    format!("{event}, terminal started at {}", minutes_ago(300))
+}
+
 /// One agent in one project, seen at `NOW` with a stall window of 30 minutes.
 struct Scene {
     project: ProjectWorld,
@@ -182,7 +187,7 @@ impl Scene {
 
     fn nudged(mut self, event: &str, minutes: u64) -> Self {
         let subject = self.subject();
-        self.ledger.nudges.insert((subject, event.to_owned()), minutes_ago(minutes));
+        self.ledger.nudges.insert((subject, recorded(event)), minutes_ago(minutes));
         self
     }
 
@@ -326,8 +331,8 @@ fn a_spec_agent_idle_past_its_window_with_no_spec_is_nudged_to_submit_one() {
     assert!(!message.contains("{{"), "{message}");
     let key = intents[0].key.as_ref().expect("keyed");
     assert_eq!(
-        (key.kind, key.subject.as_str(), key.event.as_str()),
-        (EffectKind::Nudge, "acme/app spec #21 t-agent", "no spec in episode 0")
+        (key.kind, key.subject.as_str(), key.event.clone()),
+        (EffectKind::Nudge, "acme/app spec #21 t-agent", recorded("no spec in episode 0"))
     );
 }
 
@@ -454,7 +459,7 @@ fn a_working_agent_stuck_on_one_status_and_command_is_nudged_to_change_approach_
     assert!(!message.contains("{{"), "{message}");
     assert_eq!(
         intents[0].key.as_ref().map(|k| k.event.clone()),
-        Some(format!("same status since {}", minutes_ago(31)))
+        Some(recorded(&format!("same status since {}", minutes_ago(31))))
     );
 }
 
@@ -502,7 +507,7 @@ fn an_agent_still_stalled_a_window_after_its_nudge_is_stopped_with_a_report() {
     let report = stop(&intents).expect("one stop");
     assert_eq!((report.stall.clone(), report.nudged_at), (Stall::NoPullRequest, minutes_ago(31)));
     let key = intents[0].key.as_ref().expect("keyed");
-    assert_eq!((key.kind, key.event.as_str()), (EffectKind::Stop, "no pull request"));
+    assert_eq!((key.kind, key.event.clone()), (EffectKind::Stop, recorded("no pull request")));
     assert!(stop(&Scene::implementing_agent("idle").nudged("no pull request", 30).intents()).is_some());
 }
 
@@ -905,11 +910,9 @@ fn a_stop_report_says_how_the_pull_requests_ci_review_triage_and_lints_stand() {
     };
     let linted = OpenPullRequest { lints: Some(lints), ..pull_request(failed_ci()) };
     let scene = || Scene::repair_agent("done").with_open_prs(vec![linted.clone()]);
-    let nudged = scene().intents();
-    let event = nudged[0].key.as_ref().expect("keyed nudge").event.clone();
 
     // Execute
-    let intents = scene().nudged(&event, 31).intents();
+    let intents = scene().nudged("red CI at sha-47", 31).intents();
 
     // Assert
     let comment = stop(&intents).expect("one stop").report();
@@ -968,7 +971,7 @@ fn memory_pressure_keeps_the_event_of_the_stall_so_the_agent_gets_no_second_nudg
     let (nudged, later) = (before.intents(), after.intents());
 
     // Assert
-    assert_eq!(nudged[0].key.as_ref().map(|key| key.event.as_str()), Some(event.as_str()));
+    assert_eq!(nudged[0].key.as_ref().map(|key| key.event.clone()), Some(recorded(&event)));
     assert!(later.is_empty(), "{later:?}");
 }
 
@@ -1009,4 +1012,37 @@ proptest! {
         prop_assert!(alone <= quiet_for_secs);
         prop_assert_eq!(with_outside, alone);
     }
+}
+
+#[test]
+fn a_nudge_and_a_stop_in_an_earlier_terminal_at_the_same_address_do_not_count_for_a_resumed_session() {
+    // Setup
+    let mut scene = Scene::implementing_agent("idle").nudged("no pull request", 31);
+    let earlier = scene.intents()[0].key.clone();
+    scene.terminal.activity.started_at_epoch_secs = Some(minutes_ago(200));
+
+    // Execute
+    let intents = scene.intents();
+
+    // Assert
+    let [intent] = intents.as_slice() else { panic!("one intent: {intents:?}") };
+    assert_eq!(intent.key.as_ref().map(|key| key.kind), Some(EffectKind::Nudge));
+    assert_ne!(intent.key, earlier);
+}
+
+#[test]
+fn a_last_message_too_long_for_a_command_line_keeps_its_end() {
+    // Setup
+    let scene = Scene::implementing_agent("idle").nudged("no pull request", 31);
+    let intents = scene.intents();
+    let report = stop(&intents).expect("one stop");
+    let long = format!("{}The end is here.", "é".repeat(200_000));
+
+    // Execute
+    let kept = report.record(Some(long)).last_message.expect("message");
+
+    // Assert
+    assert!(kept.starts_with("[The first 192016 characters are left out.]\n\né"));
+    assert!(kept.ends_with("The end is here.") && kept.len() < 20_000, "{}", kept.len());
+    assert_eq!(report.record(Some("Short.".to_owned())).last_message.as_deref(), Some("Short."));
 }
