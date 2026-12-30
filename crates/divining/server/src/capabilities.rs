@@ -186,6 +186,18 @@ pub struct BoardIdentity {
 }
 
 impl BoardIdentity {
+    /// Returns the name that the agent posts under.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns whether the daemon launched the agent for one piece of work.
+    #[must_use]
+    pub fn is_servitor(&self) -> bool {
+        self.role == AuthorRole::Servitor
+    }
+
     /// Returns a servitor's identity, which can ask for approvals, question the aeon, and see only what it started. Its
     /// spec goes through `IssueDesk`, which checks the issue it was launched for.
     #[must_use]

@@ -17,6 +17,7 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, SnagInput, SnagKind, StageStore};
 use egregore_factory_workflows::snags::snag_fingerprint;
+use egregore_test_support::http::{MockHttpServer, MockResponse};
 
 const SOURCE_REPO: &str = "acme/widgets";
 const SUMMARY: &str = "node is missing from PATH in daemon-launched shells";
@@ -63,15 +64,29 @@ impl ScratchProject {
 
     /// Runs `egregore report` from `project` with only the credentials in `credentials` set and no `gh` login.
     fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
+        self.snag_command()?
+            .arg("--repo-path")
+            .arg(project)
+            .args(extra)
+            .arg(SUMMARY)
+            .envs(credentials.iter().copied())
+            .output()
+    }
+
+    /// Runs `egregore snag` in this project without `--repo-path`, with a GitLab token.
+    fn report_from_inside(&self, extra: &[&str]) -> io::Result<Output> {
+        self.snag_command()?.args(extra).arg(SUMMARY).current_dir(&self.path).env("GITLAB_TOKEN", "token").output()
+    }
+
+    /// Returns `egregore snag` on this project's ledger, without a credential or a `gh` login.
+    fn snag_command(&self) -> io::Result<Command> {
         let path = support::gh_on_path(&self.path.join("fake-bin"), "exit 1")?;
         let mut command = isolated::egregore(&self.path);
-        command.args(["snag", "--kind", "repair", "--repo-path"]).arg(project).arg("--ledger").arg(self.ledger());
-        command.args(extra).arg(SUMMARY).env("PATH", path);
+        command.args(["snag", "--kind", "repair", "--ledger"]).arg(self.ledger()).env("PATH", path);
         for var in CREDENTIAL_VARS {
             command.env_remove(var);
         }
-        command.envs(credentials.iter().copied());
-        command.output()
+        Ok(command)
     }
 }
 
@@ -110,8 +125,8 @@ impl ScriptedServer {
 
     /// Returns the requests the server saw, or an empty string when nothing called it.
     fn requests(self) -> String {
-        // Connect once more so a server nobody called stops waiting, and hang up so that it does not wait for a request.
-        drop(TcpStream::connect(self.base_url.trim_start_matches("http://")));
+        // Connect once more so a server nobody called stops waiting.
+        let _wake: io::Result<TcpStream> = TcpStream::connect(self.base_url.trim_start_matches("http://"));
         self.handle.join().ok().and_then(Result::ok).unwrap_or_default()
     }
 }
@@ -436,28 +451,16 @@ impl TwoProjects {
     }
 
     fn report(&self, extra: &[&str]) -> io::Result<Output> {
-        report_from_inside(&self.current, extra)
+        self.current.report_from_inside(extra)
     }
-}
-
-/// Runs `egregore snag` in `project` without `--repo-path`.
-fn report_from_inside(project: &ScratchProject, extra: &[&str]) -> io::Result<Output> {
-    isolated::egregore(&project.path)
-        .args(["snag", "--kind", "repair", "--ledger"])
-        .arg(project.ledger())
-        .args(extra)
-        .arg(SUMMARY)
-        .current_dir(&project.path)
-        .env("GITLAB_TOKEN", "token")
-        .output()
 }
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn gitlab_manifest(gitlab: &ScriptedServer) -> String {
-    format!("[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n", gitlab.base_url)
+fn gitlab_manifest(host: &str) -> String {
+    format!("[forge]\nkind = \"gitlab\"\nhost = \"{host}\"\n\n[tracker]\nkind = \"gitlab\"\n")
 }
 
 const TO_THE_LEDGER: &str = "[snags]\ntarget = \"ledger\"\n";
@@ -465,8 +468,9 @@ const TO_THE_LEDGER: &str = "[snags]\ntarget = \"ledger\"\n";
 #[test]
 fn a_snag_about_a_named_project_is_filed_there_with_its_template() {
     // Setup
-    let gitlab = ScriptedServer::start(&[r#"{"iid": 5}"#]).expect("gitlab");
-    let projects = TwoProjects::new("snag-to-named", TO_THE_LEDGER, &gitlab_manifest(&gitlab)).expect("projects");
+    let gitlab = MockHttpServer::with_responses([MockResponse::json(201, r#"{"iid": 5}"#)]).expect("gitlab");
+    let projects =
+        TwoProjects::new("snag-to-named", TO_THE_LEDGER, &gitlab_manifest(&gitlab.base_url())).expect("projects");
     for (project, text) in [(&projects.current, "current {{summary}}"), (&projects.named, "named {{summary}}")] {
         let templates = project.path.join(".agents/templates");
         fs::create_dir_all(&templates).expect("templates");
@@ -479,9 +483,10 @@ fn a_snag_about_a_named_project_is_filed_there_with_its_template() {
     // Assert
     assert!(output.status.success(), "{output:?}");
     assert!(stdout(&output).contains("filed acme/tool #5"), "{}", stdout(&output));
-    let request = gitlab.requests();
-    assert!(request.starts_with("POST /api/v4/projects/acme%2Ftool/issues "), "{request}");
-    assert!(request.contains(&format!("named {SUMMARY}")), "{request}");
+    let requests = gitlab.requests();
+    let paths: Vec<&str> = requests.iter().map(|request| request.path.as_str()).collect();
+    assert_eq!(paths, ["/api/v4/projects/acme%2Ftool/issues"]);
+    assert!(requests[0].body.contains(&format!("named {SUMMARY}")), "{requests:?}");
     let recorded = SqliteLedger::open(&projects.current.ledger()).expect("ledger").list_recent_snags(5).expect("snags");
     assert_eq!(recorded.len(), 1);
     assert_eq!((recorded[0].repo.as_str(), recorded[0].reporter.as_deref()), ("acme/tool", None));
@@ -490,8 +495,9 @@ fn a_snag_about_a_named_project_is_filed_there_with_its_template() {
 #[test]
 fn a_snag_about_a_named_project_that_keeps_its_snags_is_not_filed_on_the_current_ones_tracker() {
     // Setup
-    let gitlab = ScriptedServer::start(&[r#"{"iid": 5}"#]).expect("gitlab");
-    let projects = TwoProjects::new("snag-kept", &gitlab_manifest(&gitlab), TO_THE_LEDGER).expect("projects");
+    let gitlab = MockHttpServer::with_responses([MockResponse::json(201, r#"{"iid": 5}"#)]).expect("gitlab");
+    let projects =
+        TwoProjects::new("snag-kept", &gitlab_manifest(&gitlab.base_url()), TO_THE_LEDGER).expect("projects");
 
     // Execute
     let output = projects.report(&["--project", "acme/tool"]).expect("run egregore");
@@ -500,7 +506,7 @@ fn a_snag_about_a_named_project_that_keeps_its_snags_is_not_filed_on_the_current
     assert!(output.status.success(), "{output:?}");
     let stdout = stdout(&output);
     assert!(stdout.contains("snags.target = \"ledger\" for the checkout of acme/tool"), "{stdout}");
-    assert_eq!(gitlab.requests(), "", "nothing was filed");
+    assert_eq!(gitlab.requests(), [], "nothing was filed");
 }
 
 #[test]
@@ -527,7 +533,7 @@ fn a_named_project_without_a_machine_config_fails_and_names_the_file() {
     let project = ScratchProject::new("snag-no-config", Some(TO_THE_LEDGER)).expect("project");
 
     // Execute
-    let output = report_from_inside(&project, &["--project", "acme/tool"]).expect("run egregore");
+    let output = project.report_from_inside(&["--project", "acme/tool"]).expect("run egregore");
 
     // Assert
     assert!(!output.status.success(), "{output:?}");

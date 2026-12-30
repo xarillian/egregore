@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use capnp::capability::Rc;
 use egregore_contracts::{divining_capnp as dc, factory_capnp as fc, factory_capnp::snag_desk};
+use egregore_divining_server::BoardIdentity;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{SnagInput, SnagKind};
@@ -16,11 +16,9 @@ use egregore_swarm_server::TerminalLister;
 use crate::board_follow::list_terminals;
 use crate::issue_desk::Assignment;
 use crate::live_machine::Live;
-use crate::rpc::ask_desk;
+use crate::rpc::{ANSWER_WITHIN, ask_desk};
 use crate::snag_filing::{SnagFiling, SnagProject};
 
-/// How long `egregore snag` waits for the daemon, which calls git and the tracker before it answers.
-const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 /// Most characters of a summary, and of a hypothesis.
 const MAX_TEXT_CHARS: usize = 4_000;
 /// Most characters of a model or a project name.
@@ -41,6 +39,12 @@ pub(crate) struct SnagReport {
 }
 
 impl SnagReport {
+    /// Returns the snag as the ledger records it for the project called `repo`.
+    pub(crate) fn into_input(self, repo: String, reporter: Option<String>) -> SnagInput {
+        let Self { kind, summary, model, hypothesis, .. } = self;
+        SnagInput { kind, repo, model, summary, hypothesis, reporter }
+    }
+
     fn write(&self, mut to: fc::snag_report::Builder<'_>) {
         to.set_kind(match self.kind {
             SnagKind::Repair => fc::SnagKind::Repair,
@@ -94,13 +98,13 @@ impl SnagReport {
     }
 }
 
-/// The agent whose socket a desk is on.
+/// What the daemon did with a snag.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Reporter {
-    /// Works on the project that the daemon launched it for.
-    Servitor(String),
-    /// The aeon or an archon, which works wherever it runs the command.
-    Archon(String),
+pub(crate) struct ReportedSnag {
+    /// What to tell the agent.
+    pub(crate) told: String,
+    /// Whether the snag has an issue, from this report or an earlier one.
+    pub(crate) has_issue: bool,
 }
 
 /// What every agent's desk works with: the daemon's database, config, and terminals.
@@ -116,14 +120,19 @@ impl SnagDesks {
     }
 
     /// Returns the desk that records the snags of `reporter`.
-    pub(crate) fn desk_for(self: &Arc<Self>, reporter: Reporter) -> snag_desk::Client {
+    pub(crate) fn desk_for(self: &Arc<Self>, reporter: BoardIdentity) -> snag_desk::Client {
         capnp_rpc::new_client(SnagDeskServer { reporter, desks: Arc::clone(self) })
     }
 
-    /// Records and files `report` under the name `reporter`, and returns what to tell the agent. Returns `None`, and
+    /// Records and files `report` under the name `reporter`. Returns `None`, and
     /// changes nothing, when the snag needs an issue and neither the report nor `assignment` nor the machine config
     /// names its project.
-    fn report(&self, reporter: String, assignment: Option<Assignment>, report: SnagReport) -> Result<Option<String>> {
+    fn report(
+        &self,
+        reporter: String,
+        assignment: Option<Assignment>,
+        report: SnagReport,
+    ) -> Result<Option<ReportedSnag>> {
         let machine = self.machine.current();
         let project = match (&report.project, assignment) {
             (Some(name), _) => Some(SnagProject::named(machine.known_project(name)?)?),
@@ -135,30 +144,27 @@ impl SnagDesks {
             Some(project) => project.filing(&machine.defaults, Some(&machine), Some(&self.db_path))?,
             None => return Ok(None),
         };
-        let SnagReport { kind, summary, model, hypothesis, here, .. } = report;
-        let repo = project.map_or(here, |project| project.name().to_owned());
-        let input = SnagInput { kind, repo, model, summary, hypothesis, reporter: Some(reporter) };
+        let repo = project.map_or_else(|| report.here.clone(), |project| project.name().to_owned());
         let mut told = Vec::new();
-        filing.report(Some(&self.db_path), &input, &mut told)?;
-        Ok(Some(String::from_utf8_lossy(&told).into_owned()))
+        let has_issue = filing.report(Some(&self.db_path), &report.into_input(repo, Some(reporter)), &mut told)?;
+        Ok(Some(ReportedSnag { told: String::from_utf8_lossy(&told).into_owned(), has_issue }))
     }
 }
 
 struct SnagDeskServer {
-    reporter: Reporter,
+    reporter: BoardIdentity,
     desks: Arc<SnagDesks>,
 }
 
 impl SnagDeskServer {
-    /// Returns the reporter's name, and what a servitor was launched for when `report` names no project.
-    async fn identify(&self, report: &SnagReport) -> Result<(String, Option<Assignment>)> {
-        match &self.reporter {
-            Reporter::Servitor(name) if report.project.is_none() => {
-                let terminals = list_terminals(&self.desks.list_terminals).await?;
-                Ok((name.clone(), Some(Assignment::find(name, &terminals)?)))
-            }
-            Reporter::Servitor(name) | Reporter::Archon(name) => Ok((name.clone(), None)),
+    /// Returns what the daemon launched a servitor for, when its `report` names no project. The aeon and archons were
+    /// launched for no project.
+    async fn assignment(&self, report: &SnagReport) -> Result<Option<Assignment>> {
+        if report.project.is_some() || !self.reporter.is_servitor() {
+            return Ok(None);
         }
+        let terminals = list_terminals(&self.desks.list_terminals).await?;
+        Assignment::find(self.reporter.name(), &terminals).map(Some)
     }
 }
 
@@ -170,37 +176,42 @@ impl snag_desk::Server for SnagDeskServer {
     ) -> capnp::Result<()> {
         let report = SnagReport::read(params.get()?.get_report()?)?;
         report.check_lengths()?;
-        let (reporter, assignment) = self.identify(&report).await?;
+        let assignment = self.assignment(&report).await?;
+        let reporter = self.reporter.name().to_owned();
         let desks = Arc::clone(&self.desks);
         // Leave the RPC thread, since git, SQLite, and the tracker all block.
         let ran = tokio::task::spawn_blocking(move || desks.report(reporter, assignment, report)).await;
-        if let Some(told) = ran.map_err(|err| Error::Config(err.to_string()))?? {
+        if let Some(ReportedSnag { told, has_issue }) = ran.map_err(|err| Error::Config(err.to_string()))?? {
             results.get().set_recorded(true);
             results.get().set_told(told);
+            results.get().set_has_issue(has_issue);
         }
         Ok(())
     }
 }
 
-/// Sends `report` to the daemon at `socket`, and returns what the daemon tells the agent. Returns `None` when the daemon
+/// Sends `report` to the daemon at `socket`, and returns what the daemon did. Returns `None` when the daemon
 /// recorded nothing, because the report names no project and the machine config does not list `here`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] when no daemon answers, and the daemon's own error when it refuses or fails.
-pub(crate) fn ask_desk_to_report(socket: &Path, report: &SnagReport) -> Result<Option<String>> {
+pub(crate) fn ask_desk_to_report(socket: &Path, report: &SnagReport) -> Result<Option<ReportedSnag>> {
     let unanswered =
         "The snag may still have been recorded and filed, so look for its issue before you report it again";
     ask_desk(socket, ANSWER_WITHIN, unanswered, async |service| send(&service, report).await)
 }
 
-async fn send(service: &dc::divining_service::Client, report: &SnagReport) -> capnp::Result<Option<String>> {
+async fn send(service: &dc::divining_service::Client, report: &SnagReport) -> capnp::Result<Option<ReportedSnag>> {
     let desk = service.snag_desk_request().send().promise.await?.get()?.get_desk()?;
     let mut call = desk.report_request();
     report.write(call.get().init_report());
     let answer = call.send().promise.await?;
     let answer = answer.get()?;
-    Ok(if answer.get_recorded() { Some(answer.get_told()?.to_string()?) } else { None })
+    if !answer.get_recorded() {
+        return Ok(None);
+    }
+    Ok(Some(ReportedSnag { told: answer.get_told()?.to_string()?, has_issue: answer.get_has_issue() }))
 }
 
 #[cfg(test)]

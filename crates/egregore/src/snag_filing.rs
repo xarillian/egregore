@@ -218,10 +218,11 @@ impl SnagFiling {
     }
 
     /// Records `input` in the ledger at `db_path`, files its issue, and writes the result to `out`. A `None` `db_path` is
-    /// the default ledger.
-    pub(crate) fn report(&self, db_path: Option<&Path>, input: &SnagInput, out: &mut dyn io::Write) -> Result<()> {
+    /// the default ledger. Returns whether the snag has an issue, from this report or an earlier one.
+    pub(crate) fn report(&self, db_path: Option<&Path>, input: &SnagInput, out: &mut dyn io::Write) -> Result<bool> {
         let outcome = report_snag(&open_ledger(db_path)?, self.destination(), input)?;
-        write_outcome(out, &outcome, self)
+        write_outcome(out, &outcome, self)?;
+        Ok(outcome.record.github_issue_number.is_some())
     }
 
     /// Returns whether a new snag gets an issue.
