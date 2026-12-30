@@ -126,6 +126,14 @@ pub(crate) fn spec_review_request_key(
     }
 }
 
+/// Why no agent would act on the operator's verdict on a spec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithdrawalCause {
+    ClaimedAgain,
+    /// The pass did not list the issue. The spec stays on the board while the tracker still has the issue open.
+    Unlisted(IssueId),
+}
+
 /// Denied spec on its way back to a spec agent, which submits a new revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecDenial {
@@ -538,9 +546,15 @@ pub enum Effect {
         target: Stage,
         note: String,
     },
-    /// Posts an issue's submitted spec on the board, because no aeon is configured to review it.
+    /// Posts an issue's submitted spec on the board, because only the operator approves it: the project's `[spec] approval`
+    /// says so, or this machine has no aeon.
     SendSpecToOperator {
         issue_id: IssueId,
+    },
+    /// Takes the spec in `thread` off the board, because its claim episode ended.
+    WithdrawSpec {
+        thread: String,
+        cause: WithdrawalCause,
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
@@ -1234,9 +1248,10 @@ mod tests {
              section, the design documents of acme/app, and everything the issue's purpose needs. It may go beyond \
              the acceptance criteria when the purpose or the design needs it and the spec says why. In the checkout \
              of acme/app, run `egregore spec review 21 --approve` if it passes. If it does not, run \
-             `egregore spec review 21 --revise <file>` with the whole corrected spec, which also approves it, or \
-             `egregore spec review 21 --deny \"<reason>\"`. Only when the choice is the operator's to make, run \
-             `egregore divine post --spec 21 \"<why>\"` instead."
+             `egregore spec review 21 --revise <file>` with the whole corrected spec, which counts as your approval \
+             too, or `egregore spec review 21 --deny \"<reason>\"`. With `[spec] approval = \"both\"`, your approval \
+             puts the spec on the board, and implementation starts when the operator approves it too. Only when the \
+             choice is the operator's to make, run `egregore divine post --spec 21 \"<why>\"` instead."
         );
     }
 
