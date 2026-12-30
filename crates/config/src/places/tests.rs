@@ -400,3 +400,64 @@ fn a_skill_that_a_role_names_is_listed_wherever_it_is() {
     // Assert
     assert_eq!(places[1].skills.iter().map(|skill| skill.path.as_str()).collect::<Vec<_>>(), ["tools/desk"]);
 }
+
+#[test]
+fn places_list_an_archon_from_a_table_and_from_a_file_with_every_setting() {
+    // Setup
+    let dir = scratch("archons");
+    let table =
+        "[archons.mail]\neffort = \"low\"\nprompt_file = \"~/mail.md\"\n[archons.mail.schedule]\nevery_minutes = 5";
+    let machine = machine_with_a_project(&dir, table, "");
+    write(
+        &dir.join("archons/docs.toml"),
+        "effort = \"low\"\nprompt_file = \"docs.md\"\n[schedule]\nevery_minutes = 5\n",
+    );
+    write(&dir.join("archons/docs.md"), "Tend the docs.\n");
+    write(&dir.join("home/mail.md"), "Read the mail.\n");
+    write(&dir.join("app/.agents/archons/fuzzing.toml"), "");
+
+    // Execute
+    let places = read(&machine);
+
+    // Assert
+    let [docs, mail] = places[0].archons.as_slice() else { panic!("{:?}", places[0].archons) };
+    assert_eq!([&docs.path, &mail.path], [&dir.join("archons/docs.toml"), &machine.config]);
+    assert_eq!((docs.key.as_slice(), mail.key.as_slice()), (&[][..], &["archons".to_owned(), "mail".to_owned()][..]));
+    assert_eq!(docs.settings.keys().collect::<Vec<_>>(), mail.settings.keys().collect::<Vec<_>>());
+    assert_eq!(docs.settings["schedule.every_minutes"], mail.settings["schedule.every_minutes"]);
+    assert_eq!(docs.settings["wake.settle_secs"].source, ValueSource::Egregore);
+    assert_eq!(docs.settings["model"].value, json!(null));
+    assert_eq!(
+        [&docs.prompt.text, &mail.prompt.text].map(|text| text.as_deref()),
+        [Some("Tend the docs.\n"), Some("Read the mail.\n")]
+    );
+    let fuzzing = &places[1].archons[0];
+    assert_eq!((fuzzing.name.as_str(), fuzzing.full_name.as_str()), ("fuzzing", "acme__app__fuzzing"));
+    assert_eq!((&fuzzing.prompt.path, &fuzzing.prompt.text), (&dir.join("app/.agents/archons/fuzzing.md"), &None));
+}
+
+#[test]
+fn an_archon_file_that_does_not_parse_is_listed_with_its_error() {
+    // Setup
+    let dir = scratch("broken-archons");
+    let machine = machine_with_a_project(&dir, "", "");
+    write(&dir.join("archons/docs.toml"), "effort =");
+    write(
+        &dir.join("app/.agents/archons/greedy.toml"),
+        "swarm_grants = [\"logs\"]\nprompt_file = \"../../../secret.md\"\n",
+    );
+    write(&dir.join("secret.md"), "secret");
+    write(&dir.join("app/.agents/archons/fine.toml"), "");
+
+    // Execute
+    let places = read(&machine);
+
+    // Assert
+    assert!(places[0].archons[0].error.is_some());
+    assert_eq!(places[0].archons[0].settings["effort"].value, json!(null));
+    let [fine, greedy] = places[1].archons.as_slice() else { panic!("{:?}", places[1].archons) };
+    assert_eq!(fine.error, None);
+    assert!(greedy.error.as_ref().is_some_and(|reason| reason.contains("does not approve")), "{:?}", greedy.error);
+    assert_eq!(greedy.settings["swarm_grants"].value, json!(["logs"]));
+    assert_eq!(greedy.prompt.text, None, "a prompt outside the archons folder stays unread");
+}

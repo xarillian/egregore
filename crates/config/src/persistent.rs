@@ -258,6 +258,31 @@ pub(crate) struct ArchonFields {
     agent_wakes_per_day: u32,
 }
 
+impl Default for ArchonFields {
+    fn default() -> Self {
+        Self {
+            lifecycle: ArchonLifecycleConfig::default(),
+            network: NetworkPolicyConfig::default(),
+            harness: None,
+            model: None,
+            effort: String::new(),
+            prompt_file: None,
+            read_only_paths: Vec::new(),
+            implement_in: Vec::new(),
+            open_pull_requests: default_open_pull_requests(),
+            watch: ArchonWatchConfig::default(),
+            idle_ttl_secs: default_idle_ttl_secs(),
+            context_limit: None,
+            swarm_grants: Vec::new(),
+            cpu_share: None,
+            memory_share: None,
+            schedule: None,
+            wake: ArchonWakeConfig::default(),
+            agent_wakes_per_day: default_agent_wakes_per_day(),
+        }
+    }
+}
+
 impl ArchonFields {
     /// Checks that `text` has the form of an archon's own file.
     pub(crate) fn check(text: &str) -> Result<()> {
@@ -333,6 +358,11 @@ impl Keyed for ArchonConfig {
 }
 
 impl ArchonConfig {
+    /// Returns the archon `name` with the default of every setting.
+    pub(crate) fn without_settings(name: String, source: ArchonSource) -> Self {
+        Self { source, ..Self::from_keyed(name, ArchonFields::default()) }
+    }
+
     /// Returns where the archon's settings are, as an error names it: `[archons.docs.wake]` for the `wake` table of a
     /// machine config entry, and `/path/docs.toml [wake]` for the one of a file. An empty `table` stands for the
     /// archon's top-level keys.

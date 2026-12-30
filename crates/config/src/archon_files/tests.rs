@@ -222,7 +222,7 @@ fn a_hidden_file_such_as_the_lock_of_an_editor_is_no_archon() {
 }
 
 #[test]
-fn a_broken_archon_file_refuses_an_edit_of_the_machine_config_and_not_of_a_manifest() {
+fn a_broken_archon_file_refuses_no_edit_of_the_machine_config_or_of_a_manifest() {
     // Setup
     let machine = Machine::with("");
     let manifest = machine.0.join("app/.agents/egregore.toml");
@@ -242,7 +242,7 @@ fn a_broken_archon_file_refuses_an_edit_of_the_machine_config_and_not_of_a_manif
     let of_machine = edit(machine.config(), "poll_interval_secs", json!(90));
 
     // Assert
-    assert_eq!((of_manifest, of_machine), (0, 1));
+    assert_eq!((of_manifest, of_machine), (0, 0));
 }
 
 #[test]
