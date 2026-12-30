@@ -757,6 +757,42 @@ fn issue_at(repo: &RepoId, number: u64, stage: Stage) -> QueuedIssue {
     }
 }
 
+#[test]
+fn a_launch_without_a_claim_is_claimed_while_its_agent_lives_and_nothing_keeps_the_issue_from_pickup() {
+    // Setup: an agent works on the issue and carries its fingerprint.
+    let app = repo("acme/app");
+    let claims_of = |stage, launch: Option<&RepoId>, terminals: Vec<TerminalInfo>| {
+        let snapshot = WorldSnapshot {
+            projects: vec![plain_project(&app, vec![issue_at(&app, 5, stage)])],
+            terminals,
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let key = (app.clone(), IssueId::GitHub(5));
+        let mut ledger = LedgerSnapshot::default();
+        ledger.claim_episodes.insert(key.clone(), 2);
+        ledger.fingerprints.insert(key, issue_fingerprint("#5"));
+        ledger.unclaimed_launches.extend(launch.map(|repo| (repo.clone(), IssueId::GitHub(5))));
+        let (cfg, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        Dispatch.reconcile(&view)
+    };
+    let agent = || vec![agent_on("t1", &app, "#5", "implementation", "working")];
+
+    // Execute
+    let launched_only = claims_of(Stage::Ready, Some(&app), agent());
+    let claimed_before = claims_of(Stage::Ready, None, agent());
+    let held_from_pickup = claims_of(Stage::UnderSpecified, Some(&app), agent());
+    let agent_gone = claims_of(Stage::Ready, Some(&app), Vec::new());
+
+    // Assert
+    let claim = [Intent::claim_issue(app.clone(), IssueId::GitHub(5), 2)];
+    assert_eq!(launched_only, claim);
+    assert_eq!(claimed_before, []);
+    assert_eq!(held_from_pickup, []);
+    assert_eq!(agent_gone[1..], claim);
+}
+
 fn specced_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
     ProjectWorld { spec_enabled: true, ..plain_project(repo, issues) }
 }

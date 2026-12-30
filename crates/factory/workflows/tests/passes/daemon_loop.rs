@@ -15,7 +15,7 @@ use egregore_factory_rules::ports::{
     AnswerFrom, BlockingRequest, Checkout, HarnessLauncher as _, LedgerStore, OpenRequest, RequestKind, Stage,
 };
 use egregore_factory_workflows::daemon::{
-    ControllerOptions, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
+    ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
 };
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
@@ -717,6 +717,40 @@ fn a_sweep_whose_stop_is_undone_midway_takes_back_its_last_ask_and_asks_no_furth
     let sent: Vec<String> = agents.iter().flat_map(|agent| factory.herdr.take_sent(agent)).collect();
     assert_eq!(sent, [STOP_REQUEST_MESSAGE, CONTINUE_MESSAGE]);
     assert_eq!(factory.ledger.stop_requests()?, []);
+    Ok(())
+}
+
+/// A log that pauses the daemon at the first line after an agent started.
+struct PausesAfterALaunch<'a>(&'a Factory);
+
+impl DaemonLog for PausesAfterALaunch<'_> {
+    fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
+        if self.0.herdr.launched_issues().is_empty() {
+            return Ok(());
+        }
+        self.0.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_001)
+    }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        epoch_secs.to_string()
+    }
+}
+
+#[test]
+fn a_pause_right_after_a_launch_still_claims_the_issue_and_starts_no_further_agent() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.file(43, "Draw the graph");
+    let log = PausesAfterALaunch(&factory);
+    let deps = DaemonDeps { log: &log, ..factory.deps() };
+
+    // Execute
+    run_pass(&factory.config, &factory.projects(), &deps, 14, 1_000, &PassContext::default())?;
+
+    // Assert
+    assert_eq!(factory.herdr.launched_issues(), [Some("#42".to_owned())]);
+    assert_eq!(factory.writes().iter().filter(|call| *call == "claim_issue").count(), 1);
     Ok(())
 }
 

@@ -31,6 +31,7 @@ impl Reconciler for Dispatch {
                 Some(Intent::record_pause(project.repo.clone(), failed_run_url.clone()))
             })
             .collect();
+        intents.extend(missing_claims(world));
 
         let triaged = |project: &ProjectWorld, issue: &QueuedIssue| {
             !project.tracker.triages_at_pickup()
@@ -50,6 +51,21 @@ impl Reconciler for Dispatch {
         }
         intents
     }
+}
+
+/// Returns the claims that an earlier pass left out after it launched the issue's agent, as when the tracker refused the
+/// claim or the daemon exited. The forecast never plans them, because it holds an issue whose fingerprint an agent carries.
+fn missing_claims(world: &WorldView<'_>) -> Vec<Intent> {
+    let mut claims = Vec::new();
+    for project in &world.snapshot.projects {
+        for issue in project.issues.as_ref().into_iter().flatten() {
+            if is_pickup_candidate(world, project, issue) && world.has_unclaimed_agent(&issue.repo, &issue.issue_id) {
+                let episode = world.claim_episode(&issue.repo, &issue.issue_id);
+                claims.push(Intent::claim_issue(issue.repo.clone(), issue.issue_id.clone(), episode));
+            }
+        }
+    }
+    claims
 }
 
 /// Computes the pickup queue forecast split into launches planned now and waiting issues with reasons. Offered issues
