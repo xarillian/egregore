@@ -417,12 +417,15 @@ fn an_item_over_several_lines_is_replaced_unless_a_comment_inside_it_would_go() 
 }
 
 #[test]
-fn an_item_of_block_text_with_a_number_sign_is_replaced() {
+fn an_item_of_block_text_with_number_signs_is_replaced_whole_and_the_comment_below_it_stays() {
+    // Setup
+    let text = "files:\n  - >-\n    docs/note #3\n    # 4.md\n  # why b\n  - b\n";
+
     // Execute
-    let changed = changed("files:\n  - >-\n    docs/note #3.md\n  - b\n", &["files"], &json!(["docs/note.md", "b"]));
+    let changed = changed(text, &["files"], &json!(["docs/note.md", "b"]));
 
     // Assert
-    assert_eq!(changed, "files:\n  - docs/note.md\n  - b\n");
+    assert_eq!(changed, "files:\n  - docs/note.md\n  # why b\n  - b\n");
 }
 
 #[test]
