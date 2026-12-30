@@ -181,9 +181,10 @@ mod tests {
         let window = thread::spawn(move || accept(&listener, "{\"ok\":true}\n"));
         let shutdown = ShutdownSignal::install().expect("signals");
         let link = WindowLink::connect(&path).expect("connect").expect("the window is open");
-        let held = window.join().expect("the window accepts");
+        let mut held = window.join().expect("the window accepts");
 
         // Execute
+        held.write_all(b"\n").expect("the window can write");
         link.stop_with_window(shutdown.clone()).expect("watch");
         shutdown.sleep(Duration::from_millis(100));
         let while_open = shutdown.requested();

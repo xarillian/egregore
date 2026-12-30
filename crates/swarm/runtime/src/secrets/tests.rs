@@ -13,8 +13,8 @@ use egregore_test_support::write_executable;
 
 use super::broker::{DaemonBuild, Startup, daemon_build, is_serving, request, serve, startup_warnings};
 use super::{
-    Found, Keyring, LockedManager, OpSignIn, Resolved, SecretTools, Terminal, UnlockFailure, Unread, WhyUnread,
-    locked_managers, look_up, look_up_together, read_secrets_file, resolve_file, unlock,
+    Found, Keyring, LockedManager, OpSignIn, Resolved, SecretTools, SecretValues, Terminal, UnlockFailure, Unread,
+    WhyUnread, locked_managers, look_up, look_up_together, read_secrets_file, resolve_file, unlock,
 };
 use crate::build_stamp::BuildStamp;
 
@@ -360,6 +360,42 @@ fn a_refused_unlock_is_told_apart_from_a_bitwarden_that_fails_and_neither_quotes
 }
 
 #[test]
+fn a_bitwarden_that_opens_no_session_did_not_unlock_whatever_its_status_says() {
+    for (name, unlocking) in [("bw-silent", "exit 0"), ("bw-failing", "echo s3; exit 1")] {
+        // Setup
+        let dir = scratch(name);
+        let body = format!("cat > /dev/null\ncase \"$1\" in unlock) {unlocking} ;; get) echo pw ;; esac\n");
+        let bw = script(&dir, name, &body);
+
+        // Execute
+        let read = unlock_forgejo(&forgejo_in_bitwarden(), bw, &dir, "sesame");
+
+        // Assert
+        let reason = "Bitwarden did not unlock; run `bw unlock` in a terminal to see why".to_owned();
+        assert_eq!(read, Err(UnlockFailure::Failed(reason)), "{name}");
+    }
+}
+
+#[test]
+fn values_read_later_replace_the_held_ones_and_only_the_wanted_ones_are_kept() {
+    // Setup
+    let dir = scratch("absorb");
+    let read = |text: &str| resolve_all(&SecretsFile::parse(text).expect("parses"), &tools(&dir)).values;
+    let mut held = read("FORGEJO_TOKEN=earlier\nGITLAB_TOKEN=stays");
+
+    // Execute
+    held.absorb(read("FORGEJO_TOKEN=later"));
+    let only = held.only(|secret| secret == Secret::ForgejoToken);
+
+    // Assert
+    let values = |values: &SecretValues| {
+        [Secret::ForgejoToken, Secret::GitLabToken].map(|secret| values.get(secret).map(str::to_owned))
+    };
+    assert_eq!(values(&held), [Some("later".to_owned()), Some("stays".to_owned())]);
+    assert_eq!(values(&only), [Some("later".to_owned()), None]);
+}
+
+#[test]
 fn unlocking_1password_reads_only_its_own_secrets_and_starts_no_bitwarden() {
     // Setup
     let dir = scratch("approve");
@@ -431,6 +467,37 @@ esac
         // Assert
         assert_eq!(refused, ["the system keyring cannot look for ENTRY: the keyring is locked"; 2]);
         assert!(missing.iter().all(|entry| matches!(entry, Ok(None))), "{missing:?}");
+    }
+
+    #[test]
+    fn a_keyring_program_is_found_by_its_bare_name_or_by_a_relative_path() {
+        // Setup
+        // `sh` cannot run `lookup`, and the kernel does not run a source file, so both are found and then fail.
+        let found = ["sh", "src/lib.rs"].map(|program| Keyring::Program(PathBuf::from(program)));
+        let missing = ["egregore-no-such-keyring", "src/no-such-keyring"];
+
+        // Execute
+        let found = found.map(|keyring| keyring.entry("ENTRY"));
+        let missing = missing.map(|program| Keyring::Program(PathBuf::from(program)).entry("ENTRY"));
+
+        // Assert
+        assert!(found.iter().all(Result::is_err), "{found:?}");
+        assert!(missing.iter().all(|entry| matches!(entry, Ok(None))), "{missing:?}");
+    }
+
+    #[test]
+    fn a_keyring_that_ends_without_reading_its_input_still_says_why() {
+        // Setup
+        let dir = scratch("keyring-deaf");
+        let deaf = Keyring::Program(script(&dir, "deaf", "echo 'no collection' >&2\nexit 1\n"));
+        // More than a pipe holds, so that the write fails however fast the program is.
+        let value = "x".repeat(1 << 20);
+
+        // Execute
+        let refused = deaf.store("ENTRY", &value).expect_err("not kept").into_reason();
+
+        // Assert
+        assert_eq!(refused, "the system keyring did not keep ENTRY: no collection");
     }
 
     #[test]

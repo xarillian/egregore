@@ -159,7 +159,7 @@ impl fmt::Debug for Password {
 
 #[cfg(test)]
 mod tests {
-    use super::Password;
+    use super::{KeyState, Password, PasswordManager};
 
     #[test]
     fn a_password_never_shows_in_debug_output() {
@@ -170,6 +170,39 @@ mod tests {
         let shown = format!("{:?}", Password::new(typed.to_owned()));
 
         // Assert
-        assert!(!shown.contains(typed), "{shown}");
+        assert_eq!(shown, "Password([REDACTED])");
+    }
+
+    #[test]
+    fn a_password_reaches_the_program_that_asked_for_it_unchanged() {
+        // Setup
+        let typed = " typed by the operator ";
+
+        // Execute
+        let password = Password::new(typed.to_owned());
+
+        // Assert
+        assert_eq!(password.expose(), typed);
+    }
+
+    #[test]
+    fn a_password_manager_prints_as_the_name_that_the_operator_knows() {
+        // Execute
+        let names = [PasswordManager::OnePassword, PasswordManager::Bitwarden].map(|manager| manager.to_string());
+
+        // Assert
+        assert_eq!(names, ["1Password", "Bitwarden"]);
+    }
+
+    #[test]
+    fn only_a_missing_or_a_locked_key_is_wanting() {
+        // Setup
+        let states = [KeyState::Set, KeyState::Missing, KeyState::Locked, KeyState::Unneeded];
+
+        // Execute
+        let wanting = states.map(KeyState::is_wanting);
+
+        // Assert
+        assert_eq!(wanting, [false, true, true, false]);
     }
 }

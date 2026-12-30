@@ -1025,15 +1025,17 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
 
     use egregore_factory_ledger::SqliteLedger;
+    use egregore_factory_rules::config::ProjectConfig;
     use egregore_factory_rules::error::{Error, Result};
-    use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
+    use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _, RepoId};
 
-    use super::{await_interface, stand_by_from_start};
+    use super::{PolledProject, WaitingProject, await_interface, polled_names, stand_by_from_start};
 
     #[test]
     fn starting_in_standby_keeps_a_stopped_factory_stopped_and_pauses_any_other() {
@@ -1258,5 +1260,22 @@ mod tests {
         assert_eq!(tabs[0].name, "tab-1");
         assert_eq!(killed, vec!["t-42".to_owned()]);
         assert_eq!(finished_at, Some(7));
+    }
+
+    #[test]
+    fn the_start_says_when_it_polls_nothing_and_when_every_project_waits() {
+        // Setup
+        let waiting = PolledProject::Waiting(WaitingProject {
+            repo: RepoId::parse("acme/billing").expect("repo"),
+            path: PathBuf::from("/src/billing"),
+            config: ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest"),
+            reason: "FORGEJO_TOKEN is not set".to_owned(),
+        });
+
+        // Execute
+        let said = [polled_names(&[]), polled_names(&[waiting])];
+
+        // Assert
+        assert_eq!(said, ["no projects to poll", "every project waits for a key"]);
     }
 }

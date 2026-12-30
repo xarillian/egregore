@@ -255,5 +255,24 @@ mod properties {
             // Assert
             prop_assert_eq!(received, sent);
         }
+
+        #[test]
+        fn how_an_unlock_ended_survives_the_wire(
+            sent in prop_oneof![
+                Just(Unlocking::Unlocked),
+                Just(Unlocking::Refused),
+                any::<String>().prop_map(Unlocking::Failed),
+            ],
+        ) {
+            // Setup
+            let mut message = capnp::message::Builder::new_default();
+
+            // Execute
+            write_unlocking(message.init_root(), &sent);
+            let received = read_unlocking(message.get_root_as_reader().expect("root")).expect("unlocking");
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
     }
 }

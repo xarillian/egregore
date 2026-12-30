@@ -352,4 +352,27 @@ mod tests {
         assert!(!is_isolated_gh_config(Some(OsStr::new("/tmp/other/gh")), Some(isolated)));
         assert!(is_isolated_gh_config(Some(OsStr::new("/tmp/egregore/gh")), Some(isolated)));
     }
+
+    #[test]
+    fn a_found_token_counts_until_a_key_changes_and_a_missing_one_is_looked_for_again_after_a_while() {
+        let now = Instant::now();
+        let long_ago = now.checked_sub(NO_TOKEN_FOR * 2).expect("the machine is up for longer");
+        let token = || Ok(Some(GitHubToken { value: "a".to_owned(), source: TokenSource::GhLogin }));
+        for (found, at, looked_at, expected) in [
+            (token(), long_ago, 3, true),
+            (token(), now, 2, false),
+            (Ok(None), now, 3, true),
+            (Ok(None), long_ago, 3, false),
+            (Err("Bitwarden is locked".to_owned()), long_ago, 3, false),
+        ] {
+            // Setup
+            let looked = Looked { revision: looked_at, at, found };
+
+            // Execute
+            let still_holds = looked.still_holds(3);
+
+            // Assert
+            assert_eq!(still_holds, expected, "at revision {looked_at}, {:?} ago", at.elapsed());
+        }
+    }
 }
