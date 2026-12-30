@@ -5,3 +5,8 @@
 fail-fast = { max-fail = 1, terminate = "immediate" }
 flaky-result = "pass"
 retries = { backoff = "exponential", count = 2, delay = "1s", jitter = true }
+
+# Unit tests catch most mutants and take milliseconds. By default they wait for the integration tests, which take seconds.
+[[profile.mutants.overrides]]
+filter = "kind(lib) or kind(bin)"
+priority = 100
