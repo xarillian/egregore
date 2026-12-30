@@ -19,6 +19,7 @@ use std::{fs, io};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::aeon::AeonConfig;
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
 use crate::pickup::PickupFilter;
@@ -647,11 +648,44 @@ pub struct SpecConfig {
     pub enabled: bool,
     /// Directory inside the issue's worktree that holds the spec file.
     pub dir: PathBuf,
+    /// Who approves a spec before an implementing agent starts.
+    pub approval: SpecApproval,
+}
+
+/// Who approves each spec before an implementing agent starts, from `[spec] approval`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SpecApproval {
+    /// The aeon approves each spec, or sends it to the operator.
+    #[default]
+    Aeon,
+    /// The operator approves each spec on the board, and the aeon is not asked.
+    Operator,
+    /// The aeon approves each spec first, and the operator then approves it on the board.
+    Both,
+}
+
+impl SpecApproval {
+    /// Returns who approves specs on a machine with this `aeon`. Without one, the operator approves every spec.
+    #[must_use]
+    pub const fn on_machine(self, aeon: Option<&AeonConfig>) -> Self {
+        if aeon.is_none() { Self::Operator } else { self }
+    }
+
+    /// Returns the value as the manifest spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Aeon => "aeon",
+            Self::Operator => "operator",
+            Self::Both => "both",
+        }
+    }
 }
 
 impl Default for SpecConfig {
     fn default() -> Self {
-        Self { enabled: false, dir: PathBuf::from(DEFAULT_SPEC_DIR) }
+        Self { enabled: false, dir: PathBuf::from(DEFAULT_SPEC_DIR), approval: SpecApproval::default() }
     }
 }
 

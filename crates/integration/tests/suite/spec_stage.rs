@@ -12,7 +12,7 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::{LinearStates, ProjectConfig};
+use egregore_factory_rules::config::{LinearStates, ProjectConfig, SpecApproval};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
@@ -63,7 +63,7 @@ fn submit_twice_then_block(
     let specs = MemorySpecStore::new();
     let logs = TempRepo::new("spec-log")?;
     let log = daemon_log_in(&logs.path)?;
-    let desk = SpecDesk { tracker, ledger: &ledger, specs: &specs, log: &log };
+    let desk = SpecDesk { tracker, ledger: &ledger, specs: &specs, log: &log, approval: SpecApproval::Aeon };
 
     assert_eq!(desk.submit(repo, issue, "1. Old plan.", "aaa111", 1_700_000_000)?, 0);
     assert_eq!(desk.submit(repo, issue, "1. Add `--flag`.\n2. Test it.", "bbb222", 1_700_000_000)?, 0);
@@ -257,7 +257,7 @@ fn a_spec_for_an_issue_the_daemon_never_claimed_is_refused_before_the_tracker_is
     let specs = MemorySpecStore::new();
     let logs = TempRepo::new("spec-unclaimed").expect("log dir");
     let log = daemon_log_in(&logs.path).expect("daemon log");
-    let desk = SpecDesk { tracker: &tracker, ledger: &ledger, specs: &specs, log: &log };
+    let desk = SpecDesk { tracker: &tracker, ledger: &ledger, specs: &specs, log: &log, approval: SpecApproval::Aeon };
 
     let error = desk.submit(&repo, &IssueId::GitHub(21), "1. Plan.", "aaa111", 1_700_000_000).expect_err("no claim");
 
@@ -432,7 +432,8 @@ fn spec_flow(initial_description: &str) -> Result<SpecFlow, Box<dyn Error>> {
     // The spec agent submits and goes idle.
     let logs = TempRepo::new("spec-flow-cli")?;
     let cli_log = daemon_log_in(&logs.path)?;
-    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log };
+    let desk =
+        SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log, approval: SpecApproval::Aeon };
     let issue = IssueId::GitHub(21);
     desk.submit(&repo, &issue, "1. Add a flag somewhere.", "abc123", 1_700_000_000)?;
     work.write(

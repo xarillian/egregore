@@ -96,3 +96,17 @@ fn pending_spec_reports_spec_id_and_revision_from_egregore_db_and_not_the_issue(
     assert!(row["seconds_waited"].is_u64() && row["submitted_at"].is_string(), "{row}");
     Ok(())
 }
+
+#[test]
+fn a_pending_spec_names_the_operator_before_it_is_on_the_board_when_only_they_approve_specs() -> TestResult {
+    // Setup
+    let project = Project::new("operator")?;
+    fs::write(project.0.join("app/.agents/egregore.toml"), "[spec]\nenabled = true\napproval = \"operator\"\n")?;
+
+    // Execute
+    let row = project.pending_row()?;
+
+    // Assert
+    assert_eq!(row["reviewer"].as_str(), Some("operator"), "{row}");
+    Ok(())
+}

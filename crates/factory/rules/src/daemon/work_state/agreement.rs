@@ -9,8 +9,7 @@ use proptest::sample::select;
 
 use super::{Condition, Repair, Step, WaitsOn, WorkState, state_of};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
-use crate::config::ReviewRuns;
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
 use crate::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
 use crate::daemon::world::testing::{ci_verdict, empty_project};
@@ -358,6 +357,7 @@ struct Setting {
     review_runs: ReviewRuns,
     branch: Branch,
     spec_stage: SpecStage,
+    spec_approval: SpecApproval,
     aeon: Aeon,
     slots: usize,
     max_concurrent: usize,
@@ -376,6 +376,7 @@ impl Default for Setting {
             review_runs: ReviewRuns::Ci,
             branch: Branch::Green,
             spec_stage: SpecStage::Off,
+            spec_approval: SpecApproval::Aeon,
             aeon: Aeon::Unconfigured,
             slots: 4,
             max_concurrent: 4,
@@ -543,6 +544,7 @@ impl Setting {
         let red = (self.branch == Branch::Red).then(|| "https://ci.example/9".to_owned());
         ProjectWorld {
             spec_enabled: self.spec_stage == SpecStage::On,
+            spec_approval: self.spec_approval,
             ci: CiConfig { repair_delay_minutes: self.delay_minutes, ..CiConfig::default() },
             auto_merge: self.auto_merge,
             forge: self.forge,
@@ -933,7 +935,10 @@ fn setting() -> impl Strategy<Value = Setting> {
         select(vec![AutoMergeMode::Off, AutoMergeMode::Squash]),
         select(vec![ReviewRuns::Daemon, ReviewRuns::Ci]),
         select(vec![Branch::Green, Branch::Red]),
-        select(vec![SpecStage::Off, SpecStage::On]),
+        (
+            select(vec![SpecStage::Off, SpecStage::On]),
+            select(vec![SpecApproval::Aeon, SpecApproval::Operator, SpecApproval::Both]),
+        ),
         select(vec![Aeon::Unconfigured, Aeon::Absent, Aeon::Live]),
         1..4_usize,
         1..4_usize,
@@ -948,7 +953,7 @@ fn setting() -> impl Strategy<Value = Setting> {
                 auto_merge,
                 review_runs,
                 branch,
-                spec_stage,
+                (spec_stage, spec_approval),
                 aeon,
                 slots,
                 max_concurrent,
@@ -963,6 +968,7 @@ fn setting() -> impl Strategy<Value = Setting> {
                     review_runs,
                     branch,
                     spec_stage,
+                    spec_approval,
                     aeon,
                     slots,
                     max_concurrent,
@@ -1009,11 +1015,13 @@ proptest! {
             if case.pull.is_none() || !case.has_submitted_spec() {
                 continue;
             }
-            let ruling = match (case.spec, setting.aeon) {
-                (Spec::WithOperator, _) | (Spec::WithAeon, Aeon::Unconfigured) => Condition::SpecWithOperator,
-                (Spec::WithAeon, Aeon::Absent) => Condition::NoLiveAeon,
-                (Spec::WithAeon, Aeon::Live) => Condition::SpecWithAeon,
-                (Spec::Absent | Spec::Unwritten | Spec::Approved | Spec::Denied, _) => continue,
+            let ruling = match (case.spec, setting.spec_approval, setting.aeon) {
+                (Spec::WithOperator, _, _)
+                | (Spec::WithAeon, SpecApproval::Operator, _)
+                | (Spec::WithAeon, _, Aeon::Unconfigured) => Condition::SpecWithOperator,
+                (Spec::WithAeon, _, Aeon::Absent) => Condition::NoLiveAeon,
+                (Spec::WithAeon, _, Aeon::Live) => Condition::SpecWithAeon,
+                (Spec::Absent | Spec::Unwritten | Spec::Approved | Spec::Denied, _, _) => continue,
             };
             let conditions = state.expect("a claimed issue has a state").conditions;
             prop_assert!(conditions.contains(&ruling), "#{number}: no {ruling:?} in {conditions:?} for {case:?}");
