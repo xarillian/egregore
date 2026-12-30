@@ -112,9 +112,28 @@ On Play, the daemon tells each agent with an open stop request to continue (see 
 - **`waits` table:** after each pass, the daemon writes one row for each issue and condition. It writes no row for a condition that waits on an agent, because the `runs` table covers agents. It writes no row for `ci`, `review_triage`, `lints`, or `merge`, because the `pull_requests` table covers the pull request. It writes no row for `agent_without_slot`, because the held message has its own row.
 - **`issue_steps` and `step_changes` tables:** after each pass, the daemon records each issue's step and the party that its first condition waits on, and adds a row when the step differs from the last one. It skips a project whose issues, open or closed pull requests, or worktrees it could not read, since the step would be computed from part of them. It still records a merge of such a project when the pass read its open pull requests, because no later pass reads that merge. These tables are for metrics, and nothing reads them to decide work. See [[SQLite ledger]].
 - **Mods:** each pass, and each observation of a paused or stopped daemon, publishes both lists of conditions to `WorkViewer` on `factory.sock`, which serves the list for the current polling state. A pause, a stop, or a resume therefore shows at the next read. `WorkViewer.item` also serves the `step_changes` of an issue, which head its history on [[Desktop window#The page of one issue]].
+- **Inbox:** `WorkViewer.forOperator` serves the pull requests and issues in [[#What waits for the operator]].
 - **Merged pull requests:** the `pull_requests` table keeps the title, page, and merge time of each pull request that an observation saw merge. `WorkViewer.merged` serves the newest. A row written before these columns existed has no merge time and is left out, and so is a pull request that opened and merged between two observations.
 - **Other rows:** a held message has the condition `message_held`. A write that the daemon put off because the branch moved has the condition `branch_moved`.
 - **`egregore status`:** the `In progress` section lists each issue past `queued` with its step and conditions. A paused or stopped daemon's issues show `polling_paused` there too. See [[status]].
+
+## What waits for the operator
+
+Each pass, and each observation of a paused or stopped daemon, also publishes the work that waits for the operator and is no thread on the board. The [[Desktop window#Inbox page|Inbox page]] lists it.
+
+| Item | Listed while | Reasons it shows |
+|---|---|---|
+| A pull request | It is open, its CI passed, and review triage holds its head, or egregore updated it after the operator approved it | The verdict in `egregore.db`, or the description of the `Review triage` status when triage runs in CI |
+| An issue | The tracker marks it under-specified, issue triage sent it back, and no agent started it | The verdict in `egregore.db`, or a newer comment of triage in a project whose issue triage runs in CI |
+
+- The daemon reads the issues from the [[graph|dependency graph]], because `list_open_issues` leaves out those in Backlog. When the graph cannot be read, the issues that it listed last stay.
+- An issue that the spec agent or the stall watch sent back is left out, because issue triage found nothing wrong with it.
+- An issue that triage left in place without a comment (`[triage] on_fail`) is left out when triage runs in CI, because nothing records what it found.
+- The daemon asks the forge for the size of a pull request once for each head.
+- Where issue triage runs in CI, the daemon asks the tracker for the comment on a marked issue once an hour, and shows the newer of the comment and the verdict in `egregore.db`. New reasons can therefore take an hour to show.
+- The operator's pins and dismissals are in `egregore.db`. See [[divining#Reactions to work]].
+
+## What `egregore status` leaves out
 
 `egregore status` reads no comments, no closed pull requests, and no merge state. In its output, `answering_review` comes from threads and busy agents only, and `merged` comes from worktrees only.
 

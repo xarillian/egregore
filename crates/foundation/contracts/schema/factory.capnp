@@ -179,6 +179,53 @@ struct MergedPullRequest {
   mergedAt @4 :UInt64;
 }
 
+enum PullRequestHold {
+  reviewTriage @0;
+  awaitsReapproval @1;
+}
+
+struct LinesChanged {
+  added @0 :UInt64;
+  removed @1 :UInt64;
+}
+
+struct HeldPullRequest {
+  hold @0 :PullRequestHold;
+  hasSize @1 :Bool;
+  size @2 :LinesChanged;
+}
+
+enum WorkReactionKind {
+  pin @0;
+  dismiss @1;
+}
+
+struct WorkReactionUndo {
+  id @0 :UInt64;
+  kind @1 :WorkReactionKind;
+  undoUntilMs @2 :UInt64;
+  undoMs @3 :UInt64;
+}
+
+struct WorkForOperator {
+  id @0 :Text;
+  project @1 :Text;
+  key @2 :Text;
+  title @3 :Text;
+  hasUrl @4 :Bool;
+  url @5 :Text;
+  ask :union {
+    heldPullRequest @6 :HeldPullRequest;
+    underSpecifiedIssue @7 :Void;
+  }
+  reasons @8 :List(Text);
+  revision @9 :Text;
+  pinned @10 :Bool;
+  dismissed @11 :Bool;
+  hasUndo @12 :Bool;
+  undo @13 :WorkReactionUndo;
+}
+
 enum MentionKind {
   aeon @0;
   agent @1;
@@ -194,13 +241,15 @@ struct MentionName {
   project @4 :Text;
 }
 
-# The issues in the queue and in progress, as the daemon last read them, and what it saw merge, the newest first. `work`
-# and `item` fail until it has read its projects.
+# The issues in the queue and in progress, as the daemon last read them, what it saw merge, the newest first, and what
+# waits for the operator. `work`, `item`, and `forOperator` fail until it has read its projects.
 interface WorkViewer {
   work @0 () -> (issues :List(WorkIssue));
   item @1 (id :Text) -> (item :WorkItem, found :Bool);
   merged @2 (limit :UInt32) -> (pullRequests :List(MergedPullRequest));
   mentionNames @3 () -> (names :List(MentionName));
+  # Held pull requests, then under-specified issues, with the dismissed ones.
+  forOperator @4 () -> (work :List(WorkForOperator));
 }
 
 # Runs the issue commands of one servitor. `issue` is the identifier as the servitor typed it, and each result carries
@@ -270,8 +319,8 @@ interface WorktreeDesk {
   # Makes a worktree of `repo` on the new branch `branch`. The archon can write to it from its next turn on.
   create @0 (repo :Text, branch :Text) -> (path :Text);
   # The open pull requests of the archon's branches, each as `owner/repo#number`, as the forges list them now. Refuses a
-  # `branch` of `repo` that the archon has no worktree of.
-  openPullRequests @1 (repo :Text, branch :Text) -> (archon :Text, limit :UInt32, open :List(Text));
+  # `branch` of `repo` that the archon has no worktree of. `place` is the table or file that sets `limit`.
+  openPullRequests @1 (repo :Text, branch :Text) -> (archon :Text, limit :UInt32, open :List(Text), place :Text);
 }
 
 enum SnagKind {

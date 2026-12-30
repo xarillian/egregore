@@ -60,7 +60,8 @@ pub struct LedgerSnapshot {
     pub issue_questions: Vec<OpenIssueQuestion>,
     /// Specs the operator has not ruled on.
     pub specs_on_board: Vec<SpecOnBoard>,
-    /// How often the daemon claimed each listed issue that it could pick up or that has a spec on the board.
+    /// How often the daemon claimed each listed issue that it could pick up, that is in progress, or that has a spec on the
+    /// board.
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
     /// Issues among `claim_episodes` that the daemon launched an agent for and did not claim yet.
     pub unclaimed_launches: BTreeSet<(RepoId, IssueId)>,

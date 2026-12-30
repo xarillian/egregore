@@ -30,8 +30,8 @@ use crate::divining_adapter::DiviningSpecStore;
 use crate::projects::{ProjectScopeArgs, chosen_projects};
 use crate::rpc::call_if_live;
 use crate::wiring::{
-    build_readonly_herdr_launcher, decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects,
-    resolve_ledger_path,
+    build_readonly_herdr_launcher, decision_model, load_daemon_config_with_valid_archons, now_epoch_secs, open_ledger,
+    open_projects, resolve_ledger_path,
 };
 
 #[derive(Args)]
@@ -154,7 +154,7 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
 }
 
 pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
-    let daemon_cfg = load_daemon_config(args.config.as_deref())?;
+    let daemon_cfg = load_daemon_config_with_valid_archons(args.config.as_deref())?;
     let scope = args.scope.scope()?;
     let owned = open_projects(&chosen_projects(&daemon_cfg, &scope)?, &daemon_cfg, args.ledger.as_deref())?;
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;

@@ -7,7 +7,7 @@ use egregore_contracts::is_busy_status;
 use proptest::prelude::*;
 use proptest::sample::select;
 
-use super::{Condition, Repair, Step, WaitsOn, WorkState, state_of};
+use super::{Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, pull_requests_held_for_operator, state_of};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
@@ -1187,6 +1187,32 @@ proptest! {
             };
             let conditions = state.expect("a claimed issue has a state").conditions;
             prop_assert!(conditions.contains(&ruling), "#{number}: no {ruling:?} in {conditions:?} for {case:?}");
+        }
+    }
+
+    #[test]
+    fn a_pull_request_waits_for_the_operator_when_its_state_says_so_and_only_then_or_when_its_send_backs_ran_out(
+        setting in setting()
+    ) {
+        let built = setting.build();
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = built.view(&diff, &overlay);
+        let held = pull_requests_held_for_operator(&view, view.project(&repo()).expect("project"));
+        for (number, state) in built.states() {
+            let Some((state, pull_request)) = state.and_then(|state| Some((state.clone(), state.pull_request?))) else {
+                continue;
+            };
+            let listed = held
+                .iter()
+                .any(|held| held.pull_request.number == pull_request && held.hold == PullRequestHold::ReviewTriage);
+            let says = |holds: fn(&Condition) -> bool| state.conditions.iter().any(holds);
+            let says_held = says(|condition| matches!(condition, Condition::HeldByReviewTriage { .. }));
+            // The state keeps this condition while the daemon is due to judge a change that the maintainer released.
+            let out_of_send_backs = says(|condition| {
+                matches!(condition, Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, .. })
+            });
+            prop_assert!(listed || !says_held, "#{number} is not listed: {state:?}");
+            prop_assert!(!listed || says_held || out_of_send_backs, "#{number} is listed: {state:?}");
         }
     }
 

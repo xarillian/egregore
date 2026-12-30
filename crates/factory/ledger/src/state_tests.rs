@@ -108,12 +108,12 @@ fn changes_read_while_another_connection_writes_are_marked_read_after_it() {
     drop(ledger.observe_waits(&repo(), &[wait("#42", "every slot is taken")], T0).expect("wait"));
 
     // Execute
-    let taken = while_another_connection_writes(&database, || ledger.take_new_changes("digest"));
+    let taken = while_another_connection_writes(&database, || ledger.take_new_changes("aeon"));
     let anchored = while_another_connection_writes(&database, || ledger.take_new_changes_from_tail("watcher"));
 
     // Assert
     assert_eq!(taken.expect("changes").len(), 1);
-    assert_eq!(ledger.take_new_changes("digest").expect("changes"), []);
+    assert_eq!(ledger.take_new_changes("aeon").expect("changes"), []);
     assert_eq!(anchored.expect("anchor"), []);
 }
 

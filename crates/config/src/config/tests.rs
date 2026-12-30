@@ -9,6 +9,7 @@ use super::{
     DEFAULT_SPEC_DIR, ForgeKind, IssueResult, LintFallback, LintResult, LintRun, LintThresholds, ManifestDefaults,
     MergeMethod, ProjectConfig, ReviewResult, ReviewRuns, SnagTarget, SpecApproval, SpecConfig, Threshold, TrackerKind,
 };
+use crate::archon_files::{ArchonFiles, MachineText};
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::machine::DaemonConfig;
@@ -937,6 +938,8 @@ fn the_shown_review_runs_is_the_one_the_checkout_runs_by() {
     let machine = "[defaults.review]\nruns = \"daemon\"\n";
     let shown = |text: &str, files: &[(&str, &str)]| {
         let checkout = Checkout::holding(files);
+        let archons = ArchonFiles::default();
+        let machine = MachineText { text: machine, archons: &archons };
         let fields = checkout_fields(&checkout.0.join(manifest), text, Some(machine)).expect("fields");
         let runs = fields.into_iter().find(|field| field.setting.key == "review.runs").expect("review.runs");
         (runs.text(), runs.setting.source)

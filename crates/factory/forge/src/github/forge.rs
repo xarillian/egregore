@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use egregore_contracts::work::LinesChanged;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
@@ -81,6 +82,11 @@ impl CodeForge for GitHubAdapter {
             labels: raw.labels.into_iter().map(|l| l.name).collect(),
             auto_merge_enabled: raw.auto_merge.is_some(),
         })
+    }
+
+    fn pull_request_size(&self, number: u64) -> Result<Option<LinesChanged>> {
+        let raw: RestPullRequestSize = self.rest_get(&format!("{}/pulls/{number}", self.repo_path()))?;
+        Ok(Some(LinesChanged { added: raw.additions, removed: raw.deletions }))
     }
 
     fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {

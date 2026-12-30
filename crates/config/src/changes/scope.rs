@@ -2,6 +2,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::archon_files::ArchonFiles;
 use crate::config::ProjectConfig;
 use crate::edit;
 use crate::error::{Error, Result};
@@ -24,10 +25,13 @@ pub(super) enum Target {
 }
 
 impl Target {
-    /// Checks `text` as egregore loads the file on its own.
-    pub(super) fn check(&self, text: &str) -> Result<()> {
+    /// Checks `text` as egregore loads the file, a machine config with the archon files of `scope`.
+    pub(super) fn check(&self, text: &str, scope: &Scope) -> Result<()> {
         match self {
-            Self::Config(file) => edit::check(*file, text),
+            Self::Config(ConfigFile::Machine) => {
+                edit::check(ConfigFile::Machine, text, &ArchonFiles::beside(&scope.machine)?)
+            }
+            Self::Config(file) => edit::check(*file, text, &ArchonFiles::default()),
             Self::Rule { kind, name, .. } => kind.check(name, text),
             Self::Text => Ok(()),
         }

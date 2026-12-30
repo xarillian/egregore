@@ -19,6 +19,7 @@ mod state_tests;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,8 +33,8 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, LedgerStore, OverrideRecord,
-    RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest, TerminalInfo,
-    TriageVerdictRecord,
+    RepoId, Resolution, ReviewVerdicts, SentBackIssue, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest,
+    TerminalInfo, TriageVerdictRecord,
 };
 
 pub use query::{StateReader, Table};
@@ -136,6 +137,9 @@ impl LedgerStore for SqliteLedger {
     }
     fn review_verdicts(&self, repo: &RepoId) -> Result<ReviewVerdicts> {
         self.do_review_verdicts(repo)
+    }
+    fn issues_sent_back(&self, repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>> {
+        self.do_issues_sent_back(repo)
     }
     fn record_override(&self, record: &OverrideRecord) -> Result<()> {
         self.do_record_override(record)

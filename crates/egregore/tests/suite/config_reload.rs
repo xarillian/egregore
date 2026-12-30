@@ -5,7 +5,9 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+use std::time::Duration;
 
+use crate::isolated;
 use crate::processes::{Daemon, PATIENCE, serving_strata, wait_until};
 #[cfg(target_os = "linux")]
 use crate::support::user_session_stand_ins;
@@ -101,6 +103,50 @@ fn the_credential_socket_answers_for_an_edited_identity() -> io::Result<()> {
     // Assert
     assert!(matches!(as_operator, Ok(Some(ref key)) if key == "lin_operator"), "{as_operator:?}");
     assert!(as_servitor.is_err_and(|err| err.to_string().contains("LINEAR_CLIENT_ID")));
+    Ok(())
+}
+
+/// Covers one round in which the daemon matches its agent sockets to the config, which it does every 30 seconds.
+const SOCKET_ROUND: Duration = Duration::from_secs(45);
+
+/// Returns whether the daemon lists `archon`, and whether it serves its swarm socket.
+fn presence(daemon: &Daemon, archon: &str) -> io::Result<(bool, bool)> {
+    let socket = daemon.home.join(".run/egregore/agents").join(archon).join("swarm.sock");
+    let status = isolated::egregore(&daemon.home)
+        .args(["archon", "status", archon, "--ledger"])
+        .arg(daemon.database())
+        .output()?;
+    Ok((status.status.success(), socket.exists()))
+}
+
+#[test]
+fn a_running_daemon_serves_and_retires_archons_as_their_files_come_and_go() -> io::Result<()> {
+    // Setup
+    let mut daemon = Daemon::new("reload")?;
+    let billing = daemon.home.join("billing");
+    write_gitlab_project(&billing, "harness")?;
+    let folders = [daemon.home.join("archons"), billing.join(".agents/archons")];
+    for folder in &folders {
+        fs::create_dir_all(folder)?;
+        fs::write(folder.join("docs.toml"), "effort = \"low\"\n")?;
+    }
+    daemon.start(&format!("[projects.\"acme/billing\"]\npath = \"{}\"\n", billing.display()))?;
+    let all_are = |archons: [&str; 2], expected: (bool, bool)| {
+        archons.iter().all(|archon| presence(&daemon, archon).is_ok_and(|found| found == expected))
+    };
+    let (first, second) = (["docs", "acme__billing__docs"], ["scribe", "acme__billing__scribe"]);
+
+    // Execute
+    let started = wait_until(PATIENCE, || all_are(first, (true, true)));
+    for folder in &folders {
+        fs::rename(folder.join("docs.toml"), folder.join("scribe.toml"))?;
+    }
+    let swapped = wait_until(SOCKET_ROUND, || all_are(first, (false, false)) && all_are(second, (true, true)));
+
+    // Assert
+    assert!(started, "the daemon serves the archons of the files it started with");
+    assert!(swapped, "the daemon serves the archons of the new files and retires the others");
+    assert!(daemon.terminate()?, "the daemon that swapped them is the one that started");
     Ok(())
 }
 

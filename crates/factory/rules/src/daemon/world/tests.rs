@@ -12,11 +12,10 @@ use super::{
 };
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::work_state::Condition;
-use crate::daemon::world::testing::{empty_project, passed_pr};
+use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
 use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
-use crate::labels::Priority;
 use crate::ports::{
     AgentLaunchSpec, AgentWork, ArchonWorktree, Checkout, IssueId, LabelActor, LabelChangeKind, Mergeability,
     OpenPullRequest, ProjectMirrorState, PullRequestBranchState, PullRequestOrigin, RepoId, StopRequest,
@@ -33,19 +32,9 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 fn queued(number: u64, labels: &[&str], label_actors: Vec<LabelActor>) -> QueuedIssue {
     QueuedIssue {
-        repo: repo("acme/green"),
-        issue_id: IssueId::GitHub(number),
-        stage: Stage::Triage,
-        title: "Work".to_owned(),
-        priority: Priority::Unset,
-        issue_type: None,
         labels: strings(labels),
-        created_at: "2026-12-07T00:00:00Z".to_owned(),
-        branch_hint: None,
-        open_blockers: Vec::new(),
-        stage_actor: None,
-        previous_stage: None,
         label_actors,
+        ..queued_issue(repo("acme/green"), IssueId::GitHub(number), Stage::Triage)
     }
 }
 

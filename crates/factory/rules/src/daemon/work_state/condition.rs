@@ -469,10 +469,7 @@ impl fmt::Display for Condition {
             }
             Self::FingerprintLive { terminal } => write!(f, "agent {terminal} already carries its fingerprint"),
             Self::BarredArchon { archon, repo } => {
-                write!(
-                    f,
-                    "archon {archon} owns its branch, and `implement_in` in [archons.{archon}] does not name {repo}"
-                )
+                write!(f, "archon {archon} owns its branch, and `implement_in` of archon {archon} does not name {repo}")
             }
             Self::NoLiveAeon => f.write_str("its spec waits for an aeon to start and review it"),
             Self::NotReady { stage } => write!(f, "it is not ready for pickup at stage {}", stage.as_str()),

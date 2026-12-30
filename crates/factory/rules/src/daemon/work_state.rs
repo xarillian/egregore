@@ -16,7 +16,7 @@ mod tests;
 
 pub use blocking::blocking_requests;
 pub use condition::{Condition, Repair, WaitsOn};
-pub use egregore_contracts::work::Step;
+pub use egregore_contracts::work::{PullRequestHold, Step};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -513,15 +513,15 @@ impl<'p, 'w> Pass<'p, 'w> {
             waits.push(Wait::Now(stuck));
         }
         waits.extend(self.due_message_wait(project, pr));
-        if is_triage_due(project, pr) {
-            start_triage(&mut waits, |run| {
+        match due_triage(project, pr) {
+            Some(DueTriage::Run) => start_triage(&mut waits, |run| {
                 matches!(run, Condition::ReviewTriage | Condition::Lints).then(|| run.clone())
-            });
-        } else if judgement_due(project, pr).is_some() {
-            start_triage(&mut waits, |held| {
+            }),
+            Some(DueTriage::Judgement) => start_triage(&mut waits, |held| {
                 matches!(held, Condition::ReviewTriage | Condition::HeldByReviewTriage { .. })
                     .then_some(Condition::ReviewTriage)
-            });
+            }),
+            None => {}
         }
         // The hand-over of a submitted spec goes on whatever its issue's pull request waits for.
         let spec_waits =
@@ -557,6 +557,22 @@ impl<'p, 'w> Pass<'p, 'w> {
             | ImplementingAgent::Absent => None,
         }
     }
+}
+
+/// Review triage that the daemon has yet to start on a head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DueTriage {
+    /// A run in the project's CI.
+    Run,
+    /// The daemon's own judgement.
+    Judgement,
+}
+
+fn due_triage(project: &ProjectWorld, pr: &OpenPullRequest) -> Option<DueTriage> {
+    if is_triage_due(project, pr) {
+        return Some(DueTriage::Run);
+    }
+    judgement_due(project, pr).map(|_| DueTriage::Judgement)
 }
 
 /// Marks as due the review triage that the daemon has to start. `started` returns what a condition becomes once triage
@@ -618,9 +634,10 @@ fn owes_spec(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> bool {
 
 /// Returns the spec no implementing agent has taken over. One launched earlier in this pass takes it over.
 fn standing_spec<'a>(world: &WorldView<'a>, repo: &RepoId, issue: &IssueId) -> Option<&'a SubmittedSpec> {
+    let spec = world.awaiting_handover(repo, issue)?;
     let mut implementers = world.agents_on(repo, issue, AgentStage::Implement);
     let taken = implementers.any(|agent| world.was_launched_this_pass(&agent.address));
-    world.awaiting_handover(repo, issue).filter(|_| !taken)
+    (!taken).then_some(spec)
 }
 
 /// Returns the issue the open pull request `pr` in `project` belongs to.
@@ -703,6 +720,49 @@ fn passed_waits(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequ
         })
         .map(Wait::Now)
         .collect()
+}
+
+/// An open pull request that waits for the operator to approve it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldPullRequest<'a> {
+    pub pull_request: &'a OpenPullRequest,
+    pub hold: PullRequestHold,
+}
+
+/// Returns each open pull request of `project` that is held for the operator, whether or not it belongs to an issue.
+///
+/// Includes one that review triage sent back to an agent which no longer takes it. Leaves out one that only its lints
+/// hold, since that hold has a thread on the board.
+#[must_use]
+pub fn pull_requests_held_for_operator<'a>(
+    world: &WorldView<'_>,
+    project: &'a ProjectWorld,
+) -> Vec<HeldPullRequest<'a>> {
+    let busy_branches = world.busy_branches();
+    let open_prs = project.open_prs.as_slice();
+    open_prs
+        .iter()
+        .filter(|pr| pr.ci == HeadCi::Passed && due_triage(project, pr).is_none())
+        .filter_map(|pr| {
+            let waits = passed_waits(world, project, pr);
+            let unrepaired = ci_repair(world, project, pr, &busy_branches).and_then(Result::err);
+            let hold = waits.iter().filter_map(Wait::condition).chain(&unrepaired).find_map(operator_hold)?;
+            Some(HeldPullRequest { pull_request: pr, hold })
+        })
+        .collect()
+}
+
+const fn operator_hold(condition: &Condition) -> Option<PullRequestHold> {
+    if matches!(
+        condition,
+        Condition::HeldByReviewTriage { .. } | Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, .. }
+    ) {
+        Some(PullRequestHold::ReviewTriage)
+    } else if matches!(condition, Condition::AwaitsReapproval) {
+        Some(PullRequestHold::AwaitsReapproval)
+    } else {
+        None
+    }
 }
 
 /// Returns what `pr`'s lints wait for, or `None` when they hold nothing up or CI repair takes their failure.

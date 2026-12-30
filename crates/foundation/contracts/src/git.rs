@@ -130,18 +130,27 @@ fn section_path(section: &str) -> Option<&str> {
 /// Counts the lines a unified diff adds or removes, as a forge counts a pull request's additions and deletions.
 #[must_use]
 pub fn changed_lines(diff: &str) -> usize {
+    let (added, removed) = added_and_removed(diff);
+    added + removed
+}
+
+/// Counts the lines that the hunks of `diff` add, then those they remove. A diff of one file needs no `diff --git` line.
+#[must_use]
+pub fn added_and_removed(diff: &str) -> (usize, usize) {
     let mut in_hunk = false;
-    let mut count = 0;
+    let (mut added, mut removed) = (0, 0);
     for line in diff.lines() {
         if line.starts_with("diff --git ") {
             in_hunk = false;
         } else if line.starts_with("@@") {
             in_hunk = true;
-        } else if in_hunk && (line.starts_with('+') || line.starts_with('-')) {
-            count += 1;
+        } else if in_hunk && line.starts_with('+') {
+            added += 1;
+        } else if in_hunk && line.starts_with('-') {
+            removed += 1;
         }
     }
-    count
+    (added, removed)
 }
 
 /// Deterministic reason a pull request is held for maintainer review.
@@ -257,18 +266,22 @@ mod properties {
 
     use proptest::prelude::*;
 
-    use super::{ChangeDiff, ChangeSize, changed_lines};
+    use super::{ChangeDiff, ChangeSize, added_and_removed, changed_lines};
 
     /// A hunk line: a context, added, or removed line whose text may itself start with `-` or `+`.
     fn hunk_line() -> impl Strategy<Value = (char, String)> {
         (prop_oneof![Just(' '), Just('+'), Just('-')], "[a-z +-]{0,12}")
     }
 
+    fn hunk(lines: &[(char, String)]) -> String {
+        lines.iter().map(|(marker, text)| format!("{marker}{text}\n")).collect()
+    }
+
     /// One file's section of a unified diff, with the number of lines it adds or removes.
     fn file_section(name: &'static str) -> impl Strategy<Value = (String, usize)> {
         (name, prop::collection::vec(hunk_line(), 0..10)).prop_map(|(name, lines)| {
             let changed = lines.iter().filter(|(marker, _)| *marker != ' ').count();
-            let hunk: String = lines.iter().map(|(marker, text)| format!("{marker}{text}\n")).collect();
+            let hunk = hunk(&lines);
             let section = format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1,1 +1,1 @@\n{hunk}");
             (section, changed)
         })
@@ -290,6 +303,22 @@ mod properties {
 
             // Assert
             prop_assert_eq!(counted, expected);
+        }
+
+        #[test]
+        fn added_and_removed_lines_are_counted_apart_and_sum_to_the_changed_lines(
+            lines in prop::collection::vec(hunk_line(), 0..20),
+        ) {
+            // Setup
+            let count = |wanted: char| lines.iter().filter(|(marker, _)| *marker == wanted).count();
+            let diff = format!("@@ -1,1 +1,1 @@\n{}", hunk(&lines));
+
+            // Execute
+            let (added, removed) = added_and_removed(&diff);
+
+            // Assert
+            prop_assert_eq!((added, removed), (count('+'), count('-')));
+            prop_assert_eq!(added + removed, changed_lines(&diff));
         }
 
         #[test]

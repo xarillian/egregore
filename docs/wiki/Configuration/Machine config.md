@@ -53,6 +53,10 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 
 `[defaults.review] runs` chooses where this machine runs review triage for projects that do not choose. A project that has the review workflow stays on `"ci"` whatever the default says, until its manifest names `runs`. See [[triage review#Where it runs]].
 
+## Archons in files of their own
+
+An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, with the keys of `[archons.<name>]` at the top level. A project can define archons in `.agents/archons/`. `[projects."<owner>/<repo>".archons.<name>]` approves what such a file may ask for beyond the project. See [[Archons#Where an archon is defined]] and [[Archons#What a project's archon may reach]].
+
 ## Keeping the computer awake
 
 `keep_awake` applies while an agent works (see [[Daemon pass]]). On Linux, egregore takes a `systemd-inhibit` block lock. Before systemd 257, logind did not enforce such a lock against requests from the user who holds it, so under `"computer"` an idle daemon such as hypridle can still suspend the computer. `"screen"` also blocks the idle state that these daemons watch.
@@ -91,14 +95,16 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `archons.<name>.context_limit` | integer |  | Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness. A `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a smaller context window hands off at 80% of it. |
 | `archons.<name>.cpu_share` | float |  | Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the shared `cpu_share` limits the archon, and a value above the shared one has no effect. |
 | `archons.<name>.effort` | string | `""` | Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it. |
+| `archons.<name>.harness` | string |  | Harness the archon runs on. It needs a `[harnesses.<name>]` table. The archon's `[[role_slots]]` entries override it. Without either, the archon runs on every harness in turn. |
 | `archons.<name>.idle_ttl_secs` | integer | `3000` | Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn). |
 | `archons.<name>.implement_in` | list of strings | `[]` | Projects (`owner/repo`, each with a `[projects]` table) that the archon may change: it creates worktrees there with `egregore worktree create`, commits, and opens pull requests. |
 | `archons.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
 | `archons.<name>.memory_share` | float |  | Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it, only the shared `memory_share` limits the archon, and a value above the shared one has no effect. |
+| `archons.<name>.model` | string |  | Model the archon runs on its `harness`, which it needs. The archon's `[[role_slots]]` entries override it. Without it, the harness's `default_model`. |
 | `archons.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs. Allowed: `none`, `host`. |
 | `archons.<name>.open_pull_requests` | integer | `3` | Pull requests the archon may have open at once, over all its projects. At the limit, `egregore pr open` refuses. |
-| `archons.<name>.prompt_file` | string |  | Optional path to a markdown file supplying the archon's standing system prompt. |
-| `archons.<name>.read_only_paths` | list of strings | `[]` | Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox. |
+| `archons.<name>.prompt_file` | string |  | Optional path to a markdown file supplying the archon's standing system prompt. In an archon's own file, a relative path starts at the folder of that file. |
+| `archons.<name>.read_only_paths` | list of strings | `[]` | Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox. In a project's archon file, a relative path starts at the checkout, and without any entry the archon reads the checkout. |
 | `archons.<name>.schedule` | table |  | Optional typed wake schedule (`every_minutes`, `daily_hours`, or both). |
 | `archons.<name>.schedule.daily_hours` | list of integers | `[]` | Local wall-clock hours (0 to 23) when a scheduled wake fires each day. |
 | `archons.<name>.schedule.every_minutes` | integer |  | Fixed interval in minutes between scheduled practice wakes. |
@@ -204,6 +210,9 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `notify.herdr.action` | string |  | What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |
 | `poll_interval_secs` | integer | `300` | Seconds between daemon passes. |
 | `projects` | table of tables |  | Repositories that `egregore run` manages, one table per `owner/repo`. |
+| `projects.<name>.archons` | table of tables |  | What the repository's archon files may ask for beyond the project, keyed by the name of the file without `.toml`. |
+| `projects.<name>.archons.<name>.read_only_paths` | list of strings | `[]` | Host paths outside the checkout, absolute or starting with `~/`, that the archon's file may name in its `read_only_paths`. Each covers everything under it. |
+| `projects.<name>.archons.<name>.swarm_grants` | list of strings |  | Swarm RPC capabilities that the archon's file may list in its `swarm_grants`. |
 | `projects.<name>.max_concurrent` | integer |  | Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them. |
 | `projects.<name>.path` | string |  | Path to the repository's main checkout on this machine. |
 | `role_slots` | list of tables |  | Ordered pools of harness, model, and effort for each role. A role without entries draws from the harnesses. |

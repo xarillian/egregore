@@ -33,8 +33,8 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment,
     HeadCi, IssueId, Letter, Mention, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState,
-    PullRequestBranchState, RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, StallAnswer, StalledRun, StatusVerdict,
-    StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
+    PullRequestBranchState, RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, Stage, StallAnswer, StalledRun,
+    StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
@@ -1166,6 +1166,7 @@ impl IssueLedger {
             };
             for issue in issues.iter().filter(|issue| {
                 project.tracker.pickup_stages().contains(&issue.stage)
+                    || issue.stage == Stage::InProgress
                     || specs_on_board.iter().any(|spec| spec.is_about(&project.repo, &issue.issue_id))
             }) {
                 let count =
