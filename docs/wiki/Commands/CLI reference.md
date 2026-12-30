@@ -12,7 +12,7 @@ tags: [egregore/commands]
 | `egregore worktree create` | [[Archons]] |
 | `egregore status` | [[status]] |
 | `egregore graph` | [[graph]] |
-| `egregore config migrate`, `show`, `schema`, `explain` | [[config]] |
+| `egregore config migrate`, `show`, `schema`, `explain`, `propose` | [[config]] |
 | `egregore divine approval`, `ask`, `reply`, `post`, `list`, `show`, `search`, `tag`, `verdict`, `record`, `migrate` | [[divine]] |
 | `egregore state` | [[state]] |
 | `egregore issue create`, `egregore issue resolve` | [[file and open]], [[resolve]] |
@@ -22,7 +22,7 @@ tags: [egregore/commands]
 | `egregore snag` | [[report]] |
 | `egregore lint` | [[Decision-model lints]] |
 | `egregore verify` | [[verify]] |
-| `egregore sync`, `diagnose`, `brief`, `tally` | [[sync, diagnose, brief, tally]] |
+| `egregore sync`, `diagnose`, `tally` | [[sync, diagnose, tally]] |
 | `egregore update` | [[update]] |
 | `egregore hook list`, `egregore hook <harness> <event>` | [[hook]], [[Secret guard]] |
 | `egregore prompt list`, `egregore prompt show` | [[prompt]] |

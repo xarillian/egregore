@@ -1,4 +1,5 @@
 use crate::support;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -597,7 +598,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             machine_templates: None,
         };
         let summary =
-            run_once(&config, &projects, &deps, &mut inhibitor, || at, || None, &PassContext::default()).expect("pass");
+            run_once(&config, &projects, &deps, &mut inhibitor, || at, &PassContext::default()).expect("pass");
         assert_eq!(inhibitor.is_active(), summary.active_runs > 0, "the sleep block follows the active agents");
         summary
     };
@@ -745,6 +746,7 @@ fn an_agent_waiting_for_an_answer_is_left_alone_until_the_answer_wakes_it() {
         subject: "thr-7".to_owned(),
         about: "a decline verdict from operator".to_owned(),
         text: "operator answered thread thr-7 with decline.".to_owned(),
+        addressees: BTreeSet::new(),
     };
     store.send_letter("t-impl", verdict).expect("verdict");
     pass(T0 + 301 * MINUTE);

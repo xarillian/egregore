@@ -1,5 +1,6 @@
 //! What one pass launches, records, and tells the agents.
 
+use std::collections::BTreeSet;
 use std::iter;
 
 use egregore_factory_ledger::{SqliteLedger, StateReader};
@@ -556,6 +557,7 @@ fn an_agent_hears_each_letter_once() -> TestResult {
         subject: "q-1".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: text.to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute

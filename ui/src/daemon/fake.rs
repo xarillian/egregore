@@ -2,7 +2,7 @@
 //! Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
 use egregore_client::{
-    AttachmentPayload, DaemonPollingState, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState,
+    AttachmentPayload, DaemonPollingState, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState, MentionName,
     MergedPullRequest, PollingUndo, ReactionKind, ReactionTarget, RemindWhen, Reminder, ThreadId, WorkIssue, WorkItem,
     divining_capnp as dc, factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
 };
@@ -10,7 +10,7 @@ use egregore_contracts::wire::{
     graph::write_snapshot,
     list_len, text_str,
     usage::write_usage,
-    work::{write_issue, write_item, write_merged},
+    work::{write_issue, write_item, write_mention_name, write_merged},
     write_list,
 };
 use egregore_contracts::xdg::runtime_socket_path;
@@ -150,6 +150,7 @@ pub(crate) struct Answers {
     /// The whole items the factory answers with. Any other issue has only what `issues` holds.
     pub(crate) items: Vec<WorkItem>,
     pub(crate) graphs: Vec<GraphSnapshot>,
+    pub(crate) mention_names: Vec<MentionName>,
     pub(crate) usage: Vec<HarnessUsage>,
     /// Newest first.
     pub(crate) merged: Vec<MergedPullRequest>,
@@ -158,7 +159,7 @@ pub(crate) struct Answers {
     /// Each change of the daemon and each call on the board and the factory so far, such as `ranked_feed`,
     /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `swarm_snapshot`, `undo 1`,
     /// `remove_reaction thr-1 Pin`, `remove_reminder thr-1`, `engage thr-1 ThreadOpened`, `work`,
-    /// `item acme/app#4`, `graph acme/app`, `merged 14`, or `usage`. A `hold` shows its action as JSON.
+    /// `item acme/app#4`, `graph acme/app`, `merged 14`, `mention_names`, or `usage`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     /// When each engagement took place, in seconds since the epoch.
     pub(crate) engaged_at: Vec<u64>,
@@ -797,6 +798,18 @@ impl fc::work_viewer::Server for Server {
         answers.asked.push(format!("merged {count}"));
         let merged = &answers.merged[..answers.merged.len().min(usize::try_from(count).unwrap())];
         write_list(results.get().init_pull_requests(list_len(merged.len())), merged, write_merged);
+        Ok(())
+    }
+
+    async fn mention_names(
+        self: Rc<Self>,
+        _params: fc::work_viewer::MentionNamesParams,
+        mut results: fc::work_viewer::MentionNamesResults,
+    ) -> capnp::Result<()> {
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push("mention_names".into());
+        let names = &answers.mention_names;
+        write_list(results.get().init_names(list_len(names.len())), names, write_mention_name);
         Ok(())
     }
 }

@@ -68,6 +68,7 @@ class IssuePage extends AnsweringPage {
     this.unlisted = this.ready && !this.item;
     this.readAnswers(this.now);
     if (this.item) this.readNeeds();
+    this.listNames(this.item && this.asked);
   }
 
   // Keeps the last state of an issue that is no longer listed, without what only a listed one has.
@@ -325,10 +326,11 @@ class IssuePage extends AnsweringPage {
     return v_flex().id("item").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4)
       .track_focus(this.handle)
       .on_key_down((event, cx) => {
-        if (event.key !== "escape" || !this.isTyping) return;
+        if (!this.isTyping || this.keyInNames(event, cx) || event.key !== "escape") return;
         cx.stop_propagation();
         this.leaveField(cx);
       })
+      .on_scroll_wheel((_event, cx) => this.closeNames(cx))
       .on_size_change(({ width, height }, cx) => {
         this.width = zoomed(width);
         this.height = zoomed(height);

@@ -1,5 +1,5 @@
 ---
-summary: Rewrites the machine config and the project manifest when Egregore stops reading a key or changes its shape, and prints their keys, values, and schemas.
+summary: Rewrites the machine config and the project manifest when Egregore stops reading a key or changes its shape, prints their keys, values, and schemas, and has an agent propose a project's settings.
 tags: [egregore/commands]
 ---
 # config
@@ -9,6 +9,7 @@ Usage:
 - `egregore config show [<prefix>] [--config <path>] [--manifest <path>]`
 - `egregore config schema <machine|manifest>`
 - `egregore config explain <key> [--config <path>] [--manifest <path>]`
+- `egregore config propose <folder> --questions <json> [--config <path>]`
 
 `egregore config migrate` rewrites the keys that Egregore no longer reads. It reads the machine config at `~/.config/egregore/config.toml`, the `.agents/egregore.toml` of the checkout that holds the current directory, and the `.agents/egregore.toml` of each project the machine config lists. `--config` and `--manifest` name other files. The command leaves rewritten manifests uncommitted.
 
@@ -30,7 +31,6 @@ The command applies these rewrites:
 | Machine config | `[[harnesses]]` | A `[harnesses.<name>]` table named by the entry's `name`, in the entry's place |
 | Machine config | `[[strata]]` | A `[strata."<model>"]` table named by the entry's `model`, in the entry's place |
 | Machine config | `[[routing]]` | Commented out at the end of the file. Role pools have no issue type or label matchers, so you rewrite the entries as `[[role_slots]]` pools yourself. See [[Usage optimization]]. |
-| Machine config | `digest_hour` | Moved to `[digest] hour`. When `[digest] hour` is already set, it took precedence, and the command deletes `digest_hour`. |
 | Machine config | `worktree_base_dir` | Deleted. No code read it. |
 | Machine config | `[demiurge] harness` and `[demiurge.models]` | One `[[role_slots]]` entry with `role = "aeon"` for each model of the chain the keys chose, in order, with one daytime and one nighttime slot. The command drops a model whose harness has no `[harnesses.<name>]` table and names it. When it would drop every model, it refuses the file and names them, so you add a harness table or `aeon` entries yourself. When `aeon` (or legacy `demiurge`) entries already exist, they set the chain, and the command deletes the keys. A harness other than `claude` or `antigravity` without `[demiurge.models]` has no chain, so the command refuses the file. See [[Aeon configuration]]. |
 | Machine config | `ci_repair_delay_minutes`, `max_ci_repair_attempts`, and `[demiurge]` `review_passes` and `thorough_priorities` | Moved to `[ci] repair_delay_minutes`, `[ci] max_repair_attempts`, `[review.passes]`, and `[review] thorough_priorities` in every manifest the command migrates. A manifest that already sets the key keeps its own value. A key that set its default is deleted, since every manifest already gets the default. An entry of `thorough_priorities` from `p0` to `p3` becomes the manifest's own name for that priority. Without a manifest to receive a value other than the default, the command refuses the files. `review_passes` goes to the harnesses that the row for a `passes` list names, except those that `[review.passes]` already sets. |
@@ -96,6 +96,23 @@ A key that no file sets and that has no default, or a file that does not load, g
 
 [[Machine config]] and [[Project manifest]] list every key in a table generated from the same schema.
 
+## Propose
+
+`egregore config propose <folder>` starts an agent that reads the project at `<folder>` and proposes answers to questions about its settings. The Setup panel of [[Desktop window#Setup]] runs it. The command writes no setting. The folder must be in a Git repository, and the project does not have to be in the machine config.
+
+```text
+$ egregore config propose . --questions '[{"id": "tracker", "question": "Where do its issues live?", "answers": ["GitHub", "Linear"]}]'
+{"proposals":[{"id":"tracker","answer":"GitHub","reason":"The origin remote is on github.com."}]}
+```
+
+A question that the project shows no evidence for has no proposal. The command drops a proposal for a question that you did not ask, one whose answer is not in `answers`, and every proposal after the first for one question.
+
+- **Input:** the agent gets the remotes without their user information, the first 400 tracked files, and the last 30 commits. It reads the project's files itself. All of it goes to the provider of the model.
+- **Model:** the command tries the `spec` entries of the role pool in order, without those that have no slots by day or by night. It moves to the next entry after an error, a refusal, or a rate limit. The run takes no slot. All entries together have 4 minutes.
+- **Sandbox:** the project is read-only, and the agent has no board. See [[Servitor sandbox#The archon sandbox]].
+
+When no model answers, the command prints the last reason and exits with failure.
+
 ## See also
 
 - [[Machine config]]
@@ -104,4 +121,4 @@ A key that no file sets and that has no default, or a file that does not load, g
 - [[Aeon configuration]]
 - [[Usage optimization]]
 - [[Pickup filter]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]

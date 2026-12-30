@@ -14,7 +14,6 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, OwnedProject};
-use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_interface::Update;
 use egregore_swarm_runtime::agent_limits::agent_limits_context;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_unit};
@@ -28,8 +27,7 @@ use crate::needed_secrets::{needed_secrets, project_needs, unset_optional_secret
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::ProjectScope;
 use crate::wiring::{
-    LoadedProject, build_classifier, build_herdr_launcher, connect_projects, digest_delivery, reconnect_project,
-    reload_projects,
+    LoadedProject, build_classifier, build_herdr_launcher, connect_projects, reconnect_project, reload_projects,
 };
 
 /// A value several threads read while the daemon may replace it. A reader keeps the value it took.
@@ -284,18 +282,6 @@ impl LiveMachine {
     pub(crate) fn decision_model(&self, project: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
         let machine = self.strata.machine.current();
         build_classifier(&choose_decision_model(None, &project.classifier, machine.config.decision.as_ref())?)
-    }
-
-    pub(crate) fn digest_delivery(&self) -> Option<DigestDelivery> {
-        let mut delivery = digest_delivery(&self.strata.machine.current().config)?;
-        if let Ok(db_path) = crate::wiring::resolve_ledger_path(self.ledger_path.as_deref())
-            && let Ok(store) = egregore_swarm_store::SwarmStore::open(&db_path)
-            && let Ok(Some(section)) =
-                crate::commands::brief::persistent_digest_section(&store, crate::wiring::now_epoch_secs())
-        {
-            delivery.extra_sections.push(section);
-        }
-        Some(delivery)
     }
 }
 
@@ -573,21 +559,6 @@ mod tests {
 
         // Assert
         assert_eq!(fixture.tended(), [entry("first", 1), entry("running", 2), entry("new", 3)]);
-    }
-
-    #[test]
-    fn an_applied_config_warns_about_a_feature_whose_secret_is_missing() {
-        // Setup
-        let fixture = Fixture::started_on("");
-        let digest =
-            parsed("[digest]\nhour = 7\nenabled = true\nto = \"me@example.com\"\nfrom = \"egregore@example.com\"\n");
-
-        // Execute
-        let applied = fixture.live.apply(&digest, &[]).expect("applied");
-
-        // Assert
-        assert_eq!(applied.warnings.len(), 1, "{:?}", applied.warnings);
-        assert!(applied.warnings[0].contains("RESEND_API_KEY"), "{:?}", applied.warnings);
     }
 
     /// Lists one terminal whose agent runs on `model`.

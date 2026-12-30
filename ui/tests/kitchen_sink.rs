@@ -383,6 +383,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
         ("configPlaces", json!({ "places": [], "error": null })),
         ("configRevision", json!(0)),
+        ("apiVersion", json!(1)),
         ("prompts", json!({ "prompts": [], "placeholders": {} })),
         (
             "daemon",
@@ -395,6 +396,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("workItem", json!({ "running": true, "error": null, "item": null })),
         ("graph", json!({ "running": true, "error": null, "graph": null })),
         ("mergedPullRequests", json!({ "running": true, "error": null, "pull_requests": [] })),
+        ("mentionNames", json!({ "running": true, "error": null, "names": [] })),
         ("usage", json!({ "running": true, "error": null, "harnesses": [] })),
     ];
     let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));

@@ -5,10 +5,9 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKind};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentStage, Approval, ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState,
-    IssueId, IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, SnagInput, SnagKind,
-    StackedBase, StateStore as _, StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
-    TriageVerdict, TriageVerdictRecord,
+    Approval, ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, LedgerStore,
+    OverrideRecord, RepoId, Resolution, SnagInput, SnagKind, StackedBase, StatusSource, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use rusqlite::Connection;
@@ -50,6 +49,27 @@ fn fresh_schema_contains_only_durable_tables_and_drops_retired_ram_tables_on_upg
     assert!(fresh_tables.contains("daemon_state"));
     assert!(fresh_tables.contains("schema_migrations"));
     assert_eq!(v2_migrations, 1);
+}
+
+#[test]
+fn a_ledger_from_an_earlier_release_keeps_its_digests_rows() {
+    // Setup
+    let fresh = SqliteLedger::open_in_memory().expect("fresh ledger");
+    let earlier = Connection::open_in_memory().expect("earlier ledger");
+    earlier
+        .execute_batch(
+            "CREATE TABLE digests (id INTEGER PRIMARY KEY AUTOINCREMENT, sent_at TEXT NOT NULL, cursor_at TEXT NOT NULL);
+             INSERT INTO digests (sent_at, cursor_at) VALUES ('2026-12-05T13:00:00Z', '2026-12-05T13:00:00Z');",
+        )
+        .expect("digests table");
+
+    // Execute
+    init_schema(&earlier).expect("upgrade");
+
+    // Assert
+    let sent_at: String = earlier.query_row("SELECT sent_at FROM digests", [], |row| row.get(0)).expect("one row");
+    assert_eq!(sent_at, "2026-12-05T13:00:00Z");
+    assert!(!table_names(&fresh.conn).contains("digests"), "a new ledger has no digests table");
 }
 
 #[test]
@@ -558,57 +578,6 @@ fn a_held_review_gives_back_its_classifiers_for_its_head_only() {
 }
 
 #[test]
-fn the_digest_counts_issue_and_review_triages_apart() {
-    // Setup
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let repo = RepoId::parse("acme/app").expect("repo");
-    let judged = |readiness| TriageVerdictRecord {
-        repo: repo.clone(),
-        verdict: TriageVerdict::Issue { number: 4, readiness },
-        reasons: Vec::new(),
-        classifiers: Vec::new(),
-    };
-
-    // Execute
-    ledger.record_triage_verdict(&judged(IssueReadiness::Ready)).expect("ready");
-    ledger.record_triage_verdict(&judged(IssueReadiness::NotReady)).expect("not ready");
-    ledger.record_triage_verdict(&held_review(&repo, "abc", &["panics"])).expect("hold");
-    let digest = ledger.digest_snapshot(None).expect("digest");
-
-    // Assert
-    assert_eq!((digest.issue_triages, digest.review_triages), (2, 1));
-}
-
-#[test]
-fn the_digest_counts_runs_started_since_its_cursor() {
-    // Setup
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let run = AgentObservation {
-        repo: RepoId::parse("acme/app").expect("repo"),
-        work: RunWork::Issue("#5".to_owned()),
-        stage: AgentStage::Implement,
-        agent: "gdpn".to_owned(),
-        terminal: "t1".to_owned(),
-        harness: "claude".to_owned(),
-        model: Some("claude-sonnet".to_owned()),
-        effort: Some("high".to_owned()),
-        worktree: "/tmp/wt".to_owned(),
-        branch: Some("egregore/issue-5".to_owned()),
-        state: "working".to_owned(),
-        status_message: None,
-    };
-
-    // Execute
-    // 2026-12-04T09:00:00Z
-    ledger.record_run_start(&run, 1_796_374_800).expect("run");
-    let count_since = |since| ledger.digest_snapshot(Some(since)).expect("digest").runs_started;
-
-    // Assert
-    assert_eq!(count_since("2026-12-04T08:59:59Z"), 1);
-    assert_eq!(count_since("2026-12-04T09:00:01Z"), 0);
-}
-
-#[test]
 fn ci_repair_attempts_count_per_head() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -643,6 +612,7 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         (EffectKind::Handover, "handover"),
         (EffectKind::Launch, "launch"),
         (EffectKind::MemoryStop, "memory-stop"),
+        (EffectKind::MentionNotice, "mention-notice"),
         (EffectKind::Merge, "merge"),
         (EffectKind::Nudge, "nudge"),
         (EffectKind::Pause, "pause"),
