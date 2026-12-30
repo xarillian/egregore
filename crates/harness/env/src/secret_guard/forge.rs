@@ -3,7 +3,7 @@
 
 use super::SentFile;
 use super::credential::is_allowed_credential_prefix;
-use super::shell::{Command, Script, Word};
+use super::shell::{Command, Script, Word, valued_in_cluster};
 
 /// The `egregore` subcommands that send no text to a forge, a tracker, or the board, by group and verb. A group without
 /// verbs is a whole command. The guard checks every other one, and a new subcommand until this list names it.
@@ -96,11 +96,11 @@ fn is_forge_command(command: &Command, project_host: Option<&str>) -> bool {
 }
 
 fn posts_through_egregore(command: &Command) -> bool {
-    let mut words = command.subcommand().iter().map(|word| word.text.as_str());
-    let (group, verb) = (words.next(), words.next());
-    !SUBCOMMANDS_THAT_POST_NOTHING.iter().any(|(name, verbs)| {
-        group == Some(*name) && (verbs.is_empty() || verb.is_some_and(|verb| verbs.contains(&verb)))
-    })
+    let operands = command.operands();
+    let (group, verb) = (operands.first(), operands.get(1));
+    !SUBCOMMANDS_THAT_POST_NOTHING
+        .iter()
+        .any(|(name, verbs)| group == Some(name) && (verbs.is_empty() || verb.is_some_and(|verb| verbs.contains(verb))))
 }
 
 fn is_forge_host(host: &str, project_host: Option<&str>) -> bool {
@@ -124,16 +124,16 @@ fn flag_files(command: &Command) -> Vec<String> {
         .skip(1)
         .map(|word| if word.substitutions.is_empty() { word.text.as_str() } else { "" })
         .collect();
-    let subcommand = command.subcommand().first().map(|word| word.text.as_str());
-    let files: Vec<&str> = match (command.program(), subcommand) {
-        (Some("gh" | "glab"), Some("api")) => {
+    let files: Vec<&str> = match (command.program(), command.operands().as_slice()) {
+        (Some("gh" | "glab"), ["api", ..]) => {
             let mut files = option_values(&args, &["--input"]);
             files.extend(option_values(&args, &["-F", "--field"]).into_iter().filter_map(|field| after(field, "=@")));
             files
         }
         (Some("gh"), _) => option_values(&args, &["--body-file", "-F", "--notes-file"]),
+        (Some("glab"), ["release", "create", ..]) => option_values(&args, &["--notes-file", "-F"]),
         (Some("glab"), _) => option_values(&args, &["--description-file"]),
-        (Some("egregore"), Some("divine")) => approved_files(&args),
+        (Some("egregore"), ["divine", ..]) => approved_files(&args),
         (Some("egregore"), _) => option_values(&args, &["--body-file", "--file", "--revise"]),
         (Some("curl"), _) => curl_files(&args),
         (Some(_), _) => httpie_files(&args),
@@ -154,35 +154,28 @@ fn approved_files<'a>(args: &[&'a str]) -> Vec<&'a str> {
 }
 
 fn curl_files<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let mut data = option_values(args, &["--data", "--data-binary", "--data-raw", "--data-ascii", "--json"]);
-    data.extend(curl_short_values(args, 'd'));
-    let mut files: Vec<&str> = data.into_iter().filter_map(|value| value.strip_prefix('@')).collect();
+    let mut values = curl_values(args, 'd', &["--data", "--data-binary", "--data-raw", "--data-ascii", "--json"]);
+    values.extend(curl_values(args, 'H', &["--header"]));
+    let mut files: Vec<&str> = values.into_iter().filter_map(|value| value.strip_prefix('@')).collect();
     files.extend(option_values(args, &["--data-urlencode", "--url-query"]).into_iter().filter_map(urlencoded_file));
-    files.extend(option_values(args, &["--upload-file"]));
-    files.extend(curl_short_values(args, 'T'));
-    let mut forms = option_values(args, &["--form"]);
-    forms.extend(curl_short_values(args, 'F'));
-    files.extend(forms.into_iter().filter_map(form_file));
+    files.extend(curl_values(args, 'T', &["--upload-file"]));
+    files.extend(curl_values(args, 'F', &["--form"]).into_iter().filter_map(form_file));
     files
 }
 
 /// Curl's short options that take a value, which is the rest of the cluster or else the next word.
 const CURL_VALUED: &str = "AbcCdDeEFHhKmoPQrtTuUwxXyYz";
 
-/// Returns the values of curl's short option `letter`, alone or in a cluster such as `-sSd @body.json`.
-fn curl_short_values<'a>(args: &[&'a str], letter: char) -> Vec<&'a str> {
-    let mut values = Vec::new();
+/// Returns the values of a curl option under its long `names` and its short `letter`, alone or in a cluster such as
+/// `-sSd @body.json`.
+fn curl_values<'a>(args: &[&'a str], letter: char, names: &[&str]) -> Vec<&'a str> {
+    let mut values = option_values(args, names);
     let mut words = args.iter();
     while let Some(arg) = words.next() {
-        let Some(cluster) = arg.strip_prefix('-').filter(|cluster| !cluster.starts_with('-')) else {
-            continue;
-        };
-        let Some((at, valued)) = cluster.char_indices().find(|(_, ch)| CURL_VALUED.contains(*ch)) else {
-            continue;
-        };
-        if valued == letter {
-            let rest = cluster.get(at + valued.len_utf8()..).filter(|rest| !rest.is_empty());
-            values.extend(rest.or_else(|| words.clone().next().copied()));
+        match valued_in_cluster(arg, |ch| CURL_VALUED.contains(ch)) {
+            Some((valued, "")) if valued == letter => values.extend(words.clone().next().copied()),
+            Some((valued, value)) if valued == letter => values.push(value),
+            _ => {}
         }
     }
     values
@@ -323,6 +316,22 @@ mod tests {
     }
 
     #[test]
+    fn a_cargo_run_of_egregore_writes_to_a_forge_when_its_subcommand_does() {
+        assert!(forge("cargo run --package egregore -- issue create o/r --title t"));
+        assert!(forge("cargo r --bin=egregore snag --kind repair summary"));
+        assert!(!forge("cargo run --package egregore -- status"));
+        assert!(!forge("cargo run --package other -- issue create o/r --title t"));
+        assert!(!forge("cargo build --package egregore"));
+    }
+
+    #[test]
+    fn an_assignment_after_a_reserved_word_does_not_hide_the_program() {
+        assert!(forge("{ A=1 gh issue comment 1 --body-file b.md; }"));
+        assert!(forge("if true; then A=1 B=2 egregore issue create o/r; fi"));
+        assert!(!forge("if true; then A=1 echo gh; fi"));
+    }
+
+    #[test]
     fn an_egregore_subcommand_that_the_guard_does_not_know_writes_to_a_forge() {
         assert!(forge("egregore announce 'a release'"));
         assert!(forge("egregore spec publish 3"));
@@ -340,6 +349,7 @@ mod tests {
         assert!(expanded("B=$(x); gh issue comment 1 --body \"$B\""));
         assert!(expanded("gh issue comment 1 --body \"$GH_TOKEN\""));
         assert!(expanded("gh issue comment 1 --body-file ~/body.md"));
+        assert!(expanded("if true; then GH_REPO=$REPO gh issue view 1; fi"));
         assert!(expanded("gh release upload v1 dist/*"));
         assert!(expanded("gh issue comment 1 --body-file - <<EOF\n$HOME\nEOF\n"));
     }
@@ -381,6 +391,25 @@ mod tests {
         );
         assert_eq!(files("http POST api.github.com/x @a.json b=@b.md c:=@c.json"), ["a.json", "b.md", "c.json"]);
         assert_eq!(files("glab api projects/1/issues --input i.json -F description=@f.md"), ["f.md", "i.json"]);
+        assert_eq!(files("gh -X POST api repos/o/r/issues -F body=@f.md"), ["f.md"]);
+        assert_eq!(files("gh -XPOST api repos/o/r/issues -F body=@f.md"), ["f.md"]);
+        assert_eq!(files("cargo run -p egregore -- divine approval --file a.rs new_a.rs why"), ["new_a.rs"]);
+    }
+
+    #[test]
+    fn the_notes_of_a_glab_release_are_a_named_file_and_its_output_format_is_not() {
+        assert_eq!(files("glab release create v1 --notes-file=n.md"), ["n.md"]);
+        assert_eq!(files("glab release create v1 -F n.md"), ["n.md"]);
+        assert_eq!(files("glab release -R g/p create v1 -F n.md"), ["n.md"]);
+        assert!(files("glab release view v1 -F json").is_empty());
+    }
+
+    #[test]
+    fn a_curl_header_names_a_file_only_when_it_starts_with_an_at_sign() {
+        assert_eq!(files("curl -H @h.txt https://api.github.com"), ["h.txt"]);
+        assert_eq!(files("curl -sH@h.txt https://api.github.com"), ["h.txt"]);
+        assert_eq!(files("curl --header @h.txt https://api.github.com"), ["h.txt"]);
+        assert!(files("curl -H 'X-To: me@example.com' https://api.github.com").is_empty());
     }
 
     #[test]
