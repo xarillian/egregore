@@ -215,6 +215,7 @@ fn github(req: &RecordedRequest, issues: &[(u64, &str)], status_of: &dyn Fn(u64)
         ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.ends_with("/comments?per_page=100") => {
             (200, "[]".to_owned())
         }
+        ("POST", "/graphql") if req.body.contains("UPDATED_AT") => (200, support::NO_UPDATED_ISSUES.to_owned()),
         ("POST", "/graphql") if req.body.contains("search(") => {
             (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } }).to_string())
         }
