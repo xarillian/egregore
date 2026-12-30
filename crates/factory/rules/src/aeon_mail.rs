@@ -1,5 +1,7 @@
 //! The questions servitors put to the aeon, worded for its session.
 
+use std::collections::BTreeSet;
+
 use crate::ports::{AnswerFrom, AskedQuestion, Letter, OpenRequest, RequestKind};
 use crate::template::fill;
 
@@ -19,6 +21,7 @@ pub fn question_letter(request: &OpenRequest, remind_minutes: Option<u64>, now_e
         subject: request.id.clone(),
         about: format!("a question from {}", request.agent),
         text: question_text(request, asked),
+        addressees: BTreeSet::new(),
     };
     if reminder > 0 {
         letter.id = format!("{} reminder {reminder}", request.id);

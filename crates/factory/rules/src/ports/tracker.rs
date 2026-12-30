@@ -127,6 +127,15 @@ pub trait IssueTracker: Sync {
     /// tracker.
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
 
+    /// Returns those of `issues` that are closed, completed, or cancelled. Leaves out a number the tracker does not know,
+    /// and one that names a pull request. An empty set asks the tracker nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] on query
+    /// failure, or for an ID of another tracker.
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>>;
+
     /// Lists closed issues that still carry a factory stage marker the tracker does not clear on close.
     ///
     /// # Errors
