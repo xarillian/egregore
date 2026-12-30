@@ -794,7 +794,7 @@ export interface MetricsTables {
     waits_on: string | null;
     /** When it came to the step. For its first row, when egregore first saw it. */
     since: string;
-    /** When it left the step, or null at its current one. */
+    /** When it left the step or was closed there, or null at the current step of an open issue. */
     until: string | null;
   };
   /** Each time a harness reached a usage limit. */

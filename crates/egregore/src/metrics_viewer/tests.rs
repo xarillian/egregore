@@ -559,7 +559,7 @@ async fn runs_stays_and_snags_use_the_words_and_names_of_the_published_tables() 
         stays,
         [
             ["app#7", "spec_review", "aeon", "2026-12-20 10:00:00", "2026-12-23 12:00:00"],
-            ["app#7", "pull_request", "operator", "2026-12-23 12:00:00", "-"],
+            ["app#7", "pull_request", "operator", "2026-12-23 12:00:00", "2026-12-24 10:00:00"],
         ]
     );
     assert_eq!(snags, [["app", "3"], ["other", "2"]]);
