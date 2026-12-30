@@ -8,7 +8,7 @@ pub mod wire;
 use std::collections::BTreeMap;
 
 use egregore_contracts::ids::{BoardId, ThreadId};
-use egregore_divining_domain::{EngagementKind, RankWeights, ThreadSummary, Urgency};
+use egregore_divining_domain::{EngagementKind, RankWeights, Reminder, ThreadSummary, Urgency};
 
 pub use crate::learning::{LearnedWeights, learn_weights};
 
@@ -42,7 +42,8 @@ pub struct ThreadSnapshot {
     pub pinned: FlagState,
     /// When the operator last dismissed the thread, or `None` if no dismissal stands.
     pub dismissed_at: Option<u64>,
-    pub snoozed: FlagState,
+    /// The reminder that stands on the thread. It does not change the score.
+    pub reminder: Option<Reminder>,
     pub unresolved_mention: FlagState,
 }
 
@@ -70,7 +71,7 @@ impl AttentionSignals {
                     | EngagementKind::ReplySent
                     | EngagementKind::ReactionSet
                     | EngagementKind::ThreadDismissed
-                    | EngagementKind::ThreadSnoozed => None,
+                    | EngagementKind::ReminderSet => None,
                 };
                 if let Some(counts) = counts {
                     let count = counts.entry(tid.clone()).or_insert(0);
@@ -110,7 +111,7 @@ const fn affinity_delta(kind: EngagementKind) -> f64 {
         EngagementKind::ReactionSet => 0.5,
         EngagementKind::ScrollSkip => -0.5,
         EngagementKind::ThreadDismissed => -1.5,
-        EngagementKind::ThreadSnoozed => -0.75,
+        EngagementKind::ReminderSet => -0.75,
         EngagementKind::FeedImpression | EngagementKind::DwellSample => 0.0,
     }
 }
@@ -126,6 +127,8 @@ pub struct RankedThread {
     pub pinned: FlagState,
     /// When the operator last dismissed the thread, or `None` if no dismissal stands.
     pub dismissed_at: Option<u64>,
+    /// The reminder that keeps the thread out of the Inbox, or `None` if none stands.
+    pub reminder: Option<Reminder>,
 }
 
 /// Ranks `threads` deterministically by heuristic score (highest first), breaking ties by newest
@@ -234,11 +237,6 @@ fn score_thread(
         reasons.push(format!("dismissed (-{:.1})", weights.dismiss_penalty));
     }
 
-    if snapshot.snoozed.is_present() {
-        score -= weights.snooze_penalty;
-        reasons.push(format!("snoozed (-{:.1})", weights.snooze_penalty));
-    }
-
     RankedThread {
         summary: s.clone(),
         score,
@@ -246,6 +244,7 @@ fn score_thread(
         read_at: None,
         pinned: snapshot.pinned,
         dismissed_at: snapshot.dismissed_at,
+        reminder: snapshot.reminder,
     }
 }
 
@@ -280,7 +279,7 @@ mod tests {
             recent_reply_count: 0,
             pinned: FlagState::Absent,
             dismissed_at: None,
-            snoozed: FlagState::Absent,
+            reminder: None,
             unresolved_mention: FlagState::Absent,
         }
     }
@@ -384,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_attachments_velocity_mentions_and_snooze_adjust_scores() {
+    fn unresolved_attachments_velocity_and_mentions_raise_scores() {
         // Setup
         let now = 50_000;
         let weights = RankWeights::default();
@@ -392,11 +391,10 @@ mod tests {
         busy.summary.unresolved_attachments = 2;
         busy.recent_reply_count = 3;
         busy.unresolved_mention = FlagState::Present;
-        let mut snoozed = snapshot("t-snoozed", "b", "u", Urgency::Normal, now);
-        snoozed.snoozed = FlagState::Present;
+        let quiet = snapshot("t-quiet", "b", "u", Urgency::Normal, now);
 
         // Execute
-        let ranked = rank(&[snoozed, busy], &AttentionSignals::default(), &weights, now);
+        let ranked = rank(&[quiet, busy], &AttentionSignals::default(), &weights, now);
 
         // Assert
         assert_eq!(ranked[0].summary.id.as_str(), "t-busy");
@@ -404,7 +402,6 @@ mod tests {
         assert!(ranked[0].reasons.iter().any(|r| r.contains("unresolved_attachments=2")));
         assert!(ranked[0].reasons.iter().any(|r| r.contains("reply_velocity=3")));
         assert!(ranked[0].reasons.iter().any(|r| r.contains("unresolved_mention")));
-        assert!(ranked[1].reasons.iter().any(|r| r.contains("snoozed")));
     }
 
     #[test]
@@ -425,7 +422,6 @@ mod tests {
             skip_penalty: 2.0,
             pin_boost: 30.0,
             dismiss_penalty: 40.0,
-            snooze_penalty: 12.0,
         };
         let mut snap = snapshot("t-1", "board-1", "alice", Urgency::Blocking, now - 1_000);
         snap.summary.unresolved_attachments = 3;
@@ -433,7 +429,6 @@ mod tests {
         snap.unresolved_mention = FlagState::Present;
         snap.pinned = FlagState::Present;
         snap.dismissed_at = Some(1);
-        snap.snoozed = FlagState::Present;
 
         let mut attention = AttentionSignals::default();
         attention.author_affinity.insert("alice".to_owned(), 2.0);
@@ -445,8 +440,8 @@ mod tests {
         let ranked = rank(&[snap], &attention, &weights, now);
         // 20 (blocking) + 21 (3*7 attachments) + 6 (2*3 author) - 6 (-1.5*4 board) + 10 (4*2.5 velocity)
         // + 11 (mention) + 8 (16 * 0.5^(1000/1000) recency) + 3 (2*1.5 opens) - 6 (3*2 skips)
-        // + 30 (pinned) - 40 (dismissed) - 12 (snoozed) = 45.0
-        let expected = 45.0;
+        // + 30 (pinned) - 40 (dismissed) = 57.0
+        let expected = 57.0;
 
         // Assert
         assert!((ranked[0].score - expected).abs() < 1e-9, "got {}", ranked[0].score);
@@ -493,7 +488,7 @@ mod tests {
             tally(EngagementKind::ReactionSet, "t-all", "b-all", "alice", 1),  // +0.5
             tally(EngagementKind::ScrollSkip, "t-all", "b-all", "alice", 1),   // -0.5, skips +1
             tally(EngagementKind::ThreadDismissed, "t-all", "b-all", "alice", 1), // -1.5
-            tally(EngagementKind::ThreadSnoozed, "t-all", "b-all", "alice", 1), // -0.75
+            tally(EngagementKind::ReminderSet, "t-all", "b-all", "alice", 1),  // -0.75
             tally(EngagementKind::FeedImpression, "t-all", "b-all", "alice", 5), // 0.0
             tally(EngagementKind::DwellSample, "t-all", "b-all", "alice", 5),  // 0.0
         ];
@@ -540,15 +535,17 @@ mod properties {
     fn snapshot(index: usize) -> impl Strategy<Value = ThreadSnapshot> {
         let urgency = prop::sample::select(vec![Urgency::Normal, Urgency::Blocking, Urgency::Urgent]);
         let last_activity_at = prop::sample::select(vec![0, NOW - 60, NOW, NOW + 60]);
+        let reminder = prop::option::of(prop::option::of(1..NOW).prop_map(|due_at| Reminder { due_at }));
         let flag = || any::<bool>().prop_map(FlagState::from);
-        (urgency, last_activity_at, 0_u32..4, 0_u32..4, prop::option::of(1..NOW), [flag(), flag(), flag()]).prop_map(
+        (urgency, last_activity_at, 0_u32..4, 0_u32..4, prop::option::of(1..NOW), reminder, [flag(), flag()]).prop_map(
             move |(
                 urgency,
                 last_activity_at,
                 attachments,
                 recent_reply_count,
                 dismissed_at,
-                [pinned, snoozed, mention],
+                reminder,
+                [pinned, mention],
             )| {
                 let summary = ThreadSummary {
                     id: ThreadId::parse(&format!("thread-{index}")).expect("thread ID"),
@@ -572,7 +569,7 @@ mod properties {
                     recent_reply_count,
                     pinned,
                     dismissed_at,
-                    snoozed,
+                    reminder,
                     unresolved_mention: mention,
                 }
             },
@@ -603,6 +600,24 @@ mod properties {
             prop_assert_eq!(ranked.len(), threads.len());
             prop_assert!(ranked.is_sorted_by(|above, below| above.score >= below.score), "{ranked:?}");
             prop_assert_eq!(ranked, feed(&shuffled));
+        }
+
+        #[test]
+        fn a_reminder_changes_neither_the_score_nor_the_place_of_a_thread(threads in board()) {
+            // Setup
+            let mut without = threads.clone();
+            for thread in &mut without {
+                thread.reminder = None;
+            }
+            let scores = |threads: &[ThreadSnapshot]| -> Vec<(ThreadId, f64)> {
+                feed(threads).into_iter().map(|ranked| (ranked.summary.id, ranked.score)).collect()
+            };
+
+            // Execute
+            let reminded = scores(&threads);
+
+            // Assert
+            prop_assert_eq!(reminded, scores(&without));
         }
 
         #[test]

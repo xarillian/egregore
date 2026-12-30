@@ -1,6 +1,6 @@
 //! What mods read of the daemon, with `daemon()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`, `workItem(id)`,
 //! `graph(project)`, `mergedPullRequests(count)`, and `usage()`, and what they have it do, with `reply`, `answer`,
-//! `react`, `removeReaction`, `undo`, `sendAgain`, `recordEngagement`, and `setDaemon`.
+//! `react`, `removeReaction`, `remind`, `removeReminder`, `undo`, `sendAgain`, `recordEngagement`, and `setDaemon`.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
@@ -27,6 +27,8 @@ pub(crate) enum Act {
     Answer { attachment: String, answer: Value },
     React { target: Value, reaction: String },
     RemoveReaction { thread: String, reaction: String },
+    Remind { thread: String, when: String },
+    RemoveReminder { thread: String },
     Undo { id: String },
     SendAgain { id: String },
     RecordEngagement { events: Value },
