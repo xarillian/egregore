@@ -39,6 +39,7 @@ export class SaveBar {
       while (this.isStale) {
         this.isStale = false;
         await this.ask();
+        this.page.openAdded(cx);
         cx.notify();
       }
       this.isAsking = false;

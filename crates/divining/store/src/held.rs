@@ -812,7 +812,7 @@ mod tests {
 
         // Assert
         assert_eq!(upgraded.held_answers().expect("held"), []);
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         drop(std::fs::remove_file(&path));
     }
 

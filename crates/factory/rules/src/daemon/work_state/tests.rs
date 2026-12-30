@@ -1436,6 +1436,7 @@ fn letter() -> Letter {
         subject: "q-3".to_owned(),
         about: "approved by acme".to_owned(),
         text: "Go ahead.".to_owned(),
+        addressees: BTreeSet::new(),
     }
 }
 

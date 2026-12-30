@@ -42,6 +42,7 @@ pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
         head_reviews: Observed::Skipped,
         triage_statuses: Observed::Skipped,
         failing_since: Observed::Skipped,
+        mentioned_issues: Observed::Skipped,
         lints: LintRequirement::NotRequired,
         lint_reports: Observed::Fresh(BTreeMap::new()),
     }

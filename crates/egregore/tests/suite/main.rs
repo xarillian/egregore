@@ -8,6 +8,7 @@ mod archon_worktrees;
 mod board_agent_socket;
 mod claude_status_line;
 mod config_migrate;
+mod config_propose;
 mod config_reload;
 mod config_schema;
 mod config_show;
