@@ -47,6 +47,7 @@ use egregore_ipc::rpc::UdsServerHandle;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
 use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::sandbox::SandboxHost;
+use egregore_swarm_runtime::secrets::Terminal;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{AgentSwarmIdentity, SwarmHandle, spawn_agent_swarm_uds_server, spawn_swarm_uds_server};
 use jiff::tz::TimeZone;
@@ -58,8 +59,10 @@ use tokio::task::{JoinHandle, LocalSet};
 
 use crate::agent_sockets::{self, AgentServices, MintRequest, serve_agent_sockets};
 use crate::approvals::ApprovalWriter;
-use crate::credentials::{hold_secrets, will_ask_to_unlock};
+use crate::credentials::unlock_question;
+use crate::held_secrets::HeldSecrets;
 use crate::issue_desk::IssueDesks;
+use crate::key_desk::KeyDesk;
 use crate::live_machine::Live;
 use crate::metrics_viewer::{MetricsSources, metrics_viewer_client};
 use crate::needed_secrets::SecretNeed;
@@ -453,6 +456,14 @@ pub(crate) enum Face {
     Interface,
 }
 
+/// Who answers when a password manager has to be unlocked during the start.
+pub(crate) enum Unlocker<'a> {
+    /// egregore's window, which the daemon runs in.
+    Window(&'a KeyDesk),
+    /// The operator at this terminal, if it is one.
+    Terminal,
+}
+
 /// Returns the day or night choice `[interface] interface_mode` makes.
 pub(crate) fn mode_choice(daemon_cfg: &DaemonConfig) -> ModeChoice {
     match daemon_cfg.interface.interface_mode {
@@ -539,15 +550,52 @@ impl<'a> Steps<'a> {
         }
     }
 
-    /// Reads the secrets that `needs` name, asking the operator before a password manager starts. The interface hands the
-    /// terminal back meanwhile. A stop that `shutdown` carries ends the question.
-    pub(crate) fn read_secrets(&mut self, needs: &[SecretNeed], shutdown: &ShutdownSignal) -> Result<Vec<String>> {
-        match self {
-            Self::Interface(ui, _) if will_ask_to_unlock(needs)? => {
-                ui.suspended("Reading secrets.", || hold_secrets(needs, shutdown))?
+    /// Reads what `needs` name into `secrets`, having `unlocker` answer before a password manager starts. Returns a
+    /// warning for each password manager that failed. A stop that `shutdown` carries ends the question.
+    pub(crate) fn read_secrets(
+        &mut self,
+        secrets: &HeldSecrets,
+        needs: &[SecretNeed],
+        unlocker: &Unlocker<'_>,
+        shutdown: &ShutdownSignal,
+    ) -> Result<Vec<String>> {
+        let terminal = match unlocker {
+            Unlocker::Window(desk) => {
+                self.unlock_in_window(secrets, needs, desk, shutdown)?;
+                Terminal::Absent
             }
-            Self::Console(_) | Self::Interface(..) => hold_secrets(needs, shutdown),
+            Unlocker::Terminal => Terminal::Stdin(shutdown.clone()),
+        };
+        if shutdown.requested() {
+            return Ok(Vec::new());
         }
+        let read = || secrets.read(needs, terminal, |locked| unlock_question(locked, needs));
+        match self {
+            // The interface hands the terminal back for the question.
+            Self::Interface(ui, _) if !secrets.locked(needs).is_empty() => Ok(ui.suspended("Reading secrets.", read)?),
+            Self::Console(_) | Self::Interface(..) => Ok(read()),
+        }
+    }
+
+    /// Has the window ask for each password manager that has to be unlocked, one after the other.
+    fn unlock_in_window(
+        &mut self,
+        secrets: &HeldSecrets,
+        needs: &[SecretNeed],
+        desk: &KeyDesk,
+        shutdown: &ShutdownSignal,
+    ) -> Result<()> {
+        for locked in secrets.locked(needs) {
+            let manager = locked.manager.as_str();
+            self.begin(manager, "waiting for you to unlock it or skip it in the window")?;
+            desk.ask_in_window(locked.manager, shutdown);
+            if shutdown.requested() {
+                return Ok(());
+            }
+            let is_locked = locked.secrets.iter().any(|secret| secrets.why_unread(*secret).is_some());
+            self.finish(manager, if is_locked { "stayed locked" } else { "unlocked" })?;
+        }
+        Ok(())
     }
 
     /// Returns the interface once startup is over, for the thread that runs it.

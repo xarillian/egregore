@@ -5,14 +5,18 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::secrets::Secret;
 use egregore_harness_env::identity::{default_gh_config_dir, default_tool_dir};
 use egregore_harness_env::tool_wrappers::{WRAPPER_GUARD_ENV, find_program, is_wrapper};
 
-use crate::credentials::why_unread;
+use crate::credentials::{keys_revision, why_unread};
+
+/// How long a lookup that found no token counts, so that `gh auth login` takes effect without a restart.
+const NO_TOKEN_FOR: Duration = Duration::from_secs(5);
 
 /// Names every place egregore looks for a GitHub token, since the fix is the same whichever one came up empty.
 pub(crate) const NO_GITHUB_TOKEN: &str = "no GitHub token: set GH_TOKEN or GITHUB_TOKEN in the environment or \
@@ -42,6 +46,7 @@ impl fmt::Display for TokenSource {
 }
 
 /// A GitHub token and its source. It has no `Debug`, so the token cannot slip into a log line.
+#[derive(Clone)]
 struct GitHubToken {
     value: String,
     source: TokenSource,
@@ -49,10 +54,10 @@ struct GitHubToken {
 
 /// Returns the GitHub token, or an error naming every place egregore looks for one.
 pub(crate) fn require_github_token() -> Result<String> {
-    cached()?.map(|token| token.value.clone()).ok_or_else(|| {
+    cached()?.map(|token| token.value).ok_or_else(|| {
         Error::Config(why_unread(Secret::GitHubToken).map_or_else(
             || NO_GITHUB_TOKEN.to_owned(),
-            |why| format!("{why} You can also log in with `gh auth login` first."),
+            |why| format!("{why} You can also log in with `gh auth login`."),
         ))
     })
 }
@@ -62,17 +67,34 @@ pub(crate) fn github_token_source() -> Result<Option<TokenSource>> {
     Ok(cached()?.map(|token| token.source))
 }
 
-/// Looks the token up once per process, failure included, so a daemon pass runs `gh` at most once.
-fn cached() -> Result<Option<&'static GitHubToken>> {
-    static TOKEN: OnceLock<std::result::Result<Option<GitHubToken>, String>> = OnceLock::new();
-    TOKEN
-        .get_or_init(|| {
+/// What a lookup found, and when.
+struct Looked {
+    revision: u64,
+    at: Instant,
+    found: std::result::Result<Option<GitHubToken>, String>,
+}
+
+impl Looked {
+    fn still_holds(&self, revision: u64) -> bool {
+        self.revision == revision && (matches!(self.found, Ok(Some(_))) || self.at.elapsed() < NO_TOKEN_FOR)
+    }
+}
+
+/// Looks the token up once for each revision of the keys, so a daemon pass runs `gh` at most once. Looks again soon
+/// after it found none.
+fn cached() -> Result<Option<GitHubToken>> {
+    static LOOKED: Mutex<Option<Looked>> = Mutex::new(None);
+    let mut looked = LOOKED.lock().unwrap_or_else(PoisonError::into_inner);
+    let revision = keys_revision();
+    let found = match looked.take().filter(|last| last.still_holds(revision)) {
+        Some(last) => looked.insert(last),
+        None => {
             let stored = || crate::credentials::secret(Secret::GitHubToken).map_err(|err| err.to_string());
-            resolve(|name| env::var(name).ok(), stored, gh_auth_token)
-        })
-        .as_ref()
-        .map(Option::as_ref)
-        .map_err(|reason| Error::Config(reason.clone()))
+            let found = resolve(|name| env::var(name).ok(), stored, gh_auth_token);
+            looked.insert(Looked { revision, at: Instant::now(), found })
+        }
+    };
+    found.found.clone().map_err(Error::Config)
 }
 
 /// Takes the first token variable that holds more than whitespace, then egregore's own secrets, and asks `gh` only
@@ -329,5 +351,28 @@ mod tests {
         assert!(!is_isolated_gh_config(None, Some(isolated)));
         assert!(!is_isolated_gh_config(Some(OsStr::new("/tmp/other/gh")), Some(isolated)));
         assert!(is_isolated_gh_config(Some(OsStr::new("/tmp/egregore/gh")), Some(isolated)));
+    }
+
+    #[test]
+    fn a_found_token_counts_until_a_key_changes_and_a_missing_one_is_looked_for_again_after_a_while() {
+        let now = Instant::now();
+        let long_ago = now.checked_sub(NO_TOKEN_FOR * 2).expect("the machine is up for longer");
+        let token = || Ok(Some(GitHubToken { value: "a".to_owned(), source: TokenSource::GhLogin }));
+        for (found, at, looked_at, expected) in [
+            (token(), long_ago, 3, true),
+            (token(), now, 2, false),
+            (Ok(None), now, 3, true),
+            (Ok(None), long_ago, 3, false),
+            (Err("Bitwarden is locked".to_owned()), long_ago, 3, false),
+        ] {
+            // Setup
+            let looked = Looked { revision: looked_at, at, found };
+
+            // Execute
+            let still_holds = looked.still_holds(3);
+
+            // Assert
+            assert_eq!(still_holds, expected, "at revision {looked_at}, {:?} ago", at.elapsed());
+        }
     }
 }

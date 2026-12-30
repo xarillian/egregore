@@ -390,6 +390,8 @@ export class Controls {
       case "go": return h_flex().gap(8).items_center().child(v.value(null, ["decision", "default"]) ?? "Not set").child(this.button(`${id}-go`, "Change in Global", () => this.page.go(null, row.to)));
       case "named": return this.adder(id, { name: row.name, hint: row.hint, add: name => { if (!v.names(null, row.key).includes(name)) v.set(null, row.first(name), row.first(name).at(-1) === "serve" ? [] : ""); } });
       case "file": return this.fileLines(id, row);
+      // A GitHub ID is a number to the file. Other text stays, so that egregore can say what is wrong with it.
+      case "id": return this.text(id, { value: String(shown ?? ""), color: this.color, live: true, commit: text => { set(/^\d+$/.test(text.trim()) ? Number(text) : text.trim() || null); } });
       default: return this.text(id, { value: String(shown ?? ""), placeholder: row.hint, color: this.color, live: true, commit: text => { set(text.trim() || null); } });
     }
   }

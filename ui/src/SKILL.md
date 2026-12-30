@@ -209,7 +209,8 @@ those files or the generated guide. The app rewrites them on start.
   home says what each version changed.
 - The Config page is the mod `config`. `app.config {space}` opens it at the
   project of a space. Its functions are in `egregore.d.ts`: `configPlaces`,
-  `previewConfig` and `saveConfig`. No command saves settings.
+  `previewConfig` and `saveConfig`. No command saves settings. Its Keys page is
+  native, and no command or mod reads or types a key there.
 - The Archons page is the mod `archons`. `page.open {"name": "Archons"}` shows the
   aeon and every archon, with their settings, mail and wakes. Its functions are
   `archons`, `wakeArchon`, `messageArchon` and `dismissMail`, beside those of Config.

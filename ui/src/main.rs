@@ -6,6 +6,7 @@ mod app_bundle;
 mod badge;
 mod bench;
 mod commands;
+mod config_keys;
 mod configs;
 mod control;
 mod core_bin;
@@ -172,7 +173,7 @@ fn main() {
                 }
             }
         }
-        herdr_shell::host::main_with_components(herdr_shell::FrozenComponentRegistry::default());
+        herdr_shell::host::main_with_components(config_keys::components());
         return;
     }
     if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "shot")) {
