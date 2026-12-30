@@ -253,7 +253,8 @@ fn has_notice(world: &WorldView<'_>, mention: &Mention, name: &str) -> bool {
 ///
 /// The project is the thread's own when it has the issue, open or closed. Else it is the first one where a live agent or
 /// an archon does that work or where the work is open, starting with the thread's project. With no such project, it is
-/// the first one. For work that is the same in every project, an agent in any of them comes before these rules.
+/// the first one. For work that is the same in every project, whoever works on it in any of them comes before these
+/// rules, in the order of [`worker_on_shared`].
 fn resolve<'a>(world: &WorldView<'a>, mention: &Mention, name: &str) -> Option<(MentionedWork, Reception<'a>)> {
     let of_thread = thread_project(world.snapshot, mention).map(|project| &project.repo);
     let candidates = candidates(world.snapshot, mention, name);
@@ -315,12 +316,13 @@ fn worker_on_shared<'a>(
     world: &WorldView<'a>,
     candidates: &[(&ProjectWorld, MentionedWork)],
 ) -> Option<(MentionedWork, Reception<'a>)> {
-    let shared = || candidates.iter().filter(|(_, work)| work.is_same_in_every_project());
-    let agent = shared().find_map(|(_, work)| Some((work, Reception::Agent(live_agent(world, work)?))));
-    let archon =
-        || shared().find_map(|(project, work)| Some((work, Reception::Archon(owning_archon(world, project, work)?))));
+    let shared = candidates.iter().filter(|(_, work)| work.is_same_in_every_project());
+    let agent = shared.clone().find_map(|(_, work)| Some((work, Reception::Agent(live_agent(world, work)?))));
+    let archon = || {
+        shared.clone().find_map(|(project, work)| Some((work, Reception::Archon(owning_archon(world, project, work)?))))
+    };
     let spec_agent = || {
-        let (_, work) = shared().find(|(_, work)| has_spec_agent_at_work(world, work))?;
+        let (_, work) = shared.clone().find(|(_, work)| has_spec_agent_at_work(world, work))?;
         Some((work, Reception::Unheard(Unheard::SpecAgentWorks)))
     };
     let (work, reception) = agent.or_else(archon).or_else(spec_agent)?;
@@ -336,8 +338,9 @@ fn unheard_while_open(world: &WorldView<'_>, work: &MentionedWork) -> Unheard {
 fn has_spec_agent_at_work(world: &WorldView<'_>, work: &MentionedWork) -> bool {
     let MentionedWork::Issue(repo, issue) = work else { return false };
     let Some(spec) = world.awaiting_handover(repo, issue) else { return false };
+    let is_live = |agent: &TerminalInfo| !agent.status_state.is_empty() && !is_errored(agent);
     let has_work = |agent: &TerminalInfo| spec.denied_ruling().is_some() || world.is_terminal_busy(agent);
-    world.agents_on(repo, issue, AgentStage::Spec).any(|agent| !is_errored(agent) && has_work(agent))
+    world.agents_on(repo, issue, AgentStage::Spec).any(|agent| is_live(agent) && has_work(agent))
 }
 
 /// Returns the work `name` names in each project, the thread's project first and the others in config order.
@@ -476,6 +479,12 @@ mod tests {
         }
     }
 
+    fn spec_agent(project: &str, issue: &str) -> TerminalInfo {
+        let mut agent = agent(project, issue);
+        agent.labels.insert(STAGE_LABEL.to_owned(), AgentStage::Spec.as_str().to_owned());
+        agent
+    }
+
     fn listed(project: &str, issue_id: IssueId) -> QueuedIssue {
         queued_issue(repo(project), issue_id, Stage::Ready)
     }
@@ -528,13 +537,13 @@ mod tests {
 
     /// Returns a ledger in which the spec of `acme/app#12` waits for its implementing agent.
     fn awaiting_implementation(ledger: LedgerSnapshot) -> LedgerSnapshot {
-        with_spec(ledger, SpecReview::WithAeon)
+        with_spec(ledger, "acme/app", IssueId::GitHub(12), SpecReview::WithAeon)
     }
 
-    /// Returns a ledger in which the submitted spec of `acme/app#12` stands at `review`.
-    fn with_spec(ledger: LedgerSnapshot, review: SpecReview) -> LedgerSnapshot {
+    /// Returns a ledger in which the submitted spec of `issue` in `project` stands at `review`.
+    fn with_spec(ledger: LedgerSnapshot, project: &str, issue: IssueId, review: SpecReview) -> LedgerSnapshot {
         let spec = SubmittedSpec { episode: 1, revision: 1, review, delivered: BTreeSet::new() };
-        let awaiting_handover = BTreeMap::from([((repo("acme/app"), IssueId::GitHub(12)), spec)]);
+        let awaiting_handover = BTreeMap::from([((repo(project), issue), spec)]);
         LedgerSnapshot { awaiting_handover, ..ledger }
     }
 
@@ -614,26 +623,24 @@ mod tests {
                 at: 900,
             })
         };
-        let spec_agent = |status: &str| {
-            let mut agent = TerminalInfo { status_state: status.to_owned(), ..agent("acme/app", "#12") };
-            agent.labels.insert(STAGE_LABEL.to_owned(), AgentStage::Spec.as_str().to_owned());
-            vec![agent]
-        };
+        let writer =
+            |status: &str| vec![TerminalInfo { status_state: status.to_owned(), ..spec_agent("acme/app", "#12") }];
         let notice = |terminals: Vec<TerminalInfo>, review: SpecReview| {
             let mut snapshot = world(terminals);
             snapshot.projects[0].issues = Observed::Fresh(vec![listed("acme/app", IssueId::GitHub(12))]);
-            notice_texts(&snapshot, &with_spec(unheard(&["issue-12"]), review))
+            notice_texts(&snapshot, &with_spec(unheard(&["issue-12"]), "acme/app", IssueId::GitHub(12), review))
         };
 
         // Execute
         let working = [
-            notice(spec_agent("working"), SpecReview::WithAeon),
-            notice(spec_agent("working"), denied()),
-            notice(spec_agent("idle"), denied()),
+            notice(writer("working"), SpecReview::WithAeon),
+            notice(writer("working"), denied()),
+            notice(writer("idle"), denied()),
         ];
         let without_work = [
-            notice(spec_agent("idle"), SpecReview::WithAeon),
-            notice(spec_agent("error"), denied()),
+            notice(writer("idle"), SpecReview::WithAeon),
+            notice(writer("error"), denied()),
+            notice(writer(""), denied()),
             notice(Vec::new(), denied()),
         ];
 
@@ -641,7 +648,7 @@ mod tests {
         let named = "A spec agent is working on the spec of #12. The implementing agent gets this reply.";
         assert_eq!(working, [[named], [named], [named]]);
         let unnamed = "No agent is working on #12. The next one gets this reply.";
-        assert_eq!(without_work, [[unnamed], [unnamed], [unnamed]]);
+        assert_eq!(without_work, [[unnamed], [unnamed], [unnamed], [unnamed]]);
     }
 
     #[test]
@@ -848,11 +855,8 @@ mod tests {
     #[test]
     fn a_linear_issue_of_a_shared_team_reaches_an_agent_before_an_archon_and_an_archon_before_a_spec_agent() {
         // Setup
-        let mut writer = agent("acme/app", "OPS-7");
-        writer.labels.insert(STAGE_LABEL.to_owned(), AgentStage::Spec.as_str().to_owned());
-        let spec = SubmittedSpec { episode: 1, revision: 1, review: SpecReview::WithAeon, delivered: BTreeSet::new() };
+        let writer = spec_agent("acme/app", "OPS-7");
         let ledger = LedgerSnapshot {
-            awaiting_handover: BTreeMap::from([((repo("acme/app"), ops_7()), spec)]),
             archon_worktrees: vec![ArchonWorktree {
                 repo: repo("acme/app-web"),
                 branch: ops_7().issue_branch(),
@@ -860,7 +864,7 @@ mod tests {
                 path: PathBuf::from("/archons/herald/worktrees/ops-7"),
                 fingerprint: Fingerprint::parse("fxldr-aaaaaa").expect("fingerprint"),
             }],
-            ..LedgerSnapshot::default()
+            ..with_spec(LedgerSnapshot::default(), "acme/app", ops_7(), SpecReview::WithAeon)
         };
         let machine =
             "[projects.\"acme/app-web\"]\npath = \"/repo\"\n[archons.herald]\nimplement_in = [\"acme/app-web\"]\n";
@@ -884,14 +888,8 @@ mod tests {
     #[test]
     fn the_notice_of_a_linear_issue_of_a_shared_team_names_the_spec_agent_in_another_project() {
         // Setup
-        let mut writer = agent("acme/other", "OPS-7");
-        writer.labels.insert(STAGE_LABEL.to_owned(), AgentStage::Spec.as_str().to_owned());
-        let snapshot = listing_ops_7(vec![writer]);
-        let spec = SubmittedSpec { episode: 1, revision: 1, review: SpecReview::WithAeon, delivered: BTreeSet::new() };
-        let ledger = LedgerSnapshot {
-            awaiting_handover: BTreeMap::from([((repo("acme/other"), ops_7()), spec)]),
-            ..unheard(&["issue-OPS-7"])
-        };
+        let snapshot = listing_ops_7(vec![spec_agent("acme/other", "OPS-7")]);
+        let ledger = with_spec(unheard(&["issue-OPS-7"]), "acme/other", ops_7(), SpecReview::WithAeon);
 
         // Execute
         let notices = notice_texts(&snapshot, &ledger);
