@@ -24,6 +24,18 @@ pub fn temp_socket_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("eg-{label}-{}-{seq}", std::process::id()))
 }
 
+/// Returns the path of a database that does not exist yet, and the directory that holds it, which is removed when it
+/// drops.
+///
+/// # Errors
+///
+/// Returns the error from creating the directory.
+pub fn temp_database(label: &str) -> io::Result<(git::TempRepo, PathBuf)> {
+    let dir = git::TempRepo::new(label)?;
+    let path = dir.path.join("egregore.db");
+    Ok((dir, path))
+}
+
 /// Writes `body` to `path` as an executable script, creating its directory.
 ///
 /// Tests run on parallel threads, and a child another thread forks keeps a copy of every descriptor this process holds

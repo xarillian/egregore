@@ -159,27 +159,20 @@ fn cell(value: ValueRef<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use egregore_contracts::work::{MergedPullRequest, Step, WaitsOn, WorkStepChange};
     use egregore_factory_rules::ports::{
         Change, ChangeEntry, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId,
         StateStore as _, StepObservation, WaitObservation,
     };
+    use egregore_test_support::temp_database;
 
     use super::{StateReader, Table};
     use crate::SqliteLedger;
 
-    fn database(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("egregore-state-{name}-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
-        path
-    }
-
     #[test]
     fn the_history_of_an_issue_takes_its_pull_requests_and_agents_and_nothing_of_another_issue_or_project() {
         // Setup
-        let path = database("history");
+        let (_dir, path) = temp_database("history").expect("database");
         let ledger = SqliteLedger::open(&path).expect("ledger");
         let repo = |name| RepoId::parse(name).expect("repo");
         let pull_request = |number, issue| PullRequestObservation {
@@ -231,7 +224,7 @@ mod tests {
     #[test]
     fn the_history_of_a_linear_issue_takes_its_pull_request() {
         // Setup
-        let path = database("linear-history");
+        let (_dir, path) = temp_database("linear-history").expect("database");
         let ledger = SqliteLedger::open(&path).expect("ledger");
         let repo = RepoId::parse("acme/app").expect("repo");
         let issue = IssueId::Linear("OPS-7".to_owned());
@@ -256,7 +249,7 @@ mod tests {
     #[test]
     fn the_step_changes_of_a_github_or_linear_issue_are_its_own_and_oldest_first() {
         // Setup
-        let path = database("steps");
+        let (_dir, path) = temp_database("steps").expect("database");
         let ledger = SqliteLedger::open(&path).expect("ledger");
         let repo = |name| RepoId::parse(name).expect("repo");
         let see = |project, issue: &str, step, waits_on, at| {
@@ -292,7 +285,7 @@ mod tests {
     #[test]
     fn a_step_change_with_words_that_name_no_step_or_party_is_an_error() {
         // Setup
-        let path = database("unknown-steps");
+        let (_dir, path) = temp_database("unknown-steps").expect("database");
         drop(SqliteLedger::open(&path).expect("ledger"));
         let repo = RepoId::parse("acme/app").expect("repo");
         let conn = rusqlite::Connection::open(&path).expect("database");
@@ -337,7 +330,7 @@ mod tests {
     #[test]
     fn a_merged_pull_request_keeps_its_title_link_and_merge_time_and_a_closed_one_is_not_listed() {
         // Setup
-        let path = database("merged");
+        let (_dir, path) = temp_database("merged").expect("database");
         let ledger = SqliteLedger::open(&path).expect("ledger");
         see(&ledger, "acme/app", &[7, 8, 9]);
         see(&ledger, "acme/web", &[7]);
@@ -364,7 +357,7 @@ mod tests {
     #[test]
     fn a_ledger_from_before_the_titles_opens_and_lists_no_older_merge() {
         // Setup
-        let path = database("untitled");
+        let (_dir, path) = temp_database("untitled").expect("database");
         let ledger = SqliteLedger::open(&path).expect("ledger");
         see(&ledger, "acme/app", &[7, 8]);
         end(&ledger, "acme/app", 7, (PullRequestEnding::Merged, 100));
@@ -389,7 +382,7 @@ mod tests {
     #[test]
     fn a_statement_returns_its_columns_and_rows_as_text() {
         // Setup
-        let path = database("read");
+        let (_dir, path) = temp_database("read").expect("database");
         let ledger = SqliteLedger::open(&path).expect("ledger");
         let wait = WaitObservation {
             work: "#8".to_owned(),
@@ -414,14 +407,14 @@ mod tests {
     #[test]
     fn a_write_a_second_statement_or_a_missing_database_is_refused() {
         // Setup
-        let path = database("refuse");
+        let (dir, path) = temp_database("refuse").expect("database");
         drop(SqliteLedger::open(&path).expect("ledger"));
         let state = StateReader::open(&path).expect("reader");
 
         // Execute
         let write = state.query("DELETE FROM changes");
         let two = state.query("SELECT 1; SELECT 2");
-        let missing = StateReader::open(&database("missing"));
+        let missing = StateReader::open(&dir.path.join("missing.db"));
 
         // Assert
         assert!(write.expect_err("a write").to_string().contains("only reads"));

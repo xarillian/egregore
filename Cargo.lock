@@ -686,6 +686,7 @@ version = "0.1.0"
 dependencies = [
  "egregore-contracts",
  "egregore-factory-rules",
+ "egregore-test-support",
  "rusqlite",
  "serde_json",
 ]
@@ -893,6 +894,7 @@ version = "0.1.0"
 dependencies = [
  "egregore-contracts",
  "egregore-swarm-core",
+ "egregore-test-support",
  "rusqlite",
 ]
 

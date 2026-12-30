@@ -97,22 +97,17 @@ pub(crate) fn close_pull_request_items(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox as _, PullRequestMail, RepoId};
     use egregore_swarm_core::{
         AgentLifecycle, ArchonState, MailboxPriority, PULL_REQUEST_SOURCE, PeerRole, TriggerKind, WakeSource,
     };
     use egregore_swarm_store::{NewMailboxItem, NewWakeBatch, SwarmStore};
+    use egregore_test_support::temp_database;
 
     use super::{MachineArchons, close_pull_request_items};
     use crate::persistent_runner::PersistentPoolHandle;
-
-    fn database(label: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("egregore-archons-{label}-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
-        path
-    }
 
     fn mail(event: &str, pr_number: u64) -> PullRequestMail {
         PullRequestMail {
@@ -140,7 +135,7 @@ mod tests {
     #[test]
     fn mail_waits_from_the_daemon_until_a_completed_turn_closes_it_and_the_same_event_never_queues_again() {
         // Setup
-        let path = database("mail");
+        let (_dir, path) = temp_database("mail").expect("database");
         let (archons, store) = archons_at(&path);
 
         // Execute
@@ -174,13 +169,12 @@ mod tests {
         assert_eq!(in_flight, BTreeSet::from([(repo(), 7), (repo(), 8)]));
         assert_eq!(after_turn, BTreeSet::from([(repo(), 8)]));
         assert_eq!(archons.mailed_pull_requests().expect("mailed"), after_turn);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
     fn an_item_that_names_no_pull_request_does_not_hide_the_others() {
         // Setup
-        let path = database("unreadable");
+        let (_dir, path) = temp_database("unreadable").expect("database");
         let (archons, store) = archons_at(&path);
         archons.queue(&mail("sha-1", 7), 200).expect("queue");
         let by_hand = NewMailboxItem {
@@ -205,13 +199,12 @@ mod tests {
 
         // Assert
         assert_eq!(mailed.expect("mailed"), BTreeSet::from([(repo(), 7)]));
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]
     fn only_an_archon_out_of_a_turn_is_hibernated() {
         // Setup
-        let path = database("hibernate");
+        let (_dir, path) = temp_database("hibernate").expect("database");
         let (archons, store) = archons_at(&path);
         store.set_agent_state("herald", ArchonState::Working, None, 200).expect("working");
 
@@ -225,6 +218,5 @@ mod tests {
         assert_eq!((working, state_after_refusal), (ArchonActivity::Occupied, ArchonState::Working));
         assert_eq!(idle, ArchonActivity::Resting);
         assert_eq!(store.get_agent("herald").expect("get").expect("herald").state, ArchonState::Sleeping);
-        drop(std::fs::remove_file(&path));
     }
 }
