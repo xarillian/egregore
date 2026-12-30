@@ -448,8 +448,9 @@ pub struct OpenPullRequest {
     /// Whether the maintainer approved the head commit.
     pub approval: Approval,
     pub origin: PullRequestOrigin,
-    /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
-    /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
+    /// Whether a review thread on the pull request is unresolved. GitLab and Forgejo read threads only on a pull request
+    /// that could merge, and report `false` for the rest. On GitLab that takes a passed `Review triage`, and on Forgejo
+    /// either that or the maintainer's approval.
     pub unresolved_threads: bool,
 }
 
@@ -868,8 +869,8 @@ pub trait CodeForge: Sync {
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>>;
 
     /// Returns whether a review thread of the listed `pr` is unresolved. The listing answers on GitHub, which reads the
-    /// threads of every pull request. GitLab and Forgejo read them there only when the posted `Review triage` status
-    /// passed, and ask again here.
+    /// threads of every pull request. GitLab and Forgejo read them there only on a pull request that could merge (see
+    /// [`OpenPullRequest::unresolved_threads`]), and ask again here.
     ///
     /// # Errors
     ///
