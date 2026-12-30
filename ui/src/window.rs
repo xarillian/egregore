@@ -2735,8 +2735,8 @@ impl AppWindow {
                 self.layout_notice("Layout changed elsewhere", "The other screen's layout is shown.", window, cx);
             }
         }
-        if window_started && let Err(error) = self.open_page("Home", None, "Home", None) {
-            tracing::warn!("the window starts on its last tab: {error}");
+        if window_started {
+            self.start_on_home();
         }
         if let Some(machines) = machines {
             // Temporary machines are agents' short-lived sandboxes: the app leaves them out.
@@ -2776,6 +2776,16 @@ impl AppWindow {
             cx.notify();
         }
         changed
+    }
+
+    /// Shows Home in front of the restored tabs. Without a page of that name, the window shows its last tab.
+    fn start_on_home(&mut self) {
+        if let Err(error) = self.open_page("Home", None, "Home", None) {
+            tracing::warn!("the window starts on its last tab: {error}");
+        } else if let Some(saved) = &mut self.initial_view {
+            // The saved space can be on a machine whose layout arrives after Home is shown.
+            saved.forget_shown_space();
+        }
     }
 
     // ---- core facts --------------------------------------------------------

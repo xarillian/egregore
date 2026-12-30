@@ -161,6 +161,39 @@ fn start_on_home(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_machine_that_connects_after_the_start_does_not_take_the_window_off_home() {
+    in_own_process("start_before_a_machine");
+}
+
+#[gpui::test]
+fn start_before_a_machine(cx: &mut gpui::TestAppContext) {
+    if !running_alone("start_before_a_machine") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_window(cx, "start-probe", EMPTY_MOD, empty_layout());
+    let last = serde_json::json!({
+        "active": "box/space", "spaces": { "box/space": "box/tab-notes" }, "tabs": {}, "recent": [], "attention": {},
+    });
+    view.update(cx, |this, _| {
+        this.initial_view = Some(serde_json::from_value(last).unwrap());
+        this.documents.entry("box".into()).or_default().connection(true, None, None);
+    });
+    serve_layout(&view, &two_saved_tabs(), 1, cx);
+
+    // Execute
+    let read = crate::mirror_sync::Outcome::Read(two_saved_tabs(), 1);
+    view.update_in(cx, |this, window, cx| {
+        this.documents_updated(None, vec![("box".into(), read)], window, cx);
+    });
+
+    // Assert
+    assert_eq!(shown_and_all_tabs(&view, cx).0, "Home");
+    let chosen_there = view.update(cx, |this, _| this.model.space("box/space").unwrap().active.clone());
+    assert_eq!(chosen_there.as_deref(), Some("box/tab-notes"), "the space keeps its own last tab");
+}
+
+#[test]
 fn a_first_start_without_a_space_makes_one_for_home() {
     in_own_process("start_without_a_space");
 }
