@@ -1,7 +1,7 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
     AgentCounts, AllowanceLimit, Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState,
-    EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState,
+    EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, MentionName,
     MergedPullRequest, Message, NodeMembership, NodePlacement, PollingUndo, RankedThread, RequestedFile, Result,
     RoleTokens, ThreadDetail, ThreadSummary, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem, WorkQuestion,
     WorkSpec,
@@ -303,6 +303,16 @@ fn graph_issue(node: &GraphNode) -> Value {
         "row": node.row,
         "loose": node.placement == NodePlacement::Loose,
     })
+}
+
+/// Returns the names in the daemon's order.
+pub(super) fn mention_names(names: &[MentionName]) -> Value {
+    names
+        .iter()
+        .map(|name| {
+            json!({ "name": name.name, "kind": name.kind.as_str(), "about": name.about, "project": name.project })
+        })
+        .collect()
 }
 
 /// Returns the harnesses in the daemon's order.

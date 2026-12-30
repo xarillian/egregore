@@ -3,6 +3,7 @@ import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
 import { settings } from "herdr";
 import { ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
+import { markMentions } from "./mentions.js";
 
 const DISABLED = 0.45;
 const COPY_WIDTH = 646;
@@ -64,6 +65,14 @@ export function issueLink(id, key, url) {
 
 function markdown(id, text, pages) {
   return TextView.markdown(id, linkIssues(text, pages)).raw_html(false).selectable(true);
+}
+
+// What was said on a thread. Only the operator's replies reach the agents they name, so no other one is marked.
+function said(t, id, role, text, { pages }, names) {
+  if (role !== "operator") return markdown(id, text, pages);
+  const marked = markMentions(linkIssues(text, pages), names);
+  return marked.ranges.reduce((view, { start, end }) => view.highlight_range(start, end, t.selection),
+    TextView.markdown(id, marked.text).raw_html(false).selectable(true));
 }
 
 const copy = (...children) => v_flex().w_full().max_w(COPY_WIDTH).mt(14).gap(10).text_size(17).children(children);
@@ -175,13 +184,14 @@ function saying(t, role, body, tail = []) {
 }
 
 function talk(t, item, page) {
-  const { info, replies, pages } = item;
+  const { info, replies } = item;
   if (!info.messages.length && !replies.length) return [];
-  const said = info.messages.map((message) => saying(t, message.author_role, markdown(`said-${message.id}`, message.body, pages)));
-  const waiting = replies.map((row) => saying(t, "operator", markdown(`sent-${row.id}`, row.text, pages), [
+  const onBoard = info.messages.map(({ id, author_role: role, body }) =>
+    saying(t, role, said(t, `said-${id}`, role, body, item, page.names)));
+  const waiting = replies.map((row) => saying(t, "operator", said(t, `sent-${row.id}`, "operator", row.text, item, page.names), [
     waits(t, row, page).mt(4),
   ]));
-  return [v_flex().w_full().max_w(COPY_WIDTH).mt(16).gap(10).children([...said, ...waiting])];
+  return [v_flex().w_full().max_w(COPY_WIDTH).mt(16).gap(10).children([...onBoard, ...waiting])];
 }
 
 export function itemPage(t, item, page) {
@@ -201,10 +211,11 @@ export function itemPage(t, item, page) {
 
 function replyField(t, item, page) {
   const { field, refusing } = item;
+  const box = h_flex().w_full().min_w(0).px(10).min_h(35).items_center().bg(t.raised)
+    .when(page.state === "disabled", (el) => el.opacity(DISABLED))
+    .when(Boolean(field), (el) => el.child(Input.new(refusing ? field.reason : field.reply).flex_1().min_w(0)));
   return h_flex().flex_1().min_w(200).gap(4).items_stretch()
-    .child(h_flex().flex_1().min_w(0).px(10).min_h(35).items_center().bg(t.raised)
-      .when(page.state === "disabled", (el) => el.opacity(DISABLED))
-      .when(Boolean(field), (el) => el.child(Input.new(refusing ? field.reason : field.reply).flex_1().min_w(0))))
+    .child(page.picker.over(t, box, authorMark))
     .child(textButton(t, `send-${item.thread.id}`, { label: "Send", state: page.state }, (cx) => page.pressSend(item.thread.id, cx)));
 }
 

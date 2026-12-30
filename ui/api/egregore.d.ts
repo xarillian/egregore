@@ -496,6 +496,21 @@ export interface HarnessUsage {
   tokens: { role: string; archon: string | null; output: number }[];
 }
 
+/** A name the operator can type after `@` in a reply. */
+export interface MentionName {
+  /** "aeon", an archon's name, or an agent's work: "issue-12", or "pr-7" for a pull request of no issue. */
+  name: string;
+  kind: "aeon" | "agent" | "archon";
+  /** The title of an agent's issue or pull request, or what the aeon or the archon does. */
+  about: string;
+  /** The owner/repo an agent works in. null for the aeon and the archons. */
+  project: string | null;
+}
+
+/** Who hears a reply that names them: the aeon, then the agents that run, then the archons. Two agents in different
+ *  projects can share a name. Mods re-render when it changes. */
+export function mentionNames(): DaemonRead & { names: MentionName[] };
+
 /** The use of each harness that a role or an archon may run on, or that was used in the last 7 days. Mods re-render
  *  when it changes. */
 export function usage(): DaemonRead & { harnesses: HarnessUsage[] };
