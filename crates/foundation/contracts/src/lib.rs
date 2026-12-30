@@ -17,6 +17,7 @@ pub mod hooks;
 pub mod identity;
 pub mod ids;
 pub mod log;
+pub mod metrics;
 pub mod model_attribution;
 pub mod session;
 pub mod sigil;

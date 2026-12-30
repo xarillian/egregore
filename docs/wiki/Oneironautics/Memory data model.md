@@ -37,6 +37,8 @@ Event kinds are `user`, `assistant`, `tool_call`, `tool_result`, `skill`, and `h
 | `usage_by_role` | `project`, `role`, `harness`, `model`, `requests`, and sums of `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, and `output_tokens` |
 | `session_context` | `session_id`, `project`, `role`, `harness`, `requests`, `first_context`, and `max_context` |
 
+`crates/egregore` reads the sums for the [[Published tables]] through `oneironautics::metrics`, which returns no content and no title.
+
 ## Dreams and notes
 
 | Table | Holds |
@@ -56,6 +58,7 @@ See [[Dreams and notes]].
 ## See also
 
 - [[oneironautics]]
+- [[Published tables]]
 - [[Session ingestion]]
 - [[Dreams and notes]]
 - [[Searching the log]]
