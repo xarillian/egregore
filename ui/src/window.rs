@@ -19,7 +19,6 @@ use crate::layout::{
 use crate::layout_sync;
 use crate::model::{self, Model, Tab};
 use crate::mods::{self, Found, Instance, Request};
-use crate::panels;
 use crate::settings;
 use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
 use gpui::prelude::FluentBuilder as _;
@@ -445,8 +444,6 @@ struct Copy {
     /// Its number for commands (`mods::prepare_load`); 0 if it never loaded.
     id: u64,
     root: Option<Entity<ShellRoot>>,
-    /// The view of a panel, which runs no mod.
-    panel: Option<AnyView>,
     _watch: Option<Watcher>,
     error: Option<String>,
 }
@@ -2215,31 +2212,12 @@ impl AppWindow {
     }
 
     fn shows(&self, name: &str) -> bool {
-        panels::exists(name) || self.view_mod(name).is_some()
-    }
-
-    /// Returns the space that a panel's `space` names, or this computer without one.
-    fn panel_subject(&self, props: &Value) -> panels::Subject {
-        let Some(id) = props.get("space").and_then(Value::as_str) else {
-            // No folder has an empty path, so only the machine config applies.
-            return panels::Subject { name: "this computer".into(), folder: Ok(PathBuf::new()) };
-        };
-        match self.model.space(id) {
-            Some(space) => panels::Subject {
-                name: self.model.space_name(space, &home()),
-                folder: configs::folder(space.machine.as_deref(), &space.folder),
-            },
-            None => panels::Subject { name: id.to_owned(), folder: Err(format!("no space {id:?}")) },
-        }
+        self.view_mod(name).is_some()
     }
 
     /// Loads `inst` into `slot`.
     fn load(&self, slot: &str, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
-        let mut copy = Copy { inst, id: 0, root: None, panel: None, _watch: None, error: None };
-        copy.panel = panels::open(&copy.inst.name, || self.panel_subject(&copy.inst.props), window, cx);
-        if copy.panel.is_some() {
-            return copy;
-        }
+        let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(format!("no mod folder ~/.config/egregore-ui/mods/{}", copy.inst.name));
             return copy;
@@ -3458,6 +3436,22 @@ impl AppWindow {
             Some(space) => self.new_mod_tab(Some(space), name, id, Value::Null, true),
             None => self.new_page_space(name, id),
         }
+    }
+
+    /// Shows the Config page at the project that holds the folder of `space`, or at this computer's config without one.
+    fn open_config(&mut self, space: Option<&str>) -> Result<Value, String> {
+        let root = match space {
+            Some(id) => {
+                let space = self.model.space(id).ok_or_else(|| format!("no space {id:?}"))?;
+                configs::checkout(&configs::folder(space.machine.as_deref(), &space.folder)?)?
+            }
+            None => None,
+        };
+        let opened = self.open_page("Config", None)?;
+        // The page switches when `at` is new to it, so asking for the same project again works too.
+        let last = mods::shared("config.open").and_then(|open| open["at"].as_u64()).unwrap_or(0);
+        mods::set_shared("config.open".into(), json!({ "root": root, "at": last + 1 }));
+        Ok(opened)
     }
 
     /// Returns this computer's spaces, the shown one first.
@@ -4763,14 +4757,8 @@ impl AppWindow {
                 return;
             }
             "app.config" => {
-                if self.overlays.iter().any(|o| o.id == "config") {
-                    self.close_overlay("config", window, cx);
-                } else {
-                    let spec = json!({ "mod": panels::CONFIG, "kind": "popup", "width": 460, "height": 0.7,
-                        "props": { "space": Self::owned(a, "space") } });
-                    self.open_overlay("config".into(), spec, window, cx);
-                }
-                return;
+                let r = self.open_config(Self::arg(a, "space"));
+                self.answer(r);
             }
             "app.help" => {
                 if self.overlays.iter().any(|o| o.id == "help") {
@@ -5264,6 +5252,12 @@ impl AppWindow {
             Request::ConfigChanged { folder, files } => {
                 if configs::store(&folder, files) {
                     mods::config_changed();
+                    self.refresh_snapshot_mods(cx);
+                }
+            }
+            Request::PlacesChanged(places) => {
+                if configs::store_places(places) {
+                    mods::places_changed();
                     self.refresh_snapshot_mods(cx);
                 }
             }
@@ -6178,7 +6172,7 @@ impl AppWindow {
         // keyboard is its own (an editor, a board), like a terminal's.
         let in_pane = self.model.tab_of(slot).is_some();
         let copy = self.copies.get(slot);
-        let view = copy.and_then(|copy| copy.panel.clone().or_else(|| copy.root.clone().map(AnyView::from)));
+        let view = copy.and_then(|copy| copy.root.clone().map(AnyView::from));
         match (view, copy) {
             (Some(view), Some(Copy { inst, .. })) => div()
                 .size_full()
@@ -10932,6 +10926,7 @@ export default class Probe extends View {
     include!("window/command_tests.rs");
     include!("window/gesture_tests.rs");
     include!("window/config_tests.rs");
+    include!("window/config_page_tests.rs");
     include!("window/page_tests.rs");
     #[cfg(unix)]
     include!("window/daemon_tests.rs");

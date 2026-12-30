@@ -5,9 +5,8 @@ use proptest::prelude::*;
 use super::ManifestDefaults;
 use crate::config::{ClassifierBackendKind, ProjectConfig};
 use crate::decision::{DecisionChoice, choose_decision_model};
-use crate::edit::{Step, with_value};
+use crate::edit::Step;
 use crate::machine::DaemonConfig;
-use crate::migration::ConfigFile;
 use crate::schema::{Source, layered_fields};
 
 fn defaults(machine: &str) -> ManifestDefaults {
@@ -125,15 +124,12 @@ fn a_value_a_manifest_refuses_is_refused_as_a_default() {
 }
 
 #[test]
-fn a_refused_default_is_not_written() {
-    // Setup
-    let steps = ["defaults", "spec", "dir"].map(|key| Step::Key(key.to_owned()));
-
+fn a_default_out_of_range_is_refused() {
     // Execute
-    let written = with_value(ConfigFile::Machine, "", &steps, Some("/tmp/specs".into()));
+    let refused = DaemonConfig::parse("[defaults.review]\nthresholds = [{ at_least = 2.0, result = \"pass\" }]\n");
 
     // Assert
-    assert!(written.expect_err("absolute path").to_string().contains("spec.dir"));
+    assert!(refused.expect_err("out of range").to_string().contains("from 0 to 1"));
 }
 
 #[test]
@@ -370,5 +366,76 @@ proptest! {
                 }
             }
         }
+    }
+}
+
+/// Returns tables of a manifest, each one or absent, whatever the others are.
+fn any_tables(tables: &'static [&'static [&'static str]]) -> impl Strategy<Value = Vec<&'static str>> {
+    tables.iter().map(|bodies| prop::sample::select(bodies.to_vec())).collect::<Vec<_>>()
+}
+
+const SHARED_TABLES: &[&[&str]] = &[
+    &[
+        "",
+        "[forge]\nkind = \"gitlab\"",
+        "[forge]\nkind = \"forgejo\"\nhost = \"https://git.example\"",
+        "[forge]\nkind = \"github\"",
+    ],
+    &[
+        "",
+        "[classifier]\nbackend = \"none\"",
+        "[classifier]\nmodel = \"m\"",
+        "[classifier]\nbackend = \"harness\"\nsamples = 2",
+    ],
+    &[
+        "",
+        "[lint]\nbackend = \"local\"\nmodel = \"m\"",
+        "[lint]\nrun = \"ci\"\nfallback = \"local\"",
+        "[lint]\nbackend = \"harness\"\ncommand = [\"x\"]",
+    ],
+    &[
+        "",
+        "[snags]\ntarget = \"ledger\"",
+        "[snags]\ntarget = \"github\"\nrepo = \"acme/snags\"",
+        "[snags]\ntarget = \"linear\"\nteam_key = \"ENG\"",
+    ],
+    &["", "[review]\nruns = \"ci\"\nmax_diff_lines = 0", "[review]\nthorough_priorities = [\"p0\"]\npasses.pi = []"],
+];
+const PROJECT_ONLY_TABLES: &[&[&str]] = &[
+    &[
+        "",
+        "[tracker]\nkind = \"linear\"\nteam_key = \"ENG\"\nmaintainer = \"m\"",
+        "[tracker]\nkind = \"forgejo\"\nhost = \"https://git.example\"",
+    ],
+    &["", "[pickup]\nunfiltered = true"],
+];
+
+proptest! {
+    // A save of `[defaults]` relies on this: it checks the machine config alone, and not each project under it.
+    #[test]
+    fn a_manifest_that_loads_alone_loads_over_any_defaults_that_load(
+        shared in any_tables(SHARED_TABLES),
+        own in any_tables(PROJECT_ONLY_TABLES),
+        inherited in any_tables(SHARED_TABLES),
+        priority in prop::sample::select(vec!["", "repair_priority = \"p1\"", "repair_priority = \"High\""]),
+    ) {
+        // Setup
+        let mut manifest = [own, shared].concat().join("\n");
+        if !priority.is_empty() {
+            manifest = if manifest.contains("[snags]\n") {
+                manifest.replace("[snags]\n", &format!("[snags]\n{priority}\n"))
+            } else {
+                format!("{manifest}\n[snags]\n{priority}\n")
+            };
+        }
+        let machine = inherited.join("\n").replace('[', "[defaults.").replace("= [defaults.", "= [");
+        prop_assume!(ProjectConfig::parse(&manifest).is_ok());
+        let defaults = DaemonConfig::parse(&machine).expect("defaults that load").defaults;
+
+        // Execute
+        let layered = ProjectConfig::layered(&manifest, &defaults);
+
+        // Assert
+        prop_assert!(layered.is_ok(), "{:?}\n{manifest}\nover\n{machine}", layered.err());
     }
 }

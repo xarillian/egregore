@@ -463,7 +463,7 @@ fn an_edited_default_reaches_a_running_project_and_a_refused_one_keeps_the_last(
     ])?;
 
     // Assert
-    let shared = daemon.launched(|spec| spec.cargo_target_dir.is_some())?;
+    let shared = daemon.launched(|spec| spec.shared_target_dir.is_some())?;
     assert_eq!(shared, [true, false, false, false]);
     assert_eq!(daemon.logged("Reloaded the manifest of acme/app from ")?.len(), 1);
     assert_eq!(daemon.logged("Kept the last valid machine config, because ")?.len(), 1);

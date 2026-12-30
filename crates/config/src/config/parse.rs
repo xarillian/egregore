@@ -238,7 +238,7 @@ struct RawLintConfig {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawWorktreeConfig {
-    /// Shares one Cargo target directory between agent worktrees.
+    /// Shares compiled dependencies between agent worktrees. Each worktree keeps the workspace's own crates to itself.
     #[schemars(extend("default" = true))]
     shared_target_dir: Option<bool>,
     /// Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the

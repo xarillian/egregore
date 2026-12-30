@@ -109,6 +109,7 @@ fn materialize_factory_subtree(
 
 use smallvec::SmallVec;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AbsoluteLength, AnyElement, App, AppContext, Bounds, DefiniteLength, InteractiveElement, IntoElement, Length,
     MouseButton, NavigationDirection, ParentElement, Pixels, Refineable as _, SharedString, StatefulInteractiveElement,
@@ -2258,6 +2259,9 @@ fn flex_element(
     // toolbar, a composite whose keyboard focus stays on its container.
     let focus = tracked_focus(runtime, &behavior, "div");
     let identity = element_id(id, behavior.key.clone());
+    // Name the element for tests, which find its bounds by the id that the script gave it.
+    let selector = behavior.key.clone();
+    let element = element.when_some(selector, |element, key| element.debug_selector(|| key.to_string()));
     let stateful = element.id(identity.clone());
     let stateful = match behavior.key.clone() {
         Some(key) => stateful.debug_selector(move || key.to_string()),

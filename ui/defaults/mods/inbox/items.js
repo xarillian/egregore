@@ -85,12 +85,21 @@ export function bodyOf(thread, info) {
   return spec ? body.slice(0, body.length - spec.text.trimEnd().length).trimEnd() : body;
 }
 
+const specOf = (info) => info?.attachments.find(({ kind }) => kind === "spec_draft");
+
 // The issue or pull request a thread is about: its project, and its key such as "#12".
 export function subjectOf(thread, info) {
-  const spec = info?.attachments.find((attachment) => attachment.kind === "spec_draft");
+  const spec = specOf(info);
   if (spec) return { project: spec.repo, issue: spec.issue };
   const [, project, issue] = /^([^#\s]+)(#\d+)$/.exec(thread.parent_ref ?? "") ?? [];
   return issue ? { project, issue } : null;
+}
+
+// The issue pages that a thread links its issue numbers to. The factory's own threads are about a pull request, and on
+// GitLab an issue can have the same number, so none of them links except one that asks about the spec of an issue.
+export function pagesFor(thread, info, pages) {
+  if (thread.author_role === "factory" && !specOf(info)) return new Map();
+  return pages.get(subjectOf(thread, info)?.project) ?? new Map();
 }
 
 // The web page of each issue that the factory lists, by the issue's key, for each project.
@@ -128,6 +137,12 @@ export function diffRuns(lines) {
     else runs.push({ kind, lines: [line] });
   }
   return runs;
+}
+
+// What a requested file shows when its diff has no line, or null when it has some.
+export function diffNote(diff) {
+  if (!diff) return "No content: approving writes nothing.";
+  return diff.length ? null : "No line changes. Approving can create an empty file or change how its lines end.";
 }
 
 // The rows of a merged list read earlier, until a longer read has answered.

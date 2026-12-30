@@ -311,7 +311,7 @@ pub struct AgentRoom<'a> {
     pub worktree: &'a Path,
     /// The main checkout whose `.git` the worktree shares.
     pub checkout: &'a Path,
-    pub cargo_target: Option<&'a Path>,
+    pub shared_target: Option<&'a Path>,
     /// The agent's own socket, in a directory that holds only this agent's sockets.
     pub board_socket: Option<&'a Path>,
 }
@@ -467,7 +467,7 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     // Git writes objects, refs, and each worktree's HEAD and index here.
     args.mount("--bind", &room.checkout.join(".git"));
     args.mount("--bind", room.worktree);
-    if let Some(target) = room.cargo_target {
+    if let Some(target) = room.shared_target {
         args.mount("--bind-try", target);
     }
     for dir in parents_of(room.worktree, &paths.guarded) {

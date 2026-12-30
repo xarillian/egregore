@@ -8,6 +8,8 @@ Each managed repository provides `.agents/egregore.toml` alongside `.agents/guar
 
 A key the manifest leaves out comes from [[Machine config#Defaults for every project|the machine config's `[defaults]`]], and then from Egregore. Review triage in CI reads the manifest alone.
 
+The [[Desktop window#The Config page|Config page of the window]] edits the manifest and the files beside it.
+
 `[review] runs` names where review triage runs. See [[triage review#Where it runs]] for the value a project gets when its manifest leaves the key out.
 
 ```toml
@@ -290,7 +292,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `triage.thresholds[].result` | string |  | What issue triage does with an issue. Later variants are stricter. Allowed: `pass`, `ask`, `fail`. |
 | `verify_cmd` | list of strings | `[]` | Command an agent runs to verify its change before it stops. |
 | `worktree` | table |  | How agent worktrees share build output, and what the daemon runs before it removes one. |
-| `worktree.shared_target_dir` | boolean | `true` | Shares one Cargo target directory between agent worktrees. |
+| `worktree.shared_target_dir` | boolean | `true` | Shares compiled dependencies between agent worktrees. Each worktree keeps the workspace's own crates to itself. |
 | `worktree.teardown_cmd` | list of strings |  | Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the worktree's Docker Compose stack. A failure is logged and the worktree is still removed. |
 
 <!-- End of the generated reference. -->

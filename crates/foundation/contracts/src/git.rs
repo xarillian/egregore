@@ -3,6 +3,7 @@
 
 use std::iter;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde::Deserialize;
 
@@ -11,6 +12,20 @@ use crate::guardrails::covers;
 
 /// Maximum generated files [`ChangeDiff::for_model`] names before counting the rest.
 const NAMED_GENERATED_FILES: usize = 20;
+
+/// Variables that point git at one repository, whichever folder it runs in. Git sets them for a hook.
+const GIT_LOCATION_VARS: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+
+/// Returns a git command that acts on the repository at `root`, whatever repository the environment names.
+#[must_use]
+pub fn git_in(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    for var in GIT_LOCATION_VARS {
+        git.env_remove(var);
+    }
+    git.arg("-C").arg(root);
+    git
+}
 
 /// A change's unified diff without its generated files, and the generated files it also touches.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

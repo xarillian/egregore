@@ -3,6 +3,8 @@
 //! Composed machine and project configuration, migrations, and JSON schema generation for Egregore.
 
 pub mod aeon;
+pub mod changed_lines;
+pub mod changes;
 pub mod compose;
 pub mod config;
 pub mod context_limit;
@@ -11,14 +13,17 @@ pub mod edit;
 pub mod environment;
 pub(crate) mod keyed;
 pub mod labels;
+pub mod library;
 pub mod machine;
 pub mod migration;
 pub mod notify;
 pub mod persistent;
 pub mod pickup;
+pub mod places;
 pub mod prompts;
 pub mod resolved;
 pub mod roles;
+pub mod rules;
 pub mod sandbox;
 pub mod schema;
 pub mod secrets;
