@@ -7,7 +7,7 @@ use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox, Letter, PullR
 use egregore_swarm_core::{ItemClosure, MailboxPriority, MailboxStatus, PULL_REQUEST_SOURCE, PeerRole};
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 
-use crate::archon_session::{activity_in, close_terminal_at_rest};
+use crate::archon_session::{WakeClaims, activity_in, close_terminal_at_rest};
 use crate::live_machine::{Live, Machine};
 use crate::persistent_runner::item_of_letter;
 
@@ -15,11 +15,12 @@ use crate::persistent_runner::item_of_letter;
 pub(crate) struct MachineArchons {
     store: SwarmStore,
     machine: Live<Machine>,
+    claims: WakeClaims,
 }
 
 impl MachineArchons {
-    pub(crate) const fn new(store: SwarmStore, machine: Live<Machine>) -> Self {
-        Self { store, machine }
+    pub(crate) const fn new(store: SwarmStore, machine: Live<Machine>, claims: WakeClaims) -> Self {
+        Self { store, machine, claims }
     }
 }
 
@@ -66,6 +67,7 @@ impl ArchonMailbox for MachineArchons {
     }
 
     fn close_terminal(&self, archon: &str) -> Result<ArchonActivity> {
+        let _held = self.claims.hold()?;
         close_terminal_at_rest(&self.store, &self.machine.current().herdr, archon)
     }
 }
@@ -100,6 +102,7 @@ pub(crate) fn close_pull_request_items(
 mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
+    use std::thread;
     use std::time::Duration;
 
     use egregore_factory_rules::daemon::DaemonConfig;
@@ -113,6 +116,7 @@ mod tests {
     use egregore_test_support::{TempDatabase, write_executable};
 
     use super::{MachineArchons, close_pull_request_items};
+    use crate::archon_session::WakeClaims;
     use crate::live_machine::{Live, Machine};
 
     fn mail(event: &str, pr_number: u64) -> PullRequestMail {
@@ -137,7 +141,7 @@ mod tests {
         drop(store.ensure_agent("herald", AgentLifecycle::OnDemand, 100).expect("herald"));
         let herdr = HerdrAdapter::with_bin(hc.display().to_string(), Duration::ZERO, Duration::ZERO);
         let machine = Live::new(Machine { config: DaemonConfig::parse("").expect("config"), herdr });
-        (MachineArchons::new(SwarmStore::open(path).expect("store"), machine), store)
+        (MachineArchons::new(SwarmStore::open(path).expect("store"), machine, WakeClaims::default()), store)
     }
 
     #[test]
@@ -269,5 +273,29 @@ esac
             let expected = if closes { ArchonActivity::Resting } else { ArchonActivity::Occupied };
             assert_eq!((left, dir.path.join("closed").exists()), (expected, closes), "{in_terminal} {typed}");
         }
+    }
+
+    #[test]
+    fn closing_the_terminal_of_an_archon_waits_for_a_wake_that_is_being_claimed_and_leaves_its_terminal_open() {
+        // Setup
+        let dir = TempRepo::new("claimed-terminal").expect("dir");
+        let (hc, closed) = (dir.path.join("hc"), dir.path.join("closed"));
+        let script =
+            format!("#!/bin/sh\n[ \"$1\" = kill ] && touch '{}'\necho '{{\"terminals\":[]}}'\n", closed.display());
+        write_executable(&hc, &script).expect("fake hc");
+        let path = TempDatabase::new("claim").expect("database");
+        let (archons, store) = archons_at(&path, &hc);
+        let claims = archons.claims.clone();
+        let claiming = claims.hold().expect("claim");
+
+        // Execute
+        let closing = thread::spawn(move || archons.close_terminal("herald"));
+        thread::sleep(Duration::from_millis(100));
+        store.set_agent_state("herald", ArchonState::Working, None, 200).expect("claim the wake");
+        drop(claiming);
+
+        // Assert
+        let left = closing.join().expect("thread").expect("close");
+        assert_eq!((left, closed.exists()), (ArchonActivity::Occupied, false));
     }
 }

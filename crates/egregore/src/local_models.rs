@@ -47,6 +47,11 @@ impl LocalModels {
         }
     }
 
+    /// Returns whether a server that a caller asked for is not up yet.
+    pub(crate) fn is_starting(&self) -> bool {
+        !self.checks.is_empty()
+    }
+
     fn check(&self, entry: &StrataModel) -> Result<Receiver<Result<()>>> {
         let (checked, check) = channel();
         let (server, entry) = (self.server.clone(), entry.clone());

@@ -329,7 +329,7 @@ mod tests {
         let start = WakeStart { turns: 4, cost_microusd: 8_736 };
 
         // Execute
-        store.record_wake_start(&batch.batch_id, start).expect("start");
+        store.record_wake_start(&batch.batch_id, Some(start)).expect("start");
 
         // Assert
         let stored = store.get_batch(&batch.batch_id).expect("read").expect("present");

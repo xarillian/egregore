@@ -398,6 +398,14 @@ pub struct ArchonRecord {
     pub retired_at: Option<u64>,
 }
 
+impl ArchonRecord {
+    /// Returns the session that the archon goes on with on `harness`. A session of another harness cannot be resumed there.
+    #[must_use]
+    pub fn session_on(&self, harness: &str) -> Option<&str> {
+        self.active_session_id.as_deref().filter(|_| self.session_harness.as_deref().is_none_or(|own| own == harness))
+    }
+}
+
 /// The source of the mailbox items about an archon's own pull requests, which close when a turn on them completes.
 pub const PULL_REQUEST_SOURCE: &str = "pull_request";
 

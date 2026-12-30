@@ -1,5 +1,7 @@
 //! Durable wake batch history backed by `archon_wake_batches`.
 
+use std::collections::BTreeSet;
+
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{BatchOutcome, TriggerKind, WakeBatchRecord, WakeSource, WakeStart};
 use rusqlite::{OptionalExtension as _, Row, params};
@@ -102,14 +104,15 @@ impl SwarmStore {
             .ok_or_else(|| Error::Database(format!("wake batch `{batch_id}` disappeared after update")))
     }
 
-    /// Records what the archon's terminal had counted when the wake of `batch_id` went to it.
+    /// Records what the archon's terminal had counted before the wake of `batch_id` went to it, or with `None` that the wake
+    /// did not go.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure.
-    pub fn record_wake_start(&self, batch_id: &str, start: WakeStart) -> Result<()> {
-        let turns = to_i64(start.turns, "start_turns")?;
-        let cost = to_i64(start.cost_microusd, "start_cost_microusd")?;
+    pub fn record_wake_start(&self, batch_id: &str, start: Option<WakeStart>) -> Result<()> {
+        let turns = start.map(|start| to_i64(start.turns, "start_turns")).transpose()?;
+        let cost = start.map(|start| to_i64(start.cost_microusd, "start_cost_microusd")).transpose()?;
         self.conn
             .execute(
                 "UPDATE archon_wake_batches SET start_turns = ?2, start_cost_microusd = ?3 WHERE batch_id = ?1",
@@ -140,6 +143,20 @@ impl SwarmStore {
             .optional()
             .map_err(|err| db_err(&err))?;
         row.map(decode_batch_row).transpose()
+    }
+
+    /// Returns the names of the archons that have a running batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn archons_in_a_wake(&self) -> Result<BTreeSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT agent_name FROM archon_wake_batches WHERE outcome = ?1")
+            .map_err(|err| db_err(&err))?;
+        let names = stmt.query_map([BatchOutcome::Running.as_str()], |row| row.get(0)).map_err(|err| db_err(&err))?;
+        names.collect::<rusqlite::Result<_>>().map_err(|err| db_err(&err))
     }
 
     /// Lists the most recent wake batches for `agent_name`, newest first.

@@ -2,6 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use egregore_contracts::SwarmRuntimeState as _;
@@ -20,6 +21,7 @@ use egregore_harness_env::identity::AgentIdentityConfig;
 use egregore_swarm_core::{
     AgentLifecycle, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, MailboxPriority,
     MailboxStatus, PeerRole, ReportedSession, SlotAvailability, TriggerKind, TurnOutcome, WakeBatchRecord, WakeSource,
+    WakeStart,
 };
 use egregore_swarm_daemon::{RouteOutcome, spec_from_config};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
@@ -34,6 +36,7 @@ use super::{
     ArchonServices, ArchonSite, CandidateSelection, ManualWakeQueue, NextWakes, PersistentRunner, ingest_board_events,
     ingest_factory_events, item_of_letter, reconcile_board_replies, running_wake, select_persistent_candidate,
 };
+use crate::archon_session::WakeClaims;
 use crate::divining_adapter::DiviningSpecStore;
 use crate::live_machine::{Live, Machine};
 use crate::local_models::LocalModels;
@@ -63,7 +66,9 @@ get)
     finished=null; [ -e "$3/finished" ] && finished=1
     echo "{\"address\":\"$3\",\"turn\":$(cat "$3/turn"),\"status_ms\":$(cat "$3/since")000,\"finished_ms\":$finished,\"status\":{\"state\":\"$(cat "$3/state")\"},\"labels\":{\"egregore.archon\":\"$3\",\"egregore.archon-harness\":\"claude\",\"egregore.archon-launch\":\"$(cat "$3/launch")\"}}" ;;
 read) cat "$3/screen" ;;
-send) printf '%s' "$3" > "$2/sent" ;;
+send)
+    if [ -e "$2/waits" ]; then touch "$2/typing"; exec sleep 30; fi
+    printf '%s' "$3" > "$2/sent" ;;
 kill) echo "$2" >> closed ;;
 rm) rm -r "$2" ;;
 run)
@@ -219,6 +224,7 @@ fn runner_in(dir: &TempRepo, manual_wakes: ManualWakeQueue) -> PersistentRunner 
             Duration::from_millis(10),
             || Ok(1),
         )),
+        claims: WakeClaims::default(),
     };
     PersistentRunner::new(site, manual_wakes, NextWakes::default(), ShutdownSignal::detached())
 }
@@ -383,6 +389,7 @@ fn a_wake_waits_for_the_server_of_a_local_model_while_other_archons_wake_and_fai
     // Execute
     let sent = herdr.wake("herald", "errand", NOW);
     let while_it_starts = [herdr.take_start("herald").is_some(), herdr.take_start("smith").is_some()];
+    let waits = herdr.with_services(|runner, _| runner.waits_for_a_model());
     fs::write(&up, "").expect("the server ends");
     let mut ended = Vec::new();
     for look in 1..100 {
@@ -394,7 +401,8 @@ fn a_wake_waits_for_the_server_of_a_local_model_while_other_archons_wake_and_fai
 
     // Assert
     assert_eq!(sent, []);
-    assert_eq!(while_it_starts, [true, false]);
+    assert_eq!((while_it_starts, waits), ([true, false], true));
+    assert!(!herdr.with_services(|runner, _| runner.waits_for_a_model()));
     let ended = settled(&ended);
     let [("smith", BatchOutcome::Failed, Some(why))] = ended[..] else {
         panic!("{ended:?}");
@@ -560,6 +568,85 @@ fn the_terminal_of_an_archon_that_left_the_config_closes_once_its_wake_is_settle
     assert_eq!(in_its_turn, "");
     assert!(settled(&ended).contains(&("herald", BatchOutcome::Completed, None)), "{ended:?}");
     assert_eq!(herdr.closed(), "herald\n");
+}
+
+#[test]
+fn a_restarted_daemon_settles_the_wake_of_an_archon_that_left_the_config_and_closes_its_terminal() {
+    // Setup
+    let mut herdr = Terminals::of("[archons.herald]\n");
+    herdr.wake("herald", "errand", NOW);
+    herdr.config = machine_config("");
+    herdr.runner = runner_in(&herdr.dir, herdr.manual_wakes.clone());
+
+    // Execute
+    herdr.end_turn("herald", 1, NOW + 20);
+    let ended = herdr.with_services(|runner, services| runner.tick(services, NOW + 30)).expect("tick");
+
+    // Assert
+    assert_eq!(settled(&ended), [("herald", BatchOutcome::Completed, None)]);
+    assert_eq!(herdr.closed(), "herald\n");
+}
+
+#[test]
+fn a_wake_counts_as_sent_from_before_it_is_typed_until_the_daemon_gives_up_on_it() {
+    // Setup
+    let mut herdr = Terminals::of("[archons.herald]\n");
+    let path = herdr.dir.path.join("egregore.db");
+    herdr.store = SwarmStore::open(&path).expect("store");
+    let observer = SwarmStore::open(&path).expect("second connection");
+    herdr.wake("herald", "first errand", NOW);
+    herdr.end_turn("herald", 1, NOW + 30);
+    herdr.settle(NOW + 40);
+    herdr.mark("herald", "waits");
+    let (quit, dir) = (herdr.runner.shutdown.clone(), herdr.dir.path.clone());
+
+    // Execute
+    let typing = thread::spawn(move || {
+        while !dir.join("herald/typing").exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let start = observer.recent_batches("herald", 1).expect("batches").remove(0).start;
+        quit.request();
+        start
+    });
+    herdr.wake("herald", "second errand", NOW + 100);
+    let while_it_is_typed = typing.join().expect("thread");
+
+    // Assert
+    assert_eq!(while_it_is_typed, Some(WakeStart { turns: 1, cost_microusd: 0 }));
+    let batch = herdr.batch("herald");
+    assert_eq!((batch.outcome, batch.start), (BatchOutcome::Running, None));
+}
+
+#[test]
+fn a_wake_that_waited_resumes_the_session_that_the_operator_started_meanwhile() {
+    // Setup
+    let mut herdr = Terminals::of("[archons.herald]\n");
+    herdr.wake("herald", "first errand", NOW);
+    herdr.report_session("herald", "s1", "");
+    herdr.end_turn("herald", 1, NOW + 30);
+    herdr.settle(NOW + 40);
+    herdr.take_start("herald");
+    herdr.mark("herald", "waits");
+    let (quit, dir) = (herdr.runner.shutdown.clone(), herdr.dir.path.clone());
+    let quitting = thread::spawn(move || {
+        while !dir.join("herald/typing").exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        quit.request();
+    });
+    herdr.wake("herald", "second errand", NOW + 100);
+    quitting.join().expect("thread");
+    herdr.runner.shutdown = ShutdownSignal::detached();
+
+    // Execute
+    herdr.report_session("herald", "s2", "");
+    herdr.mark("herald", "finished");
+    herdr.with_services(|runner, services| runner.tick(services, NOW + 110)).expect("tick");
+
+    // Assert
+    let start = herdr.take_start("herald").expect("a new terminal");
+    assert!(start.contains("--resume\ns2\n") && start.contains("second errand"), "{start}");
 }
 
 #[test]
