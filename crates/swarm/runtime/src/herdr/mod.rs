@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -19,8 +19,9 @@ use egregore_contracts::window::{WINDOW_ENV, desktop_program};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL,
-    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, PaneManager, RefusalCause, TabNaming,
-    TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
+    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, PaneManager, RefusalCause,
+    SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal,
+    is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -195,17 +196,14 @@ impl HerdrAdapter {
             cmd.args(["--label", &format!("{key}={value}")]);
         }
         label_model_and_place(&mut cmd, &spec.model, place.as_ref());
-        if let Some(target_dir) = &spec.cargo_target_dir {
-            cmd.env("CARGO_TARGET_DIR", target_dir);
-        }
         let checkout = self.sandbox.as_ref().map(|_| main_checkout_root(&spec.worktree)).transpose()?;
         let room = checkout.as_deref().map(|checkout| AgentRoom {
             worktree: &spec.worktree,
             checkout,
-            cargo_target: spec.cargo_target_dir.as_deref(),
+            shared_target: spec.shared_target_dir.as_deref(),
             board_socket: None,
         });
-        self.push_agent_command(&mut cmd, &spec.name, room, spec.issue.as_deref(), agent_cmd)?;
+        self.push_agent_command(&mut cmd, &spec.name, room, &session_env(spec), agent_cmd)?;
         if let Some(refused) = start_terminal(&mut cmd, &spec.name, builder)? {
             return Ok(refused);
         }
@@ -236,13 +234,13 @@ impl HerdrAdapter {
     /// own. A servitor with a `room` runs inside the sandbox. The command runs through `env` with
     /// `EGREGORE_BOARD_SOCKET` set when the adapter mints board sockets, with `PATH` set when it knows the daemon's own
     /// `egregore`, with `BASH_ENV` set when it has a sandbox host, with `CARGO_BUILD_JOBS` set when that host limits
-    /// agents, and with `EGREGORE_ISSUE` set for an agent with an `issue`, because `hc run` has no environment flag.
+    /// agents, and with the assignments in `session_env`, because `hc run` has no environment flag.
     fn push_agent_command(
         &self,
         cmd: &mut Command,
         name: &str,
         room: Option<AgentRoom<'_>>,
-        issue: Option<&str>,
+        session_env: &[OsString],
         agent_cmd: &[String],
     ) -> Result<()> {
         cmd.arg("--");
@@ -259,9 +257,8 @@ impl HerdrAdapter {
         let board = socket.map(|socket| OsString::from(format!("{BOARD_SOCKET_ENV}={}", socket.display())));
         // Incremental caches grow without bound in each agent's target directory and filled the operator's disk.
         let not_incremental = OsString::from("CARGO_INCREMENTAL=0");
-        let issue = issue.map(|issue| OsString::from(format!("{ISSUE_ENV}={issue}")));
         let assignments = board.iter().chain(&self.agent_path).chain(&scope_env).chain([&not_incremental]);
-        cmd.arg("env").args(assignments.chain(&issue));
+        cmd.arg("env").args(assignments.chain(session_env));
         cmd.args(agent_cmd);
         Ok(())
     }
@@ -457,7 +454,7 @@ impl HarnessLauncher for HerdrAdapter {
             &format!("egregore.title={}", spec.name),
         ]);
         label_model_and_place(&mut cmd, &spec.model, place.as_ref());
-        self.push_agent_command(&mut cmd, &spec.name, None, None, &agent_cmd)?;
+        self.push_agent_command(&mut cmd, &spec.name, None, &[], &agent_cmd)?;
         if let Some(refused) = start_terminal(&mut cmd, &spec.name, builder)? {
             return Ok(refused);
         }
@@ -545,6 +542,21 @@ impl PaneManager for HerdrAdapter {
     fn focus_terminal(&self, terminal_address: &str) -> Result<()> {
         self.app.focus_terminal(terminal_address)
     }
+}
+
+/// Returns the assignments that tell the hooks of the agent in `spec` its issue and where it shares compiled dependencies.
+fn session_env(spec: &AgentLaunchSpec) -> Vec<OsString> {
+    let issue = spec.issue.as_ref().map(|issue| assignment(ISSUE_ENV, issue));
+    let shared_target = spec.shared_target_dir.as_ref().map(|shared| assignment(SHARED_TARGET_ENV, shared));
+    issue.into_iter().chain(shared_target).collect()
+}
+
+/// Returns `key=value`, as `env` takes it.
+fn assignment(key: &str, value: impl AsRef<OsStr>) -> OsString {
+    let mut assignment = OsString::from(key);
+    assignment.push("=");
+    assignment.push(value);
+    assignment
 }
 
 /// Labels `cmd` with the agent's model, when it names one, and with the Herdr space and tab it joins.
@@ -752,25 +764,11 @@ mod tests {
         let mut cmd = std::process::Command::new("hc");
 
         // Execute
-        adapter.push_agent_command(&mut cmd, "fxbg", None, None, &["claude".to_owned()]).expect("command");
+        adapter.push_agent_command(&mut cmd, "fxbg", None, &[], &["claude".to_owned()]).expect("command");
 
         // Assert
         let args: Vec<String> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["--", "env", "EGREGORE_BOARD_SOCKET=/run/fxbg.sock", "CARGO_INCREMENTAL=0", "claude"]);
-    }
-
-    #[test]
-    fn an_agent_command_names_its_issue() {
-        // Setup
-        let adapter = super::HerdrAdapter::with_bin("hc", std::time::Duration::ZERO, std::time::Duration::ZERO);
-        let mut cmd = std::process::Command::new("hc");
-
-        // Execute
-        adapter.push_agent_command(&mut cmd, "fxbg", None, Some("#632"), &["claude".to_owned()]).expect("command");
-
-        // Assert
-        let args: Vec<String> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        assert_eq!(args, ["--", "env", "CARGO_INCREMENTAL=0", "EGREGORE_ISSUE=#632", "claude"]);
     }
 
     #[test]

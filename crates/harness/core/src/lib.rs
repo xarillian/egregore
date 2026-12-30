@@ -115,7 +115,7 @@ impl HookEvent {
             Self::Start => HookSummary {
                 kind: HookKind::Support,
                 when: "A session starts",
-                purpose: "Points `core.hooksPath` at `.githooks` when that directory exists",
+                purpose: "Points `core.hooksPath` at `.githooks` when that directory exists, and copies shared compiled dependencies into the worktree",
             },
             Self::Guard => HookSummary {
                 kind: HookKind::Quality(CiCheck::Guardrails),
@@ -135,7 +135,7 @@ impl HookEvent {
             Self::Stop => HookSummary {
                 kind: HookKind::Quality(CiCheck::Verify),
                 when: "The agent finishes",
-                purpose: "Runs the manifest's `verify_cmd` when the worktree changed since the last passing run",
+                purpose: "Runs the manifest's `verify_cmd` when the worktree changed since the last passing run, and shares newly compiled dependencies",
             },
             Self::Secrets => HookSummary {
                 kind: HookKind::Safety,

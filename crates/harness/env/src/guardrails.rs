@@ -220,7 +220,7 @@ fn head_and_tail_chars(text: &str, edge_chars: usize) -> String {
     format!("{head}\n[... {omitted} characters omitted ...]\n{tail}")
 }
 
-fn run_git(repo_path: &Path, args: &[&str], index_file: Option<&Path>) -> Result<String> {
+pub(crate) fn run_git(repo_path: &Path, args: &[&str], index_file: Option<&Path>) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(repo_path);
     if let Some(index) = index_file {

@@ -2,6 +2,7 @@
 
 //! Fixtures that more than one crate's tests write, kept in one place so they cannot drift apart.
 
+pub mod compiled_unit;
 pub mod git;
 pub mod http;
 

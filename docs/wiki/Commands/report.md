@@ -28,6 +28,7 @@ A [[Servitor sandbox]] hides `egregore.db`, the machine config, and the checkout
 - Without `--project`, a snag of the aeon or an archon goes to the project of the current directory. When the machine config does not list that project, `egregore snag` reads the manifest and files the issue itself, as it does without the socket. If the manifest files no issue, the snag still goes to the daemon's database.
 - The command refuses `--ledger`, because the daemon chooses the database. It refuses `--repo-path` and `--repo`, because the daemon chooses the project.
 - The daemon refuses a summary or a hypothesis of more than 4,000 characters, and a model or a project name of more than 200.
+- When the tracker or the project's `snag` template stops the daemon from filing the issue, the daemon records the snag without one and logs the reason, because the agent cannot fix either from its sandbox.
 - When no daemon answers at the socket, the command fails and records nothing. It never opens a local `egregore.db`.
 - When the daemon takes the snag but gives no answer within two minutes, or its connection drops, the command fails and says that the snag may still have been recorded and filed.
 

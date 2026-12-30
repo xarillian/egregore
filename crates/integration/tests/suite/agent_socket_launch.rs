@@ -29,7 +29,7 @@ fn agent() -> TestResult<AgentLaunchSpec> {
         worktree: PathBuf::from("/wt/issue-421"),
         branch: "egregore/issue-421".to_owned(),
         prompt: "Implement #421".to_owned(),
-        cargo_target_dir: None,
+        shared_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&AgentsConfig::new()).to_environment_bundle(),
         fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
         issue: None,

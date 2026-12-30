@@ -14,6 +14,7 @@ use egregore_swarm_runtime::secrets::broker::{Startup, serve};
 use egregore_test_support::{temp_socket_dir, write_executable};
 
 use crate::isolated;
+use crate::support::text;
 
 const BW_REFUSES_AN_EMPTY_PASSWORD: &str = "echo 'Master password is required.' >&2\nexit 1\n";
 
@@ -102,7 +103,7 @@ fn a_token_that_no_polled_project_needs_never_opens_bitwarden_and_is_never_named
         .expect("run egregore");
 
     // Assert
-    let printed = [output.stdout, output.stderr].map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).concat();
+    let printed = text(&output);
     let log = fs::read_to_string(machine.home.join(".local/state/egregore/daemon.log")).expect("the daemon ran a pass");
     assert_eq!(machine.bw_calls(), None);
     assert!(!printed.contains("FORGEJO_TOKEN") && !printed.contains("Bitwarden"), "{printed}");

@@ -935,7 +935,7 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (search: pages, spaces, agents and commands; again: closes it), `app.settings {section?}`, `app.config {space?}` (egregore's config for a space, or for this computer without one; again: closes it)
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (search: pages, spaces, agents and commands; again: closes it), `app.settings {section?}`, `app.config {space?}` (the Config page, at the project of a space, or at this computer's config without one)
   (sections: `look`, `machines`, `alerts`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.welcome`, `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1133,7 +1133,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   by `order` (default 100), then name. egregore keeps 10 for Home, 20 for
   Inbox, 30 for Archons, 40 for Metrics and 50 for Config. Removing the folder
   removes the page. Selecting it runs `page.open {name}`, which shows the mod
-  in a tab. With `"count": true`, egregore also runs a second copy of the mod
+  in a tab. A page of your own replaces egregore's page of the same `name` there. With `"count": true`, egregore also runs a second copy of the mod
   for as long as the window is open, drawn at no size with
   `props().part === "count"`: call `setPageCount(n)` there with how much waits
   for the person. The sidebar shows a count over 0, and the banner's red band
@@ -1509,8 +1509,8 @@ Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch
 ### The `egregore` module
 
 What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. A mod
-draws again when a value changes. Only `setPageCount`, `setFloatClearance`, `setDaemon`, and the functions that change
-the board write anything.
+draws again when a value changes. Only `setPageCount`, `setFloatClearance`, `setDaemon`, `saveConfig`, and the
+functions that change the board write anything.
 
 - `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of
   the mod's own page.
@@ -1521,6 +1521,17 @@ the board write anything.
 - `resolvedConfig(spaceId)`: the egregore config that applies to a space, as every setting in force by its dotted
   key, from the project's manifest and this computer's config, and in `sources` whether each comes from that file,
   from the `[defaults]` of this computer's config, or from egregore.
+- `configPlaces()` (`places`: this computer, then each project of the machine config, each with every setting that
+  egregore reads, its triage rules, lints, instruction files, templates, skills and commands). It is a lot to take on
+  each render, so compare `configRevision()` first, which counts the changes. `previewConfig(changes)` resolves with what
+  changes would do: the places and files after them, the lines each file gains and loses, and why egregore would refuse
+  them. It writes nothing. `saveConfig(changes, seen)` writes them to all of their files or to none, and keeps comments.
+  `seen` is the `before` text of each file in the preview, and the save rejects when a file has changed since. Undo a save
+  with `{path, text: before}` for each of its files. `projectAt(folder)` resolves with the main checkout of a folder's
+  repository and the name that `[projects]` gives it. These functions concern this computer alone. The shipped `config`
+  mod is the page that uses them.
+- `prompts()` (`prompts`: every prompt egregore sends and every skill it gives its agents; `placeholders`: what each
+  `{placeholder}` stands for; `templates`: the texts a person can edit, as egregore ships them).
 - `daemon()` (`polling`: "polling", "paused" or "stopped"; `stopping` and `stopped`: how many agents that were asked to
   stop are still on their step, and how many rest; `change`: the last `setDaemon`, while it can be undone), `inbox()` (`threads`: the open threads of egregore's Inbox in
   ranked order, each with its `reminder`, or null; leave out those that have one) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec

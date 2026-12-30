@@ -2,7 +2,7 @@
 import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
 import { settings } from "herdr";
-import { ageOf, answerName, bodyOf, choicesOf, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
+import { ageOf, answerName, bodyOf, choicesOf, diffNote, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
 
 const DISABLED = 0.45;
 const COPY_WIDTH = 646;
@@ -104,12 +104,13 @@ function runOf(t, { kind, lines }) {
 }
 
 function fileDiff(t, id, { path, diff }) {
+  const note = diffNote(diff);
   return v_flex().w_full().mt(14).bg(t.raised).font_family(monospace()).text_size(13)
     .child(div().px(12).py(8).border_b(1).border_color(t.border).child(path))
-    .child(diff
-      ? h_flex().id(id).w_full().py(8).line_height(1.55).overflow_x_scrollbar().mode("hover")
-        .child(v_flex().flex_none().min_w_full().children(diffRuns(diff).map((run) => runOf(t, run))))
-      : div().px(12).py(8).text_color(t.muted).child("No content: approving writes nothing."));
+    .child(note
+      ? div().px(12).py(8).text_color(t.muted).child(note)
+      : h_flex().id(id).w_full().py(8).line_height(1.55).overflow_x_scrollbar().mode("hover")
+        .child(v_flex().flex_none().min_w_full().children(diffRuns(diff).map((run) => runOf(t, run)))));
 }
 
 function askedOf(t, attachment, { pages }) {
