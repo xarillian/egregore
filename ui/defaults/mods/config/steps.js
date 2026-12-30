@@ -1,18 +1,23 @@
 // The steps that an issue passes through, the arrows between them, and how many issues are at each. Draws nothing, so
 // tests can run it alone.
-import { HARNESSES, forge, hasSlots, judge } from "./settings.js";
+import { HARNESSES, approver, forge, hasSlots, judge } from "./settings.js";
 
 const never = () => false;
 const noSpec = (v, p) => v.value(p, ["spec", "enabled"]) !== true;
+const REVIEW = {
+  aeon: { who: ["aeon"], what: "The aeon approves the spec or sends it back to the agent that wrote it." },
+  operator: { who: ["you"], what: "You approve the spec or send it back to the agent that wrote it." },
+  both: { who: ["aeon", "you"], what: "The aeon reviews the spec, and then you do. Each of you approves it or sends it back to the agent that wrote it." },
+};
 const attempts = (v, p) => v.value(p, ["ci", "max_repair_attempts"]) ?? 2;
 
-// `who` acts in the step, `column` and `row` place it, `page` holds its settings, and `prompts` are sent in it.
+// `who` acts in the step and `what` says how, unless a setting decides both. `column` and `row` place it, `page` holds its settings, and `prompts` are sent in it.
 export const STEPS = [
   { id: "queue", name: "Queue", who: "egregore", column: 1, row: 0, what: "Issues that match the filter, and issues you add.", isOff: never },
   { id: "issues", name: "Issue triage", who: "egregore", column: 1, row: 1, what: "Judges whether an issue is clear enough to start.", isOff: (v, p) => judge(v, p, "classifier") === "none", page: "issues", prompts: ["classify_prompt"] },
   { id: "backlog", name: "Backlog", who: "you", column: 0, row: 1, what: "Issues here wait for you to mark them ready.", isOff: never },
   { id: "spec", name: "Spec", who: "agent", column: 1, row: 2, what: "An agent reads the issue and the code, and writes a plan.", isOff: noSpec, page: "spec", prompts: ["daemon_spec_prompt", "denied_spec_section", "spec_denied_message"] },
-  { id: "specreview", name: "Spec review", who: "aeon", column: 1, row: 3, what: "The aeon approves the spec or sends it back to the agent that wrote it.", isOff: noSpec, prompts: ["spec_review_request_message"] },
+  { id: "specreview", name: "Spec review", column: 1, row: 3, isOff: noSpec, prompts: ["spec_review_request_message"] },
   { id: "stall", name: "Stall watch", who: "egregore", column: 2, row: 3, what: "Nudges an agent that stops making progress, then stops it.", isOff: never, prompts: ["nudge"] },
   { id: "build", name: "Implementation", who: "agent", column: 1, row: 4, what: "An agent writes the change in the issue's worktree.", isOff: never, page: "build", prompts: ["daemon_kickoff_prompt", "kickoff_spec_section", "kickoff_review_passes_section", "decisions_prompt", "implementation-flow", "commit-standards"] },
   { id: "comments", name: "Comments", who: "you", column: 0, row: 4, what: "Your comment on the issue or on the change goes to its agent.", isOff: never, prompts: ["comment_message", "comment_handover_prompt"] },
@@ -30,6 +35,15 @@ export const STEPS = [
 const ROWS = 1 + Math.max(...STEPS.map(step => step.row));
 
 export const nameOf = (step, v, p) => step.id === "pr" && forge(v, p) === "gitlab" ? "Merge request" : step.name;
+
+// Who acts in a step, in order, and what they do.
+export function acts(step, v, p) {
+  if (step.id === "specreview") return REVIEW[approver(v, p)] ?? REVIEW.aeon;
+  return { who: step.who ? [step.who] : [], what: step.what };
+}
+
+// The aeon is sent no request to review a spec that only the operator approves.
+export const promptsOf = (step, v, p) => step.id === "specreview" && approver(v, p) === "operator" ? [] : step.prompts ?? [];
 
 // The harnesses that agents run on, whose stall limits the watch uses.
 export const watched = v => HARNESSES.filter(([harness]) => hasSlots(v, harness));

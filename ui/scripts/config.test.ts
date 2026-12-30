@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DEFAULT_JEV, HARNESSES, groups, harnessCells, pageWarning, pages, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
-import { STEPS, arrows, counts, nameOf } from "../defaults/mods/config/steps.js";
+import { STEPS, acts, arrows, counts, nameOf, promptsOf } from "../defaults/mods/config/steps.js";
 import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
 
 const APP = "acme/app";
@@ -128,6 +128,18 @@ test("the steps that a setting turns off are off", () => {
   expect(off({})).toEqual(["spec", "specreview", "merge"]);
   expect(off({ "spec.enabled": file(true), "review.auto_merge": file("squash") })).toEqual([]);
   expect(off({ "spec.enabled": file(true), "review.auto_merge": file("squash"), "classifier.backend": file("none"), "ci.max_repair_attempts": file(0) })).toEqual(["issues", "cirepair"]);
+});
+
+test("the spec review names who approves a spec, and lists the aeon's prompt only when the aeon reviews it", () => {
+  const step = STEPS.find(({ id }) => id === "specreview");
+  const review = (settings: object) => {
+    const v = values(settings);
+    return [acts(step, v, APP).who, promptsOf(step, v, APP).length];
+  };
+
+  expect(review({})).toEqual([["aeon"], 1]);
+  expect(review({ "spec.approval": file("operator") })).toEqual([["you"], 0]);
+  expect(review({ "spec.approval": file("both") })).toEqual([["aeon", "you"], 1]);
 });
 
 test("the arrow to the backlog is gone when a failed issue does not move", () => {
