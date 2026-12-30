@@ -265,6 +265,12 @@ impl ProjectWorld {
         self.issues.as_ref()?.iter().find(|listed| &listed.issue_id == issue_id)
     }
 
+    /// Returns the open pull request `number` names.
+    #[must_use]
+    pub fn open_pull_request(&self, number: u64) -> Option<&OpenPullRequest> {
+        self.open_prs.as_ref()?.iter().find(|pr| pr.number == number)
+    }
+
     /// Returns the open pull requests whose head branch has a managed worktree.
     #[must_use]
     pub fn factory_pull_requests(&self) -> Vec<&OpenPullRequest> {

@@ -57,9 +57,6 @@ impl BoardStore for DiviningSpecStore {
                     letters.extend(event_letter(event));
                 }
             }
-            for letter in &mut letters {
-                letter.addressees.insert(agent.to_owned());
-            }
             Ok(letters)
         })
     }

@@ -2,7 +2,7 @@
 //! and verdicts into `archon_mailbox`, routes wakes through [`WakeRouter`], reconciles board replies
 //! against in-flight mailbox items, and runs `on_demand` workers asynchronously via [`WarmWorkerPool`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -854,10 +854,11 @@ pub(crate) fn ingest_board_events(
     config: &DaemonConfig,
 ) -> Result<usize> {
     let mut queued = 0_usize;
-    let naming = divining.with_store(DiviningStore::operator_replies_naming_agents)?;
+    let replies = divining.with_store(DiviningStore::operator_replies_naming_agents)?;
+    let naming: Vec<_> = replies.into_iter().map(|event| (names_in(&event), event)).collect();
     for agent in &config.archons {
         let answers = divining.with_store(|board| board.answers_to(&agent.name, Cursor::START))?;
-        let mentions = naming.iter().filter(|event| names_agent(event, &agent.name)).cloned();
+        let mentions = naming.iter().filter(|(names, _)| names.contains(&agent.name)).map(|(_, event)| event.clone());
         for event in answers.into_iter().chain(mentions) {
             let Some(item) = mailbox_item_from_board_event(&agent.name, &event) else {
                 continue;
@@ -870,8 +871,11 @@ pub(crate) fn ingest_board_events(
     Ok(queued)
 }
 
-fn names_agent(event: &ThreadEvent, agent: &str) -> bool {
-    matches!(&event.body, ThreadEventBody::ReplyPosted(reply) if mentions(&reply.body).contains(agent))
+fn names_in(event: &ThreadEvent) -> BTreeSet<String> {
+    match &event.body {
+        ThreadEventBody::ReplyPosted(reply) => mentions(&reply.body),
+        ThreadEventBody::ThreadPosted(_) | ThreadEventBody::AttachmentResolved(_) => BTreeSet::new(),
+    }
 }
 
 fn mailbox_item_from_board_event(agent_name: &str, event: &ThreadEvent) -> Option<NewMailboxItem> {

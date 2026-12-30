@@ -197,7 +197,7 @@ impl ProjectSource<'_> {
         let of_project = self.mentionable.iter().filter(|work| *work.repo() == self.handle.repo);
         let named = of_project.filter_map(|work| {
             let MentionedWork::PullRequest(_, number) = work else { return None };
-            let open = self.project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number);
+            let open = self.project.open_pull_request(*number);
             Some(agent_name(work, open.map_or_else(|| format!("#{number}"), |pr| pr.title.clone())))
         });
         named.collect()

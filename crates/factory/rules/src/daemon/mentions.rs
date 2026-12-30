@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use egregore_contracts::board_name;
+use egregore_contracts::ids::ISSUE_SLUG_PREFIX;
 
 use crate::aeon::AEON_TERMINAL_NAME;
 use crate::daemon::comment_handover::AgentMarker;
@@ -13,7 +14,7 @@ use crate::daemon::effect::{EffectKey, EffectKind, issue_subject, pr_subject};
 use crate::daemon::implementing_agent::is_errored;
 use crate::daemon::work_state::issue_of_agent;
 use crate::daemon::world::{MentionedIssue, ProjectWorld, REPO_LABEL, WorldSnapshot, WorldView, fingerprint_of};
-use crate::ports::{IssueId, Letter, Mention, OpenPullRequest, RepoId, TerminalInfo};
+use crate::ports::{IssueId, Letter, Mention, RepoId, TerminalInfo};
 
 /// The work a mention names in one project.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,7 +30,7 @@ impl MentionedWork {
         if let Some(number) = name.strip_prefix("pr-") {
             return Some(Self::PullRequest(repo, number.parse().ok()?));
         }
-        let issue = IssueId::parse_for_tracker(name.strip_prefix("issue-")?, project.tracker).ok()?;
+        let issue = IssueId::parse_for_tracker(name.strip_prefix(ISSUE_SLUG_PREFIX)?, project.tracker).ok()?;
         Some(Self::Issue(repo, issue))
     }
 
@@ -63,7 +64,9 @@ impl MentionedWork {
     fn is_open(&self, project: &ProjectWorld) -> Option<bool> {
         match self {
             Self::Issue(_, issue) => project.issues.as_ref().map(|_| project.listed_issue(issue).is_some()),
-            Self::PullRequest(_, number) => project.open_prs.as_ref().map(|_| open_pr(project, *number).is_some()),
+            Self::PullRequest(_, number) => {
+                project.open_prs.as_ref().map(|_| project.open_pull_request(*number).is_some())
+            }
         }
     }
 }
@@ -261,24 +264,27 @@ fn thread_project<'a>(snapshot: &'a WorldSnapshot, mention: &Mention) -> Option<
 /// Returns the live agent that does `work`. An agent whose issue has a submitted spec has finished, so the implementing
 /// agent hears the reply instead.
 fn live_agent<'a>(world: &WorldView<'a>, work: &MentionedWork) -> Option<&'a TerminalInfo> {
-    let carries = |terminal: &TerminalInfo| match work {
+    let agents: Vec<&TerminalInfo> = match work {
         MentionedWork::Issue(repo, issue) => {
-            issue_of_agent(world, terminal).is_some_and(|of_agent| of_agent == (repo.clone(), issue.clone()))
+            let does = |terminal: &&TerminalInfo| {
+                issue_of_agent(world, terminal).is_some_and(|(of, own)| of == *repo && own == *issue)
+            };
+            world.active_terminals().filter(|terminal| !terminal.status_state.is_empty()).filter(does).collect()
         }
         MentionedWork::PullRequest(repo, number) => {
-            let listed = world.project(repo).and_then(|project| open_pr(project, *number));
-            let fingerprint =
-                listed.and_then(|pr| world.pr_fingerprint(repo, pr)).or_else(|| world.own_fingerprint(repo, *number));
-            fingerprint.is_some() && fingerprint_of(terminal).as_ref() == fingerprint
+            let listed = world.project(repo).and_then(|project| project.open_pull_request(*number));
+            let fingerprint = listed
+                .and_then(|pr| world.pr_fingerprint(repo, pr))
+                .or_else(|| world.own_fingerprint(repo, *number))?;
+            world.live_agents_with(fingerprint).collect()
         }
     };
     let has_finished = |terminal: &TerminalInfo| {
         issue_of_agent(world, terminal).is_some_and(|(repo, issue)| world.awaiting_handover(&repo, &issue).is_some())
     };
-    world
-        .active_terminals()
-        .filter(|terminal| !terminal.status_state.is_empty() && board_name(terminal).is_some())
-        .filter(|terminal| carries(terminal) && !has_finished(terminal))
+    agents
+        .into_iter()
+        .filter(|terminal| board_name(terminal).is_some() && !has_finished(terminal))
         .min_by_key(|terminal| (is_errored(terminal), &terminal.address))
 }
 
@@ -289,13 +295,8 @@ fn work_of_agent(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Menti
     }
     let repo = RepoId::parse(terminal.labels.get(REPO_LABEL)?).ok()?;
     let fingerprint = fingerprint_of(terminal)?;
-    let mut stored = world.ledger.pull_request_fingerprints.iter();
-    let ((_, number), _) = stored.find(|((of, _), own)| *of == repo && **own == fingerprint)?;
-    Some(MentionedWork::PullRequest(repo, *number))
-}
-
-fn open_pr(project: &ProjectWorld, number: u64) -> Option<&OpenPullRequest> {
-    project.open_prs.as_ref()?.iter().find(|pr| pr.number == number)
+    let number = world.pull_request_of_fingerprint(&repo, &fingerprint)?;
+    Some(MentionedWork::PullRequest(repo, number))
 }
 
 #[cfg(test)]
@@ -422,6 +423,26 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn the_name_of_any_work_names_that_work(number in any::<u64>(), team in "[A-Z]{2,5}", kind in 0..3) {
+            // Setup
+            let mut project = empty_project(repo("acme/app"));
+            let work = match kind {
+                0 => MentionedWork::Issue(repo("acme/app"), IssueId::GitHub(number)),
+                1 => MentionedWork::PullRequest(repo("acme/app"), number),
+                _ => {
+                    project.tracker = TrackerKind::Linear;
+                    MentionedWork::Issue(repo("acme/app"), IssueId::Linear(format!("{team}-{number}")))
+                }
+            };
+
+            // Execute
+            let named = MentionedWork::parse(&work.name(), &project);
+
+            // Assert
+            prop_assert_eq!(named, Some(work));
+        }
+
         #[test]
         fn a_mention_goes_to_the_first_project_that_does_the_work_whatever_the_order_of_the_terminals(
             thread in prop::option::of(0..PROJECTS.len()),

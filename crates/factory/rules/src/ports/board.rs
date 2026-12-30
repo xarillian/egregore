@@ -67,14 +67,15 @@ pub struct Letter {
     /// What happened, such as `approved by xarillian`.
     pub about: String,
     pub text: String,
-    /// The ledger subjects under which hearing it is recorded: an agent's board name, or the work a mention names.
+    /// The ledger subjects under which hearing it is recorded: an agent's board name, or the work a mention names. A
+    /// [`BoardStore`] leaves them empty, and the pass that finds the reader fills them.
     pub addressees: BTreeSet<String>,
 }
 
 /// Reply in which the operator names agents with `@`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mention {
-    /// The news of the reply. Its addressees are empty until a mention finds its agent.
+    /// The news of the reply.
     pub letter: Letter,
     /// The names after an `@`, such as `aeon` or `issue-528`.
     pub names: BTreeSet<String>,

@@ -108,10 +108,8 @@ fn issue_of_fingerprint(world: &WorldView<'_>, repo: &RepoId, fingerprint: &Fing
     if let Some((issue, _)) = world.fingerprint_owner(repo, fingerprint) {
         return Some(issue.clone());
     }
-    let mut stored = world.ledger.pull_request_fingerprints.iter();
-    let ((_, number), _) = stored.find(|((of, _), own)| of == repo && *own == fingerprint)?;
     let project = world.project(repo)?;
-    let pr = project.open_prs.as_ref()?.iter().find(|pr| pr.number == *number)?;
+    let pr = project.open_pull_request(world.pull_request_of_fingerprint(repo, fingerprint)?)?;
     issue_of_pull_request(world, project, pr)
 }
 

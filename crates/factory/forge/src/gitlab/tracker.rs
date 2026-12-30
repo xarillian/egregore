@@ -110,7 +110,7 @@ impl IssueTracker for GitLabAdapter {
             return Ok(passing);
         }
         for query in self.passing_queries(None) {
-            let found: Vec<GitLabIssueIid> = self.issues_matching("opened", &format!("{query}{iids}"))?;
+            let found: Vec<GitLabIssueIid> = self.issues_matching("opened", &format!("{query}&{iids}"))?;
             passing.extend(found.into_iter().map(|issue| IssueId::GitLab(issue.iid)));
         }
         Ok(passing)
@@ -120,8 +120,7 @@ impl IssueTracker for GitLabAdapter {
         if issues.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let closed: Vec<GitLabIssueIid> =
-            self.issues_matching("closed", iids_query(issues)?.trim_start_matches('&'))?;
+        let closed: Vec<GitLabIssueIid> = self.issues_matching("closed", &iids_query(issues)?)?;
         Ok(closed.into_iter().map(|issue| IssueId::GitLab(issue.iid)).collect())
     }
 
@@ -271,7 +270,8 @@ impl IssueTracker for GitLabAdapter {
     }
 }
 
-/// Returns the query parameters that select `issues`, each with a leading `&`.
+/// Returns the query parameters that select `issues`.
 fn iids_query(issues: &BTreeSet<IssueId>) -> Result<String> {
-    issues.iter().map(|id| Ok(format!("&iids[]={}", GitLabAdapter::require_gitlab_iid(id)?))).collect()
+    let of_issue = |id| Ok(format!("iids[]={}", GitLabAdapter::require_gitlab_iid(id)?));
+    Ok(issues.iter().map(of_issue).collect::<Result<Vec<_>>>()?.join("&"))
 }

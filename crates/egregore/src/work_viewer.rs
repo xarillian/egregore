@@ -1,6 +1,7 @@
 //! The `WorkViewer` capability: the work the daemon last read, with the spec, questions, and history of each issue.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use capnp::capability::Rc;
@@ -155,8 +156,12 @@ impl WorkSources {
 }
 
 fn archon_name(archon: &ArchonConfig, home: &Path) -> MentionName {
-    let prompt = archon.prompt_file.as_ref().and_then(|path| fs::read_to_string(expand_tilde_path(path, home)).ok());
-    let about = prompt.as_deref().and_then(first_sentence_line).unwrap_or("No prompt yet");
+    let prompt = archon.prompt_file.as_ref().map(|path| fs::read_to_string(expand_tilde_path(path, home)));
+    let about = match &prompt {
+        Some(Ok(prompt)) => first_sentence_line(prompt).unwrap_or("No prompt yet"),
+        Some(Err(err)) if err.kind() != io::ErrorKind::NotFound => "The prompt file cannot be read",
+        Some(Err(_)) | None => "No prompt yet",
+    };
     MentionName { name: archon.name.clone(), kind: MentionKind::Archon, about: about.to_owned(), project: None }
 }
 
