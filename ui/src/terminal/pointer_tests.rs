@@ -22,7 +22,6 @@ fn program<'a>(cx: &'a mut TestAppContext, output: &str) -> Program<'a> {
     let (view, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 10), cx));
     cx.simulate_resize(size(px(400.), px(200.)));
     cx.run_until_parked();
-    let (core, frames) = crate::hc::recording();
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     cx.update(|_, cx| {
@@ -37,10 +36,10 @@ fn program<'a>(cx: &'a mut TestAppContext, output: &str) -> Program<'a> {
         })
         .detach();
     });
-    view.update(cx, |view, _| {
-        let mut grid = view.grid.borrow_mut();
-        (grid.core, grid.channel) = (core, Some(7));
-        grid.vt.write(output.as_bytes());
+    let frames = view.update(cx, |view, _| {
+        let frames = view.connect_test_program();
+        view.grid.borrow_mut().vt.write(output.as_bytes());
+        frames
     });
     let mut program = Program { view, cx, frames: Box::new(frames), events };
     program.redraw();

@@ -63,7 +63,7 @@ fn page_counts_unopened(cx: &mut gpui::TestAppContext) {
     }
     let (_view, _cx) = open_with_notes(cx, tab_block());
 
-    let listed = serde_json::json!({ "mod": "notes", "name": "Notes", "icon": "mods/notes/notes.svg", "count": 3 });
+    let listed = serde_json::json!({ "mod": "notes", "name": "Notes", "icon": "mods/notes/notes.svg", "count": 3, "listed": true });
     let pages = crate::mods::shared("probe.pages").unwrap();
     assert_eq!(pages.as_array().unwrap().iter().find(|page| page["mod"] == "notes"), Some(&listed));
 }
@@ -302,4 +302,261 @@ fn page_command_delivery(cx: &mut gpui::TestAppContext) {
 
     // Assert
     assert_eq!((counting_only, shown), (false, true));
+}
+
+/// A page's mod that shows its props, and draws the terminal they name until it gets the command `hide`.
+const SESSION: &str = r#"
+import { View, div } from "gpui-kit";
+import { Terminal, pages } from "egregore";
+import { nextCommand, props, setShared } from "herdr";
+export default class Session extends View {
+  init(_props, cx) {
+    cx.spawn(async cx => {
+      for (;;) {
+        if (await nextCommand() === "hide") this.hidden = true;
+        cx.notify();
+      }
+    });
+  }
+  render() {
+    setShared("probe.shows", props());
+    setShared("probe.pages", pages());
+    const terminal = props()?.terminal;
+    return div().id("session").size_full().p(20)
+      .when(Boolean(terminal) && !this.hidden, el => el.child(Terminal.new("agent", { terminal })));
+  }
+}
+"#;
+
+/// Opens a window with the unlisted page Session.
+fn open_with_session(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<super::AppWindow>, &mut gpui::VisualTestContext) {
+    let folder = crate::mods::app_dir().join("mods/session");
+    std::fs::create_dir_all(&folder).unwrap();
+    let page = r#"{"name":"Session","icon":"mods/session/icon.svg","sidebar":"unlisted"}"#;
+    std::fs::write(folder.join("mod.json"), format!(r#"{{"place":"none","page":{page}}}"#)).unwrap();
+    std::fs::write(folder.join("main.js"), SESSION).unwrap();
+    open_with_notes(cx, tab_block())
+}
+
+/// Opens the page Session on the terminal `t1`, and returns the page's pane.
+fn open_session(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> String {
+    let args = serde_json::json!({ "name": "Session", "props": { "terminal": "t1" } });
+    let opened = script(view, cx, "page.open", args);
+    settle(cx);
+    opened["pane"].as_str().unwrap().to_owned()
+}
+
+/// Returns the slot and address of each terminal the window has attached.
+fn attached(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext) -> Vec<(String, String)> {
+    view.update(cx, |this, _| this.terms.iter().map(|(slot, term)| (slot.clone(), term.address.clone())).collect())
+}
+
+#[test]
+fn page_open_with_other_props_replaces_what_the_page_shows_in_its_tab() {
+    in_own_process("page_open_props");
+}
+
+#[gpui::test]
+fn page_open_props(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("page_open_props") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_session(cx);
+    let mut open = |args| {
+        let opened = script(&view, cx, "page.open", args);
+        settle(cx);
+        let name = view.update(cx, |this, _| this.model.active_tab().unwrap().name.clone());
+        (opened, name, crate::mods::shared("probe.shows"))
+    };
+
+    // Execute
+    let (first, first_name, first_shows) =
+        open(json!({ "name": "Session", "title": "#1", "props": { "item": "a#1" } }));
+    let (other, other_name, other_shows) =
+        open(json!({ "name": "Session", "title": "#2", "props": { "item": "a#2" } }));
+    let (kept, kept_name, kept_shows) = open(json!({ "name": "Session" }));
+
+    // Assert
+    assert_eq!((&other, &kept), (&first, &first), "each shows in the first tab");
+    assert_eq!((first_name.as_str(), first_shows), ("#1", Some(json!({ "item": "a#1" }))));
+    assert_eq!((other_name.as_str(), other_shows.clone()), ("#2", Some(json!({ "item": "a#2" }))));
+    assert_eq!((kept_name.as_str(), kept_shows), ("#2", other_shows));
+}
+
+#[test]
+fn an_unlisted_page_is_in_pages_and_marked_as_unlisted() {
+    in_own_process("page_unlisted");
+}
+
+#[gpui::test]
+fn page_unlisted(cx: &mut gpui::TestAppContext) {
+    if !running_alone("page_unlisted") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_session(cx);
+
+    // Execute
+    script(&view, cx, "page.open", serde_json::json!({ "name": "Session" }));
+    settle(cx);
+
+    // Assert
+    let pages = crate::mods::shared("probe.pages").unwrap();
+    let listed = |name: &str| pages.as_array().unwrap().iter().find(|page| page["name"] == name).unwrap()["listed"].clone();
+    assert_eq!((listed("Session"), listed("Notes")), (false.into(), true.into()));
+}
+
+#[test]
+fn a_terminal_that_a_page_draws_takes_a_click_and_keys_and_keeps_them_over_a_read() {
+    in_own_process("page_terminal_keys");
+}
+
+#[gpui::test]
+fn page_terminal_keys(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    if !running_alone("page_terminal_keys") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_session(cx);
+    let pane = open_session(&view, cx);
+    let slot = format!("{pane}#terminal:agent");
+    assert_eq!(attached(&view, cx), [(slot.clone(), "t1".to_owned())]);
+    let term = view.update(cx, |this, _| this.terms[&slot].view.clone());
+    let frames = term.update(cx, |term, _| term.connect_test_program());
+
+    // Execute
+    cx.simulate_click(point(px(300.), px(300.)), Modifiers::default());
+    settle(cx);
+    cx.simulate_input("a");
+    view.update(cx, |this, cx| this.refresh_mods(cx));
+    settle(cx);
+    cx.simulate_input("b");
+
+    // Assert
+    let typed: Vec<u8> =
+        frames.filter(|(_, kind, _)| *kind == crate::hc::DATA).flat_map(|(_, _, bytes)| bytes).collect();
+    assert_eq!(String::from_utf8(typed).unwrap(), "ab");
+    cx.update(|window, cx| {
+        assert!(term.read(cx).on_screen_this_frame());
+        assert!(term.read(cx).owns_keyboard_focus(window, cx));
+    });
+}
+
+#[test]
+fn a_terminal_stays_on_screen_in_frames_that_reuse_the_pages_view() {
+    in_own_process("page_terminal_cached");
+}
+
+#[gpui::test]
+fn page_terminal_cached(cx: &mut gpui::TestAppContext) {
+    if !running_alone("page_terminal_cached") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_session(cx);
+    let pane = open_session(&view, cx);
+    let slot = format!("{pane}#terminal:agent");
+
+    // Execute: only the window draws.
+    for _ in 0..3 {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    // Assert
+    assert_eq!(attached(&view, cx), [(slot.clone(), "t1".to_owned())]);
+    assert!(view.update(cx, |this, cx| this.terms[&slot].view.read(cx).on_screen_this_frame()));
+    assert_eq!(view.update(cx, |this, _| this.visible_addresses()), ["t1"]);
+}
+
+#[test]
+fn a_terminal_detaches_when_its_page_stops_drawing_it_or_closes() {
+    in_own_process("page_terminal_detaches");
+}
+
+#[gpui::test]
+fn page_terminal_detaches(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("page_terminal_detaches") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_session(cx);
+    // Closing the last tab of a space asks first.
+    script(&view, cx, "page.open", json!({ "name": "Notes" }));
+    let pane = open_session(&view, cx);
+    let shown = attached(&view, cx).len();
+
+    // Execute
+    crate::mods::send_command("session", "hide");
+    settle(cx);
+    let hidden = attached(&view, cx);
+    script(&view, cx, "pane.close", json!({ "pane": pane }));
+    settle(cx);
+    let pane = open_session(&view, cx);
+    let again = attached(&view, cx);
+    script(&view, cx, "pane.close", json!({ "pane": pane }));
+    settle(cx);
+
+    // Assert
+    assert_eq!((shown, hidden), (1, vec![]));
+    assert_eq!(again, [(format!("{pane}#terminal:agent"), "t1".to_owned())]);
+    assert_eq!(attached(&view, cx), []);
+}
+
+#[test]
+fn a_page_changes_to_the_terminal_that_its_new_props_name() {
+    in_own_process("page_terminal_changes");
+}
+
+#[gpui::test]
+fn page_terminal_changes(cx: &mut gpui::TestAppContext) {
+    if !running_alone("page_terminal_changes") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_session(cx);
+    let pane = open_session(&view, cx);
+
+    // Execute
+    let args = serde_json::json!({ "name": "Session", "props": { "terminal": "t2" } });
+    script(&view, cx, "page.open", args);
+    settle(cx);
+
+    // Assert
+    let slot = format!("{pane}#terminal:agent");
+    assert_eq!(attached(&view, cx), [(slot.clone(), "t2".to_owned())]);
+    assert!(view.update(cx, |this, cx| this.terms[&slot].view.read(cx).on_screen_this_frame()));
+}
+
+#[test]
+fn a_page_stays_when_the_terminal_it_draws_ends() {
+    in_own_process("page_terminal_ends");
+}
+
+#[gpui::test]
+fn page_terminal_ends(cx: &mut gpui::TestAppContext) {
+    if !running_alone("page_terminal_ends") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_session(cx);
+    let pane = open_session(&view, cx);
+
+    // Execute
+    view.update_in(cx, |this, window, cx| {
+        let slot = format!("{pane}#terminal:agent");
+        this.terms[&slot].view.update(cx, |term, _| term.ended = Some("exited".into()));
+        this.terminal_ended(&slot, window, cx);
+    });
+    settle(cx);
+
+    // Assert
+    assert!(view.update(cx, |this, _| this.model.tab_of(&pane).is_some()));
 }
