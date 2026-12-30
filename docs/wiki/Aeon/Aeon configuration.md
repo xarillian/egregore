@@ -38,6 +38,8 @@ The aeon carries no `egregore.harness`, so it holds no [[Harness slots|harness s
 [aeon]
 effort = "high"
 watch_minutes = 15
+
+[interface]
 show = "daemon"
 interface_mode = "auto"
 ```

@@ -154,7 +154,7 @@ mod tests {
             title: "Which format?".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
-            parent_ref: Some(ParentRef::of_unknown_kind(raised.id.clone())),
+            parent_ref: Some(ParentRef { name: raised.id.clone(), kind: None }),
             attachments: Vec::new(),
             created_at: 120,
         };
@@ -229,7 +229,7 @@ mod tests {
             title: "Which format?".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
-            parent_ref: Some(ParentRef::of_unknown_kind(raised.id.clone())),
+            parent_ref: Some(ParentRef { name: raised.id.clone(), kind: None }),
             attachments: vec![NewAttachment { id: None, payload: poll }],
             created_at: 120,
         };
@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(
             answers,
             [
-                answer("operator", "choice", Some(ParentRef::of_unknown_kind(raised.id)), 120, 240),
+                answer("operator", "choice", Some(ParentRef { name: raised.id, kind: None }), 120, 240),
                 answer("aeon", "answered", None, 100, 160)
             ]
         );

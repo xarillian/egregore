@@ -14,7 +14,7 @@ Known gap: MCP servers sign in as the maintainer on every machine, including one
 
 ## The tables
 
-Both files take one optional table per role. The roles are the ones the daemon launches: `spec`, `implementation` (which also covers CI repair, conflict hand-over, and comment hand-over), and `aeon`. Any other key fails to load.
+Both files take one optional table per role. The roles are the ones the daemon launches: `spec`, `implementation` (which also covers CI repair, conflict hand-over, and comment hand-over), and `aeon`. The machine config also takes the name of an [[Archons|archon]]. Any other key fails to load.
 
 The machine config names files on the machine, and the manifest names files in the repository:
 

@@ -312,7 +312,7 @@ impl<'p, 'w> Pass<'p, 'w> {
             ImplementingAgent::Stalled(stalled) => Some(world.stall_with_operator(stalled).map_or_else(
                 || {
                     let working = Condition::working_at(stalled.run.stage);
-                    Wait::unless_held(self.slots.stall_hold(world, stalled), Some(working))
+                    Wait::unless_held(self.slots.follow_up_hold(world, stalled), Some(working))
                 },
                 Wait::Now,
             )),
