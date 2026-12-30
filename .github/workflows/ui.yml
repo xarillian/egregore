@@ -54,7 +54,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ui
-          shared-key: ui
+          shared-key: ui-tests
           save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Install the Linux packages
@@ -67,6 +67,12 @@ jobs:
 
       - name: Check the format and run the tests
         run: cargo xtask ui check
+
+      # The mutation shards test `egregore-ui` alone, which gives some dependencies other features than the whole
+      # workspace does. Build those too in a run that saves the cache.
+      - name: Build the dependencies of the mutation shards
+        if: github.event_name != 'pull_request' && runner.os == 'Linux'
+        run: cargo test --manifest-path ui/Cargo.toml --package egregore-ui --locked --no-run
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
