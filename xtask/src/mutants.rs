@@ -108,6 +108,7 @@ pub(crate) fn run_diff(
     }
     run_mutants(runner, machine, &mutants)?;
     if shard.is_some() {
+        run(runner, &Invocation::new("python3", [".github/scripts/mutant_times.py", workspace.results_dir()]))?;
         return if plan.warning.is_empty() { Ok(()) } else { record(&plan.warning, summary, stdout) };
     }
     let score =
