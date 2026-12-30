@@ -34,7 +34,8 @@ pub use egregore_contracts::graph::{
     EdgeCourse, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, NodeMembership, NodePlacement,
 };
 pub use egregore_contracts::keys::{
-    KeyChange, KeyChangeKind, KeyLoss, KeyManager, KeyNeed, KeyPage, KeyRow, KeySource, KeyState, Password, Unlocking,
+    KeyChange, KeyChangeKind, KeyLoss, KeyNeed, KeyPage, KeyRow, KeySource, KeyState, Password, PasswordManager,
+    Unlocking,
 };
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{

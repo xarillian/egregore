@@ -15,15 +15,25 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use egregore_config::secrets::{PasswordManager, Secret, SecretSource, SecretsFile};
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::keys::Password;
 
 use self::terminal::Answer;
 use crate::xdg_path;
+
+/// How long a program that was handed input may run.
+const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+
+/// How often a wait for such a program checks whether it ended.
+const END_CHECK: Duration = Duration::from_millis(20);
 
 /// Returns the secrets file's path, `$XDG_CONFIG_HOME/egregore/secrets.env` (`~/.config/egregore/secrets.env`).
 ///
@@ -67,6 +77,18 @@ impl SecretValues {
     #[must_use]
     pub fn get(&self, secret: Secret) -> Option<&str> {
         self.values.get(&secret).map(String::as_str)
+    }
+
+    /// Takes over every value of `read`, in place of the ones held for the same secrets.
+    pub fn absorb(&mut self, read: Self) {
+        self.values.extend(read.values);
+    }
+
+    /// Returns the values of the secrets that `is_wanted`.
+    #[must_use]
+    pub fn only(&self, is_wanted: impl Fn(Secret) -> bool) -> Self {
+        let kept = self.values.iter().filter(|(secret, _)| is_wanted(**secret));
+        Self { values: kept.map(|(secret, value)| (*secret, value.clone())).collect() }
     }
 
     fn insert(&mut self, secret: Secret, value: String) {
@@ -125,7 +147,7 @@ impl Default for SecretTools {
         Self {
             op: PathBuf::from("op"),
             bw: PathBuf::from("bw"),
-            keyring: Keyring::System,
+            keyring: Keyring::system(),
             session,
             op_sign_in: OpSignIn::from_variables(|name| env::var_os(name)),
             terminal: Terminal::Absent,
@@ -179,6 +201,44 @@ fn ask_to_unlock(terminal: &Terminal, manager: PasswordManager, question: &str) 
         Answer::Unlock => Ok(()),
         Answer::Skip => Err(WhyUnread::Skipped),
     }
+}
+
+/// Why [`unlock`] read nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnlockFailure {
+    /// The password manager did not accept what the operator typed.
+    Refused,
+    Failed(String),
+}
+
+impl From<Error> for UnlockFailure {
+    fn from(err: Error) -> Self {
+        Self::Failed(err.into_reason())
+    }
+}
+
+/// Unlocks `manager` with what the operator `typed` and reads those of `wanted` that `file` keeps in it.
+///
+/// Bitwarden gets the text on its standard input and is locked again afterwards. 1Password asks the operator for an
+/// approval of its own and gets no text.
+///
+/// # Errors
+///
+/// Returns [`UnlockFailure::Refused`] when Bitwarden does not accept the text, and [`UnlockFailure::Failed`] with a
+/// reason that is safe to show for anything else.
+pub fn unlock(
+    file: &SecretsFile,
+    manager: PasswordManager,
+    wanted: &[Secret],
+    typed: &Password,
+    tools: &SecretTools,
+) -> std::result::Result<SecretValues, UnlockFailure> {
+    let sorted = Sorted::of(file, wanted);
+    let read = match manager {
+        PasswordManager::OnePassword => onepassword::read_all(&tools.op, &sorted.one_password)?,
+        PasswordManager::Bitwarden => bitwarden::read_all_with(&tools.bw, typed, &sorted.bitwarden)?,
+    };
+    Ok(SecretValues { values: read.into_iter().collect() })
 }
 
 /// What the daemon resolved from the secrets file, and why any password manager's secrets are missing from it.
@@ -346,9 +406,40 @@ pub fn look_up_together(
     Ok(found)
 }
 
+/// How a program that was handed input ended.
+enum Asked {
+    Ended(Output),
+    /// It ran over [`ANSWER_WITHIN`] and was stopped.
+    TookTooLong,
+}
+
+/// Runs `command` with `typed` as its whole standard input, and captures what it prints.
+fn output_within(command: &mut Command, typed: &str) -> io::Result<Asked> {
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(err) = stdin.write_all(typed.as_bytes())
+        // A program that ends without reading its input says why in its output.
+        && err.kind() != ErrorKind::BrokenPipe
+    {
+        child.kill()?;
+        child.wait()?;
+        return Err(err);
+    }
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Ok(Asked::TookTooLong);
+        }
+        thread::sleep(END_CHECK);
+    }
+    child.wait_with_output().map(Asked::Ended)
+}
+
 /// Runs `command`, which starts `program`, returning its standard output without the final newline. `purpose` names what
 /// the run is for in any error.
-fn run_for_output(command: &mut std::process::Command, program: &Path, purpose: &str) -> Result<String> {
+fn run_for_output(command: &mut Command, program: &Path, purpose: &str) -> Result<String> {
     let output = command.output().map_err(|err| launch_error(err, program, purpose))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -358,7 +449,7 @@ fn run_for_output(command: &mut std::process::Command, program: &Path, purpose: 
 }
 
 /// Explains a program that could not start: named as not installed when it is missing, otherwise the I/O error.
-fn launch_error(err: std::io::Error, program: &Path, purpose: &str) -> Error {
+fn launch_error(err: io::Error, program: &Path, purpose: &str) -> Error {
     if err.kind() == ErrorKind::NotFound {
         return Error::Config(format!("{purpose}, but `{}` is not installed", program.display()));
     }
