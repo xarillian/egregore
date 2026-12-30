@@ -1,7 +1,7 @@
 //! The factory's observed state and the `changes` rows committed with every write to it.
 
 use egregore_contracts::time::rfc3339_utc;
-use rusqlite::{Connection, OptionalExtension as _, Params, Statement, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Params, Statement, Transaction, params};
 
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::error::{Error, Result};
@@ -11,7 +11,7 @@ use egregore_factory_rules::ports::{
     WaitObservation,
 };
 
-use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch};
+use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch, write_transaction};
 
 /// Outcome of a run whose terminal closed without the daemon closing it.
 const GONE: &str = "gone";
@@ -81,7 +81,7 @@ impl StateStore for SqliteLedger {
     }
 
     fn observe_issues(&self, repo: &RepoId, source: &str, issues: &[TrackedIssue]) -> Result<()> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).db()?;
+        let tx = write_transaction(&self.conn)?;
         issues.iter().try_for_each(|issue| record_issue(&tx, repo, issue))?;
         tx.execute("INSERT OR REPLACE INTO issue_sources (repo, source) VALUES (?1, ?2)", [&repo.to_string(), source])
             .db()?;
@@ -163,7 +163,7 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn take_new_changes(&self, reader: &str) -> Result<Vec<Change>> {
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = write_transaction(&self.conn)?;
         let last_read: Option<i64> = tx
             .query_row("SELECT last_id FROM change_reads WHERE reader = ?1", [reader], |row| row.get(0))
             .optional()
@@ -192,7 +192,7 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn take_new_changes_from_tail(&self, reader: &str) -> Result<Vec<Change>> {
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = write_transaction(&self.conn)?;
         let last_read: Option<i64> = tx
             .query_row("SELECT last_id FROM change_reads WHERE reader = ?1", [reader], |row| row.get(0))
             .optional()
@@ -219,7 +219,7 @@ impl SqliteLedger {
 
     /// Runs `write` in one transaction and returns the changes it committed.
     fn in_transaction(&self, at: u64, write: impl FnOnce(&mut Writer<'_>) -> Result<()>) -> Result<Vec<Change>> {
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = write_transaction(&self.conn)?;
         let mut writer = Writer { tx: &tx, at, at_text: rfc3339_utc(at)?, changes: Vec::new() };
         write(&mut writer)?;
         let changes = writer.changes;

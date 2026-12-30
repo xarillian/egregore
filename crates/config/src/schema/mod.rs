@@ -1,11 +1,14 @@
-//! The JSON schemas of the machine config and the project manifest, generated from the types that parse them, and the
+//! The JSON schemas of the machine config, the project manifest, and an archon's own file, generated from the types that parse them, and the
 //! lookups and reference text that `egregore config explain` and the documentation read from them.
 
 mod effective;
 #[cfg(test)]
 mod tests;
 
-pub use effective::{Field, Setting, Source, checkout_fields, effective, fields, layered_fields, pools};
+pub use effective::{
+    ArchonPool, Field, Setting, Source, archon_fields, archon_pool, checkout_fields, effective, fields, layered_fields,
+    pools,
+};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +21,7 @@ use crate::config::manifest_schema;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
+use crate::persistent::ArchonFields;
 
 /// Returns the JSON schema of `file`, with every subschema inlined so each key's description sits under the key.
 #[must_use]
@@ -27,6 +31,7 @@ pub fn schema(file: ConfigFile) -> Value {
     let schema = match file {
         ConfigFile::Machine => generator.root_schema_for::<DaemonConfig>(),
         ConfigFile::Manifest => manifest_schema(&mut generator),
+        ConfigFile::Archon => generator.root_schema_for::<ArchonFields>(),
     };
     schema.to_value()
 }
@@ -62,9 +67,11 @@ impl KeyDoc {
 pub fn keys(file: ConfigFile) -> &'static [KeyDoc] {
     static MACHINE: LazyLock<Vec<KeyDoc>> = LazyLock::new(|| walked(ConfigFile::Machine));
     static MANIFEST: LazyLock<Vec<KeyDoc>> = LazyLock::new(|| walked(ConfigFile::Manifest));
+    static ARCHON: LazyLock<Vec<KeyDoc>> = LazyLock::new(|| walked(ConfigFile::Archon));
     match file {
         ConfigFile::Machine => &MACHINE,
         ConfigFile::Manifest => &MANIFEST,
+        ConfigFile::Archon => &ARCHON,
     }
 }
 
@@ -72,9 +79,11 @@ pub fn keys(file: ConfigFile) -> &'static [KeyDoc] {
 pub(crate) fn leaves(file: ConfigFile) -> &'static [&'static KeyDoc] {
     static MACHINE: LazyLock<Vec<&KeyDoc>> = LazyLock::new(|| without_tables(keys(ConfigFile::Machine)));
     static MANIFEST: LazyLock<Vec<&KeyDoc>> = LazyLock::new(|| without_tables(keys(ConfigFile::Manifest)));
+    static ARCHON: LazyLock<Vec<&KeyDoc>> = LazyLock::new(|| without_tables(keys(ConfigFile::Archon)));
     match file {
         ConfigFile::Machine => &MACHINE,
         ConfigFile::Manifest => &MANIFEST,
+        ConfigFile::Archon => &ARCHON,
     }
 }
 
@@ -143,12 +152,13 @@ pub fn url(file: ConfigFile) -> String {
     format!("https://raw.githubusercontent.com/xarillian/egregore/main/schemas/{}.schema.json", file_stem(file))
 }
 
-/// Returns the name `file`'s schema and reference go by: `machine` or `manifest`.
+/// Returns the name `file`'s schema and reference go by: `machine`, `manifest`, or `archon`.
 #[must_use]
 pub const fn file_stem(file: ConfigFile) -> &'static str {
     match file {
         ConfigFile::Machine => "machine",
         ConfigFile::Manifest => "manifest",
+        ConfigFile::Archon => "archon",
     }
 }
 
@@ -159,27 +169,28 @@ pub struct GeneratedFile {
     pub content: String,
 }
 
-/// Returns the committed schema and the documentation note of each config file in the checkout at `root`. A note keeps
-/// its text outside the generated reference.
+/// Returns the committed schema of each config file in the checkout at `root`, and the documentation notes with a
+/// generated reference. A note keeps its text outside the reference. The keys of an archon's own file are in the
+/// machine config's reference, under `archons.<name>`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] if a schema does not serialize, or if a note cannot be read or lacks a reference marker.
 pub fn generated_files(root: &Path) -> Result<Vec<GeneratedFile>> {
-    let mut files = Vec::new();
-    for file in [ConfigFile::Machine, ConfigFile::Manifest] {
-        let schema = root.join("schemas").join(format!("{}.schema.json", file_stem(file)));
-        files.push(GeneratedFile { path: schema, content: pretty(file)? });
-        files.push(generated_note(root, file)?);
-    }
-    Ok(files)
+    let schema = |file| -> Result<GeneratedFile> {
+        let path = root.join("schemas").join(format!("{}.schema.json", file_stem(file)));
+        Ok(GeneratedFile { path, content: pretty(file)? })
+    };
+    Ok(vec![
+        schema(ConfigFile::Machine)?,
+        generated_note(root, ConfigFile::Machine, "Machine config.md")?,
+        schema(ConfigFile::Manifest)?,
+        generated_note(root, ConfigFile::Manifest, "Project manifest.md")?,
+        schema(ConfigFile::Archon)?,
+    ])
 }
 
-fn generated_note(root: &Path, file: ConfigFile) -> Result<GeneratedFile> {
-    let name = match file {
-        ConfigFile::Machine => "Machine config.md",
-        ConfigFile::Manifest => "Project manifest.md",
-    };
+fn generated_note(root: &Path, file: ConfigFile, name: &str) -> Result<GeneratedFile> {
     let path = root.join("docs/wiki/Configuration").join(name);
     let note =
         fs::read_to_string(&path).map_err(|err| Error::Config(format!("cannot read {}: {err}", path.display())))?;
@@ -361,6 +372,7 @@ fn title(file: ConfigFile) -> &'static str {
     match file {
         ConfigFile::Machine => "egregore machine config",
         ConfigFile::Manifest => "egregore project manifest",
+        ConfigFile::Archon => "egregore archon",
     }
 }
 

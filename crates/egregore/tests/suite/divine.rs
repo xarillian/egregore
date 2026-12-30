@@ -145,6 +145,31 @@ fn a_thread_shows_only_the_parts_it_has() -> TestResult {
 }
 
 #[test]
+fn a_reference_shows_the_kind_that_its_author_gave() -> TestResult {
+    // Setup
+    let desk = Desk::new("kinds")?;
+    let about = ["--parent-ref", "acme/app#7", "--parent-kind"];
+
+    // Execute
+    let posted = desk.divine(&[&["post", "--title", "CI flakes"], &about[..], &["pull-request"]].concat())?;
+    let settled = ["record", "--question", "Forks?", "--answer", "Yes."];
+    let recorded = desk.divine(&[&settled, &about[..], &["issue"]].concat())?;
+    let unnamed = desk.run(&["post", "--title", "CI flakes", "--parent-kind", "issue"])?;
+    let poll = ["post", "--question", "Forks?", "--option", "a", "--option", "b", "--for", "q-1"];
+    let question = desk.run(&[&poll[..], &["--parent-kind", "issue"]].concat())?;
+
+    // Assert
+    assert!(desk.divine(&["show", &posted])?.contains("\nRef: acme/app#7 (pull_request)"));
+    assert_eq!(desk.json(&["show", &posted])?["summary"]["parent_kind"], "pull_request");
+    assert!(desk.divine(&["show", &recorded])?.contains("\nRef: acme/app#7 (issue)"));
+    assert!(!unnamed.status.success());
+    let refusal = String::from_utf8(unnamed.stderr)?;
+    assert!(refusal.contains("--parent-ref"), "{refusal}");
+    assert!(!question.status.success(), "a servitor's question is neither an issue nor a pull request");
+    Ok(())
+}
+
+#[test]
 fn a_note_that_has_only_a_context_is_still_put_to_the_operator() -> TestResult {
     // Setup
     let desk = Desk::new("context")?;

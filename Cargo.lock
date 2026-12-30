@@ -738,6 +738,7 @@ dependencies = [
  "egregore-harness-env",
  "egregore-test-support",
  "proptest",
+ "rustix",
  "serde_json",
 ]
 

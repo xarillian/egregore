@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS archons (
     consecutive_failures  INTEGER NOT NULL DEFAULT 0,
     refused_wakes_today   INTEGER NOT NULL DEFAULT 0,
     refused_day_utc       TEXT,
-    updated_at            INTEGER NOT NULL
+    updated_at            INTEGER NOT NULL,
+    retired_at            INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS archon_mailbox (
@@ -159,6 +160,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         "wake_source",
         "TEXT NOT NULL DEFAULT 'exempt' CHECK (wake_source IN ('other_agent', 'exempt'))",
     )?;
+    ensure_column(conn, "archons", "retired_at", "INTEGER")?;
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
          VALUES ('swarm', 1, 0), ('swarm', 2, 0)",

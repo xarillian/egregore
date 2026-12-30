@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::Args;
 
 use egregore_contracts::files::stage_through_links;
+use egregore_factory_rules::archon_files::ArchonFiles;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
@@ -34,6 +35,11 @@ pub(crate) struct MigrateArgs {
 pub(super) fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
     let Targets { files, missing } = files_to_migrate(args)?;
+    let machine = files.iter().find(|(file, _)| *file == ConfigFile::Machine);
+    let archons = match machine {
+        Some((_, path)) => ArchonFiles::beside(path)?,
+        None => ArchonFiles::default(),
+    };
     let texts = files.iter().map(|(_, path)| read(path)).collect::<Result<Vec<String>>>()?;
     let names: Vec<String> = files.iter().map(|(_, path)| path.display().to_string()).collect();
     let configs: Vec<ConfigText<'_>> = files
@@ -42,7 +48,7 @@ pub(super) fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
         .zip(&names)
         .map(|(((file, _), text), name)| ConfigText { file: *file, name, text })
         .collect();
-    let migrations = match migrate(&configs, &missing) {
+    let migrations = match migrate(&configs, &missing, &archons) {
         Ok(migrations) => migrations,
         Err(err) => {
             writeln!(stdout, "Cannot migrate: {err}\nNothing was written.")?;

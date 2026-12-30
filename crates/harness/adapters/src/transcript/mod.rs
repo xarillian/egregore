@@ -1,5 +1,6 @@
 //! Supported coding-agent harness transcript normalization adapters and hook reply formatters.
 
+pub mod activity;
 pub mod antigravity;
 pub mod claude;
 pub mod pi;

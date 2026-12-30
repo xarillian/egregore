@@ -132,7 +132,7 @@ impl WorktreeDesks {
     /// one of them.
     fn open_pull_requests(&self, archon: &str, repo: &str, branch: &str) -> Result<ArchonPullRequests> {
         let machine = self.machine.current();
-        let limit = configured(&machine, archon)?.open_pull_requests;
+        let configured = configured(&machine, archon)?;
         let mut worktrees = self.recorded()?;
         worktrees.retain(|worktree| worktree.archon == archon);
         let asked = RepoId::parse(repo)?;
@@ -156,7 +156,12 @@ impl WorktreeDesks {
                     .map(|pull_request| format!("{repo}#{}", pull_request.number)),
             );
         }
-        Ok(ArchonPullRequests { archon: archon.to_owned(), limit, open })
+        Ok(ArchonPullRequests {
+            archon: archon.to_owned(),
+            place: configured.place(""),
+            limit: configured.open_pull_requests,
+            open,
+        })
     }
 }
 
@@ -165,7 +170,7 @@ fn configured<'a>(machine: &'a DaemonConfig, archon: &str) -> Result<&'a ArchonC
         .archons
         .iter()
         .find(|configured| configured.name == archon)
-        .ok_or_else(|| Error::Config(format!("the machine config has no [archons.{archon}] table any more")))
+        .ok_or_else(|| Error::Config(format!("the config has no archon `{archon}` any more")))
 }
 
 /// Returns the project `repo` when `archon` may change it.
@@ -176,8 +181,9 @@ fn allowed_project<'a>(machine: &'a DaemonConfig, archon: &'a ArchonConfig, repo
             allowed => format!("It may change {}", allowed.join(", ")),
         };
         Error::Validation(format!(
-            "archon `{}` may not change `{repo}`. {allowed}, as `implement_in` in [archons.{}] says",
-            archon.name, archon.name
+            "archon `{}` may not change `{repo}`. {allowed}, as `implement_in` in {} says",
+            archon.name,
+            archon.place("")
         ))
     })
 }
@@ -218,9 +224,10 @@ impl worktree_desk::Server for WorktreeDeskServer {
         let p = params.get()?;
         let (repo, branch) = (p.get_repo()?.to_string()?, p.get_branch()?.to_string()?);
         let asked = self.answer(move |desks, archon| desks.open_pull_requests(archon, &repo, &branch)).await?;
-        let ArchonPullRequests { archon, limit, open } = asked;
+        let ArchonPullRequests { archon, place, limit, open } = asked;
         let mut answer = results.get();
         answer.set_archon(archon);
+        answer.set_place(place);
         answer.set_limit(limit);
         answer.set_open(open.as_slice())
     }
@@ -230,6 +237,8 @@ impl worktree_desk::Server for WorktreeDeskServer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ArchonPullRequests {
     pub(crate) archon: String,
+    /// The table or file that sets `limit`.
+    pub(crate) place: String,
     pub(crate) limit: u32,
     /// Each as `owner/repo#number`.
     pub(crate) open: Vec<String>,
@@ -242,13 +251,12 @@ impl ArchonPullRequests {
     ///
     /// Returns [`Error::Validation`] naming the limit, the setting, and each open pull request.
     pub(crate) fn require_room(&self) -> Result<()> {
-        let Self { archon, limit, open } = self;
+        let Self { archon, place, limit, open } = self;
         if u32::try_from(open.len()).is_ok_and(|count| count < *limit) {
             return Ok(());
         }
         Err(Error::Validation(format!(
-            "archon `{archon}` has {} pull requests open, and `open_pull_requests` in [archons.{archon}] allows {limit}: \
-             {}. You can still push to them. Open the next one after one of them is merged or closed",
+            "archon `{archon}` has {} pull requests open, and `open_pull_requests` in {place} allows {limit}: {}. You can still push to them. Open the next one after one of them is merged or closed",
             open.len(),
             open.join(", ")
         )))
@@ -308,7 +316,12 @@ async fn open_pull_requests(
     for pull_request in answer.get_open()? {
         open.push(pull_request?.to_string()?);
     }
-    Ok(Some(ArchonPullRequests { archon: answer.get_archon()?.to_string()?, limit: answer.get_limit(), open }))
+    Ok(Some(ArchonPullRequests {
+        archon: answer.get_archon()?.to_string()?,
+        place: answer.get_place()?.to_string()?,
+        limit: answer.get_limit(),
+        open,
+    }))
 }
 
 #[cfg(test)]

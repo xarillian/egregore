@@ -2,8 +2,9 @@
 
 use egregore_contracts::error::Result;
 use egregore_contracts::is_aeon_name;
-use egregore_divining_domain::AuthorRole;
+use egregore_divining_domain::{AuthorRole, ParentKind, ParentRef};
 use rusqlite::Row;
+use rusqlite::types::Type;
 
 use crate::{DbResult as _, DiviningStore};
 
@@ -30,7 +31,7 @@ pub struct GivenAnswer {
     /// The issue of the spec or the question in its display form, such as `#42` or `OPS-7`.
     pub issue: Option<String>,
     /// What the thread is about, such as `acme/app#7`, which may be a pull request.
-    pub parent_ref: Option<String>,
+    pub parent_ref: Option<ParentRef>,
     pub asked_at: u64,
     pub answered_at: u64,
 }
@@ -64,7 +65,7 @@ impl DiviningStore {
         let sql = "SELECT v.actor_role, v.verdict,
                           COALESCE(q.repo, IIF(a.kind = 'spec_draft', a.payload_json ->> 'repo', NULL)),
                           COALESCE(q.issue, IIF(a.kind = 'spec_draft', a.payload_json ->> 'issue', NULL)),
-                          t.parent_ref, COALESCE(m.created_at, t.created_at), v.resolved_at
+                          t.parent_ref, COALESCE(m.created_at, t.created_at), v.resolved_at, t.parent_kind
                    FROM attachment_verdicts v
                    JOIN attachments a ON a.id = v.attachment_id
                    JOIN threads t ON t.id = a.thread_id
@@ -76,7 +77,7 @@ impl DiviningStore {
                 answer: row.get(1)?,
                 repo: row.get(2)?,
                 issue: row.get(3)?,
-                parent_ref: row.get(4)?,
+                parent_ref: parent_ref(row.get(4)?, row.get::<_, Option<String>>(7)?.as_deref())?,
                 asked_at: row.get(5)?,
                 answered_at: row.get(6)?,
             })
@@ -110,10 +111,17 @@ impl DiviningStore {
     }
 }
 
+fn parent_ref(name: Option<String>, kind: Option<&str>) -> rusqlite::Result<Option<ParentRef>> {
+    let kind = kind.map(ParentKind::parse).transpose();
+    let kind = kind.map_err(|err| rusqlite::Error::FromSqlConversionFailure(7, Type::Text, Box::new(err)))?;
+    Ok(name.map(|name| ParentRef { name, kind }))
+}
+
 #[cfg(test)]
 mod tests {
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewQuestion, NewThread, NewVerdict, Urgency, VerdictKind,
+        AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewQuestion, NewThread, NewVerdict, ParentRef, Urgency,
+        VerdictKind,
     };
 
     use super::GivenAnswer;
@@ -144,7 +152,7 @@ mod tests {
             title: "Which format?".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
-            parent_ref: Some(raised.id.clone()),
+            parent_ref: Some(ParentRef::of_unknown_kind(raised.id.clone())),
             attachments: Vec::new(),
             created_at: 120,
         };
@@ -182,7 +190,7 @@ mod tests {
             title: "Which format?".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
-            parent_ref: Some(raised.id.clone()),
+            parent_ref: Some(ParentRef::of_unknown_kind(raised.id.clone())),
             attachments: vec![NewAttachment { id: None, payload: poll }],
             created_at: 120,
         };
@@ -209,7 +217,10 @@ mod tests {
         };
         assert_eq!(
             answers,
-            [answer("operator", "choice", Some(raised.id), 120, 240), answer("aeon", "answered", None, 100, 160)]
+            [
+                answer("operator", "choice", Some(ParentRef::of_unknown_kind(raised.id)), 120, 240),
+                answer("aeon", "answered", None, 100, 160)
+            ]
         );
     }
 }

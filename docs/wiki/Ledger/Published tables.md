@@ -57,7 +57,7 @@ Queries wait for each other in a queue of their own, with a connection of their 
 - **Issues:** the daemon stores each issue that the tracker reports as updated. Its first pass after the upgrade reads all of them, and so does the first one after the tracker, team, or Linear project of a project changes. A deleted or moved issue keeps its last state. An issue updated during a read of several pages can be missed until its next update.
 - **Pull requests:** one that opened and merged between two observations is missing. Older rows have no `opened`, and the oldest have no `title` or `merged` either.
 - **Issue triage:** the ledger holds the number alone, also for Linear. The verdict names no issue when no recorded issue has that number, or when several Linear issues do.
-- **Answers:** a thread that is about no recorded issue or pull request has no issue. A thread that names no repository is in `other`. On GitLab, a merge request and an issue can have the same number, and the merge request is taken.
+- **Answers:** a thread that is about no recorded issue or pull request has no issue. A thread that names no repository is in `other`. On GitLab, a merge request and an issue can have the same number. The merge request is taken when the thread does not say which of the two it is about.
 - **Runs:** `ended` is empty for the outcome `unknown`, because nobody saw the end of that run. A run with the outcome `gone` ends when its process finished, or at the time of the pass that found its terminal gone when that is unknown.
 - **Step changes:** the first row of an issue begins when egregore first saw it. The last one ends when the issue closes.
 

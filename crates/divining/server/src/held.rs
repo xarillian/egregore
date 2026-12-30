@@ -378,7 +378,7 @@ mod tests {
     async fn an_answer_the_store_failed_to_apply_is_applied_after_another_undo_time() {
         LocalSet::new()
             .run_until(async {
-                // Setup: a trigger that fails the write.
+                // Setup: a trigger that fails the board write of a waiting answer, but not the check in `hold`.
                 let dir = temp_socket_dir("held-retry");
                 std::fs::create_dir_all(&dir).expect("dir");
                 let path = dir.join("egregore.db");
@@ -387,7 +387,8 @@ mod tests {
                 let database = rusqlite::Connection::open(&path).expect("database");
                 database
                     .execute_batch(
-                        "CREATE TRIGGER fail_apply BEFORE DELETE ON held_answers
+                        "CREATE TRIGGER fail_apply BEFORE INSERT ON thread_events
+                         WHEN EXISTS (SELECT 1 FROM held_answers WHERE state = 'waiting')
                          BEGIN SELECT RAISE(ABORT, 'disk full'); END",
                     )
                     .expect("trigger");

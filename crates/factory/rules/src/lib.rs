@@ -16,7 +16,7 @@ pub mod text;
 pub mod triage;
 
 pub use egregore_config::{
-    aeon, compose, config, decision, environment, labels, migration, notify, persistent, pickup, prompts, roles,
-    schema, secrets, share, stage, strata, template, templates,
+    MachineText, aeon, archon_checks, archon_files, compose, config, decision, environment, labels, migration, notify,
+    persistent, pickup, project_archons, prompts, roles, schema, secrets, share, stage, strata, template, templates,
 };
 pub use egregore_contracts::{BETTERLEAKS_MISSING, error, fingerprint, git as diff, guardrails, model_attribution};
