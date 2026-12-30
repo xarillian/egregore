@@ -259,10 +259,9 @@ impl HerdrAdapter {
             return Ok(self.not_resumed(&spec.name, NotResumedCause::StartTimeout, &why));
         }
         drop(self.kill_and_remove(&spec.name));
-        Err(Error::Config(format!(
-            "terminal {} did not enter `working` within {timeout:?}, and was last `{last_seen}`",
-            spec.name
-        )))
+        let reason =
+            format!("terminal {} did not enter `working` within {timeout:?}, and was last `{last_seen}`", spec.name);
+        Ok(LaunchOutcome::NotStarted { reason })
     }
 
     /// Returns that the session in terminal `name` was not resumed because of `why`, with the last line that it shows.

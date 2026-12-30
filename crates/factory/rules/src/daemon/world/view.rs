@@ -189,6 +189,8 @@ pub struct PassOverlay {
     pub asked_stalls: BTreeMap<u64, String>,
     /// Harnesses that could not resume a session in this pass.
     pub harnesses_not_resuming: BTreeSet<String>,
+    /// Harnesses on which a new agent did not start in time in this pass.
+    pub harnesses_not_starting: BTreeSet<String>,
     /// Runs whose session this pass gave up.
     pub lost_sessions: BTreeSet<u64>,
 }
@@ -366,6 +368,11 @@ impl PassOverlay {
     /// Records that `harness` could not resume a session in this pass.
     pub fn fail_resume(&mut self, harness: &str) {
         self.harnesses_not_resuming.insert(harness.to_owned());
+    }
+
+    /// Records that a new agent on `harness` did not start in time in this pass.
+    pub fn fail_start(&mut self, harness: &str) {
+        self.harnesses_not_starting.insert(harness.to_owned());
     }
 
     /// Records that this pass gave up the session of `run`.
