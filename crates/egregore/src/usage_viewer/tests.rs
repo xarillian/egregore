@@ -61,6 +61,22 @@ fn a_harness_is_listed_when_a_role_or_an_archon_runs_on_it_or_when_it_was_used_a
 }
 
 #[test]
+fn a_harness_that_is_turned_off_is_listed_only_when_it_was_used_whatever_slots_a_role_has_on_it() {
+    // Setup
+    let config = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
+                  [harnesses.pi]\ndaytime_slots = 0\nnighttime_slots = 0\n\
+                  [[role_slots]]\nrole = \"spec\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
+    // Execute
+    let unused = ids(&sources(config, &[]));
+    let used = ids(&sources(config, &[("pi", "spec", 4)]));
+
+    // Assert
+    assert_eq!(unused, ["claude"]);
+    assert_eq!(used, ["claude", "pi"]);
+}
+
+#[test]
 fn configured_roles_that_wrote_nothing_come_first_and_the_rest_keep_the_order_of_their_amounts() {
     // Setup
     let config = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n[archons.herald]\n[archons.smith]\n";

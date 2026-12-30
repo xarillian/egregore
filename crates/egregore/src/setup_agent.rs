@@ -8,8 +8,8 @@ use std::time::Duration;
 use egregore_contracts::declared_env::DeclaredEnvironment;
 use egregore_contracts::git::git_in;
 use egregore_contracts::{EnvironmentBundle, HookProfile, SubagentAccess};
+use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::roles::Role;
-use egregore_factory_rules::daemon::{DaemonConfig, HarnessPoolEntry};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::roles::PoolEntry;
 use egregore_factory_rules::secrets::Secret;
@@ -130,10 +130,7 @@ pub(crate) fn no_harness() -> Error {
 /// Returns the reason of the last model that failed, and [`Error::Config`] when no harness is set up, when `root` holds
 /// the home directory, or when no model answers within [`PROPOSAL_LIMIT`].
 pub(crate) fn ask_setup_agent(config: &DaemonConfig, root: &Path, questions: &str) -> Result<String> {
-    // A harness without slots by day and by night is turned off, whatever slots the role has on it.
-    let is_on = |entry: &PoolEntry| {
-        entry.has_slots() && config.harness(&entry.harness).is_some_and(HarnessPoolEntry::has_slots)
-    };
+    let is_on = |entry: &PoolEntry| entry.has_slots() && config.may_start_agents_on(&entry.harness);
     let pool: Vec<PoolEntry> = config.role_pool(&Role::Spec).into_iter().filter(is_on).collect();
     let host = SandboxHost::for_machine()?;
     if host.home.starts_with(root) {
