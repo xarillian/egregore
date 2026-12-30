@@ -52,7 +52,11 @@ fn changes(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<serde_json::Value> {
         .iter()
         .filter_map(|asked| match asked.split_once(' ')? {
             ("hold", action) => Some(serde_json::from_str(action).unwrap()),
-            ("undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "remove_reminder" | "engage", _) => Some(serde_json::json!(asked)),
+            (
+                "undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "remove_reminder" | "engage"
+                | "react_to_work" | "undo_work_reaction" | "remove_work_reaction",
+                _,
+            ) => Some(serde_json::json!(asked)),
             _ => None,
         })
         .collect()
@@ -184,11 +188,13 @@ fn mod_change_refused(cx: &mut gpui::TestAppContext) {
             ["answer", "att-1", { "verdict": "maybe" }],
             ["setDaemon", "running"],
             ["undo", "daemon-9"],
+            ["undo", "work-9"],
+            ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "upvote"],
         ]),
     );
 
     let errors: Vec<String> =
-        acted(cx, 6).iter().map(|acted| acted["error"].as_str().unwrap().to_owned()).collect();
+        acted(cx, 8).iter().map(|acted| acted["error"].as_str().unwrap().to_owned()).collect();
 
     assert!(errors[0].ends_with("no thread thr-9") && !errors[0].contains("Validation"), "{errors:?}");
     assert!(errors[1].ends_with("This can no longer be undone."), "{errors:?}");
@@ -196,8 +202,10 @@ fn mod_change_refused(cx: &mut gpui::TestAppContext) {
     assert!(errors[3].contains("answer: unknown variant `maybe`"), "{errors:?}");
     assert!(errors[4].contains("give `polling`, `paused`, or `stopped`, not `running`"), "{errors:?}");
     assert!(errors[5].ends_with("This can no longer be undone."), "{errors:?}");
+    assert!(errors[6].ends_with("This can no longer be undone."), "{errors:?}");
+    assert!(errors[7].contains("give `pin` or `dismiss`, not `upvote`"), "{errors:?}");
     // Only what was well formed reached the daemon.
-    assert_eq!(changes(&daemon).len(), 3);
+    assert_eq!(changes(&daemon).len(), 4);
 }
 
 #[test]
@@ -271,10 +279,13 @@ fn mod_changes_no_daemon(cx: &mut gpui::TestAppContext) {
             ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
             ["setDaemon", "paused"],
             ["undo", "daemon-1"],
+            ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "pin"],
+            ["removeWorkReaction", "issue:acme/app#4", "pin"],
+            ["undo", "work-1"],
         ]),
     );
 
-    let acted = acted(cx, 11);
+    let acted = acted(cx, 14);
     let waiting = until(cx, "waiting", "/error", json!(NOT_RUNNING));
 
     for acted in &acted {
@@ -305,8 +316,10 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
         ["removeReminder", "thr-1"],
         ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
         ["setDaemon", "stopped"],
+        ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "pin"],
+        ["removeWorkReaction", "issue:acme/app#4", "pin"],
     ] }));
-    let acted = acted(cx, 6);
+    let acted = acted(cx, 8);
 
     let away = "This space is on far, and the daemon can only be reached there.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
@@ -672,9 +685,12 @@ fn check_change_rejected(cx: &mut gpui::TestAppContext) {
             ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
             ["setDaemon", "paused"],
             ["undo", "daemon-1"],
+            ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "pin"],
+            ["removeWorkReaction", "issue:acme/app#4", "pin"],
+            ["undo", "work-1"],
         ]),
     );
-    let acted = acted(cx, 11);
+    let acted = acted(cx, 14);
 
     // Assert
     for acted in &acted {
