@@ -1,6 +1,6 @@
 //! The bar that takes back the last change of a key.
 use super::{
-    widgets::{named, page_text, words as text},
+    widgets::{named, page_text, reachable, words as text},
     words,
 };
 use crate::settings::{color, z};
@@ -30,8 +30,7 @@ impl UndoBar {
 
 impl Render for UndoBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let undo = named("key-undo")
-            .role(Role::Button)
+        let undo = reachable(named("key-undo"))
             .flex_none()
             .cursor_pointer()
             .px(z(10.0))

@@ -45,13 +45,18 @@ pub(super) fn words(text: impl Into<SharedString>) -> Div {
     div().debug_selector(move || drawn.to_string()).child(text)
 }
 
+/// Has Tab reach `element`, which shows the keyboard as the buttons of the Config page do.
+pub(super) fn reachable(element: Stateful<Div>) -> Stateful<Div> {
+    element.role(Role::Button).tab_index(0).focus_visible(|style| style.bg(color("ring")))
+}
+
 pub(super) fn button(
     id: impl Into<SharedString>,
     text: &'static str,
     look: Look,
     pressable: Pressable,
 ) -> Stateful<Div> {
-    let button = named(id).role(Role::Button).flex_none().px(z(10.0)).py(z(5.0)).child(text);
+    let button = reachable(named(id)).flex_none().flex().items_center().px(z(10.0)).py(z(5.0)).child(text);
     let button = match look {
         Look::Main => button.bg(color("solid")).text_color(color("solid_foreground")).font_weight(FontWeight::SEMIBOLD),
         Look::Plain => button.bg(color("raised")),
