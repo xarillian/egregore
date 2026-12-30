@@ -5,11 +5,13 @@ use std::path::Path;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, params};
 
+use egregore_contracts::work::MergedPullRequest;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{Change, IssueId, RepoId};
 
 use super::DbResult as _;
 use super::state::{PULL_REQUEST_SUBJECT_PREFIX, read_changes, stored_issue};
+use super::{pr_number_from_sql, sql_to_epoch};
 
 /// The rows a statement returned, as text. A `NULL` is empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +70,32 @@ impl StateReader {
         Ok(changes)
     }
 
+    /// Returns the `newest` pull requests that merged, in every repository, the newest merge first. Leaves out those that
+    /// an earlier release recorded, which stored no title, link, or merge time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] when the pull requests cannot be read.
+    pub fn merged_pull_requests(&self, newest: u32) -> Result<Vec<MergedPullRequest>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT repo, number, title, url, CAST(strftime('%s', merged_at) AS INTEGER) FROM pull_requests
+                 WHERE state = 'merged' AND merged_at IS NOT NULL
+                 ORDER BY merged_at DESC, repo, number DESC LIMIT ?1",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map([newest], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)?)))
+            .db()?;
+        rows.map(|row| {
+            let (project, number, title, url, merged_at) = row.db()?;
+            let (number, merged_at) = (pr_number_from_sql(number)?, sql_to_epoch(merged_at)?);
+            Ok(MergedPullRequest { project, number, title, url, merged_at })
+        })
+        .collect()
+    }
+
     /// Runs `sql` and returns every row.
     ///
     /// # Errors
@@ -103,9 +131,11 @@ fn cell(value: ValueRef<'_>) -> String {
 mod tests {
     use std::path::PathBuf;
 
+    use egregore_contracts::work::MergedPullRequest;
     use egregore_factory_rules::daemon::work_state::WaitsOn;
     use egregore_factory_rules::ports::{
-        Change, ChangeEntry, IssueId, PullRequestObservation, RepoId, StateStore as _, WaitObservation,
+        Change, ChangeEntry, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId,
+        StateStore as _, WaitObservation,
     };
 
     use super::{StateReader, Table};
@@ -192,6 +222,79 @@ mod tests {
         // Assert
         let subjects: Vec<_> = history.iter().map(|change| change.entry.subject.as_str()).collect();
         assert_eq!(subjects, ["PR 12"]);
+    }
+
+    fn see(ledger: &SqliteLedger, project: &str, numbers: &[u64]) {
+        let open: Vec<_> = numbers
+            .iter()
+            .map(|number| PullRequestObservation {
+                number: *number,
+                issue: None,
+                head_sha: "abc".to_owned(),
+                ci: "passed".to_owned(),
+                ci_run: None,
+                review: None,
+            })
+            .collect();
+        ledger.observe_pull_requests(&RepoId::parse(project).expect("repo"), &open, &[], 10).expect("open");
+    }
+
+    fn end(ledger: &SqliteLedger, project: &str, number: u64, (ending, ended_at): (PullRequestEnding, u64)) {
+        let (title, url) = (format!("Title of {number}"), format!("https://github.com/{project}/pull/{number}"));
+        let ended = ClosedObservation { number, ending, title, url, ended_at };
+        ledger.observe_pull_requests(&RepoId::parse(project).expect("repo"), &[], &[ended], 900).expect("closed");
+    }
+
+    #[test]
+    fn a_merged_pull_request_keeps_its_title_link_and_merge_time_and_a_closed_one_is_not_listed() {
+        // Setup
+        let path = database("merged");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        see(&ledger, "acme/app", &[7, 8, 9]);
+        see(&ledger, "acme/web", &[7]);
+        end(&ledger, "acme/app", 7, (PullRequestEnding::Merged, 100));
+        end(&ledger, "acme/app", 8, (PullRequestEnding::Closed, 400));
+        end(&ledger, "acme/web", 7, (PullRequestEnding::Merged, 300));
+        let reader = StateReader::open(&path).expect("reader");
+
+        // Execute
+        let (all, newest) = (reader.merged_pull_requests(10), reader.merged_pull_requests(1));
+
+        // Assert
+        let merged = |project: &str, merged_at| MergedPullRequest {
+            project: project.to_owned(),
+            number: 7,
+            title: "Title of 7".to_owned(),
+            url: format!("https://github.com/{project}/pull/7"),
+            merged_at,
+        };
+        assert_eq!(all.expect("merged"), [merged("acme/web", 300), merged("acme/app", 100)]);
+        assert_eq!(newest.expect("newest"), [merged("acme/web", 300)]);
+    }
+
+    #[test]
+    fn a_ledger_from_before_the_titles_opens_and_lists_no_older_merge() {
+        // Setup
+        let path = database("untitled");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        see(&ledger, "acme/app", &[7, 8]);
+        end(&ledger, "acme/app", 7, (PullRequestEnding::Merged, 100));
+        drop(ledger);
+        rusqlite::Connection::open(&path)
+            .expect("database")
+            .execute_batch(
+                "ALTER TABLE pull_requests DROP COLUMN title; ALTER TABLE pull_requests DROP COLUMN url;
+                 ALTER TABLE pull_requests DROP COLUMN merged_at;",
+            )
+            .expect("earlier ledger");
+
+        // Execute
+        let upgraded = SqliteLedger::open(&path).expect("upgrade");
+        end(&upgraded, "acme/app", 8, (PullRequestEnding::Merged, 200));
+        let merged = StateReader::open(&path).expect("reader").merged_pull_requests(10).expect("merged");
+
+        // Assert
+        assert_eq!(merged.iter().map(|merged| merged.number).collect::<Vec<_>>(), [8]);
     }
 
     #[test]

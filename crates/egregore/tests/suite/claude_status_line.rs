@@ -84,7 +84,7 @@ fn a_status_line_reports_its_limits_and_draws_the_users_own_line() {
     let socket = dir.join("ldthmrgp.sock");
     let (reports, reported) = mpsc::channel();
     let desks =
-        move || AgentDesks { issue: None, usage: Some(capnp_rpc::new_client(RecordingDesk(reports))), worktree: None };
+        move || AgentDesks { usage: Some(capnp_rpc::new_client(RecordingDesk(reports))), ..AgentDesks::default() };
     let (stop, join) =
         serve_agent_with_desks(&dir.join("egregore.db"), &socket, "ldthmrgp", desks).expect("agent socket");
 

@@ -152,8 +152,7 @@ impl CountedProject {
         let socket = self.home.join("board.sock");
         let desks = move || AgentDesks {
             issue: Some(capnp_rpc::new_client(StopDesk { asked_from, questions: Cell::new(0) })),
-            usage: None,
-            worktree: None,
+            ..AgentDesks::default()
         };
         let (stop, served) = serve_agent_with_desks(&self.home.join("board.db"), &socket, "servitor", desks)?;
         let mut command = isolated::egregore(&self.home);

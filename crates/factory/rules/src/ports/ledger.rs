@@ -143,6 +143,8 @@ pub struct SnagInput {
     pub model: String,
     pub summary: String,
     pub hypothesis: Option<String>,
+    /// The agent whose socket the snag came through. `None` for a snag recorded without the daemon.
+    pub reporter: Option<String>,
 }
 
 /// Persisted snag row deduplicated by fingerprint in SQLite.
@@ -154,6 +156,8 @@ pub struct SnagRecord {
     pub model: String,
     pub summary: String,
     pub hypothesis: Option<String>,
+    /// The agent whose socket the snag came through. `None` for a snag recorded without the daemon.
+    pub reporter: Option<String>,
     pub occurrences: u64,
     pub github_issue_number: Option<u64>,
     pub updated_at: String,

@@ -256,6 +256,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             let closed = (scene.pull_request == Listing::ClosedUnmerged).then(|| {
                 serde_json::json!({
                     "number": 74,
+                    "title": "Add the flag",
                     "head": { "ref": "feature/flag" },
                     "base": { "ref": "main" },
                     "labels": [],
@@ -351,6 +352,7 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             let closed = (scene.pull_request == Listing::ClosedUnmerged).then(|| {
                 serde_json::json!({
                     "iid": 74,
+                    "title": "Add the flag",
                     "state": "closed",
                     "source_branch": "feature/flag",
                     "source_project_id": 1,

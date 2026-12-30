@@ -6,8 +6,9 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKin
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, Approval, ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState,
-    IssueId, IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, StackedBase, StateStore as _,
-    StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo, TriageVerdict, TriageVerdictRecord,
+    IssueId, IssueReadiness, LedgerStore, OverrideRecord, RepoId, Resolution, RunWork, SnagInput, SnagKind,
+    StackedBase, StateStore as _, StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use rusqlite::Connection;
@@ -673,4 +674,46 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).expect("rows").map(|r| r.expect("row")).collect();
     assert_eq!(stored.len(), labels.len());
     assert!(stored.iter().all(|(kind, subject)| kind == subject), "{stored:?}");
+}
+
+fn path_snag(reporter: Option<&str>) -> SnagInput {
+    SnagInput {
+        kind: SnagKind::Repair,
+        repo: "acme/app".to_owned(),
+        model: "opus".to_owned(),
+        summary: "node is missing from PATH".to_owned(),
+        hypothesis: None,
+        reporter: reporter.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_snag_repeated_without_a_reporter_keeps_the_earlier_one() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    // Execute
+    let reporters = [None, Some("ldthmrgp"), None, Some("herald")]
+        .map(|reporter| ledger.upsert_snag("f1", &path_snag(reporter)).expect("snag").reporter);
+
+    // Assert
+    assert_eq!(reporters.each_ref().map(Option::as_deref), [None, Some("ldthmrgp"), Some("ldthmrgp"), Some("herald")]);
+}
+
+#[test]
+fn snags_stored_before_the_reporter_column_existed_still_load() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger.conn.execute_batch("ALTER TABLE snags DROP COLUMN reporter").expect("old table");
+    let old =
+        "INSERT INTO snags (fingerprint, kind, repo, model, summary) VALUES ('f1', 'repair', 'acme/app', 'opus', 's')";
+    ledger.conn.execute(old, []).expect("old snag");
+
+    // Execute
+    init_schema(&ledger.conn).expect("migrate");
+    let snags = ledger.list_recent_snags(5).expect("snags");
+
+    // Assert
+    assert_eq!(snags.len(), 1);
+    assert_eq!((snags[0].summary.as_str(), snags[0].reporter.as_deref()), ("s", None));
 }

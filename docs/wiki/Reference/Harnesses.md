@@ -35,7 +35,7 @@ The [[Desktop window#Sidebar|sidebar]] shows how much of each harness's allowanc
 | Claude Code in a terminal | `rate_limits` in the input of the status line command, which is `egregore hook claude-status-line` (see [[hook]]) | After each response. The first response of a session brings the first reading |
 | Claude Code as an archon | `rate_limit_info.unifiedWindows` in the `rate_limit_event` of the event stream, because `claude -p` runs no status line command | At the end of each turn |
 | Antigravity | `agy usage --json` | Every 5 minutes, while a role runs on Antigravity or it was used in the last 7 days |
-| Codex | `account/rateLimits/read` on `codex app-server`, by its documentation | Not read yet, because Egregore starts no agent on Codex. #642 adds the harness |
+| Codex | `account/rateLimits/read` on `codex app-server`, which answers without a turn. See [[Codex]] | Not read yet, because Egregore starts no agent on Codex. #642 adds the harness |
 | pi | None found | Never. The sidebar shows pi's tokens and no limit |
 
 - Claude Code reports a 5-hour, a weekly, and a spending limit. An archon's stream has only the first two. Only a Claude subscription or a gateway has limits, so an account that pays through an API key shows none.
@@ -113,6 +113,7 @@ Each program documents itself. Egregore only starts it and sends it messages thr
 ## See also
 
 - [[Agent environments]]
+- [[Codex]]
 - [[Herdr]]
 - [[Harness slots]]
 - [[Local coding model]]

@@ -8,7 +8,7 @@ use capnp::capability::Rc;
 use egregore_contracts::common_capnp::thread_id;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::factory_capnp::{issue_desk, usage_desk, worktree_desk};
+use egregore_contracts::factory_capnp::{issue_desk, snag_desk, usage_desk, worktree_desk};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::wire::{
@@ -164,6 +164,8 @@ pub struct AgentDesks {
     pub usage: Option<usage_desk::Client>,
     /// Makes the worktrees of an archon.
     pub worktree: Option<worktree_desk::Client>,
+    /// Records and files the snags of the agent.
+    pub snag: Option<snag_desk::Client>,
 }
 
 impl fmt::Debug for AgentDesks {
@@ -172,6 +174,7 @@ impl fmt::Debug for AgentDesks {
             .field("issue", &self.issue.is_some())
             .field("usage", &self.usage.is_some())
             .field("worktree", &self.worktree.is_some())
+            .field("snag", &self.snag.is_some())
             .finish()
     }
 }
@@ -186,6 +189,18 @@ pub struct BoardIdentity {
 }
 
 impl BoardIdentity {
+    /// Returns the name that the agent posts under.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns whether the daemon launched the agent for one piece of work.
+    #[must_use]
+    pub fn is_servitor(&self) -> bool {
+        self.role == AuthorRole::Servitor
+    }
+
     /// Returns a servitor's identity, which can ask for approvals, question the aeon, and see only what it started. Its
     /// spec goes through `IssueDesk`, which checks the issue it was launched for.
     #[must_use]
@@ -320,6 +335,15 @@ impl dc::divining_service::Server for AgentServiceServer {
             capnp::Error::failed("only an archon with an [archons.<name>] table can use WorktreeDesk".to_owned())
         })?;
         results.get().set_desk(desk);
+        Ok(())
+    }
+
+    async fn snag_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::SnagDeskParams,
+        mut results: dc::divining_service::SnagDeskResults,
+    ) -> capnp::Result<()> {
+        results.get().set_desk(self.desks.snag.clone().ok_or_else(|| Self::refuse("SnagDesk"))?);
         Ok(())
     }
 }
@@ -971,6 +995,17 @@ impl dc::feed_viewer::Server for FeedViewerServer {
                 p.get_created_at(),
             )
             .await?;
+        Ok(())
+    }
+
+    async fn remove_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveReactionParams,
+        _results: dc::feed_viewer::RemoveReactionResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let thread_id = read_thread_id(p.get_thread_id()?)?;
+        self.handle.remove_reaction(thread_id, from_capnp_reaction_kind(p.get_kind()?)).await?;
         Ok(())
     }
 

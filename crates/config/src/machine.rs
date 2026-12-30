@@ -427,6 +427,27 @@ impl DaemonConfig {
         self.harnesses.iter().find(|pool| pool.name == harness).map_or(DEFAULT_STALL_MINUTES, |pool| pool.stall_minutes)
     }
 
+    /// Returns the project whose `owner/repo` is `name`, in any ASCII case.
+    #[must_use]
+    pub fn project(&self, name: &str) -> Option<&ProjectEntry> {
+        self.projects.iter().find(|project| project.repo.eq_ignore_ascii_case(name))
+    }
+
+    /// Returns the project that [`Self::project`] finds, or an error that lists the known projects.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if no project has this name.
+    pub fn known_project(&self, name: &str) -> Result<&ProjectEntry> {
+        self.project(name).ok_or_else(|| {
+            if self.projects.is_empty() {
+                return Error::Config(format!("unknown project `{name}`; the machine config lists no projects"));
+            }
+            let known: Vec<&str> = self.projects.iter().map(|project| project.repo.as_str()).collect();
+            Error::Config(format!("unknown project `{name}`; known projects: {}", known.join(", ")))
+        })
+    }
+
     /// Returns the default XDG config path (`~/.config/egregore/config.toml`).
     ///
     /// # Errors
@@ -515,5 +536,31 @@ mod tests {
         let expected =
             [Some(KeepAwake::Computer), Some(KeepAwake::Off), Some(KeepAwake::Computer), Some(KeepAwake::Screen), None];
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn a_project_is_found_by_its_name_in_any_case() {
+        // Setup
+        let config = DaemonConfig::parse("[projects.\"acme/app\"]\npath = \"/app\"\n").expect("config");
+
+        // Execute
+        let found = ["acme/app", "Acme/APP", "acme/ap"].map(|name| config.project(name).map(|entry| &*entry.repo));
+
+        // Assert
+        assert_eq!(found, [Some("acme/app"), Some("acme/app"), None]);
+    }
+
+    #[test]
+    fn an_unknown_project_fails_and_lists_every_known_one() {
+        // Setup
+        let two = "[projects.\"acme/app\"]\npath = \"/app\"\n[projects.\"acme/site\"]\npath = \"/site\"\n";
+        let configs = [two, ""].map(|toml| DaemonConfig::parse(toml).expect("config"));
+
+        // Execute
+        let refused = configs.each_ref().map(|config| config.known_project("app").expect_err("unknown").to_string());
+
+        // Assert
+        assert!(refused[0].ends_with("unknown project `app`; known projects: acme/app, acme/site"), "{}", refused[0]);
+        assert!(refused[1].ends_with("unknown project `app`; the machine config lists no projects"), "{}", refused[1]);
     }
 }

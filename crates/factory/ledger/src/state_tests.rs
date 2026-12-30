@@ -222,12 +222,17 @@ fn a_new_status_message_is_stored_without_a_change() {
     assert_eq!(column(&ledger, "SELECT state_since FROM runs"), [Some("2026-12-22T20:00:00Z".to_owned())]);
 }
 
+fn ended(number: u64, ending: PullRequestEnding, ended_at: u64) -> ClosedObservation {
+    let (title, url) = (format!("Title of {number}"), format!("https://github.com/acme/app/pull/{number}"));
+    ClosedObservation { number, ending, title, url, ended_at }
+}
+
 #[test]
 fn a_pull_request_reports_its_opening_its_ci_and_its_merge_once_each() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let merged = ClosedObservation { number: 51, ending: PullRequestEnding::Merged };
-    let unknown = ClosedObservation { number: 9, ending: PullRequestEnding::Closed };
+    let merged = ended(51, PullRequestEnding::Merged, T0 + 170);
+    let unknown = ended(9, PullRequestEnding::Closed, T0 + 170);
 
     // Execute
     let see = |open: &[PullRequestObservation], closed: &[ClosedObservation], at| {
@@ -236,7 +241,7 @@ fn a_pull_request_reports_its_opening_its_ci_and_its_merge_once_each() {
     let opened = see(&[pull_request("a", "unfinished")], &[], T0);
     let same = see(&[pull_request("a", "unfinished")], &[], T0 + 60);
     let pushed = see(&[pull_request("b", "failed")], &[], T0 + 120);
-    let closed = see(&[], &[merged, unknown], T0 + 180);
+    let closed = see(&[], &[merged.clone(), unknown], T0 + 180);
     let closed_again = see(&[], &[merged], T0 + 240);
 
     // Assert

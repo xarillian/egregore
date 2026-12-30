@@ -1156,6 +1156,8 @@ fn a_merged_pull_request_ends_the_issue_unless_an_agent_still_works_under_its_fi
     let mut closed = Scene::claimed();
     closed.project.closed_prs = Observed::Fresh(vec![ClosedPullRequest {
         number: 50,
+        title: "Load the manifest".to_owned(),
+        url: String::new(),
         head_ref: BRANCH.to_owned(),
         base_ref: "main".to_owned(),
         labels: Vec::new(),
@@ -1454,6 +1456,8 @@ fn a_pull_request_closed_unmerged_or_stacked_on_a_merged_one_waits_for_a_resume(
     let mut closed = Scene::claimed().agent("implement", "working");
     closed.project.closed_prs = Observed::Fresh(vec![ClosedPullRequest {
         number: 50,
+        title: "Load the manifest".to_owned(),
+        url: String::new(),
         head_ref: BRANCH.to_owned(),
         base_ref: "main".to_owned(),
         labels: Vec::new(),
