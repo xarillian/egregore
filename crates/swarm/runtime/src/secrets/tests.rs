@@ -430,21 +430,23 @@ fn an_entry_that_a_password_manager_does_not_give_leaves_only_its_own_secret_uns
 
 #[test]
 fn a_bitwarden_that_no_longer_starts_ends_the_read_and_keeps_what_it_gave_before() {
-    // Setup
-    let dir = scratch("bw-gone");
-    let bw = script(&dir, "bw-once", "rm \"$0\"; echo pw\n");
-    let tools = SecretTools { bw, session: Some("s3".to_owned()), ..tools(&dir) };
-    let file = SecretsFile::parse("FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=bw://gitlab\nLINEAR_API_KEY=bw://linear")
-        .expect("parses");
-    let wanted = [Secret::ForgejoToken, Secret::GitLabToken, Secret::LinearApiKey];
+    for session in [Some("s3".to_owned()), None] {
+        // Setup
+        let dir = scratch("bw-gone");
+        let once = "case \"$1\" in unlock) echo s3 ;; get) rm \"$0\"; echo pw ;; esac\n";
+        let tools = SecretTools { bw: script(&dir, "bw-once", once), session: session.clone(), ..tools(&dir) };
+        let file =
+            SecretsFile::parse("FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=bw://gitlab\nLINEAR_API_KEY=bw://linear")
+                .expect("parses");
 
-    // Execute
-    let resolved = resolve_file(&file, &wanted, &tools, |_| panic!("the open session needs no unlock"));
+        // Execute
+        let resolved = resolve_all(&file, &tools);
 
-    // Assert
-    assert_eq!(resolved.values.get(Secret::ForgejoToken), Some("pw"));
-    let failures: Vec<_> = resolved.unread.iter().map(|unread| unread.secrets.as_slice()).collect();
-    assert_eq!(failures, [[Secret::GitLabToken, Secret::LinearApiKey]]);
+        // Assert
+        assert_eq!(resolved.values.get(Secret::ForgejoToken), Some("pw"), "{session:?}");
+        let failures: Vec<_> = resolved.unread.iter().map(|unread| unread.secrets.as_slice()).collect();
+        assert_eq!(failures, [[Secret::GitLabToken, Secret::LinearApiKey]], "{session:?}");
+    }
 }
 
 #[test]

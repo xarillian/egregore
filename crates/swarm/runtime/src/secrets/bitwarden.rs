@@ -40,10 +40,21 @@ pub(super) fn read_all_with(
     Ok(read_and_lock(bw, &session, items)?)
 }
 
+/// Reads the `items` and locks the vault again. When `bw` gave no value for some of them, a failed lock is told in the
+/// reason of each of these, so that the values it did give are kept.
+///
+/// # Errors
+///
+/// Returns why the lock failed when `bw` gave every value.
 fn read_and_lock(bw: &Path, session: &str, items: &[(Secret, &str)]) -> Result<ReadEntries> {
     let read = read_items(bw, session, items);
-    lock(bw, session)?;
-    Ok(read)
+    let Err(unlocked) = lock(bw, session) else { return Ok(read) };
+    if read.iter().all(|(_, value)| value.is_ok()) {
+        return Err(unlocked);
+    }
+    let unlocked = unlocked.into_reason();
+    let told = |err: Error| Error::Config(format!("{}. The vault stays unlocked: {unlocked}", err.into_reason()));
+    Ok(read.into_iter().map(|(secret, value)| (secret, value.map_err(told))).collect())
 }
 
 /// Reads each `(secret, item)` until `bw` itself fails, and gives the items from there on that reason. A `bw` that hangs
