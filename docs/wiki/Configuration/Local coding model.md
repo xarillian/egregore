@@ -50,7 +50,7 @@ Egregore refuses a config in which `model` has no provider or no id, `serve` is 
 
 ## Diagnose
 
-`egregore diagnose` adds a `strata` check for each entry. The check fails when the first word of `serve` is not on `PATH`. Otherwise it passes and reports what `/v1/models` serves and the host `MemAvailable` against `min_free_ram_gib`. When nothing listens and RAM is below the floor, the detail says that a launch would be refused. See [[sync, diagnose, brief, tally]].
+`egregore diagnose` adds a `strata` check for each entry. The check fails when the first word of `serve` is not on `PATH`. Otherwise it passes and reports what `/v1/models` serves and the host `MemAvailable` against `min_free_ram_gib`. When nothing listens and RAM is below the floor, the detail says that a launch would be refused. See [[sync, diagnose, tally]].
 
 ## See also
 
