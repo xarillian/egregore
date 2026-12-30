@@ -3,7 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 
 use egregore_test_support::temp_socket_dir;
 
@@ -39,14 +39,15 @@ impl ArchonHome {
 
     /// Runs `egregore` outside Herdr, with an `hc` that knows one terminal, that of the archon `acme__app__open`.
     fn egregore(&self, args: &[&str]) -> io::Result<Output> {
+        self.command(args)?.env_remove("HC_TERMINAL_ID").output()
+    }
+
+    fn command(&self, args: &[&str]) -> io::Result<Command> {
         let bin = self.0.join("bin");
         write_stand_in(&bin.join("hc"), FAKE_HC)?;
-        isolated::egregore(&self.0)
-            .args(args)
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env_remove("HC_TERMINAL_ID")
-            .current_dir(&self.0)
-            .output()
+        let mut command = isolated::egregore(&self.0);
+        command.args(args).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).current_dir(&self.0);
+        Ok(command)
     }
 }
 
@@ -110,6 +111,25 @@ fn attach_shows_the_terminal_that_an_archon_has_open_without_a_daemon() -> io::R
     // Assert
     assert!(attached.status.success(), "{}", String::from_utf8_lossy(&attached.stderr));
     assert_eq!(String::from_utf8_lossy(&attached.stdout), "hc attach t7\n");
+    Ok(())
+}
+
+#[test]
+fn attach_inside_herdr_focuses_the_terminal_once_the_window_lists_it() -> io::Result<()> {
+    // Setup
+    let home = ArchonHome::new()?;
+    home.write("app/.agents/archons/open.toml", "effort = \"low\"\n")?;
+    let window = r#"cd "$(dirname "$0")"
+[ -e asked ] || { touch asked; echo '{"error":"no such pane"}'; exit 1; }
+echo "$*" > focused"#;
+    write_stand_in(&home.0.join("bin/egregore-ui"), window)?;
+
+    // Execute
+    let attached = home.command(&["archon", "attach", "acme__app__open"])?.env("HC_TERMINAL_ID", "t1").output()?;
+
+    // Assert
+    assert!(attached.status.success(), "{}", String::from_utf8_lossy(&attached.stderr));
+    assert_eq!(fs::read_to_string(home.0.join("bin/focused"))?, "do pane.focus {\"terminal\":\"t7\"}\n");
     Ok(())
 }
 
