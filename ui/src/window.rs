@@ -7309,9 +7309,6 @@ impl Render for AppWindow {
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
-                if this.keys.read(cx).asks() {
-                    return;
-                }
                 #[cfg(any(target_os = "macos", test))]
                 if matches!(a.id(), "terminal.copy" | "terminal.paste")
                     && crate::macos::dispatch_edit(
@@ -7321,6 +7318,9 @@ impl Render for AppWindow {
                         cx,
                     )
                 {
+                    return;
+                }
+                if this.keys.read(cx).asks() {
                     return;
                 }
                 // Nothing selected: the copy chord goes to the program (#216).

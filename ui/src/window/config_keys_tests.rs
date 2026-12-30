@@ -9,7 +9,8 @@ struct KeysPage<'a> {
 
 fn key_row(name: &str, projects: &[&str], state: KeyState, source: Option<KeySource>) -> KeyRow {
     let needs = projects.iter().map(|project| KeyNeed { project: Some((*project).into()), loss: KeyLoss::Agents });
-    KeyRow { name: name.into(), needs: needs.collect(), state, source, overrides: Vec::new(), failure: None }
+    let (source, unread) = if state == KeyState::Locked { (None, source) } else { (source, None) };
+    KeyRow { name: name.into(), needs: needs.collect(), state, source, unread, overrides: Vec::new(), failure: None }
 }
 
 fn in_bitwarden() -> Option<KeySource> {
@@ -434,4 +435,29 @@ fn keys_unheard(cx: &mut gpui::TestAppContext) {
     assert!(before.contains('a'), "the probe hears keys: {before}");
     assert_eq!(heard(), before);
     assert_eq!(keys.keys(|keys| keys.typed.clone()), ["xyzw"], "the first key after the move only brings the keyboard back");
+}
+
+#[test]
+fn paste_from_the_menu_reaches_the_box_of_the_request() {
+    with_a_config_page("keys_paste");
+}
+
+#[gpui::test]
+fn keys_paste(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_paste") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock");
+
+    // Execute
+    keys.page.cx.write_to_clipboard(gpui::ClipboardItem::new_string("sesame".into()));
+    keys.page.cx.dispatch_action(herdr_shell::action::ShellAction::new("terminal.paste"));
+    keys.page.cx.simulate_keystrokes("enter");
+
+    // Assert
+    keys.sees_no("unlock");
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
 }
