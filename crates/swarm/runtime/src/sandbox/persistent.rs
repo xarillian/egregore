@@ -411,6 +411,23 @@ mod tests {
     }
 
     #[test]
+    fn an_archons_folder_holds_a_directory_for_each_thing_it_keeps() {
+        // Setup
+        let dir = scratch("folder");
+
+        // Execute
+        ArchonFolder::new(&dir, "herald").create().expect("create");
+
+        // Assert
+        let entries = fs::read_dir(dir.join("archons/herald")).expect("folder");
+        let mut names: Vec<_> = entries.map(|entry| entry.expect("entry").file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["home", "sessions", "workspace", "worktrees"]);
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn an_archon_does_not_start_without_bubblewrap() {
         // Setup
         let dir = scratch("no-bwrap");

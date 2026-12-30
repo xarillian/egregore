@@ -579,6 +579,7 @@ no_context = true
         };
         assert_eq!((allowed(&none), none.archons[0].open_pull_requests), (Vec::new(), 3));
         assert_eq!((allowed(&both).len(), both.archons[0].open_pull_requests), (2, 1));
+        assert!(both.archons[0].may_change("acme/lib") && !both.archons[0].may_change("acme/other"));
         for (error, reason) in refused.iter().zip(["acme/other", "twice", "network", "open_pull_requests"]) {
             assert!(error.contains("archons.herald") && error.contains(reason), "{error}");
         }

@@ -18,10 +18,10 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, AskedQuestion, BranchPullRequest, BranchPullRequestState, BranchUpdate, Checkout, CiFailure,
-    ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment, HeadCi, IssueId, Letter, Mergeability,
-    OpenPullRequest, OpenRequest, PullRequestBranchState, PullRequestOrigin, RepoId, RequestKind, SpecReview,
-    SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    AnswerFrom, Approval, ArchonWorktree, AskedQuestion, BranchPullRequest, BranchPullRequestState, BranchUpdate,
+    Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment, HeadCi, IssueId,
+    Letter, Mergeability, OpenPullRequest, OpenRequest, PullRequestBranchState, PullRequestOrigin, RepoId, RequestKind,
+    SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 use egregore_contracts::DaemonPollingState;
 
@@ -754,6 +754,39 @@ fn a_held_verdict_waits_on_the_operator_and_a_working_agent_is_answering_it() {
     let held = Condition::HeldByReviewTriage { reason: "Classifier held diff".to_owned() };
     assert_eq!(resting.state(), at(Step::PullRequest, [held.clone()]));
     assert_eq!(answering.state(), at(Step::PullRequest, [held, Condition::AnsweringReview]));
+}
+
+#[test]
+fn an_archon_has_a_verdict_to_hear_until_it_heard_it_and_a_barred_one_holds_it() {
+    // Setup: no configured archon is called `gone`.
+    let scene = |archon: &str| {
+        let mut scene = Scene::held_by_triage();
+        let projects = "[projects.\"acme/app\"]\npath = \"/repo\"\n[archons.herald]\nimplement_in = [\"acme/app\"]\n";
+        scene.config = config(&format!("{TWO_SLOTS}{projects}"));
+        scene.ledger.archon_worktrees.push(ArchonWorktree {
+            repo: repo(),
+            branch: BRANCH.to_owned(),
+            archon: archon.to_owned(),
+            path: PathBuf::from(WORKTREE),
+            fingerprint: fingerprint(),
+        });
+        scene
+    };
+    let heard = |archon: &str| {
+        let mut scene = scene(archon);
+        scene.ledger.handed_over_verdicts.insert((repo(), 50, "sha-50".to_owned()), verdict("failure"));
+        scene
+    };
+    let held = Condition::HeldByReviewTriage { reason: "Classifier held diff".to_owned() };
+    let barred = Condition::BarredArchon { archon: "gone".to_owned(), repo: repo() };
+
+    // Execute
+    let paused = [scene("herald"), heard("herald"), scene("gone"), heard("gone")].map(|scene| scene.paused());
+
+    // Assert
+    let expected =
+        [vec![held.clone(), Condition::PollingPaused], vec![held.clone()], vec![held.clone(), barred], vec![held]];
+    assert_eq!(paused, expected);
 }
 
 #[test]

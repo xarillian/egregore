@@ -1185,8 +1185,10 @@ mod tests {
 
         // Execute
         let before_attach = pool.is_attached("herald");
+        let resting = pool.is_occupied("herald");
         let session = pool.prepare_attach("herald", Some(i32::MAX)).await.expect("prepare");
         let during_attach = pool.is_attached("herald");
+        let occupied = pool.is_occupied("herald");
         let blocked = pool.run_turn(&cfg, "while attached", 110).await;
         let reaped = pool.reap_dead_attaches();
         let after_reap = pool.is_attached("herald");
@@ -1195,6 +1197,7 @@ mod tests {
         // Assert
         assert!(!before_attach);
         assert!(during_attach);
+        assert_eq!((resting, occupied), (false, true));
         assert_eq!(reaped, vec!["herald".to_owned()]);
         assert!(!after_reap);
         assert_eq!(session.as_deref(), Some("sess-fake-1"));

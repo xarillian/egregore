@@ -254,7 +254,7 @@ fn format_date(epoch_secs: u64, tz: &TimeZone) -> String {
 mod tests {
     use jiff::tz::TimeZone;
 
-    use super::WakeEnvelope;
+    use super::{ItemSectionKind, WakeEnvelope, push_item_lines};
     use crate::persistent::WakeUsage;
     use crate::wake::{
         AgentBriefing, BatchOutcome, LedgerCheckHint, MailboxItem, MailboxPriority, MailboxStatus, PeerRole,
@@ -371,6 +371,26 @@ mod tests {
         assert!(rendered.contains("egregore archon dismiss mbx-1"), "{rendered}");
         assert!(rendered.contains("<<<PASSIVE-ITEMS:"), "{rendered}");
         assert!(rendered.contains("provenance: Peer data from role `bridge`"), "{rendered}");
+    }
+
+    #[test]
+    fn only_an_item_about_a_pull_request_closes_without_the_archon_marking_it() {
+        // Setup
+        let rendered = ["pull_request", "sensor"].map(|source| {
+            let item = MailboxItem {
+                source: source.to_owned(),
+                reply_channel: None,
+                ..sample_item("mbx-7", PeerRole::System, MailboxPriority::Waking)
+            };
+            // Execute
+            let mut lines = Vec::new();
+            push_item_lines(&mut lines, &item, "boundary", ItemSectionKind::Waking);
+            lines.join("\n")
+        });
+
+        // Assert
+        let marks = rendered.map(|text| text.contains("egregore archon answer mbx-7"));
+        assert_eq!(marks, [false, true]);
     }
 
     #[test]
