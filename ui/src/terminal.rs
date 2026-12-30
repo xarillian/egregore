@@ -697,6 +697,15 @@ impl TerminalView {
         }
     }
 
+    /// Puts a program behind the terminal, and returns what it is sent, as `(channel, kind, payload)`.
+    #[cfg(test)]
+    pub(crate) fn connect_test_program(&mut self) -> impl Iterator<Item = (u32, u8, Vec<u8>)> + use<> {
+        let (core, frames) = crate::hc::recording();
+        let mut grid = self.grid.borrow_mut();
+        (grid.core, grid.channel) = (core, Some(7));
+        frames
+    }
+
     #[cfg(test)]
     pub(crate) fn ingest_test_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         assert!(self.ingest([Stream::Data(bytes.to_vec())], cx));

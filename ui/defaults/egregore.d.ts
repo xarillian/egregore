@@ -32,6 +32,9 @@ export interface PageInfo {
   icon: string;
   /** What waits for the person, as the page's mod last gave `setPageCount`; null until then. */
   count: number | null;
+  /** Whether the sidebar and the search list the page: false for one with `"sidebar": "unlisted"`, which only
+   *  `page.open` shows. */
+  listed: boolean;
 }
 
 /** The pages mods add, by their `order`, then name, then mod. Live. */
@@ -46,6 +49,11 @@ export function setPageCount(count: number | null): null;
  *  edge. While the pane is on screen, they are centered over the rest of it. null, or the end of the copy, puts them
  *  back. A copy outside every pane changes nothing with it. */
 export function setFloatClearance(clearance: { right: number; bottom: number } | null): null;
+
+/** Draws a live terminal inside the mod's own view, as large as its parent. `terminal` is the terminal's address. A
+ *  click gives it the keyboard. It is empty until the window has attached the terminal, and the window detaches it when
+ *  the mod stops drawing it. The same terminal can be on screen in a tab too. */
+export const Terminal: { new: (id: string, props: { terminal: string }) => import("gpui-kit").NativeElement };
 
 /** What the last read of the daemon found. `running`: whether the daemon answered. `error`: why the value is not
  *  current, or null. A value that is not current is the last one the daemon gave. Before the first answer
