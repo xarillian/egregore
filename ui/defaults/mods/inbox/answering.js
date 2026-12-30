@@ -56,7 +56,9 @@ export class AnsweringPage {
     this.answers = waitingAnswers().answers;
     this.held = holdAnswers(this.held, this.answers, now, (row) => this.isOnBoard(row));
     for (const attachment of this.held.keys()) this.locked.delete(attachment);
-    this.pages = issuePages(work().issues);
+    const { issues } = work();
+    this.pages = issuePages(issues);
+    this.uniquePages = issuePages(issues.filter((issue) => issue.unique_key));
     this.known = new Map(knownIssues().filter(({ url }) => url).map((issue) => [issue.url, issue]));
   }
 
@@ -70,12 +72,13 @@ export class AnsweringPage {
   // What a page draws of a listed thread.
   itemOf(listed) {
     const { thread: info, error } = thread(listed.id);
+    const subject = subjectOf(listed, info);
     return {
       thread: listed,
       info,
       error,
-      subject: subjectOf(listed, info),
-      pages: pagesFor(listed, info, this.pages),
+      subject,
+      pages: pagesFor(subject, this.pages, this.uniquePages),
       open: openAttachments(info, this.held),
       asks: listed.unresolved_attachments > 0,
       replies: this.answers.filter((row) => row.thread === listed.id && row.action === "reply" && row.state === "waiting"),
