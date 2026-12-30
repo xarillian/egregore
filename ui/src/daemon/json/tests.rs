@@ -4,7 +4,7 @@ use egregore_client::{
     FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, Message, MessageId,
     NodeMembership, NodePlacement, RankedThread, RequestedFile, Seq, Step, ThreadDetail, ThreadId, ThreadStatus,
     ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue,
-    WorkItem, WorkPullRequest, WorkQuestion, WorkSpec,
+    WorkItem, WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -293,6 +293,10 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
             new: Some("CI".into()),
             reason: None,
         }],
+        steps: vec![
+            WorkStepChange { step: Step::Spec, at: 7, waited_on: None },
+            WorkStepChange { step: Step::SpecReview, at: 8, waited_on: Some(WaitsOn::Agent) },
+        ],
     };
 
     // Execute
@@ -312,6 +316,8 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
                 "asked_at": 4000, "answer": { "by": "operator", "text": "Forks.", "at": 5000 } }],
             "history": [{ "id": 9, "at": 6000, "subject": "#4", "field": "wait", "old": null, "new": "CI",
                 "reason": null }],
+            "steps": [{ "step": "spec", "at": 7000, "waited_on": null },
+                { "step": "spec_review", "at": 8000, "waited_on": "agent" }],
         })
     );
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, params};
 
-use egregore_contracts::work::MergedPullRequest;
+use egregore_contracts::work::{MergedPullRequest, Step, WaitsOn, WorkStepChange};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{Change, IssueId, RepoId};
 
@@ -70,6 +70,36 @@ impl StateReader {
         Ok(changes)
     }
 
+    /// Returns each move of `issue` of `repo` to another step, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] when the moves cannot be read, or when one names a step or a party that this release
+    /// does not know.
+    pub fn step_changes_about(&self, repo: &RepoId, issue: &IssueId) -> Result<Vec<WorkStepChange>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT new, CAST(strftime('%s', at) AS INTEGER), waited_on FROM step_changes
+                 WHERE repo = ?1 AND issue = ?2 ORDER BY id",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map([repo.to_string(), issue.to_string()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?))
+            })
+            .db()?;
+        rows.map(|row| {
+            let (step, at, waited_on) = row.db()?;
+            let step = Step::parse(&step).ok_or_else(|| Error::Database(format!("unknown step `{step}`")))?;
+            let known = |who: String| {
+                WaitsOn::parse(&who).ok_or_else(|| Error::Database(format!("unknown party `{who}` in a step change")))
+            };
+            Ok(WorkStepChange { step, at: sql_to_epoch(at)?, waited_on: waited_on.map(known).transpose()? })
+        })
+        .collect()
+    }
+
     /// Returns the `newest` pull requests that merged, in every repository, the newest merge first. Leaves out those that
     /// an earlier release recorded, which stored no title, link, or merge time.
     ///
@@ -131,11 +161,10 @@ fn cell(value: ValueRef<'_>) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use egregore_contracts::work::MergedPullRequest;
-    use egregore_factory_rules::daemon::work_state::WaitsOn;
+    use egregore_contracts::work::{MergedPullRequest, Step, WaitsOn, WorkStepChange};
     use egregore_factory_rules::ports::{
         Change, ChangeEntry, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId,
-        StateStore as _, WaitObservation,
+        StateStore as _, StepObservation, WaitObservation,
     };
 
     use super::{StateReader, Table};
@@ -222,6 +251,66 @@ mod tests {
         // Assert
         let subjects: Vec<_> = history.iter().map(|change| change.entry.subject.as_str()).collect();
         assert_eq!(subjects, ["PR 12"]);
+    }
+
+    #[test]
+    fn the_step_changes_of_a_github_or_linear_issue_are_its_own_and_oldest_first() {
+        // Setup
+        let path = database("steps");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let repo = |name| RepoId::parse(name).expect("repo");
+        let see = |project, issue: &str, step, waits_on, at| {
+            let seen = StepObservation { issue: issue.to_owned(), step, waits_on };
+            ledger.observe_steps(&repo(project), &[seen], at).expect("step");
+        };
+        see("acme/app", "#4", Step::Spec, None, 10);
+        see("acme/app", "#42", Step::Merged, None, 10);
+        see("acme/other", "#4", Step::Merged, None, 10);
+        see("acme/app", "OPS-4", Step::Queued, Some(WaitsOn::Egregore), 10);
+        see("acme/app", "#4", Step::SpecReview, Some(WaitsOn::Aeon), 20);
+        see("acme/app", "OPS-4", Step::Implementation, None, 25);
+        see("acme/app", "#4", Step::Implementation, None, 30);
+        let reader = StateReader::open(&path).expect("reader");
+
+        // Execute
+        let read = |issue| reader.step_changes_about(&repo("acme/app"), &issue).expect("steps");
+        let (github, linear) = (read(IssueId::GitHub(4)), read(IssueId::Linear("OPS-4".to_owned())));
+
+        // Assert
+        let moved = |step, at, waited_on| WorkStepChange { step, at, waited_on };
+        assert_eq!(
+            github,
+            [
+                moved(Step::Spec, 10, None),
+                moved(Step::SpecReview, 20, None),
+                moved(Step::Implementation, 30, Some(WaitsOn::Aeon)),
+            ]
+        );
+        assert_eq!(linear, [moved(Step::Queued, 10, None), moved(Step::Implementation, 25, Some(WaitsOn::Egregore))]);
+    }
+
+    #[test]
+    fn a_step_change_with_words_that_name_no_step_or_party_is_an_error() {
+        // Setup
+        let path = database("unknown-steps");
+        drop(SqliteLedger::open(&path).expect("ledger"));
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let conn = rusqlite::Connection::open(&path).expect("database");
+        for (issue, step, waited_on) in [("#1", "nowhere", "aeon"), ("#2", "spec", "nobody")] {
+            conn.execute(
+                "INSERT INTO step_changes (at, repo, issue, new, waited_on) VALUES ('2026-12-22T20:04:00Z', 'acme/app', ?1, ?2, ?3)",
+                [issue, step, waited_on],
+            )
+            .expect("row");
+        }
+        let reader = StateReader::open(&path).expect("reader");
+
+        // Execute
+        let read = [1, 2].map(|number| reader.step_changes_about(&repo, &IssueId::GitHub(number)));
+
+        // Assert
+        let errors = read.map(|read| read.expect_err("unknown words").to_string());
+        assert!(errors[0].contains("nowhere") && errors[1].contains("nobody"), "{errors:?}");
     }
 
     fn see(ledger: &SqliteLedger, project: &str, numbers: &[u64]) {

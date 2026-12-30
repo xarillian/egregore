@@ -6,7 +6,9 @@ use capnp::capability::Rc;
 use egregore_contracts::factory_capnp as fc;
 use egregore_contracts::wire::work::{write_issue, write_item, write_merged};
 use egregore_contracts::wire::{list_len, write_list};
-use egregore_contracts::work::{MergedPullRequest, WorkAnswer, WorkChange, WorkItem, WorkQuestion, WorkSpec};
+use egregore_contracts::work::{
+    MergedPullRequest, WorkAnswer, WorkChange, WorkItem, WorkQuestion, WorkSpec, WorkStepChange,
+};
 use egregore_contracts::{Error, Result};
 use egregore_divining_domain::{Question, SpecRecord};
 use egregore_divining_server::StoreHandle;
@@ -92,13 +94,17 @@ impl WorkSources {
         let (project, issue) = (repo.to_string(), issue_id.to_string());
         let spec = self.divining.latest_spec(project.clone(), issue.clone(), None).await?.map(work_spec);
         let questions = self.divining.questions_about(project, issue).await?.into_iter().map(work_question).collect();
-        let history = self.history(repo, issue_id).await?;
-        Ok(WorkItem { issue: published, pull_request, agents, spec, questions, history })
+        let (history, steps) = self.history(repo, issue_id).await?;
+        Ok(WorkItem { issue: published, pull_request, agents, spec, questions, history, steps })
     }
 
-    async fn history(&self, repo: RepoId, issue: IssueId) -> Result<Vec<WorkChange>> {
-        let changes = self.read_state(move |state| state.changes_about(&repo, &issue, HISTORY_LIMIT)).await?;
-        Ok(changes.into_iter().map(work_change).collect())
+    /// Returns the newest changes to the issue and every step it moved to.
+    async fn history(&self, repo: RepoId, issue: IssueId) -> Result<(Vec<WorkChange>, Vec<WorkStepChange>)> {
+        self.read_state(move |state| {
+            let changes = state.changes_about(&repo, &issue, HISTORY_LIMIT)?;
+            Ok((changes.into_iter().map(work_change).collect(), state.step_changes_about(&repo, &issue)?))
+        })
+        .await
     }
 
     async fn merged(&self, limit: u32) -> Result<Vec<MergedPullRequest>> {
@@ -152,7 +158,7 @@ mod tests {
     use egregore_client::{rpc_merged_pull_requests, rpc_work, rpc_work_item};
     use egregore_contracts::DaemonPollingState;
     use egregore_contracts::factory_capnp as fc;
-    use egregore_contracts::work::WorkIssue;
+    use egregore_contracts::work::{Step, WaitsOn, WorkIssue, WorkStepChange};
     use egregore_divining_domain::{NewQuestion, NewSpec};
     use egregore_divining_server::StoreHandle;
     use egregore_divining_store::DiviningStore;
@@ -170,7 +176,7 @@ mod tests {
     use egregore_factory_rules::labels::Priority;
     use egregore_factory_rules::ports::{
         ChangeEntry, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId, Stage,
-        StateStore as _,
+        StateStore as _, StepObservation,
     };
     use egregore_factory_workflows::daemon::ProjectHandle;
     use egregore_factory_workflows::work_registry::WorkRegistry;
@@ -260,7 +266,7 @@ mod tests {
         }
     }
 
-    /// Records a spec, a question, and a change to `#4` in the database at `path`.
+    /// Records a spec, a question, a change, and two steps of `#4` in the database at `path`.
     fn record(path: &Path) {
         let board = DiviningStore::open(path).expect("board");
         let spec = NewSpec {
@@ -295,6 +301,10 @@ mod tests {
         let ledger = SqliteLedger::open(path).expect("ledger");
         ledger.record_change(&change, 60).expect("change");
         let repo = RepoId::parse("acme/app").expect("repo");
+        for (step, waits_on, at) in [(Step::Queued, Some(WaitsOn::Egregore), 30), (Step::Spec, None, 35)] {
+            let seen = StepObservation { issue: "#4".to_owned(), step, waits_on };
+            ledger.observe_steps(&repo, &[seen], at).expect("step");
+        }
         let open = PullRequestObservation {
             number: 3,
             issue: None,
@@ -371,6 +381,8 @@ mod tests {
         let asked: Vec<_> = item.questions.iter().map(|asked| &*asked.question).collect();
         assert_eq!(asked, ["Which store for #4?"]);
         assert_eq!(item.history.iter().map(|change| &*change.subject).collect::<Vec<_>>(), ["#4/scribe"]);
+        let moved = |step, at, waited_on| WorkStepChange { step, at, waited_on };
+        assert_eq!(item.steps, [moved(Step::Queued, 30, None), moved(Step::Spec, 35, Some(WaitsOn::Egregore))]);
         assert_eq!(unknown, None);
     }
 }

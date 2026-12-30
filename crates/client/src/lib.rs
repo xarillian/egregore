@@ -34,7 +34,7 @@ pub use egregore_contracts::graph::{
 pub use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 pub use egregore_contracts::work::{
     MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
-    WorkPullRequest, WorkQuestion, WorkSpec,
+    WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
 };
 pub use egregore_contracts::{
     ActivityMark, AgentCounts, Cooldown, DaemonPollingState, Error, HeldMessage, LogBlock, LogRecord, LogTone,
