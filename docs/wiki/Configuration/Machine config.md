@@ -6,6 +6,8 @@ tags: [egregore/configuration]
 
 `~/.config/egregore/config.toml` configures one machine: the repositories it manages, its harnesses and slot pools, the local models it serves, and what each agent role receives from paths on this machine. Settings that belong to a repository live in its [[Project manifest]], and `[defaults]` gives every project a value for a setting its manifest leaves out.
 
+The [[Desktop window#The Config page|Config page of the window]] edits this file.
+
 The first line of the file names its JSON Schema, which editors with Taplo or Tombi read for completion and validation:
 
 ```toml

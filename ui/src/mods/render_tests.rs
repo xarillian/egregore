@@ -214,6 +214,19 @@ fn daemon_read(polling: &str, stopping: u32, change: &Value) -> Value {
     json!({ "running": true, "error": null, "polling": polling, "stopping": stopping, "stopped": 0, "change": change })
 }
 
+/// This computer without a config file, and a project without one.
+fn default_places() -> Value {
+    use egregore_config::places::{Listing, MachineFiles, Texts, places};
+    let absent = |name: &str| std::path::Path::new("/nonexistent").join(name);
+    let machine = MachineFiles { config: absent("config.toml"), home: absent("home") };
+    let mut found = serde_json::to_value(places(&machine, &Texts::default(), Listing::Fresh).unwrap()).unwrap();
+    let mut project = found[0].clone();
+    project["project"] = json!("acme/app");
+    project["root"] = json!("/nonexistent/app");
+    found.as_array_mut().unwrap().push(project);
+    found
+}
+
 /// The `egregore` module of the shipped mods: the fixture's pages, its `daemon` or else one that polls, three
 /// harnesses in use, an answer of each kind that it holds, and the fixture's `inbox_threads`, or else none.
 fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
@@ -237,6 +250,12 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .function("setFloatClearance", |_| Ok(HostValue::Null))
         .function("pages", move |_| Ok(to_host(&pages)))
         .function("daemon", move |_| Ok(to_host(&daemon)))
+        .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
+        .function("configRevision", |_| Ok(to_host(&json!(1))))
+        .function("configPlaces", |_| Ok(to_host(&json!({ "places": default_places(), "error": null }))))
+        .async_function("projectAt", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("previewConfig", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("saveConfig", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .function("usage", |_| {
             Ok(to_host(&json!({ "running": true, "error": null, "harnesses": usage_of_harnesses() })))
         })
@@ -324,6 +343,8 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
                 "hc" if first == json!(["machine", "add", "host", "--json"]) => {
                     Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"host_key\",\"message\":\"unknown host key\"}}","stderr":""}))
                 }
+                // The Config page lists the models of two harnesses.
+                "exec" if first == "agy" || first == "pi" => Some(json!({"code":0,"stdout":"","stderr":""})),
                 // The files panel lists a folder with sh: kind and name pairs.
                 "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files")) => {
                     Some(json!({"code":0,"stdout":"d\u{0}src\u{0}f\u{0}README.md\u{0}","stderr":""}))
@@ -1603,7 +1624,10 @@ fn shipped_mods_other_than_win98_describe_no_rounded_corner_and_no_shadow(cx: &m
     let sections =
         ["look", "machines", "alerts"].into_iter().map(|section| ("frame/settings", json!({"section":section}), None));
     let pages = (1..=4).map(|page| ("frame/welcome", json!({}), Some(format!("this.page = {page};"))));
-    for (entry, patch, setup) in shown.chain(sidebar).chain(paged).chain(sections).chain(pages) {
+    let config = ["agents", "flow", "spec", "lints", "daemon", "skills", "templates", "placeholders", "decision"]
+        .into_iter()
+        .map(|page| ("mods/config", json!({}), Some(format!("this.readPlaces(); this.go(null, {page:?});"))));
+    for (entry, patch, setup) in shown.chain(config).chain(sidebar).chain(paged).chain(sections).chain(pages) {
         // Setup
         let mut p = props();
         p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());

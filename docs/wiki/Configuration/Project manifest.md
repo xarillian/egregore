@@ -8,6 +8,8 @@ Each managed repository provides `.agents/egregore.toml` alongside `.agents/guar
 
 A key the manifest leaves out comes from [[Machine config#Defaults for every project|the machine config's `[defaults]`]], and then from Egregore. Review triage in CI reads the manifest alone.
 
+The [[Desktop window#The Config page|Config page of the window]] edits the manifest and the files beside it.
+
 `[review] runs` names where review triage runs. See [[triage review#Where it runs]] for the value a project gets when its manifest leaves the key out.
 
 ```toml
