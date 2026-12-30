@@ -507,10 +507,11 @@ fn a_claim_that_the_tracker_took_and_the_ledger_did_not_is_recorded_by_the_next_
 }
 
 #[test]
-fn a_missing_claim_does_not_take_back_an_issue_that_the_same_pass_returned() -> TestResult {
+fn a_missing_claim_is_recorded_before_the_same_pass_returns_the_issue() -> TestResult {
     // Setup
     let (factory, _agent) = implementing("")?;
-    factory.ledger.forget_effect(&episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0))?;
+    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0);
+    factory.ledger.forget_effect(&claim)?;
     factory.app.open_pull_request(7, 42);
     factory.app.abandon_all(1_050);
 
@@ -520,6 +521,7 @@ fn a_missing_claim_does_not_take_back_an_issue_that_the_same_pass_returned() -> 
     // Assert
     let stages: Vec<Stage> = factory.app.tracker.list_open_issues()?.iter().map(|issue| issue.stage).collect();
     assert_eq!(stages, [Stage::Ready]);
+    assert!(factory.ledger.is_effect_applied(&claim)?);
     Ok(())
 }
 

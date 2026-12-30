@@ -253,7 +253,6 @@ impl Executor<'_> {
         let event =
             DaemonEvent::IssueMoved { repo, issue_id, pr_number: *pr_number, cause: *cause, transition: &transition };
         self.log(&event)?;
-        overlay.move_issue(repo, issue_id);
         if *cause == PullRequestEvent::Reopened {
             overlay.claim_issue(repo, issue_id);
         }
