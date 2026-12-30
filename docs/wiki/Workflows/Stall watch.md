@@ -59,7 +59,7 @@ A session cannot go on in these cases:
 
 Then a new agent of the same stage continues from the approved spec, the branch, and the uncommitted changes in the worktree. Its prompt holds an `## Earlier agent` section with each stall and the last message of the agent before it. A new repair agent reads the state of the pull request itself, because the CI, conflicts, and threads can have changed. So does the agent that replaces an implementing agent whose issue has an open pull request, because the first agent already got the comments.
 
-A new agent has a new session, whose count starts at zero. The daemon also counts the new agents in a row that stalled on the same work at the same stage, so sessions that can never be resumed reach the operator too. An answer of the operator starts that row again.
+A new agent has a new session, whose count starts at zero. The daemon also counts the new agents in a row that stalled on the same work at the same stage, so sessions that can never be resumed reach the operator too. An agent that ends without a stall, or an answer of the operator, starts that row again.
 
 ### Asking the operator
 

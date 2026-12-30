@@ -146,13 +146,13 @@ fn session_stalls(conn: &Connection, session: &AgentSession) -> Result<Vec<Sessi
     .collect()
 }
 
-/// Counts the stalls right before that of run `id`, on its fingerprint and stage, that ended in a new agent without the
-/// operator's answer. A run without a fingerprint has none.
+/// Counts the runs right before run `id`, on its fingerprint and stage, that stalled and ended in a new agent without the
+/// operator's answer. A run that did not stall ends the row, and a run without a fingerprint has none.
 fn replacements_before(conn: &Connection, id: i64, run: &AgentObservation) -> Result<usize> {
     let Some(fingerprint) = &run.fingerprint else { return Ok(0) };
     let mut stmt = conn
         .prepare(
-            "SELECT thread IS NULL AND stalls.outcome IS ?4 FROM stalls JOIN runs ON runs.id = stalls.run
+            "SELECT thread IS NULL AND stalls.outcome IS ?4 FROM runs LEFT JOIN stalls ON stalls.run = runs.id
              WHERE fingerprint = ?1 AND stage = ?2 AND runs.id < ?3 ORDER BY runs.id DESC",
         )
         .db()?;
