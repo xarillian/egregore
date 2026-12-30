@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use egregore_contracts::{CiCheck, HookKind, SHARED_TARGET_ENV};
+use egregore_contracts::{ARCHON_ENV, CiCheck, HookKind, SHARED_TARGET_ENV};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::error::{Error, Result};
@@ -421,6 +421,8 @@ fn hook_verdict(
     let project = root.unwrap_or(&directory);
 
     let verdict = match event {
+        // The session of an archon can move into the operator's own checkout, whose git config stays as it is.
+        HookEvent::Start if env::var_os(ARCHON_ENV).is_some() => HookVerdict::Allow,
         HookEvent::Start => {
             let verdict = run_start(project)?;
             share_units(|worktree, shared| take_units(worktree, shared, TAKE_LIMIT), root)?;

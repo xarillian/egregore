@@ -417,7 +417,7 @@ pub enum HookProfile {
     #[default]
     TaskBranch,
     /// Hook set of an archon (`Start`, `Secrets`, `Filter`), without the guard and stop gates of a task branch. `Start`
-    /// reports the session, so that the daemon can resume one whose turns called no tool.
+    /// only reports the session, so that the daemon can resume one whose turns called no tool.
     Archon,
     /// Hook set of the aeon (`Secrets`, `Filter`). `Start` would set `core.hooksPath` in the operator's own checkout.
     Aeon,
