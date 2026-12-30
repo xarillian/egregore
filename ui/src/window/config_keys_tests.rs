@@ -362,7 +362,11 @@ fn keys_skip_unread(cx: &mut gpui::TestAppContext) {
     let mut keys = KeysPage::open(cx, locked_forgejo());
     keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
     keys.sees("unlock");
-    keys.keys(|keys| keys.unread = Some("the daemon is busy".into()));
+    keys.keys(|keys| {
+        keys.unread = Some("the daemon is busy".into());
+        // The daemon can get the skip after it shows its keys again.
+        keys.refusal = keys.unread.clone();
+    });
     keys.sees_no("key-FORGEJO_TOKEN");
 
     // Execute
