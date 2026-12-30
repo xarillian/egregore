@@ -121,3 +121,27 @@ fn the_terminals_are_listed_once_for_a_scope_and_again_only_after_a_list_that_fa
     let lines = log.0.borrow();
     assert_eq!(lines.len(), 1, "{lines:?}");
 }
+
+#[test]
+fn a_scope_whose_terminal_was_not_listed_yet_gets_its_whole_pressure_a_minute_later() {
+    // Setup
+    let (before, listed) = (FakeTerminals::holding(&[]), FakeTerminals::holding(&[("ldthmrgp", "working")]));
+    let (state, log) = (InMemorySwarmState::new(), Lines::default());
+    let mut watcher = MemoryPressureWatcher::new(&before, &state, &log);
+    let pressure_at = |watcher: &mut MemoryPressureWatcher<'_, _, _>, now: u64| {
+        watcher.round(vec![stall(Agent::Terminal("ldthmrgp"), now * SEC)], now).expect("round");
+        state.agent_readings().expect("readings").pressure.remove("ldthmrgp")
+    };
+    pressure_at(&mut watcher, 100);
+    let missed = pressure_at(&mut watcher, 105);
+    watcher.launcher = &listed;
+
+    // Execute
+    let within_a_minute = pressure_at(&mut watcher, 164);
+    let after_a_minute = pressure_at(&mut watcher, 165);
+
+    // Assert
+    assert_eq!((missed, within_a_minute), (None, None));
+    assert_eq!(after_a_minute, Some(vec![span(100, 165)]));
+    assert_eq!(before.listed.load(Ordering::Relaxed), 1);
+}

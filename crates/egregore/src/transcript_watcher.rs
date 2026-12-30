@@ -1,10 +1,12 @@
 //! Reads when each agent last acted from the transcripts of the sessions that it reported.
 
+use std::collections::BTreeMap;
+use std::mem;
 use std::time::Duration;
 
 use egregore_contracts::StructuredLog;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_harness_adapters::transcript::activity::newest_entry_at;
+use egregore_harness_adapters::transcript::activity::{NewestEntry, SessionReader};
 use egregore_swarm_core::{InMemorySwarmState, ReportedSession};
 
 use crate::repeated_failure::log_new_failure;
@@ -17,16 +19,18 @@ const ROUND_INTERVAL: Duration = Duration::from_secs(5);
 pub(crate) struct TranscriptWatcher<'a, G> {
     state: &'a InMemorySwarmState,
     log: &'a G,
+    /// One for each reported session, by agent and session ID.
+    readers: BTreeMap<(String, String), SessionReader>,
 }
 
 impl<'a, G: StructuredLog> TranscriptWatcher<'a, G> {
     pub(crate) const fn new(state: &'a InMemorySwarmState, log: &'a G) -> Self {
-        Self { state, log }
+        Self { state, log, readers: BTreeMap::new() }
     }
 
     /// Runs a round every [`ROUND_INTERVAL`] while `keep_running` returns true. A failing round goes to the daemon log
     /// once, and again only when its error changes.
-    pub(crate) fn watch(&self, sleep: impl Fn(Duration), keep_running: impl Fn() -> bool) {
+    pub(crate) fn watch(&mut self, sleep: impl Fn(Duration), keep_running: impl Fn() -> bool) {
         let mut failing = None;
         run_rounds(ROUND_INTERVAL, sleep, keep_running, || {
             log_new_failure(self.log, "read agent transcripts", &self.round(), &mut failing);
@@ -34,17 +38,26 @@ impl<'a, G: StructuredLog> TranscriptWatcher<'a, G> {
     }
 
     /// Reads every reported session, and returns the first error once each has had its turn.
-    fn round(&self) -> Result<()> {
-        let sessions = self.state.reported_sessions()?;
-        let read = sessions.iter().map(|(agent, session)| self.read(agent, session));
-        read.fold(Ok(()), Result::and)
+    fn round(&mut self) -> Result<()> {
+        // Take the readers, so that the reader of a session that is no longer reported is dropped.
+        let mut readers = mem::take(&mut self.readers);
+        let mut read = Ok(());
+        for (agent, session) in self.state.reported_sessions()? {
+            let key = (agent, session.session_id.clone());
+            let mut reader = readers.remove(&key).unwrap_or_default();
+            read = read.and(self.read(&mut reader, &key.0, &session));
+            self.readers.insert(key, reader);
+        }
+        read
     }
 
-    fn read(&self, agent: &str, session: &ReportedSession) -> Result<()> {
+    fn read(&self, reader: &mut SessionReader, agent: &str, session: &ReportedSession) -> Result<()> {
         let ReportedSession { harness, session_id, transcript } = session;
-        let newest = newest_entry_at(*harness, transcript, session_id)
-            .map_err(|err| Error::Config(format!("{agent}'s transcript {}: {err}", transcript.display())))?;
-        newest.map_or(Ok(()), |at| self.state.record_entry(agent, session, at))
+        let NewestEntry { at, read } = reader.newest_entry_at(*harness, transcript, session_id);
+        if let Some(at) = at {
+            self.state.record_entry(agent, session, at)?;
+        }
+        read.map_err(|err| Error::Config(format!("{agent}'s transcript {}: {err}", transcript.display())))
     }
 }
 

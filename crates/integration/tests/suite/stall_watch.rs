@@ -26,7 +26,7 @@ use egregore_factory_rules::ports::{
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_factory_workflows::status::collect_status;
-use egregore_harness_adapters::transcript::activity::newest_entry_at;
+use egregore_harness_adapters::transcript::activity::SessionReader;
 use egregore_harness_core::HarnessKind;
 use egregore_swarm_core::{InMemorySwarmState, ReportedSession};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
@@ -1166,7 +1166,9 @@ impl LongTurn<'_> {
     /// Reads the transcript as the daemon's watcher does between two passes.
     fn read_transcript(&self) -> std::result::Result<(), Box<dyn std::error::Error>> {
         let ReportedSession { harness, session_id, transcript } = &self.session;
-        if let Some(at) = newest_entry_at(*harness, transcript, session_id)? {
+        let newest = SessionReader::default().newest_entry_at(*harness, transcript, session_id);
+        newest.read?;
+        if let Some(at) = newest.at {
             self.swarm.record_entry("t-impl", &self.session, at)?;
         }
         Ok(())

@@ -1,10 +1,11 @@
 //! Finds when a session last acted, from the end of its transcripts.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::mem;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use egregore_contracts::time::parse_rfc3339_epoch_secs;
 use egregore_harness_core::HarnessKind;
@@ -16,48 +17,112 @@ use super::{claude, events};
 /// Bytes of the first block read from the end of a file.
 const BLOCK: u64 = 64 * 1024;
 
-/// Most bytes read from the end of one file. An agent names the path, so without a limit it could make the daemon read
-/// any file on the machine to its start.
-const MAX_READ: u64 = 64 * 1024 * 1024;
+/// Most bytes read from the end of one file. An agent names the path, so without a limit it could keep the daemon busy
+/// with a long file that holds no entry.
+const MAX_READ: u64 = 8 * 1024 * 1024;
 
-/// Returns the time of the newest tool call, tool result, or message from the agent in the session at `transcript`
-/// (Unix epoch seconds), or `None` when it has none or the file does not exist yet. A user message, and any other record
-/// that the harness writes, does not count. For Claude Code, the entries of the session's subagents count too.
-///
-/// It reads each file from its end, up to 64 MiB.
-///
-/// # Errors
-///
-/// Returns an error if a file cannot be read, or if one is not a regular file.
-pub fn newest_entry_at(harness: HarnessKind, transcript: &Path, session_id: &str) -> io::Result<Option<u64>> {
-    let mut files = Vec::new();
-    for path in transcript_files(harness, transcript, session_id)? {
-        if let Some(metadata) = unless_missing(fs::metadata(&path))? {
-            files.push((epoch_secs(metadata.modified()?)?, path));
-        }
-    }
-    files.sort();
-    let mut newest = None;
-    for (modified_at, path) in files.into_iter().rev() {
-        // A file holds no entry newer than its last write.
-        if newest.is_some_and(|newest| modified_at <= newest) {
-            break;
-        }
-        if let Some(file) = open(&path)? {
-            newest = newest.max(last_entry_at(harness, file)?);
-        }
-    }
-    Ok(newest)
+/// When a session last acted, as far as its transcripts could be read.
+#[derive(Debug)]
+pub struct NewestEntry {
+    /// The time of the newest entry (Unix epoch seconds), or `None` when no entry was found.
+    pub at: Option<u64>,
+    /// The first error, if a file could not be read. The other files still give `at`.
+    pub read: io::Result<()>,
 }
 
-fn transcript_files(harness: HarnessKind, transcript: &Path, session_id: &str) -> io::Result<Vec<PathBuf>> {
-    let mut files = match harness {
-        HarnessKind::Claude => claude::subagent_transcripts(transcript, session_id)?,
+/// Reads when one session last acted, and remembers each file that it read, so that an unchanged file is not read again.
+#[derive(Debug, Default)]
+pub struct SessionReader {
+    files_read: BTreeMap<PathBuf, FileRead>,
+}
+
+#[derive(Debug)]
+struct FileRead {
+    last_write: LastWrite,
+    entry_at: Option<u64>,
+}
+
+/// The time of the last write to a file, and the file's length after it. They sort by time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct LastWrite {
+    at: SystemTime,
+    len: u64,
+}
+
+impl SessionReader {
+    /// Returns the time of the newest tool call, tool result, or message from the agent in the session at `transcript`.
+    /// A user message, and any other record that the harness writes, does not count. For Claude Code, the entries of the
+    /// session's subagents count too.
+    ///
+    /// It reads each changed file from its end, up to 8 MiB. A file that does not exist yet has no entry, and one that is
+    /// not a regular file is an error.
+    pub fn newest_entry_at(&mut self, harness: HarnessKind, transcript: &Path, session_id: &str) -> NewestEntry {
+        let mut newest = NewestEntry { at: None, read: Ok(()) };
+        let mut paths = vec![transcript.to_path_buf()];
+        newest.keep_error(add_subagent_transcripts(harness, transcript, session_id, &mut paths));
+        let mut files = Vec::new();
+        for path in paths {
+            if let Some(last_write) = newest.keep_error(last_write(&path)).flatten() {
+                files.push((last_write, path));
+            }
+        }
+        files.sort();
+        for (last_write, path) in files.into_iter().rev() {
+            // A file holds no entry newer than its last write.
+            if newest.at.is_some_and(|at| last_write.at < UNIX_EPOCH + Duration::from_secs(at)) {
+                break;
+            }
+            let last = newest.keep_error(self.last_entry_at(harness, path, last_write)).flatten();
+            newest.at = newest.at.max(last);
+        }
+        newest
+    }
+
+    fn last_entry_at(&mut self, harness: HarnessKind, path: PathBuf, last_write: LastWrite) -> io::Result<Option<u64>> {
+        if let Some(read) = self.files_read.get(&path).filter(|read| read.last_write == last_write) {
+            return Ok(read.entry_at);
+        }
+        let entry_at = last_entry_at(harness, &path)?;
+        self.files_read.insert(path, FileRead { last_write, entry_at });
+        Ok(entry_at)
+    }
+}
+
+impl NewestEntry {
+    /// Returns what `found` holds, or keeps its error unless an earlier one is kept.
+    fn keep_error<T>(&mut self, found: io::Result<T>) -> Option<T> {
+        match found {
+            Ok(found) => Some(found),
+            Err(err) => {
+                if self.read.is_ok() {
+                    self.read = Err(err);
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Adds the transcript of each subagent of the session to `paths`. After an error, `paths` holds those found so far.
+fn add_subagent_transcripts(
+    harness: HarnessKind,
+    transcript: &Path,
+    session_id: &str,
+    paths: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    match harness {
+        HarnessKind::Claude => claude::add_subagent_transcripts(transcript, session_id, paths),
         // An agy subagent is a session of its own, and pi has none.
-        HarnessKind::Antigravity | HarnessKind::Pi => Vec::new(),
+        HarnessKind::Antigravity | HarnessKind::Pi => Ok(()),
+    }
+}
+
+/// Returns the last write to the file at `path`, or `None` when nothing is there.
+fn last_write(path: &Path) -> io::Result<Option<LastWrite>> {
+    let Some(metadata) = unless_missing(fs::metadata(path))? else {
+        return Ok(None);
     };
-    files.push(transcript.to_path_buf());
-    Ok(files)
+    Ok(Some(LastWrite { at: metadata.modified()?, len: metadata.len() }))
 }
 
 /// Opens the regular file at `path`, or returns `None` when nothing is there.
@@ -81,13 +146,12 @@ pub(super) fn unless_missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-fn epoch_secs(at: SystemTime) -> io::Result<u64> {
-    at.duration_since(UNIX_EPOCH).map(|since| since.as_secs()).map_err(io::Error::other)
-}
-
-/// Returns the time of the last entry in `file` that counts. A line that is not JSON is skipped, because the agent may
-/// still be writing it.
-fn last_entry_at(harness: HarnessKind, file: File) -> io::Result<Option<u64>> {
+/// Returns the time of the last entry in the file at `path` that counts. A line that is not JSON is skipped, because the
+/// agent may still be writing it.
+fn last_entry_at(harness: HarnessKind, path: &Path) -> io::Result<Option<u64>> {
+    let Some(file) = open(path)? else {
+        return Ok(None);
+    };
     let mut lines = LinesFromEnd::of(file)?;
     while let Some(line) = lines.previous()? {
         let entry_at = serde_json::from_slice(&line).ok().and_then(|record| acted_at(harness, &record));
@@ -156,6 +220,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::process::Command;
+    use std::time::{Duration, SystemTime};
 
     use egregore_harness_core::HarnessKind;
     use egregore_test_support::git::TempRepo;
@@ -163,7 +228,7 @@ mod tests {
     use proptest::sample::select;
     use serde_json::{Value, json};
 
-    use super::{BLOCK, acted_at, newest_entry_at};
+    use super::{BLOCK, NewestEntry, SessionReader, acted_at};
     use egregore_contracts::time::rfc3339_utc;
 
     const SESSION: &str = "8ee3ad3c";
@@ -250,7 +315,9 @@ mod tests {
         }
 
         fn newest(&self, harness: HarnessKind) -> std::io::Result<Option<u64>> {
-            newest_entry_at(harness, &self.0.path.join(TRANSCRIPT), SESSION)
+            let transcript = self.0.path.join(TRANSCRIPT);
+            let NewestEntry { at, read } = SessionReader::default().newest_entry_at(harness, &transcript, SESSION);
+            read.map(|()| at)
         }
     }
 
@@ -335,6 +402,47 @@ mod tests {
         assert!(made.success());
         assert_eq!(missing, None);
         assert!(pipe.is_err_and(|err| err.to_string().contains("not a regular file")));
+    }
+
+    #[test]
+    fn a_subagent_transcript_that_cannot_be_read_is_an_error_beside_the_newest_entry_of_the_others() {
+        // Setup
+        let project = Project::new();
+        project.write(TRANSCRIPT, &[record(HarnessKind::Claude, Entry::ToolCall, 100)]);
+        let subagents = project.0.path.join(SESSION).join("subagents");
+        fs::create_dir_all(&subagents).expect("directory");
+        std::os::unix::fs::symlink(&project.0.path, subagents.join("agent-1.jsonl")).expect("link to a directory");
+
+        // Execute
+        let transcript = project.0.path.join(TRANSCRIPT);
+        let newest = SessionReader::default().newest_entry_at(HarnessKind::Claude, &transcript, SESSION);
+
+        // Assert
+        assert_eq!(newest.at, Some(100));
+        assert!(newest.read.is_err_and(|err| err.to_string().contains("not a regular file")));
+    }
+
+    #[test]
+    fn a_file_is_read_again_only_after_its_length_or_its_time_of_writing_changes() {
+        // Setup
+        let project = Project::new();
+        let transcript = project.0.path.join(TRANSCRIPT);
+        let written_at = SystemTime::now();
+        let mut reader = SessionReader::default();
+        let mut newest_after = |entry_at: u64, written_at: SystemTime| {
+            project.write(TRANSCRIPT, &[record(HarnessKind::Pi, Entry::Message, entry_at)]);
+            let file = fs::File::options().write(true).open(&transcript).expect("transcript");
+            file.set_modified(written_at).expect("time of writing");
+            reader.newest_entry_at(HarnessKind::Pi, &transcript, SESSION).at
+        };
+
+        // Execute
+        let first = newest_after(100, written_at);
+        let unchanged = newest_after(200, written_at);
+        let changed = newest_after(300, written_at + Duration::from_nanos(1000));
+
+        // Assert
+        assert_eq!((first, unchanged, changed), (Some(100), Some(100), Some(300)));
     }
 
     /// Reads the whole file at `path` forward and returns the time of the last entry that counts.
