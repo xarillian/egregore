@@ -168,6 +168,10 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 IssueTriageOutcome::Asked { thread, reasons } => {
                     (format!("waits for the operator's answer in {thread} on the board."), reasons)
                 }
+                IssueTriageOutcome::OutsideTriageStage(description) => {
+                    writeln!(out, "{repo_id} {parsed_id} was not judged: it {description}.")?;
+                    return Ok(ExitCode::FAILURE);
+                }
             };
             writeln!(out, "{repo_id} {parsed_id} {verdict}")?;
             for reason in reasons {

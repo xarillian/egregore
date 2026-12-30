@@ -1,6 +1,6 @@
 //! Deterministic readiness checks for issues prior to classifier evaluation.
 
-use crate::ports::{IssueReadinessState, TrackerIssue};
+use crate::ports::TrackerIssue;
 
 /// Issue type classification used to separate code tasks from decisions or research.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,10 +51,6 @@ impl IssueType {
 #[must_use]
 pub fn check_issue(issue: &TrackerIssue) -> Vec<String> {
     let mut reasons = Vec::new();
-
-    if let IssueReadinessState::Other(state_description) = &issue.readiness_state {
-        reasons.push(state_description.clone());
-    }
 
     if let Some(issue_type) = &issue.issue_type
         && issue_type.is_non_code()
@@ -206,19 +202,18 @@ AC1. `cargo xtask clippy` refuses `std::process::exit`.
     }
 
     #[test]
-    fn unready_state_and_non_code_issue_types_are_refused() {
-        let decision = snapshot(
-            Some(READY_BODY),
-            IssueReadinessState::Other("is in Todo, not Queued".to_owned()),
-            Some(IssueType::Decision),
-        );
-        assert_eq!(
-            check_issue(&decision),
-            vec!["is in Todo, not Queued", "has issue type Decision, which does not produce a pull request",]
-        );
-
+    fn non_code_issue_types_are_refused() {
+        // Setup
+        let decision = snapshot(Some(READY_BODY), IssueReadinessState::ReadyForTriage, Some(IssueType::Decision));
         let research = snapshot(Some(READY_BODY), IssueReadinessState::ReadyForTriage, Some(IssueType::Research));
-        assert_eq!(check_issue(&research), vec!["has issue type Research, which does not produce a pull request"]);
+
+        // Execute
+        let decision_reasons = check_issue(&decision);
+        let research_reasons = check_issue(&research);
+
+        // Assert
+        assert_eq!(decision_reasons, ["has issue type Decision, which does not produce a pull request"]);
+        assert_eq!(research_reasons, ["has issue type Research, which does not produce a pull request"]);
     }
 }
 

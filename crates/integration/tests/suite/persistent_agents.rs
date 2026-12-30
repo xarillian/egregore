@@ -585,6 +585,25 @@ fn a_sandboxed_archon_writes_the_memory_database_and_neither_read_only_paths_nor
 }
 
 #[test]
+fn a_sandboxed_archon_finds_the_directories_that_agy_keeps_its_state_in_at_every_launch() -> TestResult {
+    // Setup
+    let Some(machine) = SandboxedMachine::new("agy")? else { return Ok(()) };
+    let gemini = machine.dir.join("home/.gemini");
+    let has_both = format!("test -d '{0}/antigravity-cli' && test -d '{0}/config/projects'", gemini.display());
+    let keep = format!("{has_both} && touch '{}/antigravity-cli/kept'", gemini.display());
+    let still_kept = format!("{has_both} && test -f '{}/antigravity-cli/kept'", gemini.display());
+
+    // Execute
+    let first = succeeds(&machine.room(&[], &[], &[])?, &keep)?;
+    let second = succeeds(&machine.room(&[], &[], &[])?, &still_kept)?;
+
+    // Assert
+    assert_eq!([first, second], [true, true]);
+    assert!(!gemini.exists(), "the sandbox wrote to the operator's home");
+    Ok(())
+}
+
+#[test]
 fn a_sandboxed_archon_cannot_put_a_link_in_the_place_of_its_home_and_one_planted_there_stops_the_launch() -> TestResult
 {
     // Setup
