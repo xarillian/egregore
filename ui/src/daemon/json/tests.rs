@@ -2,9 +2,9 @@ use super::{graph, inbox, thread, work_item};
 use egregore_client::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, EdgeCourse,
     FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, Message, MessageId,
-    NodeMembership, NodePlacement, RankedThread, RequestedFile, Seq, SpecRuling, SpecVerdict, Step, ThreadDetail,
-    ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange,
-    WorkCondition, WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
+    NodeMembership, NodePlacement, RankedThread, Reminder, RequestedFile, Seq, SpecRuling, SpecVerdict, Step,
+    ThreadDetail, ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer,
+    WorkChange, WorkCondition, WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -38,6 +38,7 @@ fn ranked(id: &str, score: f64, reasons: Vec<String>) -> RankedThread {
         read_at: Some(7),
         pinned: FlagState::Present,
         dismissed_at: Some(8),
+        reminder: None,
     }
 }
 
@@ -94,6 +95,20 @@ fn spec_draft(spec_id: &str) -> AttachmentPayload {
         spec_path: "spec.md".into(),
         commit_sha: String::new(),
     }
+}
+
+#[test]
+fn a_thread_in_the_inbox_has_the_time_of_its_reminder_in_milliseconds_or_none() {
+    // Setup
+    let reminders = [None, Some(Reminder { due_at: None }), Some(Reminder { due_at: Some(9) })];
+    let feed = reminders.map(|reminder| RankedThread { reminder, ..ranked("thr-1", 1.0, Vec::new()) });
+
+    // Execute
+    let shown = inbox(&feed);
+
+    // Assert
+    let shown: Vec<_> = shown.as_array().unwrap().iter().map(|thread| thread["reminder"].clone()).collect();
+    assert_eq!(shown, [Value::Null, json!({ "due_at": null }), json!({ "due_at": 9000 })]);
 }
 
 #[test]

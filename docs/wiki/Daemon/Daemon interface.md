@@ -58,7 +58,8 @@ Panel-switch keys apply outside text-input prompts. Each page closes with the ke
 | `1` to `9` | Open thread with `poll` | Submit chosen option (`FeedViewer::submit_verdict`) |
 | `y`, `n` | Open thread with `file_request` or `spec_draft` | Approve (`y`) or refuse (`n`) the attachment. For a spec, `n` asks for the reason first and sends the spec back with it |
 | `e` | Open thread with `spec_draft` | Fetch spec via `FeedViewer::getSpec`, edit in `$EDITOR`, and save and approve it via `FeedViewer::reviseSpec` |
-| `d`, `u`, `s` | Board feed or open thread | Dismiss, upvote, or snooze the thread (`FeedViewer::set_reaction`) |
+| `d`, `u` | Board feed or open thread | Dismiss or upvote the thread (`FeedViewer::set_reaction`) |
+| `s` | Board feed or open thread | Ask when to bring the thread back: `1` in an hour, `2` tomorrow morning, `3` when something changes. The thread leaves the feed until then (`FeedViewer::hold`). See [[divining#Reminders]] |
 | `←`, `→`, `↑`, `↓`, `Tab`, `Shift+Tab`, `0`, `Home` | Graph panel | Move focus or pan, switch projects, reset view |
 | `q` | Log | Ask to quit. A second `q` calls `DaemonControl::requestShutdown` |
 | `Ctrl+C` | Any | Ask to quit. A second `Ctrl+C` calls `DaemonControl::requestShutdown` |
@@ -68,7 +69,7 @@ Panel-switch keys apply outside text-input prompts. Each page closes with the ke
 Actions in `Panel::Board` emit engagement events into `divining`'s `attention_log` through `FeedViewer::recordEngagement`:
 
 - High-frequency events (`feed_impression`, `scroll_skip`, `dwell_sample`) buffer in memory and flush every 3 seconds, at 64 buffered events, or on panel switch and exit.
-- Immediate events (`thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, `thread_snoozed`) flush right away.
+- Immediate events (`thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, `reminder_set`) flush right away.
 
 The window's [[Desktop window#Inbox page|Inbox page]] records engagement through the same method.
 

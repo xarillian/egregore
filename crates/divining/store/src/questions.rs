@@ -84,7 +84,12 @@ impl DiviningStore {
         rows.collect::<rusqlite::Result<Vec<_>>>().db()?.into_iter().collect()
     }
 
-    fn expect_question(&self, id: &str) -> Result<Question> {
+    /// Returns the question `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] when no question has that ID, and [`Error::Database`] on SQLite failure.
+    pub fn expect_question(&self, id: &str) -> Result<Question> {
         self.conn
             .query_row(&format!("{QUESTION_SELECT} WHERE id = ?1"), params![id], read_question)
             .optional()

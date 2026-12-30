@@ -1980,6 +1980,16 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             }),
         )
         .async_function(
+            "remind",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::Remind { thread: a.string(0)?.to_owned(), when: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "removeReminder",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::RemoveReminder { thread: a.string(0)?.to_owned() })),
+        )
+        .async_function(
             "recordEngagement",
             daemon_action(machine.clone(), |a| Ok(daemon::Act::RecordEngagement { events: from_host(a.value(0)?) })),
         )
