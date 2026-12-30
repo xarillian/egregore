@@ -312,7 +312,6 @@ fn dialog_commands(cx: &mut gpui::TestAppContext) {
 
     for (command, args, id) in [
         ("app.palette", json!({}), "palette"),
-        ("app.config", json!({}), "config"),
         ("app.help", json!({}), "help"),
         ("mod.open", json!({ "name": "viewer" }), "mod-viewer"),
     ] {

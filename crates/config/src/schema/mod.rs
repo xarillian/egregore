@@ -5,10 +5,11 @@ mod effective;
 #[cfg(test)]
 mod tests;
 
-pub use effective::{Fallback, Field, Setting, Source, checkout_fields, effective, fields, layered_fields, pools};
+pub use effective::{Field, Setting, Source, checkout_fields, effective, fields, layered_fields, pools};
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
@@ -56,13 +57,35 @@ impl KeyDoc {
     }
 }
 
-/// Returns every key of `file` in schema order, tables before the keys under them.
+/// Returns every key of `file` in schema order, tables before the keys under them. The first call generates the schema.
 #[must_use]
-pub fn keys(file: ConfigFile) -> Vec<KeyDoc> {
-    let root = schema(file);
+pub fn keys(file: ConfigFile) -> &'static [KeyDoc] {
+    static MACHINE: LazyLock<Vec<KeyDoc>> = LazyLock::new(|| walked(ConfigFile::Machine));
+    static MANIFEST: LazyLock<Vec<KeyDoc>> = LazyLock::new(|| walked(ConfigFile::Manifest));
+    match file {
+        ConfigFile::Machine => &MACHINE,
+        ConfigFile::Manifest => &MANIFEST,
+    }
+}
+
+/// Returns the [`keys`] of `file` that hold a value rather than a table of keys.
+pub(crate) fn leaves(file: ConfigFile) -> &'static [&'static KeyDoc] {
+    static MACHINE: LazyLock<Vec<&KeyDoc>> = LazyLock::new(|| without_tables(keys(ConfigFile::Machine)));
+    static MANIFEST: LazyLock<Vec<&KeyDoc>> = LazyLock::new(|| without_tables(keys(ConfigFile::Manifest)));
+    match file {
+        ConfigFile::Machine => &MACHINE,
+        ConfigFile::Manifest => &MANIFEST,
+    }
+}
+
+fn walked(file: ConfigFile) -> Vec<KeyDoc> {
     let mut found = Vec::new();
-    walk(&root, "", &mut found);
+    walk(&schema(file), "", &mut found);
     found
+}
+
+fn without_tables(docs: &[KeyDoc]) -> Vec<&KeyDoc> {
+    docs.iter().filter(|doc| doc.is_leaf(docs)).collect()
 }
 
 /// Returns the key of `file` that `dotted` names, such as `aeon.watch_minutes` or `projects."acme/app".path`,
@@ -73,11 +96,12 @@ pub fn keys(file: ConfigFile) -> Vec<KeyDoc> {
 pub fn explain(file: ConfigFile, dotted: &str) -> Vec<KeyDoc> {
     let wanted = segments(dotted);
     keys(file)
-        .into_iter()
+        .iter()
         .filter(|doc| {
             let listed = segments(&doc.key);
             listed.len() >= wanted.len() && listed.iter().zip(&wanted).all(|(listed, wanted)| matches(listed, wanted))
         })
+        .cloned()
         .collect()
 }
 
@@ -97,19 +121,13 @@ pub fn names(wanted: &str, concrete: &str) -> bool {
         && concrete.iter().zip(&wanted).all(|(concrete, wanted)| matches(&unlisted(wanted), &unlisted(concrete)))
 }
 
-/// Returns the keys of `file` whose schema carries no description.
-#[must_use]
-pub fn undocumented_keys(file: ConfigFile) -> Vec<String> {
-    keys(file).into_iter().filter(|doc| doc.description.is_none()).map(|doc| doc.key).collect()
-}
-
 /// Returns the reference table of `file`'s keys, as the generated section of its documentation note holds it.
 #[must_use]
 pub fn reference(file: ConfigFile) -> String {
     let mut table = String::from("| Key | Type | Default | Description |\n|---|---|---|---|\n");
     for doc in keys(file) {
-        let default = doc.default.map_or_else(String::new, |default| format!("`{default}`"));
-        let mut description = doc.description.unwrap_or_default().replace('\n', " ");
+        let default = doc.default.as_ref().map_or_else(String::new, |default| format!("`{default}`"));
+        let mut description = doc.description.as_deref().unwrap_or_default().replace('\n', " ");
         if !doc.allowed.is_empty() {
             let allowed: Vec<String> = doc.allowed.iter().map(|(value, _)| format!("`{value}`")).collect();
             description.push_str(&format!(" Allowed: {}.", allowed.join(", ")));

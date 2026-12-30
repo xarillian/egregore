@@ -672,3 +672,19 @@ fn a_pass_draws_the_dependency_graph() -> TestResult {
     assert!(drawing?.contains("Load the manifest"));
     Ok(())
 }
+
+#[test]
+fn an_agent_launches_when_the_shared_target_directory_cannot_be_created() -> TestResult {
+    // Setup
+    let factory = Factory::new("", MANIFEST)?;
+    factory.app.file(42, "Load the manifest");
+    factory.worktrees.fail_shared_target_with("no space left on device");
+
+    // Execute
+    factory.pass(1_000)?;
+
+    // Assert
+    assert!(factory.herdr.agent("implement").is_some());
+    assert_eq!(factory.log.with("no space left on device").len(), 1);
+    Ok(())
+}

@@ -1,6 +1,7 @@
 //! `egregore spec review` and `egregore issue resolve` against a GitLab tracker the test serves.
 
 use crate::isolated;
+use crate::support::git;
 use std::error::Error;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
@@ -86,19 +87,9 @@ impl Project {
         for args in [
             &["init", "--quiet", "--initial-branch=egregore/issue-7"][..],
             &["remote", "add", "origin", "https://gitlab.com/acme/app.git"],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-                "--quiet",
-                "--allow-empty",
-                "-m",
-                "base",
-            ],
+            &["commit", "--quiet", "--allow-empty", "-m", "base"],
         ] {
-            assert!(Command::new("git").args(args).current_dir(&root).status()?.success(), "git {args:?}");
+            git(&root, args)?;
         }
         let project = Self { root, requests };
         project.store()?.save_spec(&NewSpec {

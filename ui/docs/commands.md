@@ -562,7 +562,7 @@ Open Settings. Sections are look, machines, alerts, and keyboard (macOS only).
 
 ## `app.config`
 
-Show egregore's config for a space at the pointer, its project's manifest and this computer's config, and change it there (again: close it). Without a space: this computer's config.
+Open the Config page at the project of a space, to read and change its settings. Without a space, or when egregore does not know its project: this computer's settings.
 
 | Argument | Required |
 |---|---|

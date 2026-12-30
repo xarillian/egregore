@@ -4,7 +4,7 @@ import { InputState } from "gpui-base";
 import { answer, react, reply, thread, undo, waitingAnswers, work } from "egregore";
 import { checking, notify, settings } from "herdr";
 import { knownIssues } from "./item.js";
-import { holdAnswers, issuePages, openAttachments, subjectOf } from "./items.js";
+import { holdAnswers, issuePages, openAttachments, pagesFor, subjectOf } from "./items.js";
 
 const PAUSE = 500;
 const LISTED_WITHIN = 3000;
@@ -63,14 +63,12 @@ export class AnsweringPage {
   // What a page draws of a listed thread.
   itemOf(listed) {
     const { thread: info, error } = thread(listed.id);
-    const subject = subjectOf(listed, info);
     return {
       thread: listed,
       info,
       error,
-      subject,
-      // A thread of the factory is about a pull request, and on GitLab an issue can have the same number.
-      pages: (listed.author_role !== "factory" && this.pages.get(subject?.project)) || new Map(),
+      subject: subjectOf(listed, info),
+      pages: pagesFor(listed, info, this.pages),
       open: openAttachments(info, this.held),
       asks: listed.unresolved_attachments > 0,
       replies: this.answers.filter((row) => row.thread === listed.id && row.action === "reply" && row.state === "waiting"),

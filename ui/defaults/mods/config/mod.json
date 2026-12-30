@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Config",
+  "focusable": true,
+  "page": { "name": "Config", "icon": "mods/config/config.svg", "order": 50 }
+}

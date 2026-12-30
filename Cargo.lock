@@ -550,6 +550,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "toml",
  "toml_edit",
 ]
@@ -754,7 +755,9 @@ dependencies = [
  "jiff",
  "proptest",
  "ring",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
