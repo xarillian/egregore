@@ -1,6 +1,6 @@
 //! The machine config and projects a looping daemon runs by. A [`FixedRoster`] stays as given. A [`MachineRoster`]
-//! re-reads the machine config and each project's manifest before every pass, so an edit to either takes effect without
-//! a restart.
+//! re-reads the machine config, the keys, and each project's manifest before every pass, so a change to any of them
+//! takes effect without a restart.
 
 use std::fmt;
 use std::fs;
@@ -63,12 +63,6 @@ impl fmt::Debug for OwnedProject {
 }
 
 impl OwnedProject {
-    /// Returns whether this is `repo` checked out at `path`.
-    #[must_use]
-    pub fn is_at(&self, repo: &RepoId, path: &Path) -> bool {
-        self.repo == *repo && self.path == path
-    }
-
     /// Returns the handle a pass reads this project through.
     #[must_use]
     pub fn handle(&self) -> ProjectHandle<'_> {
@@ -82,10 +76,92 @@ impl OwnedProject {
     }
 }
 
-/// Builds a project's tracker and forge from a changed manifest, or refuses a manifest the daemon cannot run.
-pub type ConnectProject<'a> = &'a dyn Fn(&RepoId, &Path, ProjectConfig) -> Result<OwnedProject>;
+/// A project that no pass runs over until a key it needs arrives.
+#[derive(Debug)]
+pub struct WaitingProject {
+    pub repo: RepoId,
+    pub path: PathBuf,
+    pub config: ProjectConfig,
+    /// Why the key is missing, and what to do about it.
+    pub reason: String,
+}
 
-/// Projects rebuilt from their manifests whenever a manifest changes between passes.
+impl WaitingProject {
+    /// Returns a line that says which project waits and why.
+    #[must_use]
+    pub fn warning(&self) -> String {
+        format!("Agents cannot work on {}: {}", self.repo, self.reason)
+    }
+}
+
+/// A project the machine config lists, connected or not.
+#[derive(Debug)]
+pub enum PolledProject {
+    Connected(OwnedProject),
+    Waiting(WaitingProject),
+}
+
+impl From<OwnedProject> for PolledProject {
+    fn from(project: OwnedProject) -> Self {
+        Self::Connected(project)
+    }
+}
+
+impl PolledProject {
+    #[must_use]
+    pub const fn repo(&self) -> &RepoId {
+        match self {
+            Self::Connected(project) => &project.repo,
+            Self::Waiting(project) => &project.repo,
+        }
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Connected(project) => &project.path,
+            Self::Waiting(project) => &project.path,
+        }
+    }
+
+    /// Returns the last manifest that the daemon accepted for the project.
+    #[must_use]
+    pub const fn config(&self) -> &ProjectConfig {
+        match self {
+            Self::Connected(project) => &project.config,
+            Self::Waiting(project) => &project.config,
+        }
+    }
+
+    /// Returns whether this is `repo` checked out at `path`.
+    #[must_use]
+    pub fn is_at(&self, repo: &RepoId, path: &Path) -> bool {
+        self.repo() == repo && self.path() == path
+    }
+
+    #[must_use]
+    pub const fn connected(&self) -> Option<&OwnedProject> {
+        match self {
+            Self::Connected(project) => Some(project),
+            Self::Waiting(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn waiting(&self) -> Option<&WaitingProject> {
+        match self {
+            Self::Connected(_) => None,
+            Self::Waiting(project) => Some(project),
+        }
+    }
+}
+
+/// Builds a project's tracker and forge from its manifest, or refuses a manifest the daemon cannot run. A project whose
+/// key is missing comes back waiting.
+pub type ConnectProject<'a> = &'a dyn Fn(&RepoId, &Path, ProjectConfig) -> Result<PolledProject>;
+
+/// Projects rebuilt from their manifests whenever a manifest changes between passes, and connected once the key they
+/// wait for arrives.
 pub struct ManifestRoster<'a> {
     projects: Vec<Watched>,
     connect: ConnectProject<'a>,
@@ -100,7 +176,7 @@ impl fmt::Debug for ManifestRoster<'_> {
 impl<'a> ManifestRoster<'a> {
     /// Watches the manifests of `projects`, rebuilding a project through `connect` when its manifest changes.
     #[must_use]
-    pub fn new(projects: Vec<OwnedProject>, connect: ConnectProject<'a>) -> Self {
+    pub fn new(projects: Vec<PolledProject>, connect: ConnectProject<'a>) -> Self {
         Self { projects: projects.into_iter().map(Watched::new).collect(), connect }
     }
 }
@@ -113,21 +189,31 @@ impl ManifestRoster<'_> {
     }
 
     fn handles(&self) -> Vec<ProjectHandle<'_>> {
-        self.projects.iter().map(|watched| watched.project.handle()).collect()
+        self.projects.iter().filter_map(|watched| watched.project.connected()).map(OwnedProject::handle).collect()
     }
 
-    fn projects(&self) -> Vec<&OwnedProject> {
+    fn projects(&self) -> Vec<&PolledProject> {
         self.projects.iter().map(|watched| &watched.project).collect()
     }
 
-    /// Watches `projects` instead. One that was already watched at the same path keeps its standing refusal, so a
-    /// manifest that stays invalid is not reported again.
-    fn replace(&mut self, projects: Vec<OwnedProject>) {
+    /// Watches `projects` instead, passing each one that starts or stops waiting to `record`. One that was already
+    /// watched at the same path keeps its standing refusal, so a manifest that stays invalid is not reported again.
+    fn replace(&mut self, projects: Vec<PolledProject>, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
         let mut earlier = std::mem::take(&mut self.projects);
         self.projects = projects
             .into_iter()
             .map(|project| {
-                let same = earlier.iter_mut().find(|watched| watched.project.is_at(&project.repo, &project.path));
+                let same = earlier.iter_mut().find(|watched| watched.project.is_at(project.repo(), project.path()));
+                let has_waited = same.as_ref().is_some_and(|watched| watched.project.waiting().is_some());
+                match &project {
+                    PolledProject::Connected(connected) if has_waited => {
+                        record(&DaemonEvent::ProjectConnected { repo: &connected.repo });
+                    }
+                    PolledProject::Waiting(waiting) if !has_waited => {
+                        record(&DaemonEvent::ProjectWaits { warning: &waiting.warning() });
+                    }
+                    PolledProject::Connected(_) | PolledProject::Waiting(_) => {}
+                }
                 let refusal = same.map(|watched| std::mem::take(&mut watched.refusal)).unwrap_or_default();
                 Watched { project, refusal }
             })
@@ -138,14 +224,17 @@ impl ManifestRoster<'_> {
 /// What a machine config that was just put in force runs over.
 #[derive(Debug, Default)]
 pub struct Applied {
-    pub projects: Vec<OwnedProject>,
+    pub projects: Vec<PolledProject>,
     /// What the config turns on that cannot work, such as a feature whose secret is missing.
     pub warnings: Vec<String>,
 }
 
 /// Builds what a changed machine config needs and puts it in force, or changes nothing and returns why the config cannot
-/// be applied. It receives the config and the projects running now.
-pub type ApplyMachine<'a> = &'a dyn Fn(&DaemonConfig, &[&OwnedProject]) -> Result<Applied>;
+/// be applied. It receives the config and the projects polled now.
+pub type ApplyMachine<'a> = &'a dyn Fn(&DaemonConfig, &[&PolledProject]) -> Result<Applied>;
+
+/// Brings the keys up to date and returns their revision, which grows with every change.
+pub type RereadKeys<'a> = &'a dyn Fn() -> Result<u64>;
 
 /// How long a changed machine config must stay the same before it counts as saved.
 const SETTLE: Duration = Duration::from_millis(100);
@@ -161,6 +250,7 @@ pub struct MachineRoster<'a> {
     projects: ManifestRoster<'a>,
     apply: ApplyMachine<'a>,
     refusal: Refusal,
+    keys: Option<WatchedKeys<'a>>,
 }
 
 impl fmt::Debug for MachineRoster<'_> {
@@ -177,19 +267,53 @@ impl<'a> MachineRoster<'a> {
     /// force through `apply`.
     #[must_use]
     pub fn new(path: PathBuf, config: DaemonConfig, projects: ManifestRoster<'a>, apply: ApplyMachine<'a>) -> Self {
-        Self { path, config, projects, apply, refusal: Refusal::default() }
+        Self { path, config, projects, apply, refusal: Refusal::default(), keys: None }
+    }
+
+    /// Also applies the config again whenever `reread` returns another revision of the keys than `applied`, the one
+    /// that the projects connected with.
+    #[must_use]
+    pub fn with_keys(mut self, reread: RereadKeys<'a>, applied: u64) -> Self {
+        self.keys = Some(WatchedKeys { reread, applied, unreadable: Refusal::default(), unusable: Refusal::default() });
+        self
     }
 
     fn reload_machine(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
+        // Take the revision before the config is applied, so that a key that changes meanwhile is applied next time.
+        let revision = self.keys.as_mut().map(|keys| keys.reread(record));
         let reread = self.reread();
         let refused = |error: &Error| record(&DaemonEvent::MachineConfigRefused { config: &self.path, error });
         if let Some((config, applied)) = self.refusal.settle(reread, refused) {
             self.config = config;
-            self.projects.replace(applied.projects);
             record(&DaemonEvent::MachineConfigReloaded { config: &self.path });
-            for warning in &applied.warnings {
-                record(&DaemonEvent::MachineConfigWarning { warning });
-            }
+            self.run_over(applied, record);
+        } else if self.keys.as_ref().map(|keys| keys.applied) == revision || !self.apply_keys(record) {
+            return;
+        }
+        if let Some((keys, revision)) = self.keys.as_mut().zip(revision) {
+            keys.applied = revision;
+        }
+    }
+
+    /// Applies the running config again with the keys that changed, and returns whether that worked.
+    fn apply_keys(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) -> bool {
+        let applied = (self.apply)(&self.config, &self.projects.projects());
+        let Some(keys) = &mut self.keys else {
+            return false;
+        };
+        let refused = |error: &Error| record(&DaemonEvent::KeysRefused { error });
+        let Some(applied) = keys.unusable.settle(applied.map(Some), refused) else {
+            return false;
+        };
+        record(&DaemonEvent::KeysReloaded);
+        self.run_over(applied, record);
+        true
+    }
+
+    fn run_over(&mut self, applied: Applied, record: &mut dyn FnMut(&DaemonEvent<'_>)) {
+        self.projects.replace(applied.projects, record);
+        for warning in &applied.warnings {
+            record(&DaemonEvent::MachineConfigWarning { warning });
         }
     }
 
@@ -269,14 +393,30 @@ impl Refusal {
     }
 }
 
+/// The keys, and the revision of them that the daemon runs by.
+struct WatchedKeys<'a> {
+    reread: RereadKeys<'a>,
+    applied: u64,
+    unreadable: Refusal,
+    unusable: Refusal,
+}
+
+impl WatchedKeys<'_> {
+    /// Returns the revision of the keys now, which stays the applied one while they cannot be read.
+    fn reread(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>)) -> u64 {
+        let refused = |error: &Error| record(&DaemonEvent::KeysRefused { error });
+        self.unreadable.settle((self.reread)().map(Some), refused).unwrap_or(self.applied)
+    }
+}
+
 /// A project and the standing refusal of its manifest.
 struct Watched {
-    project: OwnedProject,
+    project: PolledProject,
     refusal: Refusal,
 }
 
 impl Watched {
-    fn new(project: OwnedProject) -> Self {
+    fn new(project: PolledProject) -> Self {
         Self { project, refusal: Refusal::default() }
     }
 
@@ -286,24 +426,35 @@ impl Watched {
         connect: ConnectProject<'_>,
         record: &mut dyn FnMut(&DaemonEvent<'_>),
     ) {
-        let manifest = ProjectConfig::manifest_path(&self.project.path);
+        let manifest = ProjectConfig::manifest_path(self.project.path());
         let reread = self.reread(defaults, connect);
-        let repo = &self.project.repo;
+        let repo = self.project.repo();
         let refused = |error: &Error| record(&DaemonEvent::ManifestRefused { repo, manifest: &manifest, error });
-        if let Some(project) = self.refusal.settle(reread, refused) {
-            self.project = project;
-            record(&DaemonEvent::ManifestReloaded { repo: &self.project.repo, manifest: &manifest });
+        let Some(project) = self.refusal.settle(reread, refused) else {
+            return;
+        };
+        match (&self.project, &project) {
+            (PolledProject::Connected(_), _) => record(&DaemonEvent::ManifestReloaded { repo, manifest: &manifest }),
+            (PolledProject::Waiting(_), PolledProject::Connected(_)) => {
+                record(&DaemonEvent::ProjectConnected { repo });
+            }
+            (PolledProject::Waiting(_), PolledProject::Waiting(_)) => {}
         }
+        self.project = project;
     }
 
     /// Returns the project rebuilt from its manifest over `defaults`, or `None` while the two still read as the running
-    /// config.
-    fn reread(&self, defaults: &ManifestDefaults, connect: ConnectProject<'_>) -> Result<Option<OwnedProject>> {
-        let config = ProjectConfig::load_layered(&self.project.path, defaults)?;
-        if config == self.project.config {
+    /// config. A waiting project is rebuilt every time, since its key can arrive from outside.
+    fn reread(&self, defaults: &ManifestDefaults, connect: ConnectProject<'_>) -> Result<Option<PolledProject>> {
+        let config = ProjectConfig::load_layered(self.project.path(), defaults)?;
+        let is_running = self.project.connected().is_some();
+        if is_running && config == *self.project.config() {
             return Ok(None);
         }
-        connect(&self.project.repo, &self.project.path, config).map(Some)
+        match connect(self.project.repo(), self.project.path(), config)? {
+            PolledProject::Waiting(waiting) if is_running => Err(Error::Config(waiting.reason)),
+            project @ (PolledProject::Connected(_) | PolledProject::Waiting(_)) => Ok(Some(project)),
+        }
     }
 }
 
@@ -322,7 +473,10 @@ mod tests {
     use egregore_factory_rules::ports::RepoId;
     use egregore_test_support::temp_socket_dir;
 
-    use super::{Applied, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, ProjectRoster as _};
+    use super::{
+        Applied, FixedRoster, MachineRoster, ManifestRoster, OwnedProject, PolledProject, ProjectRoster as _,
+        WaitingProject,
+    };
 
     const STARTED_WITH: &str = "poll_interval_secs = 60\n";
 
@@ -335,6 +489,12 @@ mod tests {
         applied: RefCell<Vec<(u64, Vec<String>)>>,
         /// What the hook warns about in every config it accepts.
         warnings: Vec<String>,
+        /// The revision of the machine's keys.
+        revision: RefCell<u64>,
+        /// Why the keys cannot be read, or `None` while they can.
+        unreadable: RefCell<Option<&'static str>>,
+        /// Whether every project's key is missing.
+        lacks_key: RefCell<bool>,
     }
 
     impl Machine {
@@ -344,6 +504,9 @@ mod tests {
                 broken: RefCell::default(),
                 applied: RefCell::default(),
                 warnings: Vec::new(),
+                revision: RefCell::default(),
+                unreadable: RefCell::default(),
+                lacks_key: RefCell::default(),
             };
             fs::create_dir_all(machine.dir.join(".agents")).expect("scratch");
             machine.write_manifest("default_branch = \"main\"\n");
@@ -365,29 +528,51 @@ mod tests {
 
         fn project(&self, repo: &str) -> OwnedProject {
             let repo = RepoId::parse(repo).expect("repo");
-            connect(&repo, &self.dir, ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest"))
-                .expect("project")
+            owned(&repo, &self.dir, ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest"))
         }
 
-        fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Applied> {
-            let running = running.iter().map(|project| project.repo.to_string()).collect();
+        /// Returns `repo` connected, or waiting while the machine lacks its key.
+        fn connect(&self, repo: &RepoId, path: &Path, config: ProjectConfig) -> PolledProject {
+            if !*self.lacks_key.borrow() {
+                return owned(repo, path, config).into();
+            }
+            let reason = "FORGEJO_TOKEN is not set".to_owned();
+            PolledProject::Waiting(WaitingProject { repo: repo.clone(), path: path.to_path_buf(), config, reason })
+        }
+
+        fn apply(&self, config: &DaemonConfig, polled: &[&PolledProject]) -> Result<Applied> {
+            let running = polled.iter().map(|project| project.repo().to_string()).collect();
             self.applied.borrow_mut().push((config.poll_interval_secs, running));
             match *self.broken.borrow() {
                 Some(reason) => Err(Error::Config(reason.to_owned())),
-                None => Ok(Applied {
-                    projects: config.projects.iter().map(|entry| self.project(&entry.repo)).collect(),
-                    warnings: self.warnings.clone(),
-                }),
+                None => Ok(Applied { projects: self.projects_of(config), warnings: self.warnings.clone() }),
             }
+        }
+
+        /// Returns the projects `config` lists, or `acme/app` when it lists none and the machine watches its keys.
+        fn projects_of(&self, config: &DaemonConfig) -> Vec<PolledProject> {
+            let listed: Vec<&str> = config.projects.iter().map(|entry| entry.repo.as_str()).collect();
+            let repos = if listed.is_empty() && *self.revision.borrow() > 0 { vec!["acme/app"] } else { listed };
+            let connect = |repo: &str| {
+                let project = self.project(repo);
+                self.connect(&project.repo, &project.path, project.config)
+            };
+            repos.into_iter().map(connect).collect()
         }
 
         /// Reloads a roster running `acme/app` once after each of `edits`, returning the lines each reload logged and
         /// the interval and projects it ended on.
         fn reloads(&self, edits: &[&dyn Fn()]) -> (Vec<Vec<String>>, u64, Vec<String>) {
-            let apply = |config: &DaemonConfig, running: &[&OwnedProject]| self.apply(config, running);
+            let apply = |config: &DaemonConfig, polled: &[&PolledProject]| self.apply(config, polled);
+            let connect = |repo: &RepoId, path: &Path, config| Ok(self.connect(repo, path, config));
+            let reread = || match *self.unreadable.borrow() {
+                Some(reason) => Err(Error::Config(reason.to_owned())),
+                None => Ok(*self.revision.borrow()),
+            };
             let started = DaemonConfig::parse(STARTED_WITH).expect("machine config");
-            let projects = ManifestRoster::new(vec![self.project("acme/app")], &connect);
-            let mut roster = MachineRoster::new(self.config_path(), started, projects, &apply);
+            let app = self.project("acme/app");
+            let projects = ManifestRoster::new(vec![self.connect(&app.repo, &app.path, app.config)], &connect);
+            let mut roster = MachineRoster::new(self.config_path(), started, projects, &apply).with_keys(&reread, 0);
             let logged = edits
                 .iter()
                 .map(|edit| {
@@ -416,15 +601,108 @@ mod tests {
         }
     }
 
-    fn connect(repo: &RepoId, path: &Path, config: ProjectConfig) -> Result<OwnedProject> {
+    fn owned(repo: &RepoId, path: &Path, config: ProjectConfig) -> OwnedProject {
         let github = || GitHubAdapter::with_urls(repo.clone(), "http://127.0.0.1:9", "http://127.0.0.1:9", "tok");
-        Ok(OwnedProject {
+        OwnedProject {
             repo: repo.clone(),
             path: path.to_path_buf(),
             config,
             tracker: Box::new(github()),
             forge: Box::new(github()),
-        })
+        }
+    }
+
+    const WAITS: &str = "Agents cannot work on acme/app: FORGEJO_TOKEN is not set";
+    const CONNECTED: &str = "Connected acme/app, which waited for a key.";
+
+    #[test]
+    fn changed_keys_are_applied_once_for_each_revision() {
+        // Setup
+        let machine = Machine::new();
+        let changed = || *machine.revision.borrow_mut() += 1;
+
+        // Execute
+        let (logged, _, repos) = machine.reloads(&[&|| {}, &changed, &|| {}, &changed]);
+
+        // Assert
+        let reloaded = || vec!["Reloaded the keys.".to_owned()];
+        assert_eq!(logged, [Vec::new(), reloaded(), Vec::new(), reloaded()]);
+        assert_eq!(machine.applied.borrow().len(), 2);
+        assert_eq!(repos, ["acme/app"]);
+    }
+
+    #[test]
+    fn keys_that_cannot_be_used_are_refused_once_and_applied_when_they_can() {
+        // Setup
+        let machine = Machine::new();
+        let unusable = || {
+            *machine.revision.borrow_mut() = 1;
+            *machine.broken.borrow_mut() = Some("the forge has no address");
+        };
+        let unreadable = || *machine.unreadable.borrow_mut() = Some("line 2 is not NAME=value");
+        let mended = || {
+            *machine.broken.borrow_mut() = None;
+            *machine.unreadable.borrow_mut() = None;
+        };
+
+        // Execute
+        let (logged, _, _) = machine.reloads(&[&unusable, &|| {}, &unreadable, &|| {}, &mended, &|| {}]);
+
+        // Assert
+        let refused = |why: &str| vec![format!("Kept the keys in force, because the changed ones do not work: {why}")];
+        assert_eq!(
+            logged,
+            [
+                refused("Configuration error: the forge has no address"),
+                Vec::new(),
+                refused("Configuration error: line 2 is not NAME=value"),
+                Vec::new(),
+                vec!["Reloaded the keys.".to_owned()],
+                Vec::new(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_waiting_project_is_logged_once_and_connects_when_its_key_arrives_from_outside() {
+        // Setup
+        let machine = Machine::new();
+        let lost = || {
+            *machine.revision.borrow_mut() = 1;
+            *machine.lacks_key.borrow_mut() = true;
+        };
+        let arrived = || *machine.lacks_key.borrow_mut() = false;
+
+        // Execute
+        let (waited, _, while_waiting) = machine.reloads(&[&lost, &|| {}, &|| {}]);
+        let (connected, _, afterwards) = machine.reloads(&[&|| {}, &arrived, &|| {}]);
+
+        // Assert
+        assert_eq!(waited, [vec!["Reloaded the keys.".to_owned(), WAITS.to_owned()], Vec::new(), Vec::new()]);
+        assert!(while_waiting.is_empty(), "{while_waiting:?}");
+        assert_eq!(connected[1..], [vec![CONNECTED.to_owned()], Vec::new()]);
+        assert_eq!(afterwards, ["acme/app"]);
+    }
+
+    #[test]
+    fn a_running_project_keeps_its_manifest_while_a_changed_one_needs_a_key_that_is_missing() {
+        // Setup
+        let machine = Machine::new();
+        let moved = || {
+            machine.write_manifest("default_branch = \"trunk\"\n");
+            *machine.lacks_key.borrow_mut() = true;
+        };
+        let arrived = || *machine.lacks_key.borrow_mut() = false;
+
+        // Execute
+        let (logged, _, repos) = machine.reloads(&[&moved, &|| {}, &arrived]);
+
+        // Assert
+        assert!(logged[0][0].starts_with("Kept the last valid manifest of acme/app"), "{logged:?}");
+        assert!(logged[0][0].ends_with("FORGEJO_TOKEN is not set"), "{logged:?}");
+        assert!(logged[1].is_empty(), "{logged:?}");
+        assert!(logged[2][0].starts_with("Reloaded the manifest of acme/app"), "{logged:?}");
+        assert_eq!(repos, ["acme/app"]);
     }
 
     #[test]

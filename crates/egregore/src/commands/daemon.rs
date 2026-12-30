@@ -15,7 +15,7 @@ use clap::{Args, Subcommand};
 
 use egregore_client::{rpc_polling_state, rpc_resume_agent, rpc_set_polling_state};
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::xdg::resolve_swarm_socket_path;
+use egregore_contracts::xdg::{resolve_swarm_socket_path, runtime_socket_path};
 use egregore_contracts::{Controller, LogRecord, LogTone, Rested, SleepInhibitor, Slept};
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_ledger::SqliteLedger;
@@ -28,8 +28,8 @@ use egregore_factory_rules::ports::{DaemonPollingState, GitInspector, HarnessLau
 use egregore_factory_rules::templates::machine_templates_dir;
 use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
 use egregore_factory_workflows::daemon::{
-    ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
-    PassContext, ProjectRoster as _, ReviewTools, launch_stop, run_once,
+    ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, PassContext,
+    PolledProject, ProjectRoster as _, ReviewTools, WaitingProject, launch_stop, run_once,
 };
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
 use egregore_factory_workflows::time::regina_hour;
@@ -58,13 +58,15 @@ use egregore_swarm_store::SwarmStore;
 use oneironautics::log::default_db_path;
 
 use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
-use crate::credentials::{LocalCredentials, secret, secrets_file, serve_credentials};
+use crate::credentials::{LocalCredentials, hold_secrets, secret, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
+use crate::github_token::{TokenSource, github_token_source};
 use crate::interface::{
-    CliOperator, DaemonRpcHost, Face, FaceLog, FactoryReadings, InterfaceErrors, LoopErrors, Paths, Steps, feed,
-    subscribe_logs,
+    CliOperator, DaemonRpcHost, Face, FaceLog, FactoryReadings, InterfaceErrors, LoopErrors, Paths, Steps, Unlocker,
+    feed, subscribe_logs,
 };
 use crate::issue_command::command_log;
+use crate::key_desk::{KeyDesk, KeyDeskHost};
 use crate::live_machine::{Live, LiveLauncher, LiveMachine, LiveStrata, MachineBuilder, relimit_archons};
 use crate::memory_limit::MemoryLimitWatcher;
 use crate::memory_stops::MemoryStopWatcher;
@@ -76,7 +78,7 @@ use crate::rpc::call_if_live;
 use crate::usage_watcher::{UsageWatcher, logged_output};
 use crate::window::WindowLink;
 use crate::wiring::{
-    build_local_git, connect_projects, daemon_config_path, load_daemon_config, load_runnable_projects, now_epoch_secs,
+    build_local_git, connect_polled, daemon_config_path, load_daemon_config, load_runnable_projects, now_epoch_secs,
     open_ledger, resolve_ledger_path,
 };
 
@@ -339,6 +341,16 @@ impl RunMode {
     }
 }
 
+/// Returns what the start says it connected.
+fn polled_names(polled: &[PolledProject]) -> String {
+    if polled.is_empty() {
+        return "no projects to poll".to_owned();
+    }
+    let connected: Vec<String> =
+        polled.iter().filter_map(PolledProject::connected).map(|project| project.repo.to_string()).collect();
+    if connected.is_empty() { "every project waits for a key".to_owned() } else { connected.join(", ") }
+}
+
 fn run_foreground(
     config_path: Option<&Path>,
     scope: &ProjectScope,
@@ -349,6 +361,7 @@ fn run_foreground(
 ) -> Result<ExitCode> {
     let build = BuildStamp::current()?;
     let shutdown = ShutdownSignal::install()?;
+    let runs_in_window = link.is_some();
     if let Some(link) = link {
         link.stop_with_window(shutdown.clone())?;
     }
@@ -364,21 +377,30 @@ fn run_foreground(
     let loaded = load_runnable_projects(&daemon_cfg, &scope)?;
     let needs = needed_secrets(&daemon_cfg, &loaded);
     startup.begin("secrets", "reading secrets")?;
-    let mut warnings = startup.read_secrets(&needs, &shutdown)?;
+    let secrets = hold_secrets()?;
+    let issue_config = Live::new(daemon_cfg.clone());
+    let live_needs = Live::new(needs.clone());
+    let uses_gh_login = Box::new(|| matches!(github_token_source(), Ok(Some(TokenSource::GhLogin))));
+    let key_desk =
+        Arc::new(KeyDesk::new(Arc::clone(&secrets), issue_config.clone(), live_needs.clone(), uses_gh_login));
+    let _key_desk_host = KeyDeskHost::start(Arc::clone(&key_desk), &runtime_socket_path("keys")?)?;
+    let unlocker = if runs_in_window { Unlocker::Window(&key_desk) } else { Unlocker::Terminal };
+    let mut warnings = startup.read_secrets(&secrets, &needs, &unlocker, &shutdown)?;
     // `shutdown` catches Ctrl-C, so the question about a password manager ends in a skip. End the start here.
     if shutdown.requested() {
         return Ok(ExitCode::SUCCESS);
     }
-    let source = match secrets_file()? {
+    let source = match secrets.file() {
         Some(_) => "read from secrets.env",
         None => "no secrets.env, so only the environment and keyring",
     };
     startup.finish("secrets", source)?;
     startup.begin("projects", "connecting projects")?;
     warnings.extend(unset_optional_secrets(&needs, secret));
-    let names = loaded.iter().map(|project| project.repo.to_string()).collect::<Vec<_>>().join(", ");
-    let owned = connect_projects(loaded, &daemon_cfg, ledger_path)?;
-    startup.finish("projects", if names.is_empty() { "no projects to poll" } else { &names })?;
+    let connected_with = secrets.revision();
+    let polled = connect_polled(loaded, &daemon_cfg, ledger_path)?;
+    warnings.extend(polled.iter().filter_map(PolledProject::waiting).map(WaitingProject::warning));
+    startup.finish("projects", &polled_names(&polled))?;
     for warning in &warnings {
         startup.warn(warning)?;
     }
@@ -421,7 +443,6 @@ fn run_foreground(
     );
     let shown_requests = Mutex::new(open_ledger(Some(&db_path))?);
     let (db_for_resume, resume_log) = (db_path.clone(), Arc::clone(&shared_log));
-    let issue_config = Live::new(daemon_cfg.clone());
     let (undo_config, polling_log) = (issue_config.clone(), Arc::clone(&shared_log));
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
@@ -450,6 +471,14 @@ fn run_foreground(
         }),
         resume_agent: Some(Arc::new(move |agent| resume_in_terminal(Some(&db_for_resume), &*resume_log, agent))),
     };
+    let passes = swarm_handle.clone();
+    let failures = Arc::clone(&shared_log);
+    key_desk.set_request_pass(Box::new(move || {
+        if let Err(error) = passes.request_pass() {
+            // A log that cannot record has nowhere left to report to.
+            drop(failures.record(&DaemonEvent::CallFailed { repo: None, call: "ask for a pass", error: &error }));
+        }
+    }))?;
     let rpc_host = DaemonRpcHost::start(
         &db_path,
         issue_config.clone(),
@@ -487,6 +516,8 @@ fn run_foreground(
         scope,
         ledger_path: ledger_path.map(Path::to_path_buf),
         credentials,
+        secrets: Arc::clone(&secrets),
+        needs: live_needs.clone(),
         issue_config,
         bridge,
         slots: slots.clone(),
@@ -495,18 +526,21 @@ fn run_foreground(
     };
     let reconnect = |repo: &RepoId, path: &Path, config| {
         let (project, warnings) = live.reconnect(repo, path, config)?;
-        for warning in &warnings {
+        // A project that waits is rebuilt before every pass, so warn once it connects.
+        for warning in warnings.iter().filter(|_| project.connected().is_some()) {
             log.record(&DaemonEvent::ManifestWarning { repo, warning })?;
         }
         Ok(project)
     };
-    let apply = |config: &DaemonConfig, running: &[&OwnedProject]| live.apply(config, running);
+    let apply = |config: &DaemonConfig, polled: &[&PolledProject]| live.apply(config, polled);
+    let reread_keys = || secrets.reread(&live_needs.current());
     let mut projects = MachineRoster::new(
         daemon_config_path(config_path)?,
         daemon_cfg.clone(),
-        ManifestRoster::new(owned, &reconnect),
+        ManifestRoster::new(polled, &reconnect),
         &apply,
-    );
+    )
+    .with_keys(&reread_keys, connected_with);
     let start_dir = env::current_dir()?;
     let cli_help = crate::render_cli_help();
     let graph_dir = dependency_graph_dir()?;

@@ -76,7 +76,7 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     let file = secrets_file().map_err(|err| err.to_string());
     let serving = daemon_is_serving().map_err(|err| err.to_string());
     findings.push(check_secrets(
-        file.as_ref().map(|file| *file).map_err(String::as_str),
+        file.as_ref().map(Option::as_deref).map_err(String::as_str),
         serving.as_ref().copied().map_err(String::as_str),
     ));
     let github_app_check = validate_github_app_for_diagnose(machine_cfg, identity);

@@ -590,6 +590,37 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
 }
 
 #[test]
+fn a_key_change_says_what_came_of_it_and_only_a_problem_is_a_warning() {
+    // Setup
+    let app = app();
+    let error = Error::Config("line 2 is not NAME=value".to_owned());
+    let events = [
+        DaemonEvent::KeysReloaded,
+        DaemonEvent::KeysRefused { error: &error },
+        DaemonEvent::ProjectWaits { warning: "Agents cannot work on acme/app: FORGEJO_TOKEN is not set" },
+        DaemonEvent::ProjectConnected { repo: &app },
+    ];
+
+    // Execute
+    let sentences = events.each_ref().map(line);
+    let looks = events.each_ref().map(verb_and_tone);
+
+    // Assert
+    assert_eq!(
+        sentences,
+        [
+            "Reloaded the keys.",
+            "Kept the keys in force, because the changed ones do not work: Configuration error: line 2 is not \
+             NAME=value",
+            "Agents cannot work on acme/app: FORGEJO_TOKEN is not set",
+            "Connected acme/app, which waited for a key.",
+        ]
+    );
+    let (plain, warning) = (("config", LogTone::Plain), LogTone::Warning);
+    assert_eq!(looks, [plain, ("config", warning), ("warning", warning), plain]);
+}
+
+#[test]
 fn a_failure_or_startup_warning_is_drawn_as_a_warning_and_a_change_is_not() {
     // Setup
     let app = app();

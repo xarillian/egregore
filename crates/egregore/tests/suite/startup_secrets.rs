@@ -216,25 +216,24 @@ mod on_a_terminal {
     }
 
     #[test]
-    fn enter_at_the_question_skips_bitwarden_and_says_what_a_restart_does() {
+    fn enter_at_the_question_skips_bitwarden_and_egregore_goes_on_without_the_project() {
         // Setup
         let machine = Machine::new("forgejo", "FORGEJO_TOKEN=bw://forgejo\n").expect("machine");
         let mut session = Session::start(&machine).expect("start");
 
         // Execute
         session.answer("\n").expect("answer");
-        let (code, seen) = session.finish().expect("finish");
+        let (_code, seen) = session.finish().expect("finish");
 
         // Assert
-        assert_eq!(code, Some(1), "{seen}");
         assert!(
-            seen.contains("FORGEJO_TOKEN: acme/billing is on Forgejo. Without it, egregore does not start."),
+            seen.contains("FORGEJO_TOKEN: acme/billing is on Forgejo. Without it, agents cannot work on it."),
             "{seen}"
         );
-        assert!(
-            seen.contains("FORGEJO_TOKEN is not set, because Bitwarden stayed locked. Restart egregore to unlock it."),
-            "{seen}"
-        );
+        let warning = "Agents cannot work on acme/billing: FORGEJO_TOKEN is not set, because Bitwarden stayed locked. \
+                       Unlock Bitwarden in Config, under Keys, or restart egregore.";
+        assert_eq!(seen.matches(warning).count(), 1, "{seen}");
+        assert!(machine.home.join("ledger.db").exists(), "egregore starts past the project: {seen}");
         assert!(!seen.contains("Master password is required"), "{seen}");
         assert_eq!(machine.bw_calls(), None);
     }

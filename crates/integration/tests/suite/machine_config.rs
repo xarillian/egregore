@@ -26,7 +26,7 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_workflows::daemon::{
     Applied, ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster,
-    OwnedProject, PassContext,
+    PassContext, PolledProject,
 };
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
@@ -157,7 +157,7 @@ impl Daemon {
         fs::write(self.config_path(), text)
     }
 
-    fn projects(&self, config: &DaemonConfig) -> Result<Vec<OwnedProject>> {
+    fn projects(&self, config: &DaemonConfig) -> Result<Vec<PolledProject>> {
         let connect = |entry: &egregore_factory_rules::daemon::ProjectEntry| {
             pickup_fakes::connect(
                 &self.server,
@@ -165,6 +165,7 @@ impl Daemon {
                 &entry.path,
                 ProjectConfig::load_from_repo(&entry.path)?,
             )
+            .map(PolledProject::from)
         };
         config.projects.iter().map(connect).collect()
     }
@@ -179,8 +180,10 @@ impl Daemon {
     fn run_holding(&self, inhibitor: &mut dyn SleepInhibitor, edits: &[&dyn Fn()]) -> TestResult {
         let config = DaemonConfig::load(&self.config_path())?;
         let started = self.projects(&config)?;
-        let connect = |repo: &RepoId, path: &Path, manifest| pickup_fakes::connect(&self.server, repo, path, manifest);
-        let apply = |changed: &DaemonConfig, _: &[&OwnedProject]| {
+        let connect = |repo: &RepoId, path: &Path, manifest| {
+            pickup_fakes::connect(&self.server, repo, path, manifest).map(PolledProject::from)
+        };
+        let apply = |changed: &DaemonConfig, _: &[&PolledProject]| {
             Ok(Applied { projects: self.projects(changed)?, warnings: Vec::new() })
         };
         let mut roster = MachineRoster::new(self.config_path(), config, ManifestRoster::new(started, &connect), &apply);
