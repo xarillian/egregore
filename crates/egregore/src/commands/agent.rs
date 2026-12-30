@@ -5,7 +5,8 @@
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand, ValueEnum};
 use egregore_client::{
@@ -37,6 +38,10 @@ use crate::wiring::{
 };
 
 const TAIL_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long the window may take to list a terminal that the daemon has just started.
+const LISTED_WITHIN: Duration = Duration::from_secs(3);
+const FOCUS_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Names the Herdr terminal that a command runs in.
 const HERDR_TERMINAL_ENV: &str = "HC_TERMINAL_ID";
@@ -820,11 +825,22 @@ fn handle_attach(args: &AgentAttachArgs) -> Result<ExitCode> {
     };
     // Inside Herdr, the window shows the terminal, since one terminal cannot show another.
     if std::env::var_os(HERDR_TERMINAL_ENV).is_some_and(|id| !id.is_empty()) {
-        herdr.focus_terminal(&address)?;
+        focus_once_listed(&herdr, &address)?;
         return Ok(ExitCode::SUCCESS);
     }
     let status = herdr.attach(&address)?;
     Ok(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// Focuses the terminal at `address` in the window. Waits up to [`LISTED_WITHIN`] for the window to list it.
+fn focus_once_listed(herdr: &HerdrAdapter, address: &str) -> Result<()> {
+    let asked = Instant::now();
+    loop {
+        match herdr.focus_terminal(address) {
+            Err(_) if asked.elapsed() < LISTED_WITHIN => thread::sleep(FOCUS_RETRY_INTERVAL),
+            shown_or_refused => return shown_or_refused,
+        }
+    }
 }
 
 /// Returns the terminal that archon `name` has open, or asks the daemon to start one. Returns `None` when there is neither
