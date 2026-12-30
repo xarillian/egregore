@@ -9,9 +9,7 @@ use crate::daemon::implementing_agent::innermost_checkout;
 use crate::daemon::roles::Role;
 use crate::daemon::work_state::merged_issues;
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::ports::{
-    AgentStage, AgentWork, Checkout, OpenPullRequest, RunWork, SpecReview, SpecVerdict, StallAnswer, StalledRun,
-};
+use crate::ports::{AgentStage, AgentWork, Checkout, OpenPullRequest, RunWork, StallAnswer, StalledRun};
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +57,7 @@ pub(crate) fn follow_up<'a>(world: &WorldView<'a>, stalled: &'a StalledRun) -> O
         }
         Some(StallAnswer::HandBack { note, at }) => match work {
             StalledWork::Issue(issue) => Some(StallFollowUp::SendBack(issue, note)),
-            StalledWork::PullRequest(pr) => after_hand_back(world, project, stalled, pr, *at),
+            StalledWork::PullRequest(pr) => Some(after_hand_back(world, project, stalled, pr, *at)),
         },
         None if is_at_limit(stalled, world.config.max_session_stalls) => Some(StallFollowUp::Ask(work)),
         None => go_on(world, stalled, work),
@@ -76,11 +74,11 @@ fn is_at_limit(stalled: &StalledRun, limit: NonZeroU32) -> bool {
 fn go_on<'a>(world: &WorldView<'a>, stalled: &'a StalledRun, work: StalledWork<'a>) -> Option<StallFollowUp<'a>> {
     let run = &stalled.run;
     let checkouts = world.active_checkouts(&run.repo)?;
-    let failed = stalled.resume_failure.is_some() || world.overlay.failed_resumes.contains(&stalled.id);
+    let failed = stalled.resume_failure.is_some() || world.overlay.failed_resumes.contains_key(&stalled.id);
     let pool = world.config.role_pool(&Role::of_stage(run.stage));
     let can_resume = run.session.is_some() && !failed && pool.iter().any(|entry| entry.harness == run.harness);
     let checkout = innermost_checkout(run.worktree.as_ref(), &checkouts)
-        .filter(|checkout| run.fingerprint.is_some() && checkout.fingerprint == run.fingerprint);
+        .filter(|checkout| checkout.fingerprint == run.fingerprint);
     Some(match checkout {
         Some(checkout) if can_resume => StallFollowUp::Resume(work, checkout),
         Some(_) | None => StallFollowUp::Replace(work, None),
@@ -94,15 +92,15 @@ fn after_hand_back<'a>(
     stalled: &StalledRun,
     pr: &OpenPullRequest,
     answered_at: u64,
-) -> Option<StallFollowUp<'a>> {
+) -> StallFollowUp<'a> {
     let has_moved = stalled.stall.head_sha.as_ref() != Some(&pr.head_sha);
     if has_moved {
-        return Some(StallFollowUp::End);
+        return StallFollowUp::End;
     }
     let (_, waiting) = sort_comments(world, project);
     let of_work = waiting.iter().filter(|batch| Some(&batch.fingerprint) == stalled.run.fingerprint.as_ref());
     let commented = of_work.flat_map(|batch| &batch.comments).any(|c| c.created_at_epoch_secs > answered_at);
-    Some(if commented { StallFollowUp::End } else { StallFollowUp::WaitForOperator })
+    if commented { StallFollowUp::End } else { StallFollowUp::WaitForOperator }
 }
 
 /// Returns the work of `stalled`, or `None` while the listing that decides whether it is open was not freshly read.
@@ -132,9 +130,9 @@ fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &StalledR
 /// hand-over, or its pull request merged.
 fn is_done(world: &WorldView<'_>, project: &ProjectWorld, stage: AgentStage, issue: &QueuedIssue) -> bool {
     match stage {
-        AgentStage::Spec => world.awaiting_handover(&issue.repo, &issue.issue_id).is_some_and(
-            |spec| !matches!(&spec.review, SpecReview::Ruled(ruling) if ruling.verdict == SpecVerdict::Denied),
-        ),
+        AgentStage::Spec => {
+            world.awaiting_handover(&issue.repo, &issue.issue_id).is_some_and(|spec| spec.denied_ruling().is_none())
+        }
         AgentStage::Implement | AgentStage::Repair => merged_issues(world, project).contains(&issue.issue_id),
     }
 }

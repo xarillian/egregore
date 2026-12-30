@@ -173,14 +173,17 @@ impl Condition {
         Self::BarredArchon { archon: owned.archon.clone(), repo: owned.repo.clone() }
     }
 
-    /// Returns how `carriers`, the live agents that carry the fingerprint of work for a new agent, hold that work, or
-    /// `None` when there are none. One that stopped on an error comes first, since someone has to close it.
+    /// Returns what holds the work carrying `fingerprint` from a new agent: one of its live `carriers`, or an open stall.
+    /// A carrier that stopped on an error comes first, since someone has to close it.
     #[must_use]
-    pub(crate) fn fingerprint_carried<'a>(
+    pub(crate) fn fingerprint_held<'a>(
         world: &WorldView<'_>,
+        fingerprint: &Fingerprint,
         carriers: impl IntoIterator<Item = &'a TerminalInfo>,
     ) -> Option<Self> {
-        let carrier = carriers.into_iter().min_by_key(|terminal| !is_errored(terminal))?;
+        let Some(carrier) = carriers.into_iter().min_by_key(|terminal| !is_errored(terminal)) else {
+            return world.stall_hold(fingerprint).map(|stall| stall.condition(world));
+        };
         Some(if is_errored(carrier) {
             Self::agent_errored(world, carrier)
         } else {

@@ -395,3 +395,35 @@ fn a_new_repair_agent_after_the_operators_answer_continues_in_the_checkout_of_th
     assert!(!replacing.prompt.contains("{{"), "{}", replacing.prompt);
     Ok(())
 }
+
+#[test]
+fn a_harness_that_fails_to_resume_one_session_is_not_tried_with_another_until_the_next_pass() -> TestResult {
+    // Setup
+    let mut stalling = Stalling::new("")?;
+    stalling.factory.app.file(43, "Save the manifest");
+    stalling.pass()?;
+    let second = stalling.factory.herdr.launches().pop().ok_or("no second agent")?;
+    stalling.factory.worktrees.hold(Checkout {
+        path: second.worktree.clone(),
+        branch: second.branch.clone(),
+        head: "abc1234".to_owned(),
+        fingerprint: Some(second.fingerprint.clone()),
+    });
+    stalling.factory.runtime.report_session(&second.name, &session("s2"));
+    stalling.stall()?;
+    stalling.factory.herdr.refuse_resumes("the session did not start working within 120s");
+    let resumes = |stalling: &Stalling| {
+        let launches = stalling.factory.herdr.launches();
+        launches.into_iter().filter_map(|launch| launch.resume).map(|session| session.session_id).collect::<Vec<_>>()
+    };
+
+    // Execute
+    stalling.pass()?;
+    let after_one = resumes(&stalling);
+    stalling.pass()?;
+
+    // Assert
+    assert_eq!(after_one, ["s1"]);
+    assert_eq!(resumes(&stalling), ["s1", "s2"]);
+    Ok(())
+}

@@ -8,7 +8,7 @@ use crate::daemon::slots::{Slots, replacement_checkout};
 use crate::daemon::stall::{StallFollowUp, StalledWork, follow_up, stall_question};
 use crate::daemon::work_state::issue_of_pull_request;
 use crate::daemon::world::WorldView;
-use crate::ports::{AgentStage, IssueId, SpecReview, SpecVerdict, StalledRun};
+use crate::ports::{AgentStage, IssueId, StalledRun};
 
 use super::{Reconciler, denial};
 
@@ -48,6 +48,7 @@ fn advance<'a>(world: &WorldView<'a>, slots: &mut Slots, stalled: &'a StalledRun
             let entry = slots.take_for_session(world, stalled).ok()?;
             Effect::LaunchAgent(Box::new(LaunchIntent::Resume {
                 stalled: Box::new(stalled.clone()),
+                work: work.at_stage(stalled.run.stage),
                 title: work.title().to_owned(),
                 issue: issue_of(world, stalled, work),
                 worktree: checkout.path.clone(),
@@ -98,10 +99,5 @@ fn replaced_work(
 /// Returns the denial that a new agent at the spec stage of `issue` answers.
 fn standing_denial(world: &WorldView<'_>, stage: AgentStage, issue: &QueuedIssue) -> Option<SpecDenial> {
     let spec = world.awaiting_handover(&issue.repo, &issue.issue_id).filter(|_| stage == AgentStage::Spec)?;
-    match &spec.review {
-        SpecReview::Ruled(ruling) if ruling.verdict == SpecVerdict::Denied => {
-            Some(denial(&issue.repo, &issue.issue_id, spec, ruling))
-        }
-        SpecReview::Ruled(_) | SpecReview::WithAeon | SpecReview::WithOperator => None,
-    }
+    Some(denial(&issue.repo, &issue.issue_id, spec, spec.denied_ruling()?))
 }
