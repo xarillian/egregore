@@ -314,19 +314,19 @@ impl FakeDaemon {
                 let keys = server.clone();
                 let has_keys = server.0.lock().unwrap().keys.is_some();
                 let _keys = has_keys.then(|| {
-                    spawn_uds_server(listener("keys"), move |_| {
+                    spawn_uds_server(listener("keys"), move || {
                         capnp_rpc::new_client::<kc::key_desk::Client, _>(keys.clone()).client
                     })
                 });
                 let swarm = server.clone();
-                let _swarm = spawn_uds_server(listener("swarm"), move |_| {
+                let _swarm = spawn_uds_server(listener("swarm"), move || {
                     capnp_rpc::new_client::<sc::swarm_service::Client, _>(swarm.clone()).client
                 });
                 let divining = server.clone();
-                let _divining = spawn_uds_server(listener("divining"), move |_| {
+                let _divining = spawn_uds_server(listener("divining"), move || {
                     capnp_rpc::new_client::<dc::divining_service::Client, _>(divining.clone()).client
                 });
-                let _factory = spawn_uds_server(listener("factory"), move |_| {
+                let _factory = spawn_uds_server(listener("factory"), move || {
                     capnp_rpc::new_client::<fc::factory_service::Client, _>(server.clone()).client
                 });
                 listening.send(()).unwrap();
