@@ -85,9 +85,11 @@ export function bodyOf(thread, info) {
   return spec ? body.slice(0, body.length - spec.text.trimEnd().length).trimEnd() : body;
 }
 
+const specOf = (info) => info?.attachments.find(({ kind }) => kind === "spec_draft");
+
 // The issue or pull request a thread is about: its project, and its key such as "#12".
 export function subjectOf(thread, info) {
-  const spec = info?.attachments.find((attachment) => attachment.kind === "spec_draft");
+  const spec = specOf(info);
   if (spec) return { project: spec.repo, issue: spec.issue };
   const [, project, issue] = /^([^#\s]+)(#\d+)$/.exec(thread.parent_ref ?? "") ?? [];
   return issue ? { project, issue } : null;
@@ -96,8 +98,7 @@ export function subjectOf(thread, info) {
 // The issue pages that a thread links its issue numbers to. The factory's own threads are about a pull request, and on
 // GitLab an issue can have the same number, so none of them links except one that asks about the spec of an issue.
 export function pagesFor(thread, info, pages) {
-  const hasSpec = info?.attachments.some(({ kind }) => kind === "spec_draft");
-  if (thread.author_role === "factory" && !hasSpec) return new Map();
+  if (thread.author_role === "factory" && !specOf(info)) return new Map();
   return pages.get(subjectOf(thread, info)?.project) ?? new Map();
 }
 
