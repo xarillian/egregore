@@ -160,8 +160,6 @@ struct MergedPullRequest {
   mergedAt @4 :UInt64;
 }
 
-# The issues in the queue and in progress, as the daemon last read them, and what it saw merge, the newest first. `work`
-# and `item` fail until it has read its projects.
 enum MentionKind {
   aeon @0;
   agent @1;
@@ -177,6 +175,8 @@ struct MentionName {
   project @4 :Text;
 }
 
+# The issues in the queue and in progress, as the daemon last read them, and what it saw merge, the newest first. `work`
+# and `item` fail until it has read its projects.
 interface WorkViewer {
   work @0 () -> (issues :List(WorkIssue));
   item @1 (id :Text) -> (item :WorkItem, found :Bool);

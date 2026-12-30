@@ -909,6 +909,9 @@ fn load_letters(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<BTr
             let heard = heard_letters(deps, name)?;
             letters.retain(|letter| !heard.contains(&letter.id));
         }
+        for letter in &mut letters {
+            letter.addressees.insert(name.to_owned());
+        }
         if !letters.is_empty() {
             unheard.insert(name.to_owned(), letters);
         }

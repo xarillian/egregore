@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id);
+
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id),
@@ -76,6 +78,8 @@ CREATE TABLE IF NOT EXISTS attachments (
     kind TEXT NOT NULL CHECK(kind IN ('file_request', 'spec_draft', 'poll', 'note')),
     payload_json TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_attachments_thread ON attachments(thread_id);
 
 CREATE TABLE IF NOT EXISTS thread_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,

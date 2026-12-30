@@ -398,6 +398,12 @@ impl<'a> WorldView<'a> {
         self.ledger.pull_request_fingerprints.get(&(repo.clone(), number))
     }
 
+    /// Returns the number of the pull request in `repo` that `fingerprint` is stored for itself.
+    pub(crate) fn pull_request_of_fingerprint(&self, repo: &RepoId, fingerprint: &Fingerprint) -> Option<u64> {
+        let mut stored = self.ledger.pull_request_fingerprints.iter();
+        stored.find(|((of, _), own)| of == repo && *own == fingerprint).map(|((_, number), _)| *number)
+    }
+
     /// Returns whether an open pull request in `repo` other than `pr` carries `fingerprint` in its body. Unread pull
     /// requests may. One from a fork never counts, or anyone could copy a marker and stop the work on `pr`.
     pub(crate) fn is_marked_elsewhere(&self, repo: &RepoId, pr: &OpenPullRequest, fingerprint: &Fingerprint) -> bool {

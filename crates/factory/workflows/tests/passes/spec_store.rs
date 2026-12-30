@@ -1,6 +1,6 @@
 //! In-memory [`SpecStore`] and [`BoardStore`] test double, which the integration crate shares.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use egregore_factory_rules::error::{Error, Result};
@@ -36,8 +36,7 @@ impl MemorySpecStore {
     }
 
     /// Sends `letter` to the agent named `to`.
-    pub(crate) fn send_letter(&self, to: &str, mut letter: Letter) -> Result<()> {
-        letter.addressees = BTreeSet::from([to.to_owned()]);
+    pub(crate) fn send_letter(&self, to: &str, letter: Letter) -> Result<()> {
         let mut letters = self.letters.lock().map_err(|e| Error::Database(e.to_string()))?;
         letters.entry(to.to_owned()).or_default().push(letter);
         Ok(())
