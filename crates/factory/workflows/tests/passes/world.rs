@@ -1169,3 +1169,17 @@ pub(crate) fn project_lines<'l>(lines: &'l [String], repo: &str) -> impl Iterato
     let below = lines.iter().skip_while(move |line| !line.starts_with(&heading)).skip(1);
     below.take_while(|line| line.starts_with(' '))
 }
+
+/// Opens a factory whose daemon holds `manifest` and whose agent on #42 has opened pull request 7 with passing CI, and
+/// returns the agent's name.
+pub(crate) fn open_for_review_under(manifest: &str) -> TestResult<(Factory, String)> {
+    let factory = Factory::new("", manifest)?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.mark_all(&fingerprint.marker());
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+    Ok((factory, agent))
+}

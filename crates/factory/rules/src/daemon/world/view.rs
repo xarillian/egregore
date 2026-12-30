@@ -68,7 +68,7 @@ pub struct LedgerSnapshot {
     pub handled_comments: BTreeSet<EffectKey>,
     /// The heads of each pull request that an agent took back after review triage sent them back, by pull request whose
     /// current head it sent back.
-    pub taken_back_heads: BTreeMap<(RepoId, u64), BTreeSet<String>>,
+    pub sent_back_heads: BTreeMap<(RepoId, u64), BTreeSet<String>>,
     /// Conflict hand-overs per conflicting open pull request's head, counted apart from `ci_repair_attempts`.
     pub conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
     /// The daemon's last failure to judge an open pull request's head.
@@ -561,12 +561,9 @@ impl<'a> WorldView<'a> {
     /// Returns the board thread that asks the operator whether to start `issue_id` in `repo`, while it has no answer.
     #[must_use]
     pub fn open_issue_question(&self, repo: &RepoId, issue_id: &IssueId) -> Option<&str> {
-        let (slug, issue) = (repo.to_string(), issue_id.to_string());
-        let earlier = self
-            .open_issue_questions()
-            .find(|question| question.repo == slug && question.issue == issue)
-            .map(|question| question.thread.as_str());
-        self.overlay.asked_issues.get(&(repo.clone(), issue_id.clone())).map(String::as_str).or(earlier)
+        let asked_before = || self.open_issue_questions().find(|question| question.is_about(repo, issue_id));
+        let asked_now = self.overlay.asked_issues.get(&(repo.clone(), issue_id.clone()));
+        asked_now.or_else(|| asked_before().map(|question| &question.thread)).map(String::as_str)
     }
 
     /// Returns the issue questions that waited for the operator when the pass began, less those it withdrew.
@@ -592,8 +589,8 @@ impl<'a> WorldView<'a> {
     /// Returns the heads of pull request `pr_number` that an agent took back after review triage sent them back, or `None`
     /// when there are none or its current head is not sent back.
     #[must_use]
-    pub fn taken_back_heads(&self, repo: &RepoId, pr_number: u64) -> Option<&'a BTreeSet<String>> {
-        self.ledger.taken_back_heads.get(&(repo.clone(), pr_number))
+    pub fn sent_back_heads(&self, repo: &RepoId, pr_number: u64) -> Option<&'a BTreeSet<String>> {
+        self.ledger.sent_back_heads.get(&(repo.clone(), pr_number))
     }
 
     /// Returns prior conflict hand-overs recorded for `(repo, pr_number, head_sha)`.

@@ -103,6 +103,14 @@ pub struct OpenIssueQuestion {
     pub issue: String,
 }
 
+impl OpenIssueQuestion {
+    /// Returns whether the question is about `issue_id` in `repo`.
+    #[must_use]
+    pub fn is_about(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.repo == repo.to_string() && self.issue == issue_id.to_string()
+    }
+}
+
 /// Where the thread of an [`IssueQuestion`] stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueAnswer {

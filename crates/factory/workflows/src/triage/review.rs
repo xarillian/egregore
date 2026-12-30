@@ -230,7 +230,7 @@ const FIXED_RULES: &str = "fixed rules";
 /// passing (`merges_on`) choices.
 fn score_line(score: &ClassifierScore) -> String {
     let detail = format!("{}; passing choices {:.2}", score.choice, score.merging_probability);
-    let needs = score.unmet_floor().map_or_else(String::new, |floor| format!(", needs {floor:.2}"));
+    let needs = score.unmet_floor.map_or_else(String::new, |floor| format!(", needs {floor:.2}"));
     let (status, detail) = match score.result {
         ReviewResult::Pass => (CheckStatus::Pass, detail),
         ReviewResult::Fix => (CheckStatus::Fail, format!("{detail}{needs}, goes back to the agent")),

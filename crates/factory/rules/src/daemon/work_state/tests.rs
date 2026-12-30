@@ -760,7 +760,7 @@ fn a_change_that_review_triage_sent_back_goes_to_an_agent_once_and_then_waits_on
     // Execute
     let sent = scene.view_at(NOW, |view| CiRepair.reconcile(view));
     let due = scene.state();
-    scene.ledger.taken_back_heads.insert((repo(), 50), BTreeSet::from(["sha-50".to_owned()]));
+    scene.ledger.sent_back_heads.insert((repo(), 50), BTreeSet::from(["sha-50".to_owned()]));
     let sent_again = scene.view_at(NOW, |view| CiRepair.reconcile(view));
     let left_as_it_is = scene.state();
 
@@ -786,12 +786,12 @@ fn send_backs_run_out_over_all_heads_of_a_pull_request_and_apart_from_its_ci_rep
 
     // Execute
     let after_spent_ci_repairs = scene.state();
-    scene.ledger.taken_back_heads.insert((repo(), 50), (0..limit).map(|head| format!("old-{head}")).collect());
+    scene.ledger.sent_back_heads.insert((repo(), 50), (0..limit).map(|head| format!("old-{head}")).collect());
     let after_spent_send_backs = scene.state();
     let with_no_attempts = switched_off.state();
 
     // Assert
-    let used_up = |attempts| Condition::RepairAttemptsUsedUp { repair: Repair::Review, attempts };
+    let used_up = |attempts| Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, attempts };
     assert_eq!(after_spent_ci_repairs, at(Step::PullRequest, [Condition::AnsweringReview]));
     assert_eq!(after_spent_send_backs, at(Step::PullRequest, [used_up(u64::from(limit))]));
     assert_eq!(with_no_attempts, at(Step::PullRequest, [used_up(0)]));

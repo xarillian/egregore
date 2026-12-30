@@ -134,18 +134,17 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
             let classifier = build_classifier(&choice)?;
             let tracker = build_tracker(&repo_id, &config, ledger.as_deref())?;
             let database = existing_database(ledger)?;
-            let ledger_conn = open_optional_ledger(database.as_deref())?;
-            let board = database.as_deref().map(DiviningSpecStore::open).transpose()?;
-            let stores = ledger_conn.as_ref().zip(board.as_ref()).map(|(ledger, board)| TriageStores {
-                ledger,
-                board,
-                now_epoch_secs: now_epoch_secs(),
-            });
+            let opened = match database.as_deref() {
+                Some(path) => open_optional_ledger(Some(path))?.zip(Some(DiviningSpecStore::open(path)?)),
+                None => None,
+            };
+            let stores =
+                opened.as_ref().map(|(ledger, board)| TriageStores { ledger, board, now_epoch_secs: now_epoch_secs() });
 
             let writer = StructuredLogWriter::new(io::stderr(), daemon_log::default_path()?)?;
             let file_log = StructuredDaemonLog::new(&writer);
             // CI triages without a ledger, and its log is the job's output.
-            let ledger_log = ledger_conn.as_ref().map(|ledger| LedgerLog::new(ledger, &file_log, now_epoch_secs()));
+            let ledger_log = opened.as_ref().map(|(ledger, _)| LedgerLog::new(ledger, &file_log, now_epoch_secs()));
             let log: &dyn DaemonLog = match &ledger_log {
                 Some(log) => log,
                 None => &file_log,
@@ -160,26 +159,21 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 stores,
             )?;
             let mut out = io::stdout().lock();
-            match outcome {
+            let (verdict, reasons) = match outcome {
                 IssueTriageOutcome::Ready => {
                     writeln!(out, "{repo_id} {parsed_id} is ready for implementation.")?;
-                    Ok(ExitCode::SUCCESS)
+                    return Ok(ExitCode::SUCCESS);
                 }
-                IssueTriageOutcome::NotReady(reasons) => {
-                    writeln!(out, "{repo_id} {parsed_id} is not ready:")?;
-                    for reason in reasons {
-                        writeln!(out, "- {reason}")?;
-                    }
-                    Ok(ExitCode::from(3))
-                }
+                IssueTriageOutcome::NotReady(reasons) => ("is not ready:".to_owned(), reasons),
                 IssueTriageOutcome::Asked { thread, reasons } => {
-                    writeln!(out, "{repo_id} {parsed_id} waits for the operator's answer in {thread} on the board.")?;
-                    for reason in reasons {
-                        writeln!(out, "- {reason}")?;
-                    }
-                    Ok(ExitCode::from(3))
+                    (format!("waits for the operator's answer in {thread} on the board."), reasons)
                 }
+            };
+            writeln!(out, "{repo_id} {parsed_id} {verdict}")?;
+            for reason in reasons {
+                writeln!(out, "- {reason}")?;
             }
+            Ok(ExitCode::from(3))
         }
         TriageTarget::Review(args) => handle_review(&args),
         TriageTarget::Lints(args) => publish_lints(&args),

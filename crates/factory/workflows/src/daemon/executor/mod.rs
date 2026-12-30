@@ -274,7 +274,7 @@ mod tests {
 
     use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
     use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
-    use egregore_factory_rules::daemon::{CiRepairCandidate, RepairCause};
+    use egregore_factory_rules::daemon::{CiRepairCandidate, FailedCheck, RepairCause};
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 
@@ -303,14 +303,17 @@ mod tests {
             title: "Fix".to_owned(),
             head_sha: "abc123".to_owned(),
             head_ref: "egregore/issue-12".to_owned(),
-            workflow_name: "CI".to_owned(),
-            run_url: "https://ci.example/1".to_owned(),
-            run_id: None,
-            failed_at_epoch_secs: 1_700_000_000,
             attempt: 1,
             fingerprint: RepairFingerprint::Stored(Fingerprint::parse("fx-abc123").expect("fingerprint")),
             issue: None,
-            cause: RepairCause::Workflow,
+            cause: RepairCause::Check(FailedCheck {
+                workflow_name: "CI".to_owned(),
+                run_url: "https://ci.example/1".to_owned(),
+                run_id: None,
+                failed_at_epoch_secs: 1_700_000_000,
+                failing_since_epoch_secs: 1_700_000_000,
+                lints: None,
+            }),
         }
     }
 

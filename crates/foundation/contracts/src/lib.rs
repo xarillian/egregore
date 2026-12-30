@@ -7,7 +7,6 @@
 mod body_marker;
 pub mod context_limit;
 pub mod declared_env;
-pub mod digest;
 pub mod email;
 pub mod error;
 pub mod files;

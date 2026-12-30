@@ -12,6 +12,12 @@ pub trait ThresholdResult: Copy + Ord {
     const PASS: Self;
     /// What the default thresholds decide at a confidence too low to pass.
     const BELOW_PASS: Self;
+
+    /// Returns the strictest of `results`, or [`Self::PASS`] when there are none.
+    #[must_use]
+    fn strictest(results: impl IntoIterator<Item = Self>) -> Self {
+        results.into_iter().max().unwrap_or(Self::PASS)
+    }
 }
 
 /// One entry of `thresholds`: the lowest confidence that gets `result`.
@@ -65,6 +71,13 @@ impl<R: ThresholdResult> Thresholds<R> {
             .iter()
             .find(|threshold| confidence >= threshold.at_least)
             .map_or(self.at_zero, |threshold| threshold.result)
+    }
+
+    /// Returns the lowest confidence that passes, when `confidence` is under it. A list may pass a lower confidence than
+    /// it refuses, so a refused confidence can have no floor to reach.
+    #[must_use]
+    pub fn unmet_floor(&self, confidence: f64) -> Option<f64> {
+        self.passes_at().filter(|passes_at| confidence < *passes_at)
     }
 
     /// Returns the lowest confidence that passes, or `None` when no threshold passes.

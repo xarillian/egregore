@@ -22,13 +22,13 @@ impl From<AnswerFrom> for WaitsOn {
     }
 }
 
-/// The repair whose attempts ran out: on a pull request's head, or for `Review` on the whole pull request.
+/// The repair whose attempts ran out: on a pull request's head, or for `SendBack` on the whole pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repair {
     Ci,
     Conflict,
     /// Answers a review triage that sends the change back.
-    Review,
+    SendBack,
 }
 
 impl fmt::Display for Repair {
@@ -36,7 +36,7 @@ impl fmt::Display for Repair {
         f.write_str(match self {
             Self::Ci => "CI",
             Self::Conflict => "conflict",
-            Self::Review => "review triage",
+            Self::SendBack => "review triage",
         })
     }
 }

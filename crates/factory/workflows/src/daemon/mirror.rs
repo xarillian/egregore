@@ -839,7 +839,7 @@ fn load_ledger_snapshot(
         cooling_models: cooldowns.models,
         memory_limit_since: deps.check(None, "read memory limit", deps.runtime_state.memory_limit_since())?,
         ci_repair_attempts: pull_requests.ci_repair_attempts,
-        taken_back_heads: pull_requests.taken_back_heads,
+        sent_back_heads: pull_requests.sent_back_heads,
         issue_questions: deps.check(None, "read issue questions", deps.board.open_issue_questions())?,
         claim_episodes: issues.claim_episodes,
         awaiting_handover: issues.spec_stage.awaiting_handover,
@@ -933,7 +933,7 @@ fn handled_comments(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<B
 #[derive(Default)]
 struct PullRequestLedger {
     ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
-    taken_back_heads: BTreeMap<(RepoId, u64), BTreeSet<String>>,
+    sent_back_heads: BTreeMap<(RepoId, u64), BTreeSet<String>>,
     conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
     failed_judgements: BTreeMap<(RepoId, u64, String), FailedJudgement>,
     returns: BTreeMap<(RepoId, u64), u64>,
@@ -973,7 +973,7 @@ impl PullRequestLedger {
             let taken = deps.ledger.applied_effects(EffectKind::SendBack, &pr_subject(repo, pr.number));
             let taken = deps.check(Some(repo), "read send-backs", taken)?;
             let heads = taken.into_iter().map(|effect| effect.event).collect();
-            self.taken_back_heads.insert((repo.clone(), pr.number), heads);
+            self.sent_back_heads.insert((repo.clone(), pr.number), heads);
         }
         if conflicts_with_default_branch(pr, &project.default_branch) {
             let attempts =
@@ -983,9 +983,7 @@ impl PullRequestLedger {
         }
         if project.review_runs == ReviewRuns::Daemon {
             let key = failed_judgement_key(repo, pr.number, &pr.head_sha);
-            let judged =
-                deps.check(Some(repo), "read judgements", deps.ledger.applied_effects(key.kind, &key.subject))?;
-            let failed = judged.into_iter().find(|effect| effect.event == key.event);
+            let failed = deps.check(Some(repo), "read judgements", deps.ledger.applied_effect(&key))?;
             let failed = failed.map(|effect| FailedJudgement { failed_at: effect.applied_at, reason: effect.detail });
             self.failed_judgements.extend(failed.map(|failure| (head.clone(), failure)));
         }

@@ -11,7 +11,7 @@ use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
 use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
 use egregore_factory_rules::daemon::stall::{StallReport, UsageLimitPause};
 use egregore_factory_rules::daemon::world::{PULL_REQUEST_LABEL, PassOverlay, WorldSnapshot};
-use egregore_factory_rules::daemon::{CiRepairCandidate, DispatchPlan, RepairCause};
+use egregore_factory_rules::daemon::{CiRepairCandidate, DispatchPlan, FailedCheck, RepairCause};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::Error;
@@ -251,10 +251,10 @@ impl Executor<'_> {
         match purpose {
             MessagePurpose::CiRepair(candidate) => {
                 self.record_repair_attempt(candidate)?;
-                let CiRepairCandidate { repo, pr_number, workflow_name, run_url, cause, .. } = candidate.as_ref();
+                let CiRepairCandidate { repo, pr_number, cause, .. } = candidate.as_ref();
                 let pr_number = *pr_number;
                 self.log(&match cause {
-                    RepairCause::Workflow | RepairCause::Lints(_) => DaemonEvent::RepairMessaged {
+                    RepairCause::Check(FailedCheck { workflow_name, run_url, .. }) => DaemonEvent::RepairMessaged {
                         repo,
                         pr_number,
                         terminal,
@@ -428,7 +428,7 @@ impl Executor<'_> {
     /// Reads the failed job log tails for `candidate`, logging a failure as one `daemon.log` line and falling back to
     /// an empty list so the repair still launches with the run URL alone.
     fn failed_job_logs(&self, candidate: &CiRepairCandidate) -> Outcome<Vec<JobLog>> {
-        let Some(run_id) = candidate.run_id else {
+        let RepairCause::Check(FailedCheck { run_id: Some(run_id), .. }) = candidate.cause else {
             return Ok(Vec::new());
         };
         let project = self.project(&candidate.repo)?;

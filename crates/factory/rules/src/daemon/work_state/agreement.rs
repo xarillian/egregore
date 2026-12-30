@@ -56,7 +56,7 @@ enum Action {
 impl Action {
     fn of_repair(candidate: &CiRepairCandidate) -> Self {
         match candidate.cause {
-            RepairCause::Workflow | RepairCause::Lints(_) => Self::RepairCi,
+            RepairCause::Check(_) => Self::RepairCi,
             RepairCause::SentBack(_) => Self::AnswerSendBack,
         }
     }
@@ -122,7 +122,7 @@ impl Action {
                         matches!(
                             condition,
                             Condition::HeldByReviewTriage { .. }
-                                | Condition::RepairAttemptsUsedUp { repair: Repair::Review, .. }
+                                | Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, .. }
                         )
                     })
             }
@@ -661,14 +661,14 @@ impl Setting {
                     ledger.ci_repair_attempts.insert(head.clone(), CiConfig::default().max_repair_attempts);
                     ledger.conflict_repair_attempts.insert(head, u64::from(CiConfig::default().max_repair_attempts));
                 }
-                let taken_back: BTreeSet<String> = match pull.attempts {
+                let sent_back: BTreeSet<String> = match pull.attempts {
                     Attempts::Left => BTreeSet::new(),
                     Attempts::HeadTaken => BTreeSet::from([format!("sha-{number}")]),
                     Attempts::UsedUp => {
                         (0..CiConfig::default().max_repair_attempts).map(|head| format!("old-{head}")).collect()
                     }
                 };
-                ledger.taken_back_heads.insert((repo(), PULL_REQUEST + number), taken_back);
+                ledger.sent_back_heads.insert((repo(), PULL_REQUEST + number), sent_back);
                 if pull.tip == Tip::Contained {
                     current.insert(PULL_REQUEST + number);
                 }

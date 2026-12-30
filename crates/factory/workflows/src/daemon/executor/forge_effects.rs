@@ -6,7 +6,7 @@ use egregore_factory_rules::daemon::effect::{EffectKey, PullRequestEvent, StageM
 use egregore_factory_rules::daemon::reconciler::VerdictNotice;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon::world::PassOverlay;
-use egregore_factory_rules::daemon::{CiRepairCandidate, RepairCause};
+use egregore_factory_rules::daemon::{CiRepairCandidate, FailedCheck, RepairCause};
 use egregore_factory_rules::daemon_log::{DaemonEvent, QueueStep};
 use egregore_factory_rules::ports::{
     Approval, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, HoldPost, IssueId, LintHold, MergeBasis, RepoId,
@@ -177,22 +177,22 @@ impl Executor<'_> {
         self.log(&DaemonEvent::VerdictHandedOver { repo, pr_number: *pr_number, terminal, verdict: &status.verdict })
     }
 
-    /// Records that an agent has `candidate`: an attempt at failed lints or failed CI, or the verdict of a change that
-    /// review triage sent back, which the effect's key counts.
+    /// Records that an agent has `candidate`. The effect's key counts a change that review triage sent back, and its
+    /// verdict replaces the last one handed over, so an earlier verdict that returns on the same head is news again.
     pub(super) fn record_repair_attempt(&self, candidate: &CiRepairCandidate) -> Outcome<()> {
-        if let RepairCause::SentBack(verdict) = &candidate.cause {
-            let CiRepairCandidate { repo, pr_number, head_sha, .. } = candidate;
-            let recorded = self.deps.ledger.record_handed_over_verdict(repo, *pr_number, head_sha, verdict);
-            return attempt("record handed-over verdict", recorded);
+        let CiRepairCandidate { repo, pr_number, head_sha, cause, .. } = candidate;
+        let ledger = self.deps.ledger;
+        match cause {
+            RepairCause::Check(FailedCheck { workflow_name, failed_at_epoch_secs, .. }) => {
+                let recorded =
+                    ledger.record_ci_repair_attempt(repo, *pr_number, head_sha, workflow_name, *failed_at_epoch_secs);
+                attempt("record CI repair attempt", recorded).map(drop)
+            }
+            RepairCause::SentBack(verdict) => {
+                let recorded = ledger.record_handed_over_verdict(repo, *pr_number, head_sha, verdict);
+                attempt("record handed-over verdict", recorded)
+            }
         }
-        let recorded = self.deps.ledger.record_ci_repair_attempt(
-            &candidate.repo,
-            candidate.pr_number,
-            &candidate.head_sha,
-            &candidate.workflow_name,
-            candidate.failed_at_epoch_secs,
-        );
-        attempt("record CI repair attempt", recorded).map(drop)
     }
 
     pub(super) fn post_lint_hold(&self, hold: &LintHold) -> Outcome<Applied> {
@@ -312,8 +312,8 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
     ) -> Outcome<Applied> {
         let issue = attempt("read issue", self.project(repo)?.tracker.get_issue(issue_id))?;
-        let asked = attempt("read issue question", self.triage_stores().answer_about(repo, &issue))?;
-        if asked.is_some_and(|(about_this_text, _)| about_this_text == thread) {
+        let about_this_text = attempt("read issue question", self.triage_stores().thread_about(repo, &issue))?;
+        if about_this_text.as_deref() == Some(thread) {
             return Ok(Applied::Done);
         }
         self.withdraw_issue_question(thread, "The issue changed after issue triage asked.", overlay)

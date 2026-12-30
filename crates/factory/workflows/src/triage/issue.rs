@@ -2,22 +2,22 @@
 
 use std::path::Path;
 
-use egregore_factory_rules::config::{IssueResult, ProjectConfig};
+use egregore_factory_rules::config::{IssueResult, ProjectConfig, ThresholdResult};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueAnswer, IssueId, IssueReadiness,
-    IssueReadinessState, IssueTracker, RepoId, SentBackBy, TrackerIssue, TriageVerdict, TriageVerdictRecord,
+    ClassificationRequest, ClassifierBackend, IssueAnswer, IssueId, IssueReadiness, IssueReadinessState, IssueTracker,
+    RepoId, SentBackBy, TrackerIssue, TriageVerdict, TriageVerdictRecord,
 };
 pub use egregore_factory_rules::triage::IssueTriageOutcome;
 use egregore_factory_rules::triage::blocker_note::blocker_note;
 use egregore_factory_rules::triage::classifiers::{
-    IssueRefusal, issue_choice_questions, load_issue_classifiers, score_issue_answers, strictest_issue_result,
+    IssueRefusal, issue_choice_questions, load_issue_classifiers, score_issue_answers,
 };
 use egregore_factory_rules::triage::issue_rules::check_issue;
 
 use super::operator_questions::TriageStores;
-use super::{classified_issue, record_verdict};
+use super::{judged_issue, record_verdict};
 
 /// The project an issue is triaged in: the config in force for it, and the checkout that holds its
 /// `.agents/classifiers/issues/`.
@@ -115,20 +115,29 @@ pub(crate) fn judge_issue(
         )));
     }
 
-    let reasons = check_issue(&issue);
-    if !reasons.is_empty() {
-        let ruling = Ruling::Judged(IssueResult::Fail);
-        return Ok(Judgement { issue, ruling, reasons, held_classifiers: Vec::new() });
-    }
-    let asked = stores.map(|stores| stores.answer_about(repo, &issue)).transpose()?.flatten();
-    if let Some((ruling, reasons)) = asked.and_then(|(thread, answer)| ruling_from(thread, answer)) {
+    if let Some((ruling, reasons)) = settled_ruling(repo, &issue, stores)? {
         return Ok(Judgement { issue, ruling, reasons, held_classifiers: Vec::new() });
     }
     let refusals = classifier.map(|backend| ask_classifiers(backend, &issue, project)).transpose()?.unwrap_or_default();
-    let ruling = Ruling::Judged(strictest_issue_result(&refusals));
+    let ruling = Ruling::Judged(IssueResult::strictest(refusals.iter().map(|refusal| refusal.result)));
     let (held_classifiers, reasons) =
         refusals.into_iter().map(|IssueRefusal { classifier, reason, .. }| (classifier, reason)).unzip();
     Ok(Judgement { issue, ruling, reasons, held_classifiers })
+}
+
+/// Returns the ruling that the fixed rules or the operator's answer give with its reasons, or `None` when the
+/// classifiers decide.
+fn settled_ruling(
+    repo: &RepoId,
+    issue: &TrackerIssue,
+    stores: Option<TriageStores<'_>>,
+) -> Result<Option<(Ruling, Vec<String>)>> {
+    let reasons = check_issue(issue);
+    if !reasons.is_empty() {
+        return Ok(Some((Ruling::Judged(IssueResult::Fail), reasons)));
+    }
+    let Some(stores) = stores else { return Ok(None) };
+    Ok(stores.answer_about(repo, issue)?.and_then(|(thread, answer)| ruling_from(thread, answer)))
 }
 
 /// Returns the ruling that the operator's `answer` on `thread` gives with its reasons, or `None` when the question was
@@ -153,15 +162,7 @@ fn ask_classifiers(
 ) -> Result<Vec<IssueRefusal>> {
     let classifiers = load_issue_classifiers(project.path)?;
     let questions = issue_choice_questions(&classifiers);
-    let comments: Vec<serde_json::Value> = issue
-        .comments
-        .iter()
-        .filter(|c| c.author_kind == CommentAuthorKind::Human)
-        .map(|c| serde_json::json!({ "author": c.author, "body": c.body }))
-        .collect();
-    let mut issue_state = classified_issue(issue);
-    issue_state["comments"] = comments.into();
-    let state = serde_json::json!({ "issue": issue_state });
+    let state = serde_json::json!({ "issue": judged_issue(issue) });
     let response = backend.evaluate(&ClassificationRequest { state, questions })?;
     let defaults = &project.config.triage.thresholds;
     Ok(score_issue_answers(&classifiers, &response.answers, defaults, backend.label()))
@@ -188,15 +189,15 @@ pub(crate) fn publish_judgement(
         Ruling::AlreadyAsked(thread) => return Ok(IssueTriageOutcome::Asked { thread: thread.clone(), reasons }),
         Ruling::Judged(result) => *result,
     };
+    if let Some(stores) = stores {
+        stores.withdraw_questions_about(repo, &issue.id)?;
+    }
     if result == IssueResult::Ask {
         if let Some(stores) = stores.filter(|_| config.tracker.kind.triages_at_pickup()) {
             let thread = stores.ask_about(repo, issue, &reasons)?;
             return Ok(IssueTriageOutcome::Asked { thread, reasons });
         }
         reasons.push("The operator has to decide whether to start it, and this triage cannot ask them.".to_owned());
-    }
-    if let Some(stores) = stores {
-        stores.withdraw_questions_about(repo, &issue.id)?;
     }
 
     let on_fail = config.triage.on_fail;

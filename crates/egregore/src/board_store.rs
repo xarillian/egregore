@@ -12,14 +12,11 @@ use egregore_factory_rules::ports::{
     OpenRequest, RequestKind,
 };
 
-use crate::divining_adapter::{DiviningSpecStore, spec_board};
+use crate::divining_adapter::{DiviningSpecStore, FACTORY, spec_board};
 
 /// The `subscription_checkpoints` consumer earlier releases told agents the news through. It no longer moves. News up
 /// to its checkpoint was told then, so agents that outlive an upgrade do not hear it twice.
 const EARLIER_RELAY: &str = "swarm";
-
-/// The name the daemon and the triage commands post under.
-const FACTORY: &str = "factory";
 
 /// The answers an issue question offers.
 const START: &str = "Start it";
@@ -57,7 +54,7 @@ impl BoardStore for DiviningSpecStore {
         self.with_store(|store| {
             let mut open = Vec::new();
             for summary in store.list_threads(None, ThreadFilter::OpenOnly)? {
-                if summary.author_role != AuthorRole::Factory {
+                if summary.author_role != AuthorRole::Factory || summary.unresolved_attachments == 0 {
                     continue;
                 }
                 let thread = store.get_thread(&summary.id)?;

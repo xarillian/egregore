@@ -3,8 +3,8 @@
 use std::iter;
 use std::num::NonZeroUsize;
 
-use crate::config::ReviewResult;
-use crate::triage::classifiers::{ClassifierScore, strictest_review_result};
+use crate::config::{ReviewResult, ThresholdResult};
+use crate::triage::classifiers::ClassifierScore;
 use crate::triage::review_rules::HoldReason;
 
 /// Scores a decision model gave the review classifiers for a change that passed the fixed rules.
@@ -19,7 +19,7 @@ impl ReviewClassifierSummary {
     /// Returns the strictest result among the scores.
     #[must_use]
     pub fn result(&self) -> ReviewResult {
-        strictest_review_result(&self.answers)
+        ReviewResult::strictest(self.answers.iter().map(|score| score.result))
     }
 
     /// Returns whether every classifier allows the change.
@@ -110,7 +110,7 @@ fn push_scores(out: &mut String, summary: &ReviewClassifierSummary) {
                     "- **`{}`** - **{}** toward merging{}{doubt_note}",
                     item.name,
                     format_percent(item.merging_probability),
-                    item.unmet_floor().map_or_else(String::new, |floor| format!(", needs {}", format_percent(floor)))
+                    item.unmet_floor.map_or_else(String::new, |floor| format!(", needs {}", format_percent(floor)))
                 ),
             );
             if let Some(doubt) = &item.doubt
@@ -222,7 +222,7 @@ mod tests {
                 ("restates".into(), 1.0 - merging_probability),
             ]),
             doubt: None,
-            passes_at: Some(0.8),
+            unmet_floor: (merging_probability < 0.8).then_some(0.8),
             result: ReviewResult::Pass,
         }
     }
