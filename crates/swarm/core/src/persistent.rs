@@ -463,6 +463,21 @@ impl ArchonSpec {
         }
     }
 
+    /// Constructs the specification of an archon that left the config, for the wake that it still has.
+    #[must_use]
+    pub fn retired(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            lifecycle: AgentLifecycle::OnDemand,
+            network: NetworkPolicy::None,
+            slot_mode: SlotMode::HoldsSlot,
+            grants: SwarmGrants::empty(),
+            schedule: None,
+            wake: WakePolicy::default(),
+            agent_wakes_per_day: 0,
+        }
+    }
+
     /// Validates every invariant on the specification.
     ///
     /// # Errors

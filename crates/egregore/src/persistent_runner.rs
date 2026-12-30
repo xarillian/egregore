@@ -44,7 +44,8 @@ use jiff::tz::TimeZone;
 
 use crate::archon_mailbox::close_pull_request_items;
 use crate::archon_session::{
-    LaunchSite, SessionLaunch, TurnProgress, WatchedTurn, close_terminal_at_rest, draft_in, takes_a_wake, wake_text,
+    LaunchSite, SessionLaunch, TurnProgress, WakeClaims, WatchedTurn, close_terminal_at_rest, draft_in, takes_a_wake,
+    wake_text,
 };
 use crate::archon_watch::ArchonRequest;
 use crate::divining_adapter::DiviningSpecStore;
@@ -133,7 +134,6 @@ struct UnsentWake {
     batch: WakeBatchRecord,
     candidate: ArchonModelCandidate,
     envelope: String,
-    resumed_session_id: Option<String>,
 }
 
 /// Where the runner starts archons.
@@ -144,6 +144,7 @@ pub(crate) struct ArchonSite {
     pub(crate) sandbox_host: SandboxHost,
     pub(crate) machine_env: HarnessMachine,
     pub(crate) local_models: LocalModels,
+    pub(crate) claims: WakeClaims,
 }
 
 /// Supervises all configured archons without waiting for their turns.
@@ -259,16 +260,18 @@ impl PersistentRunner {
         Ok(outcomes)
     }
 
-    /// Brings the registry in line with the config. An archon that left it stays among `specs` until its wake is settled.
+    /// Returns whether a claimed wake waits for the server of its model.
+    pub(crate) fn waits_for_a_model(&self) -> bool {
+        !self.unsent.is_empty() && self.site.local_models.is_starting()
+    }
+
+    /// Brings the registry in line with the config. An archon that left it is among `specs` until its wake is settled.
     fn sync_specs(&mut self, services: ArchonServices<'_>, now_secs: u64) -> Result<()> {
         let ArchonServices { config, store, .. } = services;
         let mut specs = sync_archon_registry(store, config, now_secs, &self.tz)?;
         self.unsent.retain(|archon, _| specs.iter().any(|spec| spec.name == *archon));
-        for left in self.specs.drain(..) {
-            if specs.iter().all(|spec| spec.name != left.name) && running_wake(store, &left.name)?.is_some() {
-                specs.push(left);
-            }
-        }
+        let configured = archon_names(config);
+        specs.extend(store.archons_in_a_wake()?.difference(&configured).map(|left| ArchonSpec::retired(left)));
         self.specs = specs;
         Ok(())
     }
@@ -313,6 +316,8 @@ impl PersistentRunner {
         let ArchonServices { config, store, runtime_state, .. } = services;
         let name = &archon.name;
         let spec = spec_from_config(archon);
+        // The operator can start another session in the terminal, and the archon goes on with that one.
+        store_newest_session(store, runtime_state, name, now_secs)?;
         if let Some(unsent) = self.unsent.remove(name) {
             return self.deliver(services, archon, unsent, now_secs);
         }
@@ -321,23 +326,24 @@ impl PersistentRunner {
             CandidateSelection::Ready(candidate) => (self.terminal_availability(name, now_secs)?, Some(candidate)),
             CandidateSelection::Blocked(availability) => (availability, None),
         };
-        // The operator can start another session in the terminal, and the archon goes on with that one.
-        store_newest_session(store, runtime_state, name, now_secs)?;
         let manual = self.manual_wakes.peek(name)?;
+        let claiming = self.site.claims.hold()?;
         let prepared =
-            match self.router.prepare_agent(store, &spec, availability, chosen.as_ref(), manual.as_ref(), now_secs)? {
-                PrepareOutcome::Slept { next_check_at } => {
-                    if manual.is_some() {
-                        self.manual_wakes.remove(name)?;
-                    }
-                    return Ok(Some(RouteOutcome::Slept { next_check_at }));
+            self.router.prepare_agent(store, &spec, availability, chosen.as_ref(), manual.as_ref(), now_secs)?;
+        drop(claiming);
+        let prepared = match prepared {
+            PrepareOutcome::Slept { next_check_at } => {
+                if manual.is_some() {
+                    self.manual_wakes.remove(name)?;
                 }
-                PrepareOutcome::Held { reason, retry_at } => {
-                    // Keep manual wake requests queued while held so they fire once the hold clears.
-                    return Ok(Some(RouteOutcome::Held { reason, retry_at }));
-                }
-                PrepareOutcome::Ready(prepared) => prepared,
-            };
+                return Ok(Some(RouteOutcome::Slept { next_check_at }));
+            }
+            PrepareOutcome::Held { reason, retry_at } => {
+                // Keep manual wake requests queued while held so they fire once the hold clears.
+                return Ok(Some(RouteOutcome::Held { reason, retry_at }));
+            }
+            PrepareOutcome::Ready(prepared) => prepared,
+        };
         if manual.is_some() && prepared.batch.trigger_kind == TriggerKind::Manual {
             self.manual_wakes.remove(name)?;
         }
@@ -345,12 +351,7 @@ impl PersistentRunner {
             let why = format!("no [[role_slots]] candidate available for `{name}`");
             return self.settle_unsent(services, &spec, &prepared.batch, why, now_secs).map(Some);
         };
-        let wake = UnsentWake {
-            batch: prepared.batch,
-            candidate,
-            envelope: prepared.envelope,
-            resumed_session_id: prepared.resumed_session_id,
-        };
+        let wake = UnsentWake { batch: prepared.batch, candidate, envelope: prepared.envelope };
         self.deliver(services, archon, wake, now_secs)
     }
 
@@ -387,7 +388,8 @@ impl PersistentRunner {
     }
 
     /// Types `wake` into the archon's terminal, or starts the terminal with it when none is live or the live one was started
-    /// with other settings.
+    /// with other settings. Records the start of the wake first, so that a daemon that dies here leaves none that the next
+    /// one sends again.
     fn send(
         &mut self,
         services: ArchonServices<'_>,
@@ -396,7 +398,7 @@ impl PersistentRunner {
         now_secs: u64,
     ) -> Result<Sent> {
         let ArchonServices { store, runtime_state, .. } = services;
-        let UnsentWake { batch, candidate, envelope, resumed_session_id } = wake;
+        let UnsentWake { batch, candidate, envelope } = wake;
         let machine = self.site.machine.current();
         let herdr = &machine.herdr;
         let live = herdr.live_archon_terminal(&archon.name)?;
@@ -411,20 +413,23 @@ impl PersistentRunner {
         let text = wake_text(launch.folder(), envelope)?;
         if let Some(terminal) = live.filter(|terminal| terminal.was_started_as(&launch.hash)) {
             let cost_microusd = counted_cost(store, runtime_state, &archon.name)?;
+            store.record_wake_start(&batch.batch_id, Some(WakeStart { turns: terminal.turns, cost_microusd }))?;
             let started = Instant::now();
             let keep_waiting = || started.elapsed() < SEND_PATIENCE && !self.shutdown.requested();
             match herdr.send_while(&terminal.address, &text, keep_waiting) {
-                Ok(Sent::Delivered) => {
-                    store.record_wake_start(&batch.batch_id, WakeStart { turns: terminal.turns, cost_microusd })?;
-                    return Ok(Sent::Delivered);
+                Ok(Sent::StillWaiting) => {
+                    store.record_wake_start(&batch.batch_id, None)?;
+                    return Ok(Sent::StillWaiting);
                 }
                 // The operator closed the terminal in between.
                 Err(Error::TerminalGone(_)) => {}
-                waiting_or_failed => return waiting_or_failed,
+                delivered_or_failed => return delivered_or_failed,
             }
         }
-        self.start(services, archon, &launch, Some(&text), resumed_session_id.as_deref(), now_secs)?;
-        store.record_wake_start(&batch.batch_id, WakeStart::default())?;
+        store.record_wake_start(&batch.batch_id, Some(WakeStart::default()))?;
+        let stored = store.get_agent(&archon.name)?;
+        let resumed = stored.as_ref().and_then(|stored| stored.session_on(&candidate.harness));
+        self.start(services, archon, &launch, Some(&text), resumed, now_secs)?;
         Ok(Sent::Delivered)
     }
 
@@ -484,10 +489,9 @@ impl PersistentRunner {
             return Ok(None);
         }
         let stored = store.ensure_agent(archon, spec_from_config(configured).lifecycle, now_secs)?;
-        let resumed = stored.active_session_id.filter(|_| stored.session_harness.as_ref() == Some(&candidate.harness));
         let worktrees = services.ledger.archon_worktrees()?;
         let launch = SessionLaunch::new(self.launch_site(config, &worktrees), configured, &candidate)?;
-        self.start(services, configured, &launch, None, resumed.as_deref(), now_secs).map(Some)
+        self.start(services, configured, &launch, None, stored.session_on(&candidate.harness), now_secs).map(Some)
     }
 
     fn launch_site<'a>(&'a self, config: &'a DaemonConfig, worktrees: &'a [ArchonWorktree]) -> LaunchSite<'a> {

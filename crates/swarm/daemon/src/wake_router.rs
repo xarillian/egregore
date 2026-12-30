@@ -448,9 +448,8 @@ impl WakeRouter {
         store.set_agent_state(&spec.name, ArchonState::Working, Some(now_secs), now_secs)?;
 
         let briefings = store.list_active_briefings(&spec.name, now_secs)?;
-        let harness_changed =
-            chosen.is_some_and(|c| agent.session_harness.as_deref().is_some_and(|prev| prev != c.harness));
-        let starting_fresh = agent.active_session_id.is_none() || harness_changed;
+        let resumed = chosen.map_or(agent.active_session_id.as_deref(), |chosen| agent.session_on(&chosen.harness));
+        let resumed_session_id = resumed.map(str::to_owned);
         let envelope = WakeEnvelope {
             agent_name: &spec.name,
             now_epoch_secs: now_secs,
@@ -459,12 +458,11 @@ impl WakeRouter {
             agent_wakes_per_day: spec.agent_wakes_per_day,
             wake_usage,
             briefings: &briefings,
-            last_context_tokens: if starting_fresh { 0 } else { agent.last_context_tokens },
+            last_context_tokens: if resumed_session_id.is_some() { agent.last_context_tokens } else { 0 },
             context_limit: chosen.map_or(DEFAULT_CONTEXT_LIMIT, |c| c.context_limit.tokens()),
         }
         .render();
 
-        let resumed_session_id = if starting_fresh { None } else { agent.active_session_id.clone() };
         Ok(PreparedWake { batch, envelope, resumed_session_id })
     }
 }

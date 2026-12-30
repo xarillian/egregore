@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use egregore_contracts::{Error, HarnessLauncher as _, Result};
 use egregore_factory_rules::daemon::DaemonConfig;
@@ -174,6 +175,17 @@ pub(crate) fn wake_text<'a>(folder: &ArchonFolder, envelope: &'a str) -> Result<
 /// screen without a prompt box takes none, since the text could answer a question there.
 pub(crate) fn takes_a_wake(herdr: &HerdrAdapter, terminal: &ArchonTerminal) -> bool {
     terminal.is_at_rest() && draft_in(herdr, terminal).is_some_and(|draft| draft.is_empty())
+}
+
+/// Keeps the thread of the archons from claiming a wake while a daemon pass closes the terminal that would take it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WakeClaims(Arc<Mutex<()>>);
+
+impl WakeClaims {
+    /// Waits until no other thread claims a wake or closes a terminal, and holds both off until the returned guard drops.
+    pub(crate) fn hold(&self) -> Result<MutexGuard<'_, ()>> {
+        self.0.lock().map_err(|err| Error::Ipc(format!("wake claims poisoned: {err}")))
+    }
 }
 
 /// Closes the terminal of `archon` unless the archon is in a turn or the operator types there. Returns

@@ -120,6 +120,21 @@ impl ArchonWatch<'_> {
         self.with_runner(PersistentRunner::tick).map(|routed| self.report(routed))
     }
 
+    /// Ticks for a daemon that ends after one pass. A claimed wake that waits for the server of its model goes out first,
+    /// because no later tick would send it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database cannot be read or written.
+    pub(crate) fn tick_once(&mut self, shutdown: &ShutdownSignal) -> Result<()> {
+        self.tick()?;
+        while self.runner.waits_for_a_model() && !shutdown.requested() {
+            shutdown.sleep(SETTLE_EVERY);
+            self.tick()?;
+        }
+        Ok(())
+    }
+
     fn with_runner<T>(&mut self, call: impl FnOnce(&mut PersistentRunner, ArchonServices<'_>, u64) -> T) -> T {
         let services = ArchonServices {
             config: &self.config.current(),

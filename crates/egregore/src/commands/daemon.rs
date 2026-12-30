@@ -60,6 +60,7 @@ use egregore_swarm_store::SwarmStore;
 use oneironautics::log::default_db_path;
 
 use crate::archon_mailbox::MachineArchons;
+use crate::archon_session::WakeClaims;
 use crate::archon_watch::{ArchonWatch, terminal_hook};
 use crate::commands::workspace::{aeon_environment, focus_shown_pane, record_aeon_event, summon_aeon};
 use crate::credentials::{LocalCredentials, hold_secrets, secret, serve_credentials};
@@ -523,12 +524,14 @@ fn run_foreground(
     let machine = Live::new(builder.build(&daemon_cfg)?);
     let strata_server = StrataServer::for_machine()?;
     let limits_agents = sandbox.systemd_run.is_some();
+    let claims = WakeClaims::default();
     let archon_site = ArchonSite {
         machine: machine.clone(),
         config_path: config_path.map(Path::to_path_buf),
         sandbox_host: sandbox,
         machine_env: Machine::from_env()?,
         local_models: LocalModels::new(strata_server.clone()),
+        claims: claims.clone(),
     };
     let mut archon_watch = ArchonWatch {
         runner: PersistentRunner::new(archon_site, manual_wakes, next_wakes, shutdown.clone()),
@@ -583,7 +586,7 @@ fn run_foreground(
         ..PassContext::default()
     };
 
-    let archons = MachineArchons::new(SwarmStore::open(&db_path)?, machine.clone());
+    let archons = MachineArchons::new(SwarmStore::open(&db_path)?, machine.clone(), claims);
     let keeper = StrataKeeper::new(&strata_server, &strata, &launcher, log);
     startup.begin("strata", "looking for idle Strata servers")?;
     keeper.tend(Occasion::Startup)?;
@@ -648,7 +651,7 @@ fn run_foreground(
         RunMode::Once => {
             let now = now_epoch_secs();
             supervise_aeon(&daemon_cfg, &aeon_store, &deps, &start_dir, &cli_help, now, AeonLaunchPolicy::Strict)?;
-            archon_watch.tick()?;
+            archon_watch.tick_once(&shutdown)?;
             let once_result =
                 run_once(&daemon_cfg, &projects.handles(), &deps, &mut inhibitor, now_epoch_secs, &context).map(drop);
             // A `--once` run has no loop to ask working agents to stop. Ask even when the pass failed.
