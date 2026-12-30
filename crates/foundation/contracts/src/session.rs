@@ -16,6 +16,10 @@ pub const SHARED_TARGET_ENV: &str = "EGREGORE_SHARED_TARGET";
 /// The environment variable that names the archon a session belongs to, as `[archons.<name>]` spells it.
 pub const ARCHON_ENV: &str = "EGREGORE_ARCHON";
 
+/// Longest name of an archon, which only a project's archon may have. `$XDG_RUNTIME_DIR/egregore/agents/<name>/board.sock`
+/// takes 42 more bytes under `/run/user/1000`, and Linux ends a Unix socket path at 107.
+pub const MAX_ARCHON_NAME: usize = 64;
+
 /// The `TERM_PROGRAM` that egregore's window sets in each terminal it starts.
 const EGREGORE_PROGRAM: &str = "egregore";
 

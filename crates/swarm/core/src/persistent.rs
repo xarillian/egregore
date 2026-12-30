@@ -4,12 +4,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use egregore_contracts::{Error, PromptSection, Result};
+use egregore_contracts::{Error, MAX_ARCHON_NAME, PromptSection, Result};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-
-/// Longest archon name. The config allows it to a project's archon, whose name includes the repository.
-const MAX_ARCHON_NAME: usize = 64;
 
 const RESERVED_AGENT_NAMES: [&str; 6] = ["spec", "implementation", "daemon", "operator", "swarm", "factory"];
 

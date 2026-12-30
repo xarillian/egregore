@@ -39,7 +39,7 @@ pub use hooks::{BETTERLEAKS_MISSING, CiCheck, HookKind, HookVerdict, ScanFailure
 pub use identity::operator_name;
 pub use ids::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
 pub use log::{LogBlock, LogRecord, LogTone, StructuredLog};
-pub use session::{ARCHON_ENV, ISSUE_ENV, SHARED_TARGET_ENV, SessionOrigin};
+pub use session::{ARCHON_ENV, ISSUE_ENV, MAX_ARCHON_NAME, SHARED_TARGET_ENV, SessionOrigin};
 pub use spec_review::{SpecReview, SpecRuling, SpecVerdict};
 pub use swarm::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, ARCHON_HARNESS_LABEL, ARCHON_LABEL,

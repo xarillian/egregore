@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use egregore_contracts::MAX_ARCHON_NAME;
 use egregore_contracts::ids::RepoId;
 use egregore_contracts::xdg::agent_socket_path;
 
@@ -11,8 +12,7 @@ use crate::archon_files::{archon_paths_with, archon_stem, read_file};
 use crate::error::{Error, Result};
 use crate::machine::{ArchonApproval, ProjectEntry, expand_home};
 use crate::persistent::{
-    ArchonConfig, ArchonSource, MAX_PROJECT_ARCHON_NAME, is_archon_name_character, is_host_path,
-    validate_custom_archon_name,
+    ArchonConfig, ArchonSource, is_archon_name_character, is_host_path, validate_custom_archon_name,
 };
 use crate::places::Texts;
 
@@ -31,9 +31,9 @@ pub const PROJECT_ARCHONS_DIR: &str = ".agents/archons";
 pub(crate) fn project_archon_name(repo: &str, stem: &str) -> Result<String> {
     validate_custom_archon_name(stem)?;
     let name = format!("{}{}", archon_name_prefix(repo)?, escaped_part(stem));
-    if name.len() > MAX_PROJECT_ARCHON_NAME {
+    if name.len() > MAX_ARCHON_NAME {
         return Err(Error::Config(format!(
-            "the archon's name `{name}` has {} characters, and at most {MAX_PROJECT_ARCHON_NAME} fit. Shorten the \
+            "the archon's name `{name}` has {} characters, and at most {MAX_ARCHON_NAME} fit. Shorten the \
              file's name",
             name.len()
         )));

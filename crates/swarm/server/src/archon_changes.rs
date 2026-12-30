@@ -3,16 +3,16 @@
 //! that waits.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::time::{as_ms, now_ms};
 use egregore_swarm_core::{
     ArchonAct, MailboxPriority, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest, WakeSource, too_late_to_undo,
 };
 
 use crate::handle::SwarmHandle;
 use crate::persistent::ArchonSwarmBackend;
-use crate::polling::{now_ms, since_epoch};
 
 const WAKE_REASON: &str = "The operator asked for this wake.";
 const DISMISS_REASON: &str = "dismissed by the operator";
@@ -34,7 +34,7 @@ struct Undo {
 
 impl Undo {
     fn starting_at(now_ms: u64, time: Duration) -> Self {
-        let ms = u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+        let ms = as_ms(time);
         Self { time, ms, until_ms: now_ms.saturating_add(ms) }
     }
 
@@ -59,10 +59,12 @@ impl ArchonChanges {
             return Err(Error::Validation("A message needs text.".to_owned()));
         }
         let undo = self.undo();
-        let (backend, now) = (Arc::clone(&self.backend), since_epoch());
+        let backend = Arc::clone(&self.backend);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
         let message = RpcMailboxItemRequest {
             agent_name: agent.clone(),
             source: "operator".to_owned(),
+            // Two messages can come within one millisecond.
             dedupe_key: now.as_nanos().to_string(),
             priority: MailboxPriority::Waking,
             peer_id: None,
@@ -172,6 +174,7 @@ mod tests {
         rpc_archon_activity, rpc_dismiss_mail, rpc_message_archon, rpc_undo_archon_change, rpc_wake_archon,
     };
     use egregore_contracts::swarm_capnp as sc;
+    use egregore_contracts::time::{as_ms, now_ms};
     use egregore_contracts::{Error, Result};
     use egregore_ipc::rpc::connect_uds;
     use egregore_swarm_core::{
@@ -183,7 +186,6 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::{MESSAGE_TITLE, WAKE_REASON};
-    use crate::polling::since_epoch;
     use crate::{
         AgentSwarmIdentity, SwarmHandle, SwarmStoreBackend, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
     };
@@ -300,7 +302,7 @@ mod tests {
     async fn a_message_waits_for_its_undo_time_and_then_wakes_the_archon() {
         // Setup
         let daemon = Daemon::new(UNDO_TIME);
-        let sent_at = since_epoch();
+        let sent_at = now_ms();
 
         // Execute
         let (changes, passes) = daemon
@@ -316,15 +318,15 @@ mod tests {
             .await;
 
         // Assert
-        let undo_ends = u128::from(changes[0].undo_until_ms);
-        assert!(undo_ends >= (sent_at + UNDO_TIME).as_millis(), "{undo_ends}");
+        let undo_ends = changes[0].undo_until_ms;
+        assert!(undo_ends >= sent_at + as_ms(UNDO_TIME), "{undo_ends}");
         assert_eq!((changes[0].kind, changes[0].undo_ms), (ArchonChangeKind::Message, 900));
         assert_eq!(passes, [false, true]);
         let mail = daemon.mail();
         assert_eq!((mail.len(), mail[0].title.as_str(), mail[0].body.as_str()), (1, MESSAGE_TITLE, "Look at CI."));
         assert_eq!((mail[0].peer_role, mail[0].priority), (Some(PeerRole::Operator), MailboxPriority::Waking));
-        assert!(u128::from(mail[0].next_eligible_at) * 1_000 >= undo_ends, "{}", mail[0].next_eligible_at);
-        assert!(mail[0].next_eligible_at <= since_epoch().as_secs());
+        assert!(mail[0].next_eligible_at * 1_000 >= undo_ends, "{}", mail[0].next_eligible_at);
+        assert!(mail[0].next_eligible_at <= now_ms() / 1_000);
     }
 
     #[tokio::test]

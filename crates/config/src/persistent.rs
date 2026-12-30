@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use egregore_contracts::MAX_ARCHON_NAME;
 use egregore_contracts::ids::RepoId;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -15,11 +16,7 @@ use crate::share::{CpuShare, MemoryShare};
 
 /// Longest name of an archon that the machine config or a file on the machine defines, and longest stem of any archon
 /// file.
-const MAX_ARCHON_NAME: usize = 32;
-
-/// Longest name of a project's archon. `$XDG_RUNTIME_DIR/egregore/agents/<name>/board.sock` takes 42 more bytes under
-/// `/run/user/1000`, and Linux ends a Unix socket path at 107.
-pub(crate) const MAX_PROJECT_ARCHON_NAME: usize = 64;
+const MAX_MACHINE_ARCHON_NAME: usize = 32;
 
 const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
 
@@ -510,7 +507,7 @@ pub(crate) fn reject_sandbox_profiles(machine: &toml::Table) -> Result<()> {
 ///
 /// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
 pub fn validate_custom_archon_name(name: &str) -> Result<()> {
-    validate_archon_name(name, MAX_ARCHON_NAME)
+    validate_archon_name(name, MAX_MACHINE_ARCHON_NAME)
 }
 
 /// Checks that `name` can be the name of a project's archon: the characters of a custom archon name, and 64 at most.
@@ -519,7 +516,7 @@ pub fn validate_custom_archon_name(name: &str) -> Result<()> {
 ///
 /// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
 pub(crate) fn validate_project_archon_name(name: &str) -> Result<()> {
-    validate_archon_name(name, MAX_PROJECT_ARCHON_NAME)
+    validate_archon_name(name, MAX_ARCHON_NAME)
 }
 
 fn validate_archon_name(name: &str, max_characters: usize) -> Result<()> {
