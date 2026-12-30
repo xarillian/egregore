@@ -42,9 +42,15 @@ function answerBar(row) {
 const ARCHON_VERBS = { wake: (name) => `Waking ${name}`, message: (name) => `Sending to ${name}`, dismiss: () => "Dismissed a message" };
 
 function archonBar({ id, kind, archon, undo_until, undo_ms }) {
-  // An archon of a project is called `<owner>__<repo>__<name>`.
-  const name = archon.split("__").slice(2).join("__") || archon;
-  return { id, text: ARCHON_VERBS[kind](name), reason: null, until: undo_until, time: undo_ms };
+  return { id, text: ARCHON_VERBS[kind](shortArchonName(archon)), reason: null, until: undo_until, time: undo_ms };
+}
+
+// An archon of a project is called `<owner>__<repo>__<name>`. `___<code point>-` in a part stands for a character that the
+// name of an archon cannot have there.
+function shortArchonName(name) {
+  const parts = name.split(/(?<!_)__(?=[^_]|___)/);
+  if (parts.length < 3) return name;
+  return parts.at(-1).replace(/___([0-9a-f]+)-/g, (_, code) => String.fromCodePoint(parseInt(code, 16)));
 }
 
 function daemonBar(read) {

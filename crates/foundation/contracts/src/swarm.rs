@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,8 @@ pub const ARCHON_HARNESS_LABEL: &str = "egregore.archon-harness";
 /// Terminal label carrying a hash of the command that an archon's terminal started with, without its session and its
 /// first message. The daemon replaces a terminal whose hash is out of date.
 pub const ARCHON_LAUNCH_LABEL: &str = "egregore.archon-launch";
+/// How long the daemon takes at most to open the terminal of an archon. The server of a local model starts the slowest.
+pub const OPEN_TERMINAL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Whether the daemon works, stands by, or stands by and has asked the servitors to stop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

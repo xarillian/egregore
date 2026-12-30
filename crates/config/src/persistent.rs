@@ -55,7 +55,7 @@ pub enum SwarmCapabilityConfig {
     Logs,
     /// Pause, resume, and request shutdown of the daemon.
     DaemonControl,
-    /// Send messages to terminals, manage briefings and muted peers, trigger wakes, and attach.
+    /// Send messages to terminals, manage briefings and muted peers, trigger wakes, and open terminals.
     SwarmControl,
     /// Enqueue items into archon mailboxes.
     MailboxIngress,

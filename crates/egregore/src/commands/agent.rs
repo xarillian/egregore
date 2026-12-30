@@ -1,6 +1,6 @@
 //! `egregore archon`: manage archons (long-lived persistent agents), durable mailboxes, alarms,
-//! briefings, muted peers, manual wakes, interactive attach, and log tailing over
-//! `EGREGORE_SWARM_SOCKET` or `swarm.sock`.
+//! briefings, muted peers, manual wakes, terminals, and log tailing over `EGREGORE_SWARM_SOCKET` or
+//! `swarm.sock`.
 
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -61,7 +61,7 @@ pub(crate) enum AgentAction {
     Wake(AgentWakeArgs),
     /// Schedule, list, or cancel one-shot wake alarms for an archon.
     Alarm(AgentAlarmArgs),
-    /// Pause an `on_demand` worker and attach interactively to its session.
+    /// Show an archon's terminal, which the daemon starts when none is open.
     Attach(AgentAttachArgs),
     /// Stream recent or live log lines mentioning one archon.
     Tail(AgentTailArgs),

@@ -111,7 +111,7 @@ async function sidebar(world = workspace(), focus: Record<string, unknown> = { p
   const scrolled: number[] = [];
   let order: string[] = [];
   let command: (value: string) => void = () => {};
-  const work = await load("sheet-side", "work.js", "({ AEON, workRows, workingArchons })");
+  const work = await load("sheet-side", "work.js", "({ AEON, wakingArchons, workRows })");
   class SpaceList {
     pressed = null;
     rows(t: unknown, folded: boolean, spaces: any[]) {
@@ -162,23 +162,41 @@ test("each running agent is listed by its work, with the aeon first", async () =
   expect(find(root, "agent-a1").calls.tooltip).toEqual(["PR #596: Fix the suite"]);
 });
 
-test("a working archon and one that you woke follow the aeon, and a click shows its page each time", async () => {
+test("an archon with a terminal follows the aeon and a click shows the terminal, and one that wakes without a terminal shows its page", async () => {
   // Setup
   const world = workspace();
-  world.archons.archons = [{ name: "acme__app__docs", state: "working" }, { name: "triage", state: "sleeping" }, { name: "herald", state: "warm_idle" }];
+  const archon = (address: string, state: string, name: string) => ({ address, state, labels: { "egregore.archon": name, "egregore.title": name } });
+  world.terminals.push(archon("b1", "live", "acme__app___2e-js__docs"), archon("b2", "finished", "triage"));
+  world.archons.archons = [{ name: "acme__app___2e-js__docs", state: "working" }, { name: "triage", state: "sleeping" }, { name: "herald", state: "sleeping" }];
   world.archons.changes = [{ kind: "wake", archon: "triage" }, { kind: "message", archon: "herald" }];
   const h = await sidebar(world);
 
   // Execute
   const shown = texts(h.render());
-  const row = find(h.render(), "archon-row-acme__app__docs");
-  row.calls.on_click[0]();
-  row.calls.on_click[0]();
+  find(h.render(), "agent-b1").calls.on_click[0]();
+  const waking = find(h.render(), "archon-row-triage");
+  waking.calls.on_click[0]();
+  waking.calls.on_click[0]();
 
   // Assert
-  expect(shown.slice(shown.indexOf("Agents"))).toEqual(["Agents", "aeon", "docs", "triage", "repair-596", "spec-ENG-12", "docs"]);
-  expect(h.shared["archons.open"]).toEqual({ name: "acme__app__docs", at: 2 });
-  expect(h.ran).toEqual([["page.open", { name: "Archons" }], ["page.open", { name: "Archons" }]]);
+  expect(shown.slice(shown.indexOf("Agents"))).toEqual(["Agents", "aeon", "triage", "docs", "repair-596", "spec-ENG-12", "docs"]);
+  expect(find(h.render(), "agent-b1").calls.tooltip).toEqual(["acme__app___2e-js__docs"]);
+  expect(h.shared["archons.open"]).toEqual({ name: "triage", at: 2 });
+  expect(h.ran).toEqual([
+    ["terminal.keep", { terminal: "b1", place: "tab" }], ["page.open", { name: "Archons" }], ["page.open", { name: "Archons" }],
+  ]);
+});
+
+test("an archon goes by the last part of its name, with each escaped character as it is", async () => {
+  // Setup
+  const work = await load("sheet-side", "work.js", "workRows");
+  const names = ["triage", "a__b", "acme__app__docs", "group__sub__app__docs", "acme__app___2e-js__docs", "acme_____5f-app__docs", "acme__my_app__release___5f-"];
+
+  // Execute
+  const rows = work(names.map((name, at) => ({ address: `t${at}`, state: "live", labels: { "egregore.archon": name } })), [], [], []);
+
+  // Assert
+  expect(rows.map((row: any) => row.name)).toEqual(["triage", "a__b", "docs", "docs", "docs", "docs", "release_"]);
 });
 
 test("each page shows its name and, when something waits, its count", async () => {

@@ -1,12 +1,12 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
-    AgentCounts, AllowanceLimit, ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonSession, ArchonWake,
-    Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState, Dismissal, EdgeCourse, GraphHold,
-    GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, LinesChanged, MentionName,
-    MergedPullRequest, Message, MetricsAnswer, MetricsValue, NodeMembership, NodePlacement, OperatorAsk, ParentRef,
-    PeerRole, PollingUndo, PullRequestHold, RankedThread, RequestedFile, Result, RoleTokens, Step, ThreadDetail,
-    ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion,
-    WorkReactionUndo, WorkSpec, WorkStepChange,
+    AgentCounts, AllowanceLimit, ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonWake, Attachment,
+    AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState, Dismissal, EdgeCourse, GraphHold, GraphNode,
+    GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, LinesChanged, MentionName, MergedPullRequest,
+    Message, MetricsAnswer, MetricsValue, NodeMembership, NodePlacement, OperatorAsk, ParentRef, PeerRole, PollingUndo,
+    PullRequestHold, RankedThread, RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn,
+    WorkAgent, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion, WorkReactionUndo,
+    WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -55,7 +55,6 @@ fn archon(archon: &ArchonActivity) -> Value {
     json!({
         "name": archon.name,
         "state": archon.state.as_str(),
-        "has_session": archon.session == ArchonSession::Kept,
         "next_wake_at": archon.next_wake_at.map(millis),
         "mail": archon.mail.iter().map(archon_mail).collect::<Vec<_>>(),
         "wakes": archon.wakes.iter().map(archon_wake).collect::<Vec<_>>(),
