@@ -343,12 +343,17 @@ mod tests {
 
     /// Returns services as [`services_on`] does, under the machine config `config`.
     fn services_under(config: &str, database: PathBuf) -> AgentServices {
-        let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
+        let log = Arc::new(FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink())));
         let machine = Live::new(DaemonConfig::parse(config).expect("machine config"));
         AgentServices {
             store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
-            snags: Arc::new(SnagDesks::new(database.clone(), machine.clone(), Arc::new(|| Ok(Vec::new())))),
-            desks: Arc::new(IssueDesks::new(database, machine.clone(), Arc::new(|| Ok(Vec::new())), Arc::new(log))),
+            snags: Arc::new(SnagDesks::new(
+                database.clone(),
+                machine.clone(),
+                Arc::new(|| Ok(Vec::new())),
+                Arc::<FaceLog>::clone(&log),
+            )),
+            desks: Arc::new(IssueDesks::new(database, machine.clone(), Arc::new(|| Ok(Vec::new())), log)),
             config: machine,
             state: InMemorySwarmState::new(),
         }

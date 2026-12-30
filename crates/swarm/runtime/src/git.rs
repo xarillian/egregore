@@ -364,7 +364,19 @@ pub fn commit_of(repo_path: &Path, rev: &str) -> Result<String> {
 
 /// Returns the git directory that every worktree of the repository containing `path` shares.
 pub(crate) fn common_dir(path: &Path) -> Result<PathBuf> {
-    Ok(PathBuf::from(run_git(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim()))
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    // A hook or an alias that git runs inherits the location of its own repository, which git would answer with instead.
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(path)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .output()
+        .map_err(|err| Error::Git(format!("failed to run git: {err}")))?;
+    if !output.status.success() {
+        return Err(git_failure(&args, &output));
+    }
+    Ok(PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
 }
 
 pub(crate) fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {

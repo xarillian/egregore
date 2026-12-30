@@ -9,6 +9,7 @@ use capnp::capability::Rc;
 use egregore_contracts::{divining_capnp as dc, factory_capnp as fc, factory_capnp::snag_desk};
 use egregore_divining_server::BoardIdentity;
 use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{SnagInput, SnagKind};
 use egregore_swarm_server::TerminalLister;
@@ -112,16 +113,37 @@ pub(crate) struct SnagDesks {
     db_path: PathBuf,
     machine: Live<DaemonConfig>,
     list_terminals: TerminalLister,
+    log: Arc<dyn DaemonLog + Send + Sync>,
 }
 
 impl SnagDesks {
-    pub(crate) const fn new(db_path: PathBuf, machine: Live<DaemonConfig>, list_terminals: TerminalLister) -> Self {
-        Self { db_path, machine, list_terminals }
+    pub(crate) fn new(
+        db_path: PathBuf,
+        machine: Live<DaemonConfig>,
+        list_terminals: TerminalLister,
+        log: Arc<dyn DaemonLog + Send + Sync>,
+    ) -> Self {
+        Self { db_path, machine, list_terminals, log }
     }
 
     /// Returns the desk that records the snags of `reporter`.
     pub(crate) fn desk_for(self: &Arc<Self>, reporter: BoardIdentity) -> snag_desk::Client {
         capnp_rpc::new_client(SnagDeskServer { reporter, desks: Arc::clone(self) })
+    }
+
+    /// Returns where a snag about `project` goes. The error of a manifest that does not load quotes the manifest and names
+    /// its path, which a sandbox hides from a servitor, so it goes to the daemon's log.
+    fn filing(&self, project: &SnagProject, machine: &DaemonConfig) -> Result<SnagFiling> {
+        let filing = project.filing(&machine.defaults, Some(machine), Some(&self.db_path));
+        if let Err(error) = &filing {
+            self.log.record(&DaemonEvent::CallFailed { repo: None, call: "read the manifest for a snag", error })?;
+            return Err(Error::Config(format!(
+                "the .agents/egregore.toml of {} does not load, so nothing was recorded. The daemon's log has the reason. \
+                 Pass --no-issue to record the snag without an issue",
+                project.name()
+            )));
+        }
+        filing
     }
 
     /// Records and files `report` under the name `reporter`. Returns `None`, and
@@ -141,7 +163,7 @@ impl SnagDesks {
         };
         let filing = match &project {
             _ if !report.file_issue => SnagFiling::NotRequested,
-            Some(project) => project.filing(&machine.defaults, Some(&machine), Some(&self.db_path))?,
+            Some(project) => self.filing(project, &machine)?,
             None => return Ok(None),
         };
         let repo = project.map_or_else(|| report.here.clone(), |project| project.name().to_owned());
