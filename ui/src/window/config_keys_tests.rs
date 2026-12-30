@@ -371,6 +371,40 @@ fn keys_stopped(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_pane_that_is_focused_behind_the_request_gets_the_keyboard_only_once_the_request_closes() {
+    with_a_config_page("keys_behind");
+}
+
+#[gpui::test]
+fn keys_behind(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_behind") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.page.run("pane.focus", serde_json::json!({ "terminal": "t1" }));
+    let pane = keys.page.view.update(keys.page.cx, |this, cx| {
+        let term = this.terms.values().find(|term| term.address == "t1").unwrap();
+        term.view.read(cx).focus_target(cx)
+    });
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock-text");
+
+    // Execute
+    keys.page.cx.update(|window, cx| pane.focus(window, cx));
+    keys.page.cx.run_until_parked();
+    let had_keyboard = keys.page.cx.update(|window, _| pane.is_focused(window));
+    keys.page.cx.simulate_keystrokes("s e s a m e enter");
+    keys.sees_no("unlock");
+    let has_keyboard = keys.page.cx.update(|window, _| pane.is_focused(window));
+
+    // Assert
+    assert!(!had_keyboard);
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+    assert!(has_keyboard);
+}
+
+#[test]
 fn a_skipped_key_stays_marked_and_its_button_unlocks_it() {
     with_a_config_page("keys_skip");
 }
@@ -511,7 +545,7 @@ fn keys_unheard(cx: &mut gpui::TestAppContext) {
     // Assert
     assert!(before.contains('a'), "the probe hears keys: {before}");
     assert_eq!(heard(), before);
-    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["xyzw"], "the first key after the move only brings the keyboard back");
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["xyzqw"]);
 }
 
 #[test]
