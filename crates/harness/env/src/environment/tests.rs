@@ -1236,3 +1236,20 @@ fn a_spec_agent_on_pi_starts_without_its_edit_tool() {
     assert_eq!(flag_value(&spec.flags, "--exclude-tools"), Some("edit"));
     assert!(!implementation.flags.iter().any(|word| word == "--exclude-tools"), "{:?}", implementation.flags);
 }
+
+#[test]
+fn a_machine_with_another_state_home_keeps_its_configuration_and_writes_only_there() {
+    // Setup
+    let fixture = Fixture::new();
+    let elsewhere = fixture.root.join("elsewhere");
+
+    // Execute
+    let machine = fixture.machine.clone().with_state_home(&elsewhere);
+    let launch = prepare(&fixture.restricted(), Harness::Antigravity, &machine, None).expect("environment builds");
+
+    // Assert
+    assert!(launch.dir.starts_with(&elsewhere), "{}", launch.dir.display());
+    assert_eq!(launch.dir, environment_dir_of(&launch, Harness::Antigravity));
+    assert_eq!(machine.pi_heading_extension, elsewhere.join("egregore/pi/heading.ts"));
+    assert_eq!(json(&launch.dir.join("config/hooks.json"))["memory"]["Stop"][0]["command"], "memory ingest");
+}
