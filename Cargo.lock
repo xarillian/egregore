@@ -632,6 +632,7 @@ dependencies = [
  "egregore-divining-domain",
  "egregore-divining-rank",
  "egregore-fulltext",
+ "egregore-test-support",
  "proptest",
  "rusqlite",
  "serde_json",
