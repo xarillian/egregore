@@ -232,6 +232,10 @@ fn default_places() -> Value {
 fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
     let pages = values["pages"].clone();
     let daemon = values.get("daemon").cloned().unwrap_or_else(|| daemon_read("polling", 0, &Value::Null));
+    let archons = values
+        .get("archon_activity")
+        .cloned()
+        .unwrap_or_else(|| json!({ "running": true, "error": null, "archons": [], "changes": [] }));
     let threads = values.get("inbox_threads").cloned().unwrap_or_else(|| json!([]));
     let inbox = json!({ "running": true, "error": null, "threads": threads.clone() });
     let url = "https://github.com/acme/app/issues/7";
@@ -254,6 +258,10 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .function("setFloatClearance", |_| Ok(HostValue::Null))
         .function("pages", move |_| Ok(to_host(&pages)))
         .function("daemon", move |_| Ok(to_host(&daemon)))
+        .function("archons", move |_| Ok(to_host(&archons)))
+        .async_function("wakeArchon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("messageArchon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("dismissMail", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
         .function("configRevision", |_| Ok(to_host(&json!(1))))
         .function("configPlaces", |_| Ok(to_host(&json!({ "places": default_places(), "error": null }))))
@@ -294,6 +302,7 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
     values.remove("pages");
     values.remove("daemon");
     values.remove("inbox_threads");
+    values.remove("archon_activity");
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
@@ -1415,6 +1424,30 @@ fn the_kits_own_widgets_have_square_corners(cx: &mut TestAppContext) {
 /// Whether a described element has a corner other than `rounded_full`, which status dots keep, or a shadow.
 fn is_rounded_or_shadowed(line: &str) -> bool {
     line.replace(".rounded_full", "").contains(".rounded") || line.contains(".shadow")
+}
+
+#[gpui::test]
+fn the_undo_bar_names_each_change_of_an_archon_by_its_short_name(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(false, props(), updates());
+    let change = |id: &str, kind: &str, archon: &str| json!({ "id": id, "kind": kind, "archon": archon, "undo_until": 0, "undo_ms": 5000 });
+    let changes = [
+        change("archon-1", "wake", "triage"),
+        change("archon-2", "message", "acme__app__docs"),
+        change("archon-3", "dismiss", "triage"),
+    ];
+    values
+        .insert("archon_activity".into(), json!({ "running": true, "error": null, "archons": [], "changes": changes }));
+
+    // Execute
+    let tree = describe_with_values(cx, &staged, "mods/undo", values, None).unwrap();
+
+    // Assert
+    for label in ["Waking triage", "Sending to docs", "Dismissed a message"] {
+        assert!(tree.contains(&format!("text {label:?}")), "{label}: {tree}");
+    }
 }
 
 #[gpui::test]

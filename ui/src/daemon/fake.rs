@@ -2,9 +2,10 @@
 //! Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
 use egregore_client::{
-    AttachmentPayload, DaemonPollingState, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState, MentionName,
-    MergedPullRequest, PollingUndo, ReactionKind, ReactionTarget, RemindWhen, Reminder, ThreadId, WorkIssue, WorkItem,
-    divining_capnp as dc, factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
+    ArchonActivity, ArchonChange, ArchonChangeKind, ArchonSession, AttachmentPayload, DaemonPollingState, FlagState,
+    GraphSnapshot, HarnessUsage, HeldAction, HeldState, MentionName, MergedPullRequest, PeerRole, PollingUndo,
+    ReactionKind, ReactionTarget, RemindWhen, Reminder, ThreadId, WorkIssue, WorkItem, divining_capnp as dc,
+    factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
 };
 use egregore_contracts::wire::{
     graph::write_snapshot,
@@ -143,6 +144,9 @@ pub(crate) struct Answers {
     pub(crate) polling_undo: Option<PollingUndo>,
     /// How long a change of the daemon can be undone, in milliseconds, or an hour when unset.
     pub(crate) polling_undo_ms: Option<u64>,
+    pub(crate) archons: Vec<ArchonActivity>,
+    /// The changes of archons that can be undone, each with an hour left.
+    pub(crate) archon_changes: Vec<ArchonChange>,
     pub(crate) stopping: u32,
     pub(crate) stopped: u32,
     pub(crate) threads: Vec<FakeThread>,
@@ -159,7 +163,8 @@ pub(crate) struct Answers {
     /// The text of each spec by id. Any other spec reads `# Spec`.
     pub(crate) specs: HashMap<String, String>,
     /// Each change of the daemon and each call on the board and the factory so far, such as `ranked_feed`,
-    /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `swarm_snapshot`, `undo 1`,
+    /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `archon_activity`, `wake_archon triage`,
+    /// `message_archon triage Hello`, `dismiss_mail triage item-1`, `undo_archon_change 1`, `swarm_snapshot`, `undo 1`,
     /// `remove_reaction thr-1 Pin`, `remove_reminder thr-1`, `engage thr-1 ThreadOpened`, `work`,
     /// `item acme/app#4`, `graph acme/app`, `merged 14`, `mention_names`, or `usage`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
@@ -291,6 +296,15 @@ impl Server {
 }
 
 impl sc::swarm_service::Server for Server {
+    async fn archon_control(
+        self: Rc<Self>,
+        _params: sc::swarm_service::ArchonControlParams,
+        mut results: sc::swarm_service::ArchonControlResults,
+    ) -> capnp::Result<()> {
+        results.get().set_control(self.client());
+        Ok(())
+    }
+
     async fn daemon_control(
         self: Rc<Self>,
         _params: sc::swarm_service::DaemonControlParams,
@@ -308,6 +322,125 @@ impl sc::swarm_service::Server for Server {
         results.get().set_observer(self.client());
         Ok(())
     }
+}
+
+impl Answers {
+    /// Holds a change of the archon `agent`, and returns its id.
+    fn change_archon(&mut self, kind: ArchonChangeKind, agent: String) -> u64 {
+        let id = self.archon_changes.last().map_or(1, |change| change.id + 1);
+        let undo_ms = 3_600_000;
+        let undo_until_ms = crate::model::now_ms() + undo_ms;
+        self.archon_changes.push(ArchonChange { id, kind, agent, undo_until_ms, undo_ms });
+        id
+    }
+}
+
+impl sc::archon_control::Server for Server {
+    async fn archon_activity(
+        self: Rc<Self>,
+        _params: sc::archon_control::ArchonActivityParams,
+        mut results: sc::archon_control::ArchonActivityResults,
+    ) -> capnp::Result<()> {
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push("archon_activity".into());
+        let mut found = results.get();
+        write_list(found.reborrow().init_archons(list_len(answers.archons.len())), &answers.archons, write_archon);
+        let changes = &answers.archon_changes;
+        write_list(found.init_changes(list_len(changes.len())), changes, write_archon_change);
+        Ok(())
+    }
+
+    async fn wake_archon(
+        self: Rc<Self>,
+        params: sc::archon_control::WakeArchonParams,
+        mut results: sc::archon_control::WakeArchonResults,
+    ) -> capnp::Result<()> {
+        let agent = text_str(params.get()?.get_agent()?)?.to_owned();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("wake_archon {agent}"));
+        if answers.archon_changes.iter().any(|change| change.kind == ArchonChangeKind::Wake && change.agent == agent) {
+            return Ok(());
+        }
+        results.get().set_changed(true);
+        results.get().set_id(answers.change_archon(ArchonChangeKind::Wake, agent));
+        Ok(())
+    }
+
+    async fn message_archon(
+        self: Rc<Self>,
+        params: sc::archon_control::MessageArchonParams,
+        mut results: sc::archon_control::MessageArchonResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let agent = text_str(params.get_agent()?)?.to_owned();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("message_archon {agent} {}", text_str(params.get_text()?)?));
+        results.get().set_id(answers.change_archon(ArchonChangeKind::Message, agent));
+        Ok(())
+    }
+
+    async fn dismiss_mail(
+        self: Rc<Self>,
+        params: sc::archon_control::DismissMailParams,
+        mut results: sc::archon_control::DismissMailResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let agent = text_str(params.get_agent()?)?.to_owned();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("dismiss_mail {agent} {}", text_str(params.get_item_id()?)?));
+        results.get().set_id(answers.change_archon(ArchonChangeKind::Dismiss, agent));
+        Ok(())
+    }
+
+    async fn undo_archon_change(
+        self: Rc<Self>,
+        params: sc::archon_control::UndoArchonChangeParams,
+        _results: sc::archon_control::UndoArchonChangeResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("undo_archon_change {id}"));
+        let held = answers.archon_changes.iter().position(|change| change.id == id);
+        answers.archon_changes.remove(held.ok_or_else(|| refused("This can no longer be undone."))?);
+        Ok(())
+    }
+}
+
+fn write_archon(mut out: sc::archon_activity::Builder<'_>, archon: &ArchonActivity) {
+    out.set_name(archon.name.as_str());
+    out.set_state(archon.state.as_str());
+    out.set_has_session(archon.session == ArchonSession::Kept);
+    if let Some(at) = archon.next_wake_at {
+        out.set_has_next_wake_at(true);
+        out.set_next_wake_at(at);
+    }
+    write_list(out.reborrow().init_mail(list_len(archon.mail.len())), &archon.mail, |mut out, item| {
+        out.set_id(item.id.as_str());
+        out.set_title(item.title.as_str());
+        out.set_body(item.body.as_str());
+        out.set_from_role(item.from_role.map_or("", PeerRole::as_str));
+        out.set_from_id(item.from_id.as_deref().unwrap_or(""));
+        out.set_source(item.source.as_str());
+        out.set_arrived_at(item.arrived_at);
+    });
+    write_list(out.init_wakes(list_len(archon.wakes.len())), &archon.wakes, |mut out, wake| {
+        out.set_fired_at(wake.fired_at);
+        out.set_trigger(wake.trigger.as_str());
+        out.set_outcome(wake.outcome.as_str());
+        out.set_tokens(wake.tokens);
+    });
+}
+
+fn write_archon_change(mut out: sc::archon_change::Builder<'_>, change: &ArchonChange) {
+    out.set_id(change.id);
+    out.set_kind(match change.kind {
+        ArchonChangeKind::Wake => sc::ArchonChangeKind::Wake,
+        ArchonChangeKind::Message => sc::ArchonChangeKind::Message,
+        ArchonChangeKind::Dismiss => sc::ArchonChangeKind::Dismiss,
+    });
+    out.set_agent(change.agent.as_str());
+    out.set_undo_until_ms(change.undo_until_ms);
+    out.set_undo_ms(change.undo_ms);
 }
 
 impl sc::swarm_observer::Server for Server {

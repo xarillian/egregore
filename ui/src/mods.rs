@@ -1941,6 +1941,7 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         })
         .function("setFloatClearance", move |a| set_float_clearance(copy, a))
         .function("daemon", daemon_reader(reads.clone(), machine.clone(), daemon::Key::State))
+        .function("archons", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Archons))
         .function("inbox", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Inbox))
         .function("waitingAnswers", daemon_reader(reads.clone(), machine.clone(), daemon::Key::Waiting))
         .function("thread", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Thread))
@@ -1999,7 +2000,23 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         )
         .async_function(
             "setDaemon",
-            daemon_action(machine, |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "wakeArchon",
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::WakeArchon { name: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "messageArchon",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::MessageArchon { name: a.string(0)?.to_owned(), text: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "dismissMail",
+            daemon_action(machine, |a| {
+                Ok(daemon::Act::DismissMail { name: a.string(0)?.to_owned(), item: a.string(1)?.to_owned() })
+            }),
         )
         .component("Terminal", embedded_terminals::terminal_component(copy))
         .declarations(EGREGORE_DECLARATIONS)

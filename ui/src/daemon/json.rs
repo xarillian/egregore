@@ -1,10 +1,11 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
-    AgentCounts, AllowanceLimit, Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState,
-    EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, MentionName,
-    MergedPullRequest, Message, NodeMembership, NodePlacement, ParentRef, PollingUndo, RankedThread, RequestedFile,
-    Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkIssue,
-    WorkItem, WorkQuestion, WorkSpec, WorkStepChange,
+    AgentCounts, AllowanceLimit, ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonSession, ArchonWake,
+    Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState, EdgeCourse, GraphHold, GraphNode,
+    GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, MentionName, MergedPullRequest, Message,
+    NodeMembership, NodePlacement, ParentRef, PeerRole, PollingUndo, RankedThread, RequestedFile, Result, RoleTokens,
+    Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem,
+    WorkQuestion, WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -39,6 +40,73 @@ pub(super) fn daemon_change_id(id: u64) -> String {
 /// Returns the number in an id from [`daemon_change_id`], or `None` for any other id.
 pub(super) fn read_daemon_change_id(id: &str) -> Option<u64> {
     id.strip_prefix(DAEMON_CHANGE)?.parse().ok()
+}
+
+/// Returns what `archons()` gives beside `running` and `error`.
+pub(super) fn archons(archons: &[ArchonActivity], changes: &[ArchonChange]) -> Value {
+    json!({
+        "archons": archons.iter().map(archon).collect::<Vec<_>>(),
+        "changes": changes.iter().map(archon_change).collect::<Vec<_>>(),
+    })
+}
+
+fn archon(archon: &ArchonActivity) -> Value {
+    json!({
+        "name": archon.name,
+        "state": archon.state.as_str(),
+        "has_session": archon.session == ArchonSession::Kept,
+        "next_wake_at": archon.next_wake_at.map(millis),
+        "mail": archon.mail.iter().map(archon_mail).collect::<Vec<_>>(),
+        "wakes": archon.wakes.iter().map(archon_wake).collect::<Vec<_>>(),
+    })
+}
+
+fn archon_mail(item: &ArchonMail) -> Value {
+    json!({
+        "id": item.id,
+        "title": item.title,
+        "body": item.body,
+        "from_role": item.from_role.map(PeerRole::as_str),
+        "from": item.from_id,
+        "source": item.source,
+        "arrived_at": millis(item.arrived_at),
+    })
+}
+
+fn archon_wake(wake: &ArchonWake) -> Value {
+    json!({
+        "fired_at": millis(wake.fired_at),
+        "trigger": wake.trigger.as_str(),
+        "outcome": wake.outcome.as_str(),
+        "tokens": wake.tokens,
+    })
+}
+
+fn archon_change(change: &ArchonChange) -> Value {
+    let kind = match change.kind {
+        ArchonChangeKind::Wake => "wake",
+        ArchonChangeKind::Message => "message",
+        ArchonChangeKind::Dismiss => "dismiss",
+    };
+    json!({
+        "id": archon_change_id(change.id),
+        "kind": kind,
+        "archon": change.agent,
+        "undo_until": change.undo_until_ms,
+        "undo_ms": change.undo_ms,
+    })
+}
+
+const ARCHON_CHANGE: &str = "archon-";
+
+/// Returns the id by which mods undo the change `id` of an archon. No held answer or change of the daemon has it.
+pub(super) fn archon_change_id(id: u64) -> String {
+    format!("{ARCHON_CHANGE}{id}")
+}
+
+/// Returns the number in an id from [`archon_change_id`], or `None` for any other id.
+pub(super) fn read_archon_change_id(id: &str) -> Option<u64> {
+    id.strip_prefix(ARCHON_CHANGE)?.parse().ok()
 }
 
 fn polling(state: DaemonPollingState) -> Value {

@@ -389,6 +389,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             "daemon",
             json!({ "running": true, "error": null, "polling": "polling", "stopping": 0, "stopped": 0, "change": null }),
         ),
+        ("archons", json!({ "running": true, "error": null, "archons": [], "changes": [] })),
         ("inbox", json!({ "running": true, "error": null, "threads": [] })),
         ("thread", json!({ "running": true, "error": null, "thread": null })),
         ("waitingAnswers", json!({ "running": true, "error": null, "answers": [] })),
@@ -430,6 +431,13 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         module = module.async_function(name, move |_| {
             state.borrow_mut().called.insert(name.to_owned());
             Ok(std::future::ready(Ok(to_host(&json!({ "id": "1" })))))
+        });
+    }
+    for name in ["wakeArchon", "messageArchon", "dismissMail"] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!("archon-1")))))
         });
     }
     let drawn = state.clone();

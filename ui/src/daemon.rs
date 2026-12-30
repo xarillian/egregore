@@ -1,6 +1,7 @@
-//! What mods read of the daemon, with `daemon()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`, `workItem(id)`,
+//! What mods read of the daemon, with `daemon()`, `archons()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`, `workItem(id)`,
 //! `graph(project)`, `mergedPullRequests(count)`, `mentionNames()`, and `usage()`, and what they have it do, with `reply`,
-//! `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `undo`, `sendAgain`, `recordEngagement`, and `setDaemon`.
+//! `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `undo`, `sendAgain`, `recordEngagement`, `setDaemon`,
+//! `wakeArchon`, `messageArchon`, and `dismissMail`.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
@@ -33,6 +34,9 @@ pub(crate) enum Act {
     SendAgain { id: String },
     RecordEngagement { events: Value },
     SetDaemon { state: String },
+    WakeArchon { name: String },
+    MessageArchon { name: String, text: String },
+    DismissMail { name: String, item: String },
 }
 
 /// Gets what the function of an [`Act`] resolves with, or why it rejects.
@@ -50,6 +54,7 @@ pub(crate) fn rejected(reason: impl Into<String>) -> Outcome {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Key {
     State,
+    Archons,
     // The reader reads the board's keys in this order, so that no other read delays the undo bar.
     Waiting,
     Inbox,
@@ -78,6 +83,7 @@ impl Key {
     pub(crate) fn function(&self) -> &'static str {
         match self {
             Self::State => "daemon",
+            Self::Archons => "archons",
             Self::Inbox => "inbox",
             Self::Thread(_) => "thread",
             Self::Waiting => "waitingAnswers",
@@ -94,7 +100,7 @@ impl Key {
     /// beside `running` and `error`.
     fn field(&self) -> Option<&'static str> {
         match self {
-            Self::State => None,
+            Self::State | Self::Archons => None,
             Self::Inbox => Some("threads"),
             Self::Thread(_) => Some("thread"),
             Self::Waiting => Some("answers"),
@@ -111,6 +117,7 @@ impl Key {
     fn empty(&self) -> Value {
         match self {
             Self::State => json!({ "polling": null, "stopping": 0, "stopped": 0, "change": null }),
+            Self::Archons => json!({ "archons": [], "changes": [] }),
             Self::Inbox | Self::Waiting | Self::Work | Self::Merged(_) | Self::MentionNames | Self::Usage => json!([]),
             Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,
         }

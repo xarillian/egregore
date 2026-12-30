@@ -139,7 +139,7 @@ import {
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages,
   setPageCount, setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, remind,
-  removeReminder, undo, sendAgain, recordEngagement, setDaemon,
+  removeReminder, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, messageArchon, dismissMail,
   configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts, apiVersion,
 } from "egregore";
 
@@ -446,6 +446,7 @@ export default class KitchenSink extends View {
     void apiVersion();
     void prompts();
     void daemon();
+    void archons();
     void inbox();
     void thread("thr-1");
     void waitingAnswers();
@@ -513,6 +514,9 @@ export default class KitchenSink extends View {
       await removeReminder("thr-1");
       await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
       await setDaemon("paused");
+      await wakeArchon("triage");
+      await messageArchon("triage", "Look at #7");
+      await dismissMail("triage", "item-1");
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);
