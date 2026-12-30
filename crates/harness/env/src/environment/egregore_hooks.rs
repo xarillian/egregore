@@ -115,7 +115,8 @@ impl EgregoreHooks {
     }
 
     /// Adds the hooks to agy's named `hooks`, replacing any copy of its own the user's hooks file holds. agy groups only
-    /// the handlers of tool events, and ignores the whole file when another event holds a group.
+    /// the handlers of tool events. When another event holds a group, a session refuses the whole file, although `/hooks`
+    /// still lists its hooks.
     pub(super) fn join_antigravity_hooks(&self, hooks: &mut Map<String, Value>) {
         let mut named = Map::from_iter([("enabled".to_owned(), Value::Bool(true))]);
         for hook in self.enabled(HarnessKind::Antigravity, ANTIGRAVITY_EDIT_TOOLS) {

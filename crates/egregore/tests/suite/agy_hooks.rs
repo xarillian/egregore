@@ -30,6 +30,9 @@ const SIGNED_OUT: &str = r#"[ "$1" = --version ] && { echo 1.6.6; exit 0; }
 echo '{"status":"ERROR","error":"authentication failed or timed out"}'
 exit 1"#;
 
+const GROUPS_A_STOP_HANDLER: &str = r#"{"notify":{"Stop":[{"hooks":[{"command":"notify.sh"}]}]}}"#;
+const VALID_HOOKS: &str = r#"{"notify":{"Stop":[{"command":"notify.sh"}]}}"#;
+
 /// Runs `egregore diagnose` where `agy` is `script`, and returns its output and its `agy-hooks` line.
 fn diagnose_with(script: &str) -> io::Result<(Output, String)> {
     diagnose_at(&temp_socket_dir("agy-hooks"), script)
@@ -37,6 +40,13 @@ fn diagnose_with(script: &str) -> io::Result<(Output, String)> {
 
 /// Does what [`diagnose_with`] does with the home directory `home`, and removes it.
 fn diagnose_at(home: &Path, script: &str) -> io::Result<(Output, String)> {
+    let output = diagnose_in(home, script)?;
+    let line = line_of(&output, "agy-hooks")?;
+    Ok((output, line))
+}
+
+/// Runs `egregore diagnose` in the home directory `home` where `agy` is `script`, and removes `home`.
+fn diagnose_in(home: &Path, script: &str) -> io::Result<Output> {
     write_stand_in(&home.join("bin/agy"), script)?;
     let output = isolated::egregore(home)
         .arg("diagnose")
@@ -44,10 +54,20 @@ fn diagnose_at(home: &Path, script: &str) -> io::Result<(Output, String)> {
         .current_dir(home)
         .output()?;
     fs::remove_dir_all(home)?;
-    let printed = text(&output);
-    let line =
-        printed.lines().find(|line| line.contains("agy-hooks")).ok_or_else(|| io::Error::other(printed.clone()))?;
-    Ok((output, line.to_owned()))
+    Ok(output)
+}
+
+/// Returns the line that `output` prints for `check`, whose name follows the badge.
+fn line_of(output: &Output, check: &str) -> io::Result<String> {
+    let printed = text(output);
+    let line = printed.lines().find(|line| line.split_whitespace().nth(1) == Some(check)).map(str::to_owned);
+    line.ok_or_else(|| io::Error::other(format!("no {check} line in {printed}")))
+}
+
+fn write_in(home: &Path, relative: &str, content: &str) -> io::Result<()> {
+    let path = home.join(relative);
+    fs::create_dir_all(path.parent().ok_or_else(|| io::Error::other("no parent"))?)?;
+    fs::write(path, content)
 }
 
 #[test]
@@ -89,12 +109,59 @@ fn diagnose_skips_an_agy_that_is_signed_out() {
 fn diagnose_skips_agy_when_the_operators_own_hooks_file_keeps_egregore_from_building_an_environment() {
     // Setup
     let home = temp_socket_dir("agy-bad-hooks");
-    fs::create_dir_all(home.join(".gemini/config")).expect("config");
-    fs::write(home.join(".gemini/config/hooks.json"), "{not json").expect("hooks");
+    write_in(&home, ".gemini/config/hooks.json", "{not json").expect("hooks");
 
     // Execute
-    let (_, line) = diagnose_at(&home, LISTS_ITS_GEMINI_DIR).expect("diagnose");
+    let (output, line) = diagnose_at(&home, LISTS_ITS_GEMINI_DIR).expect("diagnose");
 
     // Assert
+    let own = line_of(&output, "antigravity.hooks").expect("the operator's file");
     assert!(line.contains("[SKIP]") && line.contains("hooks.json"), "{line}");
+    assert!(own.contains("[FAIL]") && own.contains("hooks.json is not valid JSON"), "{own}");
+}
+
+#[test]
+fn diagnose_fails_with_the_launchs_reason_for_each_hooks_file_that_agy_refuses() {
+    // Setup
+    let home = temp_socket_dir("agy-refused");
+    let config = "[agents.spec.antigravity]\nhooks = \"~/spec.json\"\n[archons.herald]\n[agents.herald.antigravity]\nhooks = \"~/herald.json\"\n";
+    write_in(&home, ".config/egregore/config.toml", config).expect("machine config");
+    let files = [
+        ("antigravity.hooks", ".gemini/config/hooks.json"),
+        ("agents.spec.antigravity.hooks", "spec.json"),
+        ("agents.herald.antigravity.hooks", "herald.json"),
+    ];
+    for (_, file) in files {
+        write_in(&home, file, GROUPS_A_STOP_HANDLER).expect("hooks");
+    }
+
+    // Execute
+    let output = diagnose_in(&home, LISTS_ITS_GEMINI_DIR).expect("diagnose");
+
+    // Assert
+    assert!(!output.status.success());
+    for (check, file) in files {
+        let line = line_of(&output, check).expect("a finding");
+        let reason = format!("agy refuses {}: `notify` holds a group at Stop[0]", home.join(file).display());
+        assert!(line.starts_with("[FAIL]") && line.contains(&reason), "{line}");
+    }
+}
+
+#[test]
+fn diagnose_passes_a_role_hooks_file_that_agy_accepts_and_skips_one_that_is_absent() {
+    // Setup
+    let home = temp_socket_dir("agy-accepted");
+    let manifest = "[agents.spec.antigravity]\nhooks = \"hooks/spec.json\"\n[agents.aeon.antigravity]\nhooks = \"hooks/absent.json\"\n";
+    write_in(&home, ".agents/egregore.toml", manifest).expect("manifest");
+    write_in(&home, "hooks/spec.json", VALID_HOOKS).expect("hooks");
+
+    // Execute
+    let output = diagnose_in(&home, LISTS_ITS_GEMINI_DIR).expect("diagnose");
+
+    // Assert
+    let valid = line_of(&output, "agents.spec.antigravity.hooks").expect("the spec role's file");
+    let absent = line_of(&output, "agents.aeon.antigravity.hooks").expect("the aeon's file");
+    assert!(valid.starts_with("[PASS]") && valid.contains("hooks/spec.json"), "{valid}");
+    assert!(absent.starts_with("[SKIP]") && absent.contains("hooks/absent.json is not a file"), "{absent}");
+    assert!(line_of(&output, "agents.implementation.antigravity.hooks").is_err(), "the role sets no hooks file");
 }

@@ -21,7 +21,7 @@ use egregore_factory_rules::daemon::comment_handover::AGENT_TAG;
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{ArchonConfig, DaemonConfig, Identity};
 use egregore_factory_rules::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
-use egregore_factory_rules::environment::{AgentsConfig, RoleEnvironment, missing_table_notice};
+use egregore_factory_rules::environment::{AgentsConfig, RoleEnvironment, layered_table, missing_table_notice};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::guardrails::{covers, listed_patterns};
 use egregore_factory_rules::issue_status::IssueStatus;
@@ -165,11 +165,10 @@ fn check_agent_environments(repo_path: &Path, machine: &AgentsConfig, manifest: 
     let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from) else {
         return vec![DoctorFinding::warn("agents", "HOME is not set, so the paths [agents.*] names cannot be checked")];
     };
-    let layered = |role: &Role| {
-        let table = |agents: &AgentsConfig| agents.get(role).cloned().unwrap_or_default();
-        RoleEnvironment::layered(&table(machine), &table(manifest))
-    };
-    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, &role, &layered(&role))).collect()
+    Role::ALL
+        .into_iter()
+        .map(|role| check_agent_environment(repo_path, &home, &role, &layered_table(&role, machine, manifest)))
+        .collect()
 }
 
 fn check_agent_environment(repo_path: &Path, home: &Path, role: &Role, declared: &RoleEnvironment) -> DoctorFinding {
@@ -559,6 +558,29 @@ pub fn check_agy_hooks(version: Option<&str>, hooks: AgyHooks<'_>) -> DoctorFind
             format!("{agy} does not load egregore's hooks, so do not run agents on Antigravity: {reason}"),
         ),
         AgyHooks::Refused(error) => DoctorFinding::skip(CHECK, format!("cannot read which hooks {agy} loads: {error}")),
+    }
+}
+
+/// Whether an `agy` session would accept a hooks file, for [`check_antigravity_hooks_file`].
+#[derive(Debug, Clone, Copy)]
+pub enum AntigravityHooksFile<'a> {
+    Accepted(&'a Path),
+    /// Why a launch fails on the file.
+    Refused(&'a str),
+    /// Why there is no file to check.
+    Missing(&'a str),
+}
+
+/// Reports, as `check`, whether agents on Antigravity can start with a hooks file.
+///
+/// A missing file only skips, since another machine that runs diagnose, such as CI, does not have the factory machine's
+/// files. For a built-in role, `agents.<role>` also warns about it.
+#[must_use]
+pub fn check_antigravity_hooks_file(check: &str, file: AntigravityHooksFile<'_>) -> DoctorFinding {
+    match file {
+        AntigravityHooksFile::Accepted(path) => DoctorFinding::pass(check, format!("agy accepts {}", path.display())),
+        AntigravityHooksFile::Refused(reason) => DoctorFinding::fail(check, reason),
+        AntigravityHooksFile::Missing(reason) => DoctorFinding::skip(check, reason),
     }
 }
 

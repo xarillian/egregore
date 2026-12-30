@@ -7,6 +7,7 @@
 //! the built-in tools named in `removed_tools`.
 
 mod antigravity;
+mod antigravity_hooks;
 mod baseline;
 mod claude;
 mod code_intelligence;
@@ -29,6 +30,7 @@ use egregore_harness_core::environment::{
     profile_skills,
 };
 
+pub use antigravity_hooks::read_antigravity_hooks;
 pub use baseline::{MENDING_NUDGE, herdr_instructions};
 pub use egregore_hooks::ANTIGRAVITY_HOOK_NAME;
 use egregore_hooks::EgregoreHooks;
@@ -81,6 +83,18 @@ impl Machine {
         Self { environments, pi_heading_extension, ..self }
     }
 
+    /// Returns the home directory that `~/` paths resolve against.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// Returns where the user's own Antigravity hooks file sits, whether or not there is one.
+    #[must_use]
+    pub fn antigravity_hooks_file(&self) -> PathBuf {
+        self.gemini_dir.join("config/hooks.json")
+    }
+
     /// Reads the machine's directories from `HOME` and the variables that Claude Code and pi honour. `agy` honours none,
     /// so its directory is always `~/.gemini`.
     ///
@@ -116,8 +130,8 @@ impl Machine {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when the manifest names a path that is missing or of the wrong kind, and
-/// [`Error::Io`] when the environment cannot be written.
+/// Returns [`Error::Config`] when the manifest names a path that is missing or of the wrong kind, or when `agy` would
+/// refuse a hooks file that an Antigravity environment merges, and [`Error::Io`] when the environment cannot be written.
 pub fn prepare(
     spec: &EnvironmentSpec,
     harness: HarnessKind,
@@ -538,7 +552,7 @@ fn read_json_object(path: &Path) -> Result<Map<String, Value>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(Error::Config(format!("cannot read {}: {err}", path.display()))),
     };
     match serde_json::from_str(&text) {
         Ok(Value::Object(object)) => Ok(object),
