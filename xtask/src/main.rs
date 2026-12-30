@@ -282,10 +282,6 @@ mod tests {
                 "ui api",
                 "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock update_api_baseline -- --ignored",
             ),
-            (
-                "ui api --bless",
-                "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock bless_api_baseline -- --ignored",
-            ),
             ("ui notices", "bun run --cwd=ui scripts/notices.ts"),
         ];
 
@@ -297,6 +293,29 @@ mod tests {
             // Assert
             assert_eq!(runner.lines(), [command]);
         }
+    }
+
+    #[test]
+    fn ui_api_bless_records_the_declarations_only_when_the_version_check_passes() {
+        // Setup
+        let compatible = FakeRunner::default();
+        let broken = FakeRunner::default().answer("bun run --cwd=ui scripts/api-version.ts", 1, "");
+        let steps = [
+            "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock update_api_baseline -- --ignored",
+            "bun install --cwd=ui --frozen-lockfile",
+            "bun run --cwd=ui scripts/api-version.ts",
+            "cargo test --manifest-path ui/Cargo.toml --locked --test api_lock bless_api_baseline -- --ignored",
+        ];
+
+        // Execute
+        let passed = xtask(&["ui", "api", "--bless"], &compatible);
+        let failed = xtask(&["ui", "api", "--bless"], &broken);
+
+        // Assert
+        assert_eq!(passed, Ok(()));
+        assert!(failed.expect_err("the check fails").contains("exited with 1"));
+        assert_eq!(compatible.lines(), steps);
+        assert_eq!(broken.lines(), steps[..3]);
     }
 
     #[test]

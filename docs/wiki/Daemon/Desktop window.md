@@ -144,6 +144,22 @@ A mod can only import from its own folder, so `ui/build.rs` embeds the files tha
 
 `Terminal` only registers what it draws, in `ui/src/mods/embedded_terminals.rs`. The window attaches and detaches the terminals after the draw. The same terminal can be in a tab and on the page at once.
 
+## Mod API version
+
+The functions that mods import from `herdr`, `egregore`, and `gpui-kit` share one version, a whole number that starts at 1. A mod reads it with `apiVersion()`, and `api_version` in its `mod.json` names the version that it needs. The window supports one version at a time.
+
+| `api_version` of the mod | What the window does |
+|---|---|
+| The supported version, or none | Loads the mod |
+| Any other version | Does not load the mod. Its place and `egregore-ui status` show both versions. Every other mod runs |
+
+- A running mod whose `mod.json` changes to an unsupported version keeps its old code and reports the error.
+- A page that needs an unsupported version does not replace the shipped page of the same name.
+- `@deprecated` in the declarations marks a function and names its replacement. The function works until the next version, and `egregore-ui check` prints each use.
+- `mod-api-changelog.md`, in the window's home, says what to change for each version.
+
+`ui/scripts/api-version.ts` fails when a declaration is removed or changed without the next version. `ui/AGENTS.md` has the steps to deprecate a function and to raise the version.
+
 ## Installing
 
 `cargo install --locked --path ui` installs the window from a checkout. From then on, `cargo xtask install` and [[update]] replace it together with `egregore`. `egregore-ui --version` prints the commit it was built from.
