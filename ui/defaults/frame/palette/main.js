@@ -226,12 +226,12 @@ function workRows(terminals, agents, panes, spaces) {
 
 // The page of an issue that egregore lists.
 function issuePage({ id, issue, title }) {
-  const args = { name: "Issue", mod: "item", title: issue, props: { item: id } };
+  const args = { name: "Issue", title: issue, props: { item: id } };
   return { name: "page.open", args, group: "Issue", title: title ? `${issue} ${title}` : issue, words: "issue" };
 }
 
-// The issues of `work()`, unless the operator removed the mod that shows them.
-const knownIssues = () => (pages().some((p) => p.mod === "item") ? work().issues : []);
+// The issues of `work()`, unless no mod shows them.
+const knownIssues = () => (pages().some((p) => p.name === "Issue") ? work().issues : []);
 
 // The places to go: every listed page, issue, space and running agent.
 function places() {

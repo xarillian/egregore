@@ -9,6 +9,10 @@ use crate::xdg::BOARD_SOCKET_ENV;
 /// The environment variable that names the issue a launched agent works on, such as `#632`.
 pub const ISSUE_ENV: &str = "EGREGORE_ISSUE";
 
+/// The environment variable that names the directory through which the worktrees of a project share compiled
+/// dependencies.
+pub const SHARED_TARGET_ENV: &str = "EGREGORE_SHARED_TARGET";
+
 /// The environment variable that names the archon a session belongs to, as `[archons.<name>]` spells it.
 pub const ARCHON_ENV: &str = "EGREGORE_ARCHON";
 

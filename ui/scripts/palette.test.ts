@@ -115,9 +115,9 @@ test("search finds a page, an issue by its number or its title, a space, and an 
   world = running;
   for (const [query, command, args] of [
     ["inbox", "page.open", { name: "Inbox", mod: "inbox" }],
-    ["547", "page.open", { name: "Issue", mod: "item", title: "#547", props: { item: "acme/app#547" } }],
-    ["both programs", "page.open", { name: "Issue", mod: "item", title: "#547", props: { item: "acme/app#547" } }],
-    ["548", "page.open", { name: "Issue", mod: "item", title: "#548", props: { item: "acme/app#548" } }],
+    ["547", "page.open", { name: "Issue", title: "#547", props: { item: "acme/app#547" } }],
+    ["both programs", "page.open", { name: "Issue", title: "#547", props: { item: "acme/app#547" } }],
+    ["548", "page.open", { name: "Issue", title: "#548", props: { item: "acme/app#548" } }],
     ["chorus", "space.select", { id: "s1" }],
     ["impl-528", "terminal.keep", { terminal: "a1", place: "tab" }],
     ["merge guarded", "terminal.keep", { terminal: "a1", place: "tab" }],

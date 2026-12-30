@@ -1,10 +1,10 @@
 //! `egregore divine` run by an agent posts and reads through the socket in `EGREGORE_BOARD_SOCKET`, and nowhere else.
 
 use crate::isolated;
+use crate::support::{git, text};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -76,16 +76,12 @@ pub(crate) fn issue_checkout(home: &Path) -> io::Result<PathBuf> {
     let steps: [&[&str]; 3] = [
         &["init", "--quiet", "--initial-branch=egregore/issue-42"],
         &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "base"],
+        &["commit", "--quiet", "--allow-empty", "-m", "base"],
     ];
     for args in steps {
-        assert!(Command::new("git").args(args).current_dir(&checkout).status()?.success(), "git {args:?}");
+        git(&checkout, args)?;
     }
     Ok(checkout)
-}
-
-fn said(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
 #[test]
@@ -116,10 +112,10 @@ fn a_servitor_asks_and_requests_approval_under_its_own_name_but_cannot_post() ->
     join.join().map_err(|_panic| io::Error::other("the agent socket panicked"))?;
 
     // Assert
-    assert!(approval.status.success(), "{}", said(&approval));
-    assert!(asked.status.success(), "{}", said(&asked));
-    assert!(!posted.status.success(), "a servitor has no general post: {}", said(&posted));
-    let listing = said(&listed);
+    assert!(approval.status.success(), "{}", text(&approval));
+    assert!(asked.status.success(), "{}", text(&asked));
+    assert!(!posted.status.success(), "a servitor has no general post: {}", text(&posted));
+    let listing = text(&listed);
     assert!(listing.contains("Approve changes to 1 file") && listing.contains("Which store holds it?"), "{listing}");
     let store = DiviningStore::open(&db).map_err(io::Error::other)?;
     let threads = store.list_threads(None, ThreadFilter::All).map_err(io::Error::other)?;
