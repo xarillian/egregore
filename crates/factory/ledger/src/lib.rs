@@ -36,6 +36,7 @@ use egregore_factory_rules::ports::{
 
 pub use metrics::{
     RecordedIssue, RecordedPullRequest, RecordedRun, RecordedSnag, RecordedStay, RecordedUsageLimit, RecordedVerdict,
+    TriageTarget,
 };
 pub use query::{StateReader, Table};
 pub use stage_store::SqliteStageStore;

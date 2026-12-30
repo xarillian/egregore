@@ -45,7 +45,7 @@ impl DiviningStore {
         let sql = "SELECT repo, issue, verdict, verdict_at FROM specs
                    WHERE verdict IS NOT NULL AND verdict_at IS NOT NULL";
         self.rows(sql, |row| {
-            Ok(SpecVerdictGiven { repo: row.get(0)?, issue: row.get(1)?, verdict: row.get(2)?, at: unsigned(row, 3)? })
+            Ok(SpecVerdictGiven { repo: row.get(0)?, issue: row.get(1)?, verdict: row.get(2)?, at: row.get(3)? })
         })
     }
 
@@ -77,8 +77,8 @@ impl DiviningStore {
                 repo: row.get(2)?,
                 issue: row.get(3)?,
                 parent_ref: row.get(4)?,
-                asked_at: unsigned(row, 5)?,
-                answered_at: unsigned(row, 6)?,
+                asked_at: row.get(5)?,
+                answered_at: row.get(6)?,
             })
         })
     }
@@ -96,8 +96,8 @@ impl DiviningStore {
                 repo: Some(row.get(1)?),
                 issue: Some(row.get(2)?),
                 parent_ref: None,
-                asked_at: unsigned(row, 3)?,
-                answered_at: unsigned(row, 4)?,
+                asked_at: row.get(3)?,
+                answered_at: row.get(4)?,
             })
         })
     }
@@ -106,11 +106,6 @@ impl DiviningStore {
         let mut statement = self.conn.prepare(sql).db()?;
         statement.query_map([], |row| read(row)).db()?.collect::<rusqlite::Result<_>>().db()
     }
-}
-
-fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
-    let value: i64 = row.get(column)?;
-    u64::try_from(value).or(Err(rusqlite::Error::IntegralValueOutOfRange(column, value)))
 }
 
 #[cfg(test)]

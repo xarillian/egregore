@@ -4,6 +4,8 @@ use std::time::Duration;
 
 /// How long one query may take, the copy of the tables it reads included.
 pub const QUERY_TIME_LIMIT: Duration = Duration::from_secs(5);
+/// How many SQLite virtual machine steps pass between two looks at the clock while a read has a deadline.
+pub const STEPS_PER_CLOCK_CHECK: i32 = 10_000;
 
 /// How many rows one answer holds at most.
 pub const MAX_ROWS: usize = 2_000;

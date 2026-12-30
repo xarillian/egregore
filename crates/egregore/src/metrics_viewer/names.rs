@@ -89,7 +89,10 @@ pub(super) fn agent_name(role: &str, origin: Option<&str>) -> String {
 /// display form, such as `#42` or `OPS-7`.
 #[derive(Debug)]
 pub(super) struct RecordedWork {
-    issues: Vec<RecordedIssue>,
+    /// The issues with each number in a repository, which is the last part of a Linear identifier.
+    issues_with_number: HashMap<(String, u64), Vec<String>>,
+    /// The repository and the issue under the name that the board gives a Linear issue, such as `acme/appOPS-7`.
+    linear_issues: HashMap<String, (String, String)>,
     issue_of_pull_request: HashMap<(String, u64), Option<String>>,
 }
 
@@ -97,7 +100,17 @@ impl RecordedWork {
     pub(super) fn new(issues: Vec<RecordedIssue>, pull_requests: Vec<RecordedPullRequest>) -> Self {
         let issue_of_pull_request =
             pull_requests.into_iter().map(|recorded| ((recorded.repo, recorded.number), recorded.issue)).collect();
-        Self { issues, issue_of_pull_request }
+        let mut issues_with_number: HashMap<(String, u64), Vec<String>> = HashMap::new();
+        let mut linear_issues = HashMap::new();
+        for RecordedIssue { repo, issue, .. } in issues {
+            if let Some(number) = issue.rsplit(['#', '-']).next().and_then(|number| number.parse().ok()) {
+                issues_with_number.entry((repo.clone(), number)).or_default().push(issue.clone());
+            }
+            if !issue.starts_with('#') {
+                linear_issues.insert(format!("{repo}{issue}"), (repo, issue));
+            }
+        }
+        Self { issues_with_number, linear_issues, issue_of_pull_request }
     }
 
     pub(super) fn issue_of_pull_request(&self, repo: &str, number: u64) -> Option<String> {
@@ -106,16 +119,10 @@ impl RecordedWork {
 
     /// Returns the issue of `repo` with `number`: `#7`, or the only Linear issue whose identifier ends in `-7`.
     pub(super) fn issue_with_number(&self, repo: &str, number: u64) -> Option<String> {
-        let (numbered, linear) = (format!("#{number}"), format!("-{number}"));
-        let of_repo = || self.issues.iter().filter(|recorded| recorded.repo == repo).map(|recorded| &recorded.issue);
-        if let Some(issue) = of_repo().find(|issue| **issue == numbered) {
-            return Some(issue.clone());
-        }
-        let mut ending_so = of_repo().filter(|issue| issue.ends_with(&linear));
-        match (ending_so.next(), ending_so.next()) {
-            (Some(issue), None) => Some(issue.clone()),
-            _ => None,
-        }
+        let issues = self.issues_with_number.get(&(repo.to_owned(), number))?;
+        let numbered = issues.iter().find(|issue| issue.starts_with('#'));
+        let only = if let [issue] = issues.as_slice() { Some(issue) } else { None };
+        numbered.or(only).cloned()
     }
 
     /// Returns the repository that `parent_ref` names, and its issue: the one of the pull request with that number, or
@@ -130,11 +137,7 @@ impl RecordedWork {
             };
             return Some((repo.to_owned(), issue));
         }
-        // The board writes a Linear issue right after its repository, such as `acme/appOPS-7`.
-        let is_named = |recorded: &&RecordedIssue| {
-            parent_ref.strip_prefix(&*recorded.repo).is_some_and(|issue| issue == recorded.issue)
-        };
-        self.issues.iter().find(is_named).map(|recorded| (recorded.repo.clone(), Some(recorded.issue.clone())))
+        self.linear_issues.get(parent_ref).map(|(repo, issue)| (repo.clone(), Some(issue.clone())))
     }
 }
 

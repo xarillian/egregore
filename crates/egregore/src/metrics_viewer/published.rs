@@ -11,6 +11,7 @@ use egregore_contracts::Result;
 use egregore_contracts::error::Error;
 use egregore_contracts::metrics::{
     ColumnKind, MAX_ROWS, MetricsAnswer, MetricsValue, PUBLISHED_TABLES, PublishedTable, QUERY_TIME_LIMIT,
+    STEPS_PER_CLOCK_CHECK,
 };
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
@@ -21,8 +22,6 @@ use rusqlite::{Connection, ErrorCode, Row, Statement, ToSql, params_from_iter};
 const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 /// How many bytes one value holds at most.
 const MAX_VALUE_BYTES: i32 = 1024 * 1024;
-/// How many SQLite virtual machine steps pass between two looks at the clock.
-const STEPS_PER_CLOCK_CHECK: i32 = 10_000;
 
 const SINCE: &str = ":since";
 const PROJECT: &str = ":project";
@@ -93,6 +92,7 @@ impl PublishedDatabase {
     /// Returns [`Error::Validation`] if `sql` is not what [`PublishedDatabase::tables_read_by`] accepts, does not
     /// evaluate, or runs past the deadline.
     pub(super) fn run(mut self, sql: &str, parameters: &Parameters) -> Result<MetricsAnswer> {
+        // Check again, so that `run` alone refuses a statement and does not depend on an earlier call.
         self.authorize(&Arc::default())?;
         let mut statement = self.conn.prepare(sql).map_err(|err| refusal(&err))?;
         check(&statement)?;
