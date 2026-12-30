@@ -5,11 +5,13 @@ use egregore_contracts::ids::{MessageId, Seq, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{
     AttachmentVerdict, AuthorRole, HeldAction, HeldAnswer, HeldState, Message, NewReply, NewVerdict, ReactionKind,
-    ReactionTarget, VerdictKind,
+    ReactionTarget, Reminder, VerdictKind,
 };
+use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use crate::reads::mark_read_as_of;
+use crate::reminders::{end_reminder, set_reminder};
 use crate::specs::{Revision, revise_attachment};
 use crate::threads::{attachment_thread_id, insert_reaction, insert_reply, record_verdict, thread_exists};
 use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
@@ -28,6 +30,7 @@ pub enum BoardWrite {
     Verdict(AttachmentVerdict),
     /// The row id of the reaction.
     Reaction(i64),
+    Reminder,
 }
 
 /// What [`DiviningStore::apply_held`] did with an answer.
@@ -39,13 +42,14 @@ pub enum Application {
         thread_id: ThreadId,
         reason: String,
     },
-    /// Nothing was left to write: the operator undid it, it was written already, or it is a reaction.
+    /// Nothing was left to write: the operator undid it, it was written already, or it is a
+    /// reaction or a reminder.
     Gone,
 }
 
 impl DiviningStore {
     /// Holds `action` for `period` and returns its id. A reply or an answer stays off the board until
-    /// [`Self::apply_held`]. A reaction goes on the board at once, and [`Self::undo_held`] takes it off again.
+    /// [`Self::apply_held`]. A reaction or a reminder is set at once, and [`Self::undo_held`] takes it back.
     ///
     /// # Errors
     ///
@@ -53,7 +57,7 @@ impl DiviningStore {
     /// waits, and [`Error::Database`] on SQLite failure.
     pub fn hold(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
         match action {
-            HeldAction::Reaction { .. } => self.hold_reaction(action, period),
+            HeldAction::Reaction { .. } | HeldAction::Reminder { .. } => self.hold_applied(action, period),
             HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => {
                 self.hold_answer(action, period)
             }
@@ -67,12 +71,13 @@ impl DiviningStore {
         insert_row(&self.conn, &row, period)
     }
 
-    fn hold_reaction(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
+    /// Writes `action` to the board at once, and holds what undoes it.
+    fn hold_applied(&self, action: &HeldAction, period: UndoPeriod) -> Result<u64> {
         let tx = write_transaction(&self.conn)?;
         let thread_id = thread_of(&tx, action)?;
         let reaction_id = match write_action(&tx, action, period.now_ms)? {
             BoardWrite::Reaction(id) => Some(id),
-            BoardWrite::Reply(..) | BoardWrite::Verdict(_) => None,
+            BoardWrite::Reminder | BoardWrite::Reply(..) | BoardWrite::Verdict(_) => None,
         };
         let row = NewRow { thread_id: &thread_id, action, state: HeldState::Applied, reaction_id };
         let id = insert_row(&tx, &row, period)?;
@@ -89,8 +94,8 @@ impl DiviningStore {
         thread_of(&tx, action)
     }
 
-    /// Ends the undo time of `id`: writes a waiting answer to the board, and forgets it or a reaction, which is there
-    /// already, in one transaction.
+    /// Ends the undo time of `id`: writes a waiting answer to the board, and forgets it or a reaction or
+    /// a reminder, which is there already, in one transaction.
     ///
     /// # Errors
     ///
@@ -134,22 +139,23 @@ impl DiviningStore {
     }
 
     /// Forgets the held action `id`. A waiting answer then never reaches the board, one that was not applied is
-    /// discarded, and a reaction comes off the board.
+    /// discarded, a reaction comes off the board, and a reminder ends.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] if nothing is held under `id`, and [`Error::Database`] on SQLite failure.
     pub fn undo_held(&self, id: u64) -> Result<()> {
         let tx = write_transaction(&self.conn)?;
-        let reaction_id: Option<Option<i64>> = tx
-            .query_row("SELECT reaction_id FROM held_answers WHERE id = ?1", params![to_i64(id, "id")?], |r| r.get(0))
-            .optional()
-            .db()?;
-        let Some(reaction_id) = reaction_id else {
+        let Some(held) = read_held(&tx, id)? else {
             return Err(Error::Validation("This can no longer be undone.".to_owned()));
         };
-        if let Some(reaction_id) = reaction_id {
-            tx.execute("DELETE FROM reactions WHERE id = ?1", params![reaction_id]).db()?;
+        match &held.action {
+            HeldAction::Reminder { thread_id, .. } => end_reminder(&tx, thread_id)?,
+            HeldAction::Reaction { .. } => {
+                let reaction = "DELETE FROM reactions WHERE id = (SELECT reaction_id FROM held_answers WHERE id = ?1)";
+                tx.execute(reaction, params![to_i64(id, "id")?]).db()?;
+            }
+            HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => {}
         }
         delete_row(&tx, id)?;
         tx.commit().db()
@@ -199,8 +205,8 @@ impl DiviningStore {
         ids.into_iter().map(|id| to_u64(id, "id")).collect()
     }
 
-    /// Marks every waiting answer as not applied for `reason` and forgets every reaction, and returns the answers it
-    /// marked.
+    /// Marks every waiting answer as not applied for `reason` and forgets every reaction and reminder, which stay
+    /// on the board. Returns the answers it marked.
     ///
     /// # Errors
     ///
@@ -268,6 +274,10 @@ fn write_action(conn: &Connection, action: &HeldAction, now_ms: u64) -> Result<B
         HeldAction::Reaction { target, reaction } => {
             insert_reaction(conn, target, &operator_name(), *reaction, at).map(BoardWrite::Reaction)
         }
+        HeldAction::Reminder { thread_id, when } => {
+            let reminder = Reminder { due_at: when.due_at(at, &TimeZone::system())? };
+            set_reminder(conn, thread_id, reminder).map(|()| BoardWrite::Reminder)
+        }
     }
 }
 
@@ -275,6 +285,7 @@ fn write_action(conn: &Connection, action: &HeldAction, now_ms: u64) -> Result<B
 fn thread_of(conn: &Connection, action: &HeldAction) -> Result<ThreadId> {
     let (thread, id) = match action {
         HeldAction::Reply { thread_id, .. }
+        | HeldAction::Reminder { thread_id, .. }
         | HeldAction::Reaction { target: ReactionTarget::Thread(thread_id), .. } => {
             (thread_exists(conn, thread_id)?.then(|| thread_id.clone()), thread_id.as_str())
         }
@@ -395,11 +406,10 @@ fn decode_row(row: RawRow) -> Result<HeldAnswer> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use egregore_contracts::ids::{BoardId, ThreadId};
+    use egregore_contracts::ids::ThreadId;
     use egregore_divining_domain::{
-        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, MessageId, NewAttachment, NewReply,
-        NewSpec, NewThread, NewVerdict, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadFilter,
-        ThreadStatus, Urgency, VerdictKind,
+        AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, MessageId, NewReply, NewSpec, NewVerdict,
+        ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadFilter, ThreadStatus, VerdictKind,
     };
     use proptest::prelude::*;
     use proptest::sample::Index;
@@ -407,26 +417,12 @@ mod tests {
 
     use super::{Application, UndoPeriod};
     use crate::DiviningStore;
-    use crate::tests::{new_database, thread_opened};
+    use crate::tests::{new_database, post_by, thread_opened};
 
     const PERIOD: UndoPeriod = UndoPeriod { now_ms: 10_000_000, undo_ms: 8_000 };
 
     fn post(store: &DiviningStore, payload: AttachmentPayload) -> ThreadDetail {
-        store
-            .post_thread(&NewThread {
-                id: None,
-                board_id: BoardId::parse("acme").expect("board"),
-                author_id: "servitor-1".to_owned(),
-                author_role: AuthorRole::Servitor,
-                title: "Bump ureq?".to_owned(),
-                body: String::new(),
-                urgency: Urgency::Normal,
-                parent_ref: None,
-                attachments: vec![NewAttachment { id: None, payload }],
-                tags: Vec::new(),
-                created_at: 1_000,
-            })
-            .expect("post thread")
+        post_by(store, "servitor-1", vec![payload])
     }
 
     fn file_request() -> AttachmentPayload {
@@ -649,7 +645,7 @@ mod tests {
     }
 
     fn flags(store: &DiviningStore, thread: &ThreadId) -> (bool, bool) {
-        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0).expect("snapshots");
+        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0, 0).expect("snapshots");
         let snapshot = snapshots.iter().find(|snapshot| snapshot.summary.id == *thread).expect("snapshot");
         (snapshot.pinned.is_present(), snapshot.dismissed_at.is_some())
     }
@@ -703,7 +699,7 @@ mod tests {
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = post(&store, file_request()).summary.id;
         let stands = || {
-            let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0).expect("snapshots");
+            let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0, 0).expect("snapshots");
             snapshots[0].dismissed_at >= Some(snapshots[0].summary.last_activity_at)
         };
         let reply = HeldAction::Reply { thread_id: thread.clone(), body: "Later".to_owned(), parent_message_id: None };
@@ -744,7 +740,7 @@ mod tests {
         }
 
         // Execute
-        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0).expect("snapshots");
+        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 0, 0).expect("snapshots");
 
         // Assert
         let dismissals: BTreeMap<_, _> =
@@ -816,7 +812,7 @@ mod tests {
 
         // Assert
         assert_eq!(upgraded.held_answers().expect("held"), []);
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         drop(std::fs::remove_file(&path));
     }
 
@@ -987,7 +983,7 @@ mod tests {
                 let held = store.hold(&action, PERIOD);
                 assert_eq!(held.is_ok(), expected, "hold {:?}: {:?}", action, held);
                 let fate = match action {
-                    HeldAction::Reaction { .. } => Fate::Reacted,
+                    HeldAction::Reaction { .. } | HeldAction::Reminder { .. } => Fate::Reacted,
                     HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => {
                         Fate::Waiting
                     }
@@ -1052,13 +1048,16 @@ mod tests {
         let expected_replies: BTreeSet<(String, Option<MessageId>)> = written()
             .filter_map(|entry| match &entry.action {
                 HeldAction::Reply { body, parent_message_id, .. } => Some((body.clone(), parent_message_id.clone())),
-                HeldAction::Verdict { .. } | HeldAction::Revision { .. } | HeldAction::Reaction { .. } => None,
+                HeldAction::Verdict { .. }
+                | HeldAction::Revision { .. }
+                | HeldAction::Reaction { .. }
+                | HeldAction::Reminder { .. } => None,
             })
             .collect();
         let expected_answers: BTreeSet<String> = written()
             .filter_map(|entry| match &entry.action {
                 HeldAction::Verdict { note, .. } | HeldAction::Revision { note, .. } => Some(note.clone()),
-                HeldAction::Reply { .. } | HeldAction::Reaction { .. } => None,
+                HeldAction::Reply { .. } | HeldAction::Reaction { .. } | HeldAction::Reminder { .. } => None,
             })
             .collect();
         assert_eq!(replies, expected_replies);

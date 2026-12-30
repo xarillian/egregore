@@ -87,29 +87,29 @@ A space made in a project's folder has the kind `egregore-project`, which mods r
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, nine functions that read egregore's daemon, six that change the board, `recordEngagement`, and `setDaemon`, which plays, pauses, or stops the daemon. These nine read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, nine functions that read egregore's daemon, eight that change the board, `recordEngagement`, and `setDaemon`, which plays, pauses, or stops the daemon. These nine read the daemon:
 
 | Function | Value |
 |---|---|
 | `daemon()` | `polling`: `polling`, `paused`, or `stopped`. `stopping` and `stopped`: how many agents were asked to stop and are still on their step, and how many of them rest now. `change`: the last change from `setDaemon`, while it can be undone |
-| `inbox()` | `threads`: the open threads in ranked order, without scores or reasons. `pinned` and `dismissed_at` say what the operator did with each |
+| `inbox()` | `threads`: the open threads in ranked order, without scores or reasons. `pinned`, `dismissed_at`, and `reminder` say what the operator did with each. A thread with a reminder is in it too, so a page leaves it out itself |
 | `thread(id)` | `thread`: one thread, open or not, with its replies, attachments, and spec text |
 | `work()` | `issues`: the queue and what is in progress in every polled project, each with its step and [[Work state|conditions]] |
 | `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, history, and the steps it moved to |
 | `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
 | `mergedPullRequests(count)` | `pull_requests`: the last `count` pull requests that the daemon saw merge, the newest first |
 | `usage()` | `harnesses`: each harness that a role runs on or that was used in the last 7 days, with its limits, cooldowns, and output tokens by role |
-| `waitingAnswers()` | `answers`: the replies, answers, and reactions that the daemon holds, each with its state and the time left to undo it |
+| `waitingAnswers()` | `answers`: the replies, answers, reactions, and reminders that the daemon holds, each with its state and the time left to undo it |
 
 A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all nine while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, `graph()`, `mergedPullRequests()`, and `usage()` come from `factory.sock`. Until the daemon has read its projects, `work()` and `workItem()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
 
 A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
 
-`reply`, `answer`, `react`, `removeReaction`, `undo`, and `sendAgain` change the board as the operator. The daemon holds what `reply`, `answer`, and `react` send, so that the operator can undo it. See [[divining#Held answers]]. Each returns a promise that rejects with the reason, such as when no daemon runs, in a space on another machine, or in `egregore-ui check`.
+`reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `undo`, and `sendAgain` change the board as the operator. The daemon holds what `reply`, `answer`, `react`, and `remind` send, so that the operator can undo it. See [[divining#Held answers]]. Each returns a promise that rejects with the reason, such as when no daemon runs, in a space on another machine, or in `egregore-ui check`.
 
 `setDaemon(state)` rejects for the same reasons. Pause and Stop apply at once, and Play waits for the undo time. `undo` takes each of them back. See [[run#Play, Pause, and Stop from the window]].
 
-The shipped `undo` mod draws a bar for each reply, answer, or dismissal, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
+The shipped `undo` mod draws a bar for each reply, answer, dismissal, or reminder, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
 
 `setFloatClearance({ right, bottom })` keeps the undo bar off a page's own controls. While the pane of the calling copy is on screen, a frameless block that floats at the bottom is centered over the rest of that pane.
 
@@ -119,10 +119,11 @@ The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that wait
 
 - **Answers.** A file request and a spec have **Approve** and **Refuse**, a poll has a button for each option, and a note has **Acknowledge**. Refusing a spec asks for the reason. Each works in the feed and in the list.
 - **What leaves.** An item leaves once each of its open attachments has an answer that waits. Undo brings it back, and so does an answer that was not applied. A dismissed thread stays out until it has new activity.
+- **Reminders.** The clock button beside the pin opens a menu with **In an hour**, **Tomorrow morning**, and **When something changes**. The item leaves the list and the count until then. **Reminders**, under the list, names each such thread and when it returns, and **Show now** brings one back at once. After Undo or **Show now**, the thread is the current item. See [[divining#Reminders]].
 - **A second press.** After an item leaves, answer buttons and keys do nothing for 500 ms, and each press in that time starts the 500 ms again. The second click of a double click never answers.
 - **Count.** The red number in the sidebar counts the threads with an open attachment. A thread that is only to be read is listed and not counted.
 - **Keys.** `j` and `k` step, `y` and `n` answer, `1` to `9` pick an option of a poll, `t` replies, `p` pins, `d` dismisses, and `z` undoes the newest answer that waits.
-- **Engagement.** The page records the same events as the [[Daemon interface#Engagement batching]], except `dwell_sample` and `thread_snoozed`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it.
+- **Engagement.** The page records the same events as the [[Daemon interface#Engagement batching]], except `dwell_sample`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it.
 - **No daemon.** The page shows the error above the last items and disables the buttons that change the board.
 
 An issue number that `work()` lists opens [[#The page of one issue]]. Any other number opens the forge.
@@ -136,7 +137,7 @@ The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step,
 - **Tabs.** **Question** has the threads about the issue, one at a time. **Review** has why review triage or the lints hold the pull request, with a link to the forge and no diff. **Session** is the live terminal of the agent that fits the step. **Spec** has the latest revision, and Approve and Refuse while it waits for the operator.
 - **Which tab shows.** What waits for the operator shows first. A tab that the operator picks stays until the issue moves to another step or another thread waits first.
 - **Typing.** A thread stays on screen while the operator types in its field, even when another one ranks above it. Another thread that takes the place of the shown one ignores answers for 500 ms.
-- **Which threads.** A thread is about the issue when its subject is the issue, or when it puts a question of the issue's agents on the board. A thread by the factory names an issue when it asks about the spec of that issue or whether to start it. Any other thread by the factory names a pull request, so it counts for the issue of that pull request.
+- **Which threads.** A thread is about the issue when its subject is the issue, or when it puts a question of the issue's agents on the board. A thread by the factory names an issue when it asks about the spec of that issue or whether to start it. Any other thread by the factory names a pull request, so it counts for the issue of that pull request. A thread that is dismissed or has a reminder is not shown.
 - **History.** Each visit to a step has a heading with how long it took. `history.js` turns the changes in the ledger into sentences, and leaves out those that only egregore needs. A change it does not know shows its field and value. The ledger records only the rulings on a spec that `egregore spec review` gives. The operator's verdict on the board comes from the `ruling` of the latest spec, so one on an earlier revision is missing.
 - **After the merge.** Once `work()` no longer lists the issue, the page keeps the last state it read, without the conditions and the live session.
 
