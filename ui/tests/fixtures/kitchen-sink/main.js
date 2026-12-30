@@ -439,7 +439,6 @@ export default class KitchenSink extends View {
     setPageCount(1);
     setFloatClearance({ right: 0, bottom: 0 });
     void terminals();
-    void Terminal.new("agent", { terminal: "t1" });
     void resolvedConfig("s1");
     void configPlaces();
     void configRevision();
@@ -851,6 +850,7 @@ export default class KitchenSink extends View {
       .h(760)
       .bg("#111827")
       .text_color("#f8fafc")
+      .child(div().size(20).child(Terminal.new("agent", { terminal: "t1" })))
       .on_size_change((_size, cx) => {
         if (!this.events.includes("size-change")) {
           this.events.push("size-change");
