@@ -48,7 +48,8 @@ export class Controls {
 
   button(id, label, act, more = {}) {
     const { t } = this.page;
-    return this.press(id, act, more).px(10).py(5).bg(t.raised).text_color(t.foreground).hover(s => s.bg(t.hover)).child(label);
+    return this.press(id, act, more).px(10).py(5).bg(t.raised).text_color(t.foreground).when(more.isOff, el => el.opacity(0.4))
+      .when(!more.isOff, el => el.hover(s => s.bg(t.hover))).child(label);
   }
 
   iconButton(id, name, title, act, more = {}) {
@@ -89,8 +90,8 @@ export class Controls {
   lines(id, spec) {
     const { t, fields } = this.page;
     const state = fields.ask(id, { rows: 3, grows: 14, ...spec });
-    const frame = div().id(id).w_full().min_h(44).px(11).py(9).bg(t.raised).cursor_text().when(spec.isCode, mono);
-    return frame.when(state !== null, el => el.child(Textarea.new(state).w_full().text_size(spec.isCode ? 13 : 15).text_color(t.foreground)
+    const frame = div().id(id).w_full().min_h(44).px(11).py(9).bg(t.raised).cursor_text().when(spec.isCode, el => mono(el).line_height(1.6));
+    return frame.when(state !== null, el => el.child(Textarea.new(state).w_full().text_size(spec.isCode ? 13.5 : 15).text_color(t.foreground)
       .when(spec.height !== undefined, area => area.h(spec.height))));
   }
 
@@ -240,21 +241,24 @@ export class Controls {
       .child(this.adder(`${id}-new`, { name: row.name, hint: row.hint, add: item => { if (!list.includes(item)) set([...list, item]); } }).w(290));
   }
 
+  // The entries of the library that a role gets: its skills, or with `kind: "commands"` its commands.
   skills(id, row, list, set, held) {
     const { v, place, parts } = this.page;
-    held = held.filter(path => parts.library.gets(null, row.role, "skills", fullPath(path)));
-    const own = baselineSkills(row.role).map(skill => skill.name);
+    const kind = row.kind ?? "skills";
+    held = held.filter(path => parts.library.gets(null, row.role, kind, fullPath(path)));
+    const own = kind === "skills" ? baselineSkills(row.role).map(skill => skill.name) : [];
     const got = new Set([...own, ...held.map(baseName), ...list.map(baseName)]);
     const offer = (head, entries) => {
       const left = entries.filter(entry => !got.has(entry.name));
       return left.length ? [{ head }, ...left.map(entry => [entry.path, entry.name])] : [];
     };
-    const options = [...(place === null ? [] : offer("From this project", v.place(place)?.skills ?? [])), ...(place === null ? offer("Yours", v.place(null)?.skills ?? []) : [])];
+    const options = [...(place === null ? [] : offer("From this project", v.place(place)?.[kind] ?? [])), ...(place === null ? offer("Yours", v.place(null)?.[kind] ?? []) : [])];
+    const label = `Add a ${kind.slice(0, -1)}`;
     return h_flex().flex_wrap().gap(6).items_center()
       .children(own.map(name => this.chip(`${id}-own-${name}`, name, { held: true, title: "From egregore" })))
       .children(held.map(path => this.chip(`${id}-held-${path}`, baseName(path), { held: true, title: "From Global" })))
       .children(list.map((path, i) => this.chip(`${id}-${i}`, baseName(path), { title: path, remove: () => set(list.filter((_, j) => j !== i)) })))
-      .when(options.length > 0, el => el.child(this.select(`${id}-new`, options, null, path => set([...list, path]), { show: "Add a skill", label: "Add a skill" })));
+      .when(options.length > 0, el => el.child(this.select(`${id}-new`, options, null, path => set([...list, path]), { show: label, label })));
   }
 
   // The MCP servers that a harness has by name, and those that the file defines itself.
@@ -306,6 +310,34 @@ export class Controls {
       .when(Boolean(ui.serverError), el => el.child(div().text_color(this.page.t.red_text).child(ui.serverError)));
   }
 
+  // Hours of the day, in order, each with a button that takes it out.
+  hours(id, row, list, set) {
+    const left = Array.from({ length: 24 }, (_, h) => h).filter(h => !list.includes(h)).map(h => [h, hour(h)]);
+    return h_flex().flex_wrap().gap(6).items_center()
+      .children(list.map(h => this.chip(`${id}-${h}`, hour(h), { remove: () => set(list.filter(other => other !== h)) })))
+      .when(left.length > 0, el => el.child(this.select(`${id}-new`, left, null, h => set([...list, h].sort((a, b) => a - b)), { show: "Add a time", label: `Add a time to ${row.name}` })));
+  }
+
+  // The entries of `role_slots` that a role falls back on, in their order. `add` and `remove` come with the row.
+  chain(id, row) {
+    const { v } = this.page;
+    const fallbacks = v.slotsOf(row.role).slice(1);
+    const lines = fallbacks.map((slot, i) => {
+      const name = `fallback ${i + 1}`;
+      const cell = field => this.slotCell(`${id}-${i}-${field.name}`, { ...field, name: `${field.name}, ${name}` });
+      const move = (icon, by, isOff) => this.iconButton(`${id}-${i}-${icon}`, icon, `Move ${icon}`, () => v.moveSlot(slot, by), { label: `Move ${name} ${icon}`, isOff });
+      return h_flex().flex_wrap().items_center().gap(4).children(row.fields(slot).map(cell))
+        .child(move("up", -1, i === 0)).child(move("down", 1, i === fallbacks.length - 1))
+        .child(this.iconButton(`${id}-${i}-remove`, "x", "Remove", () => row.remove(slot), { label: `Remove ${name}` }));
+    });
+    return v_flex().items_start().gap(6).children(lines).child(this.button(`${id}-add`, "Add fallback", row.add));
+  }
+
+  slotCell(id, cell) {
+    const shown = this.shown(cell, null);
+    return div().flex_none().text_color(shown.own ? this.page.t.foreground : this.page.t.muted).child(this.draw(id, cell, shown, shown.set));
+  }
+
   // Models --------------------------------------------------------------------
 
   model(id, row, value, set, width = 290) {
@@ -343,12 +375,14 @@ export class Controls {
         return this.picks([this.choice(`${id}-none`, row.none, !on.length, () => set([]), own),
           ...row.of.map(([choice, name]) => this.choice(`${id}-${choice}`, name, on.includes(choice), () => set(toggled(choice)), own))]);
       }
-      case "menu": return this.select(id, row.of, shown, picked => set(picked || null), { width: row.width, label: row.name });
+      case "menu": return h_flex().child(this.select(id, row.of, shown, picked => set(picked || null), { width: row.width, label: row.name }));
       case "hour": return this.select(id, Array.from({ length: 24 }, (_, h) => [h, hour(h)]), shown, set, { width: 110, label: row.name });
       case "model": return this.model(id, row, shown, set, row.width);
       case "list": return this.list(id, row, shown ?? [], items => set(items.length ? items : row.def?.length === 0 && own ? null : items), held);
       case "lines": return this.ordered(id, row, shown ?? [], set, false);
       case "order": return this.ordered(id, row, shown ?? [], set, true);
+      case "hours": return this.hours(id, row, shown ?? [], items => set(items.length ? items : null));
+      case "chain": return this.chain(id, row);
       case "skills": return this.skills(id, row, shown ?? [], items => set(items.length ? items : null), held);
       case "servers": return this.servers(id, row, shown ?? [], items => set(items.length ? items : null), held);
       case "cmd": return mono(div().w_full()).child(this.text(id, { value: commandText(shown), placeholder: row.hint, isCode: true, color: this.color, live: true, commit: text => { set(text.trim() ? words(text) : null); } }));
@@ -381,7 +415,7 @@ export class Controls {
 
   help(id, text) {
     const { t } = this.page;
-    return div().max_w(590).line_height(1.55).text_color(t.muted).child(this.prose(id, text, t.muted));
+    return div().max_w(650).line_height(1.55).text_color(t.muted).child(this.prose(id, text, t.muted));
   }
 
   // Text whose backticks hold code.
@@ -400,7 +434,7 @@ export class Controls {
     const shown = this.shown(row, place);
     const { t } = this.page;
     const id = `set-${place ?? "global"}-${shown.id}`;
-    const isOwn = shown.own && !["go", "tabs", "named", "file"].includes(row.type);
+    const isOwn = shown.own && !row.isFixed && !["go", "tabs", "named", "file", "chain"].includes(row.type);
     const name = v_flex().when(!isStacked, el => el.w(200).flex_none()).child(div().id(`${id}-name`).tooltip(shown.title).child(row.name))
       .when(shown.fromGlobal, el => el.child(div().text_size(13).text_color(t.muted).child("From Global")));
     const reset = div().w(30).flex_none().when(isOwn, el => el.child(div().text_color(t.muted).child(
@@ -424,9 +458,19 @@ export class Controls {
       .when(row.remove !== undefined, el => el.child(this.iconButton(`remove-${row.name}`, "x", "Remove", () => v.removeTable(null, row.remove), { label: `Remove ${row.name}` })));
   }
 
-  // What a row shows, and how to change it: a setting, a field of a rule file, or a list in a file of its own.
+  // What a row shows, and how to change it: a setting, a field of a rule file, an entry of `role_slots`, a setting of an
+  // archon, or a list in a file of its own. A row with `put` takes each new value itself, and `as` turns the value of the
+  // file into the one that the control shows.
   shown(row, place) {
+    const shown = this.found(row, place);
+    return { ...shown, value: row.as ? row.as(shown) : shown.value, set: row.put ?? shown.set };
+  }
+
+  found(row, place) {
     const { v } = this.page;
+    if (row.slot) return this.slotShown(row);
+    if (row.type === "chain") return this.chainShown(row);
+    if (row.archon) return this.archonShown(row);
     if (row.rule) {
       const own = row.rule.rule.options[row.key[0]] ?? null;
       const change = { path: row.rule.path, key: row.key };
@@ -447,6 +491,45 @@ export class Controls {
       refusal: v.refusal(setting.path, setting.key),
       set: value => row.type === "toml" && value !== null ? v.setToml(at, row.key, value) : this.setting(at, row, value),
     };
+  }
+
+  slotShown(row) {
+    const { v } = this.page;
+    const { slot, field } = row;
+    const { path } = v.livePlace(null);
+    const value = slot.fields[field] ?? null;
+    const isAt = ({ path: at, key }) => at === path && key?.[0] === "role_slots" && key[1] === slot.index && (key.length === 2 || key[2] === field);
+    return { id: `role_slots-${slot.index}-${field}`, title: `role_slots.${field}\n${path}`, value, own: value !== null, isChanged: v.changes().some(isAt),
+      refusal: v.refusal(path, ["role_slots", slot.index, field]) ?? (field === "harness" ? v.refusal(path, ["role_slots", slot.index]) : null),
+      // No entry can be without a harness.
+      set: next => next === null && field === "harness" ? v.removeSlot(slot) : this.slot(row, next) };
+  }
+
+  chainShown(row) {
+    const { v } = this.page;
+    const { path } = v.livePlace(null);
+    const [first] = v.slotsOf(row.role);
+    const isChanged = v.changes().some(change => change.path === path && change.key?.[0] === "role_slots" && change.key[1] !== first?.index && v.slotRole(change) === row.role);
+    return { id: `fallbacks-${row.role}`, title: `role_slots\n${path}`, value: null, own: true, isChanged, refusal: null };
+  }
+
+  archonShown(row) {
+    const { v } = this.page;
+    const { archon, key } = row;
+    const setting = v.readArchon(archon, key);
+    return { ...setting, id: `${archon.full_name}-${dotted(key)}`, title: `${dotted(setting.key)}\n${setting.path}`, held: [], hasGlobal: false,
+      refusal: v.refusal(setting.path, setting.key), set: value => this.archonSetting(row, value) };
+  }
+
+  // An archon that changes harness keeps its model only if the new one has it, as an entry of `role_slots` does.
+  archonSetting({ archon, key }, value) {
+    const { v, models } = this.page;
+    const offered = key[0] === "harness" ? models.of(value) : [];
+    v.setArchon(archon, key, value);
+    if (key[0] !== "harness") return;
+    const written = name => archon.settings[name]?.source === "file" ? archon.settings[name].value : null;
+    const model = written("model");
+    v.setArchon(archon, ["model"], value !== null && model && (written("harness") === value || offered.includes(model)) ? model : null);
   }
 
   // A harness that the file does not have yet needs both of its slot counts with any other key.

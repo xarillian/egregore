@@ -7,18 +7,19 @@ use capnp::capability::Rc;
 use egregore_contracts::SwarmRuntimeState as _;
 use egregore_contracts::error::Result;
 use egregore_contracts::swarm_capnp as sc;
-use egregore_contracts::wire::list_len;
+use egregore_contracts::wire::{list_len, write_list};
 use egregore_contracts::{AgentCounts, LogRecord, RepoId};
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
 use egregore_swarm_core::wire::{
     from_capnp_closure, from_capnp_polling, read_mailbox_item_request, to_capnp_enqueue_outcome, to_capnp_polling,
-    write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary, write_cooldown,
-    write_held_message, write_log_record, write_polling_undo, write_terminal,
+    write_activity_mark, write_agent_counts, write_archon_activity, write_archon_alarm, write_archon_change,
+    write_archon_summary, write_cooldown, write_held_message, write_log_record, write_polling_undo, write_terminal,
 };
 use egregore_swarm_core::{MuteAction, PULL_REQUEST_SOURCE, SwarmCapability, SwarmGrants, WakeSource};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::archon_changes::{self, ArchonChanges};
 use crate::handle::SwarmHandle;
 use crate::persistent::ArchonSwarmBackend;
 use crate::polling;
@@ -563,6 +564,17 @@ impl ArchonControlServer {
         )))
     }
 
+    fn require_operator(&self) -> capnp::Result<()> {
+        self.identity.as_ref().map_or(Ok(()), |identity| {
+            Err(capnp::Error::failed(format!("agent `{}` cannot act as the operator", identity.name)))
+        })
+    }
+
+    fn changes(&self) -> capnp::Result<ArchonChanges> {
+        self.require_operator()?;
+        Ok(ArchonChanges { handle: self.handle.clone(), backend: self.backend()? })
+    }
+
     /// Resolves `(target_agent, actor)` for alarm operations: every archon may manage its own
     /// alarms without extra `swarm_grants`; only the operator or `swarm_control` may manage
     /// another archon's alarms.
@@ -729,6 +741,66 @@ impl sc::archon_control::Server for ArchonControlServer {
         }
         Ok(())
     }
+
+    async fn archon_activity(
+        self: Rc<Self>,
+        _params: sc::archon_control::ArchonActivityParams,
+        mut results: sc::archon_control::ArchonActivityResults,
+    ) -> capnp::Result<()> {
+        self.require_operator()?;
+        let backend = self.backend()?;
+        let now = (self.handle.now_epoch_secs)();
+        let archons = off_thread(move || backend.archon_activity(now)).await?;
+        let changes = self.handle.state.archon_changes()?;
+        let mut answer = results.get();
+        write_list(answer.reborrow().init_archons(list_len(archons.len())), &archons, write_archon_activity);
+        write_list(answer.init_changes(list_len(changes.len())), &changes, write_archon_change);
+        Ok(())
+    }
+
+    async fn wake_archon(
+        self: Rc<Self>,
+        params: sc::archon_control::WakeArchonParams,
+        mut results: sc::archon_control::WakeArchonResults,
+    ) -> capnp::Result<()> {
+        let agent = params.get()?.get_agent()?.to_string()?;
+        if let Some(id) = self.changes()?.wake(agent).await? {
+            results.get().set_changed(true);
+            results.get().set_id(id);
+        }
+        Ok(())
+    }
+
+    async fn message_archon(
+        self: Rc<Self>,
+        params: sc::archon_control::MessageArchonParams,
+        mut results: sc::archon_control::MessageArchonResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (agent, text) = (p.get_agent()?.to_string()?, p.get_text()?.to_string()?);
+        results.get().set_id(self.changes()?.message(agent, text).await?);
+        Ok(())
+    }
+
+    async fn dismiss_mail(
+        self: Rc<Self>,
+        params: sc::archon_control::DismissMailParams,
+        mut results: sc::archon_control::DismissMailResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (agent, item) = (p.get_agent()?.to_string()?, p.get_item_id()?.to_string()?);
+        results.get().set_id(self.changes()?.dismiss(agent, item).await?);
+        Ok(())
+    }
+
+    async fn undo_archon_change(
+        self: Rc<Self>,
+        params: sc::archon_control::UndoArchonChangeParams,
+        _results: sc::archon_control::UndoArchonChangeResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        Ok(self.changes()?.undo_change(id).await?)
+    }
 }
 
 /// Returns an unrestricted [`sc::swarm_service::Client`] backed by `handle`.
@@ -802,10 +874,7 @@ pub fn spawn_agent_swarm_uds_server(
     }))
 }
 
-/// Runs an `hc` hook on the blocking pool, so a slow Herdr call does not stall every other RPC on this thread.
+/// Runs `hook` on the blocking pool and reports its error to the caller.
 async fn off_thread<T: Send + 'static>(hook: impl FnOnce() -> Result<T> + Send + 'static) -> capnp::Result<T> {
-    tokio::task::spawn_blocking(hook)
-        .await
-        .map_err(|err| capnp::Error::failed(err.to_string()))?
-        .map_err(capnp::Error::from)
+    archon_changes::off_thread(hook).await.map_err(capnp::Error::from)
 }

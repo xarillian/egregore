@@ -42,6 +42,12 @@ impl Error {
     pub fn into_reason(self) -> String {
         if let Self::Config(reason) = self { reason } else { self.to_string() }
     }
+
+    /// Returns what [`Error::into_reason`] returns, for an error that stays in use.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        if let Self::Config(reason) = self { reason.clone() } else { self.to_string() }
+    }
 }
 
 impl fmt::Display for Error {
@@ -228,5 +234,18 @@ mod tests {
             assert!(matches!(err, Error::Disconnected(_)), "{err:?}");
             assert!(err.to_string().starts_with("IPC error: "), "{err}");
         }
+    }
+
+    #[test]
+    fn the_reason_of_an_error_is_the_same_for_one_that_stays_in_use() {
+        // Setup
+        let errors = [Error::Config("no such key".to_owned()), Error::Validation("no such archon".to_owned())];
+
+        // Execute
+        let reasons = errors.each_ref().map(Error::reason);
+
+        // Assert
+        assert_eq!(reasons[0], "no such key");
+        assert_eq!(reasons, errors.map(Error::into_reason));
     }
 }

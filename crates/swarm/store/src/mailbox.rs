@@ -7,6 +7,9 @@ use rusqlite::{OptionalExtension as _, Row, params};
 use crate::policy::insert_action;
 use crate::{SwarmStore, db_err, next_prefixed_id, to_i64, to_u32, to_u64, write_transaction};
 
+/// The `action_kind` of a dismissal in `archon_action_ledger`.
+const DISMISSED_ACTION: &str = "mailbox_dismissed";
+
 /// Input payload for inserting a new durable mailbox item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewMailboxItem {
@@ -318,6 +321,86 @@ impl SwarmStore {
         tx.commit().map_err(|err| db_err(&err))?;
         self.get_mailbox_item(item_id)?
             .ok_or_else(|| Error::Database(format!("mailbox item `{item_id}` disappeared after close")))
+    }
+
+    /// Dismisses a `pending` item of `agent_name`, records it in `archon_action_ledger`, and returns whether the item was
+    /// pending. An item that a turn reads or that is closed stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn dismiss_pending_item(&self, agent_name: &str, item_id: &str, reason: &str, closed_at: u64) -> Result<bool> {
+        let closed = to_i64(closed_at, "closed_at")?;
+        let tx = write_transaction(&self.conn)?;
+        let changed = tx
+            .execute(
+                "UPDATE archon_mailbox
+                 SET status = 'dismissed', close_reason = ?3, closed_at = ?4
+                 WHERE id = ?1 AND agent_name = ?2 AND status = 'pending'",
+                params![item_id, agent_name, reason, closed],
+            )
+            .map_err(|err| db_err(&err))?;
+        if changed > 0 {
+            let dismissal = crate::NewActionEntry {
+                agent_name,
+                batch_id: None,
+                action_kind: DISMISSED_ACTION,
+                target_ref: item_id,
+                status: ActionStatus::Recorded,
+                detail_json: "{}",
+                created_at: closed_at,
+            };
+            drop(insert_action(&tx, &dismissal)?);
+        }
+        tx.commit().map_err(|err| db_err(&err))?;
+        Ok(changed > 0)
+    }
+
+    /// Makes a dismissed item of `agent_name` pending again, removes the entry that its last dismissal wrote to
+    /// `archon_action_ledger`, and returns whether the item was dismissed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn reopen_item(&self, agent_name: &str, item_id: &str) -> Result<bool> {
+        let tx = write_transaction(&self.conn)?;
+        let changed = tx
+            .execute(
+                "UPDATE archon_mailbox
+                 SET status = 'pending', close_reason = NULL, closed_at = NULL
+                 WHERE id = ?1 AND agent_name = ?2 AND status = 'dismissed'",
+                params![item_id, agent_name],
+            )
+            .map_err(|err| db_err(&err))?;
+        if changed > 0 {
+            tx.execute(
+                "DELETE FROM archon_action_ledger
+                 WHERE rowid = (SELECT MAX(rowid) FROM archon_action_ledger
+                                WHERE agent_name = ?1 AND target_ref = ?2 AND action_kind = ?3)",
+                params![agent_name, item_id, DISMISSED_ACTION],
+            )
+            .map_err(|err| db_err(&err))?;
+        }
+        tx.commit().map_err(|err| db_err(&err))?;
+        Ok(changed > 0)
+    }
+
+    /// Deletes an item of `agent_name` that no turn can get yet at `now_epoch_secs`, and returns whether there was one. The
+    /// item can be `dismissed` already.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn delete_held_item(&self, agent_name: &str, item_id: &str, now_epoch_secs: u64) -> Result<bool> {
+        let now = to_i64(now_epoch_secs, "now_epoch_secs")?;
+        self.conn
+            .execute(
+                "DELETE FROM archon_mailbox
+                 WHERE id = ?1 AND agent_name = ?2 AND status IN ('pending', 'dismissed') AND next_eligible_at > ?3",
+                params![item_id, agent_name, now],
+            )
+            .map(|deleted| deleted > 0)
+            .map_err(|err| db_err(&err))
     }
 
     /// Returns any `in_flight` items from `batch_id` back to `pending` so retries or reoffers never drop them.

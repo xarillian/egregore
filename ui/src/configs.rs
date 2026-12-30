@@ -225,6 +225,9 @@ pub fn project_at(folder: PathBuf) -> async_channel::Receiver<Result<Value, Stri
     answered
 }
 
+/// Stands for every archon in the roles that a skill names, because each archon gets the same skills.
+const ANY_ARCHON: &str = "archon";
+
 /// Returns every prompt that egregore sends, the skills it gives agents, and what each placeholder stands for.
 pub fn prompts() -> Value {
     let sent = PROMPTS.iter().map(|prompt| {
@@ -234,8 +237,10 @@ pub fn prompts() -> Value {
         })
     });
     let given = SKILLS.iter().filter_map(|(name, about)| {
+        let archon = Role::Archon(ANY_ARCHON.to_owned());
         let roles: Vec<&str> = Role::ALL
             .iter()
+            .chain([&archon])
             .filter(|role| baseline_skills(role).iter().any(|s| s.name == *name))
             .map(Role::as_str)
             .collect();
@@ -373,7 +378,8 @@ pub(crate) mod tests {
             assert!(skill["text"].as_str().expect("text").contains(&format!("name: {name}\n")), "{name}");
             assert_eq!(skill["source"], format!("skills/{name}/SKILL.md"));
         }
-        assert_eq!(skills["mending"]["roles"], json!(Role::ALL.iter().map(Role::as_str).collect::<Vec<_>>()));
+        let everyone: Vec<&str> = Role::ALL.iter().map(Role::as_str).chain(["archon"]).collect();
+        assert_eq!(skills["mending"]["roles"], json!(everyone));
         assert_eq!(skills["implementation-flow"]["roles"], json!(["implementation"]));
     }
 
