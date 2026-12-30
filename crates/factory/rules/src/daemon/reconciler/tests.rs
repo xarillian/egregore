@@ -24,15 +24,15 @@ use crate::labels::{EgregoreLabel, LabelNames, Priority};
 use crate::ports::Mergeability;
 use crate::ports::{
     AnswerFrom, Approval, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue,
-    ClosedPullRequest, CommitStatus, HeadCi, HeldMessage, IssueId, Letter, MergeBasis, OpenPullRequest,
-    PullRequestBranchState, PullRequestOrigin, RepoId, SpecReview, SpecRuling, SpecVerdict, StatusSource,
-    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    ClosedPullRequest, CommitStatus, HeadCi, HeldMessage, IssueId, Letter, MergeBasis, OpenIssueQuestion,
+    OpenPullRequest, PullRequestBranchState, PullRequestOrigin, RepoId, SpecReview, SpecRuling, SpecVerdict,
+    StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::{
-    BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, LintHolds, Reconciler,
-    ResumeStopped, ReviewJudgement, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch, WaitingRepair,
-    WorktreeCleanup, delayed_ci_failures, forecast_dispatch, waiting_repairs,
+    BoardMailDelivery, CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueQuestions, IssueReturn, LintHolds,
+    Reconciler, ResumeStopped, ReviewJudgement, SpecHandover, StackedPullRequests, StageGuard, TriageDispatch,
+    WaitingRepair, WorktreeCleanup, delayed_ci_failures, forecast_dispatch, waiting_repairs,
 };
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, Slots};
@@ -243,6 +243,41 @@ fn stage_moves(intents: &[Intent]) -> Vec<&StageMove> {
 
 fn github_issue(number: u64, stage: Stage) -> QueuedIssue {
     QueuedIssue { stage, ..labelled_issue(IssueId::GitHub(number), &[EgregoreLabel::Triage]) }
+}
+
+#[test]
+fn a_question_is_checked_while_its_issue_waits_for_triage_and_withdrawn_once_the_issue_left_it() {
+    // Setup
+    let app = repo("acme/app");
+    let issues =
+        vec![github_issue(4, Stage::Triage), github_issue(5, Stage::Triage), github_issue(6, Stage::UnderSpecified)];
+    let project = ProjectWorld { issues: Observed::Fresh(issues), ..empty_project(app.clone()) };
+    let snapshot =
+        WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
+    let about = |thread: &str, repo: &str, issue: &str| OpenIssueQuestion {
+        thread: thread.to_owned(),
+        repo: repo.to_owned(),
+        issue: issue.to_owned(),
+    };
+    let ledger = LedgerSnapshot {
+        issue_questions: vec![
+            about("thr-waits", "acme/app", "#5"),
+            about("thr-moved", "acme/app", "#6"),
+            about("thr-unlisted", "acme/app", "#7"),
+            about("thr-elsewhere", "acme/other", "#5"),
+        ],
+        ..LedgerSnapshot::default()
+    };
+    let (config, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+    let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+    // Execute
+    let effects: Vec<Effect> = IssueQuestions.reconcile(&view).into_iter().map(|intent| intent.effect).collect();
+
+    // Assert
+    let withdrawn = |thread: &str| Effect::WithdrawIssueQuestion { thread: thread.to_owned() };
+    let checked = Effect::RecheckIssueQuestion { issue_id: IssueId::GitHub(5), thread: "thr-waits".to_owned() };
+    assert_eq!(effects, [checked, withdrawn("thr-moved"), withdrawn("thr-unlisted")]);
 }
 
 #[test]
@@ -2456,24 +2491,25 @@ fn todo_issues(repo: &RepoId, numbers: RangeInclusive<u64>) -> Vec<QueuedIssue> 
 }
 
 #[test]
-fn the_pass_triages_at_most_ten_issues_counting_those_that_passed_and_those_sent_back() {
+fn the_pass_triages_at_most_ten_issues_counting_those_that_passed_were_sent_back_or_wait_for_the_operator() {
     // Setup
     let green = repo("acme/green");
     let judged = |passed: RangeInclusive<u64>, sent_back: RangeInclusive<u64>| {
         let mut world = SlotWorld::new(claude_slots(8), github_project(&green, todo_issues(&green, 1..=20)), vec![]);
         passed.for_each(|number| world.overlay.pass_triage(&green, &IssueId::GitHub(number)));
         sent_back.for_each(|number| world.overlay.send_back(&green, &IssueId::GitHub(number)));
+        world.overlay.ask_about_issue(&green, &IssueId::GitHub(20), "thr-1".to_owned());
         world
     };
-    let nine = judged(1..=3, 4..=9);
-    let ten = judged(1..=3, 4..=10);
+    let nine = judged(1..=3, 4..=8);
+    let ten = judged(1..=3, 4..=9);
 
     // Execute
     let after_nine = nine.run(&IssueTriage);
     let after_ten = ten.run(&IssueTriage);
 
     // Assert
-    assert_eq!(triaged(&after_nine), vec![&IssueId::GitHub(10)]);
+    assert_eq!(triaged(&after_nine), vec![&IssueId::GitHub(9)]);
     assert_eq!(after_ten, Vec::new());
 }
 

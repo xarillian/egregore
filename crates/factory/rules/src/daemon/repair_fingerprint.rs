@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use crate::daemon::comment_handover::branch_issue;
 use crate::daemon::conflict_handover::conflicts_with_default_branch;
-use crate::daemon::reconciler::has_failed_check;
+use crate::daemon::reconciler::has_repair_cause;
 use crate::daemon::work_state::{Condition, issue_of_pull_request};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
@@ -79,7 +79,7 @@ pub(crate) fn may_be_repaired(world: &WorldView<'_>, project: &ProjectWorld, pr:
 }
 
 fn needs_repair(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
-    has_failed_check(world, project, pr) || conflicts_with_default_branch(pr, &project.default_branch)
+    has_repair_cause(world, project, pr) || conflicts_with_default_branch(pr, &project.default_branch)
 }
 
 fn pickup_check(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> Result<PickupCheck, Condition> {

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::{MergeMethod, ProjectConfig, TriageOnFail};
+use egregore_factory_rules::config::{MergeMethod, ProjectConfig, TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL, REPO_LABEL, STAGE_LABEL};
 use egregore_factory_rules::daemon::{DaemonConfig, QueuedIssue};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
@@ -43,7 +43,7 @@ pub(crate) enum AutoMerge {
     Stuck,
 }
 
-fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -236,6 +236,17 @@ impl Project {
         }
     }
 
+    /// Makes the daemon triage the project's issues when it picks them up, as it does on GitHub.
+    pub(crate) fn triage_at_pickup(&mut self) {
+        self.config.tracker.kind = TrackerKind::GitHub;
+    }
+
+    /// Files an issue for the daemon to triage.
+    pub(crate) fn offer(&self, number: u64, title: &str) {
+        self.file(number, title);
+        self.tracker.change(number, |issue| issue.stage = Stage::Triage);
+    }
+
     /// Files a ready issue.
     pub(crate) fn file(&self, number: u64, title: &str) {
         lock(&self.tracker.issues).push(QueuedIssue {
@@ -336,6 +347,8 @@ fn unused_write<T>(writes: &Journal, call: &str) -> Result<T> {
 #[derive(Default)]
 pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
+    /// The comments on every issue alike.
+    pub(crate) comments: Mutex<Vec<IssueComment>>,
     writes: Journal,
     /// The error every listing of open issues answers with, while set.
     down: Mutex<Option<String>>,
@@ -389,10 +402,15 @@ impl IssueTracker for Tracker {
             id: id.clone(),
             title: issue.title.clone(),
             body: Some("# Acceptance Criteria\n\n- The manifest loads.".to_owned()),
-            readiness_state: IssueReadinessState::Other("In progress".to_owned()),
+            readiness_state: match issue.stage {
+                Stage::Triage => IssueReadinessState::ReadyForTriage,
+                Stage::UnderSpecified | Stage::Ready | Stage::InProgress | Stage::InReview | Stage::Closed => {
+                    IssueReadinessState::Other(format!("is at {}", issue.stage.as_str()))
+                }
+            },
             labels: issue.labels.clone(),
             issue_type: None,
-            comments: Vec::new(),
+            comments: lock(&self.comments).clone(),
             open_blockers: Vec::new(),
         })
     }
@@ -423,8 +441,9 @@ impl IssueTracker for Tracker {
         wrote(&self.writes, "claim_issue");
         self.set_stage(id, Stage::InProgress)
     }
-    fn mark_ready(&self, _: &IssueId, _: Option<&str>) -> Result<()> {
-        unused_write(&self.writes, "mark_ready")
+    fn mark_ready(&self, id: &IssueId, _: Option<&str>) -> Result<()> {
+        wrote(&self.writes, &format!("mark_ready {id}"));
+        Ok(())
     }
     fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
         unused_write(&self.writes, "drop_claim")
@@ -1210,4 +1229,18 @@ pub(crate) fn project_lines<'l>(lines: &'l [String], repo: &str) -> impl Iterato
     let heading = format!("{repo} (");
     let below = lines.iter().skip_while(move |line| !line.starts_with(&heading)).skip(1);
     below.take_while(|line| line.starts_with(' '))
+}
+
+/// Opens a factory whose daemon holds `manifest` and whose agent on #42 has opened pull request 7 with passing CI, and
+/// returns the agent's name.
+pub(crate) fn open_for_review_under(manifest: &str) -> TestResult<(Factory, String)> {
+    let factory = Factory::new("", manifest)?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.mark_all(&fingerprint.marker());
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+    Ok((factory, agent))
 }

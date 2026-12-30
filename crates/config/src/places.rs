@@ -10,7 +10,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item};
 
-use crate::config::{ForgeKind, LintThresholds, ManifestDefaults, ProjectConfig};
+use crate::config::{
+    ForgeKind, IssueThresholds, LintThresholds, ManifestDefaults, ProjectConfig, ReviewThresholds, ThresholdResult,
+    Thresholds,
+};
 use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::library::{LibraryEntry, Shelf, user_servers};
@@ -248,7 +251,7 @@ fn machine_place(machine: &MachineFiles, text: &str, texts: &Texts, listing: Lis
     });
     settings.extend(defaults);
     hide_server_definitions(&mut settings);
-    join_lint_thresholds(&mut settings, "defaults.lint.thresholds");
+    join_thresholds(&mut settings, "defaults.");
     let shelf = Shelf::Home(&machine.home);
     let mut place = Place {
         path: machine.config.clone(),
@@ -392,7 +395,7 @@ impl Place {
 fn manifest_settings(fields: &[Field]) -> BTreeMap<String, PlacedValue> {
     let mut settings = placed(fields, ConfigFile::Manifest);
     hide_server_definitions(&mut settings);
-    join_lint_thresholds(&mut settings, "lint.thresholds");
+    join_thresholds(&mut settings, "");
     settings
 }
 
@@ -440,8 +443,20 @@ fn hide_server_definitions(settings: &mut BTreeMap<String, PlacedValue>) {
     );
 }
 
-/// Puts the thresholds at `key` in place of their entries as one list, or the default list when no file sets one.
-fn join_lint_thresholds(settings: &mut BTreeMap<String, PlacedValue>, key: &str) {
+/// Puts the thresholds of both triages and of the lints, whose keys start with `prefix`, in place of their entries as one
+/// list each.
+fn join_thresholds(settings: &mut BTreeMap<String, PlacedValue>, prefix: &str) {
+    join_list(settings, &format!("{prefix}triage.thresholds"), &IssueThresholds::default());
+    join_list(settings, &format!("{prefix}review.thresholds"), &ReviewThresholds::default());
+    join_list(settings, &format!("{prefix}lint.thresholds"), &LintThresholds::default());
+}
+
+/// Puts the thresholds at `key` in place of their entries as one list, or `defaults` when no file sets one.
+fn join_list<R: ThresholdResult + Serialize>(
+    settings: &mut BTreeMap<String, PlacedValue>,
+    key: &str,
+    defaults: &Thresholds<R>,
+) {
     let mut source = ValueSource::Egregore;
     let mut thresholds: Vec<Value> = Vec::new();
     for index in 0.. {
@@ -451,8 +466,7 @@ fn join_lint_thresholds(settings: &mut BTreeMap<String, PlacedValue>, key: &str)
         source = at_least.source;
         thresholds.push(json!({ "at_least": at_least.value, "result": result.value }));
     }
-    let value =
-        if thresholds.is_empty() { json!(Vec::from(LintThresholds::default())) } else { Value::Array(thresholds) };
+    let value = if thresholds.is_empty() { json!(defaults) } else { Value::Array(thresholds) };
     settings.insert(key.to_owned(), PlacedValue { value, source });
 }
 
