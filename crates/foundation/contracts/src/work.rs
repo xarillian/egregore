@@ -247,7 +247,19 @@ pub struct MentionName {
 
 #[cfg(test)]
 mod tests {
-    use super::{Step, WaitsOn};
+    use super::{MentionKind, Step, WaitsOn};
+
+    #[test]
+    fn each_kind_of_name_has_the_word_that_a_mod_reads() {
+        // Setup
+        let kinds = [MentionKind::Aeon, MentionKind::Agent, MentionKind::Archon];
+
+        // Execute
+        let words = kinds.map(MentionKind::as_str);
+
+        // Assert
+        assert_eq!(words, ["aeon", "agent", "archon"]);
+    }
 
     #[test]
     fn each_step_shows_in_the_words_that_status_prints_and_the_ledger_stores_and_parses_back() {

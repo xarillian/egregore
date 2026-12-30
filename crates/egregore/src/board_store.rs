@@ -603,6 +603,9 @@ mod tests {
             .expect("notice");
 
         // Assert
+        let detail = specs.with_store(|store| store.get_thread(&asked.summary.id)).expect("read").expect("thread");
+        let posted: Vec<_> = detail.messages.iter().map(|message| message.body.as_str()).collect();
+        assert!(posted.contains(&"#7 is closed. No agent received this."), "{posted:?}");
         assert_eq!(news(&specs, SERVITOR), Vec::<String>::new());
     }
 
