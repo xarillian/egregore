@@ -288,6 +288,17 @@ impl InMemorySwarmState {
         Ok(Some(id))
     }
 
+    /// Drops the dismissal of `item`, which can no longer be undone from then on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn drop_archon_dismissal(&self, item: &str) -> Result<()> {
+        let dismisses = |act: &ArchonAct| matches!(act, ArchonAct::Dismiss { item: dismissed } if dismissed == item);
+        self.lock()?.archon_changes.retain(|(_, act)| !dismisses(act));
+        Ok(())
+    }
+
     /// Returns the changes of archons that can still be undone, oldest first.
     ///
     /// # Errors

@@ -47,7 +47,7 @@ pub trait ArchonSwarmBackend: Send + Sync {
     /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or storage failure.
     fn enqueue_at(&self, item: &RpcMailboxItemRequest, next_eligible_at: u64) -> Result<(RpcEnqueueOutcome, String)>;
 
-    /// Deletes a pending item that `agent` cannot get yet, and returns whether there was one.
+    /// Deletes an item that `agent` cannot get yet, dismissed or not, and returns whether there was one.
     ///
     /// # Errors
     ///
