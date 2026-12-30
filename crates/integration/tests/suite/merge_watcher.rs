@@ -264,7 +264,9 @@ fn github(pr: &Shared) -> TestResult<(MockServer, GitHubAdapter)> {
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
                 (200, github_open_pull_requests(&pr).to_string())
             }
-            ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+            ("POST", "/graphql") => {
+                (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned())
+            }
             ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
@@ -298,7 +300,7 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
     } else {
         serde_json::json!([])
     };
-    serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [{
+    serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
         "number": 7,
         "title": "Fix #7",
         "body": pr.body,

@@ -158,8 +158,9 @@ impl IssueTracker for GitHubAdapter {
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let query = r"
-            query($search: String!) {
-              search(query: $search, type: ISSUE, first: 100) {
+            query($search: String!, $after: String) {
+              search(query: $search, type: ISSUE, first: 50, after: $after) {
+                pageInfo { hasNextPage endCursor }
                 nodes {
                   ... on Issue {
                     number
@@ -182,8 +183,8 @@ impl IssueTracker for GitHubAdapter {
         ";
         let mut issues = BTreeMap::new();
         for search in pickup::searches(&self.pickup, &self.repo, &self.pickup_assignees()?, &self.labels) {
-            let data: GraphQlOpenIssuesData = self.graphql(query, &serde_json::json!({ "search": search }))?;
-            for node in data.search.nodes {
+            let variables = serde_json::json!({ "search": search });
+            for node in self.graphql_pages(query, variables, |data: GraphQlOpenIssuesData| Ok(data.search))? {
                 if issues.contains_key(&node.number) {
                     continue;
                 }

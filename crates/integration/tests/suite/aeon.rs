@@ -69,10 +69,13 @@ fn green_ci() -> (u16, String) {
 fn minimal_github_server() -> std::io::Result<MockServer> {
     MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", p) if p.contains("/actions/runs") => green_ci(),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
+        ("POST", "/graphql") => {
+            (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/pulls") || p.contains("/issues?state=closed") || p.contains("/comments") => {
             (200, "[]".to_owned())
         }
@@ -649,13 +652,14 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
             }
             (200, "{}".to_owned())
         }
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
-        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
-                "data": { "search": { "nodes": [{
+                "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                     "number": 5, "title": "Spec gated", "createdAt": "2026-12-01T00:00:00Z",
                     "issueType": { "name": "Feature" },
                     "status": { "name": "In progress" },

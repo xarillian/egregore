@@ -253,7 +253,7 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, github_open_pull_requests(&lock(&served)).to_string())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+        ("POST", "/graphql") => (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }
@@ -276,7 +276,7 @@ fn github_open_pull_requests(stack: &Stack) -> serde_json::Value {
     if let Some(number) = stack.unreadable_neighbour {
         nodes.push(github_open_node(number, &format!("egregore/issue-{number}"), "egregore/issue-90", ""));
     }
-    serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } })
+    serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } } })
 }
 
 fn github_open_node(number: u64, head: &str, base: &str, body: &str) -> serde_json::Value {
