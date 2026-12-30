@@ -350,14 +350,13 @@ mod tests {
     use crate::config::TrackerKind;
     use crate::daemon::effect::Effect;
     use crate::daemon::reconciler::{BoardMailDelivery, MentionNotices, Reconciler as _};
-    use crate::daemon::world::testing::{empty_project, passed_pr};
+    use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
     use crate::daemon::world::{
         FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MentionedIssue, Observed, PassOverlay,
         REPO_LABEL, SubmittedSpec, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, QueuedIssue};
     use crate::fingerprint::Fingerprint;
-    use crate::labels::Priority;
     use crate::ports::{
         ArchonWorktree, IssueId, Letter, Mention, OpenPullRequest, RepoId, Stage, TerminalActivity, TerminalInfo,
     };
@@ -396,21 +395,7 @@ mod tests {
     }
 
     fn listed(project: &str, issue_id: IssueId) -> QueuedIssue {
-        QueuedIssue {
-            repo: repo(project),
-            issue_id,
-            stage: Stage::Ready,
-            title: String::new(),
-            priority: Priority::Position(1),
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
-            branch_hint: None,
-            open_blockers: Vec::new(),
-            stage_actor: None,
-            previous_stage: None,
-            label_actors: Vec::new(),
-        }
+        queued_issue(repo(project), issue_id, Stage::Ready)
     }
 
     fn world(terminals: Vec<TerminalInfo>) -> WorldSnapshot {

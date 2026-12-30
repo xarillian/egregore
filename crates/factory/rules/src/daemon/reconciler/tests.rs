@@ -37,7 +37,7 @@ use super::{
 };
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse, Slots};
-use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr};
+use crate::daemon::world::testing::{ci_verdict, empty_project, fingerprint_factory_work, passed_pr, queued_issue};
 use crate::fingerprint::Fingerprint;
 
 fn repo(slug: &str) -> RepoId {
@@ -155,21 +155,8 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
 
 fn labelled_issue(issue_id: IssueId, labels: &[EgregoreLabel]) -> QueuedIssue {
     let labels: Vec<String> = labels.iter().map(|label| label.name().to_owned()).collect();
-    QueuedIssue {
-        repo: repo("acme/app"),
-        issue_id,
-        stage: Stage::from_labels(labels.iter().map(String::as_str)).expect("stage label"),
-        title: "Returned work".to_owned(),
-        priority: Priority::Position(1),
-        issue_type: None,
-        labels,
-        created_at: "2026-12-07T00:00:00Z".to_owned(),
-        branch_hint: None,
-        open_blockers: Vec::new(),
-        stage_actor: None,
-        previous_stage: None,
-        label_actors: Vec::new(),
-    }
+    let stage = Stage::from_labels(labels.iter().map(String::as_str)).expect("stage label");
+    QueuedIssue { labels, ..queued_issue(repo("acme/app"), issue_id, stage) }
 }
 
 fn unmerged_close(number: u64, body: &str, head_ref: &str) -> ClosedPullRequest {
@@ -683,38 +670,18 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 tracker: TrackerKind::GitLab,
                 default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                 issues: Observed::Fresh(vec![QueuedIssue {
-                    repo: red.clone(),
-                    issue_id: IssueId::GitHub(1),
-                    stage: Stage::Ready,
                     title: "Ignored on red".to_owned(),
                     priority: Priority::Position(0),
-                    issue_type: None,
-                    labels: Vec::new(),
-                    created_at: "2026-12-07T00:00:00Z".to_owned(),
-                    branch_hint: None,
-                    open_blockers: Vec::new(),
-                    stage_actor: None,
-                    previous_stage: None,
-                    label_actors: Vec::new(),
+                    ..queued_issue(red.clone(), IssueId::GitHub(1), Stage::Ready)
                 }]),
                 ..empty_project(red.clone())
             },
             ProjectWorld {
                 tracker: TrackerKind::GitLab,
                 issues: Observed::Fresh(vec![QueuedIssue {
-                    repo: green.clone(),
-                    issue_id: IssueId::GitHub(8),
-                    stage: Stage::Ready,
                     title: "Ship mirror".to_owned(),
                     priority: Priority::Position(1),
-                    issue_type: None,
-                    labels: Vec::new(),
-                    created_at: "2026-12-07T00:00:00Z".to_owned(),
-                    branch_hint: None,
-                    open_blockers: Vec::new(),
-                    stage_actor: None,
-                    previous_stage: None,
-                    label_actors: Vec::new(),
+                    ..queued_issue(green.clone(), IssueId::GitHub(8), Stage::Ready)
                 }]),
                 ..empty_project(green.clone())
             },
@@ -740,21 +707,7 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
 }
 
 fn issue_at(repo: &RepoId, number: u64, stage: Stage) -> QueuedIssue {
-    QueuedIssue {
-        repo: repo.clone(),
-        issue_id: IssueId::GitHub(number),
-        stage,
-        title: format!("Issue {number}"),
-        priority: Priority::Position(2),
-        issue_type: None,
-        labels: Vec::new(),
-        created_at: "2026-12-07T00:00:00Z".to_owned(),
-        branch_hint: None,
-        open_blockers: Vec::new(),
-        stage_actor: None,
-        previous_stage: None,
-        label_actors: Vec::new(),
-    }
+    QueuedIssue { priority: Priority::Position(2), ..queued_issue(repo.clone(), IssueId::GitHub(number), stage) }
 }
 
 #[test]
@@ -1003,19 +956,9 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 tracker: TrackerKind::GitLab,
                 default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                 issues: Observed::Fresh(vec![QueuedIssue {
-                    repo: red.clone(),
-                    issue_id: IssueId::GitHub(1),
-                    stage: Stage::Ready,
                     title: "Blocked by red".to_owned(),
                     priority: Priority::Position(0),
-                    issue_type: None,
-                    labels: Vec::new(),
-                    created_at: "2026-12-07T00:00:00Z".to_owned(),
-                    branch_hint: None,
-                    open_blockers: Vec::new(),
-                    stage_actor: None,
-                    previous_stage: None,
-                    label_actors: Vec::new(),
+                    ..queued_issue(red.clone(), IssueId::GitHub(1), Stage::Ready)
                 }]),
                 closed_issues: Observed::Fresh(vec![closed.clone()]),
                 ..empty_project(red)
@@ -1023,19 +966,10 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
             ProjectWorld {
                 tracker: TrackerKind::GitLab,
                 issues: Observed::Fresh(vec![QueuedIssue {
-                    repo: green.clone(),
-                    issue_id: IssueId::GitHub(9),
-                    stage: Stage::Ready,
                     title: "Blocked issue".to_owned(),
                     priority: Priority::Position(1),
-                    issue_type: None,
-                    labels: Vec::new(),
-                    created_at: "2026-12-07T00:00:00Z".to_owned(),
-                    branch_hint: None,
                     open_blockers: vec!["#2".to_owned()],
-                    stage_actor: None,
-                    previous_stage: None,
-                    label_actors: Vec::new(),
+                    ..queued_issue(green.clone(), IssueId::GitHub(9), Stage::Ready)
                 }]),
                 ..empty_project(green.clone())
             },
