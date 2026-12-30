@@ -105,6 +105,8 @@ Later mounts cover earlier ones. The order is:
 11. Each directory between such a worktree and a guarded path, writable and mounted onto itself, so that the archon cannot move it aside.
 12. Every path that `.agents/guardrails` covers in the worktree, and the worktree's `.git` file, read-only.
 
+For an archon that a project defines, `read_only_paths` is the project's checkout or paths inside it, unless the machine config approves others. No mount shows it another project's checkout. It has every other mount and socket of this list, which includes `memory.db` and the harness sign-in. See [[Archons#What a project's archon may reach]].
+
 A project that leaves `implement_in` loses its mounts at the archon's next launch. [[Archons]] describes how an archon gets a worktree.
 
 An archon requests an [[#Approvals|approval]] as a servitor does, from inside the worktree. An archon has no terminal label and can have several worktrees, so the request carries the worktree's [[Fingerprints|fingerprint]]. The approval writer writes only into a worktree that the ledger records for that archon with that fingerprint. Otherwise it writes nothing and says so on the thread.

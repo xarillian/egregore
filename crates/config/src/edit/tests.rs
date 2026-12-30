@@ -2,6 +2,7 @@ use proptest::prelude::*;
 use serde_json::Value;
 
 use super::{Step, apply, check, parse_document};
+use crate::archon_files::ArchonFiles;
 use crate::error::Result;
 use crate::migration::ConfigFile;
 
@@ -36,7 +37,7 @@ fn with_value(file: ConfigFile, text: &str, steps: &[Step], new: Option<&Value>)
     let mut document = parse_document(text)?;
     apply(&mut document, steps, new)?;
     let changed = document.to_string();
-    check(file, &changed)?;
+    check(file, &changed, &ArchonFiles::default())?;
     Ok(changed)
 }
 
@@ -266,4 +267,15 @@ fn take(value: &mut toml::Value, steps: &[Step]) -> Option<toml::Value> {
         [Step::Key(first), rest @ ..] => take(value.get_mut(first)?, rest),
         _ => None,
     }
+}
+
+#[test]
+fn an_archon_file_is_checked_against_the_keys_of_an_archon() {
+    // Execute
+    let [known, unknown] = ["effort = \"low\"\n", "moddel = \"opus\"\n"]
+        .map(|text| check(ConfigFile::Archon, text, &ArchonFiles::default()));
+
+    // Assert
+    assert!(known.is_ok(), "{known:?}");
+    assert!(unknown.expect_err("unknown key").to_string().contains("moddel"));
 }
