@@ -6,10 +6,11 @@ use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::PoisonError;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use egregore_contracts::files::{write_if_changed, write_through_links};
 use egregore_contracts::keys::{KeyChange, KeyChangeKind};
+use egregore_contracts::time::now_ms;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::secrets::{Secret, SecretSource, unquote, with_reference, without_secret};
 
@@ -125,7 +126,8 @@ impl KeyDesk {
     fn keep_undoable(&self, secret: Secret, kind: KeyChangeKind, before: Stored, file_after: Option<String>) {
         let undo_time = self.config.current().undo_secs.as_duration();
         let mut undoable = self.undoable.lock().unwrap_or_else(PoisonError::into_inner);
-        let undo_until_ms = epoch_ms(SystemTime::now() + undo_time);
+        let undo_ms = u64::try_from(undo_time.as_millis()).unwrap_or(u64::MAX);
+        let undo_until_ms = now_ms().saturating_add(undo_ms);
         // The time a change was made at tells it apart from the changes of an earlier daemon.
         let id = undoable.as_ref().map_or(0, |last| last.change.id + 1).max(undo_until_ms);
         let change = KeyChange { id, name: secret.name().to_owned(), kind, undo_until_ms };
@@ -189,9 +191,4 @@ fn write_file(path: &Path, text: Option<&str>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn epoch_ms(at: SystemTime) -> u64 {
-    // A clock before 1970 only makes the window hide the undo.
-    at.duration_since(UNIX_EPOCH).ok().and_then(|since| u64::try_from(since.as_millis()).ok()).unwrap_or(0)
 }
