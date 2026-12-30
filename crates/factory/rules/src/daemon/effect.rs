@@ -126,6 +126,18 @@ pub(crate) fn spec_review_request_key(
     }
 }
 
+/// Why no agent would act on the operator's verdict on a spec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithdrawalCause {
+    ClaimedAgain,
+    /// The pass did not list the issue. The spec stays on the board while the tracker still has the issue open.
+    Unlisted {
+        issue_id: IssueId,
+        /// The review request that the live aeon got for the spec.
+        asked: Option<EffectKey>,
+    },
+}
+
 /// Denied spec on its way back to a spec agent, which submits a new revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecDenial {
@@ -541,6 +553,11 @@ pub enum Effect {
     /// Posts an issue's submitted spec on the board, because no aeon is configured to review it.
     SendSpecToOperator {
         issue_id: IssueId,
+    },
+    /// Takes the spec in `thread` off the board, because its claim episode ended.
+    WithdrawSpec {
+        thread: String,
+        cause: WithdrawalCause,
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),

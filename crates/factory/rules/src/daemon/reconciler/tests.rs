@@ -7,6 +7,7 @@ use crate::config::ReviewRuns;
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, SpecApproval, TrackerKind, TriageOnFail};
 use crate::daemon::effect::{
     CONTINUE_MESSAGE, Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
+    WithdrawalCause,
 };
 use crate::daemon::issue_triage::IssueTriage;
 use crate::daemon::repair_fingerprint::RepairFingerprint;
@@ -25,8 +26,8 @@ use crate::ports::Mergeability;
 use crate::ports::{
     AnswerFrom, Approval, BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue,
     ClosedPullRequest, CommitStatus, HeadCi, HeldMessage, IssueId, Letter, MergeBasis, OpenIssueQuestion,
-    OpenPullRequest, PullRequestBranchState, PullRequestOrigin, RepoId, SpecReview, SpecRuling, SpecVerdict,
-    StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    OpenPullRequest, PullRequestBranchState, PullRequestOrigin, RepoId, SpecOnBoard, SpecReview, SpecRuling,
+    SpecVerdict, StatusSource, StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::{
@@ -278,6 +279,68 @@ fn a_question_is_checked_while_its_issue_waits_for_triage_and_withdrawn_once_the
     let withdrawn = |thread: &str| Effect::WithdrawIssueQuestion { thread: thread.to_owned() };
     let checked = Effect::RecheckIssueQuestion { issue_id: IssueId::GitHub(5), thread: "thr-waits".to_owned() };
     assert_eq!(effects, [checked, withdrawn("thr-moved"), withdrawn("thr-unlisted")]);
+}
+
+/// Returns the threads that a pass over `issues` of `acme/app` withdraws, with the cause. #5 has a spec of episode 1 on the
+/// board, and the daemon claimed it `claims` times.
+fn withdrawn_specs(issues: Observed<Vec<QueuedIssue>>, claims: u64) -> Vec<(String, WithdrawalCause)> {
+    let app = repo("acme/app");
+    let project = ProjectWorld { issues, ..empty_project(app.clone()) };
+    let snapshot =
+        WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
+    let on_board = |thread: &str, repo: &str| SpecOnBoard {
+        thread: thread.to_owned(),
+        repo: repo.to_owned(),
+        issue: "#5".to_owned(),
+        episode: 1,
+        revision: 1,
+    };
+    let ledger = LedgerSnapshot {
+        specs_on_board: vec![on_board("thr-app", "acme/app"), on_board("thr-elsewhere", "acme/other")],
+        claim_episodes: BTreeMap::from([((app, IssueId::GitHub(5)), claims)]),
+        ..LedgerSnapshot::default()
+    };
+    let (config, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+    let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+    SpecHandover
+        .reconcile(&view)
+        .into_iter()
+        .map(|intent| {
+            let Effect::WithdrawSpec { thread, cause } = intent.effect else {
+                panic!("expected a withdrawal: {intent:?}")
+            };
+            (thread, cause)
+        })
+        .collect()
+}
+
+#[test]
+fn a_spec_on_the_board_is_withdrawn_once_its_issue_is_not_listed() {
+    // Execute
+    let withdrawn = withdrawn_specs(Observed::Fresh(vec![github_issue(4, Stage::InProgress)]), 2);
+
+    // Assert
+    let unlisted = WithdrawalCause::Unlisted { issue_id: IssueId::GitHub(5), asked: None };
+    assert_eq!(withdrawn, [("thr-app".to_owned(), unlisted)]);
+}
+
+#[test]
+fn a_spec_on_the_board_is_withdrawn_once_its_issue_was_claimed_again() {
+    // Execute
+    let withdrawn = withdrawn_specs(Observed::Fresh(vec![github_issue(5, Stage::InProgress)]), 3);
+
+    // Assert
+    assert_eq!(withdrawn, [("thr-app".to_owned(), WithdrawalCause::ClaimedAgain)]);
+}
+
+#[test]
+fn a_spec_stays_on_the_board_while_its_issue_keeps_its_claim_or_the_pass_did_not_list_the_issues() {
+    // Execute
+    let claimed = withdrawn_specs(Observed::Fresh(vec![github_issue(5, Stage::InProgress)]), 2);
+    let not_listed = withdrawn_specs(Observed::Skipped, 3);
+
+    // Assert
+    assert_eq!((claimed, not_listed), (Vec::new(), Vec::new()));
 }
 
 #[test]

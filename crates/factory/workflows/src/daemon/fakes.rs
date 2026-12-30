@@ -16,7 +16,8 @@ use egregore_factory_rules::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, GuardedFiles,
     HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion, KeepAwake, LaunchOutcome, Letter,
     LintHold, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion, OpenRequest, ProjectMirrorState, RepoId,
-    SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState, TerminalInfo, WorktreeManager,
+    SleepInhibitor, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState, TerminalInfo,
+    WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -302,6 +303,12 @@ impl BoardStore for TestSpecStore {
         Ok(IssueAnswer::Withdrawn)
     }
     fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>> {
+        Ok(Vec::new())
+    }
+    fn withdraw_spec(&self, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 }

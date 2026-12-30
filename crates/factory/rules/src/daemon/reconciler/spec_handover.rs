@@ -1,20 +1,20 @@
 use crate::config::SpecApproval;
 use crate::daemon::effect::{
-    Intent, MessagePurpose, SpecDenial, SpecReturn, SpecReviewRequest, spec_review_request_key,
+    Effect, Intent, MessagePurpose, SpecDenial, SpecReturn, SpecReviewRequest, WithdrawalCause, spec_review_request_key,
 };
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
 use crate::daemon::work_state::Condition;
-use crate::daemon::world::{SubmittedSpec, WorldView};
+use crate::daemon::world::{ProjectWorld, SubmittedSpec, WorldView};
 use crate::daemon::{DispatchPlan, QueuedIssue};
 use crate::fingerprint::Fingerprint;
-use crate::ports::{AgentStage, IssueId, RepoId, SpecReview, SpecRuling, SpecVerdict, TerminalInfo};
+use crate::ports::{AgentStage, IssueId, RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecVerdict, TerminalInfo};
 
 use super::Reconciler;
 
 /// Takes each submitted spec to whoever acts on it next: a reviewer while it has no verdict, a spec agent once denied,
-/// and a fresh implementing agent once approved.
+/// and a fresh implementing agent once approved. Takes a spec off the board once its claim episode ended.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SpecHandover;
 
@@ -39,8 +39,36 @@ impl Reconciler for SpecHandover {
             // A held spec plans nothing. `state_of` reports what holds it.
             intents.extend((Submission { issue, spec, spec_agents }).advance(world, &mut slots).into_iter().flatten());
         }
+        intents.extend(withdraw_ended_specs(world));
         intents
     }
+}
+
+/// Takes each spec whose claim episode ended off the board, because no agent would act on the operator's verdict.
+fn withdraw_ended_specs(world: &WorldView<'_>) -> impl Iterator<Item = Intent> {
+    world.snapshot.projects.iter().flat_map(move |project| {
+        let slug = project.repo.to_string();
+        world.ledger.specs_on_board.iter().filter(move |spec| spec.repo == slug).filter_map(move |spec| {
+            let effect =
+                Effect::WithdrawSpec { thread: spec.thread.clone(), cause: withdrawal_cause(world, project, spec)? };
+            Some(Intent { repo: project.repo.clone(), key: None, effect })
+        })
+    })
+}
+
+/// Returns why the claim episode of `spec` ended, or `None` while it lasts. A listed issue that lost its claim keeps its
+/// spec until the daemon claims it again, and so does every issue of a project whose issues the pass could not list.
+fn withdrawal_cause(world: &WorldView<'_>, project: &ProjectWorld, spec: &SpecOnBoard) -> Option<WithdrawalCause> {
+    let listed = project.issues.as_ref()?;
+    let Some(issue) = listed.iter().find(|issue| spec.is_about(&project.repo, &issue.issue_id)) else {
+        let issue_id = IssueId::parse_for_tracker(&spec.issue, project.tracker).ok()?;
+        let revision = (spec.episode, spec.revision);
+        let request = |aeon: &TerminalInfo| spec_review_request_key(&project.repo, &issue_id, revision, &aeon.address);
+        let asked = world.active_aeon().map(request);
+        return Some(WithdrawalCause::Unlisted { issue_id, asked });
+    };
+    let latest = world.latest_claim_episode(&project.repo, &issue.issue_id)?;
+    (latest > spec.episode).then_some(WithdrawalCause::ClaimedAgain)
 }
 
 /// A spec submitted for a claimed issue, and the resting agents that wrote it.
