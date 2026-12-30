@@ -52,7 +52,8 @@ export function viewFrom(text) {
 
 function matches({ title, project, issue, labels }, find) {
   const text = find.trim().toLowerCase();
-  return [title ?? "", `${project}${issue}`, ...labels].some((part) => part.toLowerCase().includes(text));
+  // A row can show the key as `web#7` or `web OPS-7`.
+  return [title ?? "", `${project}${issue}`, `${project} ${issue}`, ...labels].some((part) => part.toLowerCase().includes(text));
 }
 
 // The issues of `work()` that the queue shows, in their order there.

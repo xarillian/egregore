@@ -100,11 +100,13 @@ export function placed(edges) {
   return { places, edges: drawnEdges(edges, reaches) };
 }
 
-// Returns the boxes and edges of what blocks the issues of `work()`, and `loose`, the issues without either.
+// Returns the boxes and edges of what blocks the issues of `work()`, and `loose`, the issues without either. An issue
+// whose project has no graph in `graphs` is not in `loose`, because its blockers are not known.
 export function queueGraph(issues, graphs) {
   const idOf = identify(issues, graphs);
   const queued = new Map(issues.map((issue) => [idOf(issue.project, { url: issue.url, key: issue.issue, outside: false }), issue]));
   const wanted = new Set([...queued].filter(([, issue]) => inQueue(issue)).map(([id]) => id));
+  const isRead = ({ project }) => graphs.some((graph) => graph.project === project);
   const seen = new Map();
   const all = uniqueEdges(graphs.flatMap(({ project, issues, edges }) => {
     const ids = new Map(issues.map((issue) => [issue.key, idOf(project, issue)]));
@@ -119,7 +121,7 @@ export function queueGraph(issues, graphs) {
   return {
     boxes: [...places].map(([id, place]) => ({ ...boxOf(id, seen.get(id), queued.get(id)), ...place })),
     edges,
-    loose: [...queued].filter(([id]) => wanted.has(id) && !places.has(id)).map(([, issue]) => issue),
+    loose: [...queued].filter(([id, issue]) => wanted.has(id) && !places.has(id) && isRead(issue)).map(([, issue]) => issue),
   };
 }
 

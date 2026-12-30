@@ -65,6 +65,8 @@ test("Find matches a title, a key, a project, and a label, whatever their case",
   for (const [find, found] of [["graph", [12]], ["#30", [30]], ["AREA: ui", [30]], ["acme/web", [41]], ["web#41", [41]], [" ", [12, 30, 41]], ["none", []]] as [string, number[]][]) {
     expect(numbers(issues, { find }), find).toEqual(found);
   }
+  const linear = issue(7, { project: WEB, issue: "OPS-7" });
+  expect(listedIssues([issue(12), linear], view({ find: "web OPS-7" }))).toEqual([linear]);
 });
 
 test("an empty list says what is empty", () => {
@@ -166,9 +168,9 @@ test("a blocker of another project is in the queue when work lists it, and is on
   expect(states(queueGraph([issue(1)], [app(page(WEB, 5))]))).toEqual({ "#1": "queued", [`${WEB}#5`]: "other" });
 });
 
-test("an issue that its graph does not have, or that has no graph yet, has no dependencies", () => {
+test("an issue that its graph does not have has no dependencies, and one whose graph is not read is not listed as such", () => {
   expect(queueGraph([issue(1)], [graphOf(APP, [], [])])).toEqual({ boxes: [], edges: [], loose: [issue(1)] });
-  expect(queueGraph([issue(1)], []).loose).toEqual([issue(1)]);
+  expect(queueGraph([issue(1)], [])).toEqual({ boxes: [], edges: [], loose: [] });
 });
 
 test("the path of an issue has all that it waits on and all that waits on it, and ends in a cycle", () => {
