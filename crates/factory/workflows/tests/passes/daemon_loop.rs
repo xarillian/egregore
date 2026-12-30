@@ -4,9 +4,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use egregore_contracts::work::{Step, WorkIssue, WorkPullRequest};
+use egregore_contracts::work::{Step, WorkPullRequest};
 use egregore_contracts::{Controller, DaemonPollingState, KeepAwake, SleepInhibitor as _, Slept};
-use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESSAGE};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
@@ -18,9 +17,8 @@ use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
 };
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
-use egregore_factory_workflows::work_registry::WorkRegistry;
-use egregore_test_support::temp_socket_dir;
 
+use crate::published::Published;
 use crate::world::{Factory, Inhibitor, TestResult, question, red};
 
 /// Runs `drive` on the controller of `factory`, whose clock moves a minute with each reading, and returns what it
@@ -30,7 +28,7 @@ fn driven(factory: &Factory, drive: impl FnOnce(&mut dyn Controller)) -> TestRes
 }
 
 /// Runs `drive` as [`driven`] does, with a controller whose passes and observations take `context`.
-fn driven_with(
+pub(crate) fn driven_with(
     factory: &Factory,
     context: &PassContext<'_>,
     drive: impl FnOnce(&mut dyn Controller),
@@ -990,42 +988,6 @@ fn resuming_an_agent_that_was_not_asked_to_stop_sends_nothing_and_fails() -> Tes
     let sent: Vec<Vec<String>> = agents.iter().map(|agent| factory.herdr.take_sent(agent)).collect();
     assert_eq!(sent, [Vec::<String>::new(), Vec::new()]);
     Ok(())
-}
-
-/// The registries a daemon publishes to, and the folder it draws its graphs in.
-struct Published {
-    work: WorkRegistry,
-    graphs: GraphRegistry,
-    drawings: PathBuf,
-}
-
-impl Published {
-    fn new(label: &str) -> Self {
-        Self { work: WorkRegistry::new(), graphs: GraphRegistry::new(), drawings: temp_socket_dir(label) }
-    }
-
-    fn context(&self) -> PassContext<'_> {
-        PassContext {
-            graph_dir: Some(&self.drawings),
-            graph_registry: Some(&self.graphs),
-            work_registry: Some(&self.work),
-            ..PassContext::default()
-        }
-    }
-
-    /// Returns each published issue with its title and the names of its conditions.
-    fn issues(&self, polling: DaemonPollingState) -> TestResult<Vec<(String, String, Vec<String>)>> {
-        let issues = self.work.issues(polling).ok_or("nothing was published")?;
-        let read = |issue: WorkIssue| {
-            let names = issue.conditions.into_iter().map(|condition| condition.name).collect();
-            (issue.id, issue.title.unwrap_or_default(), names)
-        };
-        Ok(issues.into_iter().map(read).collect())
-    }
-
-    fn ids(&self) -> TestResult<Vec<String>> {
-        Ok(self.issues(DaemonPollingState::Polling)?.into_iter().map(|(id, ..)| id).collect())
-    }
 }
 
 #[test]

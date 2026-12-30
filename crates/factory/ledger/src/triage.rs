@@ -4,12 +4,12 @@ use rusqlite::{OptionalExtension as _, params};
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    ClassifierOverrideStat, IssueReadiness, OverrideRecord, RepoId, ReviewVerdicts, StatusSource, StatusVerdict,
-    StoredReviewVerdict, TriageVerdict, TriageVerdictRecord,
+    ClassifierOverrideStat, IssueReadiness, OverrideRecord, RepoId, ReviewVerdicts, SentBackIssue, StatusSource,
+    StatusVerdict, StoredReviewVerdict, TriageVerdict, TriageVerdictRecord,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 
-use super::{DbResult as _, SqliteLedger, pr_number_param, sql_to_epoch};
+use super::{DbResult as _, SqliteLedger, pr_number_from_sql, pr_number_param, sql_to_epoch};
 
 /// `verdict_handovers.source` of a verdict read from a commit status.
 const FORGE_SOURCE: &str = "forge";
@@ -72,6 +72,33 @@ impl SqliteLedger {
                 recorded_at_epoch_secs: sql_to_epoch(recorded_at)?,
             };
             Ok(((number, head_sha), stored))
+        })
+        .collect()
+    }
+
+    pub(crate) fn do_issues_sent_back(&self, repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT target_number, reasons_json, CAST(strftime('%s', created_at) AS INTEGER)
+                 FROM triage_verdicts
+                 WHERE verdict = 'not_ready'
+                   AND id IN (SELECT MAX(id) FROM triage_verdicts WHERE kind = 'issue' AND repo = ?1
+                              GROUP BY target_number)",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map(params![repo.to_string()], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })
+            .db()?;
+        rows.map(|row| {
+            let (number, reasons, recorded_at) = row.db()?;
+            let sent_back = SentBackIssue {
+                reasons: decode_names(&reasons, "triage_verdicts")?,
+                recorded_at_epoch_secs: sql_to_epoch(recorded_at)?,
+            };
+            Ok((pr_number_from_sql(number)?, sent_back))
         })
         .collect()
     }

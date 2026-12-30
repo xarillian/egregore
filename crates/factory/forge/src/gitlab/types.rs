@@ -164,8 +164,26 @@ pub(super) struct GitLabNote {
     pub(super) id: u64,
     pub(super) body: String,
     pub(super) created_at: String,
+    #[serde(default)]
+    pub(super) updated_at: Option<String>,
     pub(super) system: bool,
     pub(super) author: GitLabUser,
+}
+
+/// One file of a merge request's diff. GitLab leaves `diff` empty for a file that is too large to show.
+#[derive(Debug, Deserialize)]
+pub(super) struct GitLabFileDiff {
+    pub(super) diff: String,
+    #[serde(default)]
+    collapsed: Option<bool>,
+    #[serde(default)]
+    too_large: Option<bool>,
+}
+
+impl GitLabFileDiff {
+    pub(super) fn is_left_out(&self) -> bool {
+        self.collapsed == Some(true) || self.too_large == Some(true)
+    }
 }
 
 #[derive(Debug, Deserialize)]

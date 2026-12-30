@@ -74,6 +74,7 @@ export class AnsweringPage {
     const { thread: info, error } = thread(listed.id);
     const subject = subjectOf(listed, info);
     return {
+      id: listed.id,
       thread: listed,
       info,
       error,
@@ -123,15 +124,19 @@ export class AnsweringPage {
     return this.ready && !this.failure ? "enabled" : "disabled";
   }
 
+  // Whether a press comes so soon after an item left that it may be meant for that one. Each such press starts the pause
+  // again.
+  dropsPress() {
+    const now = Date.now();
+    if (now >= this.pausedUntil) return false;
+    this.pauseAnswers(now);
+    return true;
+  }
+
   // Runs what an answer button or key does, unless the board cannot be changed or the press may be meant for the item
   // that has just left.
   press(cx, act) {
-    const now = Date.now();
-    if (this.state === "disabled") return;
-    if (now < this.pausedUntil) {
-      this.pauseAnswers(now);
-      return;
-    }
+    if (this.state === "disabled" || this.dropsPress()) return;
     // Take the keyboard from the pressed button, which may go with its item.
     this.handle.focus();
     act();
@@ -177,20 +182,18 @@ export class AnsweringPage {
     this.type(listed.id, this.fieldOf(listed.id, cx).reason);
   }
 
-  dismiss(listed, cx) {
-    this.takeOut(listed, () => react({ thread: listed.id }, "dismiss"), "Could not dismiss", "thread_dismissed", cx);
+  dismiss({ id }, cx) {
+    this.takeOut(id, () => react({ thread: id }, "dismiss"), "Could not dismiss", cx, () => this.did(id, "thread_dismissed"));
   }
 
-  // Sends a change that takes a thread out of the list, one at a time. A rejected one shows its reason under `title`.
-  takeOut(listed, change, title, kind, cx) {
+  // Sends a change that takes an item out of the list, once however often it is pressed. A rejected one shows its reason
+  // under `title`.
+  takeOut(id, change, title, cx, done = () => {}) {
     this.press(cx, () => {
-      if (this.locked.has(listed.id)) return;
-      this.locked.add(listed.id);
-      const unlock = () => this.locked.delete(listed.id);
-      this.track(change(), title, cx, {
-        done: () => { unlock(); this.did(listed.id, kind); },
-        failed: unlock,
-      });
+      if (this.locked.has(id)) return;
+      this.locked.add(id);
+      const unlock = () => this.locked.delete(id);
+      this.track(change(), title, cx, { done: () => { unlock(); done(); }, failed: unlock });
     });
   }
 

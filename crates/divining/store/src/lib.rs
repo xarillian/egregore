@@ -19,6 +19,7 @@ mod specs;
 mod tags;
 mod threads;
 mod weights;
+mod work_reactions;
 
 use std::fmt;
 use std::fs;
@@ -793,7 +794,7 @@ mod tests {
     }
 
     /// Returns what `write` returns when it starts after another connection ran `sql` and before it commits.
-    fn while_another_connection_runs<T>(path: &std::path::Path, sql: &str, write: impl FnOnce() -> T) -> T {
+    pub(crate) fn while_another_connection_runs<T>(path: &std::path::Path, sql: &str, write: impl FnOnce() -> T) -> T {
         let other = Connection::open(path).expect("other connection");
         other.execute_batch(&format!("BEGIN IMMEDIATE; {sql}")).expect("take the write lock");
         let release = std::thread::spawn(move || {

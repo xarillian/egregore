@@ -77,6 +77,7 @@ pub trait Reconciler {
 /// issues dispatch would launch, so dispatch claims those that pass in the same pass. Issue questions run before issue
 /// triage, so an issue whose text changed while it waited for the operator is triaged again in the same pass. Missing
 /// claims are apart from dispatch, so neither a claim the tracker refuses nor a launch that fails holds back the other.
+/// They come before issue return, so the ledger has the claim of an issue whose pull request then moves it on.
 pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 22] = [
     &ClaimRelease,
     &WorktreeCleanup,
@@ -86,6 +87,7 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 22] = [
     &MentionNotices,
     &StallWatch,
     &StackedPullRequests,
+    &MissingClaims,
     &IssueReturn,
     &ReviewJudgement,
     &MergeQueue,
@@ -98,6 +100,5 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 22] = [
     &StageGuard,
     &IssueQuestions,
     &IssueTriage,
-    &MissingClaims,
     &Dispatch,
 ];

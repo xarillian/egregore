@@ -316,6 +316,12 @@ pub(super) struct RestPullRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct RestPullRequestSize {
+    pub(super) additions: u64,
+    pub(super) deletions: u64,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct RestPrSummary {
     pub(super) number: u64,
     pub(super) state: String,

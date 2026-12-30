@@ -9,7 +9,8 @@ use egregore_factory_rules::daemon::effect::{EffectKind, episode_key};
 use egregore_factory_rules::daemon::stall::EndedCooldown;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{
-    IssueId, IssueState, LedgerStore as _, Letter, OpenRequest, StateStore as _, TrackedIssue, WaitObservation,
+    IssueId, IssueState, IssueTracker as _, LedgerStore as _, Letter, OpenRequest, StateStore as _, TrackedIssue,
+    WaitObservation,
 };
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
@@ -487,6 +488,41 @@ fn an_issue_whose_agent_launched_and_that_has_no_claim_is_claimed_once_while_tha
     assert_eq!(claims, 1);
     assert!(factory.ledger.is_effect_applied(&claim)?);
     assert_eq!(factory.herdr.launched_issues().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_claim_that_the_tracker_took_and_the_ledger_did_not_is_recorded_by_the_next_pass() -> TestResult {
+    // Setup
+    let (factory, _agent) = implementing("")?;
+    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0);
+    factory.ledger.forget_effect(&claim)?;
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    assert!(factory.ledger.is_effect_applied(&claim)?);
+    assert_eq!(factory.herdr.launched_issues().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_missing_claim_is_recorded_before_the_same_pass_returns_the_issue() -> TestResult {
+    // Setup
+    let (factory, _agent) = implementing("")?;
+    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0);
+    factory.ledger.forget_effect(&claim)?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.abandon_all(1_050);
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    let stages: Vec<Stage> = factory.app.tracker.list_open_issues()?.iter().map(|issue| issue.stage).collect();
+    assert_eq!(stages, [Stage::Ready]);
+    assert!(factory.ledger.is_effect_applied(&claim)?);
     Ok(())
 }
 

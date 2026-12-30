@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::work::LinesChanged;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::{MergeMethod, ProjectConfig, TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL, REPO_LABEL, STAGE_LABEL};
@@ -228,6 +229,8 @@ impl Project {
                 origin: Mutex::new(PullRequestOrigin::SameRepository),
                 auto_merge: Mutex::new(AutoMerge::Off),
                 status_poster: Mutex::new(Err("no test expects this status".to_owned())),
+                size: Mutex::new(Ok(None)),
+                size_reads: Mutex::default(),
             },
             repo,
         })
@@ -258,7 +261,10 @@ impl Project {
     pub(crate) fn file(&self, number: u64, title: &str) {
         lock(&self.tracker.issues).push(QueuedIssue {
             repo: self.repo.clone(),
-            issue_id: IssueId::GitLab(number),
+            issue_id: match self.config.tracker.kind {
+                TrackerKind::GitHub => IssueId::GitHub(number),
+                TrackerKind::GitLab | TrackerKind::Forgejo | TrackerKind::Linear => IssueId::GitLab(number),
+            },
             stage: Stage::Ready,
             title: title.to_owned(),
             priority: Priority::Position(1),
@@ -357,6 +363,9 @@ pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
     /// The comments on every issue alike.
     pub(crate) comments: Mutex<Vec<IssueComment>>,
+    /// The feedback of triage on every issue alike, or the error every read of it answers with.
+    pub(crate) triage_feedback: Mutex<Option<std::result::Result<TriageFeedback, String>>>,
+    feedback_reads: Mutex<usize>,
     writes: Journal,
     /// The error every listing of open issues answers with, while set.
     down: Mutex<Option<String>>,
@@ -404,13 +413,17 @@ impl Tracker {
     }
 
     pub(crate) fn change(&self, number: u64, change: impl FnOnce(&mut QueuedIssue)) {
-        if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id == IssueId::GitLab(number)) {
+        if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id.telemetry_number() == number) {
             change(issue);
         }
     }
 
     pub(crate) fn remove(&self, number: u64) {
-        lock(&self.issues).retain(|issue| issue.issue_id != IssueId::GitLab(number));
+        lock(&self.issues).retain(|issue| issue.issue_id.telemetry_number() != number);
+    }
+
+    pub(crate) fn feedback_reads(&self) -> usize {
+        *lock(&self.feedback_reads)
     }
 }
 
@@ -487,6 +500,13 @@ impl IssueTracker for Tracker {
         wrote(&self.writes, &format!("mark_not_ready {id}: {}", reasons.join("\n")));
         Ok(())
     }
+    fn under_specified_status(&self) -> &str {
+        Stage::UnderSpecified.as_str()
+    }
+    fn triage_feedback(&self, _: &IssueId) -> Result<Option<TriageFeedback>> {
+        *lock(&self.feedback_reads) += 1;
+        lock(&self.triage_feedback).clone().transpose().map_err(Error::Tracker)
+    }
     fn comment_on_issue(&self, _: &IssueId, _: &str) -> Result<()> {
         unused_write(&self.writes, "comment_on_issue")
     }
@@ -512,8 +532,12 @@ impl IssueTracker for Tracker {
             .map(|issue| RelatedIssue {
                 key: issue.issue_id.to_string(),
                 title: issue.title.clone(),
-                status: "Ready".to_owned(),
-                progress: Progress::NotStarted,
+                status: issue.stage.as_str().to_owned(),
+                progress: match issue.stage {
+                    Stage::Triage | Stage::UnderSpecified | Stage::Ready => Progress::NotStarted,
+                    Stage::InProgress | Stage::InReview => Progress::Started,
+                    Stage::Closed => Progress::Finished,
+                },
                 membership: Membership::Inside,
                 url: Some(format!("https://tracker.example/{}/{}", issue.repo, issue.issue_id)),
                 blocked_by: Vec::new(),
@@ -549,6 +573,9 @@ pub(crate) struct Forge {
     auto_merge: Mutex<AutoMerge>,
     /// The login that posts commit statuses, or the error every post answers with.
     status_poster: Mutex<std::result::Result<String, String>>,
+    /// The size of every pull request alike, or the error every read of it answers with.
+    size: Mutex<std::result::Result<Option<LinesChanged>, String>>,
+    size_reads: Mutex<usize>,
 }
 
 impl Forge {
@@ -634,6 +661,16 @@ impl Forge {
     /// Has the maintainer approve every open pull request's head.
     pub(crate) fn approve_all(&self) {
         lock(&self.open).iter_mut().for_each(|pr| pr.approval = Approval::Maintainer);
+    }
+
+    /// Answers each read of a pull request's size with `size`.
+    pub(crate) fn measure(&self, size: std::result::Result<Option<LinesChanged>, &str>) {
+        *lock(&self.size) = size.map_err(str::to_owned);
+    }
+
+    /// Returns how many times the size of a pull request was read.
+    pub(crate) fn size_reads(&self) -> usize {
+        *lock(&self.size_reads)
     }
 
     /// Leaves `body` as a comment `author` posted.
@@ -757,6 +794,10 @@ impl CodeForge for Forge {
             labels: pr.labels.clone(),
             auto_merge_enabled: *lock(&self.auto_merge) != AutoMerge::Off,
         })
+    }
+    fn pull_request_size(&self, _: u64) -> Result<Option<LinesChanged>> {
+        *lock(&self.size_reads) += 1;
+        lock(&self.size).clone().map_err(Error::Forge)
     }
     fn find_open_pr_for_commit(&self, _: &str) -> Result<Option<u64>> {
         unused()

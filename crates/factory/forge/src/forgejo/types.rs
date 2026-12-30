@@ -79,6 +79,12 @@ pub(super) struct ForgejoPrBranch {
     pub(super) repo_id: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+pub(super) struct ForgejoChangedFile {
+    pub(super) additions: u64,
+    pub(super) deletions: u64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ForgejoPullRequest {
     pub(super) number: u64,

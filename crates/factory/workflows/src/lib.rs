@@ -14,6 +14,7 @@ pub mod diagnose;
 pub mod hooks;
 pub mod lint;
 pub mod merge_rule;
+pub mod operator_work;
 pub mod prompts;
 pub mod resolve;
 pub mod servitor;

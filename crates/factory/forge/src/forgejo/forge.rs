@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::types::*;
 use super::{ForgejoAdapter, PAGE_SIZE, latest_in};
+use egregore_contracts::work::LinesChanged;
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
@@ -74,6 +75,15 @@ impl CodeForge for ForgejoAdapter {
             labels,
             auto_merge_enabled: false,
         })
+    }
+
+    fn pull_request_size(&self, number: u64) -> Result<Option<LinesChanged>> {
+        let files: Vec<ForgejoChangedFile> =
+            self.rest_pages(&format!("{}/pulls/{number}/files", self.encoded_repo()))?;
+        Ok(Some(LinesChanged {
+            added: files.iter().map(|file| file.additions).sum(),
+            removed: files.iter().map(|file| file.deletions).sum(),
+        }))
     }
 
     fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {
