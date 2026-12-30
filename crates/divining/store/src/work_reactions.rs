@@ -2,13 +2,14 @@
 
 use egregore_contracts::error::{Error, Result};
 use egregore_divining_domain::{WorkReaction, WorkReactionKind};
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use crate::held::undo_until;
-use crate::{DbResult, DiviningStore, UndoPeriod, to_i64, to_u64};
+use crate::{DbResult, DiviningStore, UndoPeriod, to_i64, to_u64, write_transaction};
 
 impl DiviningStore {
-    /// Records a reaction to `work` at `revision`, which can be undone for `period`, and returns its id.
+    /// Records a reaction to `work` at `revision`, which can be undone for `period`, and returns its id. It replaces an
+    /// earlier `kind` reaction to `work`, so one undo takes back a reaction that was given twice.
     ///
     /// # Errors
     ///
@@ -17,13 +18,16 @@ impl DiviningStore {
         if work.is_empty() {
             return Err(Error::Validation("a reaction to work needs the id of the work".to_owned()));
         }
-        self.conn
-            .execute(
-                "INSERT INTO work_reactions (work, revision, kind, undo_until_ms, undo_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![work, revision, kind.as_str(), undo_until(period)?, to_i64(period.undo_ms, "undo_ms")?],
-            )
-            .db()?;
-        to_u64(self.conn.last_insert_rowid(), "work_reactions.id")
+        let tx = write_transaction(&self.conn)?;
+        take_off(&tx, work, kind)?;
+        tx.execute(
+            "INSERT INTO work_reactions (work, revision, kind, undo_until_ms, undo_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![work, revision, kind.as_str(), undo_until(period)?, to_i64(period.undo_ms, "undo_ms")?],
+        )
+        .db()?;
+        let id = to_u64(tx.last_insert_rowid(), "work_reactions.id")?;
+        tx.commit().db()?;
+        Ok(id)
     }
 
     /// Takes the reaction `id` back.
@@ -52,10 +56,7 @@ impl DiviningStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn remove_work_reaction(&self, work: &str, kind: WorkReactionKind) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM work_reactions WHERE work = ?1 AND kind = ?2", params![work, kind.as_str()])
-            .db()?;
-        Ok(())
+        take_off(&self.conn, work, kind)
     }
 
     /// Lists every reaction to work, oldest first.
@@ -89,6 +90,11 @@ impl DiviningStore {
         })
         .collect()
     }
+}
+
+fn take_off(conn: &Connection, work: &str, kind: WorkReactionKind) -> Result<()> {
+    conn.execute("DELETE FROM work_reactions WHERE work = ?1 AND kind = ?2", params![work, kind.as_str()]).db()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -126,12 +132,25 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_pin_takes_off_every_pin_of_the_item_alone_and_succeeds_when_there_is_none() {
+    fn one_undo_takes_back_a_reaction_that_was_given_twice() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
-        for revision in ["a", "b"] {
-            store.react_to_work(ITEM, revision, WorkReactionKind::Pin, PERIOD).expect("pin");
-        }
+        store.react_to_work(ITEM, "a", WorkReactionKind::Pin, PERIOD).expect("pin");
+        store.react_to_work(ITEM, "a", WorkReactionKind::Dismiss, PERIOD).expect("dismiss");
+
+        // Execute
+        let again = store.react_to_work(ITEM, "a", WorkReactionKind::Pin, PERIOD).expect("pin again");
+        store.undo_work_reaction(again, 17_999).expect("undo");
+
+        // Assert
+        assert_eq!(reactions(&store), [("a".to_owned(), WorkReactionKind::Dismiss)]);
+    }
+
+    #[test]
+    fn removing_a_pin_takes_it_off_the_item_alone_and_succeeds_when_there_is_none() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        store.react_to_work(ITEM, "a", WorkReactionKind::Pin, PERIOD).expect("pin");
         store.react_to_work(ITEM, "b", WorkReactionKind::Dismiss, PERIOD).expect("dismiss");
         store.react_to_work("issue:acme/app#5", "c", WorkReactionKind::Pin, PERIOD).expect("pin another");
 

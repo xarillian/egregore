@@ -122,13 +122,13 @@ Each pass, and each observation of a paused or stopped daemon, also publishes th
 | Item | Listed while | Reasons it shows |
 |---|---|---|
 | A pull request | It is open, its CI passed, and review triage holds its head, or egregore updated it after the operator approved it | The verdict in `egregore.db`, or the description of the `Review triage` status when triage runs in CI |
-| An issue | The tracker marks it under-specified, issue triage sent it back, and no agent started it | The verdict in `egregore.db`. For a project whose issue triage runs in CI, the comment that triage left |
+| An issue | The tracker marks it under-specified, issue triage sent it back, and no agent started it | The verdict in `egregore.db`, or a newer comment of triage in a project whose issue triage runs in CI |
 
 - The daemon reads the issues from the [[graph|dependency graph]], because `list_open_issues` leaves out those in Backlog. When the graph cannot be read, the issues that it listed last stay.
 - An issue that the spec agent or the stall watch sent back is left out, because issue triage found nothing wrong with it.
 - An issue that triage left in place without a comment (`[triage] on_fail`) is left out when triage runs in CI, because nothing records what it found.
 - The daemon asks the forge for the size of a pull request once for each head.
-- Where issue triage runs in CI, the daemon asks the tracker once for the comment on a marked issue. When there is none, it asks again after an hour.
+- Where issue triage runs in CI, the daemon asks the tracker for the comment on a marked issue once an hour, and shows the newer of the comment and the verdict in `egregore.db`. New reasons can therefore take an hour to show.
 - The operator's pins and dismissals are in `egregore.db`. See [[divining#Reactions to work]].
 
 ## What `egregore status` leaves out

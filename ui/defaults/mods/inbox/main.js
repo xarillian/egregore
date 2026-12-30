@@ -218,7 +218,8 @@ class InboxPage extends AnsweringPage {
   }
 
   openWork(work, cx) {
-    if (work.url) cx.open_url(work.url);
+    // Not a `press`, which does nothing without the daemon.
+    if (work.url && !this.dropsPress()) cx.open_url(work.url);
   }
 
   undoNewest(cx) {
