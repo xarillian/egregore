@@ -7,6 +7,7 @@ pub mod authoring;
 mod change;
 pub mod ci_parity;
 mod claim;
+pub mod cooldown;
 pub mod daemon;
 pub mod dependency_graph;
 pub mod diagnose;

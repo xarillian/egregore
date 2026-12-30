@@ -6,6 +6,7 @@ use std::iter;
 use egregore_factory_ledger::{SqliteLedger, StateReader};
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::daemon::effect::{EffectKind, episode_key};
+use egregore_factory_rules::daemon::stall::EndedCooldown;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{IssueId, LedgerStore as _, Letter, OpenRequest, StateStore as _, WaitObservation};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
@@ -632,6 +633,44 @@ fn a_limit_shown_without_its_time_after_the_recorded_reset_cools_nothing_down_un
     assert_eq!(paused, [1_100]);
     assert_eq!(after_reset, paused);
     assert_eq!(after_work.len(), 2, "{after_work:?}");
+    Ok(())
+}
+
+#[test]
+fn an_old_limit_pauses_no_agent_after_the_ledger_holds_the_end_of_its_cooldown_and_a_new_limit_does() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    let end = EndedCooldown { ended_at: 1_055, until: 5_000 };
+    factory.ledger.record_effect(&end.key("claude"), end.ended_at)?;
+
+    // Execute
+    factory.herdr.rest_at_limit(&agent, 1_050, Some(5_000));
+    factory.pass(1_060)?;
+    let at_the_old_limit = (factory.runtime.cooldowns(), factory.log.with("usage limit"));
+    factory.herdr.rest_at_limit(&agent, 1_100, Some(6_000));
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!(at_the_old_limit, (Vec::new(), Vec::new()));
+    assert_eq!(factory.runtime.cooldowns(), [6_000]);
+    let paused = factory.log.with("usage limit");
+    assert!(matches!(&paused[..], [line] if line.contains("until 6000")), "{paused:?}");
+    Ok(())
+}
+
+#[test]
+fn an_agent_is_not_reported_paused_when_the_operator_ends_the_cooldown_during_the_pass() -> TestResult {
+    // Setup
+    let (factory, agent) = implementing("")?;
+    factory.runtime.end_cooldowns_at(1_055);
+
+    // Execute
+    factory.herdr.rest_at_limit(&agent, 1_050, Some(5_000));
+    factory.pass(1_060)?;
+
+    // Assert
+    assert!(factory.runtime.cooldowns().is_empty());
+    assert!(factory.log.with("usage limit").is_empty());
     Ok(())
 }
 

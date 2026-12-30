@@ -10,7 +10,7 @@ use crate::support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
 };
-use egregore_contracts::{Slept, SwarmRuntimeState};
+use egregore_contracts::{Cooldown, Slept, SwarmRuntimeState};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::ProjectConfig;
@@ -25,6 +25,7 @@ use egregore_factory_rules::ports::{
     LedgerStore, MirrorStore, NamedTab, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo,
     WorktreeManager,
 };
+use egregore_factory_workflows::cooldown::end_cooldown;
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, FixedRoster, PassContext, ProjectHandle, WaitOptions, WakeReason,
     run_once, wait_for_next_pass,
@@ -331,11 +332,20 @@ impl SwarmRuntimeState for FaultySwarmState {
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
         self.inner.set_model_cooldown(harness, model, until_epoch_secs)
     }
-    fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<egregore_contracts::Cooldown>> {
+    fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>> {
         self.inner.cooldowns(now_epoch_secs)
     }
-    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()> {
-        self.inner.set_aeon_limit(terminal, until_epoch_secs)
+
+    fn end_cooldowns(&self, harness: &str, ended_at_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        self.inner.end_cooldowns(harness, ended_at_epoch_secs)
+    }
+
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, limited_at_epoch_secs: u64) -> Result<bool> {
+        self.inner.set_cooldown_unless_ended(cooldown, limited_at_epoch_secs)
+    }
+
+    fn set_aeon_limit(&self, terminal: &str, harness: Option<&str>, until_epoch_secs: u64) -> Result<()> {
+        self.inner.set_aeon_limit(terminal, harness, until_epoch_secs)
     }
     fn launch_stop(&self, now_epoch_secs: u64) -> Result<Option<u64>> {
         self.inner.launch_stop(now_epoch_secs)
@@ -1345,6 +1355,30 @@ fn a_resume_during_a_stop_runs_one_pass_and_stops_again() {
     let next = format!("Next pass by <{until}>.");
     let stopped = stopped_until(until);
     assert_eq!(daemon.polling_lines(), ["Pass started", &next, &stopped, RESTARTED, "Pass started", &next, &stopped]);
+}
+
+#[test]
+fn a_cooldown_that_the_operator_ends_during_a_stop_starts_a_pass_at_once_and_no_other_stop() {
+    // Setup
+    let until = EIGHT + 1_000;
+    let mut daemon = ClockedLoop::new(CLAUDE_ALWAYS, until).expect("loop");
+    let ended_at = EIGHT + 60;
+
+    // Execute
+    daemon
+        .run(EIGHT, ended_at + 300, |swarm, ledger, sleep| {
+            if sleep == 2 {
+                assert!(end_cooldown(swarm, ledger, &RecordingLog::new(), "claude", ended_at).expect("end"));
+                swarm.request_pass().expect("request");
+            }
+        })
+        .expect("run");
+
+    // Assert
+    let (before, after) = (format!("Next pass by <{until}>."), format!("Next pass by <{}>.", ended_at + 300));
+    let stopped = stopped_until(until);
+    assert_eq!(daemon.polling_lines(), ["Pass started", &before, &stopped, RESTARTED, "Pass started", &after]);
+    assert_eq!(daemon.swarm.launch_stop(ended_at).expect("stop"), None);
 }
 
 #[test]

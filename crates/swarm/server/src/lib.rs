@@ -13,8 +13,8 @@ pub use capabilities::{
     spawn_agent_swarm_uds_server, spawn_swarm_uds_server, swarm_control_client, swarm_observer_client,
 };
 pub use handle::{
-    Clock, FailureLog, KillHook, LaunchStopHook, PollingHook, ResumeHook, SendHook, StopRequestLister, SwarmHandle,
-    TerminalLister, UndoTime,
+    Clock, EndCooldownHook, FailureLog, KillHook, LaunchStopHook, PollingHook, ResumeHook, SendHook, StopRequestLister,
+    SwarmHandle, TerminalLister, UndoTime,
 };
 pub use persistent::{ArchonSwarmBackend, CompleteAttachHook, PrepareAttachHook, SwarmStoreBackend, WakeTriggerHook};
 
@@ -31,10 +31,10 @@ mod tests {
     use capnp::capability::Rc;
     use egregore_client::{
         decode_log_record, rpc_cancel_alarm, rpc_clear_briefing, rpc_close_mailbox_item, rpc_complete_attach,
-        rpc_enqueue_mailbox_item, rpc_is_harness_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state,
-        rpc_prepare_attach, rpc_recent_logs, rpc_request_shutdown, rpc_resume_agent, rpc_schedule_alarm,
-        rpc_set_briefing, rpc_set_mute, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot,
-        rpc_trigger_wake,
+        rpc_end_cooldown, rpc_enqueue_mailbox_item, rpc_is_harness_in_cooldown, rpc_list_alarms, rpc_list_archons,
+        rpc_polling_state, rpc_prepare_attach, rpc_recent_logs, rpc_request_shutdown, rpc_resume_agent,
+        rpc_schedule_alarm, rpc_set_briefing, rpc_set_mute, rpc_set_polling_state, rpc_subscribe_logs,
+        rpc_swarm_snapshot, rpc_trigger_wake,
     };
     use egregore_contracts::swarm_capnp as sc;
     use egregore_contracts::{
@@ -82,7 +82,7 @@ mod tests {
         let state = InMemorySwarmState::new();
         state.set_harness_cooldown("claude", 200).expect("harness");
         state.set_model_cooldown("claude", "fable", 210).expect("model");
-        state.set_aeon_limit("t-aeon", 200).expect("aeon");
+        state.set_aeon_limit("t-aeon", Some("claude"), 200).expect("aeon");
         let aeon = TerminalInfo {
             address: "t-aeon".to_owned(),
             name: Some(AEON_TERMINAL_NAME.to_owned()),
@@ -245,6 +245,60 @@ mod tests {
         assert_eq!(*resumed.lock().expect("resumed"), ["worker"]);
         assert!(shutdown_after);
         assert_eq!(received.borrow().len(), 2);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn an_ended_cooldown_requests_a_pass_and_a_socket_without_daemon_control_ends_none() {
+        // Setup
+        let (dir, sock) = temp_sock("end-cooldown");
+        let observer_sock = dir.join("observer.swarm.sock");
+        let state = InMemorySwarmState::new();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let hook_asked = Arc::clone(&asked);
+        let handle = SwarmHandle {
+            state: state.clone(),
+            end_cooldown: Some(Arc::new(move |harness| {
+                let mut asked = hook_asked.lock().map_err(|_poisoned| Error::Ipc("asked poisoned".to_owned()))?;
+                asked.push(harness.to_owned());
+                Ok(harness == "claude")
+            })),
+            ..SwarmHandle::idle()
+        };
+        let observer = super::AgentSwarmIdentity::archon(
+            "delvetown".to_owned(),
+            egregore_swarm_core::SwarmGrants::from_capabilities([egregore_swarm_core::SwarmCapability::Observe]),
+        );
+
+        // Execute
+        let (refused, not_cooling, ended) = LocalSet::new()
+            .run_until(async {
+                let observed =
+                    super::spawn_agent_swarm_uds_server(&observer_sock, handle.clone(), observer).expect("observer");
+                let server = spawn_swarm_uds_server(&sock, handle).expect("server");
+                let (observing, observing_task) =
+                    connect_uds::<sc::swarm_service::Client>(&observer_sock).await.expect("connect observer");
+                let (service, task) = connect_uds::<sc::swarm_service::Client>(&sock).await.expect("connect");
+                let refused = rpc_end_cooldown(&observing, "claude").await;
+                let pi = rpc_end_cooldown(&service, "pi").await.expect("pi");
+                let not_cooling = (pi, state.pass_requested().expect("no pass"));
+                let claude = rpc_end_cooldown(&service, "claude").await.expect("claude");
+                let ended = (claude, state.pass_requested().expect("pass"));
+                drop((observing, service));
+                for task in [observing_task, task] {
+                    task.abort();
+                    drop(task.await);
+                }
+                observed.shutdown().await;
+                server.shutdown().await;
+                (refused, not_cooling, ended)
+            })
+            .await;
+
+        // Assert
+        assert!(refused.is_err());
+        assert_eq!((not_cooling, ended), ((false, false), (true, true)));
+        assert_eq!(*asked.lock().expect("asked"), ["pi", "claude"]);
         drop(fs::remove_dir_all(&dir));
     }
 
