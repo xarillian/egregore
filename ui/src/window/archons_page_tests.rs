@@ -243,6 +243,38 @@ fn archons_page_acts(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_refused_message_comes_back_and_is_sent_again_as_it_is() {
+    with_an_archons_page("archons_page_sends_again");
+}
+
+#[gpui::test]
+fn archons_page_sends_again(cx: &mut gpui::TestAppContext) {
+    if !running_alone("archons_page_sends_again") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[]);
+    daemon.answers().archons = vec![sleeping_archon()];
+    daemon.answers().refusal = Some("The daemon is busy.".into());
+    let mut page = open_archons(cx);
+    page.press("archon-triage");
+
+    // Execute
+    page.write("message-triage", "Check serde");
+    page.press("message-send");
+    page.until("the refusal", |_| daemon.answers().asked.iter().any(|asked| asked == "refused_message"));
+    daemon.answers().refusal = None;
+    // The text is back in its box once the page has heard of the refusal, so press until the daemon gets it.
+    page.until("the message", |page| {
+        page.press("message-send");
+        !changes(&daemon).is_empty()
+    });
+
+    // Assert
+    assert_eq!(changes(&daemon), ["message_archon triage Check serde"]);
+}
+
+#[test]
 fn without_a_daemon_an_archon_sleeps_and_can_neither_be_woken_nor_opened() {
     with_an_archons_page("archons_page_without_a_daemon");
 }

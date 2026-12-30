@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { CONTEXT_LIMIT, EFFORT, HARNESSES, ROLE, ROLE_MORE, contextLimit, s } from "../defaults/mods/config/settings.js";
+import { CONTEXT_LIMIT, EFFORT, HARNESSES, ROLE, ROLE_MORE, contextLimit, s, slotCells } from "../defaults/mods/config/settings.js";
 import { Values, dotted, steps } from "../defaults/mods/config/values.js";
 import { load, named, schema, source } from "./test-support";
 
 const { addFallback, approve, needsApproval, partsOf, removeFallback, rowsOf } =
   await load("archons", "rows.js", "({ addFallback, approve, needsApproval, partsOf, removeFallback, rowsOf })",
-    { CONTEXT_LIMIT, EFFORT, HARNESSES, ROLE, ROLE_MORE, contextLimit, s });
+    { CONTEXT_LIMIT, EFFORT, HARNESSES, ROLE, ROLE_MORE, contextLimit, s, slotCells });
 const { about, ago, refusedName, sender, sessionRefusal, status, wakeLines, wakeRefusal } =
   await load("archons", "states.js", "({ about, ago, refusedName, sender, sessionRefusal, status, wakeLines, wakeRefusal })");
 
@@ -126,6 +126,32 @@ test("the first prompt of an archon without one also names its file, and an empt
   expect(v.changes()).toEqual([]);
 });
 
+test("an archon that names no prompt does not read the file beside it until its settings name it", () => {
+  const v = values({ global: [archon("triage")] });
+  const path = `${FOLDER}/triage.toml`;
+  expect(v.isPromptUnused(called(v, "triage"))).toBe(true);
+
+  v.setPrompt(called(v, "triage"), "Sort.");
+  expect(drafted(v)).toEqual([[`${FOLDER}/triage.md`, "", "Sort."], [path, "prompt_file", "triage.md"]]);
+  v.discard();
+  v.namePrompt(called(v, "triage"));
+
+  expect(drafted(v)).toEqual([[path, "prompt_file", "triage.md"]]);
+  expect(v.isPromptUnused(called(v, "triage"))).toBe(false);
+});
+
+test("a table without keys can be removed, and its events go with it", () => {
+  const byTable = fallback(["pr_merged", "pr_closed"]);
+  const table = archon("old", {}, { path: CONFIG, key: ["archons", "old"], prompt: { path: `${FOLDER}/old.md`, text: null } });
+  const v = values({ global: [archon("triage", { "watch.factory.events": byTable }), table] });
+
+  row(v, called(v, "triage"), "Wake on events").put([]);
+  expect(v.readArchon(called(v, "triage"), ["watch", "factory", "events"]).value).toBe(null);
+  v.removeArchon(called(v, "old"));
+
+  expect(drafted(v)).toEqual([[`${FOLDER}/triage.toml`, "watch.factory", null], [CONFIG, "archons.old", null]]);
+});
+
 test("the last key of a schedule or of the events takes its table with it, and an earlier one does not", () => {
   const given = { "schedule.every_minutes": file(30), "schedule.daily_hours": file([9]), "watch.factory.events": file(["pr_merged"]) };
   const v = values({ global: [archon("triage", given)] });
@@ -178,6 +204,28 @@ test("the first fallback copies the archon's choice into an entry before it, and
   removeFallback(v, triage(), v.slotsOf("triage")[1]);
 
   expect(v.changes()).toEqual([]);
+});
+
+test("the model of another harness does not come back when the last fallback goes", () => {
+  const v = values({ global: [archon("triage", { harness: file("claude"), model: file("opus") })] });
+  addFallback(v, called(v, "triage"));
+  const [first] = v.slotsOf("triage");
+  v.writeSlot(first, { ...first.fields, harness: "pi", model: null });
+
+  removeFallback(v, called(v, "triage"), v.slotsOf("triage")[1]);
+
+  expect(drafted(v)).toEqual([[`${FOLDER}/triage.toml`, "harness", "pi"], [`${FOLDER}/triage.toml`, "model", null]]);
+});
+
+test("an entry that lost its model moves into a new one without an empty value", () => {
+  const machine = { "role_slots[0].role": file("triage"), "role_slots[0].harness": file("claude"), "role_slots[0].model": file("opus") };
+  const v = values({ machine });
+  v.setSlot(v.slotsOf("triage")[0], "model", null);
+  v.addSlot({ role: "triage", harness: "pi" });
+
+  v.moveSlot(v.slotsOf("triage")[0], 1);
+
+  expect(slots(v, "triage")[1]).toEqual({ role: "triage", harness: "claude" });
 });
 
 test("a fallback runs on a harness that has slots, before one that egregore would refuse", () => {
@@ -340,7 +388,7 @@ test("the first plain line of a prompt says what its archon is for, also before 
 });
 
 const read = (activity: object | null = null, changes: object[] = []) => ({
-  archons: activity ? [{ name: "triage", state: "sleeping", has_session: false, next_wake_at: null, mail: [], wakes: [], ...activity }] : [], changes,
+  running: true, archons: activity ? [{ name: "triage", state: "sleeping", has_session: false, next_wake_at: null, mail: [], wakes: [], ...activity }] : [], changes,
 });
 
 test("the status of an archon follows its state, the daemon, its next wake, and its events", () => {
@@ -356,6 +404,7 @@ test("the status of an archon follows its state, the daemon, its next wake, and 
     [triage, read({}, [wake]), "polling", "Working"],
     [triage, read({ state: "attached" }), "polling", "In your session"],
     [triage, read(), null, "Asleep until the daemon starts"],
+    [triage, { ...read({ state: "working" }, [wake]), running: false }, null, "Asleep until the daemon starts"],
     [triage, read({}), "paused", "Asleep until the daemon starts"],
     [{ ...triage, error: "no" }, read(), "polling", "Off"],
     [triage, read({ next_wake_at: at }), "polling", "Wakes in 5 min"],

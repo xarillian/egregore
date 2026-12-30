@@ -385,6 +385,10 @@ impl sc::archon_control::Server for Server {
         let params = params.get()?;
         let agent = text_str(params.get_agent()?)?.to_owned();
         let mut answers = self.0.lock().unwrap();
+        if let Some(refusal) = answers.refusal.clone() {
+            answers.asked.push("refused_message".into());
+            return Err(refused(&refusal));
+        }
         answers.asked.push(format!("message_archon {agent} {}", text_str(params.get_text()?)?));
         results.get().set_id(answers.change_archon(ArchonChangeKind::Message, agent));
         Ok(())

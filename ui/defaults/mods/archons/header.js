@@ -15,6 +15,11 @@ function showTerminal(address) {
   else run("terminal.keep", { terminal: address, place: "tab" });
 }
 
+const pollingNow = () => {
+  const { running, polling } = daemon();
+  return running ? polling : null;
+};
+
 const aeonTerminal = () => terminals().find(terminal => terminal.state === "live" && terminal.labels?.["egregore.role"] === "aeon");
 
 // Opens the session of an archon in a tab, or shows the tab that has it.
@@ -42,14 +47,17 @@ export class Header {
     }
     if (archon.isNew) return [];
     return [
-      this.button("archon-wake", "Wake now", () => { wakeArchon(archon.full_name).catch(failed(`Could not wake ${archon.name}`)); }, wakeRefusal(archon, read, daemon().polling)),
+      this.button("archon-wake", "Wake now", () => { wakeArchon(archon.full_name).catch(failed(`Could not wake ${archon.name}`)); }, wakeRefusal(archon, read, pollingNow())),
       this.button("archon-session", "Open session", () => openSession(archon), sessionRefusal(archon, read)),
     ];
   }
 
   alerts(archon) {
     const { controls, v } = this.page;
-    if (!archon.error) return [];
+    if (!archon.error) {
+      if (archon.isAeon || !v.isPromptUnused(archon)) return [];
+      return [controls.alert(`The archon does not read ${archon.prompt.path}, because its settings name no prompt.`, controls.button("archon-use-prompt", "Use it", () => v.namePrompt(archon)))];
+    }
     const isAsking = needsApproval(v, archon);
     return [controls.alert(archon.error, isAsking ? controls.button("archon-approve", "Approve", () => approve(v, archon)) : null)];
   }
@@ -60,7 +68,7 @@ export class Header {
     const title = h_flex().w_full().mb(18).items_center().gap(12)
       .when(!archon.isAeon, el => el.child(archonMark(t, isAwake(read, archon))))
       .child(div().text_size(30).line_height(1.1).font_semibold().child(archon.name))
-      .child(div().id("archon-status").pt(8).flex_1().min_w(0).truncate().text_color(t.muted).child(archon.isAeon ? v.isAeonOn() ? "" : "Off" : status(archon, read, daemon().polling)))
+      .child(div().id("archon-status").pt(8).flex_1().min_w(0).truncate().text_color(t.muted).child(archon.isAeon ? v.isAeonOn() ? "" : "Off" : status(archon, read, pollingNow())))
       .children(this.buttons(archon, read));
     return [title, ...this.alerts(archon)];
   }
