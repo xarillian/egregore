@@ -27,6 +27,8 @@ const ICON_BUTTON = 36;
 // The undo bar stands this far above the prompt of the aeon's harness.
 const ABOVE_PROMPT = 55;
 const FIRST_TEXT = { size: 14.5, line: 1.4, lines: 4 };
+// The muted color as a share of the text color. A `TextView` does not take the color of its container.
+const MUTED = 0.65;
 
 const infoOf = (id) => thread(id).thread;
 
@@ -270,7 +272,7 @@ class HomePage extends AnsweringPage {
             .text_size(16).line_height(1.3).font_semibold().hover((s) => s.underline())
             .child(div().w_full().child(title)))
           .when(Boolean(text), (el) => el.child(div().id("first-text").w_full().mt(4).max_h(size * line * lines).overflow_hidden()
-            .text_size(size).line_height(line).text_color(t.muted).child(markdown(`first-body-${id}`, text, item.pages))))
+            .text_size(size).line_height(line).opacity(MUTED).child(markdown(`first-body-${id}`, text, item.pages))))
           .child(h_flex().w_full().mt(10).flex_wrap().items_center().gap(6)
             .when(Boolean(attachment), (el) => el.children(answerButtons(t, "first", attachment, this, thread)))
             .when(Boolean(work), (el) => el.children(openButton(t, "first", work, this)))
