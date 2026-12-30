@@ -357,7 +357,7 @@ impl<'p, 'w> Pass<'p, 'w> {
     /// hold the hand-over, and the spec still waits for its ruling.
     fn standing_spec_waits(&self, repo: &RepoId, issue: &IssueId, spec: &SubmittedSpec) -> Vec<Wait> {
         let (_, mut waits) = self.spec_state(repo, issue, spec);
-        let ruling = review_hold(self.world, spec);
+        let ruling = review_hold(self.world, repo, spec);
         let unlisted = ruling.filter(|ruling| !waits.iter().any(|wait| wait.condition() == Some(ruling)));
         waits.extend(unlisted.map(Wait::Now));
         waits
@@ -366,9 +366,9 @@ impl<'p, 'w> Pass<'p, 'w> {
     /// Returns the wait for a verdict on `spec`, which is due while the daemon has yet to put the spec before anyone.
     fn review_wait(&self, repo: &RepoId, issue: &IssueId, spec: &SubmittedSpec) -> Option<Wait> {
         let world = self.world;
-        let hold = review_hold(world, spec)?;
+        let hold = review_hold(world, repo, spec)?;
         let unsent = match spec.review {
-            SpecReview::WithAeon if world.config.aeon.is_none() => true,
+            SpecReview::WithAeon if hold == Condition::SpecWithOperator => true,
             // An aeon this pass messaged was asked, and the ledger this pass read does not say so yet.
             SpecReview::WithAeon => aeon_to_ask(world, repo, issue, spec)
                 .is_some_and(|aeon| !world.overlay.messaged_terminals.contains(&aeon.address)),

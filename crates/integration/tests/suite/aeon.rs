@@ -14,7 +14,7 @@ use egregore_contracts::SwarmRuntimeState;
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, is_aeon_terminal};
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ProjectConfig, SpecApproval};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -724,7 +724,7 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
         )
         .expect("claim");
     ledger.record_fingerprint(&repo, &issue_id, &fingerprint).expect("fingerprint");
-    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &log };
+    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &log, approval: SpecApproval::Aeon };
     desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef", 1_700_000_000).expect("submit");
 
     let sends = || fs::read_to_string(&sends_log).expect("sends");

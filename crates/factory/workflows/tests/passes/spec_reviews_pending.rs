@@ -57,7 +57,7 @@ fn a_spec_is_pending_until_the_aeon_or_the_operator_rules_on_it() -> TestResult 
     reviews_waiting(&ledger, &repo, &[7, 8, 9])?;
 
     // Execute
-    specs.send_spec_to_operator(&for_the_operator, "It changes the board.", 400)?;
+    specs.send_spec_to_operator(&for_the_operator, "aeon", "It changes the board.", 400)?;
     let ruling = SpecRuling { verdict: SpecVerdict::Approved, by: "aeon".to_owned(), reason: String::new(), at: 400 };
     specs.rule_on_spec(&approved, &ruling)?;
     let listed = pending(&ledger, &specs)?;

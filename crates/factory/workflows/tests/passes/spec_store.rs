@@ -142,7 +142,7 @@ impl SpecStore for MemorySpecStore {
         Ok(())
     }
 
-    fn send_spec_to_operator(&self, spec: &StoredSpec, _why: &str, _at: u64) -> Result<()> {
+    fn send_spec_to_operator(&self, spec: &StoredSpec, _by: &str, _why: &str, _at: u64) -> Result<()> {
         let mut reviews = self.reviews.lock().map_err(|e| Error::Database(e.to_string()))?;
         reviews.insert(spec.id.clone(), SpecReview::WithOperator);
         Ok(())

@@ -1,3 +1,4 @@
+use crate::config::SpecApproval;
 use crate::daemon::effect::{
     Intent, MessagePurpose, SpecDenial, SpecReturn, SpecReviewRequest, spec_review_request_key,
 };
@@ -59,7 +60,7 @@ impl Submission<'_> {
                 SpecVerdict::Approved => self.hand_over(world, slots, fingerprint),
                 SpecVerdict::Denied => self.send_back(world, slots, fingerprint, ruling),
             },
-            SpecReview::WithAeon if world.config.aeon.is_none() => {
+            SpecReview::WithAeon if world.spec_approval(repo) == SpecApproval::Operator => {
                 Some(vec![Intent::send_spec_to_operator(repo.clone(), issue_id.clone())])
             }
             SpecReview::WithAeon => self.ask_for_review(world, slots),
@@ -133,15 +134,15 @@ pub(crate) fn aeon_to_ask<'a>(
     (!spec.delivered.contains(&key)).then_some(aeon)
 }
 
-/// Returns who rules on `spec` while it has no verdict, or `None` once it has one. A project with no `[aeon]` puts it
-/// before the operator.
-pub(crate) fn review_hold(world: &WorldView<'_>, spec: &SubmittedSpec) -> Option<Condition> {
+/// Returns who rules next on `spec`, submitted in `repo`, while it has no verdict, or `None` once it has one.
+pub(crate) fn review_hold(world: &WorldView<'_>, repo: &RepoId, spec: &SubmittedSpec) -> Option<Condition> {
     match spec.review {
         SpecReview::Ruled(_) => None,
-        SpecReview::WithAeon if world.config.aeon.is_some() => {
-            Some(world.active_aeon().map_or(Condition::NoLiveAeon, |_| Condition::SpecWithAeon))
+        SpecReview::WithOperator => Some(Condition::SpecWithOperator),
+        SpecReview::WithAeon if world.spec_approval(repo) == SpecApproval::Operator => {
+            Some(Condition::SpecWithOperator)
         }
-        SpecReview::WithAeon | SpecReview::WithOperator => Some(Condition::SpecWithOperator),
+        SpecReview::WithAeon => Some(world.active_aeon().map_or(Condition::NoLiveAeon, |_| Condition::SpecWithAeon)),
     }
 }
 
