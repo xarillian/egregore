@@ -34,13 +34,29 @@ Triage can ask only where the daemon picks the answer up. That is on this machin
 
 ## Outside the triage stage
 
-On Linear and GitLab, triage judges only an issue in the triage stage: Linear's `triage` state, or GitLab's `egregore:triage` label. For an issue outside it, the command comments that triage did not judge it and names where the issue is (for example "is in Todo, not Queued"), changes nothing else (no state move, no label change), and exits non-zero. A manual run on an issue the maintainer already moved to Todo therefore leaves it in Todo. GitHub is unchanged: it triages at pickup an issue in Todo, and a manual run on one in another status fails it as before.
+Triage judges only an issue in the triage stage. The rule is the same on every tracker, whether the daemon, a person, or CI starts the triage.
+
+| Tracker | Triage stage |
+|---|---|
+| GitHub | The status Todo |
+| GitLab | The label `egregore:triage` |
+| Forgejo | The `triage` stage in `egregore.db`, which an issue without a recorded stage also has |
+| Linear | The state that `triage_state` names under `[tracker]`, `Queued` by default |
+
+A closed issue is outside the triage stage, even when it keeps the label or the recorded stage. For an issue outside the triage stage:
+
+- **On the tracker:** nothing changes. Triage moves no status, changes no label, and posts no comment.
+- **In the log:** triage records no verdict and writes one line that says where the issue is, such as ``#53 issue triage: not judged (has status `In progress`, not `Todo`) [app]``.
+- **In the daemon:** the issue gives up its slot to the next waiting issue in the same pass, and it counts toward the ten issues that a pass triages.
+- **From the command:** `egregore triage issue` prints where the issue is, such as ``acme/app #53 was not judged: it has status `In progress`, not `Todo`.``, and exits `1`.
+
+Triage reads the stage when it starts, and again after the decision model answers. An issue that someone moves while the model judges it is therefore left where they put it.
 
 ## A failing verdict
 
 `[triage] on_fail` in the manifest chooses what a failing verdict does ([[Project manifest]]). `move_and_comment`, the default, is the behavior above: move the issue back and comment. `move` moves it back and posts no comment; the reasons reach the maintainer in the daemon log line `issue triage: sent back`, and `egregore triage issue` prints them. `comment` comments and leaves the issue's status alone. On GitHub it also adds `egregore:under-specified` to the issue still in Todo, and the daemon skips a Todo issue carrying that label while `on_fail = "comment"`, so it is judged once rather than every pass; removing the label offers the issue again. On Linear the daemon does not triage at pickup, and on GitLab triage runs on label events, so neither needs a marker. `none` changes nothing on the issue: no move, no label, no comment, so a failing verdict is visible only in the daemon log and in the command's output. Because no label marks the issue as judged, an issue the daemon triages at pickup stays in Todo and is triaged again on later passes until someone edits or moves it. Such issues count toward the ten each pass triages, so ten of them at the front of the queue keep later issues from being triaged. `egregore diagnose` reports the value as `triage-on-fail`.
 
-Every verdict, pass or fail, leaves a line in `daemon.log`: `issue triage: ready`, `issue triage: sent back`, `issue triage: not ready, commented`, `issue triage: not ready, left alone`, or `issue triage: asked the operator in <thread>`, with the reasons in parentheses. The daemon writes it for a verdict it runs, and `egregore triage issue` writes the same line for a manual run, whether or not `--ledger` is passed. A manual run records its verdict in the ledger that `--ledger` names, or in this machine's `egregore.db` when that exists. Where no ledger exists, as in CI, the command logs the line without recording it. The command exits `3` when it asked the operator. A run refused for an issue outside the triage stage reaches no verdict and logs none.
+Every verdict, pass or fail, leaves a line in `daemon.log`: `issue triage: ready`, `issue triage: sent back`, `issue triage: not ready, commented`, `issue triage: not ready, left alone`, or `issue triage: asked the operator in <thread>`, with the reasons in parentheses. The daemon writes it for a verdict it runs, and `egregore triage issue` writes the same line for a manual run, whether or not `--ledger` is passed. A manual run records its verdict in the ledger that `--ledger` names, or in this machine's `egregore.db` when that exists. Where no ledger exists, as in CI, the command logs the line without recording it. The command exits `3` when it asked the operator. A run on an issue outside the triage stage records no verdict and logs `issue triage: not judged` instead (see [[#Outside the triage stage]]).
 
 On Linear, a pass moves the issue to `ready_state` and a fail moves it to `not_ready_state` with a comment saying why. When `[pickup] assignee` lists both `"@daemon"` and `"@none"`, a pass on an unassigned issue also assigns it to Linear's viewer, the user the credentials belong to, in the same update. The default assignees assign nobody, and so does `assignee = ["@daemon"]`, so an unassigned issue stays out of the daemon's listing until someone assigns it to the viewer. An issue with an assignee keeps it, and a failed issue stays unassigned. Triage reads the named issue whatever its project or assignee.
 

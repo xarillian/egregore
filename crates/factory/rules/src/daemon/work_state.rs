@@ -231,7 +231,9 @@ impl<'p, 'w> Pass<'p, 'w> {
         let listed = project.listed_issue(issue);
         let claimed_now = world.is_issue_claimed(repo, issue);
         let claimed = claimed_now || listed.is_some_and(|listed| listed.stage.is_claimed());
-        let queued = listed.filter(|_| !claimed && !issues.underway.contains(issue));
+        // The snapshot still lists the stage that the issue left, so only the next pass can say where it is.
+        let left_queue = world.has_left_triage_stage(repo, issue);
+        let queued = listed.filter(|_| !claimed && !left_queue && !issues.underway.contains(issue));
         let mut pull_request = None;
         let (step, mut waits) = if let Some(queued) = queued {
             (Step::Queued, self.queued_waits(project, queued))

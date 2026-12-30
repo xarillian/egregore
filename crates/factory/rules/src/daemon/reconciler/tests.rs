@@ -2548,30 +2548,45 @@ fn an_issue_triage_sent_back_leaves_the_queue_and_frees_its_slot_for_the_next() 
     assert_eq!(triaged(&intents), vec![&IssueId::GitHub(8)]);
 }
 
+#[test]
+fn an_issue_that_left_the_triage_stage_frees_its_slot_for_the_next() {
+    // Setup
+    let green = repo("acme/green");
+    let mut world = SlotWorld::new(claude_slots(1), github_project(&green, todo_issues(&green, 8..=9)), vec![]);
+    world.overlay.leave_triage_stage(&green, &IssueId::GitHub(8));
+
+    // Execute
+    let intents = world.run(&IssueTriage);
+
+    // Assert
+    assert_eq!(triaged(&intents), vec![&IssueId::GitHub(9)]);
+}
+
 fn todo_issues(repo: &RepoId, numbers: RangeInclusive<u64>) -> Vec<QueuedIssue> {
     numbers.map(|number| issue_at(repo, number, Stage::Triage)).collect()
 }
 
 #[test]
-fn the_pass_triages_at_most_ten_issues_counting_those_that_passed_were_sent_back_or_wait_for_the_operator() {
+fn the_pass_triages_at_most_ten_issues_whether_they_passed_were_sent_back_were_asked_about_or_left_the_stage() {
     // Setup
     let green = repo("acme/green");
-    let judged = |passed: RangeInclusive<u64>, sent_back: RangeInclusive<u64>| {
+    let triaged_before = |passed: RangeInclusive<u64>, sent_back: RangeInclusive<u64>| {
         let mut world = SlotWorld::new(claude_slots(8), github_project(&green, todo_issues(&green, 1..=20)), vec![]);
         passed.for_each(|number| world.overlay.pass_triage(&green, &IssueId::GitHub(number)));
         sent_back.for_each(|number| world.overlay.send_back(&green, &IssueId::GitHub(number)));
         world.overlay.ask_about_issue(&green, &IssueId::GitHub(20), "thr-1".to_owned());
+        world.overlay.leave_triage_stage(&green, &IssueId::GitHub(19));
         world
     };
-    let nine = judged(1..=3, 4..=8);
-    let ten = judged(1..=3, 4..=9);
+    let nine = triaged_before(1..=3, 4..=7);
+    let ten = triaged_before(1..=3, 4..=8);
 
     // Execute
     let after_nine = nine.run(&IssueTriage);
     let after_ten = ten.run(&IssueTriage);
 
     // Assert
-    assert_eq!(triaged(&after_nine), vec![&IssueId::GitHub(9)]);
+    assert_eq!(triaged(&after_nine), vec![&IssueId::GitHub(8)]);
     assert_eq!(after_ten, Vec::new());
 }
 

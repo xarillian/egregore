@@ -141,7 +141,14 @@ pub(super) struct GitLabIssue {
     pub(super) description: Option<String>,
     pub(super) labels: Vec<String>,
     pub(super) issue_type: Option<String>,
+    pub(super) state: Option<String>,
     pub(super) created_at: String,
+}
+
+impl GitLabIssue {
+    pub(super) fn is_closed(&self) -> bool {
+        self.state.as_deref() == Some("closed")
+    }
 }
 
 #[derive(Debug, Deserialize)]

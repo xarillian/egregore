@@ -14,14 +14,14 @@ The first rule that matches an issue gives its step.
 
 | Order | Rule | Step |
 |---|---|---|
-| 1 | The tracker lists the issue, no one has claimed it, and it has no open factory pull request | `queued` |
+| 1 | The tracker lists the issue, no one has claimed it, it has no open factory pull request, and issue triage did not find it outside the triage stage in this pass | `queued` |
 | 2 | An open pull request belongs to the issue | `pull request` |
 | 3 | The issue's pull request merged, no agent with its fingerprint is busy, and its claim waits for no spec | `merged` |
 | 4 | A submitted spec has no implementing agent yet | `spec` when the spec is denied, otherwise `spec review` |
 | 5 | A claimed issue has no spec yet in a project with the [[Spec stage]] | `spec` |
 | 6 | The issue is claimed | `implementation` |
 
-An issue that matches no rule has no state. A pull request belongs to the issue whose stored [[Fingerprints|fingerprint]] it carries. Without a stored fingerprint, it belongs to the issue that its branch names, and then to the issue that its description closes. When several pull requests belong to one issue, the state follows the one that carries the issue's own fingerprint, then one whose branch has a managed worktree, then one that an agent may repair, and then the lowest number.
+An issue that matches no rule has no state. That includes an issue that left the triage stage after the pass listed it, until the next pass reads where it is. A pull request belongs to the issue whose stored [[Fingerprints|fingerprint]] it carries. Without a stored fingerprint, it belongs to the issue that its branch names, and then to the issue that its description closes. When several pull requests belong to one issue, the state follows the one that carries the issue's own fingerprint, then one whose branch has a managed worktree, then one that an agent may repair, and then the lowest number.
 
 An issue can have an open pull request and a submitted spec that no implementing agent has taken over, for example when a person opens a pull request for an issue whose spec waits for a ruling. The issue is then at `pull request` and has the conditions of both. The spec hand-over goes on beside the pull request, and `egregore spec pending` still lists a spec that waits for a ruling. An agent at work on the pull request can hold the hand-over, and the issue keeps the condition of the ruling beside what that agent does.
 
