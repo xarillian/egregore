@@ -216,6 +216,24 @@ impl Changing<'_> {
         self.secrets.held.replace(next);
     }
 
+    /// Returns what was read for `secret` from the password manager that keeps it, which [`Self::count`] forgets.
+    pub(crate) fn read_for(&self, secret: Secret) -> SecretValues {
+        let held = self.secrets.held.current();
+        if held.is_in_manager(secret) { held.values.only(|kept| kept == secret) } else { SecretValues::default() }
+    }
+
+    /// Holds what [`Self::read_for`] returned for `secret` again, unless its password manager gave a value since.
+    pub(crate) fn hold_again(&self, secret: Secret, read: SecretValues) {
+        let mut next = (*self.secrets.held.current()).clone();
+        if read.get(secret).is_none() || next.values.get(secret).is_some() {
+            return;
+        }
+        next.values.absorb(read);
+        next.forget_unread(&[secret]);
+        next.revision += 1;
+        self.secrets.held.replace(next);
+    }
+
     /// Unlocks `manager` with what the operator `typed` and reads what `needs` name from it.
     pub(crate) fn unlock(&self, manager: PasswordManager, typed: &Password, needs: &[SecretNeed]) -> Unlocking {
         let mut next = (*self.secrets.held.current()).clone();

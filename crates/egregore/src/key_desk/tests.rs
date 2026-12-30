@@ -10,6 +10,7 @@ use egregore_contracts::keys::{
 };
 use egregore_contracts::wire::keys::write_page;
 use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::RepoId;
 use egregore_factory_rules::secrets::Secret;
 use egregore_swarm_runtime::secrets::{Keyring, OpSignIn, SecretTools, Terminal};
@@ -282,6 +283,35 @@ fn undo_puts_back_the_keyring_entry_and_the_file_once() {
     assert_eq!(home.kept(Secret::ForgejoToken).as_deref(), Some("earlier"));
     assert_eq!(home.text().as_deref(), Some("FORGEJO_TOKEN=bw://forgejo\n"));
     assert!(again.is_err());
+}
+
+#[test]
+fn undo_of_a_change_to_a_reference_needs_no_second_unlock() {
+    let bw = "#!/bin/sh\ncase \"$1\" in unlock) echo s3 ;; get) echo earlier ;; esac\n";
+    let changes: [fn(&KeyDesk) -> Result<()>; 3] = [
+        |desk| desk.remove("FORGEJO_TOKEN"),
+        |desk| desk.save("FORGEJO_TOKEN", "a-value"),
+        |desk| desk.save("FORGEJO_TOKEN", "bw://another"),
+    ];
+    for change in changes {
+        // Setup
+        let home = Home::new();
+        home.write("FORGEJO_TOKEN=bw://forgejo\n");
+        write_executable(&home.0.join("bw"), bw).expect("bw");
+        let desk = home.desk(Vec::new(), vec![forgejo_need()]);
+        let unlocking = desk.unlock(PasswordManager::Bitwarden, &Password::new("typed".to_owned()));
+        change(&desk).expect("changed");
+        let changed = desk.secrets.value(Secret::ForgejoToken);
+
+        // Execute
+        desk.undo(desk.page().change.expect("a change to undo").id).expect("undone");
+
+        // Assert
+        assert_eq!(unlocking, Unlocking::Unlocked);
+        assert_ne!(changed.as_deref(), Some("earlier"));
+        assert_eq!(desk.secrets.value(Secret::ForgejoToken).as_deref(), Some("earlier"));
+        assert_eq!(home.text().as_deref(), Some("FORGEJO_TOKEN=bw://forgejo\n"));
+    }
 }
 
 #[test]
