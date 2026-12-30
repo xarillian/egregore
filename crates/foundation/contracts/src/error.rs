@@ -42,6 +42,12 @@ impl Error {
     pub fn into_reason(self) -> String {
         if let Self::Config(reason) = self { reason } else { self.to_string() }
     }
+
+    /// Returns what [`Error::into_reason`] returns, for an error that stays in use.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        if let Self::Config(reason) = self { reason.clone() } else { self.to_string() }
+    }
 }
 
 impl fmt::Display for Error {
