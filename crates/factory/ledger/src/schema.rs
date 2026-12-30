@@ -230,6 +230,11 @@ CREATE TABLE IF NOT EXISTS issues (
     PRIMARY KEY (repo, issue)
 );
 
+CREATE TABLE IF NOT EXISTS issue_sources (
+    repo TEXT PRIMARY KEY,
+    source TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS waits (
     repo TEXT NOT NULL,
     work TEXT NOT NULL,

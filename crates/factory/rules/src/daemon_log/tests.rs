@@ -751,11 +751,11 @@ impl StateStore for Ledger {
         Ok(Vec::new())
     }
 
-    fn observe_issues(&self, _repo: &RepoId, _issues: &[crate::ports::TrackedIssue]) -> Result<()> {
+    fn observe_issues(&self, _repo: &RepoId, _source: &str, _issues: &[crate::ports::TrackedIssue]) -> Result<()> {
         Ok(())
     }
 
-    fn issues_read_until(&self, _repo: &RepoId) -> Result<Option<u64>> {
+    fn issues_read_until(&self, _repo: &RepoId, _source: &str) -> Result<Option<u64>> {
         Ok(None)
     }
 
