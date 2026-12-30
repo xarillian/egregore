@@ -54,7 +54,7 @@ impl IssueTracker for StagedForgejoTracker {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
         let number = ForgejoAdapter::require_number(id)?;
         let raw = self.inner.issue(number)?;
-        let stage = self.stage_of(&self.recorded()?, number);
+        let stage = if raw.is_closed() { Stage::Closed } else { self.stage_of(&self.recorded()?, number) };
         let readiness_state = match stage {
             Stage::Triage => IssueReadinessState::ReadyForTriage,
             Stage::UnderSpecified => outside_triage(Stage::UnderSpecified),

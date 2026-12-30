@@ -59,11 +59,13 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
     forecast(world, |_, _| true)
 }
 
-/// Returns whether `issue` in `project` may take a slot: nothing keeps it from pickup, and no earlier intent of this
-/// pass claimed it.
+/// Returns whether `issue` in `project` may take a slot: nothing keeps it from pickup, no earlier intent of this
+/// pass claimed it, and issue triage did not find it outside the triage stage in this pass.
 #[must_use]
 pub(super) fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
-    pickup_hold(world, project, issue).is_none() && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
+    pickup_hold(world, project, issue).is_none()
+        && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
+        && !world.has_left_triage_stage(&issue.repo, &issue.issue_id)
 }
 
 /// Returns why `issue` in `project` is not ready for pickup: marked ready by an untrusted actor, not at the stage its
