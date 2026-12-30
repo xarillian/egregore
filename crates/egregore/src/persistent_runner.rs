@@ -1236,6 +1236,8 @@ mod tests {
         assert!(matches!(pending.as_slice(), [item] if item.thread_id == Some(thread.to_string())), "{pending:?}");
         assert!(pending.iter().all(|item| item.peer_role == Some(PeerRole::Operator)));
         assert!(pending.iter().all(|item| item.body.contains("@pr-7 rebase this")));
+        let command = format!("egregore divine reply {thread} \"<text>\"");
+        assert!(pending.iter().all(|item| item.reply_channel.as_ref() == Some(&command)), "{pending:?}");
     }
 
     #[test]
