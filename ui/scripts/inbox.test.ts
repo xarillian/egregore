@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Engagement } from "../defaults/mods/inbox/engagement.js";
 import {
   ageOf, bodyOf, choicesOf, countOf, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
-  openAttachments, openCount, remindedThreads, replacementOf, returnTime, subjectOf, undoableReminders, undoneReminder,
+  openAttachments, openCount, remindedThreads, replacementOf, returnTime, subjectOf,
 } from "../defaults/mods/inbox/items.js";
 
 const thread = (id: string, more = {}) => ({
@@ -58,15 +58,6 @@ test("a reminder reads as its time today, its time tomorrow, or a change", () =>
   expect(returnTime(due(30, 9, 0), now)).toBe("Tomorrow 9:00");
   expect(returnTime(due(30, 0, 5), now)).toBe("Tomorrow 0:05");
   expect(returnTime({ due_at: null }, now)).toBe("When something changes");
-});
-
-test("a reminder that goes while it can be undone was undone, and one replaced or past its undo time was not", () => {
-  const rows = (...threads: string[]) => undoableReminders(threads.map((id) => waiting(id, null, { action: "reminder" })));
-
-  expect(undoneReminder(rows("one", "two"), rows("two"), 99)).toBe("one");
-  expect(undoneReminder(rows("one"), rows("one"), 99)).toBe(null);
-  expect(undoneReminder(rows("one"), rows(), 100)).toBe(null);
-  expect(undoableReminders([waiting("one", "a")]).size).toBe(0);
 });
 
 test("an answer past its undo time is held until the board shows its verdict, and one undone before it is not", () => {

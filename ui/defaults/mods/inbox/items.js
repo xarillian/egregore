@@ -50,16 +50,6 @@ export function returnTime({ due_at }, now) {
   return due.toDateString() === new Date(now).toDateString() ? time : `Tomorrow ${time}`;
 }
 
-// The reminders that can still be undone, by thread, each with the end of its undo time.
-export const undoableReminders = (answers) =>
-  new Map(answers.filter((row) => row.action === "reminder").map((row) => [row.thread, row.undo_until]));
-
-// The thread whose reminder was undone since the read that gave `before`, or null.
-export function undoneReminder(before, after, now) {
-  const undone = [...before].find(([thread, undo_until]) => !after.has(thread) && now < undo_until);
-  return undone ? undone[0] : null;
-}
-
 // How many threads need the operator.
 export function countOf(threads, held) {
   return listedThreads(threads, held).filter((thread) => openCount(thread, held) > 0).length;
