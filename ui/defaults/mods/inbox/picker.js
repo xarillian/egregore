@@ -2,7 +2,7 @@
 import { div } from "gpui-kit";
 import { h_flex, Popup, ScrollHandle, v_flex } from "gpui-base";
 import { settings } from "herdr";
-import { matching, typedAt, withName } from "./mentions.js";
+import { firstPick, matching, typedAt, withName } from "./mentions.js";
 
 const WIDTH = 420;
 const GAP = 4;
@@ -18,6 +18,8 @@ export class Picker {
     this.names = [];
     this.project = null;
     this.picked = null;
+    this.typed = null;
+    this.rows = [];
   }
 
   // The window moves the keyboard on Tab before the page gets the key, so the open list binds it closer to the field.
@@ -25,35 +27,42 @@ export class Picker {
     cx.bind_keys([{ keystroke: "tab", action: CHOOSE, context: CONTEXT }]);
   }
 
-  // Shows the names that match what is typed in `field`, with the first one picked. Returns whether that changes what is
+  // Shows the names that match what is typed in `field`, and picks the first again. Returns whether that changes what is
   // drawn, because a redraw of the page for each letter of a reply is slow.
   open(field) {
-    const wasOpen = this.picked !== null;
+    const wasOpen = this.rows.length > 0;
     this.field = field;
-    this.pick(0);
-    return wasOpen || this.picked !== null;
+    this.match();
+    this.pick(this.first);
+    return wasOpen || this.rows.length > 0;
   }
 
   close() {
     this.field = null;
-    this.picked = null;
+    this.match();
   }
 
-  // Lists `names`, and keeps the picked one while it still matches.
+  // Lists `names`, and keeps what is picked while it still matches.
   list(names, project) {
+    const wasOpen = this.rows.length > 0;
     this.names = names;
     this.project = project;
-    this.picked = this.rows[this.at]?.name ?? null;
+    this.match();
+    if (!wasOpen || (this.picked && this.at < 0)) this.pick(this.first);
   }
 
-  get rows() {
-    if (!this.field) return [];
-    const typed = typedAt(this.field.value(), this.field.selected_range().end);
-    return typed === null ? [] : matching(this.names, typed, this.project);
+  match() {
+    this.typed = this.field && typedAt(this.field.value(), this.field.selected_range().end);
+    this.rows = this.typed === null ? [] : matching(this.names, this.typed, this.project);
   }
 
+  get first() {
+    return firstPick(this.rows, this.typed);
+  }
+
+  // The place of the picked name, or -1 when none is picked.
   get at() {
-    return Math.max(0, this.rows.findIndex(({ name }) => name === this.picked));
+    return this.rows.findIndex(({ name }) => name === this.picked);
   }
 
   pick(index) {
@@ -63,13 +72,15 @@ export class Picker {
 
   step(by) {
     const count = this.rows.length;
-    this.pick((this.at + by + count) % count);
+    const from = this.at < 0 && by < 0 ? 0 : this.at;
+    this.pick((from + by + count) % count);
   }
 
-  // Writes the name of `row`, or else the picked one, in the field. Returns whether the list was open.
+  // Writes the name of `row`, or else the picked one, in the field. Returns whether it did.
   choose(row = this.rows[this.at]) {
-    if (!row) return false;
     const field = this.field;
+    // Moving the caret changes no text, so the caret may have left the name since the list was drawn.
+    if (!row || typedAt(field.value(), field.selected_range().end) === null) return false;
     const { text, caret } = withName(field.value(), field.selected_range().end, row.name);
     this.close();
     field.set_value(text);
