@@ -90,7 +90,7 @@ const claude = () => harness("claude", { limits: [limit("five_hour", 23, NOON + 
 const workspace = () => ({
   usage: [] as Harness[],
   read: { running: true, error: null as string | null },
-  pages: [{ mod: "inbox", name: "Inbox", icon: "mods/inbox/inbox.svg", count: 11 }, { mod: "archons", name: "Archons", icon: "mods/archons/archons.svg", count: 0 }],
+  pages: [{ mod: "inbox", name: "Inbox", icon: "mods/inbox/inbox.svg", count: 11, listed: true }, { mod: "archons", name: "Archons", icon: "mods/archons/archons.svg", count: 0, listed: true }],
   spaces: [{ id: "s1", name: "egregore", active: true, tabs: [{ id: "t1", name: "1" }, { id: "t2", name: "docs", named: true }] }],
   panes: [{ pane: "p1", tab: "t2", terminal: "a2", focused: true }],
   agents: [{ address: "a2", tab: "t2", status: "working", program: { name: "Claude Code" } }],
@@ -428,4 +428,17 @@ test("the banner's yellow band shows while the daemon polls, its red one while a
   expect(paused).toEqual(["ink.svg", "blue.svg", "name.svg"]);
   expect(stopped).toEqual(["ink.svg", "blue.svg", "name.svg"]);
   expect(names()).toEqual(listed);
+});
+
+test("the sidebar leaves out a page that only a command shows", async () => {
+  // Setup
+  const world = workspace();
+  world.pages.push({ mod: "item", name: "Issue", icon: "mods/item/item.svg", count: 0, listed: false });
+
+  // Execute
+  const { render } = await sidebar(world);
+
+  // Assert
+  expect(texts(render())).toContain("Inbox");
+  expect(texts(render())).not.toContain("Issue");
 });

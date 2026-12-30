@@ -1,7 +1,8 @@
 // Draws one item of the Inbox: its page, and the bar with its answer buttons and its reply field.
 import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
-import { settings } from "herdr";
+import { work } from "egregore";
+import { run, settings } from "herdr";
 import { ageOf, answerName, bodyOf, choicesOf, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
 
 const DISABLED = 0.45;
@@ -58,18 +59,41 @@ function iconButton(t, id, { icon, label, on = false, state }, press) {
     .child(svg(`mods/inbox/${icon}.svg`).size(18).flex_none());
 }
 
+const knownIssue = (url) => work().issues.find((issue) => issue.url === url);
+
+function openIssue({ id, issue }) {
+  run("page.open", { name: "Issue", mod: "item", title: issue, props: { item: id } });
+}
+
+// Opens the page of an issue that egregore lists, and any other address on the web.
+function openLink(url, cx) {
+  const issue = knownIssue(url);
+  if (issue) openIssue(issue);
+  else cx.open_url(url);
+}
+
+// A link to an issue that egregore lists opens its page. Any other one opens the forge.
 export function issueLink(id, key, url) {
-  return url ? Link.new(id).href(url).flex_none().cursor_pointer().underline().child(key) : div().flex_none().child(key);
+  if (!url) return div().flex_none().child(key);
+  const link = knownIssue(url) ? Button.new(id).on_click((_event, cx) => openLink(url, cx)) : Link.new(id).href(url);
+  return link.flex_none().cursor_pointer().underline().child(key);
 }
 
-function markdown(id, text, pages) {
-  return TextView.markdown(id, linkIssues(text, pages)).raw_html(false).selectable(true);
+// Text whose issue numbers have links. Only that text needs its own handler for a click on a link.
+function linkedMarkdown(id, text) {
+  return TextView.markdown(id, text).raw_html(false).on_link_click(openLink);
 }
 
-const copy = (...children) => v_flex().w_full().max_w(COPY_WIDTH).mt(14).gap(10).text_size(17).children(children);
+export function markdown(id, text, pages) {
+  const linked = linkIssues(text, pages);
+  const view = linked === text ? TextView.markdown(id, text).raw_html(false) : linkedMarkdown(id, linked);
+  return view.selectable(true);
+}
+
+const copy = ({ textSize }, ...children) => v_flex().w_full().max_w(COPY_WIDTH).mt(14).gap(10).text_size(textSize).children(children);
 
 // The text as a paragraph, or nothing when there is none.
-const prose = (id, text, pages) => (text ? [copy(markdown(id, text, pages))] : []);
+const prose = (id, text, item) => (text ? [copy(item, markdown(id, text, item.pages))] : []);
 
 function header(t, item, page) {
   const { thread, subject, pages } = item;
@@ -91,7 +115,7 @@ function title(item, narrow) {
   const { thread, pages } = item;
   const linked = linkTitle(thread.title, pages);
   return div().w_full().mt(12).mb(4).text_size(narrow ? 28 : 34).line_height(1.08).font_semibold()
-    .child(linked ? TextView.markdown(`title-${thread.id}`, linked).raw_html(false) : thread.title);
+    .child(linked ? linkedMarkdown(`title-${thread.id}`, linked) : thread.title);
 }
 
 function runOf(t, { kind, lines }) {
@@ -111,20 +135,20 @@ function fileDiff(t, id, { path, diff }) {
       : div().px(12).py(8).text_color(t.muted).child("No content: approving writes nothing."));
 }
 
-function askedOf(t, attachment, { pages }) {
+function askedOf(t, attachment, item) {
   const id = attachment.id;
   switch (attachment.kind) {
     case "file_request":
       return attachment.files.flatMap((file, index) => [
-        ...prose(`reason-${id}-${index}`, file.reason, pages),
+        ...prose(`reason-${id}-${index}`, file.reason, item),
         fileDiff(t, `diff-${id}-${index}`, file),
       ]);
     case "spec_draft":
-      return [copy(attachment.text === null ? "No spec is stored for this draft." : markdown(`spec-${id}`, attachment.text, pages))];
+      return [copy(item, attachment.text === null ? "No spec is stored for this draft." : markdown(`spec-${id}`, attachment.text, item.pages))];
     case "poll":
-      return [...prose(`question-${id}`, attachment.question, pages), ...prose(`why-${id}`, attachment.why_now, pages)];
+      return [...prose(`question-${id}`, attachment.question, item), ...prose(`why-${id}`, attachment.why_now, item)];
     default:
-      return [...prose(`note-${id}`, attachment.text, pages), ...prose(`context-${id}`, attachment.context, pages)];
+      return [...prose(`note-${id}`, attachment.text, item), ...prose(`context-${id}`, attachment.context, item)];
   }
 }
 
@@ -183,14 +207,15 @@ function talk(t, item, page) {
   return [v_flex().w_full().max_w(COPY_WIDTH).mt(16).gap(10).children([...said, ...waiting])];
 }
 
-export function itemPage(t, item, page) {
-  const { thread, info, error, pages } = item;
+export const itemPage = (t, item, page) => [header(t, item, page), title(item, page.narrow), ...itemBody(t, item, page)];
+
+// What a thread says and asks, without its author and its title.
+export function itemBody(t, item, page) {
+  const { thread, info, error } = item;
   const asked = (wanted) => (info?.attachments ?? []).filter(wanted)
     .flatMap((attachment) => [...askedOf(t, attachment, item), ...answerOf(t, attachment, item, page)]);
   return [
-    header(t, item, page),
-    title(item, page.narrow),
-    ...prose(`body-${thread.id}`, bodyOf(thread, info), pages),
+    ...prose(`body-${thread.id}`, bodyOf(thread, info), item),
     ...(info || !error ? [] : [div().mt(16).text_color(t.red_text).child(error)]),
     ...asked((attachment) => attachment.kind !== "poll"),
     ...(info ? talk(t, item, page) : []),
@@ -211,7 +236,7 @@ export function answerBar(t, item, page) {
   const { thread, open, asks, refusing } = item;
   const inBar = open.length === 1 && open[0].kind !== "poll" && !refusing;
   return h_flex().w_full().flex_none().gap(8).py(12).items_stretch().border_t(1).border_color(t.border).bg(t.background)
-    .px(page.narrow ? 20 : Math.max(32, (page.feedWidth - 756) / 2))
+    .px(page.barPadding)
     .when(page.narrow, (el) => el.flex_wrap())
     .when(inBar, (el) => el.children(answerButtons(t, "bar", open[0], page, thread)))
     .when(!asks, (el) => el.child(dismissButton(t, "bar", page, thread)))
