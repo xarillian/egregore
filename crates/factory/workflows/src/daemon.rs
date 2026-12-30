@@ -20,9 +20,9 @@ use egregore_factory_rules::daemon::{DaemonConfig, DispatchPlan, Stage, WaitingI
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog, LedgerLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, ClassifierBackend, CodeForge, DaemonPollingState, GitInspector, HarnessLauncher, HeldMessage, IssueId,
-    IssueTracker, KeepAwake, LedgerStore, MirrorStore, RepoId, RuleRunner, SleepInhibitor, SpecStore,
-    SwarmRuntimeState, TerminalInfo, WaitObservation, WorktreeManager,
+    ArchonMailbox, BoardStore, ClassifierBackend, CodeForge, DaemonPollingState, GitInspector, HarnessLauncher,
+    HeldMessage, IssueId, IssueTracker, KeepAwake, LedgerStore, MirrorStore, RepoId, RuleRunner, SleepInhibitor,
+    SpecStore, SwarmRuntimeState, TerminalInfo, WaitObservation, WorktreeManager,
 };
 
 use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
@@ -100,6 +100,8 @@ pub struct DaemonDeps<'a> {
     pub decision_model: DecisionModel<'a>,
     /// `None` for a caller that applies no effects, such as `egregore status`.
     pub review: Option<ReviewTools<'a>>,
+    /// The archons that work on pull requests. `None` for a caller that runs none, which leaves that work for the daemon.
+    pub archons: Option<&'a dyn ArchonMailbox>,
     /// The directory of this machine's templates. `None` for a caller that writes no prompt, such as `egregore status`.
     pub machine_templates: Option<&'a Path>,
 }

@@ -7,7 +7,7 @@ import { answerButtons, authorMark, dismissButton, issueLink, pressable } from "
 function tail(t, item, page) {
   const { thread, subject, pages } = item;
   return h_flex().flex_none().ml_auto().text_color(t.muted).whitespace_nowrap()
-    .when(Boolean(subject), (el) => el.child(issueLink(`row-issue-${thread.id}`, subject.issue, pages.get(subject.issue))).child(", "))
+    .when(Boolean(subject), (el) => el.child(issueLink(`row-issue-${thread.id}`, subject.issue, pages.get(subject.issue), page)).child(", "))
     .child(ageOf(thread.last_activity_at, page.now));
 }
 

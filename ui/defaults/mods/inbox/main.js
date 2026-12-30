@@ -1,37 +1,29 @@
 // The Inbox page: the ranked threads of egregore's board one at a time, a list of them beside, and the merged pull
 // requests after the last one. A second copy with the prop `part: "count"` counts what waits for the operator.
 import { View, div } from "gpui-kit";
-import { h_flex, InputState, ScrollHandle, v_flex } from "gpui-base";
+import { h_flex, ScrollHandle, v_flex } from "gpui-base";
 import {
-  answer, inbox, mergedPullRequests, react, recordEngagement, removeReaction, reply, setFloatClearance, setPageCount,
-  thread, undo, waitingAnswers, work,
+  inbox, mergedPullRequests, react, recordEngagement, removeReaction, setFloatClearance, setPageCount, waitingAnswers,
 } from "egregore";
-import { checking, focused, nextCommand, notify, panes, props, settings, theme, window } from "herdr";
+import { checking, focused, nextCommand, panes, props, theme, window } from "herdr";
+import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
 import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, itemPage } from "./item.js";
-import {
-  choicesOf, countOf, hasChanged, holdAnswers, issuePages, keptMerged, listedThreads, openAttachments, pagesFor,
-  replacementOf, subjectOf,
-} from "./items.js";
+import { choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, replacementOf } from "./items.js";
 import { listRows } from "./list.js";
 
 // A clone's path has the clone's name.
 const MOD = "mods/inbox/".split("/")[1];
 const HISTORY = "history";
-const PAUSE = 500;
 const GESTURE_ENDS = 150;
 const TICK = 250;
-const LISTED_WITHIN = 3000;
 const MERGED_ROWS = 14;
 const NARROW = 900;
 const LIST_HEIGHT = 230;
 const ONE_ROW_BAR = 60;
 // The window and the undo bar leave 21 px below a float, and the page wants 10 above its answer bar.
 const EXTRA_FLOAT_GAP = 11;
-
-const minuteOf = (time) => Math.floor(time / 60_000);
-const zoomed = (size) => size / (settings().zoom || 1);
 
 class PageCount {
   constructor() {
@@ -56,26 +48,18 @@ class PageCount {
   close() {}
 }
 
-class InboxPage {
+class InboxPage extends AnsweringPage {
   constructor(cx) {
-    this.handle = cx.focus_handle();
+    super(cx);
     this.itemScroll = ScrollHandle.new();
     this.listScroll = ScrollHandle.new();
     this.engagement = new Engagement((events) => {
       // Events the daemon does not take are dropped: they only tune the ranking.
       if (!this.failure) recordEngagement(events).catch(() => {});
     });
-    this.held = new Map();
-    this.locked = new Set();
-    this.fields = new Map();
     this.order = [];
-    // The first open attachment of each listed thread.
-    this.asking = new Map();
-    this.threads = [];
     this.merged = [];
     this.current = null;
-    this.refusing = null;
-    this.pausedUntil = 0;
     this.mergedCount = MERGED_ROWS;
     this.width = 0;
     this.barHeight = ONE_ROW_BAR;
@@ -101,59 +85,37 @@ class InboxPage {
     this.engagement.send(Date.now());
   }
 
-  // ---------- What there is ----------
-
-  isOnBoard(row) {
-    if (!this.threads.some(({ id }) => id === row.thread)) return true;
-    const read = thread(row.thread);
-    if (read.running && read.error) return true;
-    return read.thread?.attachments.some(({ id, verdict }) => id === row.attachment && verdict) ?? false;
+  opened(listed) {
+    this.engagement.open(listed);
   }
+
+  did(thread, kind) {
+    this.engagement.did(thread, kind);
+  }
+
+  reveal(listed, cx) {
+    if (this.current !== listed.id) this.choose(listed, cx);
+  }
+
+  // ---------- What there is ----------
 
   read() {
     const now = Date.now();
     const listed = inbox();
-    const { answers } = waitingAnswers();
     this.threads = listed.threads;
     this.failure = listed.error;
     this.ready = listed.running || listed.threads.length > 0;
-    this.answers = answers;
-    this.held = holdAnswers(this.held, answers, now, (row) => this.isOnBoard(row));
-    for (const attachment of this.held.keys()) this.locked.delete(attachment);
+    this.readAnswers(now);
     const threads = listedThreads(this.threads, this.held);
     this.follow(threads.map(({ id }) => id), now);
-    this.pages = issuePages(work().issues);
     this.items = threads.map((listed) => this.itemOf(listed));
     this.followQuestions(now);
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
   }
 
-  itemOf(listed) {
-    const { thread: info, error } = thread(listed.id);
-    return {
-      thread: listed,
-      info,
-      error,
-      subject: subjectOf(listed, info),
-      pages: pagesFor(listed, info, this.pages),
-      open: openAttachments(info, this.held),
-      asks: listed.unresolved_attachments > 0,
-      replies: this.answers.filter((row) => row.thread === listed.id && row.action === "reply" && row.state === "waiting"),
-      field: this.fields.get(listed.id),
-      refusing: this.refusing?.thread === listed.id,
-    };
-  }
-
-  // Pauses the answers when the next question of a thread takes the place of one just answered.
-  followQuestions(now) {
-    const asking = new Map(this.items.filter(({ open }) => open.length).map(({ thread, open }) => [thread.id, open[0].id]));
-    if ([...asking].some(([id, attachment]) => (this.asking.get(id) ?? attachment) !== attachment)) this.pausedUntil = now + PAUSE;
-    this.asking = asking;
-  }
-
   // Keeps the current item while the list changes around it.
   follow(ids, now) {
-    if (this.order.some((id) => !ids.includes(id))) this.pausedUntil = now + PAUSE;
+    if (this.order.some((id) => !ids.includes(id))) this.pauseAnswers(now);
     const wasEmpty = this.order.length === 0;
     if (this.current === HISTORY ? wasEmpty && ids.length > 0 : !ids.includes(this.current)) {
       this.show(replacementOf(this.current, this.order, ids) ?? ids[0] ?? HISTORY);
@@ -164,7 +126,7 @@ class InboxPage {
   show(id) {
     if (this.refusing?.thread !== id) this.refusing = null;
     this.current = id;
-    this.reveal(0);
+    this.scrollTo(0);
     const row = this.order.indexOf(id);
     if (row >= 0) this.revealRow = true;
   }
@@ -175,7 +137,7 @@ class InboxPage {
 
   // ---------- Stepping and scrolling ----------
 
-  reveal(top) {
+  scrollTo(top) {
     this.markTop = Math.max(0, top);
     this.itemScroll.scroll_to_item(0);
   }
@@ -204,7 +166,7 @@ class InboxPage {
     const { top, view, atTop, atEnd } = this.scrollState();
     if (direction > 0 ? atEnd : atTop) return this.step(direction, cx);
     const bottom = this.itemScroll.content_size().height - 1;
-    this.reveal(direction > 0 ? Math.min(bottom, top + view * 1.9) : top - view * 0.9);
+    this.scrollTo(direction > 0 ? Math.min(bottom, top + view * 1.9) : top - view * 0.9);
     cx.notify();
   }
 
@@ -223,76 +185,6 @@ class InboxPage {
 
   // ---------- Acting on the board ----------
 
-  get state() {
-    return this.ready && !this.failure ? "enabled" : "disabled";
-  }
-
-  // Runs what an answer button or key does, unless the board cannot be changed or the press may be meant for the item
-  // that has just left.
-  press(cx, act) {
-    const now = Date.now();
-    if (this.state === "disabled") return;
-    if (now < this.pausedUntil) {
-      this.pausedUntil = now + PAUSE;
-      return;
-    }
-    // Take the keyboard from the pressed button, which may go with its item.
-    this.handle.focus();
-    act();
-    cx.notify();
-  }
-
-  // Waits for `call`. A rejected one shows its reason under `title`.
-  track(call, title, cx, { done, failed } = {}) {
-    cx.spawn(async (cx) => {
-      try {
-        await call;
-        done?.(cx);
-      } catch (error) {
-        failed?.();
-        notify({ title, body: error.message, level: "error" });
-      }
-      cx.notify();
-    });
-  }
-
-  answer(listed, attachment, choice, cx) {
-    this.press(cx, () => {
-      if (this.locked.has(attachment.id)) return;
-      if (choice.asksReason) this.askReason(listed, attachment, cx);
-      else this.sendAnswer(listed, attachment, choice.answer, cx);
-    });
-  }
-
-  sendAnswer(listed, attachment, given, cx) {
-    this.locked.add(attachment.id);
-    this.engagement.open(listed);
-    const unlock = () => this.locked.delete(attachment.id);
-    this.track(answer(attachment.id, given), "Could not answer", cx, {
-      failed: unlock,
-      // The next read lists the answer, unless it was undone before that read.
-      done: (cx) => cx.spawn(async (cx) => { await cx.sleep(LISTED_WITHIN); unlock(); }),
-    });
-  }
-
-  askReason(listed, attachment, cx) {
-    if (this.current !== listed.id) this.choose(listed, cx);
-    this.refusing = { thread: listed.id, attachment };
-    this.type(listed.id, this.fieldOf(listed.id, cx).reason);
-  }
-
-  dismiss(listed, cx) {
-    this.press(cx, () => {
-      if (this.locked.has(listed.id)) return;
-      this.locked.add(listed.id);
-      const unlock = () => this.locked.delete(listed.id);
-      this.track(react({ thread: listed.id }, "dismiss"), "Could not dismiss", cx, {
-        done: () => { unlock(); this.engagement.did(listed.id, "thread_dismissed"); },
-        failed: unlock,
-      });
-    });
-  }
-
   pin(listed, cx) {
     this.press(cx, () => {
       if (listed.pinned) return this.track(removeReaction(listed.id, "pin"), "Could not unpin", cx);
@@ -300,12 +192,6 @@ class InboxPage {
         done: () => this.engagement.did(listed.id, "reaction_set"),
       });
     });
-  }
-
-  undo(row, cx) {
-    if (this.state === "disabled") return;
-    this.handle.focus();
-    this.track(undo(row.id), "Could not undo", cx);
   }
 
   undoNewest(cx) {
@@ -319,87 +205,6 @@ class InboxPage {
     this.handle.focus();
     this.engagement.show([], listed, Date.now());
     this.engagement.open(listed);
-    cx.notify();
-  }
-
-  // ---------- The reply field ----------
-
-  fieldOf(id, cx) {
-    if (!this.fields.has(id)) {
-      const field = {
-        reply: InputState.new({ placeholder: "Reply" }),
-        reason: InputState.new({ placeholder: "Why is it refused?" }),
-      };
-      for (const input of [field.reply, field.reason]) {
-        input.on("submit", (_event, cx) => this.send(id, cx));
-        input.on("focus", () => this.startTyping(id));
-        input.on("blur", () => { this.typing = null; });
-      }
-      this.fields.set(id, field);
-      cx.notify();
-    }
-    return this.fields.get(id);
-  }
-
-  type(id, input) {
-    input.focus();
-    // The focus event comes a frame later. Until then, a letter would answer the item.
-    this.startTyping(id);
-  }
-
-  // The events of a field come late, after the page may have taken the keyboard back.
-  get isTyping() {
-    return Boolean(this.typing) && !this.handle.is_focused();
-  }
-
-  startTyping(id) {
-    this.typing = id;
-    const listed = this.threads.find((thread) => thread.id === id);
-    if (listed) this.engagement.open(listed);
-  }
-
-  // Keeps a field while its thread is listed or could come back with an undo.
-  releaseFields() {
-    for (const [id, field] of this.fields) {
-      if (this.threads.some((thread) => thread.id === id) || this.answers.some((row) => row.thread === id)) continue;
-      field.reply.release();
-      field.reason.release();
-      this.fields.delete(id);
-    }
-  }
-
-  send(id, cx) {
-    const field = this.fields.get(id);
-    const listed = this.threads.find((thread) => thread.id === id);
-    if (!field || !listed || this.state === "disabled") return;
-    if (this.refusing?.thread === id) return this.sendReason(listed, field, cx);
-    const text = field.reply.value().trim();
-    if (!text) return;
-    field.reply.set_value("");
-    this.track(reply(id, text), "Could not reply", cx, {
-      done: () => this.engagement.did(id, "reply_sent"),
-      failed: () => { if (!field.reply.value()) field.reply.set_value(text); },
-    });
-  }
-
-  pressSend(id, cx) {
-    this.handle.focus();
-    this.send(id, cx);
-  }
-
-  sendReason(listed, field, cx) {
-    const { attachment } = this.refusing;
-    const note = field.reason.value().trim();
-    if (!note || this.locked.has(attachment.id)) return;
-    this.refusing = null;
-    this.handle.focus();
-    this.sendAnswer(listed, attachment, { verdict: "refuse", note }, cx);
-    cx.notify();
-  }
-
-  leaveField(cx) {
-    this.refusing = null;
-    this.handle.focus();
     cx.notify();
   }
 
@@ -503,11 +308,20 @@ class InboxPage {
     return this.width - (this.narrow ? 0 : this.listWidth);
   }
 
+  get textSize() {
+    return 17;
+  }
+
+  // Aligns the answer bar with the column of the item.
+  get barPadding() {
+    return this.narrow ? 20 : Math.max(32, (this.feedWidth - 756) / 2);
+  }
+
   feed(t) {
     const item = this.item;
     const content = item
       ? itemPage(t, item, this)
-      : historyPage(t, this.merged, { empty: this.order.length === 0 && !this.failure, narrow: this.narrow, now: this.now });
+      : historyPage(t, this.merged, this, { empty: this.order.length === 0 && !this.failure });
     return v_flex().relative().flex_1().min_w(0).min_h(0)
       .child(div().id("inbox-item").w_full().flex_1().min_h(0).child(v_flex().id("inbox-scroll").size_full()
         .overflow_y_scrollbar().mode("hover").track_scroll(this.itemScroll)
@@ -530,11 +344,6 @@ class InboxPage {
         .children(listRows(t, this.items, this)));
   }
 
-  error(t) {
-    return div().id("inbox-error").w_full().flex_none().px(this.narrow ? 20 : 32).py(10).border_b(1).border_color(t.border)
-      .text_color(t.red_text).child(this.failure);
-  }
-
   render(cx) {
     this.now = Date.now();
     this.read();
@@ -542,11 +351,7 @@ class InboxPage {
       this.revealRow = false;
       this.listScroll.scroll_to_item(this.order.indexOf(this.current));
     }
-    if (!checking()) cx.spawn(async (cx) => {
-      // A task starts during the draw, which can neither focus nor ask for another draw.
-      await cx.sleep(0);
-      this.afterDraw(cx);
-    });
+    this.followDraw(cx);
     const t = theme();
     const body = this.narrow ? v_flex() : h_flex().items_stretch();
     return v_flex().id("inbox").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4)
@@ -556,7 +361,7 @@ class InboxPage {
         this.width = zoomed(width);
         cx.notify();
       })
-      .when(Boolean(this.failure), (el) => el.child(this.error(t)))
+      .when(Boolean(this.failure), (el) => el.child(this.errorBar(t, "inbox-error")))
       .when(this.ready, (el) => el.child(body.w_full().flex_1().min_h(0).child(this.feed(t)).child(this.list(t))));
   }
 }

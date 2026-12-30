@@ -399,6 +399,9 @@ pub struct ArchonRecord {
     pub updated_at: u64,
 }
 
+/// The source of the mailbox items about an archon's own pull requests, which close when a turn on them completes.
+pub const PULL_REQUEST_SOURCE: &str = "pull_request";
+
 /// Durable row stored in `archon_mailbox`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailboxItem {
@@ -1090,8 +1093,8 @@ mod tests {
     };
     use crate::pacing::{PacingRecord, PairwisePacer};
     use crate::persistent::{
-        AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, SandboxProfile, ScheduleSpec, SlotMode, SwarmGrants,
-        WakePolicy, WakeUsage,
+        AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, ScheduleSpec, SlotMode, SwarmGrants, WakePolicy,
+        WakeUsage,
     };
 
     const NEXT_DAY: u64 = 86_400;
@@ -1100,7 +1103,6 @@ mod tests {
         ArchonSpec {
             name: "delvetown".to_owned(),
             lifecycle: AgentLifecycle::OnDemand,
-            sandbox: SandboxProfile::Workspace,
             network: NetworkPolicy::Host,
             slot_mode: SlotMode::HoldsSlot,
             idle_ttl_secs: 3_000,

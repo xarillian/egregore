@@ -1,9 +1,11 @@
+use std::path::{Path, PathBuf};
+
 use rusqlite::{OptionalExtension as _, params};
 
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
-use egregore_factory_rules::ports::{IssueId, RepoId, Resolution};
+use egregore_factory_rules::ports::{ArchonWorktree, IssueId, RepoId, Resolution};
 
 use super::{DbResult as _, SqliteLedger, epoch_to_sql, issue_tracker_kind, pr_number_from_sql, pr_number_param};
 
@@ -89,6 +91,50 @@ impl SqliteLedger {
             fingerprints.push((pr_number_from_sql(pr_number)?, parse_fingerprint(&fingerprint)?));
         }
         Ok(fingerprints)
+    }
+
+    pub(crate) fn do_record_archon_worktree(&self, worktree: &ArchonWorktree) -> Result<()> {
+        let ArchonWorktree { repo, branch, archon, path, fingerprint } = worktree;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO archon_worktrees (repo, branch, archon, path, fingerprint)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![repo.to_string(), branch, archon, path_text(path)?, fingerprint.as_str()],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub(crate) fn do_archon_worktrees(&self) -> Result<Vec<ArchonWorktree>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT repo, branch, archon, path, fingerprint FROM archon_worktrees ORDER BY repo, branch")
+            .db()?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .db()?;
+        let mut worktrees = Vec::new();
+        for row in rows {
+            let (repo, branch, archon, path, fingerprint) = row.db()?;
+            let (repo, fingerprint) = (RepoId::parse(&repo)?, parse_fingerprint(&fingerprint)?);
+            worktrees.push(ArchonWorktree { repo, branch, archon, path: PathBuf::from(path), fingerprint });
+        }
+        Ok(worktrees)
+    }
+
+    pub(crate) fn do_forget_archon_worktree(&self, repo: &RepoId, branch: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM archon_worktrees WHERE repo = ?1 AND branch = ?2", params![repo.to_string(), branch])
+            .db()?;
+        Ok(())
     }
 
     pub(crate) fn do_ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
@@ -178,6 +224,10 @@ impl SqliteLedger {
             branch: branch.to_owned(),
         }))
     }
+}
+
+fn path_text(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(|| Error::Database(format!("{} is not UTF-8", path.display())))
 }
 
 fn parse_fingerprint(raw: &str) -> Result<Fingerprint> {

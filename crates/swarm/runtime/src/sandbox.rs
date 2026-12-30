@@ -27,7 +27,7 @@ mod persistent;
 
 pub use approved::{Applied, ApprovedChange, FileMode, NewContent, apply_approved};
 pub(crate) use approved::{Held, read_beneath};
-pub use persistent::ArchonRoom;
+pub use persistent::{ArchonFolder, ArchonRoom};
 
 /// The variables Herdr sets in each terminal it starts.
 const HERDR_ENV: [&str; 3] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"];
@@ -81,7 +81,7 @@ pub struct SandboxHost {
     pub runtime_dir: Option<PathBuf>,
     /// `$XDG_STATE_HOME/egregore`, which holds the agent environments the daemon writes before launch.
     pub state_dir: PathBuf,
-    /// Directory containing `memory.db`, mounted writable in every sandbox profile so SQLite WAL writes succeed.
+    /// Directory containing `memory.db`, mounted writable in every sandbox so SQLite WAL writes succeed.
     pub memory_dir: PathBuf,
     /// The credential socket, in a directory that holds nothing else.
     pub broker_socket: PathBuf,
@@ -127,10 +127,12 @@ impl SandboxHost {
         })
     }
 
-    /// Returns this host with the shares that `config` gives all agents, which a config reload may have changed.
+    /// Returns this host with the shares that `config` gives all agents and its `[sandbox] read_only` paths, which a
+    /// config reload may have changed.
     #[must_use]
-    pub fn with_machine_shares(&self, config: &DaemonConfig) -> Self {
-        Self { slice_shares: Shares::of_machine(config), ..self.clone() }
+    pub fn with_machine_config(&self, config: &DaemonConfig) -> Self {
+        let locked = config.sandbox.read_only.clone();
+        Self { slice_shares: Shares::of_machine(config), locked, ..self.clone() }
     }
 
     /// Limits the slice that agents run in to `shares` and has this host start them there. Returns why agents run
@@ -292,14 +294,12 @@ impl Sandbox {
         Ok(command)
     }
 
-    /// Returns the wrapper argv (`bwrap` through `--`) for an archon (long-lived persistent agent).
-    ///
-    /// Returns an empty vector when `room.profile` is [`egregore_swarm_core::SandboxProfile::Unsandboxed`].
+    /// Returns the command, from `bwrap` to `--`, that runs an archon in `room`, and creates the archon's folder.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] if `bwrap` is missing for a sandboxed profile or if `Worktree` is passed here, and
-    /// [`Error::Io`] if a `Workspace` directory cannot be created.
+    /// Returns [`Error::Config`] if bubblewrap is not installed, and an error if the archon's folder cannot be created
+    /// or a checkout or its guardrails cannot be read.
     pub fn wrap_archon(&self, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
         persistent::build_archon_command(&self.host, room)
     }
@@ -470,12 +470,7 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     if let Some(target) = room.shared_target {
         args.mount("--bind-try", target);
     }
-    for dir in parents_of(room.worktree, &paths.guarded) {
-        args.mount("--bind", &dir);
-    }
-    for path in &paths.guarded {
-        args.mount("--ro-bind", path);
-    }
+    args.guard(room.worktree, &paths.guarded);
     for path in &paths.locked {
         args.mount("--ro-bind", path);
     }
@@ -513,6 +508,17 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
 pub(super) struct Args(pub(super) Vec<String>);
 
 impl Args {
+    /// Mounts the directories above each path of `guarded` in `worktree` onto themselves, so none can be moved aside, and
+    /// the paths read-only over them.
+    fn guard(&mut self, worktree: &Path, guarded: &[PathBuf]) {
+        for dir in parents_of(worktree, guarded) {
+            self.mount("--bind", &dir);
+        }
+        for path in guarded {
+            self.mount("--ro-bind", path);
+        }
+    }
+
     pub(super) fn flags(&mut self, flags: &[&str]) {
         self.0.extend(flags.iter().map(|flag| (*flag).to_owned()));
     }

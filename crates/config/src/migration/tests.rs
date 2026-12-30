@@ -196,9 +196,9 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
         "max_ci_repair_attempts = 2\n".to_owned(),
         "[demiurge]\nspec_review_minutes = 15\n".to_owned(),
         "[archons.smith]\nmemory_max = \"2G\"\ncpu_quota = \"200%\"\ntasks_max = 128\n".to_owned(),
-        "archons = { smith = { memory_max = \"2G\", sandbox = \"workspace\" } }\n".to_owned(),
+        "archons = { smith = { memory_max = \"2G\", network = \"host\" } }\n".to_owned(),
         "[archons.smith]\nhandoff_warn_tokens = 250000\nhandoff_max_tokens = 300000\n".to_owned(),
-        "archons = { smith = { handoff_max_tokens = 300000, sandbox = \"workspace\" } }\n".to_owned(),
+        "archons = { smith = { handoff_max_tokens = 300000, network = \"host\" } }\n".to_owned(),
         "[archons.herald.budget]\nmax_wakes_per_day = 12\nmax_writes_per_hour = 8\nmax_turn_secs = 60\nmax_budget_usd = 2.0\n".to_owned(),
         "[archons.herald]\nbudget = { max_wakes_per_day = 10, max_turn_secs = 120 }\n".to_owned(),
         "[archons.herald]\nbudget.max_turn_secs = 60\n".to_owned(),
@@ -245,13 +245,13 @@ const CLAUDE_ON_HAIKU: &str =
 fn handoff_max_tokens_becomes_context_limit_in_the_same_place_with_its_comments() {
     // Setup
     let old = "[archons.smith]\neffort = \"low\"\n# rotate early\nhandoff_max_tokens = 150000 # a small model\n\
-               handoff_warn_tokens = 120000\nsandbox = \"workspace\"\n";
+               handoff_warn_tokens = 120000\nnetwork = \"host\"\n";
 
     // Execute
     let migration = migrate(ConfigFile::Machine, old).expect("migration");
 
     // Assert
-    let renamed = "effort = \"low\"\n# rotate early\ncontext_limit = 150000 # a small model\nsandbox = \"workspace\"\n";
+    let renamed = "effort = \"low\"\n# rotate early\ncontext_limit = 150000 # a small model\nnetwork = \"host\"\n";
     assert!(migration.text.contains(renamed), "{}", migration.text);
     assert_eq!(
         migration.changes[..2],
@@ -265,13 +265,13 @@ fn handoff_max_tokens_becomes_context_limit_in_the_same_place_with_its_comments(
 #[test]
 fn an_inline_archon_keeps_the_place_of_its_renamed_key() {
     // Setup
-    let old = "archons = { smith = { effort = \"low\", handoff_max_tokens = 150000, sandbox = \"workspace\" } }\n";
+    let old = "archons = { smith = { effort = \"low\", handoff_max_tokens = 150000, network = \"host\" } }\n";
 
     // Execute
     let migration = migrate(ConfigFile::Machine, old).expect("migration");
 
     // Assert
-    let renamed = "{ effort = \"low\", context_limit = 150000, sandbox = \"workspace\" }";
+    let renamed = "{ effort = \"low\", context_limit = 150000, network = \"host\" }";
     assert!(migration.text.contains(renamed), "{}", migration.text);
 }
 

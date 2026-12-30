@@ -425,6 +425,20 @@ struct PendingTerminalChange {
 /// The slot of a terminal shown in a pane in place of its own (`<pane>#swap`).
 const SWAP: &str = "#swap";
 
+/// Between the slot of a mod and the id of a terminal it draws (`<slot>#terminal:<id>`).
+const EMBEDDED: &str = "#terminal:";
+
+/// Returns the slot of the terminal that the element `id` draws in the mod of `slot`.
+fn embedded_slot(slot: &str, id: &str) -> String {
+    format!("{slot}{EMBEDDED}{id}")
+}
+
+/// Returns the pane or block that the terminal slot `block` is drawn in.
+fn holder_of(block: &str) -> &str {
+    let embedded = || block.split_once(EMBEDDED).map(|(slot, _)| slot);
+    block.strip_suffix(SWAP).or_else(embedded).unwrap_or(block)
+}
+
 /// The slot of the header the layout puts on a pane (`<pane>#frame`).
 const PANE_HEADER: &str = "#frame";
 
@@ -1630,8 +1644,34 @@ impl AppWindow {
                 }
             }
         }
+        terms.extend(self.embedded_terms(&mods));
         mods.extend(self.count_copies());
         (terms, mods)
+    }
+
+    /// Returns the slot and address of each terminal that the copies in `mods` draw inside their views.
+    fn embedded_terms<'a>(&'a self, mods: &'a [(String, Instance)]) -> impl Iterator<Item = (String, String)> + 'a {
+        let copies = mods
+            .iter()
+            .filter_map(|(slot, inst)| Some((slot, self.copies.get(slot).filter(|copy| copy.inst == *inst)?.id)));
+        copies.flat_map(|(slot, copy)| {
+            mods::embedded_terminals(copy).into_iter().map(move |(id, address)| (embedded_slot(slot, &id), address))
+        })
+    }
+
+    /// Gives each mod the views of the terminals it draws, and draws a mod again that had not all of them.
+    fn show_embedded(&self, cx: &mut Context<Self>) {
+        for (slot, copy) in &self.copies {
+            for (id, _) in mods::embedded_terminals(copy.id) {
+                if let Some(term) = self.terms.get(&embedded_slot(slot, &id))
+                    && mods::set_embedded_view(copy.id, &id, &term.view)
+                    && let Some(root) = &copy.root
+                {
+                    let content = root.read(cx).content().entity_id();
+                    App::notify(cx, content);
+                }
+            }
+        }
     }
 
     /// Returns the copy of each counting page's mod, which the window draws at zero size.
@@ -1946,7 +1986,7 @@ impl AppWindow {
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
                 TerminalEvent::ContextMenu(at) => this.open_menu(
                     "pane",
-                    json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }),
+                    json!({ "pane": holder_of(&block), "terminal": addr }),
                     Some(*at),
                     window,
                     cx,
@@ -1993,6 +2033,7 @@ impl AppWindow {
             }
         }
         self.publish_shown_copies();
+        self.show_embedded(cx);
 
         // Keyboard to the focused pane when it changes (never steal it from an open dialog).
         let model_pane = self.model.focused_pane();
@@ -2727,7 +2768,7 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = block.strip_suffix(SWAP).unwrap_or(block);
+        let pane = holder_of(block);
         let tab = self.model.tab_of(pane);
         let space = self.model.space_of(pane).or_else(|| self.model.active_space());
         // As for a mod drawn there: a handler reads for the space of the clicked pane, and outside every space reads
@@ -3440,15 +3481,25 @@ impl AppWindow {
     }
 
     /// Shows the page called `name`, of mod `owner` when two pages share the
-    /// name: the pane of this computer that already shows it, else a new tab in
-    /// a space of this computer.
-    fn open_page(&mut self, name: &str, owner: Option<&str>) -> Result<Value, String> {
+    /// name: the pane of this computer that already shows it, else a new tab
+    /// called `title` in a space of this computer. An open page takes `props`
+    /// and `title` when the props differ from its own, and keeps both without `props`.
+    fn open_page(
+        &mut self,
+        name: &str,
+        owner: Option<&str>,
+        title: &str,
+        props: Option<Value>,
+    ) -> Result<Value, String> {
         let id = mods::pages(&self.folders)
             .into_iter()
             .find(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
             .map(|(id, _)| id.to_owned())
             .ok_or_else(|| format!("no page {name:?}"))?;
         if let Some((space, tab, pane)) = self.pane_showing_page(&id) {
+            if let Some(props) = props {
+                self.change_page((&tab, &pane), title, props)?;
+            }
             self.model.focus_pane(&pane);
             self.focused_pane = None;
             self.focused_block = None;
@@ -3456,9 +3507,26 @@ impl AppWindow {
         }
         let space = self.local_spaces().next().map(|space| space.id.clone());
         match space {
-            Some(space) => self.new_mod_tab(Some(space), name, id, Value::Null, true),
-            None => self.new_page_space(name, id),
+            Some(space) => self.new_mod_tab(Some(space), title, id, props.unwrap_or_default(), true),
+            None => self.new_page_space(title, id, props.unwrap_or_default()),
         }
+    }
+
+    /// Gives the page in `pane` new props and its tab a new title, unless it has those props already.
+    fn change_page(&mut self, (tab, pane): (&str, &str), title: &str, new: Value) -> Result<(), String> {
+        let tab = self.model.tab_mut(tab).ok_or_else(|| format!("no tab {tab:?}"))?;
+        let Some(Kind::Block { content: Content::Mod { props, .. } }) = tab.root.find_mut(pane).map(|n| &mut n.kind)
+        else {
+            return Err(format!("no page in pane {pane:?}"));
+        };
+        if *props != new {
+            *props = new;
+            // A split tab is named for more than the page in it.
+            if tab.root.panes().len() == 1 {
+                title.trim().clone_into(&mut tab.name);
+            }
+        }
+        Ok(())
     }
 
     /// Shows the Config page at the project that holds the folder of `space`, or at this computer's config without one.
@@ -3470,7 +3538,7 @@ impl AppWindow {
             }
             None => None,
         };
-        let opened = self.open_page("Config", None)?;
+        let opened = self.open_page("Config", None, "Config", None)?;
         // The page switches when `at` is new to it, so asking for the same project again works too.
         let last = mods::shared("config.open").and_then(|open| open["at"].as_u64()).unwrap_or(0);
         mods::set_shared("config.open".into(), json!({ "root": root, "at": last + 1 }));
@@ -3496,10 +3564,10 @@ impl AppWindow {
     }
 
     /// Makes a space for the home folder whose only tab shows a page.
-    fn new_page_space(&mut self, name: &str, m: String) -> Result<Value, String> {
+    fn new_page_space(&mut self, name: &str, m: String, props: Value) -> Result<Value, String> {
         self.require_document(None)?;
         let space = self.model.fresh_id_on("sp", None);
-        let (tab, pane) = self.mod_tab(name, m, Value::Null, None);
+        let (tab, pane) = self.mod_tab(name, m, props, None);
         let (ctx, folder) = (tab.id.clone(), home());
         self.model.add_space(&space, "", &folder, tab);
         if let Some(added) = self.model.space_mut(&space) {
@@ -4265,7 +4333,9 @@ impl AppWindow {
             }
             // ---- pages
             "page.open" => {
-                let r = self.open_page(Self::arg(a, "name").unwrap_or_default(), Self::arg(a, "mod"));
+                let name = Self::arg(a, "name").unwrap_or_default();
+                let props = a.get("props").filter(|props| !props.is_null()).cloned();
+                let r = self.open_page(name, Self::arg(a, "mod"), Self::arg(a, "title").unwrap_or(name), props);
                 self.answer(r);
             }
             // ---- panes
@@ -5272,6 +5342,7 @@ impl AppWindow {
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::Redraw => cx.notify(),
+            Request::Sync => self.sync(window, cx),
             Request::ConfigChanged { folder, files } => {
                 if configs::store(&folder, files) {
                     mods::config_changed();
@@ -6195,6 +6266,12 @@ impl AppWindow {
         // keyboard is its own (an editor, a board), like a terminal's.
         let in_pane = self.model.tab_of(slot).is_some();
         let copy = self.copies.get(slot);
+        // A mod's cached view does not build its terminals again in each frame that they are on screen.
+        for (id, _) in copy.map(|copy| mods::embedded_terminals(copy.id)).unwrap_or_default() {
+            if let Some(term) = self.terms.get(&embedded_slot(slot, &id)) {
+                term.view.read(cx).mark_shown();
+            }
+        }
         let view = copy.and_then(|copy| copy.root.clone().map(AnyView::from));
         match (view, copy) {
             (Some(view), Some(Copy { inst, .. })) => div()
@@ -10990,6 +11067,8 @@ export default class Probe extends View {
     include!("window/daemon_action_tests.rs");
     #[cfg(unix)]
     include!("window/inbox_tests.rs");
+    #[cfg(unix)]
+    include!("window/item_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
     /// notification opens it with its props, and it can close itself (as one

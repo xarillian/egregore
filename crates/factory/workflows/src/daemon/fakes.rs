@@ -59,6 +59,7 @@ impl Fakes {
             log: &self.log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         }
     }

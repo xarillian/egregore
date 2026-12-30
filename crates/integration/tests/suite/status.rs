@@ -232,6 +232,7 @@ esac
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -357,6 +358,7 @@ esac
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -535,6 +537,7 @@ esac
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -616,6 +619,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 

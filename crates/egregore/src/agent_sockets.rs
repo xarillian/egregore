@@ -1,7 +1,8 @@
 //! The `divining` socket each servitor posts through. A socket is bound to one agent's attenuated capabilities: a
 //! `BoardPoster` pinned to its name, a `ThreadSubscription`, the `UsageDesk` that takes the limits its harness shows,
-//! the `SnagDesk` that records its snags, and, for a servitor, the `IssueDesk` that runs its issue commands. The
-//! launcher mints one before `hc run`, and the daemon retires it once the agent's terminal is gone.
+//! the `SnagDesk` that records its snags, and, for a servitor, the `IssueDesk` that runs its issue commands. An archon
+//! gets the `WorktreeDesk` that makes its worktrees instead. The launcher mints one before `hc run`, and the daemon
+//! retires it once the agent's terminal is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
 use crate::snag_desk::SnagDesks;
 use crate::usage_desk::usage_desk_client;
+use crate::worktree_desk::WorktreeDesks;
 
 /// How often the daemon matches agent sockets to live agent terminals.
 const TIDY_EVERY: Duration = Duration::from_secs(30);
@@ -63,6 +65,7 @@ pub(crate) fn channel() -> (BoardSockets, tokio_mpsc::UnboundedReceiver<MintRequ
 pub(crate) struct AgentServices {
     pub(crate) store: StoreHandle,
     pub(crate) desks: Arc<IssueDesks>,
+    pub(crate) worktrees: Arc<WorktreeDesks>,
     pub(crate) snags: Arc<SnagDesks>,
     pub(crate) config: Live<DaemonConfig>,
     /// Keeps the limits that agents report.
@@ -213,8 +216,10 @@ fn mint(
         let identity = board_identity(agent_id, &cfg);
         // The aeon and configured persistent agents were not launched for a single issue, so they get no `IssueDesk`.
         let issue = identity.is_servitor().then(|| services.desks.desk_for(agent_id));
+        let worktree = is_configured_persistent(agent_id, &cfg).then(|| services.worktrees.desk_for(agent_id));
         let desks = AgentDesks {
             issue,
+            worktree,
             usage: Some(usage_desk_client(services.state.clone())),
             snag: Some(services.snags.desk_for(identity.clone())),
         };
@@ -317,6 +322,7 @@ mod tests {
     use crate::live_machine::Live;
     use crate::snag_desk::SnagDesks;
     use crate::usage_desk::report_limits;
+    use crate::worktree_desk::WorktreeDesks;
     use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::ports::{LedgerStore as _, StopRequest};
 
@@ -347,6 +353,7 @@ mod tests {
         let machine = Live::new(DaemonConfig::parse(config).expect("machine config"));
         AgentServices {
             store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
+            worktrees: Arc::new(WorktreeDesks::for_machine(database.clone(), machine.clone()).expect("desks")),
             snags: Arc::new(SnagDesks::new(
                 database.clone(),
                 machine.clone(),
@@ -461,21 +468,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_servitors_socket_has_an_issue_desk_and_the_aeons_does_not() {
+    async fn only_a_servitors_socket_has_an_issue_desk_and_only_an_archons_has_a_worktree_desk() {
         // Setup
         let dir = temp_socket_dir("desks");
         let socket_path = |agent_id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{agent_id}.sock"))) };
-        let services = services();
+        let machine = DaemonConfig::parse("[archons.herald]\n").expect("machine config");
+        let services = AgentServices { config: Live::new(machine), ..services() };
 
         // Execute
         let granted = LocalSet::new()
             .run_until(async {
                 let mut served = BTreeMap::new();
                 let mut granted = Vec::new();
-                for agent in ["ldthmrgp", "aeon", "egregore-aeon"] {
+                for agent in ["ldthmrgp", "aeon", "egregore-aeon", "herald"] {
                     let path = mint(&mut served, &services, agent, &socket_path).expect("mint");
                     let (service, task) = connect_uds::<dc::divining_service::Client>(&path).await.expect("connect");
-                    granted.push(service.issue_desk_request().send().promise.await.is_ok());
+                    let issue = service.issue_desk_request().send().promise.await.is_ok();
+                    granted.push((issue, service.worktree_desk_request().send().promise.await.is_ok()));
                     task.abort();
                 }
                 for (_, socket) in served {
@@ -486,7 +495,7 @@ mod tests {
             .await;
 
         // Assert
-        assert_eq!(granted, [true, false, false]);
+        assert_eq!(granted, [(true, false), (false, false), (false, false), (false, true)]);
         drop(fs::remove_dir_all(&dir));
     }
 

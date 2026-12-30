@@ -11,12 +11,14 @@ use clap::{Args, Subcommand};
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{PullRequestDraft, RepoId, WorktreeManager as _};
-use egregore_factory_workflows::authoring::create_pr;
+use egregore_factory_workflows::authoring::{PullRequestMarks, create_pr};
 use egregore_factory_workflows::lint::LintDeps;
 use egregore_swarm_runtime::guarded_merge::{MergeOutcome, merge_default};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
+use crate::rpc::agent_socket;
 use crate::wiring::{body_rules, build_forge, build_local_git, lint_fallback, lint_judge, manifest_defaults};
+use crate::worktree_desk::ask_open_pull_requests;
 
 #[derive(Subcommand)]
 pub(crate) enum PrAction {
@@ -107,6 +109,10 @@ fn describe(outcome: &MergeOutcome, commit: &str) -> String {
 fn handle_open(args: OpenArgs) -> Result<ExitCode> {
     let repo_id = RepoId::parse(&args.repo)?;
     let config = ProjectConfig::load_layered(&args.repo_path, &manifest_defaults(None)?)?;
+    let asked = agent_socket().map(|socket| ask_open_pull_requests(&socket)).transpose()?.flatten();
+    if let Some(archon) = &asked {
+        archon.require_room()?;
+    }
     let forge = build_forge(&repo_id, &config)?;
     let body = fs::read_to_string(&args.body_file)?;
     let base_branch = args.base.unwrap_or_else(|| config.default_branch.clone());
@@ -121,7 +127,10 @@ fn handle_open(args: OpenArgs) -> Result<ExitCode> {
         &config,
         &PullRequestDraft { title: args.title, body, head_branch: args.head, base_branch },
         &LintDeps { git: &git, connect: &connect, fallback: &fallback },
-        fingerprint.as_ref(),
+        PullRequestMarks {
+            fingerprint: fingerprint.as_ref(),
+            archon: asked.as_ref().map(|asked| asked.archon.as_str()),
+        },
         &rules,
     )?;
     let mut out = io::stdout().lock();

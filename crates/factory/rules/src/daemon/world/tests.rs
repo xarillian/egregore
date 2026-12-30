@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::ContextLimit;
+use proptest::prelude::*;
+use proptest::sample::select;
 
 use super::{
     FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject, LedgerSnapshot, Observed,
@@ -16,8 +18,9 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
 use crate::ports::{
-    AgentLaunchSpec, AgentWork, Checkout, IssueId, LabelActor, LabelChangeKind, Mergeability, OpenPullRequest,
-    ProjectMirrorState, PullRequestBranchState, RepoId, StopRequest, TerminalActivity, TerminalInfo, WatchedState,
+    AgentLaunchSpec, AgentWork, ArchonWorktree, Checkout, IssueId, LabelActor, LabelChangeKind, Mergeability,
+    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, PullRequestOrigin, RepoId, StopRequest,
+    TerminalActivity, TerminalInfo, WatchedState,
 };
 
 fn repo(slug: &str) -> RepoId {
@@ -535,4 +538,111 @@ fn an_agent_asked_to_stop_is_taken_and_waiting_but_holds_a_slot_only_while_mid_t
 
     // Assert
     assert_eq!(read, [(true, true, true), (true, false, true), (true, true, false), (false, false, false)]);
+}
+
+/// Two archons, of which only `herald` may change `acme/green`.
+const TWO_ARCHONS: &str = "[projects.\"acme/green\"]\npath = \"/green\"\n[projects.\"acme/blue\"]\npath = \"/blue\"\n\
+                           [archons.herald]\nimplement_in = [\"acme/green\"]\n\
+                           [archons.scribe]\nimplement_in = [\"acme/blue\"]\n";
+
+fn owned_by(archon: &str, slug: &str, branch: &str) -> ArchonWorktree {
+    ArchonWorktree {
+        repo: repo(slug),
+        branch: branch.to_owned(),
+        archon: archon.to_owned(),
+        path: PathBuf::from("/archons").join(archon).join("worktrees/fix"),
+        fingerprint: fingerprint("fix-aaaaaa"),
+    }
+}
+
+/// Reads the pass over `acme/green` with `open_prs` and the archons of [`TWO_ARCHONS`].
+fn view_green<T>(
+    open_prs: Vec<OpenPullRequest>,
+    ledger: &LedgerSnapshot,
+    overlay: &PassOverlay,
+    read: impl FnOnce(&WorldView<'_>) -> T,
+) -> T {
+    let config = DaemonConfig::parse(TWO_ARCHONS).expect("config");
+    let snapshot = WorldSnapshot {
+        projects: vec![green_world(Observed::Fresh(Vec::new()), open_prs)],
+        terminals: Vec::new(),
+        current_hour: 14,
+        now_epoch_secs: 200,
+    };
+    read(&WorldView { config: &config, snapshot: &snapshot, diff: &WorldDiff::default(), ledger, overlay })
+}
+
+proptest! {
+    #[test]
+    fn an_archon_owns_a_pull_request_only_from_its_own_branch_in_the_same_repository(
+        origin in select(vec![PullRequestOrigin::SameRepository, PullRequestOrigin::Fork]),
+        owned_repo in select(vec!["acme/green", "acme/blue"]),
+        owned_branch in select(vec!["herald/fix", "herald/other"]),
+    ) {
+        // Setup
+        let pr = OpenPullRequest { origin, ..passed_pr(7, "herald/fix") };
+        let owned = owned_by("herald", owned_repo, owned_branch);
+        let ledger = LedgerSnapshot { archon_worktrees: vec![owned.clone()], ..LedgerSnapshot::default() };
+
+        // Execute
+        let owner = view_green(vec![pr.clone()], &ledger, &PassOverlay::default(), |view| {
+            view.archon_worktree_of(&repo("acme/green"), &pr).cloned()
+        });
+
+        // Assert
+        let is_own = (origin, owned_repo, owned_branch)
+            == (PullRequestOrigin::SameRepository, "acme/green", "herald/fix");
+        prop_assert_eq!(owner, is_own.then_some(owned));
+    }
+
+    #[test]
+    fn an_archon_is_busy_while_the_pull_request_on_its_branch_has_mail_from_this_pass_or_an_earlier_one(
+        mailed_before in select(vec![None, Some(7), Some(8), Some(9)]),
+        mailed_now in select(vec![None, Some(7), Some(8), Some(9)]),
+    ) {
+        // Setup: number 8 is on another branch, and number 9 comes from a fork whose branch has the same name.
+        let forked = OpenPullRequest { origin: PullRequestOrigin::Fork, ..passed_pr(9, "herald/fix") };
+        let open_prs = vec![passed_pr(7, "herald/fix"), passed_pr(8, "herald/other"), forked];
+        let owned = owned_by("herald", "acme/green", "herald/fix");
+        let ledger = LedgerSnapshot {
+            archon_worktrees: vec![owned.clone()],
+            mailed_pull_requests: mailed_before.map(|number| (repo("acme/green"), number)).into_iter().collect(),
+            ..LedgerSnapshot::default()
+        };
+        let mut overlay = PassOverlay::default();
+        if let Some(number) = mailed_now {
+            overlay.mail_pull_request(&repo("acme/green"), number);
+        }
+
+        // Execute
+        let is_busy = view_green(open_prs, &ledger, &overlay, |view| {
+            match view.fingerprinted_agent(&owned.fingerprint) {
+                ImplementingAgent::Busy => Ok(true),
+                ImplementingAgent::Archon(_) => Ok(false),
+                other @ (ImplementingAgent::Ready(_)
+                | ImplementingAgent::Errored(_)
+                | ImplementingAgent::BarredArchon(_)
+                | ImplementingAgent::Absent) => Err(format!("{other:?}")),
+            }
+        });
+
+        // Assert
+        prop_assert_eq!(is_busy, Ok([mailed_before, mailed_now].contains(&Some(7))));
+    }
+}
+
+#[test]
+fn an_archon_that_may_not_change_the_project_is_barred_although_another_archon_may() {
+    for (archon, may_change) in [("herald", true), ("scribe", false), ("gone", false)] {
+        // Setup
+        let owned = owned_by(archon, "acme/green", "fix");
+        let ledger = LedgerSnapshot { archon_worktrees: vec![owned.clone()], ..LedgerSnapshot::default() };
+
+        // Execute / Assert
+        view_green(vec![passed_pr(7, "fix")], &ledger, &PassOverlay::default(), |view| {
+            let expected =
+                if may_change { ImplementingAgent::Archon(&owned) } else { ImplementingAgent::BarredArchon(&owned) };
+            assert_eq!(view.fingerprinted_agent(&owned.fingerprint), expected, "{archon}");
+        });
+    }
 }

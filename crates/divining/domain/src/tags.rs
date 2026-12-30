@@ -70,7 +70,10 @@ mod tests {
     fn a_file_request_is_tagged_as_waiting_on_approval() {
         // Setup
         let file = RequestedFile { path: "Cargo.toml".to_owned(), reason: "bump".to_owned(), change: None };
-        let request = NewAttachment { id: None, payload: AttachmentPayload::FileRequest { files: vec![file] } };
+        let request = NewAttachment {
+            id: None,
+            payload: AttachmentPayload::FileRequest { files: vec![file], fingerprint: None },
+        };
         let note = NewAttachment {
             id: None,
             payload: AttachmentPayload::Note { text: "fyi".to_owned(), context: String::new() },

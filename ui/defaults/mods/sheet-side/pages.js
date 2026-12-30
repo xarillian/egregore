@@ -244,7 +244,7 @@ export class PagesSidebar {
 
   children(t, folded) {
     // Each read copies its whole list, so one render takes one of each.
-    const listed = { pages: pages(), panes: panes(), spaces: spaces() };
+    const listed = { pages: pages().filter(page => page.listed), panes: panes(), spaces: spaces() };
     const work = this.work(listed);
     this.current = this.currentKey(work, listed);
     this.items = [];

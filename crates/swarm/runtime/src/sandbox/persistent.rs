@@ -1,5 +1,4 @@
-//! Hardened bubblewrap command builders for persistent agent sandbox profiles (`AgentWorkspace`, `ReadOnly`, and
-//! `Unsandboxed`).
+//! Builds the bubblewrap command of the one sandbox that every configured archon runs in.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -8,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::xdg::{BOARD_SOCKET_ENV, MANIFEST_DEFAULTS_ENV, SWARM_SOCKET_ENV};
-use egregore_swarm_core::{NetworkPolicy, SandboxProfile};
+use egregore_swarm_core::NetworkPolicy;
 
-use super::{Args, HOME_READ_ONLY, SandboxHost, manifest_defaults_file};
+use super::{Args, HOME_READ_ONLY, SandboxHost, guarded_paths, locked_paths, manifest_defaults_file};
 
 /// Harness authentication and extension paths mounted read-only into isolated persistent-agent homes.
 const HARNESS_AUTH_READ_ONLY: [&str; 10] = [
@@ -39,17 +38,70 @@ const BASE_ENV_ALLOWLIST: [&str; 9] = [
     "XDG_RUNTIME_DIR",
 ];
 
-/// Runtime room configuration for launching one persistent agent.
+/// The folder that holds everything one archon keeps between turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchonFolder(PathBuf);
+
+impl ArchonFolder {
+    /// Returns the folder of the archon called `name` in egregore's state directory `state_dir`.
+    #[must_use]
+    pub fn new(state_dir: &Path, name: &str) -> Self {
+        Self(state_dir.join("archons").join(name))
+    }
+
+    /// Returns the home directory the archon sees instead of the operator's.
+    #[must_use]
+    pub fn home(&self) -> PathBuf {
+        self.0.join("home")
+    }
+
+    /// Returns the directory the archon starts in.
+    #[must_use]
+    pub fn workspace(&self) -> PathBuf {
+        self.0.join("workspace")
+    }
+
+    /// Returns where the archon's harness keeps its sessions, when it takes a directory for them.
+    #[must_use]
+    pub fn sessions(&self) -> PathBuf {
+        self.0.join("sessions")
+    }
+
+    /// Returns the directory that holds the archon's git worktrees.
+    #[must_use]
+    pub fn worktrees(&self) -> PathBuf {
+        self.0.join("worktrees")
+    }
+
+    /// Creates each directory that is missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when a directory cannot be created, and [`Error::Config`] when one is a symbolic link.
+    pub fn create(&self) -> Result<()> {
+        for dir in [self.home(), self.workspace(), self.sessions(), self.worktrees()] {
+            // Bubblewrap follows a link outside the sandbox, so a planted one would mount whatever it points at.
+            if dir.is_symlink() {
+                let dir = dir.display();
+                return Err(Error::Config(format!("{dir} is a symbolic link, so the archon cannot start. Remove it")));
+            }
+            fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    }
+}
+
+/// What the sandbox of one archon gives it beside its own folder.
 #[derive(Debug, Clone)]
 pub struct ArchonRoom<'a> {
     pub agent_name: &'a str,
-    pub profile: SandboxProfile,
     pub network: NetworkPolicy,
-    pub cwd: &'a Path,
-    /// Optional read-only source directory exposed via `--overlay-src` + `--tmp-overlay` in `ReadOnly` mode.
-    pub overlay_source: Option<&'a Path>,
     /// Additional host files or directories (such as repository checkouts) mounted read-only inside the sandbox.
     pub read_only_paths: &'a [PathBuf],
+    /// The main checkout of each project the archon may change, mounted read-only around its writable `.git`.
+    pub checkouts: &'a [PathBuf],
+    /// The archon's git worktrees of those projects. A worktree that is not listed stays read-only.
+    pub worktrees: &'a [PathBuf],
     pub board_socket: Option<&'a Path>,
     pub swarm_socket: Option<&'a Path>,
     /// Explicit environment variables passed through `--setenv` after `--clearenv`.
@@ -58,26 +110,17 @@ pub struct ArchonRoom<'a> {
 
 /// Builds the full sandbox wrapper prefix (`bwrap ... --`).
 pub(super) fn build_archon_command(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
-    match room.profile {
-        SandboxProfile::Unsandboxed => Ok(Vec::new()),
-        SandboxProfile::Worktree => Err(Error::Config(
-            "persistent agent sandbox builder does not wrap `worktree` profiles; use `Sandbox::wrap`".to_owned(),
-        )),
-        SandboxProfile::Workspace | SandboxProfile::ReadOnly => {
-            let bwrap = host.bwrap.as_ref().ok_or_else(|| {
-                Error::Config(
-                    "sandboxed persistent agents run in bubblewrap, and `bwrap` is not on PATH. Install bubblewrap"
-                        .to_owned(),
-                )
-            })?;
-            let mut command = vec![bwrap.display().to_string()];
-            command.extend(bwrap_archon_args(host, room)?);
-            Ok(command)
-        }
-    }
+    let bwrap = host.bwrap.as_ref().ok_or_else(|| {
+        Error::Config("archons run in bubblewrap, and `bwrap` is not on PATH. Install bubblewrap".to_owned())
+    })?;
+    let mut command = vec![bwrap.display().to_string()];
+    command.extend(bwrap_archon_args(host, room)?);
+    Ok(command)
 }
 
 fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<String>> {
+    let folder = ArchonFolder::new(&host.state_dir, room.agent_name);
+    folder.create()?;
     let mut args = Args::default();
     args.flags(&[
         "--new-session",
@@ -102,32 +145,15 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
         args.at("--tmpfs", runtime_dir);
     }
 
-    match room.profile {
-        SandboxProfile::Workspace => {
-            let agent_root = host.state_dir.join("archons").join(room.agent_name);
-            let agent_home = agent_root.join("home");
-            let workspace = agent_root.join("workspace");
-            fs::create_dir_all(&agent_home)?;
-            fs::create_dir_all(&workspace)?;
-            args.mount_at("--bind", &agent_home, &host.home);
-            args.mount("--ro-bind-try", &host.state_dir.join("environments"));
-            args.mount("--ro-bind-try", &host.state_dir.join("pi"));
-            args.mount("--bind", &agent_root);
-        }
-        SandboxProfile::ReadOnly => {
-            args.at("--tmpfs", &host.home);
-            args.mount("--ro-bind-try", &host.state_dir.join("environments"));
-            args.mount("--ro-bind-try", &host.state_dir.join("pi"));
-            if let Some(source) = room.overlay_source {
-                args.at("--overlay-src", source);
-                args.at("--tmp-overlay", room.cwd);
-            } else if room.cwd != Path::new("/tmp") && room.cwd != host.home {
-                // Mount `cwd` read-only even when it lies beneath `$HOME` or `/tmp`, because `--tmpfs`
-                // above replaces both roots with empty directories and `--chdir` would otherwise fail.
-                args.mount("--ro-bind-try", room.cwd);
-            }
-        }
-        SandboxProfile::Worktree | SandboxProfile::Unsandboxed => {}
+    args.mount_at("--bind", &folder.home(), &host.home);
+    // `bin` holds the `gh` and `glab` that ask the daemon for a token.
+    for shared in ["environments", "pi", "bin"] {
+        args.mount("--ro-bind-try", &host.state_dir.join(shared));
+    }
+    // Mount each directory by itself. In a writable parent, the archon could put a link in the place of its home, and
+    // the next launch would follow it.
+    for dir in [folder.workspace(), folder.sessions()] {
+        args.mount("--bind", &dir);
     }
 
     for relative in HOME_READ_ONLY {
@@ -147,12 +173,40 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     for path in room.read_only_paths {
         args.mount("--ro-bind-try", path);
     }
+    mount_checkouts(&mut args, host, room.checkouts)?;
+    // Keep a worktree made after this launch read-only, since nothing mounts its guarded files.
+    args.mount("--ro-bind", &folder.worktrees());
+    for worktree in room.worktrees {
+        mount_worktree(&mut args, worktree)?;
+    }
     for path in &host.masked {
         args.mount_at("--ro-bind", Path::new("/dev/null"), path);
     }
-    args.at("--chdir", room.cwd);
+    args.at("--chdir", &folder.workspace());
     args.flags(&["--"]);
     Ok(args.0)
+}
+
+/// Mounts each of `checkouts` read-only, its `.git` writable over it, and the machine's `[sandbox] read_only` paths
+/// read-only over that.
+fn mount_checkouts(args: &mut Args, host: &SandboxHost, checkouts: &[PathBuf]) -> Result<()> {
+    for checkout in checkouts {
+        args.mount("--ro-bind", checkout);
+        args.mount("--bind", &checkout.join(".git"));
+        for path in locked_paths(checkout, &host.locked)? {
+            args.mount("--ro-bind", &path);
+        }
+    }
+    Ok(())
+}
+
+/// Mounts `worktree` writable, and its guarded paths and its pointer to its git directory read-only over it.
+fn mount_worktree(args: &mut Args, worktree: &Path) -> Result<()> {
+    let guarded = guarded_paths(worktree)?;
+    args.mount("--bind", worktree);
+    args.guard(worktree, &guarded);
+    args.mount("--ro-bind", &worktree.join(".git"));
+    Ok(())
 }
 
 fn apply_env_allowlist(args: &mut Args, host: &SandboxHost, room: &ArchonRoom<'_>) {
@@ -190,9 +244,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use egregore_swarm_core::{NetworkPolicy, SandboxProfile};
+    use egregore_swarm_core::NetworkPolicy;
 
-    use super::ArchonRoom;
+    use super::{ArchonFolder, ArchonRoom};
     use crate::sandbox::{Sandbox, SandboxHost};
 
     fn scratch(label: &str) -> PathBuf {
@@ -221,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_isolates_home_mounts_memory_writable_and_clears_env() {
+    fn an_archon_has_its_own_home_a_writable_memory_directory_and_a_cleared_environment() {
         // Setup
         let dir = scratch("workspace");
         let host = test_host(&dir);
@@ -232,11 +286,10 @@ mod tests {
         let repo_mount = dir.join("repo-checkout");
         let room = ArchonRoom {
             agent_name: "herald",
-            profile: SandboxProfile::Workspace,
             network: NetworkPolicy::None,
-            cwd: &workspace,
-            overlay_source: None,
             read_only_paths: std::slice::from_ref(&repo_mount),
+            checkouts: &[],
+            worktrees: &[],
             board_socket: Some(&board),
             swarm_socket: Some(&swarm),
             env_allowlist: BTreeMap::from([("CUSTOM_FLAG".to_owned(), "1".to_owned())]),
@@ -308,20 +361,25 @@ mod tests {
     }
 
     #[test]
-    fn readonly_profile_uses_tmpfs_home_optional_overlay_and_host_network_when_requested() {
+    fn later_mounts_leave_only_the_git_directory_and_the_known_worktrees_writable() {
         // Setup
-        let dir = scratch("readonly");
-        let host = test_host(&dir);
-        let sandbox = Sandbox::new(host);
-        let repo = dir.join("repo");
-        fs::create_dir_all(&repo).expect("repo");
+        let dir = scratch("mount-order");
+        let host = SandboxHost { locked: vec![".git/config".to_owned()], ..test_host(&dir) };
+        let checkout = dir.join("app");
+        let folder = ArchonFolder::new(&host.state_dir, "herald");
+        let worktree = folder.worktrees().join("acme__app/fix");
+        fs::create_dir_all(checkout.join(".git")).expect("git");
+        fs::write(checkout.join(".git/config"), "").expect("config");
+        fs::create_dir_all(worktree.join(".agents")).expect("worktree");
+        fs::write(worktree.join(".agents/guardrails"), ".agents/guardrails\n").expect("guardrails");
+        fs::write(worktree.join(".git"), "gitdir: elsewhere\n").expect("pointer");
+        let sandbox = Sandbox::new(host.clone());
         let room = ArchonRoom {
-            agent_name: "gardener",
-            profile: SandboxProfile::ReadOnly,
+            agent_name: "herald",
             network: NetworkPolicy::Host,
-            cwd: &repo,
-            overlay_source: Some(&repo),
-            read_only_paths: &[],
+            read_only_paths: std::slice::from_ref(&checkout),
+            checkouts: std::slice::from_ref(&checkout),
+            worktrees: std::slice::from_ref(&worktree),
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
@@ -331,67 +389,65 @@ mod tests {
         let args = sandbox.wrap_archon(&room).expect("wrap");
 
         // Assert
-        assert_eq!(args[0], "/usr/bin/bwrap");
-        assert!(!args.iter().any(|a| a == "--unshare-net"));
-        assert!(args.windows(2).any(|w| w == ["--overlay-src", repo.to_str().expect("repo")]));
-        assert!(args.windows(2).any(|w| w == ["--tmp-overlay", repo.to_str().expect("repo")]));
-        assert!(!args.iter().any(|a| a == "EGREGORE_SWARM_SOCKET"));
+        let last = |flag: &str, path: &Path| {
+            let path = path.display().to_string();
+            args.windows(3).rposition(|w| w == [flag, path.as_str(), path.as_str()]).expect(&path)
+        };
+        let order = [
+            last("--ro-bind-try", &checkout),
+            last("--ro-bind", &checkout),
+            last("--bind", &checkout.join(".git")),
+            last("--ro-bind", &checkout.join(".git/config")),
+            last("--ro-bind", &folder.worktrees()),
+            last("--bind", &worktree),
+            last("--bind", &worktree.join(".agents")),
+            last("--ro-bind", &worktree.join(".agents/guardrails")),
+            last("--ro-bind", &worktree.join(".git")),
+        ];
+        assert!(order.is_sorted(), "{order:?} in {args:?}");
+        assert!(!args.iter().any(|arg| arg == "--unshare-net"));
 
         drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
-    fn unsandboxed_profile_returns_empty_wrapper_and_worktree_is_rejected() {
+    fn an_archons_folder_holds_a_directory_for_each_thing_it_keeps() {
         // Setup
-        let dir = scratch("unsandboxed");
-        let sandbox = Sandbox::new(test_host(&dir));
-        let unsandboxed = ArchonRoom {
-            agent_name: "aeon",
-            profile: SandboxProfile::Unsandboxed,
+        let dir = scratch("folder");
+
+        // Execute
+        ArchonFolder::new(&dir, "herald").create().expect("create");
+
+        // Assert
+        let entries = fs::read_dir(dir.join("archons/herald")).expect("folder");
+        let mut names: Vec<_> = entries.map(|entry| entry.expect("entry").file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["home", "sessions", "workspace", "worktrees"]);
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn an_archon_does_not_start_without_bubblewrap() {
+        // Setup
+        let dir = scratch("no-bwrap");
+        let sandbox = Sandbox::new(SandboxHost { bwrap: None, ..test_host(&dir) });
+        let room = ArchonRoom {
+            agent_name: "herald",
             network: NetworkPolicy::Host,
-            cwd: &dir,
-            overlay_source: None,
             read_only_paths: &[],
+            checkouts: &[],
+            worktrees: &[],
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
         };
-        let worktree = ArchonRoom { profile: SandboxProfile::Worktree, ..unsandboxed.clone() };
 
         // Execute
-        let unsandboxed_args = sandbox.wrap_archon(&unsandboxed).expect("unsandboxed");
-        let worktree_err = sandbox.wrap_archon(&worktree);
+        let refused = sandbox.wrap_archon(&room).expect_err("no bwrap").to_string();
 
         // Assert
-        assert!(unsandboxed_args.is_empty());
-        assert!(worktree_err.is_err());
-
-        let ro_no_overlay = ArchonRoom {
-            profile: SandboxProfile::ReadOnly,
-            cwd: Path::new("/srv/egregore-readonly-test"),
-            overlay_source: None,
-            ..unsandboxed.clone()
-        };
-        let ro_tmp = ArchonRoom { profile: SandboxProfile::ReadOnly, cwd: Path::new("/tmp"), ..unsandboxed.clone() };
-        let host_home = test_host(&dir).home;
-        let ro_home = ArchonRoom { profile: SandboxProfile::ReadOnly, cwd: &host_home, ..unsandboxed };
-        let ro_args = sandbox.wrap_archon(&ro_no_overlay).expect("ro");
-        let ro_tmp_args = sandbox.wrap_archon(&ro_tmp).expect("ro tmp");
-        let ro_home_args = sandbox.wrap_archon(&ro_home).expect("ro home");
-        assert!(
-            ro_args
-                .windows(3)
-                .any(|w| w == ["--ro-bind-try", "/srv/egregore-readonly-test", "/srv/egregore-readonly-test"])
-        );
-        assert!(
-            !ro_tmp_args.windows(3).any(|w| w == ["--ro-bind-try", "/tmp", "/tmp"]),
-            "/tmp is already a fresh tmpfs and must not be host-mounted"
-        );
-        let home_str = host_home.display().to_string();
-        assert!(
-            !ro_home_args.windows(3).any(|w| w == ["--ro-bind-try", &home_str, &home_str]),
-            "$HOME is already a fresh tmpfs and must not be host-mounted"
-        );
+        assert!(refused.contains("Install bubblewrap"), "{refused}");
 
         drop(fs::remove_dir_all(&dir));
     }
