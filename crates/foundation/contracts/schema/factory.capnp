@@ -162,10 +162,26 @@ struct MergedPullRequest {
 
 # The issues in the queue and in progress, as the daemon last read them, and what it saw merge, the newest first. `work`
 # and `item` fail until it has read its projects.
+enum MentionKind {
+  aeon @0;
+  agent @1;
+  archon @2;
+}
+
+# A name the operator can type after `@` in a reply.
+struct MentionName {
+  name @0 :Text;
+  kind @1 :MentionKind;
+  about @2 :Text;
+  hasProject @3 :Bool;
+  project @4 :Text;
+}
+
 interface WorkViewer {
   work @0 () -> (issues :List(WorkIssue));
   item @1 (id :Text) -> (item :WorkItem, found :Bool);
   merged @2 (limit :UInt32) -> (pullRequests :List(MergedPullRequest));
+  mentionNames @3 () -> (names :List(MentionName));
 }
 
 # Runs the issue commands of one servitor. `issue` is the identifier as the servitor typed it, and each result carries

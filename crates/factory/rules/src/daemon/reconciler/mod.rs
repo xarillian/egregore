@@ -6,6 +6,7 @@ mod claim_release;
 mod dispatch;
 mod issue_return;
 mod lint_holds;
+mod mention_notices;
 mod resume_stopped;
 mod review_judgement;
 mod spec_handover;
@@ -26,6 +27,7 @@ pub(crate) use dispatch::pickup_hold;
 pub use dispatch::{Dispatch, forecast_dispatch};
 pub use issue_return::IssueReturn;
 pub use lint_holds::LintHolds;
+pub use mention_notices::MentionNotices;
 pub use resume_stopped::ResumeStopped;
 pub(crate) use review_judgement::judgement_due;
 pub use review_judgement::{JudgementCause, ReviewJudgement, failed_judgements};
@@ -61,19 +63,21 @@ pub trait Reconciler {
 /// with work on an open pull request (stacked pull request messages, branch-update notices, CI repair, conflict
 /// handover, comment handover), then spec handovers, then new issues in queue order. Release and cleanup run first to
 /// free labels and slots, and the stall watch stops stalled agents as well as nudging resting ones. The merge queue's
-/// merges and branch updates, the review judgements, and the lint holds put on the board take no slot. Review
+/// merges and branch updates, the review judgements, the mention notices, and the lint holds put on the board take no
+/// slot. Review
 /// judgement comes before the merge queue, which merges by the verdict on the next pass. Conflict handover follows CI
 /// repair, so an agent whose pull request is both red and conflicting hears of CI first and of the conflict on a later
 /// pass. Comment handover holds back comments on an issue whose spec awaits handover, so they reach the implementing
 /// agent instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a
 /// reopened pull request gets no new agent in the same pass. Issue triage runs just before dispatch, on the offered
 /// issues dispatch would launch, so dispatch claims those that pass in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 19] = [
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 20] = [
     &ClaimRelease,
     &WorktreeCleanup,
     &ResumeStopped,
     &VerdictHandover,
     &BoardMailDelivery,
+    &MentionNotices,
     &StallWatch,
     &StackedPullRequests,
     &IssueReturn,

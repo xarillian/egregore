@@ -15,7 +15,8 @@ use egregore_contracts::xdg::{agent_socket_path, agent_swarm_socket_path};
 use egregore_contracts::{
     ARCHON_ENV, Error, HARNESS_LABEL, MODEL_LABEL, Result, SwarmRuntimeState, TerminalActivity, TerminalInfo,
 };
-use egregore_divining_domain::{AuthorRole, ThreadEvent, ThreadEventBody};
+use egregore_divining_domain::{AuthorRole, ThreadEvent, ThreadEventBody, mentions};
+use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::environment::AgentEnvironment;
@@ -845,17 +846,19 @@ pub(crate) fn reconcile_board_replies(
     Ok(closed)
 }
 
-/// Converts unread `divining` replies and verdicts on threads authored by configured persistent agents
-/// into deduplicated `archon_mailbox` items.
+/// Converts unread `divining` replies and verdicts on threads authored by configured persistent agents, and the
+/// operator's replies that name one with `@`, into deduplicated `archon_mailbox` items.
 pub(crate) fn ingest_board_events(
     store: &SwarmStore,
     divining: &DiviningSpecStore,
     config: &DaemonConfig,
 ) -> Result<usize> {
     let mut queued = 0_usize;
+    let naming = divining.with_store(DiviningStore::operator_replies_naming_agents)?;
     for agent in &config.archons {
-        let events = divining.with_store(|board| board.answers_to(&agent.name, Cursor::START))?;
-        for event in events {
+        let answers = divining.with_store(|board| board.answers_to(&agent.name, Cursor::START))?;
+        let mentions = naming.iter().filter(|event| names_agent(event, &agent.name)).cloned();
+        for event in answers.into_iter().chain(mentions) {
             let Some(item) = mailbox_item_from_board_event(&agent.name, &event) else {
                 continue;
             };
@@ -865,6 +868,10 @@ pub(crate) fn ingest_board_events(
         }
     }
     Ok(queued)
+}
+
+fn names_agent(event: &ThreadEvent, agent: &str) -> bool {
+    matches!(&event.body, ThreadEventBody::ReplyPosted(reply) if mentions(&reply.body).contains(agent))
 }
 
 fn mailbox_item_from_board_event(agent_name: &str, event: &ThreadEvent) -> Option<NewMailboxItem> {
@@ -1144,6 +1151,48 @@ mod tests {
         assert_eq!(before_reply, 0);
         assert_eq!(after_reply, 1);
         assert_eq!(closed_item.status, MailboxStatus::Answered);
+    }
+
+    #[test]
+    fn a_mention_wakes_the_archon_once_and_a_name_in_another_agents_reply_does_not() {
+        // Setup
+        let cfg = DaemonConfig::parse("[archons.herald]\n[archons.scribe]\n").expect("cfg");
+        let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
+        for archon in ["herald", "scribe"] {
+            drop(swarm_store.ensure_agent(archon, AgentLifecycle::OnDemand, 100).expect("ensure"));
+        }
+        let divining = DiviningSpecStore::in_memory();
+        let thread = NewThread {
+            id: None,
+            board_id: BoardId::parse("general").expect("board"),
+            author_id: "herald".to_owned(),
+            author_role: AuthorRole::Archon,
+            title: "Status".to_owned(),
+            body: "Opening thread".to_owned(),
+            urgency: Urgency::Normal,
+            tags: Vec::new(),
+            parent_ref: None,
+            attachments: Vec::new(),
+            created_at: 100,
+        };
+        let thread = divining.with_store(|board| board.post_thread(&thread)).expect("post").summary.id;
+        let from_servitor = NewReply {
+            author_id: "servitor-1".to_owned(),
+            author_role: AuthorRole::Servitor,
+            ..NewReply::by_operator(thread.clone(), "@scribe read this".to_owned(), 200)
+        };
+        let from_operator = NewReply::by_operator(thread, "@herald and @scribe, go on".to_owned(), 210);
+
+        // Execute
+        drop(divining.with_store(|board| board.add_reply(&from_servitor)).expect("reply"));
+        let of_servitor = ingest_board_events(&swarm_store, &divining, &cfg).expect("servitor's");
+        drop(divining.with_store(|board| board.add_reply(&from_operator)).expect("reply"));
+        let of_operator = ingest_board_events(&swarm_store, &divining, &cfg).expect("operator's");
+        let again = ingest_board_events(&swarm_store, &divining, &cfg).expect("again");
+
+        // Assert
+        assert_eq!(of_servitor, 1, "only herald, which started the thread, hears the servitor");
+        assert_eq!((of_operator, again), (2, 0));
     }
 
     #[test]

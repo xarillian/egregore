@@ -4,8 +4,8 @@ use crate::error::Result;
 use crate::factory_capnp as fc;
 use crate::wire::{list_len, read_optional, read_text, write_list};
 use crate::work::{
-    MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
-    WorkPullRequest, WorkQuestion, WorkSpec,
+    MentionKind, MentionName, MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition,
+    WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec,
 };
 
 /// Writes `issue` into `builder`.
@@ -267,6 +267,40 @@ pub fn read_merged(reader: fc::merged_pull_request::Reader<'_>) -> Result<Merged
     })
 }
 
+/// Writes `name` into `builder`.
+pub fn write_mention_name(mut builder: fc::mention_name::Builder<'_>, name: &MentionName) {
+    builder.set_name(&name.name);
+    builder.set_kind(match name.kind {
+        MentionKind::Aeon => fc::MentionKind::Aeon,
+        MentionKind::Agent => fc::MentionKind::Agent,
+        MentionKind::Archon => fc::MentionKind::Archon,
+    });
+    builder.set_about(&name.about);
+    if let Some(project) = &name.project {
+        builder.set_has_project(true);
+        builder.set_project(project);
+    }
+}
+
+/// Reads a [`MentionName`] from `reader`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](crate::Error::Ipc) if a field is unreadable or holds a value outside the schema.
+pub fn read_mention_name(reader: fc::mention_name::Reader<'_>) -> Result<MentionName> {
+    let kind = match reader.get_kind()? {
+        fc::MentionKind::Aeon => MentionKind::Aeon,
+        fc::MentionKind::Agent => MentionKind::Agent,
+        fc::MentionKind::Archon => MentionKind::Archon,
+    };
+    Ok(MentionName {
+        name: read_text(reader.get_name())?,
+        kind,
+        about: read_text(reader.get_about())?,
+        project: read_optional(reader.get_has_project().then(|| reader.get_project()))?,
+    })
+}
+
 #[cfg(test)]
 mod properties {
     use proptest::prelude::*;
@@ -374,7 +408,30 @@ mod properties {
         })
     }
 
+    fn mention_name() -> impl Strategy<Value = MentionName> {
+        let kinds = vec![MentionKind::Aeon, MentionKind::Agent, MentionKind::Archon];
+        (text(), prop::sample::select(kinds), text(), optional()).prop_map(|(name, kind, about, project)| MentionName {
+            name,
+            kind,
+            about,
+            project,
+        })
+    }
+
     proptest! {
+        #[test]
+        fn a_mention_name_survives_the_wire(sent in mention_name()) {
+            // Setup
+            let mut message = capnp::message::Builder::new_default();
+
+            // Execute
+            write_mention_name(message.init_root(), &sent);
+            let received = read_mention_name(message.get_root_as_reader().expect("root")).expect("mention name");
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
         #[test]
         fn a_merged_pull_request_survives_the_wire(sent in merged()) {
             // Setup

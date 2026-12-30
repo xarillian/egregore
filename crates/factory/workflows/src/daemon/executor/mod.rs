@@ -177,6 +177,7 @@ impl Executor<'_> {
                 };
                 self.post_lint_hold(&hold)?
             }
+            Effect::PostMentionNotice(notice) => self.post_mention_notice(notice)?,
             Effect::RecordPause { failed_run_url } => {
                 self.log(&DaemonEvent::ProjectPaused { repo: &intent.repo, failed_run_url })?;
                 Applied::Done

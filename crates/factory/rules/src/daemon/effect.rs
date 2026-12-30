@@ -7,6 +7,7 @@ use crate::daemon::comment_handover::{
     CommentBatch, CommentSignature, SkipReason, comment_key, format_comment_message,
 };
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
+use crate::daemon::mentions::MentionNotice;
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
 use crate::daemon::reconciler::{BoardMail, JudgementCause, VerdictNotice, format_verdict_message};
 use crate::daemon::roles::PoolEntry;
@@ -47,6 +48,8 @@ pub enum EffectKind {
     Launch,
     /// An agent heard that the system stopped one of its processes because memory ran out.
     MemoryStop,
+    /// The daemon told the operator that no agent took a mention.
+    MentionNotice,
     Merge,
     Nudge,
     /// A red default branch paused dispatch.
@@ -432,6 +435,8 @@ pub enum Effect {
         description: String,
         report: Option<String>,
     },
+    /// Replies in a thread that no agent took the operator's mention.
+    PostMentionNotice(MentionNotice),
     RecordStackedBase {
         pr_number: u64,
         base_ref: String,
@@ -647,6 +652,12 @@ impl Intent {
         let key =
             EffectKey { kind: EffectKind::LintHold, subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
         Self { repo, key: Some(key), effect: Effect::PostLintHold { pr_number, head_sha, description, report } }
+    }
+
+    /// Constructs the intent posting `notice`, keyed by the mentioned work and the reply.
+    #[must_use]
+    pub fn post_mention_notice(notice: MentionNotice) -> Self {
+        Self { repo: notice.work.repo().clone(), key: Some(notice.key()), effect: Effect::PostMentionNotice(notice) }
     }
 
     /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still

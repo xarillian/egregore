@@ -30,8 +30,6 @@ impl Reconciler for BoardMailDelivery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardMail {
     pub repo: RepoId,
-    /// The servitor's board name.
-    pub to: String,
     pub letters: Vec<Letter>,
 }
 
@@ -40,11 +38,10 @@ impl BoardMail {
     /// repository, as the aeon's does not, this pass already messaged it, or it was asked to stop.
     fn waiting_for(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Self> {
         let repo = RepoId::parse(terminal.labels.get(REPO_LABEL)?).ok()?;
-        let to = egregore_contracts::board_name(terminal)?.to_owned();
         let letters = world.letters_for(terminal);
         let messaged = world.overlay.messaged_terminals.contains(&terminal.address);
         let held = messaged || world.has_stop_request(terminal);
-        (!letters.is_empty() && !held).then(|| Self { repo, to, letters: letters.to_vec() })
+        (!letters.is_empty() && !held).then(|| Self { repo, letters: letters.to_vec() })
     }
 
     pub(crate) fn message(&self) -> String {
@@ -64,8 +61,15 @@ pub fn join_letters(letters: &[Letter]) -> String {
     letters.iter().map(|letter| letter.text.as_str()).collect::<Vec<_>>().join("\n\n")
 }
 
-/// Returns the key recording that the agent named `to` heard the news `letter` names.
+impl Letter {
+    /// Returns the ledger keys that record the news as heard, one for each addressee.
+    pub fn keys(&self) -> impl Iterator<Item = EffectKey> + '_ {
+        self.addressees.iter().map(|addressee| letter_key(addressee, &self.id))
+    }
+}
+
+/// Returns the key recording that `addressee` heard the news `letter` names.
 #[must_use]
-pub fn letter_key(to: &str, letter: &str) -> EffectKey {
-    EffectKey { kind: EffectKind::BoardMail, subject: to.to_owned(), event: letter.to_owned() }
+pub fn letter_key(addressee: &str, letter: &str) -> EffectKey {
+    EffectKey { kind: EffectKind::BoardMail, subject: addressee.to_owned(), event: letter.to_owned() }
 }

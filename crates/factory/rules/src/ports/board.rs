@@ -1,5 +1,6 @@
 //! Port trait for what agents and the operator say to each other through `divining` (`egregore.db`).
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::error::Result;
@@ -66,6 +67,21 @@ pub struct Letter {
     /// What happened, such as `approved by xarillian`.
     pub about: String,
     pub text: String,
+    /// The ledger subjects under which hearing it is recorded: an agent's board name, or the work a mention names.
+    pub addressees: BTreeSet<String>,
+}
+
+/// Reply in which the operator names agents with `@`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mention {
+    /// The news of the reply. Its addressees are empty until a mention finds its agent.
+    pub letter: Letter,
+    /// The names after an `@`, such as `aeon` or `issue-528`.
+    pub names: BTreeSet<String>,
+    /// The board that holds the thread.
+    pub board: String,
+    /// The issue or pull request the thread is about, such as `acme/app#12` or `acme/appOPS-7`.
+    pub parent_ref: Option<String>,
 }
 
 /// Change that decision-model lints hold for the operator.
@@ -98,6 +114,20 @@ pub trait BoardStore: Send + Sync {
     ///
     /// Returns database errors.
     fn letters_to(&self, agent: &str) -> Result<Vec<Letter>>;
+
+    /// Lists the operator's replies that name anyone with `@`, oldest first. It includes replies every agent has heard.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    fn mentions(&self) -> Result<Vec<Mention>>;
+
+    /// Replies `text` on `thread` in egregore's name. The reply is news to no agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when there is no such thread.
+    fn post_mention_notice(&self, thread: &str, text: &str, at: u64) -> Result<()>;
 
     /// Puts `hold` before the operator on its repository's board, unless the thread of an earlier hold on the same pull
     /// request is still open.

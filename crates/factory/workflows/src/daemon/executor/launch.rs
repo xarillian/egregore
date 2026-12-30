@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentSignature};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::{LaunchIntent, MessagePurpose, SpecDenial, StackOutcome};
-use egregore_factory_rules::daemon::reconciler::{BoardMail, letter_key};
+use egregore_factory_rules::daemon::reconciler::BoardMail;
 use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
 use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
 use egregore_factory_rules::daemon::stall::{StallReport, UsageLimitPause};
@@ -356,11 +356,12 @@ impl Executor<'_> {
         Ok(Applied::Deferred)
     }
 
-    /// Records one effect for each letter of `mail`, so its servitor hears each once.
+    /// Records each letter of `mail` as heard by all its addressees, so that no agent hears it again.
     fn record_letters(&self, mail: &BoardMail, terminal: &str) -> Outcome<()> {
         for letter in &mail.letters {
-            let key = letter_key(&mail.to, &letter.id);
-            attempt("record board news", self.deps.ledger.record_effect(&key, self.now_epoch_secs))?;
+            for key in letter.keys() {
+                attempt("record board news", self.deps.ledger.record_effect(&key, self.now_epoch_secs))?;
+            }
             self.log(&DaemonEvent::LetterDelivered { repo: Some(&mail.repo), terminal, letter })?;
         }
         Ok(())

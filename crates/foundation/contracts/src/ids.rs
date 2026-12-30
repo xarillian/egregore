@@ -45,6 +45,12 @@ impl RepoId {
         self.to_string().replace('/', "__")
     }
 
+    /// Returns the name of the repository's board, such as `owner-repo`.
+    #[must_use]
+    pub fn board_slug(&self) -> String {
+        self.to_string().replace('/', "-")
+    }
+
     /// Parses the repository slug out of a git remote URL such as `https://host/owner/repo.git` or
     /// `git@host:group/repo.git`.
     ///

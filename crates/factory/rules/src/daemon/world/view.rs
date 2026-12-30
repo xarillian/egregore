@@ -11,7 +11,7 @@ use crate::daemon::work_state::Condition;
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, Letter,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, Letter, Mention,
     OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecReview, StatusVerdict, StopRequest, TerminalActivity,
     TerminalInfo,
 };
@@ -87,6 +87,10 @@ pub struct LedgerSnapshot {
     pub stop_requests: Vec<StopRequest>,
     /// News from the board each live agent has not heard, by its board name.
     pub letters: BTreeMap<String, Vec<Letter>>,
+    /// The operator's mentions, each with the names no agent has heard it under.
+    pub mentions: Vec<Mention>,
+    /// Keys of the notices already posted about `mentions`.
+    pub mention_notices: BTreeSet<EffectKey>,
     /// Fingerprint stored for each issue the daemon launched an agent for.
     pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
     /// Fingerprint stored for each pull request that a repair took and no issue's fingerprint covers.
@@ -102,6 +106,16 @@ impl LedgerSnapshot {
     #[must_use]
     pub fn open_request_of(&self, agent: &str) -> Option<&OpenRequest> {
         self.open_requests.iter().find(|request| request.agent == agent)
+    }
+
+    /// Adds `letter` to the news waiting for the agent named `to`. A letter that already waits there gains the addressees
+    /// instead, so the agent reads it once.
+    pub fn address(&mut self, to: String, letter: Letter) {
+        let waiting = self.letters.entry(to).or_default();
+        match waiting.iter_mut().find(|earlier| earlier.id == letter.id) {
+            Some(earlier) => earlier.addressees.extend(letter.addressees),
+            None => waiting.push(letter),
+        }
     }
 }
 

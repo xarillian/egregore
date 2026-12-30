@@ -7,9 +7,9 @@ use egregore_contracts::graph::GraphSnapshot;
 use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 use egregore_contracts::wire::graph::write_snapshot;
 use egregore_contracts::wire::usage::write_usage;
-use egregore_contracts::wire::work::{write_issue, write_item, write_merged};
+use egregore_contracts::wire::work::{write_issue, write_item, write_mention_name, write_merged};
 use egregore_contracts::wire::{list_len, text_str, write_list, write_texts};
-use egregore_contracts::work::{MergedPullRequest, Step, WorkIssue, WorkItem};
+use egregore_contracts::work::{MentionKind, MentionName, MergedPullRequest, Step, WorkIssue, WorkItem};
 use tokio::task::LocalSet;
 
 use super::*;
@@ -118,6 +118,15 @@ impl fc::work_viewer::Server for FakeFactory {
         write_list(results.get().init_pull_requests(1), &[merged_pull_request()], write_merged);
         Ok(())
     }
+
+    async fn mention_names(
+        self: Rc<Self>,
+        _params: fc::work_viewer::MentionNamesParams,
+        mut results: fc::work_viewer::MentionNamesResults,
+    ) -> capnp::Result<()> {
+        write_list(results.get().init_names(1), &[mention_name()], write_mention_name);
+        Ok(())
+    }
 }
 
 fn merged_pull_request() -> MergedPullRequest {
@@ -128,6 +137,27 @@ fn merged_pull_request() -> MergedPullRequest {
         url: "https://github.com/acme/app/pull/7".to_owned(),
         merged_at: 90,
     }
+}
+
+fn mention_name() -> MentionName {
+    MentionName {
+        name: "issue-4".to_owned(),
+        kind: MentionKind::Agent,
+        about: "Load the manifest".to_owned(),
+        project: Some("acme/app".to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn the_mention_names_call_returns_what_the_daemon_answers() {
+    // Setup
+    let service: fc::factory_service::Client = capnp_rpc::new_client(FakeFactory::default());
+
+    // Execute
+    let names = LocalSet::new().run_until(rpc_mention_names(&service)).await;
+
+    // Assert
+    assert_eq!(names.expect("mention names"), [mention_name()]);
 }
 
 #[tokio::test]

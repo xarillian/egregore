@@ -1,12 +1,12 @@
 //! In-memory [`SpecStore`] and [`BoardStore`] test double, which the integration crate shares.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, HoldPost, IssueId, Letter, LintHold, NewStoredSpec, OpenRequest, RepoId, SpecReview, SpecRuling,
-    SpecStore, StoredSpec,
+    BoardStore, HoldPost, IssueId, Letter, LintHold, Mention, NewStoredSpec, OpenRequest, RepoId, SpecReview,
+    SpecRuling, SpecStore, StoredSpec,
 };
 
 /// Thread-safe in-memory [`SpecStore`] tracking spec revisions and review verdicts.
@@ -17,6 +17,9 @@ pub(crate) struct MemorySpecStore {
     reviews: Mutex<BTreeMap<String, SpecReview>>,
     open_requests: Mutex<Vec<OpenRequest>>,
     letters: Mutex<BTreeMap<String, Vec<Letter>>>,
+    pub(crate) mentions: Mutex<Vec<Mention>>,
+    /// Each notice posted, with its thread.
+    pub(crate) notices: Mutex<Vec<(String, String)>>,
 }
 
 impl MemorySpecStore {
@@ -33,7 +36,8 @@ impl MemorySpecStore {
     }
 
     /// Sends `letter` to the agent named `to`.
-    pub(crate) fn send_letter(&self, to: &str, letter: Letter) -> Result<()> {
+    pub(crate) fn send_letter(&self, to: &str, mut letter: Letter) -> Result<()> {
+        letter.addressees = BTreeSet::from([to.to_owned()]);
         let mut letters = self.letters.lock().map_err(|e| Error::Database(e.to_string()))?;
         letters.entry(to.to_owned()).or_default().push(letter);
         Ok(())
@@ -48,6 +52,16 @@ impl BoardStore for MemorySpecStore {
     fn letters_to(&self, agent: &str) -> Result<Vec<Letter>> {
         let letters = self.letters.lock().map_err(|e| Error::Database(e.to_string()))?;
         Ok(letters.get(agent).cloned().unwrap_or_default())
+    }
+
+    fn mentions(&self) -> Result<Vec<Mention>> {
+        Ok(self.mentions.lock().map_err(|e| Error::Database(e.to_string()))?.clone())
+    }
+
+    fn post_mention_notice(&self, thread: &str, text: &str, _: u64) -> Result<()> {
+        let mut notices = self.notices.lock().map_err(|e| Error::Database(e.to_string()))?;
+        notices.push((thread.to_owned(), text.to_owned()));
+        Ok(())
     }
 
     fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {

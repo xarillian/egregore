@@ -339,9 +339,32 @@ pub(crate) struct Tracker {
     writes: Journal,
     /// The error every listing of open issues answers with, while set.
     down: Mutex<Option<String>>,
+    closed: Mutex<BTreeSet<IssueId>>,
+    /// How many times the daemon asked which issues are closed.
+    lookups: Mutex<usize>,
+    /// The error every such question answers with, while set.
+    lookup_down: Mutex<Option<String>>,
 }
 
 impl Tracker {
+    /// Closes issue `number`, which leaves the open listing.
+    pub(crate) fn close(&self, number: u64) {
+        self.remove(number);
+        lock(&self.closed).insert(IssueId::GitLab(number));
+    }
+
+    pub(crate) fn reopen(&self, number: u64) {
+        lock(&self.closed).remove(&IssueId::GitLab(number));
+    }
+
+    pub(crate) fn fail_lookups_with(&self, error: Option<&str>) {
+        *lock(&self.lookup_down) = error.map(str::to_owned);
+    }
+
+    pub(crate) fn lookups(&self) -> usize {
+        *lock(&self.lookups)
+    }
+
     pub(crate) fn fail_with(&self, error: Option<&str>) {
         *lock(&self.down) = error.map(str::to_owned);
     }
@@ -382,6 +405,13 @@ impl IssueTracker for Tracker {
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
         let open = lock(&self.issues);
         Ok(open.iter().map(|issue| &issue.issue_id).filter(|id| issues.contains(id)).cloned().collect())
+    }
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        *lock(&self.lookups) += 1;
+        match &*lock(&self.lookup_down) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => Ok(lock(&self.closed).intersection(issues).cloned().collect()),
+        }
     }
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         Ok(Vec::new())
@@ -822,6 +852,17 @@ impl Herdr {
     pub(crate) fn seed_bystander(&self) {
         let labels = BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]);
         drop(self.open("bystander", Path::new("/"), "", labels));
+    }
+
+    /// Opens a working agent named `name` that carries `fingerprint` in `repo`.
+    pub(crate) fn seed_carrier(&self, name: &str, repo: &RepoId, fingerprint: &Fingerprint) {
+        let labels = [
+            (HARNESS_LABEL, "claude".to_owned()),
+            (REPO_LABEL, repo.to_string()),
+            (FINGERPRINT_LABEL, fingerprint.to_string()),
+        ];
+        let labels = labels.map(|(label, value)| (label.to_owned(), value)).into();
+        drop(self.open(name, Path::new("/"), "", labels));
     }
 
     /// Refuses each message to the agent named `agent`, or takes every message again for `None`.

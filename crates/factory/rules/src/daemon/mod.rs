@@ -27,6 +27,7 @@ pub mod failure_streak;
 pub mod implementing_agent;
 pub mod issue_triage;
 pub mod lint_gate;
+pub mod mentions;
 pub mod merge_queue;
 pub mod reconciler;
 pub mod repair_fingerprint;
