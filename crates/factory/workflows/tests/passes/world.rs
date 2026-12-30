@@ -152,6 +152,11 @@ impl Factory {
         }
     }
 
+    /// Returns the cursor for closed pull requests that the daemon keeps for `acme/app`.
+    pub(crate) fn closed_prs_cursor(&self) -> Result<Option<u64>> {
+        Ok(self.mirrors.load_project_mirror(&self.app.repo)?.closed_prs_cursor)
+    }
+
     pub(crate) fn pass(&self, now: u64) -> Result<PassSummary> {
         self.pass_with(now, &PassContext::default())
     }

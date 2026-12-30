@@ -421,6 +421,32 @@ fn a_pull_request_closed_unmerged_while_no_daemon_ran_returns_its_issue_after_a_
 }
 
 #[test]
+fn a_first_pass_that_fails_for_a_project_keeps_its_cursor_at_the_oldest_close_or_else_at_the_time_of_the_read()
+-> TestResult {
+    // Setup
+    let mut with_a_close = Factory::new("", "")?;
+    with_a_close.app.file(42, "Load the manifest");
+    with_a_close.app.tracker.change(42, |issue| issue.stage = Stage::InProgress);
+    with_a_close.app.open_pull_request(7, 42);
+    with_a_close.pass(900)?;
+    with_a_close.app.abandon_all(1_000);
+    with_a_close.restart();
+    with_a_close.app.tracker.refuse_moves(Some("HTTP 502"));
+    let without_a_close = Factory::new("", "")?;
+    without_a_close.app.file(43, "Save the manifest");
+    without_a_close.app.tracker.refuse_claims(Some("HTTP 502"));
+
+    // Execute
+    with_a_close.pass(1_100)?;
+    without_a_close.pass(1_100)?;
+
+    // Assert
+    assert_eq!(with_a_close.closed_prs_cursor()?, Some(1_000));
+    assert_eq!(without_a_close.closed_prs_cursor()?, Some(1_100));
+    Ok(())
+}
+
+#[test]
 fn a_label_changed_while_paused_is_logged_once() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
