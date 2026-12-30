@@ -136,8 +136,9 @@ pub(super) struct ForgejoReview {
     pub(super) state: String,
     #[serde(default)]
     pub(super) commit_id: Option<String>,
+    /// When the review was submitted or last changed. Forgejo's `submitted_at` is when its author began the draft.
     #[serde(default)]
-    pub(super) submitted_at: Option<String>,
+    pub(super) updated_at: Option<String>,
     #[serde(default)]
     pub(super) stale: Option<bool>,
     #[serde(default)]
@@ -168,11 +169,20 @@ pub(super) struct ForgejoReviewComment {
     pub(super) path: Option<String>,
     #[serde(default)]
     pub(super) position: Option<i64>,
+    /// Line on the old side of the diff, for a comment on a removed line.
+    #[serde(default)]
+    pub(super) original_position: Option<i64>,
     #[serde(default)]
     pub(super) resolver: Option<ForgejoUser>,
 }
 
 impl ForgejoReviewComment {
+    /// Returns whether both comments sit on the same line, given that they belong to the same review. Forgejo groups a
+    /// review's comments into conversations by line.
+    pub(super) fn shares_conversation_with(&self, other: &Self) -> bool {
+        self.path == other.path && self.position == other.position && self.original_position == other.original_position
+    }
+
     pub(super) fn into_comment(
         self,
         target: CommentTarget,
@@ -230,8 +240,9 @@ pub(super) struct ForgejoTimeline {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ForgejoCombinedStatus {
+    /// Null when the commit has no status.
     #[serde(default)]
-    pub(super) statuses: Vec<ForgejoCommitStatus>,
+    pub(super) statuses: Option<Vec<ForgejoCommitStatus>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -270,13 +281,20 @@ impl ForgejoCommitStatus {
 }
 
 impl ForgejoReview {
+    /// Returns whether the author has yet to submit the review.
+    pub(super) fn is_draft(&self) -> bool {
+        self.state.eq_ignore_ascii_case("PENDING")
+    }
+
     pub(super) fn into_pr_review(self) -> PrReview {
-        let state = if self.dismissed == Some(true) {
-            "DISMISSED".to_owned()
-        } else if self.stale == Some(true) {
-            "STALE".to_owned()
-        } else {
-            self.state.to_ascii_uppercase()
+        // Name a comment and a review request first, because a push marks every review as stale, and neither of the two
+        // replaces an approval.
+        let state = match self.state.to_ascii_uppercase().as_str() {
+            "COMMENT" => "COMMENTED".to_owned(),
+            "REQUEST_REVIEW" => "PENDING".to_owned(),
+            _ if self.dismissed == Some(true) => "DISMISSED".to_owned(),
+            _ if self.stale == Some(true) => "STALE".to_owned(),
+            state => state.to_owned(),
         };
         PrReview {
             author: self.user.map(|user| user.login).unwrap_or_default(),
