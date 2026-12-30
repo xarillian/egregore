@@ -238,8 +238,10 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .unwrap_or_else(|| json!({ "running": true, "error": null, "archons": [], "changes": [] }));
     let threads = values.get("inbox_threads").cloned().unwrap_or_else(|| json!([]));
     let inbox = json!({ "running": true, "error": null, "threads": threads.clone() });
-    let url = "https://github.com/acme/app/issues/7";
-    let issue = json!({ "project": "acme/app", "issue": "#7", "unique_key": true, "url": url });
+    let issue = json!({
+        "id": "acme/app#7", "project": "acme/app", "issue": "#7", "unique_key": true, "title": "Load the manifest", "step": "queued",
+        "conditions": [], "labels": [], "url": "https://github.com/acme/app/issues/7",
+    });
     HostModule::new("egregore")
         .function("inbox", move |_| Ok(to_host(&inbox)))
         .function("thread", move |arguments| {
@@ -249,6 +251,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         })
         .function("work", move |_| Ok(to_host(&json!({ "running": true, "error": null, "issues": [issue] }))))
         .function("workItem", |_| Ok(to_host(&json!({ "running": true, "error": null, "item": null }))))
+        .function("graph", |_| Ok(to_host(&json!({ "running": true, "error": null, "graph": null }))))
         .component("Terminal", super::embedded_terminals::terminal_component(0))
         .function("mergedPullRequests", |_| {
             Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))

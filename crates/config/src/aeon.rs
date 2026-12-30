@@ -45,7 +45,8 @@ pub struct AeonConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceConfig {
-    /// Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon.
+    /// Which pane has the focus in the tab of the interface once bare `egregore` has started: the daemon's interface or
+    /// the aeon. egregore's own window shows its Home page in front of that tab.
     #[serde(default)]
     pub show: ShownPane,
     /// Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background.

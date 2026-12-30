@@ -218,6 +218,30 @@ fn with_the_window_installed_egregore_opens_it_and_runs_the_interface_there() ->
     Ok(())
 }
 
+/// Returns the arguments that this setup's window got with `interface.start`.
+fn interface_start(setup: &Setup) -> io::Result<serde_json::Value> {
+    let calls = setup.window_calls()?;
+    let started = calls.iter().find_map(|call| call.split_once("do interface.start "));
+    Ok(serde_json::from_str(started.ok_or(io::ErrorKind::NotFound)?.1)?)
+}
+
+#[test]
+fn the_interface_stays_behind_the_home_page_only_in_a_window_that_egregore_opened() -> io::Result<()> {
+    // Setup
+    let closed = Setup::new()?.with_window()?;
+    let open = Setup::new()?.with_window()?;
+    fs::write(open.0.join("bin/window_open"), "")?;
+
+    // Execute
+    let started = [closed.start()?, open.start()?];
+
+    // Assert
+    assert!(started.iter().all(|output| output.status.success()), "{started:?}");
+    assert_eq!(interface_start(&closed)?["focus"], false);
+    assert!(interface_start(&open)?.get("focus").is_none(), "an open window shows the interface");
+    Ok(())
+}
+
 #[test]
 fn over_ssh_egregore_starts_in_a_herdr_terminal_though_the_window_is_installed() -> io::Result<()> {
     // Setup
