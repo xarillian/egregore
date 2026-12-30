@@ -74,7 +74,7 @@ impl IssueTracker for StagedForgejoTracker {
             // Forgejo has no issue type field, and Egregore uses no label for one.
             issue_type: None,
             comments: self.inner.issue_comments(number)?,
-            open_blockers: self.inner.blocked_by(number)?,
+            open_blockers: self.inner.open_blockers(number)?,
         })
     }
 
@@ -97,7 +97,7 @@ impl IssueTracker for StagedForgejoTracker {
             if !claimed && !admitted {
                 continue;
             }
-            let open_blockers = self.inner.blocked_by(issue.number)?;
+            let open_blockers = self.inner.open_blockers(issue.number)?;
             queued.push(queued_issue(&self.inner.repo, issue, stage, open_blockers, &self.inner.labels));
         }
         Ok(queued)

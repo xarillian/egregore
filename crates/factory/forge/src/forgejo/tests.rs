@@ -37,7 +37,7 @@ fn a_dismissed_or_stale_review_never_reads_as_an_approval() {
         body: None,
         state: state.to_owned(),
         commit_id: Some("abc".to_owned()),
-        submitted_at: Some("2026-12-13T00:00:00Z".to_owned()),
+        updated_at: Some("2026-12-13T00:00:00Z".to_owned()),
         stale,
         dismissed,
     };
@@ -54,6 +54,30 @@ fn a_dismissed_or_stale_review_never_reads_as_an_approval() {
 }
 
 #[test]
+fn a_push_leaves_a_comment_and_a_review_request_unable_to_replace_an_approval() {
+    // Setup
+    use egregore_factory_rules::ports::{Approval, CodeForge as _};
+
+    let reviews = |later: &str| {
+        format!(
+            r#"[{{"id":1,"user":{{"login":"maintainer"}},"state":"APPROVED","commit_id":"abc"}},
+                {{"id":2,"user":{{"login":"maintainer"}},"state":"{later}","commit_id":"old","stale":true}}]"#
+        )
+    };
+
+    for later in ["COMMENT", "REQUEST_REVIEW"] {
+        let (_server, forge) =
+            forge_with_one_pull_request(&[NO_STATUSES, ("/pulls/7/reviews?limit=50&page=1", &reviews(later))]);
+
+        // Execute
+        let open = forge.list_open_pull_requests().expect("open pull requests");
+
+        // Assert
+        assert_eq!(open[0].approval, Approval::Maintainer, "{later}");
+    }
+}
+
+#[test]
 fn a_review_comment_carries_its_file_and_line_and_points_at_the_pull_request() {
     // Setup
     let comment = super::types::ForgejoReviewComment {
@@ -63,6 +87,7 @@ fn a_review_comment_carries_its_file_and_line_and_points_at_the_pull_request() {
         user: Some(super::types::ForgejoUser { login: "maintainer".to_owned() }),
         path: Some("src/lib.rs".to_owned()),
         position: Some(12),
+        original_position: None,
         resolver: None,
     };
 
@@ -301,30 +326,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
                 "labels": [{"id": 2, "name": "egregore:done"}]
             }]"#,
         ),
-        ("GET", p) if p.starts_with("/api/v1/repos/acme/app/pulls/7/reviews") => MockResponse::json(
-            200,
-            r#"[
-                {
-                    "id": 101,
-                    "user": {"login": "maintainer"},
-                    "body": "LGTM",
-                    "state": "APPROVED",
-                    "commit_id": "sha-head",
-                    "submitted_at": "2026-12-13T02:00:00Z",
-                    "stale": false,
-                    "dismissed": false
-                },
-                {
-                    "id": 102,
-                    "user": {"login": "other"},
-                    "body": "   ",
-                    "state": "COMMENTED",
-                    "commit_id": "sha-head",
-                    "submitted_at": "2026-12-13T02:00:00Z"
-                }
-            ]"#,
-        ),
-        ("GET", p) if p.starts_with("/api/v1/repos/acme/app/pulls/7/comments") => MockResponse::json(
+        ("GET", "/api/v1/repos/acme/app/pulls/7/reviews/101/comments") => MockResponse::json(
             200,
             r#"[{
                 "id": 201,
@@ -335,6 +337,30 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
                 "position": 5,
                 "resolver": null
             }]"#,
+        ),
+        ("GET", "/api/v1/repos/acme/app/pulls/7/reviews/102/comments") => MockResponse::json(200, "[]"),
+        ("GET", p) if p.starts_with("/api/v1/repos/acme/app/pulls/7/reviews?") => MockResponse::json(
+            200,
+            r#"[
+                {
+                    "id": 101,
+                    "user": {"login": "maintainer"},
+                    "body": "LGTM",
+                    "state": "APPROVED",
+                    "commit_id": "sha-head",
+                    "updated_at": "2026-12-13T02:00:00Z",
+                    "stale": false,
+                    "dismissed": false
+                },
+                {
+                    "id": 102,
+                    "user": {"login": "other"},
+                    "body": "   ",
+                    "state": "COMMENTED",
+                    "commit_id": "sha-head",
+                    "updated_at": "2026-12-13T02:00:00Z"
+                }
+            ]"#,
         ),
         ("GET", p) if p.starts_with("/api/v1/repos/acme/app/issues/7/comments") => MockResponse::json(
             200,
@@ -382,7 +408,9 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
         ("POST", "/api/v1/repos/acme/app/pulls/7/merge") => MockResponse::json(200, r#"{}"#),
         ("POST", "/api/v1/repos/acme/app/pulls/8/merge") => MockResponse::text(409, "conflict"),
         ("POST", "/api/v1/repos/acme/app/pulls/7/update") => MockResponse::json(200, r#"{}"#),
-        ("POST", "/api/v1/repos/acme/app/pulls/8/update") => MockResponse::text(409, "moved"),
+        ("POST", "/api/v1/repos/acme/app/pulls/8/update") => {
+            MockResponse::text(409, "merge failed because of conflict")
+        }
         ("PATCH", "/api/v1/repos/acme/app/pulls/7") => MockResponse::json(
             200,
             r#"{"number":7,"title":"Fix bug","state":"open","head":{"ref":"feat/x","sha":"sha-head"},"base":{"ref":"dev","sha":"b2"}}"#,
@@ -452,7 +480,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     let merged_ok = adapter.merge_pull_request(7, "sha-head", MergeMethod::Squash).expect("merge ok");
     let merged_moved = adapter.merge_pull_request(8, "sha-head", MergeMethod::Rebase).expect("merge moved");
     let upd_ok = adapter.update_pull_request_branch(7, "sha-head").expect("upd ok");
-    let upd_moved = adapter.update_pull_request_branch(8, "sha-head").expect("upd moved");
+    let upd_refused = adapter.update_pull_request_branch(8, "sha-head").expect_err("upd refused");
     adapter.change_pull_request_base(7, "dev").expect("retarget");
     let open_prs = adapter.list_open_pull_requests().expect("open prs");
     let comments =
@@ -520,7 +548,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     assert_eq!(merged_ok, HeadGuarded::Applied);
     assert_eq!(merged_moved, HeadGuarded::HeadMoved);
     assert_eq!(upd_ok, HeadGuarded::Applied);
-    assert_eq!(upd_moved, HeadGuarded::HeadMoved);
+    assert!(upd_refused.to_string().contains("merge failed because of conflict"), "{upd_refused}");
     assert_eq!(open_prs.len(), 2);
     assert_eq!(open_prs[0].approval, Approval::Maintainer);
     assert_eq!(open_prs[0].ci, HeadCi::Passed);
@@ -643,6 +671,67 @@ fn reported_failure(ci: &HeadCi) -> Option<(&str, bool)> {
     }
 }
 
+/// Serves pull request 7 as the only open one, at head `abc`, and each path of `acme/app` in `answers`. A review has no
+/// comments unless `answers` lists them.
+fn forge_with_one_pull_request(
+    answers: &[(&'static str, &str)],
+) -> (egregore_test_support::http::MockHttpServer, ForgejoAdapter) {
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let open = r#"[{"number":7,"title":"Seven","state":"open","head":{"ref":"feat/x","sha":"abc"},"base":{"ref":"main","sha":"tip"}}]"#;
+    let mut answers: Vec<(&str, String)> = answers.iter().map(|(path, body)| (*path, (*body).to_owned())).collect();
+    answers.push(("/pulls?state=open&limit=50&page=1", open.to_owned()));
+    let server = MockHttpServer::with_handler(move |req| {
+        let path = req.path.strip_prefix("/api/v1/repos/acme/app").unwrap_or_default();
+        match answers.iter().find(|(known, _)| *known == path) {
+            Some((_, body)) => MockResponse::json(200, body.clone()),
+            None if path.ends_with("/comments") => MockResponse::json(200, "[]"),
+            None => MockResponse::json(404, "{}"),
+        }
+    })
+    .expect("server");
+    let adapter = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    )
+    .with_maintainer("maintainer");
+    (server, adapter)
+}
+
+const NO_STATUSES: (&str, &str) = ("/commits/abc/status", r#"{"statuses":[]}"#);
+
+#[test]
+fn an_approval_stands_until_the_maintainer_requests_changes() {
+    // Setup
+    use egregore_factory_rules::ports::{Approval, CodeForge as _};
+
+    let review = |id: u64, state: &str| {
+        format!(r#"{{"id":{id},"user":{{"login":"maintainer"}},"state":"{state}","commit_id":"abc"}}"#)
+    };
+    let cases = [
+        (vec!["APPROVED"], Approval::Maintainer),
+        (vec!["APPROVED", "COMMENT"], Approval::Maintainer),
+        (vec!["APPROVED", "REQUEST_REVIEW"], Approval::Maintainer),
+        (vec!["APPROVED", "REQUEST_CHANGES"], Approval::None),
+        (vec!["REQUEST_CHANGES", "APPROVED"], Approval::Maintainer),
+        (vec!["COMMENT"], Approval::None),
+    ];
+
+    for (states, expected) in cases {
+        let reviews: Vec<String> = (1..).zip(&states).map(|(id, state)| review(id, state)).collect();
+        let reviews = format!("[{}]", reviews.join(","));
+        let (_server, forge) =
+            forge_with_one_pull_request(&[NO_STATUSES, ("/pulls/7/reviews?limit=50&page=1", &reviews)]);
+
+        // Execute
+        let open = forge.list_open_pull_requests().expect("open pull requests");
+
+        // Assert
+        assert_eq!(open[0].approval, expected, "{states:?}");
+    }
+}
+
 #[test]
 fn a_cancelled_workflow_fails_the_head_until_a_later_run_of_that_workflow_passes() {
     // Setup
@@ -730,4 +819,287 @@ fn finished_workflow_runs_reads_the_workflow_that_head_ci_reports_when_another_p
     assert_eq!(cancelled, [RunOutcome::Failed]);
     assert_eq!(failed, [RunOutcome::Failed, RunOutcome::Failed]);
     assert_eq!(passed, []);
+}
+
+#[test]
+fn a_workflow_that_passed_later_does_not_hide_another_that_failed_or_still_runs() {
+    // Setup
+    let runs = |status| [("lint.yml", status), ("ci.yml", "success")];
+
+    // Execute
+    let failed = ci_of_head_runs(&runs("failure"));
+    let running = ci_of_head_runs(&runs("running"));
+
+    // Assert
+    assert_eq!(reported_failure(&failed), Some(("https://ci.example/1", false)));
+    assert_eq!(running, HeadCi::Unfinished);
+}
+
+#[test]
+fn an_unresolved_thread_shows_on_a_pull_request_the_maintainer_approved_without_a_triage_verdict() {
+    // Setup
+    use egregore_factory_rules::ports::CodeForge as _;
+
+    let thread = r#"[{"id":1,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":5,"resolver":null}]"#;
+    let unresolved = |reviews: &str| {
+        let (_server, forge) = forge_with_one_pull_request(&[
+            NO_STATUSES,
+            ("/pulls/7/reviews?limit=50&page=1", reviews),
+            ("/pulls/7/reviews/1/comments", thread),
+        ]);
+        forge.list_open_pull_requests().expect("open pull requests")[0].unresolved_threads
+    };
+
+    // Execute
+    let approved = unresolved(r#"[{"id":1,"user":{"login":"maintainer"},"state":"APPROVED","commit_id":"abc"}]"#);
+    let not_approved = unresolved(r#"[{"id":1,"user":{"login":"dev"},"state":"COMMENT","commit_id":"abc"}]"#);
+
+    // Assert
+    assert!(approved);
+    assert!(!not_approved, "a pull request that cannot merge has its threads left unread");
+}
+
+#[test]
+fn only_the_first_workflow_directory_that_exists_says_whether_the_project_has_ci() {
+    // Setup
+    use egregore_factory_rules::ports::{CodeForge as _, HeadCi};
+
+    let (triage, ci) = (r#"[{"name":"egregore.yml"}]"#, r#"[{"name":"ci.yml"}]"#);
+    let cases = [
+        (vec![("/contents/.forgejo/workflows", triage), ("/contents/.github/workflows", ci)], HeadCi::Passed),
+        (vec![("/contents/.forgejo/workflows", ci)], HeadCi::Unfinished),
+        (vec![("/contents/.github/workflows", ci)], HeadCi::Unfinished),
+        (vec![], HeadCi::Passed),
+    ];
+
+    for (directories, expected) in cases {
+        let mut answers = vec![NO_STATUSES, ("/pulls/7/reviews?limit=50&page=1", "[]")];
+        answers.extend(&directories);
+        let (_server, forge) = forge_with_one_pull_request(&answers);
+
+        // Execute
+        let open = forge.list_open_pull_requests().expect("open pull requests");
+
+        // Assert
+        assert_eq!(open[0].ci, expected, "{directories:?}");
+    }
+}
+
+/// Serves one open pull request that passed review triage, with one review holding `review_comments`.
+fn forge_with_review_comments(
+    review_comments: &'static str,
+) -> (egregore_test_support::http::MockHttpServer, ForgejoAdapter) {
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let server = MockHttpServer::with_handler(move |req| {
+        let body = match req.path.as_str() {
+            "/api/v1/repos/acme/app/pulls?state=open&limit=50&page=1" => {
+                r#"[{"number":7,"title":"Seven","state":"open","head":{"ref":"feat/x","sha":"abc"},"base":{"ref":"main","sha":"tip"}}]"#
+            }
+            "/api/v1/repos/acme/app/commits/abc/status" => {
+                r#"{"statuses":[{"id":1,"status":"success","context":"Review triage","created_at":"2026-12-13T01:00:00Z"}]}"#
+            }
+            "/api/v1/repos/acme/app/pulls/7/reviews?limit=50&page=1" => r#"[{"id":1,"state":"COMMENT"}]"#,
+            "/api/v1/repos/acme/app/pulls/7/reviews/1/comments" => review_comments,
+            _ => return MockResponse::json(404, "{}"),
+        };
+        MockResponse::json(200, body)
+    })
+    .expect("server");
+    let adapter = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    );
+    (server, adapter)
+}
+
+#[test]
+fn a_conversation_is_unresolved_until_one_of_its_comments_names_a_resolver() {
+    // Setup
+    use egregore_factory_rules::ports::CodeForge as _;
+
+    let resolved = r#"{"id":1,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":5,"original_position":0,"resolver":{"login":"dev"}}"#;
+    let reply = r#"{"id":2,"created_at":"2026-12-13T03:00:00Z","path":"a.rs","position":5,"original_position":0,"resolver":null}"#;
+    let other_file = r#"{"id":3,"created_at":"2026-12-13T03:00:00Z","path":"b.rs","position":5,"original_position":0,"resolver":null}"#;
+    let other_line = r#"{"id":4,"created_at":"2026-12-13T03:00:00Z","path":"a.rs","position":6,"original_position":0,"resolver":null}"#;
+    let removed_line = r#"{"id":5,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":0,"original_position":5,"resolver":{"login":"dev"}}"#;
+    let other_removed_line = r#"{"id":6,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":0,"original_position":6,"resolver":null}"#;
+    let cases = [
+        (vec![], false),
+        (vec![reply], true),
+        (vec![resolved], false),
+        (vec![resolved, reply], false),
+        (vec![resolved, other_file], true),
+        (vec![resolved, other_line], true),
+        (vec![removed_line, other_removed_line], true),
+    ];
+
+    for (comments, expected) in cases {
+        let review_comments: &'static str = format!("[{}]", comments.join(",")).leak();
+        let (_server, forge) = forge_with_review_comments(review_comments);
+
+        // Execute
+        let open = forge.list_open_pull_requests().expect("open pull requests");
+
+        // Assert
+        assert_eq!(open[0].unresolved_threads, expected, "{review_comments}");
+    }
+}
+
+#[test]
+fn a_closed_dependency_blocks_an_issue_in_the_graph_but_is_not_an_open_blocker() {
+    // Setup
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let server = MockHttpServer::with_handler(|req| match req.path.as_str() {
+        "/api/v1/repos/acme/app/issues/7/dependencies?limit=50&page=1" => MockResponse::json(
+            200,
+            r#"[{"number":5,"title":"Five","state":"closed","created_at":"2026-12-13T00:00:00Z"},
+                {"number":6,"title":"Six","state":"open","created_at":"2026-12-13T00:00:00Z"}]"#,
+        ),
+        _ => MockResponse::json(404, "{}"),
+    })
+    .expect("server");
+    let forge = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    );
+
+    // Execute
+    let open = forge.open_blockers(7).expect("open blockers");
+    let all = forge.blocked_by(7).expect("blockers");
+
+    // Assert
+    assert_eq!(open, ["#6"]);
+    assert_eq!(all, ["#5", "#6"]);
+}
+
+#[test]
+fn an_open_dependency_after_a_full_page_of_closed_ones_still_blocks_the_issue() {
+    // Setup
+    let closed = r#"{"number":5,"title":"Five","state":"closed","created_at":"2026-12-13T00:00:00Z"}"#;
+    let closed_page = format!("[{}]", vec![closed; super::PAGE_SIZE].join(","));
+    let (_server, forge) = forge_with_one_pull_request(&[
+        ("/issues/7/dependencies?limit=50&page=1", &closed_page),
+        (
+            "/issues/7/dependencies?limit=50&page=2",
+            r#"[{"number":6,"title":"Six","state":"open","created_at":"2026-12-13T00:00:00Z"}]"#,
+        ),
+    ]);
+
+    // Execute
+    let open = forge.open_blockers(7).expect("open blockers");
+
+    // Assert
+    assert_eq!(open, ["#6"]);
+}
+
+#[test]
+fn a_comment_counts_from_the_submission_of_its_review_and_a_draft_is_left_out() {
+    // Setup
+    use egregore_factory_rules::ports::{CodeForge as _, WatchedTargets};
+
+    let comment = |id: u64| {
+        format!(
+            r#"[{{"id":{id},"body":"Note","created_at":"2026-12-13T10:00:00Z","user":{{"login":"dev"}},"path":"a.rs","position":5}}]"#
+        )
+    };
+    let submitted_at = crate::http::parse_rfc3339_epoch_secs("2026-12-13T10:20:00Z").expect("time");
+    let (_server, forge) = forge_with_one_pull_request(&[
+        ("/issues/7/comments?limit=50&page=1", "[]"),
+        (
+            "/pulls/7/reviews?limit=50&page=1",
+            r#"[{"id":1,"state":"COMMENT","submitted_at":"2026-12-13T10:00:00Z","updated_at":"2026-12-13T10:20:00Z"},
+                {"id":2,"state":"PENDING","submitted_at":"2026-12-13T10:00:00Z","updated_at":"2026-12-13T10:20:00Z"}]"#,
+        ),
+        ("/pulls/7/reviews/1/comments", &comment(11)),
+        ("/pulls/7/reviews/2/comments", &comment(12)),
+        ("/collaborators/dev/permission", r#"{"permission":"write"}"#),
+    ]);
+    let watched = WatchedTargets { pull_requests: vec![7], issues: vec![] };
+
+    // Execute
+    let before_submission = forge.list_comments_since(submitted_at - 60, &watched).expect("comments");
+    let after_submission = forge.list_comments_since(submitted_at + 60, &watched).expect("comments");
+
+    // Assert
+    let read: Vec<_> = before_submission.iter().map(|comment| (comment.id, comment.created_at_epoch_secs)).collect();
+    assert_eq!(read, [(11, submitted_at)]);
+    assert_eq!(after_submission, []);
+}
+
+#[test]
+fn a_draft_holds_no_unresolved_thread() {
+    // Setup
+    use egregore_factory_rules::ports::CodeForge as _;
+
+    let (_server, forge) = forge_with_one_pull_request(&[
+        (
+            "/commits/abc/status",
+            r#"{"statuses":[{"id":1,"status":"success","context":"Review triage","created_at":"2026-12-13T01:00:00Z"}]}"#,
+        ),
+        ("/pulls/7/reviews?limit=50&page=1", r#"[{"id":1,"state":"PENDING"}]"#),
+        ("/pulls/7/reviews/1/comments", r#"[{"id":1,"created_at":"2026-12-13T02:00:00Z","path":"a.rs","position":5}]"#),
+    ]);
+
+    // Execute
+    let open = forge.list_open_pull_requests().expect("open pull requests");
+
+    // Assert
+    assert!(!open[0].unresolved_threads);
+}
+
+#[test]
+fn a_commit_without_statuses_has_no_triage_verdict() {
+    // Setup
+    use egregore_factory_rules::ports::CodeForge as _;
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let server =
+        MockHttpServer::with_handler(|_| MockResponse::json(200, r#"{"state":"","statuses":null}"#)).expect("server");
+    let forge = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    );
+
+    // Execute
+    let status = forge.commit_status("abc", "Review triage").expect("status");
+
+    // Assert
+    assert_eq!(status, None);
+}
+
+#[test]
+fn a_review_with_a_full_page_of_comments_is_read_once() {
+    // Setup
+    use egregore_factory_rules::ports::{CodeForge as _, WatchedTargets};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let comment = r#"{"id":1,"body":"Note","created_at":"2026-12-13T02:00:00Z","user":{"login":"dev"},"path":"a.rs","position":5}"#;
+    let full_page = format!("[{}]", vec![comment; super::PAGE_SIZE].join(","));
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1" => MockResponse::json(200, "[]"),
+        "/api/v1/repos/acme/app/pulls/7/reviews?limit=50&page=1" => {
+            MockResponse::json(200, r#"[{"id":1,"state":"COMMENT"}]"#)
+        }
+        "/api/v1/repos/acme/app/pulls/7/reviews/1/comments" => MockResponse::json(200, full_page.clone()),
+        "/api/v1/repos/acme/app/collaborators/dev/permission" => MockResponse::json(200, r#"{"permission":"write"}"#),
+        _ => MockResponse::json(404, "{}"),
+    })
+    .expect("server");
+    let forge = ForgejoAdapter::new(
+        egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v1", server.base_url()),
+        "token",
+    );
+
+    // Execute
+    let comments =
+        forge.list_comments_since(0, &WatchedTargets { pull_requests: vec![7], issues: vec![] }).expect("comments");
+
+    // Assert
+    assert_eq!(comments.len(), super::PAGE_SIZE);
 }
