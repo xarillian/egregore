@@ -250,7 +250,6 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .function("setFloatClearance", |_| Ok(HostValue::Null))
         .function("pages", move |_| Ok(to_host(&pages)))
         .function("daemon", move |_| Ok(to_host(&daemon)))
-        .function("work", |_| Ok(to_host(&json!({ "running": false, "error": null, "issues": [] }))))
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
         .function("configRevision", |_| Ok(to_host(&json!(1))))
         .function("configPlaces", |_| Ok(to_host(&json!({ "places": default_places(), "error": null }))))
