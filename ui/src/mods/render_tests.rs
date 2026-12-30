@@ -1438,7 +1438,7 @@ fn the_undo_bar_names_each_held_answer_and_offers_to_send_again_the_one_not_appl
         assert!(tree.contains(label), "no {label}: {tree}");
     }
     assert!(!tree.contains("Good news"), "a reaction other than dismiss has no bar: {tree}");
-    for (button, bars) in [("\"Undo\"", 6), ("\"Send again\"", 2), ("\"Discard\"", 2)] {
+    for (button, bars) in [("\"Undo\"", 7), ("\"Send again\"", 2), ("\"Discard\"", 2)] {
         assert_eq!(tree.matches(button).count(), bars, "{button}: {tree}");
     }
 }
@@ -1577,7 +1577,7 @@ fn the_undo_bar_names_each_change_of_the_daemon(cx: &mut TestAppContext) {
 
         // Assert
         assert!(tree.contains(&format!("\"{text}\"")), "no {text}: {tree}");
-        assert_eq!(tree.matches("\"Undo\"").count(), 7, "one more than the held answers have: {tree}");
+        assert_eq!(tree.matches("\"Undo\"").count(), 8, "one more than the held answers have: {tree}");
     }
 }
 
