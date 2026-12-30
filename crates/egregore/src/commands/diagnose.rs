@@ -1,7 +1,9 @@
 //! `egregore diagnose`: checks configuration, credentials, secret scanner, merge rule, and local models.
 
 use std::env;
+use std::fs::{self, DirBuilder};
 use std::io::{self, Write as _};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -10,22 +12,28 @@ use clap::Args;
 use egregore_factory_forge::github::GitHubAppTokenProvider;
 use egregore_factory_rules::app_permissions::AppGrant;
 use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig, TrackerKind};
+use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
-use egregore_factory_rules::environment::AgentsConfig;
-use egregore_factory_rules::error::Result;
+use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig, RoleEnvironment};
+use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
-    AgentIdentityCheck, AgentLimits, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
-    check_agent_identity, check_agent_limits, check_app_permissions, check_compose_networks, check_decision_models,
-    check_git_version, check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata,
-    check_templates, check_worktree_stacks, run_doctor,
+    AgentIdentityCheck, AgentLimits, AgyHooks, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
+    check_agent_identity, check_agent_limits, check_agy_hooks, check_app_permissions, check_compose_networks,
+    check_decision_models, check_git_version, check_github_token, check_issue_statuses, check_secret_scanner,
+    check_secrets, check_strata, check_templates, check_worktree_stacks, run_doctor,
 };
 use egregore_factory_workflows::merge_rule::StatusPoster;
+use egregore_harness_adapters::loaded_hooks::{AntigravityHooks, HookListing};
+use egregore_harness_core::environment::Compaction;
+use egregore_harness_env::environment::Machine;
 use egregore_harness_env::secret_guard::BetterleaksScanner;
+use egregore_swarm_core::launch::to_environment_spec;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe, runs_inside};
+use egregore_swarm_runtime::agy_hooks::{agy_is_installed, agy_listing, agy_version};
 use egregore_swarm_runtime::docker::compose_projects;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
@@ -95,6 +103,7 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     let git = git_version();
     findings.push(check_git_version(git.as_deref().map_err(String::as_str)));
     findings.push(diagnose_agent_limits(machine_cfg));
+    findings.push(diagnose_agy_hooks());
     findings.extend(diagnose_compose(&args.repo_path));
     if let Some(cfg) = project_config.as_ref() {
         findings.extend(diagnose_templates(&args.repo_path, cfg));
@@ -208,6 +217,41 @@ fn diagnose_agent_limits(machine: Option<&DaemonConfig>) -> DoctorFinding {
         Limits::Unavailable(reason) => check_agent_limits(AgentLimits::Unavailable(&reason)),
         Limits::Unsupported => check_agent_limits(AgentLimits::MacOs),
     }
+}
+
+/// Asks the installed `agy` which hooks it loads when it starts as an implementation agent does.
+fn diagnose_agy_hooks() -> DoctorFinding {
+    if !agy_is_installed() {
+        return check_agy_hooks(None, AgyHooks::NotInstalled);
+    }
+    let version = agy_version();
+    let listing = list_agy_hooks().unwrap_or_else(|err| HookListing::NotLoaded(err.into_reason()));
+    let hooks = match &listing {
+        HookListing::Loaded => AgyHooks::Loaded,
+        HookListing::NotLoaded(reason) => AgyHooks::NotLoaded(reason),
+        HookListing::Refused(error) => AgyHooks::Refused(error),
+    };
+    check_agy_hooks(version.as_deref(), hooks)
+}
+
+/// Builds the environment in a temporary directory, since a sandbox mounts the state directory read-only.
+fn list_agy_hooks() -> Result<HookListing> {
+    let home = env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .ok_or_else(|| Error::Config("HOME is not set for agent environments".to_owned()))?;
+    let dir = env::temp_dir().join(format!("egregore-agy-hooks-{}", std::process::id()));
+    DirBuilder::new().mode(0o700).create(&dir)?;
+    let agent = AgentEnvironment {
+        role: Role::Implementation,
+        repo: None,
+        repo_root: None,
+        declared: RoleEnvironment::default(),
+    };
+    let spec = to_environment_spec(&agent.to_environment_bundle(), Compaction::AtModelWindow);
+    let listing =
+        AntigravityHooks::prepare(&spec, &Machine::new(Path::new(&home), &dir)).map(|hooks| agy_listing(&hooks));
+    fs::remove_dir_all(&dir)?;
+    listing
 }
 
 fn diagnose_compose(repo_path: &Path) -> Vec<DoctorFinding> {
