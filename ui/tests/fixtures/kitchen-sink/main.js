@@ -139,7 +139,7 @@ import {
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages, setPageCount,
   setFloatClearance, Terminal, waitingAnswers, workForOperator, reply, answer, react, removeReaction, remind, removeReminder,
-  reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, queryMetrics,
+  reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, messageArchon, dismissMail, queryMetrics,
   configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts, apiVersion,
 } from "egregore";
 
@@ -447,6 +447,7 @@ export default class KitchenSink extends View {
     void apiVersion();
     void prompts();
     void daemon();
+    void archons();
     void inbox();
     void thread("thr-1");
     void waitingAnswers();
@@ -517,6 +518,9 @@ export default class KitchenSink extends View {
       await removeWorkReaction("issue:acme/app#4", "pin");
       await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
       await setDaemon("paused");
+      await wakeArchon("triage");
+      await messageArchon("triage", "Look at #7");
+      await dismissMail("triage", "item-1");
       await queryMetrics("select count(*) from tokens where day >= :since", { since: "2026-12-22" });
       await localStorage.flush();
       this.events.push("async-done");

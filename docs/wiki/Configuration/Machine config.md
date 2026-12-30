@@ -55,7 +55,7 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 
 ## Archons in files of their own
 
-An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, with the keys of `[archons.<name>]` at the top level. A project can define archons in `.agents/archons/`. `[projects."<owner>/<repo>".archons.<name>]` approves what such a file may ask for beyond the project. See [[Archons#Where an archon is defined]] and [[Archons#What a project's archon may reach]].
+An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, with the keys of `[archons.<name>]` at the top level. A project can define archons in `.agents/archons/`. `[projects."<owner>/<repo>".archons.<name>]` approves what such a file may ask for beyond the project. See [[Archons#Where an archon is defined]] and [[Archons#What a project's archon may reach]]. [[Desktop window#The Archons page]] edits these files and writes the approvals.
 
 ## Keeping the computer awake
 
@@ -69,6 +69,7 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 |---|---|---|---|
 | `aeon` | table |  | Turns the aeon on and sets its effort and watch interval. |
 | `aeon.effort` | string | `""` | Reasoning effort the aeon runs at. An `aeon` role pool entry takes no effort of its own. |
+| `aeon.instructions` | string | `""` | Text that egregore adds to the end of the prompt that starts the aeon. A running aeon reads a change at its next start. |
 | `aeon.watch_minutes` | integer | `15` | Minutes between the daemon's watch prompts to the aeon. |
 | `agents` | table of tables |  | Paths and servers on this machine that each role receives in every project, under the manifest's tables. |
 | `agents.<name>.antigravity` | table |  | Settings and hooks only Antigravity reads. |

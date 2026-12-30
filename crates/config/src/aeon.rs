@@ -35,6 +35,10 @@ pub struct AeonConfig {
     /// Minutes between the daemon's watch prompts to the aeon.
     #[serde(default = "default_watch_minutes")]
     pub watch_minutes: u64,
+    /// Text that egregore adds to the end of the prompt that starts the aeon. A running aeon reads a change at its next
+    /// start.
+    #[serde(default)]
+    pub instructions: String,
 }
 
 /// Terminal interface presentation settings under `[interface]` in `~/.config/egregore/config.toml`.
@@ -72,7 +76,7 @@ pub enum InterfaceMode {
 
 impl Default for AeonConfig {
     fn default() -> Self {
-        Self { effort: String::new(), watch_minutes: DEFAULT_WATCH_MINUTES }
+        Self { effort: String::new(), watch_minutes: DEFAULT_WATCH_MINUTES, instructions: String::new() }
     }
 }
 
@@ -213,6 +217,18 @@ mod tests {
         let labels: Vec<String> = chain.iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
         assert_eq!(labels, ["antigravity/gemini-pro-orchestrator-neon", "claude/fable", "claude/opus"]);
         assert!(chain.iter().all(|c| c.mode.is_none()));
+    }
+
+    #[test]
+    fn the_aeon_has_no_instructions_until_the_config_sets_them() {
+        // Setup
+        let inputs = ["", "instructions = \"Be brief.\""];
+
+        // Execute
+        let instructions = inputs.map(|input| toml::from_str::<AeonConfig>(input).expect("aeon table").instructions);
+
+        // Assert
+        assert_eq!(instructions, ["", "Be brief."]);
     }
 
     #[test]

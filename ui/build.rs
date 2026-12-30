@@ -11,15 +11,31 @@ use std::path::Path;
 
 /// The files of one mod that another mod uses too, as source, target, and files. A mod can only import from its own
 /// folder.
-const SHARED_FILES: [(&str, &str, &[&str]); 4] = [
+const SHARED_FILES: [(&str, &str, &[&str]); 5] = [
     ("inbox", "item", THREAD_FILES),
     ("inbox", "home", THREAD_FILES),
     ("item", "home", &["drawing.js", "work.js"]),
     ("sheet-pane", "home", &["banner.js"]),
+    ("config", "archons", CONFIG_FILES),
 ];
 
 /// The files that draw and answer a thread of the Inbox.
 const THREAD_FILES: &[&str] = &["answering.js", "item.js", "items.js", "mentions.js", "picker.js"];
+
+/// The files of the Config page that read, draw, and save its settings. The Archons page draws its icons from the Config
+/// page's folder.
+const CONFIG_FILES: &[&str] = &[
+    "controls.js",
+    "fields.js",
+    "library.js",
+    "models.js",
+    "page.js",
+    "prompts.js",
+    "savebar.js",
+    "settings.js",
+    "shipped.js",
+    "values.js",
+];
 
 fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();

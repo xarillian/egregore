@@ -13,6 +13,7 @@ use crate::archon_files::{archon_paths, archons_dir};
 use crate::config::ProjectConfig;
 use crate::error::{Error, Result};
 use crate::places::{LISTS, Listing, MachineFiles, Place, Texts, listed_projects, places};
+use crate::project_archons::PROJECT_ARCHONS_DIR;
 use crate::resolved::{ResolvedConfig, main_checkout};
 use crate::rules::RuleKind;
 
@@ -104,7 +105,9 @@ fn archon_files(machine_path: &Path) -> Vec<PathBuf> {
 fn place_files(machine: &MachineFiles, places: &[Place]) -> Vec<PathBuf> {
     let text = Texts::default().read(&machine.config).ok().flatten().unwrap_or_default();
     let of_project = |root: PathBuf| {
-        let folders = RuleKind::ALL.map(|kind| root.join(kind.dir()).join(ANY));
+        let archons = [Path::new(PROJECT_ARCHONS_DIR)];
+        let folders = RuleKind::ALL.iter().map(|kind| Path::new(kind.dir())).chain(archons);
+        let folders = folders.map(|folder| root.join(folder).join(ANY)).collect::<Vec<_>>();
         let lists = LISTS.map(|list| root.join(list));
         [ProjectConfig::manifest_path(&root)].into_iter().chain(folders).chain(lists).collect::<Vec<_>>()
     };
@@ -112,7 +115,11 @@ fn place_files(machine: &MachineFiles, places: &[Place]) -> Vec<PathBuf> {
     let templates = places.iter().flat_map(|place| &place.templates).map(|template| template.path.clone());
     let projects = listed_projects(&text).into_iter().flat_map(|(_, root)| of_project(root));
     let archons = archon_files(&machine.config);
-    [machine.config.clone()].into_iter().chain(archons).chain(projects).chain(documents).chain(templates).collect()
+    let prompts = places.iter().flat_map(|place| &place.archons).map(|archon| archon.prompt.path.clone());
+    // An archon can name any path, and one that cannot be watched must not keep the places from being read.
+    let prompts = prompts.filter(|prompt| directories(prompt).iter().all(|dir| fs::read_dir(dir).is_ok()));
+    let of_machine = [machine.config.clone()].into_iter().chain(archons);
+    of_machine.chain(projects).chain(documents).chain(templates).chain(prompts).collect()
 }
 
 /// What a subscriber gets, and the files it comes from.

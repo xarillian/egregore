@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item};
 
+use crate::archon_checks::CheckedArchons;
 use crate::archon_files::{ArchonFiles, MachineText};
 use crate::config::{
     ForgeKind, IssueThresholds, LintThresholds, ManifestDefaults, ProjectConfig, ReviewThresholds, ThresholdResult,
@@ -20,10 +21,16 @@ use crate::error::{Error, Result};
 use crate::library::{LibraryEntry, Shelf, user_servers};
 use crate::migration::ConfigFile;
 use crate::pickup::MISSING_PICKUP;
+use crate::project_archons::PROJECT_ARCHONS_DIR;
 use crate::roles::Role;
 use crate::rules::{RULE_EXTENSION, RuleKind, RuleText};
 use crate::schema::{Field, Source, checkout_fields, fields, layered_fields, leaves};
 use crate::templates::{FoundTemplate, TEMPLATES, Template, TemplateScope, TemplateSource};
+
+mod archons;
+
+pub(crate) use archons::machine_prompts;
+pub use archons::{ArchonPrompt, PlacedArchon};
 
 /// The files that hold instructions for agents, in any folder of a repository.
 pub(crate) const DOCUMENTS: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
@@ -73,6 +80,35 @@ impl Texts {
     /// has no draft.
     pub(crate) fn drafted(&self, path: &Path) -> Option<Option<&str>> {
         self.drafted.get(path).map(Option::as_deref)
+    }
+
+    /// Returns where `path` leads, as [`fs::canonicalize`] does. A file that is only drafted, or a folder that only drafts
+    /// need, leads to its place in the nearest folder that is there.
+    pub(crate) fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        if self.drafted(path) == Some(None) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let missing = match fs::canonicalize(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound && self.will_hold(path) => err,
+            on_disk => return on_disk,
+        };
+        // A link that leads nowhere is there, although nothing can be read through it.
+        if path.is_symlink() {
+            return Err(missing);
+        }
+        match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) => Ok(self.canonicalize(folder)?.join(name)),
+            _ => Err(missing),
+        }
+    }
+
+    /// Returns whether a drafted file is at `path` or below it.
+    fn will_hold(&self, path: &Path) -> bool {
+        self.drafted.iter().any(|(drafted, text)| text.is_some() && drafted.starts_with(path))
+    }
+
+    pub(crate) fn drafted_paths(&self) -> impl Iterator<Item = &Path> {
+        self.drafted.keys().map(PathBuf::as_path)
     }
 
     /// Adds the drafted files right in `dir` to `files`, and takes out the ones that are to go.
@@ -188,6 +224,8 @@ pub struct Place {
     pub commands: Vec<LibraryEntry>,
     /// Names of the MCP servers in the operator's own Claude Code setup.
     pub servers: Vec<String>,
+    /// The archons that the place defines, by name.
+    pub archons: Vec<PlacedArchon>,
 }
 
 /// Returns the machine config, then each project that it lists, in the order of the file.
@@ -200,12 +238,17 @@ pub struct Place {
 /// Returns [`Error::Config`] when the machine config is there and cannot be read.
 pub fn places(machine: &MachineFiles, texts: &Texts, listing: Listing<'_>) -> Result<Vec<Place>> {
     let text = texts.read(&machine.config)?.unwrap_or_default();
-    let mut found = vec![machine_place(machine, &text, texts, listing)];
+    let checked = CheckedArchons::read_with(&machine.config, &text, texts);
+    let of_machine = archons::of_machine(machine, &text, texts, &checked);
+    let mut found = vec![Place { archons: of_machine, ..machine_place(machine, &text, texts, listing) }];
     for (repo, root) in listed_projects(&text) {
+        let archons = archons::of_project(&repo, &root, texts, &checked);
+        let unlisted = archons::folder_error(&root.join(PROJECT_ARCHONS_DIR), &checked);
         let path = ProjectConfig::manifest_path(&root);
         let unread = Place { project: Some(repo.clone()), root: Some(root.clone()), path, ..Place::default() };
         let place = project_place(machine, &text, repo, root, texts, listing);
-        found.push(place.unwrap_or_else(|err| Place { error: Some(err.into_reason()), ..unread }));
+        let place = place.unwrap_or_else(|err| Place { error: Some(err.into_reason()), ..unread });
+        found.push(Place { archons, error: place.error.clone().or(unlisted), ..place });
     }
     leave_documents_to_the_nearest_project(&mut found);
     Ok(found)
@@ -240,7 +283,7 @@ pub(crate) fn listed_projects(text: &str) -> Vec<(String, PathBuf)> {
 
 fn machine_place(machine: &MachineFiles, text: &str, texts: &Texts, listing: Listing<'_>) -> Place {
     let written = fields(ConfigFile::Machine, text).unwrap_or_else(|_| Vec::new());
-    let loaded = ArchonFiles::beside(&machine.config).and_then(|archons| {
+    let loaded = ArchonFiles::beside_with(&machine.config, texts).and_then(|archons| {
         let beside = MachineText { text, archons: &archons };
         beside.parse()?;
         layered_fields("", Some(beside))
@@ -291,7 +334,7 @@ fn project_place(
     let path = ProjectConfig::manifest_path(&root);
     let text = texts.read(&path)?.unwrap_or_default();
     // A machine config that does not load has no defaults to give. Its own place says why.
-    let archons = ArchonFiles::beside(&machine.config).ok();
+    let archons = ArchonFiles::beside_with(&machine.config, texts).ok();
     let beside = archons.as_ref().map(|archons| MachineText { text: machine_text, archons });
     let config = beside.and_then(|beside| beside.parse().ok());
     let layer = beside.filter(|_| config.is_some());
