@@ -4,7 +4,7 @@ use std::path::Path;
 
 use egregore_factory_rules::config::{IssueResult, ProjectConfig, ThresholdResult};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
-use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
     ClassificationRequest, ClassifierBackend, IssueAnswer, IssueId, IssueReadiness, IssueReadinessState, IssueTracker,
     RepoId, SentBackBy, TrackerIssue, TriageVerdict, TriageVerdictRecord,
@@ -31,7 +31,7 @@ pub struct TriagedProject<'a> {
 ///
 /// # Errors
 ///
-/// Returns what [`run_issue_triage`] returns, or [`Error::Io`] if the log line cannot be written.
+/// Returns what [`run_issue_triage`] returns, or [`Error::Io`](egregore_factory_rules::error::Error::Io) if the log line cannot be written.
 pub fn run_logged_issue_triage(
     log: &dyn DaemonLog,
     tracker: &dyn IssueTracker,
@@ -52,15 +52,15 @@ pub fn run_logged_issue_triage(
     Ok(outcome)
 }
 
-/// Evaluates `issue_id` against fixed rules and `.agents/classifiers/issues/*.yml`.
+/// Evaluates `issue_id` against fixed rules and `.agents/classifiers/issues/*.yml`. An issue outside the triage stage is
+/// not judged, and nothing is written about it.
 ///
 /// Updates issue readiness state via `tracker`. With `stores`, records the verdict, and asks the operator on the board
 /// where a rule's thresholds say so.
 ///
 /// # Errors
 ///
-/// Returns an error if classifiers, tracker queries, or classifier backends fail, or
-/// [`Error::Validation`] when the tracker reports the issue outside the triage stage. Nothing is written then.
+/// Returns an error if classifiers, tracker calls, classifier backends, or `stores` fail.
 pub fn run_issue_triage(
     tracker: &dyn IssueTracker,
     classifier: Option<&dyn ClassifierBackend>,
@@ -82,20 +82,39 @@ pub(crate) struct Judgement {
     held_classifiers: Vec<String>,
 }
 
+impl Judgement {
+    /// Returns a `ruling` that no classifier took part in.
+    const fn without_classifiers(issue: TrackerIssue, ruling: Ruling, reasons: Vec<String>) -> Self {
+        Self { issue, ruling, reasons, held_classifiers: Vec::new() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ruling {
     Judged(IssueResult),
     /// An earlier triage asked the operator about the same text, on this board thread, and has no answer.
     AlreadyAsked(String),
+    /// The tracker reports the issue outside the triage stage, as this describes.
+    OutsideTriageStage(String),
+}
+
+impl Ruling {
+    /// Returns the ruling that keeps triage from judging `issue`, or `None` when it is in the triage stage.
+    fn outside_triage_stage(issue: &TrackerIssue) -> Option<Self> {
+        match &issue.readiness_state {
+            IssueReadinessState::ReadyForTriage => None,
+            IssueReadinessState::OutsideTriageStage(description) => Some(Self::OutsideTriageStage(description.clone())),
+        }
+    }
 }
 
 /// Judges `issue_id` against fixed rules and `.agents/classifiers/issues/*.yml` without marking it. The operator's answer
-/// about the same text replaces the classifiers.
+/// about the same text replaces the classifiers. An issue that is outside the triage stage, or that leaves it while the
+/// classifiers judge it, gets no verdict.
 ///
 /// # Errors
 ///
-/// Returns what [`run_issue_triage`] returns. The tracker hears only that an issue outside the triage stage was not
-/// judged.
+/// Returns what [`run_issue_triage`] returns.
 pub(crate) fn judge_issue(
     tracker: &dyn IssueTracker,
     classifier: Option<&dyn ClassifierBackend>,
@@ -105,33 +124,33 @@ pub(crate) fn judge_issue(
     stores: Option<TriageStores<'_>>,
 ) -> Result<Judgement> {
     let issue = tracker.get_issue(issue_id)?;
-    if let IssueReadinessState::OutsideTriageStage(description) = &issue.readiness_state {
-        tracker.comment_on_issue(
-            issue_id,
-            &format!("Issue triage did not judge this issue because it {description}. Its status was left as it is."),
-        )?;
-        return Err(Error::Validation(format!(
-            "{issue_id} {description}; triage only judges an issue in the triage stage, so it was not judged and its status was left as it is"
-        )));
-    }
-
     if let Some((ruling, reasons)) = settled_ruling(repo, &issue, stores)? {
-        return Ok(Judgement { issue, ruling, reasons, held_classifiers: Vec::new() });
+        return Ok(Judgement::without_classifiers(issue, ruling, reasons));
     }
-    let refusals = classifier.map(|backend| ask_classifiers(backend, &issue, project)).transpose()?.unwrap_or_default();
+    let Some(backend) = classifier else {
+        return Ok(Judgement::without_classifiers(issue, Ruling::Judged(IssueResult::Pass), Vec::new()));
+    };
+    let refusals = ask_classifiers(backend, &issue, project)?;
+    // Read the stage again, since the maintainer can move the issue while the decision model answers.
+    if let Some(outside) = Ruling::outside_triage_stage(&tracker.get_issue(issue_id)?) {
+        return Ok(Judgement::without_classifiers(issue, outside, Vec::new()));
+    }
     let ruling = Ruling::Judged(IssueResult::strictest(refusals.iter().map(|refusal| refusal.result)));
     let (held_classifiers, reasons) =
         refusals.into_iter().map(|IssueRefusal { classifier, reason, .. }| (classifier, reason)).unzip();
     Ok(Judgement { issue, ruling, reasons, held_classifiers })
 }
 
-/// Returns the ruling that the fixed rules or the operator's answer give with its reasons, or `None` when the
-/// classifiers decide.
+/// Returns the ruling that the issue's stage, the fixed rules, or the operator's answer give with its reasons, or `None`
+/// when the classifiers decide.
 fn settled_ruling(
     repo: &RepoId,
     issue: &TrackerIssue,
     stores: Option<TriageStores<'_>>,
 ) -> Result<Option<(Ruling, Vec<String>)>> {
+    if let Some(outside) = Ruling::outside_triage_stage(issue) {
+        return Ok(Some((outside, Vec::new())));
+    }
     let reasons = check_issue(issue);
     if !reasons.is_empty() {
         return Ok(Some((Ruling::Judged(IssueResult::Fail), reasons)));
@@ -170,6 +189,8 @@ fn ask_classifiers(
 
 /// Marks the judged issue ready, sends it back on `tracker`, or asks the operator about it, and records a final verdict.
 ///
+/// Writes nothing about an issue outside the triage stage.
+///
 /// An issue is sent back instead of asked about where nothing would act on an answer: without `stores`, as in CI, and
 /// on a tracker whose issues the daemon does not triage at pickup.
 ///
@@ -187,6 +208,9 @@ pub(crate) fn publish_judgement(
     let mut reasons = reasons.clone();
     let result = match ruling {
         Ruling::AlreadyAsked(thread) => return Ok(IssueTriageOutcome::Asked { thread: thread.clone(), reasons }),
+        Ruling::OutsideTriageStage(description) => {
+            return Ok(IssueTriageOutcome::OutsideTriageStage(description.clone()));
+        }
         Ruling::Judged(result) => *result,
     };
     if let Some(stores) = stores {

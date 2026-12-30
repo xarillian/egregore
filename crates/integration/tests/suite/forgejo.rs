@@ -11,7 +11,7 @@ use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::labels::{LabelNames, Priority};
 use egregore_factory_rules::ports::{
-    CodeForge, HeadGuarded, IssueId, IssueTracker, RepoId, SnagInput, SnagKind, StageStore,
+    CodeForge, HeadGuarded, IssueId, IssueReadinessState, IssueTracker, RepoId, SnagInput, SnagKind, StageStore,
 };
 use egregore_factory_rules::templates::SNAG;
 use egregore_factory_workflows::snags::{SnagDestination, report_snag};
@@ -58,6 +58,27 @@ fn an_issue_queues_at_triage_then_reads_as_in_progress_once_claimed() {
             == Some(serde_json::json!(["servitor"]))
     });
     assert!(assigned, "claiming assigns the servitor: {requests:?}");
+}
+
+#[test]
+fn a_closed_issue_without_a_recorded_stage_is_outside_the_triage_stage() {
+    // Setup
+    let server = MockServer::start(|req| match req.path.as_str() {
+        "/api/v1/repos/acme/app/issues/7" => (200, ISSUE.to_owned()),
+        "/api/v1/repos/acme/app/issues/8" => (200, ISSUE.replace(r#""state":"open""#, r#""state":"closed""#)),
+        _ => (200, "[]".to_owned()),
+    })
+    .expect("mock forgejo");
+    let tracker = tracker(&server).expect("tracker");
+
+    // Execute
+    let open = tracker.get_issue(&IssueId::Forgejo(7)).expect("open issue");
+    let closed = tracker.get_issue(&IssueId::Forgejo(8)).expect("closed issue");
+
+    // Assert
+    assert_eq!(open.readiness_state, IssueReadinessState::ReadyForTriage);
+    let outside = "is in the `closed` stage, not the triage stage".to_owned();
+    assert_eq!(closed.readiness_state, IssueReadinessState::OutsideTriageStage(outside));
 }
 
 #[test]
