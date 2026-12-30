@@ -178,4 +178,37 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn only_a_verdict_and_a_revision_name_an_attachment_and_a_reaction_and_a_reminder_have_no_text() {
+        // Setup
+        let thread_id = ThreadId::parse("thr-1").expect("thread id");
+        let attachment_id = AttachmentId::parse("att-1").expect("attachment id");
+        let actions = [
+            HeldAction::Reply { thread_id: thread_id.clone(), parent_message_id: None, body: "Yes".to_owned() },
+            HeldAction::Verdict {
+                attachment_id: attachment_id.clone(),
+                verdict: VerdictKind::Refuse,
+                choice: None,
+                note: "Too broad".to_owned(),
+            },
+            HeldAction::Revision {
+                attachment_id: attachment_id.clone(),
+                body: "# Spec".to_owned(),
+                note: "Shorter".to_owned(),
+            },
+            HeldAction::Reaction { target: ReactionTarget::Thread(thread_id.clone()), reaction: ReactionKind::Pin },
+            HeldAction::Reminder { thread_id, when: RemindWhen::InAnHour },
+        ];
+
+        // Execute
+        let described = actions.each_ref().map(|action| (action.attachment_id(), action.text()));
+
+        // Assert
+        let attachment = Some(&attachment_id);
+        assert_eq!(
+            described,
+            [(None, "Yes"), (attachment, "Too broad"), (attachment, "# Spec"), (None, ""), (None, "")]
+        );
+    }
 }
