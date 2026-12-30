@@ -435,7 +435,7 @@ mod tests {
     use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::world::testing::{
-        branch_fingerprint, ci_verdict, empty_project, fingerprint_factory_work, passed_pr,
+        branch_fingerprint, ci_verdict, empty_project, fingerprint_factory_work, passed_pr, queued_issue,
     };
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec,
@@ -443,7 +443,6 @@ mod tests {
     };
     use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
     use crate::fingerprint::Fingerprint;
-    use crate::labels::Priority;
     use crate::ports::{
         Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeldMessage, IssueId, OpenPullRequest,
         RepoId, TerminalActivity, TerminalInfo, WatchedTargets,
@@ -517,19 +516,8 @@ mod tests {
 
     fn linear_issue(identifier: &str, branch: &str) -> QueuedIssue {
         QueuedIssue {
-            repo: repo(),
-            issue_id: IssueId::Linear(identifier.to_owned()),
-            stage: Stage::InProgress,
-            title: "Linear work".to_owned(),
-            priority: Priority::Unset,
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: Some(branch.to_owned()),
-            open_blockers: Vec::new(),
-            stage_actor: None,
-            previous_stage: None,
-            label_actors: Vec::new(),
+            ..queued_issue(repo(), IssueId::Linear(identifier.to_owned()), Stage::InProgress)
         }
     }
 
