@@ -418,6 +418,8 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "answer",
         "react",
         "removeReaction",
+        "remind",
+        "removeReminder",
         "reactToWork",
         "removeWorkReaction",
         "undo",

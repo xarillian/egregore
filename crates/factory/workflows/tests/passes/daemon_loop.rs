@@ -10,7 +10,9 @@ use egregore_factory_rules::daemon::effect::{CONTINUE_MESSAGE, STOP_REQUEST_MESS
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
-use egregore_factory_rules::ports::{Checkout, HarnessLauncher as _, LedgerStore, Stage};
+use egregore_factory_rules::ports::{
+    AnswerFrom, BlockingRequest, Checkout, HarnessLauncher as _, LedgerStore, OpenRequest, RequestKind, Stage,
+};
 use egregore_factory_workflows::daemon::{
     ControllerOptions, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
 };
@@ -429,6 +431,57 @@ fn a_forge_that_fails_while_paused_is_one_fault_and_the_next_observation_still_r
     assert_eq!(factory.log.with("HTTP 502").len(), 1, "{:?}", factory.log.with(""));
     let changes = factory.changes()?;
     assert!(changes.contains(&"PR 7 state open".to_owned()), "{changes:?}");
+    Ok(())
+}
+
+/// Returns the question of `agent`, which the aeon has put before the operator.
+fn question_with_operator(agent: &str) -> OpenRequest {
+    let mut asked = question(agent, 1_000);
+    if let RequestKind::Question(question) = &mut asked.kind {
+        question.with = AnswerFrom::Operator;
+    }
+    asked
+}
+
+fn recorded_blocking(factory: &Factory) -> TestResult<Vec<Vec<BlockingRequest>>> {
+    Ok(factory.specs.blocking.lock().map_err(|err| err.to_string())?.clone())
+}
+
+#[test]
+fn a_pass_and_an_observation_while_paused_tell_the_board_which_requests_hold_work() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    let agents = implementing(&factory, &[42])?;
+    factory.herdr.turn(&agents[0], "idle");
+    factory.specs.set_open_requests(vec![question_with_operator(&agents[0])])?;
+    let before = recorded_blocking(&factory)?.len();
+
+    // Execute
+    factory.pass(1_060)?;
+    driven(&factory, |controller| controller.stand_by())?;
+
+    // Assert
+    let recorded = recorded_blocking(&factory)?.split_off(before);
+    let asked = [BlockingRequest::Question("q-1".to_owned())];
+    assert_eq!(recorded, [asked.clone(), asked]);
+    Ok(())
+}
+
+#[test]
+fn a_pass_that_could_not_read_a_project_tells_the_board_nothing() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.forge.fail_with(Some("HTTP 502"));
+
+    // Execute
+    driven(&factory, |controller| {
+        controller.stand_by();
+        factory.app.forge.fail_with(None);
+        controller.stand_by();
+    })?;
+
+    // Assert
+    assert_eq!(recorded_blocking(&factory)?, [Vec::new()]);
     Ok(())
 }
 

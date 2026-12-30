@@ -7,7 +7,7 @@ import { knownIssues } from "./item.js";
 import { holdAnswers, issuePages, openAttachments, pagesFor, subjectOf } from "./items.js";
 
 const PAUSE = 500;
-const LISTED_WITHIN = 3000;
+export const LISTED_WITHIN = 3000;
 
 export const minuteOf = (time) => Math.floor(time / 60_000);
 export const zoomed = (size) => size / (settings().zoom || 1);
@@ -31,7 +31,10 @@ export class AnsweringPage {
   // The operator worked with a thread.
   opened(_listed) {}
 
-  // The board took a reply, a reaction, or a dismissal. `kind` is an `EngagementKind`.
+  // The operator undid what the daemon held as `row`.
+  undone(_row) {}
+
+  // The board took a reply, a reaction, a dismissal, or a reminder. `kind` is an `EngagementKind`.
   did(_thread, _kind) {}
 
   // Puts a thread on screen before its reply field takes the keyboard.
@@ -173,23 +176,24 @@ export class AnsweringPage {
   }
 
   dismiss({ id }, cx) {
-    this.dismissBy(id, () => react({ thread: id }, "dismiss"), cx, () => this.did(id, "thread_dismissed"));
+    this.takeOut(id, () => react({ thread: id }, "dismiss"), "Could not dismiss", cx, () => this.did(id, "thread_dismissed"));
   }
 
-  // Dismisses an item once, however often it is pressed. `send` asks the daemon for it.
-  dismissBy(id, send, cx, done = () => {}) {
+  // Sends a change that takes an item out of the list, once however often it is pressed. A rejected one shows its reason
+  // under `title`.
+  takeOut(id, change, title, cx, done = () => {}) {
     this.press(cx, () => {
       if (this.locked.has(id)) return;
       this.locked.add(id);
       const unlock = () => this.locked.delete(id);
-      this.track(send(), "Could not dismiss", cx, { done: () => { unlock(); done(); }, failed: unlock });
+      this.track(change(), title, cx, { done: () => { unlock(); done(); }, failed: unlock });
     });
   }
 
   undo(row, cx) {
     if (this.state === "disabled") return;
     this.handle.focus();
-    this.track(undo(row.id), "Could not undo", cx);
+    this.track(undo(row.id), "Could not undo", cx, { done: () => this.undone(row) });
   }
 
   // ---------- The reply field ----------

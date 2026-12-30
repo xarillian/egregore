@@ -116,12 +116,18 @@ CREATE TABLE IF NOT EXISTS reactions (
     thread_id TEXT REFERENCES threads(id),
     message_id TEXT REFERENCES messages(id),
     actor_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('upvote', 'downvote', 'pin', 'bookmark', 'dismiss', 'snooze')),
+    kind TEXT NOT NULL CHECK(kind IN ('upvote', 'downvote', 'pin', 'bookmark', 'dismiss')),
     created_at INTEGER NOT NULL,
     CHECK(
         (target_kind = 'thread' AND thread_id IS NOT NULL AND message_id IS NULL)
         OR (target_kind = 'message' AND message_id IS NOT NULL AND thread_id IS NULL)
     )
+);
+
+CREATE TABLE IF NOT EXISTS reminders (
+    thread_id TEXT PRIMARY KEY NOT NULL REFERENCES threads(id),
+    -- In seconds since the epoch. A reminder without it ends on a change.
+    due_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS bridge_cursors (
@@ -336,6 +342,30 @@ fn drop_weight_proposals(conn: &Connection) -> Result<()> {
     tx.commit().db()
 }
 
+/// Adds `threads.blocks_work`, and turns each `snooze` reaction into a reminder that ends on a change. A thread
+/// with activity since its snooze returns to the feed instead, because it has changed already. The statements run each
+/// time the database opens, because a daemon that still runs an older binary can write a snooze until it restarts. The
+/// `divining` version 9 row marks the first run.
+fn replace_snoozes(conn: &Connection) -> Result<()> {
+    let tx = write_transaction(conn)?;
+    if !table_has_column(&tx, "threads", "blocks_work")? {
+        // It stays NULL until a pass of the daemon records which threads block work.
+        tx.execute_batch("ALTER TABLE threads ADD COLUMN blocks_work INTEGER;").db()?;
+    }
+    // Delete the held snoozes, because `HeldAction` no longer decodes them.
+    tx.execute_batch(
+        "INSERT OR IGNORE INTO reminders (thread_id, due_at)
+         SELECT t.id, NULL FROM reactions r JOIN threads t ON t.id = r.thread_id
+         WHERE r.target_kind = 'thread' AND r.kind = 'snooze' AND t.status = 'open'
+         GROUP BY t.id HAVING t.last_activity_at <= MAX(r.created_at);
+         DELETE FROM held_answers WHERE json_extract(action_json, '$.reaction') = 'snooze';
+         DELETE FROM reactions WHERE kind = 'snooze';
+         INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 9, 0);",
+    )
+    .db()?;
+    tx.commit().db()
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
@@ -350,14 +380,14 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     drop_attention_checkpoints(conn)?;
     move_spec_verdicts(conn)?;
     drop_weight_proposals(conn)?;
-    // `SCHEMA_SQL` creates the tables that these versions added: `held_answers` in 8 and `work_reactions` in 10. Version 9
-    // is for the reminders of #610.
+    // `SCHEMA_SQL` creates the tables that these versions added: `held_answers` in 8 and `work_reactions` in 10.
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
          VALUES ('divining', 8, 0), ('divining', 10, 0)",
         [],
     )
     .db()?;
+    replace_snoozes(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;

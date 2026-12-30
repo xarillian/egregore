@@ -32,7 +32,7 @@ enum Taking {
     Stopping,
 }
 
-/// The replies, answers, and reactions the daemon holds so that the operator can undo them. It runs on a `LocalSet`,
+/// The replies, answers, reactions, and reminders the daemon holds so that the operator can undo them. It runs on a `LocalSet`,
 /// and takes none before [`Self::open`].
 #[derive(Clone)]
 pub struct HeldAnswers {
@@ -174,16 +174,16 @@ mod tests {
     use std::time::Duration;
 
     use egregore_client::{
-        rpc_get_thread, rpc_hold, rpc_post_thread, rpc_ranked_feed, rpc_send_again, rpc_submit_verdict, rpc_undo,
-        rpc_waiting_answers,
+        rpc_get_thread, rpc_hold, rpc_post_thread, rpc_ranked_feed, rpc_remove_reminder, rpc_send_again,
+        rpc_submit_verdict, rpc_undo, rpc_waiting_answers,
     };
     use egregore_contracts::divining_capnp as dc;
     use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
     use egregore_contracts::operator_name;
     use egregore_divining_domain::{
         AttachmentId, AttachmentPayload, AuthorRole, HeldAction, HeldState, NewAttachment, NewSpec, NewThread,
-        NewVerdict, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail, ThreadFilter, ThreadStatus, Urgency,
-        VerdictKind,
+        NewVerdict, ReactionKind, ReactionTarget, RemindWhen, Reminder, RequestedFile, ThreadDetail, ThreadFilter,
+        ThreadStatus, Urgency, VerdictKind,
     };
     use egregore_divining_store::DiviningStore;
     use egregore_ipc::rpc::connect_uds;
@@ -565,6 +565,34 @@ mod tests {
                 assert!((restored - before).abs() < f64::EPSILON, "{restored} {before}");
                 assert!(late.expect_err("too late").to_string().contains("This can no longer be undone."));
                 assert!((stayed - dismissed).abs() < f64::EPSILON, "{stayed} {dismissed}");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_reminder_is_in_the_feed_at_once_and_its_removal_ends_it_and_its_undo() {
+        LocalSet::new()
+            .run_until(async {
+                // Setup
+                let board = board(NEVER).await;
+                let thread_id = post(&board, file_request()).await.summary.id;
+                let reminder = async || {
+                    rpc_ranked_feed(&board.service, None, ThreadFilter::OpenOnly, 2_000).await.expect("feed")[0]
+                        .reminder
+                };
+                let remind =
+                    HeldAction::Reminder { thread_id: thread_id.clone(), when: RemindWhen::WhenSomethingChanges };
+
+                // Execute
+                let held = rpc_hold(&board.service, &remind).await.expect("remind");
+                let set = reminder().await;
+                rpc_remove_reminder(&board.service, &thread_id).await.expect("remove");
+                let removed = reminder().await;
+                let undone = rpc_undo(&board.service, held).await;
+
+                // Assert
+                assert_eq!((set, removed), (Some(Reminder { due_at: None }), None));
+                assert!(undone.is_err(), "{undone:?}");
             })
             .await;
     }

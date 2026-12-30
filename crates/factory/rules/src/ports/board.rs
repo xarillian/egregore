@@ -82,6 +82,19 @@ pub struct LintHold {
     pub report: Option<String>,
 }
 
+/// A request to the operator that work waits on, by what names its board thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockingRequest {
+    /// A question, by its ID, such as `q-3`.
+    Question(String),
+    /// A request to change files, or to say whether an issue starts, by its thread, such as `thr-7`.
+    Thread(String),
+    /// The spec of `issue`.
+    Spec { repo: RepoId, issue: IssueId },
+    /// The lints that hold `pull_request`.
+    LintHold { repo: RepoId, pull_request: u64 },
+}
+
 /// Issue that issue triage neither starts nor sends back by itself, put to the operator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueQuestion {
@@ -105,6 +118,27 @@ pub struct OpenIssueQuestion {
 
 impl OpenIssueQuestion {
     /// Returns whether the question is about `issue_id` in `repo`.
+    #[must_use]
+    pub fn is_about(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.repo == repo.to_string() && self.issue == issue_id.to_string()
+    }
+}
+
+/// Spec on the board that the operator has not ruled on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecOnBoard {
+    /// The board thread, such as `thr-7`.
+    pub thread: String,
+    /// The repository, as `owner/repo`.
+    pub repo: String,
+    /// The issue, as its tracker writes it, such as `#42`.
+    pub issue: String,
+    /// The claim episode the spec was submitted in.
+    pub episode: u64,
+}
+
+impl SpecOnBoard {
+    /// Returns whether the spec is about `issue_id` in `repo`.
     #[must_use]
     pub fn is_about(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
         self.repo == repo.to_string() && self.issue == issue_id.to_string()
@@ -141,13 +175,22 @@ pub trait BoardStore: Send + Sync {
     /// Returns database errors.
     fn letters_to(&self, agent: &str) -> Result<Vec<Letter>>;
 
-    /// Puts `hold` before the operator on its repository's board, unless the thread of an earlier hold on the same pull
-    /// request is still open.
+    /// Puts `hold` before the operator on its repository's board. While the thread of an earlier hold on the same pull
+    /// request is open, it replies there, which brings back a thread that the operator dismissed. A thread that already
+    /// names the head gets nothing.
     ///
     /// # Errors
     ///
     /// Returns database errors, or a validation error when the repository gives no valid board name.
     fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<HoldPost>;
+
+    /// Records that `requests` are the ones work waits on, as read at `read_at` (Unix epoch seconds). A thread posted
+    /// at `read_at` or later keeps what was recorded of it, and a request without an open thread counts for nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    fn record_blocking_requests(&self, requests: &[BlockingRequest], read_at: u64) -> Result<()>;
 
     /// Asks the operator on the repository's board whether to start an issue, and returns the thread.
     ///
@@ -176,11 +219,27 @@ pub trait BoardStore: Send + Sync {
     ///
     /// Returns database errors, or a validation error when `thread` is no thread name.
     fn withdraw_issue_question(&self, thread: &str, why: &str, at: u64) -> Result<()>;
+
+    /// Lists the specs the operator has not ruled on, on every board.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>>;
+
+    /// Resolves the spec's `thread` without a verdict and says `why` on it, unless it already closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when `thread` is no thread name.
+    fn withdraw_spec(&self, thread: &str, why: &str, at: u64) -> Result<()>;
 }
 
 /// What posting a lint hold did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldPost {
+    /// The board has a new thread, or a new reply on the open one.
     Posted,
+    /// The open thread already named the head.
     ThreadAlreadyOpen,
 }

@@ -49,7 +49,7 @@ export function textButton(t, id, { label, main = false, state, fill = t.raised 
     .child(label);
 }
 
-function iconButton(t, id, { icon, label, on = false, state }, press) {
+export function iconButton(t, id, { icon, label, on = false, state }, press) {
   return pressable(t, id, state, press)
     .p(3)
     .tooltip(label)
@@ -102,13 +102,14 @@ const prose = (id, text, item) => (text ? [copy(item, markdown(id, text, item.pa
 
 // Who an item is from and what it is about, with its buttons. `url` is the page of its subject. An item without
 // `dismiss` has that button elsewhere.
-export function header(t, { id, role, subject, url, age, pinned, pin, dismiss }, page) {
+export function header(t, { id, role, subject, url, age, pinned, pin, remind = [], dismiss }, page) {
   return h_flex().items_center().gap(6)
     .child(h_flex().flex_1().min_w(0).flex_wrap().items_center().gap(12).text_size(14).text_color(t.muted)
       .child(h_flex().flex_none().items_center().gap(7).child(authorMark(t, role)).child(nameOf(role)))
       .when(Boolean(subject), (el) => el.child(issueLink(`from-${id}`, subject.issue, url, page)).child(subject.project.split("/").at(-1)))
       .when(Boolean(age), (el) => el.child(age)))
     .child(iconButton(t, `pin-${id}`, { icon: "pin", label: pinned ? "Unpin" : "Pin", on: pinned, state: page.state }, pin))
+    .children(remind)
     .when(Boolean(dismiss), (el) =>
       el.child(iconButton(t, `dismiss-${id}`, { icon: "dismiss", label: "Dismiss", state: page.state }, dismiss)));
 }
@@ -117,7 +118,7 @@ function threadHeader(t, { thread, subject, pages, asks }, page) {
   return header(t, {
     id: thread.id, role: thread.author_role, subject, url: pages.get(subject?.issue), pinned: thread.pinned,
     age: ageOf(thread.last_activity_at, page.now), pin: (cx) => page.pin(thread, cx),
-    dismiss: asks ? (cx) => page.dismiss(thread, cx) : null,
+    remind: [page.remindButton(t, thread)], dismiss: asks ? (cx) => page.dismiss(thread, cx) : null,
   }, page);
 }
 
