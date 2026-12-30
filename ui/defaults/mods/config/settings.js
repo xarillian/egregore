@@ -211,9 +211,13 @@ function SNAGS(v, p) {
 
 const actsAsApp = v => (v.value(null, ["identity"]) ?? (v.value(null, ["github_app", "app_id"]) ? "servitor" : "operator")) === "servitor";
 
+// A row of its own, because the stall watch in the workflow shows it too.
+export const ASK_AFTER_STALLS = s("Ask after stalls", "max_session_stalls", "num", 2, { least: 1, help: "If an agent stops making progress and a nudge does not help, egregore restarts its session. When the same session has stalled this many times, egregore stops it and asks you how the work goes on." });
+
 const DAEMON = v => [
   s("Poll", "poll_interval_secs", "num", 300, { unit: "s", by: 60, least: 1, help: "The daemon waits this long between checks of your projects. Each check reads the issues, pull requests, and CI, and starts agents for the work that is ready." }),
   s("Harness cooldown", "default_cooldown_minutes", "num", 30, { unit: "min", by: 5, help: "When a harness reaches its usage limit, egregore starts no agents on it until the limit resets. If the harness does not say when that is, egregore waits this long." }),
+  ASK_AFTER_STALLS,
   s("CPU rate limit", "cpu_share", "pct", 0.75, { least: 5, help: "All agents, and the builds and tests that they start, share this part of the CPU of the computer. When they reach it, they run slower. Each agent knows this limit when it starts." }),
   s("Memory rate limit", "memory_share", "pct", 0.5, { least: 10, help: "All agents, and the builds and tests that they start, share this part of the memory of the computer. When they reach it, the system stops a build or test, egregore tells its agent why, and no agent starts until memory is free. Each agent knows this limit when it starts." }),
   s("Keep awake", "keep_awake", "pick", "computer", {
@@ -232,6 +236,13 @@ const DAEMON = v => [
   s("Terminal opens on", "interface.show", "pick", "daemon", { of: [["daemon", "The daemon"], ["aeon", "The aeon"]], help: "What you see first when you run `egregore` in a terminal." }),
   s("Terminal colors", "interface.interface_mode", "pick", "auto", { of: [["day", "Day"], ["night", "Night"], ["auto", "Like the terminal"]] }),
 ];
+
+// The page draws the keys above these rows.
+const KEYS = v => actsAsApp(v) ? [
+  s("GitHub App ID", "github_app.app_id", "id"),
+  s("GitHub installation ID", "github_app.installation_id", "id"),
+  s("GitHub private key file", "github_app.private_key_path", "text"),
+] : [];
 
 function DECISION(v) {
   const names = v.names(null, ["decision", "models"]);
@@ -344,6 +355,7 @@ const GLOBAL_GROUPS = [
   ["System", [
     page("daemon", "Daemon", { set: DAEMON }),
     page("hours", "Day and night", { set: () => [s("Day starts", "schedule.daytime_start_hour", "hour", 8), s("Night starts", "schedule.daytime_end_hour", "hour", 22)] }),
+    page("keys", "Keys", { set: KEYS }),
     page("sandbox", "Sandbox", { set: () => [s("Read-only for every agent", "sandbox.read_only", "lines", [])] }),
   ]],
 ];

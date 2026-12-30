@@ -28,8 +28,9 @@ const SHORT = {
   ci: "CI running",
   held_by_review_triage: "Held by review triage",
   held_by_lints: "Held by the lints",
+  left_to_operator: "Left to you",
 };
-const ASKING = ["question", "spec_with_operator", "start_with_operator"];
+const ASKING = ["question", "spec_with_operator", "start_with_operator", "stalled_with_operator"];
 
 export const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 

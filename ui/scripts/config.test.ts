@@ -115,11 +115,12 @@ test("each issue is counted at one step, by the first rule that matches", () => 
     issue("pull_request", [{ name: "resolving_conflict", waits_on: "agent" }]), issue("pull_request", [{ name: "answering_review", waits_on: "agent" }]),
     issue("pull_request", [{ name: "held_by_review_triage", waits_on: "operator" }]), issue("pull_request", [{ name: "review_triage" }]),
     issue("pull_request", [{ name: "merge" }]), issue("pull_request", [{ name: "ci" }]), issue("pull_request", [{ name: "of_a_later_egregore" }]),
+    issue("spec", [{ name: "stalled_with_operator", waits_on: "operator" }]), issue("pull_request", [{ name: "stalled_with_operator", waits_on: "operator" }]),
     issue("merged"), issue("queued", [], "acme/other"),
   ];
 
   expect(counts(work, APP)).toEqual({
-    queue: 1, backlog: 1, issues: 1, spec: 1, specreview: 1, build: 1, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 2, merged: 1,
+    queue: 1, backlog: 1, issues: 1, spec: 1, specreview: 1, stall: 2, build: 1, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 2, merged: 1,
   });
 });
 
@@ -405,7 +406,7 @@ const VARIANTS = [
   {}, { "tracker.kind": "linear", "forge.kind": "gitlab", "snags.target": "github", "classifier.backend": "harness", "lint.backend": "harness", "spec.enabled": true },
   { "tracker.kind": "forgejo", "snags.target": "linear", "classifier.backend": "jev", "lint.backend": "jev" }, { "lint.backend": "local", "classifier.backend": "local" },
 ];
-const MACHINE = { "decision.models.big.path": file("/big"), "strata.local.serve": file([]), "review.passes.claude": fallback(["/code-review medium"]) };
+const MACHINE = { identity: file("servitor"), "decision.models.big.path": file("/big"), "strata.local.serve": file([]), "review.passes.claude": fallback(["/code-review medium"]) };
 
 function drawn(project: string | null) {
   const keys = new Set<string>();
@@ -431,7 +432,6 @@ const ELSEWHERE: [RegExp, string][] = [
   [/^projects\.<name>\.archons\./, "#622, the pages of the aeon and the archons"],
   [/^notify\.herdr\./, "#622, because it points Herdr at the terminal of the aeon"],
   [/^role_slots\[\]\.mode$/, "#622, because only the aeon and the archons take one"],
-  [/^github_app\./, "#624, the page of the GitHub App"],
   [/^pickup\./, "Setup, and #617, the filter on Home"],
   [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],

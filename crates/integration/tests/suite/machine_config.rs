@@ -26,7 +26,7 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_workflows::daemon::{
     Applied, ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster,
-    OwnedProject, PassContext,
+    PassContext, PolledProject, WatchedKeys,
 };
 use egregore_swarm_core::InMemorySwarmState;
 use egregore_swarm_daemon::run_supervision_loop;
@@ -104,6 +104,10 @@ impl HarnessLauncher for FakeHerdr {
         Ok(None)
     }
 
+    fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }
@@ -157,7 +161,7 @@ impl Daemon {
         fs::write(self.config_path(), text)
     }
 
-    fn projects(&self, config: &DaemonConfig) -> Result<Vec<OwnedProject>> {
+    fn projects(&self, config: &DaemonConfig) -> Result<Vec<PolledProject>> {
         let connect = |entry: &egregore_factory_rules::daemon::ProjectEntry| {
             pickup_fakes::connect(
                 &self.server,
@@ -165,6 +169,7 @@ impl Daemon {
                 &entry.path,
                 ProjectConfig::load_from_repo(&entry.path)?,
             )
+            .map(PolledProject::from)
         };
         config.projects.iter().map(connect).collect()
     }
@@ -179,11 +184,15 @@ impl Daemon {
     fn run_holding(&self, inhibitor: &mut dyn SleepInhibitor, edits: &[&dyn Fn()]) -> TestResult {
         let config = DaemonConfig::load(&self.config_path())?;
         let started = self.projects(&config)?;
-        let connect = |repo: &RepoId, path: &Path, manifest| pickup_fakes::connect(&self.server, repo, path, manifest);
-        let apply = |changed: &DaemonConfig, _: &[&OwnedProject]| {
+        let connect = |repo: &RepoId, path: &Path, manifest| {
+            pickup_fakes::connect(&self.server, repo, path, manifest).map(PolledProject::from)
+        };
+        let apply = |changed: &DaemonConfig, _: &[&PolledProject]| {
             Ok(Applied { projects: self.projects(changed)?, warnings: Vec::new() })
         };
-        let mut roster = MachineRoster::new(self.config_path(), config, ManifestRoster::new(started, &connect), &apply);
+        let keys = WatchedKeys::new(&|| Ok(0), 0);
+        let projects = ManifestRoster::new(started, &connect);
+        let mut roster = MachineRoster::new(self.config_path(), config, projects, keys, &apply);
         let ledger = SqliteLedger::open_in_memory()?;
         let written = daemon_log_in(&self.work.path)?;
         let log = PassRecorder { log: &written, passes: &self.passes };

@@ -16,6 +16,7 @@ pub mod guardrails;
 pub mod hooks;
 pub mod identity;
 pub mod ids;
+pub mod keys;
 pub mod log;
 pub mod metrics;
 pub mod model_attribution;
@@ -32,7 +33,7 @@ pub mod work;
 pub mod xdg;
 
 pub use context_limit::{ContextLimit, DEFAULT_CONTEXT_LIMIT};
-pub use egregore_contracts_gen::{common_capnp, divining_capnp, factory_capnp, ipc_capnp, swarm_capnp};
+pub use egregore_contracts_gen::{common_capnp, divining_capnp, factory_capnp, ipc_capnp, keys_capnp, swarm_capnp};
 pub use error::{Error, Result};
 pub use hooks::{BETTERLEAKS_MISSING, CiCheck, HookKind, HookVerdict, ScanFailure};
 pub use identity::operator_name;
@@ -42,7 +43,7 @@ pub use session::{ARCHON_ENV, ISSUE_ENV, SHARED_TARGET_ENV, SessionOrigin};
 pub use spec_review::{SpecReview, SpecRuling, SpecVerdict};
 pub use swarm::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, ActivityMark, AeonLaunchSpec,
-    AgentCounts, AgentLaunchSpec, AgentReadings, Checkout, Controller, Cooldown, DAEMON_ROLE_VALUE,
+    AgentCounts, AgentLaunchSpec, AgentReadings, AgentSession, Checkout, Controller, Cooldown, DAEMON_ROLE_VALUE,
     DAEMON_TERMINAL_NAME, DaemonPollingState, EnvironmentBundle, FINGERPRINT_LABEL, GuardedFiles, HARNESS_LABEL,
     HarnessCommandBuilder, HarnessLauncher, HeldMessage, HookProfile, KeepAwake, LEGACY_AEON_TERMINAL_NAME,
     LEGACY_DEMIURGE_ROLE_VALUE, LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, NamedTab, PaneManager,

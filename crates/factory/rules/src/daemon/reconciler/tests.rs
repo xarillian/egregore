@@ -839,7 +839,9 @@ fn dispatch_sends_a_ready_issue_to_a_spec_agent_only_where_the_project_enables_t
             | LaunchIntent::Respec { .. }
             | LaunchIntent::CiRepair { .. }
             | LaunchIntent::Comments { .. }
-            | LaunchIntent::ConflictRepair { .. }) => {
+            | LaunchIntent::ConflictRepair { .. }
+            | LaunchIntent::Resume { .. }
+            | LaunchIntent::Replace(_)) => {
                 panic!("dispatch launched {other:?}")
             }
         })

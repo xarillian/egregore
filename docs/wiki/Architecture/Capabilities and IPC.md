@@ -8,7 +8,7 @@ Stateful subsystems do not import each other's implementation crates. Instead, t
 
 ## Schemas
 
-`crates/foundation/contracts-gen/build.rs` compiles five `.capnp` schemas with `capnpc` into Rust bindings:
+`crates/foundation/contracts-gen/build.rs` compiles six `.capnp` schemas with `capnpc` into Rust bindings:
 
 | Schema | Interfaces |
 |---|---|
@@ -16,6 +16,7 @@ Stateful subsystems do not import each other's implementation crates. Instead, t
 | `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `QuestionDesk`, `ThreadSubscription`, `ThreadEventSink`, and `FeedViewer` |
 | `swarm.capnp` | `SwarmService`, `SwarmObserver`, `LogStream`, `LogSink`, `DaemonControl`, `SwarmControl`, `MailboxIngress`, and `ArchonControl` |
 | `factory.capnp` | `FactoryService`, `GraphViewer`, `WorkViewer`, `UsageViewer`, `MetricsViewer`, `IssueDesk`, `UsageDesk`, `TranscriptDesk`, `SnagDesk`, and `WorktreeDesk` |
+| `keys.capnp` | `KeyDesk` |
 | `ipc.capnp` | Shared transport framing definitions |
 
 The workspace root sets `unsafe_code = "deny"` and `allow_attributes = "deny"`. Because `capnpc` emits `#[allow(...)]` attributes, `crates/foundation/contracts-gen` omits `[lints] workspace = true` and is excluded from `cargo mutants`. `crates/foundation/contracts` wraps the generated bindings with typed IDs and error types under the full workspace lint set.
@@ -33,7 +34,7 @@ Each caller receives only the capability its role requires. Operations outside t
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events |
 | `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
 | `interface` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
-| The window (`egregore-ui`) | `DaemonControl` (the polling state and its undo) and `SwarmObserver` (the counts of stopping agents) on `swarm.sock`, `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text, held answers, reactions to work, and engagement) on `divining.sock`, and `GraphViewer`, `WorkViewer`, `UsageViewer`, and `MetricsViewer` (one `select` on the [[Published tables]]) on `factory.sock` | It writes to the board only through `FeedViewer.hold`, `undo`, `sendAgain`, `removeReaction`, `removeReminder`, `reactToWork`, `undoWorkReaction`, `removeWorkReaction`, and `recordEngagement`, and changes the polling state only through `DaemonControl.changePolling` and `undoPolling`. The sockets are the operator's, so nothing attenuates them |
+| The window (`egregore-ui`) | `DaemonControl` (the polling state and its undo) and `SwarmObserver` (the counts of stopping agents) on `swarm.sock`, `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text, held answers, reactions to work, and engagement) on `divining.sock`, `GraphViewer`, `WorkViewer`, `UsageViewer`, and `MetricsViewer` (one `select` on the [[Published tables]]) on `factory.sock`, and `KeyDesk` on `keys.sock` | Reading a key's value, which no answer of `KeyDesk` holds. It writes to the board only through `FeedViewer.hold`, `undo`, `sendAgain`, `removeReaction`, `removeReminder`, `reactToWork`, `undoWorkReaction`, `removeWorkReaction`, and `recordEngagement`, changes the polling state only through `DaemonControl.changePolling` and `undoPolling`, and changes keys only through `KeyDesk`. The sockets are the operator's, so nothing attenuates them |
 | `egregore` CLI | Requests attenuated capabilities over UDS for the active subcommand | Holding an ambient super-capability inside agent subprocesses |
 
 ## Transport and threading
@@ -45,7 +46,9 @@ Each caller receives only the capability its role requires. Operations outside t
 - `agents/aeon/swarm.sock` and per-agent `agents/<name>/swarm.sock` (attenuated `SwarmService` sockets enforcing `SwarmGrants`)
 - `factory.sock` (`FactoryService`, which hands out `GraphViewer`, `WorkViewer`, `UsageViewer`, and `MetricsViewer`)
 
-The same thread runs these tasks:
+`keys.sock` (`KeyDesk`) is served by a thread of its own, `egregore-keys` (`crates/egregore/src/key_desk/server.rs`). The daemon opens it before it reads its secrets, because the window answers for the operator during that step (see [[Secrets#Unlocking in the window]]). It is a socket of its own because a password passes through it: servitors' sandboxes mount `broker.sock`, and the aeon's `swarm.sock` hands out every `SwarmService` capability.
+
+The `egregore-rpc` thread also runs these tasks:
 
 - A check at startup and then every hour that runs the daily pass learning feed weights from the attention log, when one is due. See [[Learning from attention]].
 - A daily prune of high-frequency attention events older than 30 days.
@@ -58,18 +61,20 @@ Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow call
 
 ## The client
 
-`egregore-client` (`crates/client`) holds the calls a client makes on `divining.sock`, `swarm.sock`, and `factory.sock`, such as `rpc_reply`, `rpc_swarm_snapshot`, and `rpc_graph_snapshot`. The CLI, the terminal interface, and the window call the daemon through it. It depends on no store and no server crate, so a program can use it without linking SQLite. It re-exports the types its functions name, because `ui/` may not depend on a `divining` or `swarm` crate.
+`egregore-client` (`crates/client`) holds the calls a client makes on `divining.sock`, `swarm.sock`, `factory.sock`, and `keys.sock`, such as `rpc_reply`, `rpc_swarm_snapshot`, and `rpc_graph_snapshot`. The CLI, the terminal interface, and the window call the daemon through it. It depends on no store and no server crate, so a program can use it without linking SQLite. It re-exports the types its functions name, because `ui/` may not depend on a `divining` or `swarm` crate.
 
 The client and the servers share the conversions between Rust types and the wire, so each conversion lives beside the type it converts. A struct's writer and reader sit in one file, where a property test checks them against each other.
 
 | Module | Converts |
 |---|---|
-| `egregore_contracts::wire` | IDs, dependency graph snapshots (`wire::graph`), and issue work (`wire::work`) |
+| `egregore_contracts::wire` | IDs, dependency graph snapshots (`wire::graph`), issue work (`wire::work`), and the state of the keys (`wire::keys`) |
 | `egregore_divining_domain::wire` | Threads, messages, attachments, verdicts, specs, questions, held answers, and engagement events |
 | `egregore_divining_rank::wire` | Ranked threads |
 | `egregore_swarm_core::wire` | Terminals, log records, mailbox items, archon summaries, and alarms |
 
 The window calls the daemon on one thread of its own, `egregore-ui-daemon`, which runs a current-thread runtime and `LocalSet` and holds one connection to each socket for reads, and one each to `divining.sock` and `swarm.sock` for what mods change, so that Pause does not wait behind the board (`ui/src/daemon/reader.rs`, `ui/src/daemon/actions.rs`). The thread starts when a mod first reads the daemon or changes something. It sends each change once, and never again after a lost connection. Every 2 seconds, after each change, and when an undo time ends, it reads what loaded mods have read: the polling state, the counts of stopping agents while the daemon is stopped, the held answers, the ranked feed, and single threads, and it sends the window only the answers that changed. It reads the work, work items, graphs, merged pull requests, what waits for the operator, and usage from `factory.sock` on a loop of its own, with the same timing, so a slow answer there does not delay the Inbox. It fetches the text of a spec once, because a stored spec never changes. Each read waits at most 5 seconds. The window reads on a timer because `ThreadSubscription` reports neither a spec that the daemon posts through its own store connection nor a change to the ranked feed, and the polling state has no subscription.
+
+The window calls `keys.sock` on another thread, `egregore-ui-keys` (`ui/src/config_keys/desk.rs`), so that the text of a key never enters the state that mods read. It reads the keys every 2 seconds, or every 500 ms while no daemon answers, and waits up to 90 seconds for a change, because a password manager can be slow.
 
 ## Agent sockets
 
@@ -82,10 +87,10 @@ Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DI
 - For a servitor only, an `IssueDesk` that submits or blocks the spec of the servitor's issue, or resolves the issue. `crates/egregore/src/issue_desk.rs` serves it, because it joins the board, the ledger, the tracker, and git. See [[spec submit#From a servitor's sandbox]].
 - For an archon only, a `WorktreeDesk` that makes a worktree in a project the archon may change, and lists the archon's open pull requests. `crates/egregore/src/worktree_desk.rs` serves it, because it joins the config, git, the ledger, and the forge. See [[Archons]].
 - A `UsageDesk`, which takes the usage limits that Claude Code shows the agent. The daemon keeps the last reading of each limit from any agent, because all agents share one allowance. See [[Harnesses#Where usage limits come from]].
-- A `TranscriptDesk`, which takes the harness, the session ID, and the transcript path of each session that the agent runs. It refuses an unknown harness, a path that is not absolute or is over 4,096 bytes, and a session ID that is empty, contains `/`, or is over 255 bytes. `crates/egregore/src/transcript_desk.rs` serves it. See [[Stall watch#What counts as a transcript entry]].
+- A `TranscriptDesk`, which takes the harness, the session ID, and the transcript path of each session that the agent runs. It refuses an unknown harness, a path that is not absolute or is over 4,096 bytes, and a session ID that is empty, contains `/`, or is over 255 bytes. `crates/egregore/src/transcript_desk.rs` serves it. The daemon stores the agent's own session, and not that of a subagent, with its run, so that it can resume the session. See [[Stall watch#What counts as a transcript entry]].
 - A `SnagDesk`, which records the agent's snags under its name and files them for the project that they are about. `crates/egregore/src/snag_desk.rs` serves it. See [[report#From an agent's socket]].
 
-Every other capability request fails, so an agent cannot record operator engagement. A servitor's sandbox mounts only the directory of its own sockets and the directory of `broker.sock`, so it cannot reach `divining.sock` or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart. A running sandbox sees those sockets, because it mounts the directory and not the socket file. The daemon leaves the empty directory in place when it retires a socket.
+Every other capability request fails, so an agent cannot record operator engagement. A servitor's sandbox mounts only the directory of its own sockets and the directory of `broker.sock`, so it cannot reach `divining.sock`, `keys.sock`, or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart. A running sandbox sees those sockets, because it mounts the directory and not the socket file. The daemon leaves the empty directory in place when it retires a socket.
 
 While the daemon is down, a command that needs its socket fails and says that no daemon answers.
 

@@ -209,7 +209,8 @@ those files or the generated guide. The app rewrites them on start.
   home says what each version changed.
 - The Config page is the mod `config`. `app.config {space}` opens it at the
   project of a space. Its functions are in `egregore.d.ts`: `configPlaces`,
-  `previewConfig` and `saveConfig`. No command saves settings.
+  `previewConfig` and `saveConfig`. No command saves settings. Its Keys page is
+  native, and no command or mod reads or types a key there.
 - The Metrics page reads its dashboards from `dashboards/<name>.json` in the app
   home and from `mods/<mod>/dashboards/`, and shows a saved file at once. The
   person's copy of a mod's dashboard is in `dashboards/<mod>/`. The format is

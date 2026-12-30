@@ -333,11 +333,40 @@ pub const PROMPTS: &[Prompt] = &[
         "crates/factory/rules/src/daemon/stall/prompts/nudge.md",
         Reader::Roles(SERVITORS),
         "The stall watch finds an agent that stopped making progress",
-        "Says what looks stalled, the next step, and when the session is stopped",
+        "Says what looks stalled, the next step, and when its terminal is closed",
         None,
         "Tells an agent that it looks stalled. An agent is stalled if it stopped before its step was done, or if its \
          status did not change, for 30 minutes. Nudge after, on Global's Harnesses page, sets that time for each \
-         harness. Names the next step. If the agent stays stalled for the same time again, egregore stops it."
+         harness. Names the next step. If the agent stays stalled for the same time again, egregore closes its \
+         terminal, and then resumes the session or asks you."
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/stall/prompts/resume.md",
+        Reader::Roles(SERVITORS),
+        "The daemon resumes the session of an agent that it stopped for a stall",
+        "Says why the terminal was closed, the next step, and what the next stall does",
+        None,
+        "Continues the session of an agent that egregore stopped because it stalled. The agent keeps its worktree, its \
+         branch, and what it knows. Says what egregore saw, and what happens if the session stalls again."
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/stalled_repair_prompt.md",
+        Reader::Roles(IMPLEMENTATION),
+        "A repair agent stalled and its session does not go on, so the daemon launches a new one",
+        "Asks for the state of the pull request to be read and what still stands to be fixed",
+        None,
+        "Starts a new agent on a pull request whose repair agent stalled. The agent reads the CI, conflicts, and open \
+         threads of the pull request itself, because they can have changed since the first agent started."
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/stalled_agent_section.md",
+        Reader::Roles(SERVITORS),
+        "In the first prompt of an agent that takes over from a stalled one",
+        "Hands over each stall, the last message, and the operator's note",
+        Some("daemon_kickoff_prompt"),
+        "The part of daemon_kickoff_prompt, daemon_spec_prompt, or stalled_repair_prompt that tells a new agent about \
+         the stalled agent before it. Holds when and why that agent stalled, its last message, and what you wrote when \
+         you answered. The new agent starts from the commits and changes in the worktree."
     ),
     prompt!(
         "crates/factory/rules/src/daemon/stall/prompts/nudge_no_spec.md",
@@ -528,6 +557,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "description",
         "In an agent's first prompt, the text of the issue. In verdict_message, the reasons for the verdict.",
     ),
+    ("earlier_agent", "The text of stalled_agent_section, which hands over from the stalled agent."),
     ("episode", "The number of the current claim. If an issue is reopened and claimed again, it gets a new number."),
     ("failed_job_logs", "The end of the log of each failed CI job. Empty if there are no logs."),
     ("failed_run", "The text of ci_repair_failed_run. Empty if the failed run has no URL."),
@@ -547,7 +577,9 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("merge_commit_sha", "The commit that merged the pull request underneath."),
     ("new_base", "The branch that the stacked pull request now targets."),
     ("new_head_sha", "The newest commit on the branch after the update."),
+    ("next_stall", "What egregore does if the session stalls again: it resumes the session, or it asks you."),
     ("next_step", "The step that the stalled agent should take now. It is the text of one of the other nudge prompts."),
+    ("note", "What you wrote to the new agent when you answered. Empty if you wrote nothing."),
     ("old_head_sha", "The newest commit on the branch before the update."),
     ("open_pull_requests", "The number of pull requests that the archon can have open at the same time."),
     ("own_scope", "The archon's own part of the CPU and memory. Empty if it has none."),
@@ -566,6 +598,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("recorded_base", "The branch that the stacked pull request still targets."),
     ("remotes", "The name and address of each git remote of the project, without passwords or tokens."),
     ("repo", "The repository, such as xarillian/egregore."),
+    ("report", "When and why the earlier agent stalled, and its last message."),
     ("role", "The kind of agent: spec agent, implementing agent, or CI repair agent."),
     ("run_url", "The link to the failed CI run."),
     ("setup_questions", "The open questions of Setup, each with its ID and its possible answers."),

@@ -170,7 +170,7 @@ fn an_answer_to_a_sent_back_change_that_ends_as_the_message_says_does_not_come_b
 
     // Execute
     let answer = format!("The rule is wrong about this change.\n\n{}", marker.ok_or("the message names no marker")?);
-    factory.app.forge.give_feedback(31, 7, &answer);
+    factory.app.forge.give_feedback(31, 7, &answer, 1_000);
     let later = heard_after(&factory, &[1_060, 1_120])?;
 
     // Assert
@@ -184,7 +184,7 @@ fn a_comment_reaches_the_archon_once_and_starts_no_servitor() -> TestResult {
     let factory = with_pull_request(HERALD)?;
     // The first pass only starts to watch for comments.
     factory.pass(940)?;
-    factory.app.forge.give_feedback(31, 7, "Please rename `load`.");
+    factory.app.forge.give_feedback(31, 7, "Please rename `load`.", 1_000);
 
     // Execute
     let first = heard_after(&factory, &[1_000])?;

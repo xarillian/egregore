@@ -58,11 +58,12 @@ impl StagedFile {
             target.with_extension(format!("egregore-tmp-{}-{}", process::id(), STAGED.fetch_add(1, Ordering::Relaxed)));
         let file = Self { staged, target: target.to_path_buf() };
         let mut staged = File::create(&file.staged)?;
-        staged.write_all(text.as_bytes())?;
-        staged.sync_all()?;
+        // Set the mode before the text goes in, so that a private file is never readable by others.
         if let Ok(replaced) = fs::metadata(target) {
             fs::set_permissions(&file.staged, replaced.permissions())?;
         }
+        staged.write_all(text.as_bytes())?;
+        staged.sync_all()?;
         Ok(file)
     }
 

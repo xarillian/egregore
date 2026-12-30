@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use egregore_contracts::{
-    AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalActivity, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, AgentSession, HarnessLauncher, LaunchOutcome, NamedTab, TerminalActivity,
+    TerminalInfo,
 };
 use egregore_factory_rules::error::{Error, Result};
 
@@ -79,6 +80,10 @@ impl HarnessLauncher for FakeTerminals {
     }
 
     fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    fn last_message(&self, _: &AgentSession) -> Result<Option<String>> {
         Ok(None)
     }
 

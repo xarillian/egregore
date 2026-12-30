@@ -274,6 +274,10 @@ impl HarnessLauncher for FaultyLauncher {
         Ok(None)
     }
 
+    fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         if self.fail_tab_naming {
             return Err(Error::Config("invalid `egregore-ui ls` output".to_owned()));

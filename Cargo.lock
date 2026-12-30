@@ -692,6 +692,7 @@ dependencies = [
  "egregore-contracts",
  "egregore-factory-rules",
  "egregore-test-support",
+ "proptest",
  "rusqlite",
  "serde_json",
 ]

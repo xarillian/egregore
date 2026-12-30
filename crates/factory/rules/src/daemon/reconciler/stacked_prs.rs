@@ -107,6 +107,9 @@ fn hand_over(
         ImplementingAgent::Absent => Some(Intent::conclude_stack_handover(&settlement)),
         // An agent stopped on an error still owns the pull request, so it hears once the maintainer resumes it, and an
         // archon once it may change the project again.
-        ImplementingAgent::Busy | ImplementingAgent::Errored(_) | ImplementingAgent::BarredArchon(_) => None,
+        ImplementingAgent::Busy
+        | ImplementingAgent::Stalled(_)
+        | ImplementingAgent::Errored(_)
+        | ImplementingAgent::BarredArchon(_) => None,
     }
 }

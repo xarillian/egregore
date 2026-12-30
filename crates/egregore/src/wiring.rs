@@ -9,8 +9,8 @@ use std::slice;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use egregore_contracts::ContextLimit;
 use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
+use egregore_contracts::{AgentSession, ContextLimit};
 use egregore_factory_classify::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
 use egregore_factory_classify::jev::JevAdapter;
@@ -34,8 +34,9 @@ use egregore_factory_rules::ports::{
 };
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::templates::{PULL_REQUEST, TemplateScope, machine_templates_dir};
-use egregore_factory_workflows::daemon::OwnedProject;
+use egregore_factory_workflows::daemon::{OwnedProject, PolledProject, WaitingProject};
 use egregore_harness_adapters::launch::build_command;
+use egregore_harness_adapters::transcript::activity::last_message;
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::launch::LaunchSpec;
 use egregore_harness_env::environment::Machine;
@@ -49,7 +50,8 @@ use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::pi_catalog::require_model_window;
 use jiff::tz::TimeZone;
 
-use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_secret};
+use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_key, require_secret};
+use crate::needed_secrets::{project_needs, why_it_waits};
 use crate::projects::{ProjectScope, chosen_projects};
 
 /// Exit code for a lint or dry run that could not run, so CI can tell a broken setup from a change that failed.
@@ -201,11 +203,55 @@ pub(crate) fn connect_projects(
     daemon_cfg: &DaemonConfig,
     ledger_path: Option<&Path>,
 ) -> Result<Vec<OwnedProject>> {
-    let needs_github = loaded.iter().any(|project| {
+    let github_auth = shared_github_auth(&loaded, daemon_cfg)?;
+    loaded.into_iter().map(|project| connect_project(project, github_auth.as_ref(), daemon_cfg, ledger_path)).collect()
+}
+
+/// Returns one GitHub login for all of `loaded`, or `None` when none of them is on GitHub.
+fn shared_github_auth<'p>(
+    loaded: impl IntoIterator<Item = &'p LoadedProject>,
+    daemon_cfg: &DaemonConfig,
+) -> Result<Option<GitHubAuth>> {
+    let needs_github = loaded.into_iter().any(|project| {
         project.config.forge.kind == ForgeKind::GitHub || project.config.tracker.kind == TrackerKind::GitHub
     });
-    let github_auth = if needs_github { Some(github_auth(Some(daemon_cfg))?) } else { None };
-    loaded.into_iter().map(|project| connect_project(project, github_auth.as_ref(), daemon_cfg, ledger_path)).collect()
+    if needs_github { github_auth(Some(daemon_cfg)).map(Some) } else { Ok(None) }
+}
+
+/// Connects each of `loaded` that has every key it cannot run without. The others wait. Keeps the order.
+pub(crate) fn connect_polled(
+    loaded: Vec<LoadedProject>,
+    daemon_cfg: &DaemonConfig,
+    ledger_path: Option<&Path>,
+) -> Result<Vec<PolledProject>> {
+    let checked: Vec<(LoadedProject, Option<String>)> = loaded
+        .into_iter()
+        .map(|project| {
+            let reason = why_it_waits(&project_needs(daemon_cfg, &project), require_key);
+            (project, reason)
+        })
+        .collect();
+    let ready = checked.iter().filter(|(_, reason)| reason.is_none()).map(|(project, _)| project);
+    let github_auth = shared_github_auth(ready, daemon_cfg)?;
+    checked
+        .into_iter()
+        .map(|(project, reason)| connect_or_wait(project, reason, github_auth.as_ref(), daemon_cfg, ledger_path))
+        .collect()
+}
+
+/// Connects `project`, unless there is a `reason` that it waits.
+fn connect_or_wait(
+    project: LoadedProject,
+    reason: Option<String>,
+    github: Option<&GitHubAuth>,
+    daemon_cfg: &DaemonConfig,
+    ledger_path: Option<&Path>,
+) -> Result<PolledProject> {
+    let Some(reason) = reason else {
+        return connect_project(project, github, daemon_cfg, ledger_path).map(PolledProject::Connected);
+    };
+    let LoadedProject { repo, path, config } = project;
+    Ok(PolledProject::Waiting(WaitingProject { repo, path, config, reason }))
 }
 
 fn connect_project(
@@ -219,17 +265,16 @@ fn connect_project(
     Ok(OwnedProject { repo, path, config, tracker, forge })
 }
 
-/// Rebuilds the project at `path` from a manifest that changed while the daemon runs, refusing one it cannot run.
+/// Rebuilds `project` from a manifest that changed while the daemon runs, refusing one it cannot run. A project whose key
+/// is missing waits.
 pub(crate) fn reconnect_project(
     daemon_cfg: &DaemonConfig,
-    repo: &RepoId,
-    path: &Path,
-    config: ProjectConfig,
+    project: LoadedProject,
     ledger_path: Option<&Path>,
-) -> Result<OwnedProject> {
-    let project = LoadedProject { repo: repo.clone(), path: path.to_path_buf(), config };
+) -> Result<PolledProject> {
     require_runnable(slice::from_ref(&project))?;
-    connect_project(project, None, daemon_cfg, ledger_path)
+    let reason = why_it_waits(&project_needs(daemon_cfg, &project), require_key);
+    connect_or_wait(project, reason, None, daemon_cfg, ledger_path)
 }
 
 /// Loads the projects `egregore daemon run` would poll in `scope`, refusing them all when any manifest is not fit to
@@ -240,17 +285,17 @@ pub(crate) fn load_runnable_projects(daemon_cfg: &DaemonConfig, scope: &ProjectS
     Ok(loaded)
 }
 
-/// Returns the projects a changed machine config polls in `scope`. One in `running` keeps the manifest it runs by, so a
+/// Returns the projects a changed machine config polls in `scope`. One in `polled` keeps the manifest it runs by, so a
 /// manifest that is broken now cannot block the config. Any other has to be fit to run, as at startup.
 pub(crate) fn reload_projects(
     daemon_cfg: &DaemonConfig,
     scope: &ProjectScope,
-    running: &[&OwnedProject],
+    polled: &[&PolledProject],
 ) -> Result<Vec<LoadedProject>> {
     let reload = |entry: &ProjectEntry| {
         let repo = RepoId::parse(&entry.repo)?;
-        if let Some(project) = running.iter().find(|project| project.is_at(&repo, &entry.path)) {
-            return Ok(LoadedProject { repo, path: entry.path.clone(), config: project.config.clone() });
+        if let Some(project) = polled.iter().find(|project| project.is_at(&repo, &entry.path)) {
+            return Ok(LoadedProject { repo, path: entry.path.clone(), config: project.config().clone() });
         }
         let added = load_project(entry, &daemon_cfg.defaults)?;
         require_runnable(slice::from_ref(&added))?;
@@ -356,6 +401,14 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
 
     fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit> {
         usage_limit_on_screen(screen, rested_at, &self.zone)
+    }
+
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        let AgentSession { harness, transcript, .. } = session;
+        let harness = HarnessKind::named(harness)
+            .ok_or_else(|| Error::Validation(format!("`{harness}` is no harness that Egregore knows")))?;
+        last_message(harness, transcript)
+            .map_err(|err| Error::Config(format!("the transcript {} was not read: {err}", transcript.display())))
     }
 }
 
@@ -649,7 +702,7 @@ pub(crate) fn body_rules(path: &Path, forge: ForgeKind) -> Result<BodyRules> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::Path;
+    use std::path::PathBuf;
 
     use egregore_contracts::ContextLimit;
     use egregore_contracts::fingerprint::Fingerprint;
@@ -662,7 +715,7 @@ mod tests {
     use egregore_harness_env::identity::AgentIdentityConfig;
     use egregore_test_support::write_executable;
 
-    use super::{StandardHarnessBuilder, existing_database, reconnect_project};
+    use super::{LoadedProject, StandardHarnessBuilder, existing_database, reconnect_project};
 
     #[test]
     fn a_named_database_is_used_although_no_file_is_there_yet() {
@@ -711,6 +764,7 @@ mod tests {
             environment: environment.clone(),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
             issue: None,
+            resume: None,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),
@@ -781,6 +835,7 @@ mod tests {
             context_limit: ContextLimit::Default,
             fingerprint: Fingerprint::parse("servitor-abc123").expect("fingerprint"),
             issue: None,
+            resume: None,
         };
         let aeon = AeonLaunchSpec {
             name: "aeon".to_owned(),
@@ -822,7 +877,8 @@ mod tests {
         let without_pickup = ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest");
 
         // Execute
-        let refused = reconnect_project(&machine, &repo, Path::new("/src/widgets"), without_pickup, None);
+        let project = LoadedProject { repo, path: PathBuf::from("/src/widgets"), config: without_pickup };
+        let refused = reconnect_project(&machine, project, None);
 
         // Assert
         let message = refused.expect_err("no [pickup]").to_string();

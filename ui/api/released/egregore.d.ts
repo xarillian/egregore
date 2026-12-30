@@ -17,6 +17,11 @@ export interface ConfigSettings {
   sources: Record<string, "file" | "defaults" | "egregore">;
 }
 
+/** Whether egregore lacks a key that a project needs, because no place has it or its password
+ *  manager is locked. False while no daemon runs. Mods re-render when it changes. The Keys page of Config says which
+ *  key, and no mod learns more. */
+export function needsKey(): boolean;
+
 /** The egregore config that applies to a space, from its folder. Read-only, and mods re-render when a file
  *  changes. A part is null when there is no such file. `error` says why nothing could be read: a file that does
  *  not load, or a space on another machine. */

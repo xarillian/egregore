@@ -13,8 +13,8 @@ use crate::daemon::world::LabelSubject;
 use crate::environment::missing_table_notice;
 use crate::error::Result;
 use crate::ports::{
-    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StateStore,
-    UsageLimitObservation,
+    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StallOutcome,
+    StateStore, UsageLimitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
@@ -236,6 +236,15 @@ impl DaemonEvent<'_> {
                 let line = format!("The reloaded machine config needs attention: {warning}");
                 notice("warning", LogTone::Warning, line)
             }
+            Self::KeysReloaded => notice("config", LogTone::Plain, "Reloaded the keys.".to_owned()),
+            Self::KeysRefused { error } => {
+                let line = format!("Kept the keys in force, because the changed ones do not work: {error}");
+                notice("config", LogTone::Warning, line)
+            }
+            Self::ProjectWaits { warning } => notice("warning", LogTone::Warning, (*warning).to_owned()),
+            Self::ProjectConnected { repo } => {
+                notice("config", LogTone::Plain, format!("Connected {repo}, which waited for a key."))
+            }
             Self::TriageRunsUnsupported { repo } => {
                 let line = format!("{repo} is on GitLab, where the daemon does not report failed triage runs.");
                 notice("triage", LogTone::Quiet, line)
@@ -367,6 +376,21 @@ impl DaemonEvent<'_> {
                 let observation = &report.observation;
                 let why = report.stall.describe(observation);
                 agent_change(&observation.agent, agent_in, "watch", "stopped", why)
+            }
+            Self::SessionNotResumed { agent, reason } => {
+                agent_change(agent, agent_in, "stall", "session not resumed", one_line(reason))
+            }
+            Self::StallAsked { agent, thread } => {
+                agent_change(agent, agent_in, "stall", "asked the operator", format!("on {thread}"))
+            }
+            Self::StallEnded { agent, outcome } => {
+                let (event, why) = match outcome {
+                    StallOutcome::Resumed => ("resumed", "the session goes on in a new terminal"),
+                    StallOutcome::Replaced => ("replaced", "a new agent took the work over"),
+                    StallOutcome::SentBack => ("sent back", "the operator sent the issue back"),
+                    StallOutcome::Withdrawn => ("ended", "the work no longer needs the agent"),
+                };
+                agent_change(agent, agent_in, "stall", event, why.to_owned())
             }
             Self::AgentAskedToStop { agent } => agent_change(
                 agent,

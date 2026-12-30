@@ -29,7 +29,7 @@ use crate::ports::Change;
 use crate::ports::MergeBasis;
 use crate::ports::{
     FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RefusalCause, RepoId,
-    SpecReviewOutcome, Stage, StatusVerdict,
+    SpecReviewOutcome, Stage, StallOutcome, StatusVerdict,
 };
 use crate::triage::IssueTriageOutcome;
 
@@ -111,6 +111,21 @@ pub enum DaemonEvent<'a> {
     },
     AgentStopped {
         report: &'a StallReport,
+    },
+    /// The harness could not continue the session of a stalled agent, so a new agent takes the work over.
+    SessionNotResumed {
+        agent: &'a LabelledAgent,
+        reason: &'a str,
+    },
+    /// The daemon asked the operator on the board what becomes of a stalled agent's work.
+    StallAsked {
+        agent: &'a LabelledAgent,
+        thread: &'a str,
+    },
+    /// The work of a stalled agent went on, or no longer needs the agent.
+    StallEnded {
+        agent: &'a LabelledAgent,
+        outcome: StallOutcome,
     },
     /// The daemon or the operator's `daemon stop` asked a working agent to finish its step and end its turn.
     AgentAskedToStop {
@@ -404,6 +419,22 @@ pub enum DaemonEvent<'a> {
     MachineConfigRefused {
         config: &'a Path,
         error: &'a Error,
+    },
+    /// A key changed between passes, and the daemon now uses it.
+    KeysReloaded,
+    /// The keys changed to ones that cannot be read or do not connect every project, so the daemon keeps running by the
+    /// earlier ones.
+    KeysRefused {
+        error: &'a Error,
+    },
+    /// No pass runs over a project until a key it needs arrives.
+    ProjectWaits {
+        /// The project and the key, as [`Self::StartupWarning`] says them at startup.
+        warning: &'a str,
+    },
+    /// The key that a project waited for arrived.
+    ProjectConnected {
+        repo: &'a RepoId,
     },
     /// The archon files of a project changed between passes, and the daemon now runs the archons they define.
     ProjectArchonsReloaded {

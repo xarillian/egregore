@@ -6,14 +6,15 @@ use crate::daemon::DaemonConfig;
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
-use crate::daemon::stall::{EndedCooldown, RecordedPause};
+use crate::daemon::stall::{EndedCooldown, RecordedPause, StallFollowUp, follow_up};
 use crate::daemon::work_state::Condition;
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, IssueId, Letter,
     Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard, SpecReview,
-    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
+    SpecRuling, SpecVerdict, StallAnswer, StallOutcome, StalledRun, StatusVerdict, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 
 use super::*;
@@ -30,6 +31,15 @@ pub struct SubmittedSpec {
 }
 
 impl SubmittedSpec {
+    /// Returns the ruling that denied this revision, or `None` when it has another ruling or none.
+    #[must_use]
+    pub fn denied_ruling(&self) -> Option<&SpecRuling> {
+        match &self.review {
+            SpecReview::Ruled(ruling) if ruling.verdict == SpecVerdict::Denied => Some(ruling),
+            SpecReview::Ruled(_) | SpecReview::WithAeon | SpecReview::WithOperator => None,
+        }
+    }
+
     /// Returns whether this revision was denied and a spec agent has the reason.
     #[must_use]
     pub fn is_returned(&self) -> bool {
@@ -87,6 +97,10 @@ pub struct LedgerSnapshot {
     pub unspecced: BTreeMap<(RepoId, IssueId), u64>,
     /// Activity marks of live agent terminals, advanced to this pass, by terminal address.
     pub activity: BTreeMap<String, ActivityMark>,
+    /// Runs the daemon stopped for a stall and whose work has no agent yet, oldest first.
+    pub stalled_runs: Vec<StalledRun>,
+    /// Where the question about each of `stalled_runs` stands, by board thread.
+    pub stall_answers: BTreeMap<String, StallAnswer>,
     /// When the stall watch nudged an agent, by stall subject and event.
     pub nudges: BTreeMap<(String, String), u64>,
     /// Usage-limit pauses recorded with a reset time, by stall subject.
@@ -167,6 +181,34 @@ pub struct PassOverlay {
     pub minted: BTreeMap<(RepoId, IssueId), Fingerprint>,
     /// Pull requests whose archon got mail in this pass.
     pub mailed_pull_requests: BTreeSet<(RepoId, u64)>,
+    /// Terminals of the agents this pass stopped for a stall.
+    pub stalled_terminals: BTreeSet<String>,
+    /// How each stall that this pass ended did, by run.
+    pub ended_stalls: BTreeMap<u64, StallOutcome>,
+    /// Board threads on which this pass asked the operator about a stall, by run.
+    pub asked_stalls: BTreeMap<u64, String>,
+    /// Harnesses of the runs whose session this pass could not resume, by run.
+    pub failed_resumes: BTreeMap<u64, String>,
+}
+
+/// What holds the work of an agent that the daemon stopped for a stall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StallHold<'a> {
+    /// The stall waits for its follow-up.
+    Open(&'a StalledRun),
+    /// The agent was stopped, or its work sent back, in this pass. The next pass decides what follows.
+    Settling(AgentStage),
+}
+
+impl StallHold<'_> {
+    /// Returns what the work waits for: the operator, or the agent that goes on with it.
+    pub(crate) fn condition(self, world: &WorldView<'_>) -> Condition {
+        let (stage, with_operator) = match self {
+            Self::Open(stalled) => (stalled.run.stage, world.stall_with_operator(stalled)),
+            Self::Settling(stage) => (stage, None),
+        };
+        with_operator.unwrap_or_else(|| Condition::working_at(stage))
+    }
 }
 
 impl PassOverlay {
@@ -301,6 +343,27 @@ impl PassOverlay {
     /// as busy.
     pub fn mail_pull_request(&mut self, repo: &RepoId, pr_number: u64) {
         self.mailed_pull_requests.insert((repo.clone(), pr_number));
+    }
+
+    /// Records that this pass stopped the stalled agent in the terminal at `address`.
+    pub fn stop_stalled(&mut self, address: &str) {
+        self.killed_terminals.insert(address.to_owned());
+        self.stalled_terminals.insert(address.to_owned());
+    }
+
+    /// Records how the stall of `run` ended in this pass.
+    pub fn end_stall(&mut self, run: u64, outcome: StallOutcome) {
+        self.ended_stalls.insert(run, outcome);
+    }
+
+    /// Records that this pass asked the operator in `thread` about the stall of `run`.
+    pub fn ask_about_stall(&mut self, run: u64, thread: String) {
+        self.asked_stalls.insert(run, thread);
+    }
+
+    /// Records that `harness` could not resume the session of `run` in this pass.
+    pub fn fail_resume(&mut self, run: u64, harness: &str) {
+        self.failed_resumes.insert(run, harness.to_owned());
     }
 
     /// Records comments handed to an agent or skipped in this pass, by key.
@@ -506,14 +569,68 @@ impl<'a> WorldView<'a> {
         })
     }
 
+    /// Returns the stalls that wait for their follow-up, less those that ended earlier in this pass.
+    pub(crate) fn open_stalls(&self) -> impl Iterator<Item = &'a StalledRun> {
+        let ended = &self.overlay.ended_stalls;
+        self.ledger.stalled_runs.iter().filter(|stalled| !ended.contains_key(&stalled.id))
+    }
+
+    /// Returns what holds the work carrying `fingerprint` because its agent stalled. A stall whose work no longer needs
+    /// the agent holds nothing.
+    pub(crate) fn stall_hold(&self, fingerprint: &Fingerprint) -> Option<StallHold<'a>> {
+        let mut of_work =
+            self.ledger.stalled_runs.iter().filter(|stalled| stalled.run.fingerprint.as_ref() == Some(fingerprint));
+        let of_stall = of_work.find_map(|stalled| match self.overlay.ended_stalls.get(&stalled.id) {
+            None => (follow_up(self, stalled) != Some(StallFollowUp::End)).then_some(StallHold::Open(stalled)),
+            Some(StallOutcome::SentBack) => Some(StallHold::Settling(stalled.run.stage)),
+            Some(StallOutcome::Resumed | StallOutcome::Replaced | StallOutcome::Withdrawn) => None,
+        });
+        of_stall.or_else(|| {
+            let stopped = self.snapshot.terminals.iter().find(|terminal| {
+                self.overlay.stalled_terminals.contains(&terminal.address)
+                    && fingerprint_of(terminal).as_ref() == Some(fingerprint)
+            })?;
+            AgentStage::from_label(stopped.labels.get(STAGE_LABEL)?).map(StallHold::Settling)
+        })
+    }
+
+    /// Returns the board thread that asks the operator about `stalled`.
+    pub(crate) fn stall_thread(&self, stalled: &'a StalledRun) -> Option<&'a str> {
+        stalled.thread.as_ref().or_else(|| self.overlay.asked_stalls.get(&stalled.id)).map(String::as_str)
+    }
+
+    /// Returns the operator's answer about `stalled`, or `None` while the operator was not asked.
+    pub(crate) fn stall_answer(&self, stalled: &'a StalledRun) -> Option<&'a StallAnswer> {
+        let thread = self.stall_thread(stalled)?;
+        Some(self.ledger.stall_answers.get(thread).unwrap_or(&StallAnswer::Unanswered))
+    }
+
+    /// Returns the wait of `stalled` on the operator, who has yet to answer about it or keeps its pull request.
+    pub(crate) fn stall_with_operator(&self, stalled: &'a StalledRun) -> Option<Condition> {
+        let thread = self.stall_thread(stalled)?;
+        match self.stall_answer(stalled)? {
+            StallAnswer::Unanswered => Some(Condition::StalledWithOperator { thread: thread.to_owned() }),
+            StallAnswer::HandBack { .. } if stalled.run.stage == AgentStage::Repair => Some(Condition::LeftToOperator),
+            StallAnswer::HandBack { .. } | StallAnswer::StartAgent { .. } => None,
+        }
+    }
+
     /// Resolves the agent carrying `fingerprint`, counting agents messaged earlier in this pass as busy. A branch that an
-    /// archon owns never has another agent.
+    /// archon owns never has another agent. An open stall holds the work while no agent but the stalled one carries it.
     #[must_use]
     pub fn fingerprinted_agent(&self, fingerprint: &Fingerprint) -> ImplementingAgent<'a> {
         if let Some(owned) = self.ledger.archon_worktrees.iter().find(|owned| owned.fingerprint == *fingerprint) {
             return self.owning_archon(owned);
         }
-        classify_agents(self.live_agents_with(fingerprint), |t| self.is_terminal_busy(t))
+        let hold = self.stall_hold(fingerprint);
+        let others = self
+            .live_agents_with(fingerprint)
+            .filter(|terminal| !matches!(hold, Some(StallHold::Open(stalled)) if stalled.ran_in(terminal)));
+        match (classify_agents(others, |t| self.is_terminal_busy(t)), hold) {
+            (ImplementingAgent::Absent, Some(StallHold::Open(stalled))) => ImplementingAgent::Stalled(stalled),
+            (ImplementingAgent::Absent, Some(StallHold::Settling(_))) => ImplementingAgent::Busy,
+            (agent, _) => agent,
+        }
     }
 
     fn owning_archon(&self, owned: &'a ArchonWorktree) -> ImplementingAgent<'a> {
