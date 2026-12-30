@@ -2,9 +2,9 @@
 use egregore_client::{
     AgentCounts, AllowanceLimit, Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState,
     EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, MentionName,
-    MergedPullRequest, Message, NodeMembership, NodePlacement, PollingUndo, RankedThread, RequestedFile, Result,
-    RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkIssue, WorkItem,
-    WorkQuestion, WorkSpec, WorkStepChange,
+    MergedPullRequest, Message, MetricsAnswer, MetricsValue, NodeMembership, NodePlacement, PollingUndo, RankedThread,
+    RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange,
+    WorkCondition, WorkIssue, WorkItem, WorkQuestion, WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -349,6 +349,25 @@ pub(super) fn usage(harnesses: &[HarnessUsage]) -> Value {
             })
         })
         .collect()
+}
+
+/// Returns what `queryMetrics` resolves with. JSON has no infinity, so an infinite number becomes null.
+pub(super) fn metrics_answer(answer: MetricsAnswer) -> Value {
+    let row = |row: Vec<MetricsValue>| row.into_iter().map(metrics_value).collect::<Value>();
+    json!({
+        "columns": answer.columns,
+        "rows": answer.rows.into_iter().map(row).collect::<Value>(),
+        "cut_short": answer.cut_short,
+    })
+}
+
+fn metrics_value(value: MetricsValue) -> Value {
+    match value {
+        MetricsValue::Null => Value::Null,
+        MetricsValue::Integer(number) => number.into(),
+        MetricsValue::Real(number) => number.into(),
+        MetricsValue::Text(text) => text.into(),
+    }
 }
 
 fn allowance_limit(limit: &AllowanceLimit) -> Value {

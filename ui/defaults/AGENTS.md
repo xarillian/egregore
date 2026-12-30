@@ -1606,6 +1606,13 @@ functions that change the board write anything.
   or are asked to stop. Pause and Stop apply at once, and Play when the undo time ends. `undo(id)` takes the change back.
   The id is null when nothing changed. It rejects as the board functions do. The shipped `daemon-buttons` mod draws
   the three buttons.
+- `queryMetrics(sql, { since, project })` runs one `select`, joins included, over the tables that `MetricsTables` in
+  `egregore.d.ts` lists: `skill_uses`, `tokens`, `sessions`, `tool_calls`, `reviews`, `answers`, `snags`, `issues`,
+  `pull_requests`, `runs`, `step_changes`, and `usage_limits`. It resolves with `columns`, `rows` (arrays in the order of
+  `columns`), and `cut_short`. `:since` and `:project` are parameters of every query, so write
+  `where day >= :since and project = coalesce(:project, project)`. A query is stopped after 5 seconds. It resolves once, so
+  call it from an event, a timer, or the first render, and never on each render. Every number of tokens or uses is a sum
+  for a day, so add them up with `sum`. Issues and pull requests are values such as `egregore#528`, which join tables.
 
 ## herdr-core (`hc`)
 

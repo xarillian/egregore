@@ -2,7 +2,10 @@
 //! threads, so this one holds the clients and sends the window each answer that differs from the one before.
 use super::{
     Failure, Key, Update,
-    actions::{Action, Answered, BoardAction, DaemonAction, Queued, change_board, change_daemon, perform_actions},
+    actions::{
+        Action, Answered, BoardAction, DaemonAction, Queued, change_board, change_daemon, perform_actions,
+        query_metrics,
+    },
     json,
 };
 use crate::{
@@ -11,11 +14,12 @@ use crate::{
 };
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, MergedPullRequest, Result,
-    ThreadDetail, ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_get_spec, rpc_get_thread,
-    rpc_graph_snapshot, rpc_mention_names, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed,
+    AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, MergedPullRequest, MetricsQuery,
+    Result, ThreadDetail, ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_get_spec,
+    rpc_get_thread, rpc_graph_snapshot, rpc_mention_names, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed,
     rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers, rpc_work, rpc_work_item, swarm_capnp as sc,
 };
+use egregore_contracts::metrics::QUERY_TIME_LIMIT;
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
 use serde_json::Value;
@@ -36,6 +40,7 @@ pub(super) struct Reader {
     pub(super) wanted: watch::Sender<BTreeSet<Key>>,
     board_actions: mpsc::UnboundedSender<Queued<BoardAction>>,
     daemon_actions: mpsc::UnboundedSender<Queued<DaemonAction>>,
+    metrics_queries: mpsc::UnboundedSender<Queued<MetricsQuery>>,
 }
 
 impl Reader {
@@ -43,6 +48,7 @@ impl Reader {
         let sent = match action {
             Action::Board(action) => self.board_actions.send((action, answer)).is_ok(),
             Action::Daemon(action) => self.daemon_actions.send((action, answer)).is_ok(),
+            Action::Metrics(query) => self.metrics_queries.send((query, answer)).is_ok(),
         };
         // Only a thread that ended takes no action.
         if sent { Ok(()) } else { Err("The daemon cannot be read.".to_owned()) }
@@ -53,6 +59,8 @@ const READ_EVERY: Duration = Duration::from_secs(2);
 /// How long past the end of an undo time the daemon has applied what it held.
 const APPLIED_WITHIN: Duration = Duration::from_millis(100);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+/// The daemon stops a query at [`QUERY_TIME_LIMIT`] and says so, which the window has to wait for.
+const METRICS_ANSWER_WITHIN: Duration = QUERY_TIME_LIMIT.saturating_add(ANSWER_WITHIN);
 
 /// Starts the thread, which runs until the returned senders are dropped.
 pub(super) fn start() -> std::result::Result<Reader, String> {
@@ -61,22 +69,27 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
     let (wanted, wants) = watch::channel(BTreeSet::new());
     let (board_actions, for_board) = mpsc::unbounded_channel();
     let (daemon_actions, for_daemon) = mpsc::unbounded_channel();
+    let (metrics_queries, for_metrics) = mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("egregore-ui-daemon".into())
         .spawn(move || {
             LocalSet::new().block_on(&runtime, async {
                 let (board_changed, daemon_changed) = (Rc::new(Notify::new()), Rc::new(Notify::new()));
+                let metrics = Socket::answering_within("factory", METRICS_ANSWER_WITHIN);
+                // A query changes nothing that the window reads again.
+                let nothing_changed = Rc::new(Notify::new());
                 tokio::select! {
                     () = read_state(wants.clone(), Rc::clone(&daemon_changed)) => {}
                     () = read_board(wants.clone(), Rc::clone(&board_changed)) => {}
                     () = read_factory(wants) => {}
                     () = perform_actions(Socket::new("divining"), change_board, for_board, board_changed) => {}
                     () = perform_actions(Socket::new("swarm"), change_daemon, for_daemon, daemon_changed) => {}
+                    () = perform_actions(metrics, query_metrics, for_metrics, nothing_changed) => {}
                 }
             });
         })
         .map_err(cannot)?;
-    Ok(Reader { wanted, board_actions, daemon_actions })
+    Ok(Reader { wanted, board_actions, daemon_actions, metrics_queries })
 }
 
 /// Reads the daemon's state while a mod wants to know. It reads again after [`READ_EVERY`], when an undo time ends, or
@@ -317,24 +330,29 @@ impl Sent {
 /// One of the daemon's sockets, connected at the first call and again after the connection closes.
 pub(super) struct Socket<C> {
     service: &'static str,
+    answer_within: Duration,
     connection: Option<(C, RpcTask)>,
 }
 
 impl<C: FromClientHook + Clone> Socket<C> {
     pub(super) fn new(service: &'static str) -> Self {
-        Self { service, connection: None }
+        Self::answering_within(service, ANSWER_WITHIN)
     }
 
-    /// Runs `call` on the socket's client, waiting at most [`ANSWER_WITHIN`].
+    fn answering_within(service: &'static str, answer_within: Duration) -> Self {
+        Self { service, answer_within, connection: None }
+    }
+
+    /// Runs `call` on the socket's client, waiting at most `answer_within`.
     pub(super) async fn call<T>(&mut self, call: impl AsyncFnOnce(C) -> Result<T>) -> std::result::Result<T, Failure> {
-        let answered = tokio::time::timeout(ANSWER_WITHIN, async {
+        let answered = tokio::time::timeout(self.answer_within, async {
             let client = self.client().await?;
             call(client).await.map_err(|error| self.failure(error))
         })
         .await;
         answered.unwrap_or_else(|_elapsed| {
             self.disconnect();
-            let seconds = ANSWER_WITHIN.as_secs();
+            let seconds = self.answer_within.as_secs();
             Err(Failure::Unanswered(format!("The daemon did not answer within {seconds} seconds.")))
         })
     }

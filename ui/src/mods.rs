@@ -1373,7 +1373,7 @@ fn daemon_action(
             Some(machine) => {
                 daemon::rejected(format!("This space is on {machine}, and the daemon can only be reached there."))
             }
-            None if checking() => daemon::rejected("A check changes nothing in the daemon or on the board."),
+            None if checking() => daemon::rejected(act.refused_in_check()),
             None => daemon::perform(act),
         };
         Ok(Box::pin(async move {
@@ -1999,7 +1999,14 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         )
         .async_function(
             "setDaemon",
-            daemon_action(machine, |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "queryMetrics",
+            daemon_action(machine, |a| {
+                let (since, project) = (opt_str(a.get(1), "since"), opt_str(a.get(1), "project"));
+                Ok(daemon::Act::QueryMetrics { sql: a.string(0)?.to_owned(), since, project })
+            }),
         )
         .component("Terminal", embedded_terminals::terminal_component(copy))
         .declarations(EGREGORE_DECLARATIONS)
