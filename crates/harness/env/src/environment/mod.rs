@@ -110,9 +110,9 @@ impl Machine {
 /// Writes the environment `spec` asks for on `harness` and returns how to launch the harness in it.
 ///
 /// The directory is named by a digest of what this function writes, and this function leaves an existing one as it is.
-/// Launches of a profile therefore share it, and a live agent never has its files replaced underneath it. A change to the manifest or to the user's settings
-/// gives the next launch a new directory. When `extra_context` is non-blank, it is appended to the environment's
-/// context file under `# From Egregore`.
+/// Launches of a profile therefore share it, and a live agent never has its files replaced underneath it. A change to
+/// the manifest or to the user's settings gives the next launch a new directory. When `extra_context` is non-blank, it
+/// is appended to the environment's context file under `# From Egregore`.
 ///
 /// # Errors
 ///
