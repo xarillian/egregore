@@ -163,6 +163,27 @@ proptest! {
     }
 }
 
+proptest! {
+    #[test]
+    fn an_edited_list_holds_exactly_its_new_items_however_its_lines_and_comments_stood(
+        gaps in prop::collection::vec(prop::sample::select(vec!["", " ", "\n  ", " # why\n  ", "\n  # above\n  "]), 5),
+        end in prop::sample::select(vec!["", "\n", " # last\n", ",\n", ", # last\n"]),
+        new in prop::sample::subsequence(vec!["a", "b", "c", "d", "new"], 0..=5).prop_shuffle(),
+    ) {
+        // Setup
+        let items: Vec<String> = ["a", "b", "c", "d"].iter().zip(&gaps).map(|(item, gap)| format!("{gap}\"{item}\"")).collect();
+        let text = format!("verify_cmd = [{}{end}]\n", items.join(","));
+
+        // Execute
+        let new = Value::from(new);
+        let changed = with_value(ConfigFile::Manifest, &text, &[key("verify_cmd")], Some(&new)).expect("changes");
+
+        // Assert
+        let after: toml::Table = toml::from_str(&changed).expect("TOML");
+        prop_assert_eq!(serde_json::to_value(&after["verify_cmd"]).expect("JSON"), new, "{}", changed);
+    }
+}
+
 fn take(value: &mut toml::Value, steps: &[Step]) -> Option<toml::Value> {
     match steps {
         [Step::Key(last)] => value.as_table_mut()?.remove(last),

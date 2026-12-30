@@ -242,3 +242,67 @@ fn a_new_pull_request_template_goes_where_the_forge_reads_it() {
         [Path::new(".github/pull_request_template.md"), Path::new(".gitlab/merge_request_templates/default.md")]
     );
 }
+
+#[test]
+fn a_file_that_cannot_be_read_is_named_and_the_rest_stays_editable() {
+    // Setup
+    let dir = scratch("unreadable");
+    let machine = machine_with_a_project(&dir, "poll_interval_secs = 60", "default_branch = \"trunk\"\n");
+    let root = dir.join("app");
+    fs::write(root.join("AGENTS.md"), [0xff, 0xfe]).expect("file that is not text");
+    write(&root.join("CLAUDE.md"), "Be brief.\n");
+    let rule = root.join(".agents/lints/names.yml");
+    write(&rule, "");
+    fs::write(&rule, [0xff, 0xfe]).expect("rule that is not text");
+
+    // Execute
+    let places = read(&machine);
+
+    // Assert
+    assert!(places[1].error.as_ref().is_some_and(|error| error.contains("AGENTS.md")), "{:?}", places[1].error);
+    assert_eq!(places[1].settings["default_branch"].value, json!("trunk"));
+    assert_eq!(places[1].documents.iter().map(|file| file.path.clone()).collect::<Vec<_>>(), [root.join("CLAUDE.md")]);
+    assert!(places[1].rules[0].error.as_ref().is_some_and(|error| error.contains("names.yml")));
+    assert_eq!(places[0].error, None);
+}
+
+#[test]
+fn an_instruction_file_belongs_to_the_nearest_project_and_counts_at_the_root_when_git_ignores_it() {
+    // Setup
+    let dir = scratch("nested");
+    let root = dir.join("app");
+    write(&root.join(".gitignore"), "/AGENTS.md\n");
+    write(&root.join("AGENTS.md"), "outer\n");
+    write(&root.join("inner/AGENTS.md"), "inner\n");
+    let ran = Command::new("git").args(["init", "--quiet"]).current_dir(&root).status().expect("git runs");
+    assert!(ran.success());
+    let inner = format!("[projects.\"acme/inner\"]\npath = {:?}\n", root.join("inner"));
+    let machine = machine_with_a_project(&dir, &inner, "");
+
+    // Execute
+    let places = read(&machine);
+
+    // Assert
+    let documents = |project: &str| -> Vec<PathBuf> {
+        let place = places.iter().find(|place| place.project.as_deref() == Some(project)).expect("place");
+        place.documents.iter().map(|file| file.path.clone()).collect()
+    };
+    assert_eq!(documents("acme/app"), [root.join("AGENTS.md")]);
+    assert_eq!(documents("acme/inner"), [root.join("inner/AGENTS.md")]);
+}
+
+#[test]
+fn a_project_without_a_known_place_is_listed_afresh() {
+    // Setup
+    let dir = scratch("added");
+    let machine = machine_with_a_project(&dir, "", "");
+    write(&dir.join("app/AGENTS.md"), "Be brief.\n");
+    write(&dir.join("app/.agents/skills/desk/SKILL.md"), "---\ndescription: Knows the desk.\n---\n");
+    let known = [Place::default()];
+
+    // Execute
+    let places = places(&machine, &Texts::default(), Listing::Known(&known)).expect("places");
+
+    // Assert
+    assert_eq!((places[1].documents.len(), places[1].skills.len()), (1, 1));
+}

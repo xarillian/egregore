@@ -169,7 +169,7 @@ pub struct Place {
     pub root: Option<PathBuf>,
     /// The machine config or the manifest.
     pub path: PathBuf,
-    /// Why egregore refuses the file at `path`.
+    /// Why egregore refuses the file at `path`, or cannot read one of the others.
     pub error: Option<String>,
     /// Why the daemon does not run the project.
     pub warning: Option<String>,
@@ -189,18 +189,35 @@ pub struct Place {
 
 /// Returns the machine config, then each project that it lists, in the order of the file.
 ///
-/// A file that does not load stays in the list with the reason, so the operator can repair it.
+/// A file that does not load or cannot be read stays in the list with the reason, so the operator can repair it and
+/// still edit everything else.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when a file is there and cannot be read.
+/// Returns [`Error::Config`] when the machine config is there and cannot be read.
 pub fn places(machine: &MachineFiles, texts: &Texts, listing: Listing<'_>) -> Result<Vec<Place>> {
     let text = texts.read(&machine.config)?.unwrap_or_default();
     let mut found = vec![machine_place(machine, &text, texts, listing)];
     for (repo, root) in listed_projects(&text) {
-        found.push(project_place(machine, &text, repo, root, texts, listing)?);
+        let path = ProjectConfig::manifest_path(&root);
+        let unread = Place { project: Some(repo.clone()), root: Some(root.clone()), path, ..Place::default() };
+        let place = project_place(machine, &text, repo, root, texts, listing);
+        found.push(place.unwrap_or_else(|err| Place { error: Some(err.into_reason()), ..unread }));
     }
+    leave_documents_to_the_nearest_project(&mut found);
     Ok(found)
+}
+
+/// Takes the instruction files of a project out of every project whose checkout is further up.
+fn leave_documents_to_the_nearest_project(places: &mut [Place]) {
+    let roots: Vec<PathBuf> = places.iter().filter_map(|place| place.root.clone()).collect();
+    for place in places {
+        let root = place.root.as_ref();
+        place.documents.retain(|document| {
+            let holders = roots.iter().filter(|root| document.path.starts_with(root));
+            holders.max_by_key(|root| root.components().count()) == root
+        });
+    }
 }
 
 /// Returns the repository and the checkout of each project in the machine config `text`. A config that does not load
@@ -255,6 +272,11 @@ fn project_place(
     texts: &Texts,
     listing: Listing<'_>,
 ) -> Result<Place> {
+    let listing = match listing {
+        // A project that a change adds has no place yet.
+        Listing::Known(known) if !known.iter().any(|place| place.project.as_ref() == Some(&repo)) => Listing::Fresh,
+        listing @ (Listing::Fresh | Listing::Known(_)) => listing,
+    };
     let path = ProjectConfig::manifest_path(&root);
     let text = texts.read(&path)?.unwrap_or_default();
     // A machine config that does not load has no defaults to give. Its own place says why.
@@ -275,13 +297,16 @@ fn project_place(
         forge,
         machine_dir: Some(machine.templates_dir()),
     };
+    let mut unreadable = Vec::new();
+    let documents = text_files(documents(&repo, &root, texts, listing), texts, &mut unreadable);
+    let lists = text_files(LISTS.iter().map(|list| root.join(list)), texts, &mut unreadable);
     let mut place = Place {
-        error: loaded.err().map(Error::into_reason),
+        error: loaded.err().map(Error::into_reason).or_else(|| unreadable.into_iter().next()),
         warning,
         ci,
-        rules: rule_files(&root, texts)?,
-        documents: documents(&repo, &root, texts, listing)?,
-        lists: text_files(LISTS.iter().map(|list| root.join(list)), texts)?,
+        rules: rule_files(&root, texts),
+        documents,
+        lists,
         templates: project_templates(&scope, texts)?,
         path,
         project: Some(repo),
@@ -437,13 +462,17 @@ fn server_name(definition: &str) -> Value {
     key.map_or_else(|| definition.into(), |key| key.get().into())
 }
 
-fn rule_files(root: &Path, texts: &Texts) -> Result<Vec<RuleFile>> {
+fn rule_files(root: &Path, texts: &Texts) -> Vec<RuleFile> {
     let mut found = Vec::new();
     for kind in RuleKind::ALL {
         for path in rule_paths(root, kind, texts) {
-            let Some(text) = texts.read(&path)? else { continue };
             let name = path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            let (rule, error) = match RuleText::parse(kind, &name, &text) {
+            let parsed = match texts.read(&path) {
+                Ok(Some(text)) => RuleText::parse(kind, &name, &text),
+                Ok(None) => continue,
+                Err(err) => Err(Error::Classifier(err.into_reason())),
+            };
+            let (rule, error) = match parsed {
                 Ok(rule) => (Some(rule), None),
                 Err(Error::Classifier(reason)) => (None, Some(reason)),
                 Err(err) => (None, Some(err.to_string())),
@@ -451,7 +480,7 @@ fn rule_files(root: &Path, texts: &Texts) -> Result<Vec<RuleFile>> {
             found.push(RuleFile { path, kind, name, error, rule });
         }
     }
-    Ok(found)
+    found
 }
 
 /// Returns the rule files of `kind` in the checkout at `root`.
@@ -461,8 +490,8 @@ pub(crate) fn rule_paths(root: &Path, kind: RuleKind, texts: &Texts) -> Vec<Path
     paths
 }
 
-/// Returns the instruction files of the project `repo`, with the drafted ones.
-fn documents(repo: &str, root: &Path, texts: &Texts, listing: Listing<'_>) -> Result<Vec<TextFile>> {
+/// Returns the paths of the instruction files of the project `repo`, with the drafted ones.
+fn documents(repo: &str, root: &Path, texts: &Texts, listing: Listing<'_>) -> Vec<PathBuf> {
     let listed = match listing {
         Listing::Fresh => listed_documents(root),
         Listing::Known(known) => known
@@ -478,31 +507,38 @@ fn documents(repo: &str, root: &Path, texts: &Texts, listing: Listing<'_>) -> Re
     let mut paths: Vec<PathBuf> = listed.into_iter().chain(texts.drafted.keys().filter(is_new).cloned()).collect();
     paths.sort_by_key(|path| (path.components().count(), path.clone()));
     paths.dedup();
-    text_files(paths, texts)
+    paths
 }
 
-/// Returns the instruction files that git tracks or would track in the checkout at `root`, without links to another one
-/// of them. A folder that is no repository has none.
+/// Returns the instruction files right in the checkout at `root`, and the ones that git tracks or would track in it,
+/// without links to another one of them. Agents read a file at the root even when git ignores it.
 fn listed_documents(root: &Path) -> Vec<PathBuf> {
     let patterns = DOCUMENTS.map(|name| format!(":(glob)**/{name}"));
     let listed = git_in(root)
         .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"])
         .args(patterns)
         .output();
-    let Ok(listed) = listed else { return Vec::new() };
-    let paths = String::from_utf8_lossy(&listed.stdout);
-    let paths: Vec<PathBuf> = paths.split('\0').filter(|path| !path.is_empty()).map(|path| root.join(path)).collect();
+    let listed =
+        listed.map(|listed| String::from_utf8_lossy(&listed.stdout).into_owned()).unwrap_or_else(|_| String::new());
+    let at_root = DOCUMENTS.iter().map(|name| root.join(name)).filter(|path| path.is_file());
+    let below = listed.split('\0').filter(|path| !path.is_empty()).map(|path| root.join(path));
+    let paths: Vec<PathBuf> = at_root.chain(below).collect();
     let is_link_to_another = |path: &PathBuf| {
         path.is_symlink() && fs::canonicalize(path).is_ok_and(|target| target != *path && paths.contains(&target))
     };
     paths.iter().filter(|path| !is_link_to_another(path)).cloned().collect()
 }
 
-fn text_files(paths: impl IntoIterator<Item = PathBuf>, texts: &Texts) -> Result<Vec<TextFile>> {
-    paths
-        .into_iter()
-        .filter_map(|path| texts.read(&path).map(|text| text.map(|text| TextFile { path, text })).transpose())
-        .collect()
+/// Returns the files that are there, and adds the reason for each one that cannot be read to `unreadable`.
+fn text_files(paths: impl IntoIterator<Item = PathBuf>, texts: &Texts, unreadable: &mut Vec<String>) -> Vec<TextFile> {
+    let read = |path: PathBuf| match texts.read(&path) {
+        Ok(text) => text.map(|text| TextFile { path, text }),
+        Err(err) => {
+            unreadable.push(err.into_reason());
+            None
+        }
+    };
+    paths.into_iter().filter_map(read).collect()
 }
 
 impl ManifestDefaults {
