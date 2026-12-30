@@ -4,7 +4,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_divining_domain::{Answer, AttachmentVerdict, NewQuestion, QUESTION_ID_PREFIX, Question};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
-use crate::{DbResult, DiviningStore, to_i64, to_u64};
+use crate::{DbResult, DiviningStore, to_i64, to_u64, write_transaction};
 
 const QUESTION_SELECT: &str = "SELECT id, at, agent, repo, issue, question, why, thread_id, answer, answered_by, \
                                answered_at FROM questions";
@@ -18,6 +18,7 @@ impl DiviningStore {
     /// SQLite failure.
     pub fn ask(&self, asked: &NewQuestion) -> Result<Question> {
         asked.validate()?;
+        let tx = write_transaction(&self.conn)?;
         let next: i64 =
             self.conn.query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM questions", [], |row| row.get(0)).db()?;
         let id = format!("{QUESTION_ID_PREFIX}{next}");
@@ -35,6 +36,7 @@ impl DiviningStore {
                 ],
             )
             .db()?;
+        tx.commit().db()?;
         self.expect_question(&id)
     }
 
@@ -48,6 +50,7 @@ impl DiviningStore {
         if text.trim().is_empty() {
             return Err(Error::Validation("an answer must not be empty".to_owned()));
         }
+        let tx = write_transaction(&self.conn)?;
         let question = self.expect_question(id)?;
         if let Some(answer) = question.answer {
             return Err(Error::Validation(format!("{} already answered question `{id}`", answer.by)));
@@ -58,6 +61,7 @@ impl DiviningStore {
                 params![id, text.trim(), by.trim(), to_i64(at, "answered_at")?],
             )
             .db()?;
+        tx.commit().db()?;
         self.expect_question(id)
     }
 
@@ -152,6 +156,7 @@ mod tests {
     };
 
     use crate::DiviningStore;
+    use crate::tests::{new_database, while_another_connection_runs};
 
     fn asked() -> NewQuestion {
         NewQuestion {
@@ -180,6 +185,40 @@ mod tests {
         assert!(again.is_err(), "an answer stands");
         assert_eq!(store.questions().expect("questions"), [answered]);
         assert!(store.list_threads(None, egregore_divining_domain::ThreadFilter::All).expect("threads").is_empty());
+    }
+
+    #[test]
+    fn a_question_asked_while_another_connection_asks_one_gets_an_id_of_its_own() {
+        // Setup
+        let path = new_database("busy-ask");
+        let store = DiviningStore::open(&path).expect("store");
+        let other_question = "INSERT INTO questions (id, at, agent, repo, issue, question, why)
+                              VALUES ('q-1', 90, 'servitor-2', 'acme/app', '#7', 'Which?', 'It is asked.')";
+
+        // Execute
+        let question = while_another_connection_runs(&path, other_question, || store.ask(&asked()));
+
+        // Assert
+        let question = question.expect("ask");
+        let ids: Vec<String> = store.questions().expect("questions").into_iter().map(|asked| asked.id).collect();
+        assert_eq!(ids, ["q-1".to_owned(), question.id]);
+    }
+
+    #[test]
+    fn an_answer_given_while_another_connection_answers_is_refused() {
+        // Setup
+        let path = new_database("busy-answer");
+        let store = DiviningStore::open(&path).expect("store");
+        let question = store.ask(&asked()).expect("ask");
+        let other_answer = "UPDATE questions SET answer = 'All of them.', answered_by = 'operator', answered_at = 150";
+
+        // Execute
+        let answered = while_another_connection_runs(&path, other_answer, || {
+            store.answer_question(&question.id, "aeon", "Those from forks.", 160)
+        });
+
+        // Assert
+        assert!(answered.is_err_and(|err| err.to_string().contains("operator already answered")));
     }
 
     #[test]
