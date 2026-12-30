@@ -269,8 +269,7 @@ impl DaemonConfig {
     /// Returns whether agents may start on `harness`. One whose `[harnesses.<name>]` table has no slot by day or by night
     /// is turned off, whatever slots its roles have on it. One without a table is not, since the aeon's
     /// [`AeonConfig::default_chain`] can run on it.
-    #[must_use]
-    pub fn may_start_agents_on(&self, harness: &str) -> bool {
+    fn may_start_agents_on(&self, harness: &str) -> bool {
         self.harness(harness).is_none_or(HarnessPoolEntry::has_slots)
     }
 

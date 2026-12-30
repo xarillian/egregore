@@ -95,21 +95,11 @@ impl ArchonFolder {
     }
 }
 
-/// Whether a sandbox reaches what egregore's agents share: the socket that hands out forge credentials, the `gh` and
-/// `glab` that ask it, and the folder of `memory.db`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SharedAccess {
-    Mounted,
-    /// For an agent that reads untrusted files and must not act for the operator.
-    Hidden,
-}
-
 /// What the sandbox of one archon gives it beside its own folder.
 #[derive(Debug, Clone)]
 pub struct ArchonRoom<'a> {
     pub agent_name: &'a str,
     pub network: NetworkPolicy,
-    pub shared_access: SharedAccess,
     /// Additional host files or directories (such as repository checkouts) mounted read-only inside the sandbox.
     pub read_only_paths: &'a [PathBuf],
     /// The main checkout of each project the archon may change, mounted read-only around its writable `.git`.
@@ -165,7 +155,8 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     for relative in ANTIGRAVITY_STATE {
         args.at("--dir", &host.home.join(relative));
     }
-    for shared in ["environments", "pi"] {
+    // `bin` holds the `gh` and `glab` that ask the daemon for a token.
+    for shared in ["environments", "pi", "bin"] {
         args.mount("--ro-bind-try", &host.state_dir.join(shared));
     }
     // Mount each directory by itself. In a writable parent, the archon could put a link in the place of its home, and
@@ -180,16 +171,11 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     for relative in HARNESS_AUTH_READ_ONLY {
         args.home_mount("--ro-bind-try", &host.home, relative);
     }
-    if room.shared_access == SharedAccess::Mounted {
-        // `bin` holds the `gh` and `glab` that ask the daemon for a token.
-        args.mount("--ro-bind-try", &host.state_dir.join("bin"));
-        // Mount memory.db's parent directory writable so SQLite WAL writes succeed.
-        fs::create_dir_all(&host.memory_dir)?;
-        args.mount("--bind-try", &host.memory_dir);
-        args.socket_directories([Some(host.broker_socket.as_path())]);
-    }
+    // Mount memory.db's parent directory writable so SQLite WAL writes succeed.
+    fs::create_dir_all(&host.memory_dir)?;
+    args.mount("--bind-try", &host.memory_dir);
 
-    args.socket_directories([room.board_socket, room.swarm_socket]);
+    args.socket_directories([Some(host.broker_socket.as_path()), room.board_socket, room.swarm_socket]);
     for path in &host.read_only {
         args.mount("--ro-bind-try", path);
     }
@@ -269,7 +255,7 @@ mod tests {
 
     use egregore_swarm_core::NetworkPolicy;
 
-    use super::{ArchonFolder, ArchonRoom, SharedAccess};
+    use super::{ArchonFolder, ArchonRoom};
     use crate::sandbox::{Sandbox, SandboxHost};
 
     fn scratch(label: &str) -> PathBuf {
@@ -310,7 +296,6 @@ mod tests {
         let room = ArchonRoom {
             agent_name: "herald",
             network: NetworkPolicy::None,
-            shared_access: SharedAccess::Mounted,
             read_only_paths: std::slice::from_ref(&repo_mount),
             checkouts: &[],
             worktrees: &[],
@@ -401,7 +386,6 @@ mod tests {
         let room = ArchonRoom {
             agent_name: "herald",
             network: NetworkPolicy::Host,
-            shared_access: SharedAccess::Mounted,
             read_only_paths: std::slice::from_ref(&checkout),
             checkouts: std::slice::from_ref(&checkout),
             worktrees: std::slice::from_ref(&worktree),
@@ -453,40 +437,6 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_without_shared_access_sees_neither_the_credential_socket_nor_the_memory_folder() {
-        // Setup
-        let dir = scratch("no-shared-access");
-        let host = test_host(&dir);
-        let sandbox = Sandbox::new(host.clone());
-        let broker = PathBuf::from("/run/user/1000/egregore/broker");
-        let shared = [host.state_dir.join("bin"), host.memory_dir.clone(), broker];
-        let args_with = |shared_access| {
-            let room = ArchonRoom {
-                agent_name: "setup.agent",
-                network: NetworkPolicy::Host,
-                shared_access,
-                read_only_paths: &[],
-                checkouts: &[],
-                worktrees: &[],
-                board_socket: None,
-                swarm_socket: None,
-                env_allowlist: BTreeMap::new(),
-            };
-            sandbox.wrap_archon(&room).expect("wrap")
-        };
-        let is_mounted = |args: &[String], path: &PathBuf| args.contains(&path.display().to_string());
-
-        // Execute
-        let [mounted, hidden] = [SharedAccess::Mounted, SharedAccess::Hidden].map(args_with);
-
-        // Assert
-        for path in &shared {
-            assert!(is_mounted(&mounted, path), "{}", path.display());
-            assert!(!is_mounted(&hidden, path), "{}", path.display());
-        }
-    }
-
-    #[test]
     fn an_archon_does_not_start_without_bubblewrap() {
         // Setup
         let dir = scratch("no-bwrap");
@@ -494,7 +444,6 @@ mod tests {
         let room = ArchonRoom {
             agent_name: "herald",
             network: NetworkPolicy::Host,
-            shared_access: SharedAccess::Mounted,
             read_only_paths: &[],
             checkouts: &[],
             worktrees: &[],
