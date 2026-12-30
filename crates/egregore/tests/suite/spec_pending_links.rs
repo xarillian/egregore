@@ -2,12 +2,12 @@
 //! `egregore.db` and leave `issue_url` null.
 
 use crate::isolated;
+use crate::support::git;
 use std::env;
 use std::error::Error;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egregore_divining_domain::NewSpec;
@@ -32,7 +32,7 @@ impl Project {
         fs::create_dir_all(checkout.join(".agents"))?;
         fs::write(checkout.join(".agents/egregore.toml"), "[spec]\nenabled = true\n")?;
         for args in [&["init", "--quiet"][..], &["remote", "add", "origin", "https://github.com/acme/app.git"]] {
-            assert!(Command::new("git").args(args).current_dir(&checkout).status()?.success(), "git {args:?}");
+            git(&checkout, args)?;
         }
         fs::write(root.join("config.toml"), format!("[aeon]\n\n[projects.\"acme/app\"]\npath = {checkout:?}\n"))?;
         let db_path = root.join("egregore.db");
