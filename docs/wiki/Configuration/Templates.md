@@ -14,7 +14,7 @@ Three texts that egregore uses are files that a person can edit, for a project o
 
 egregore uses the first file it finds, whole: the project's, then the machine's, then the one that it ships. A file that exists and cannot be read, such as a dangling symlink, is an error that names its path. So is a project's file that links out of its checkout, because a merged branch could point it at a secret of the machine. egregore never goes on to the next place, because the person would not learn that it ignores their template.
 
-To start from the text in use, print it to another file and move that into place:
+The [[Desktop window#The Config page|Config page of the window]] edits the templates of the machine and of each project. In a terminal, to start from the text in use, print it to another file and move that into place:
 
 ```sh
 egregore template show snag > /tmp/snag.md && mv /tmp/snag.md .agents/templates/snag.md

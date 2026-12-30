@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::Write as _;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Output;
 use std::sync::mpsc;
@@ -155,6 +156,35 @@ fn a_manifest_that_does_not_load_is_named_to_the_servitor_but_not_quoted() -> Te
     );
     assert!(!said.contains("hidden") && !said.contains(&factory.root.display().to_string()), "{said}");
     assert_eq!(recorded(&factory)?, []);
+    Ok(())
+}
+
+#[test]
+fn the_daemons_log_says_why_a_recorded_snag_has_no_issue() -> TestResult {
+    // Setup
+    let refusing = MockHttpServer::with_handler(|request| {
+        if request.method == "POST" { MockResponse::text(403, "no access") } else { answer_as_gitlab(request) }
+    })?;
+    let factory = start_on("snag-unfiled", refusing)?;
+    let templates = factory.root.join("other/.agents/templates");
+    fs::create_dir_all(&templates)?;
+    symlink("/nonexistent/snag.md", templates.join("snag.md"))?;
+
+    // Execute
+    let refused = factory.servitor("wt", &snag(&[]))?;
+    let unreadable = factory.servitor("wt", &snag(&["--project", "acme/other"]))?;
+
+    // Assert
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(unreadable.status.success() && text(&unreadable).contains("No issue filed"), "{}", text(&unreadable));
+    let mut snags = recorded(&factory)?;
+    snags.sort();
+    assert_eq!(snags, [by("acme/app", AGENT, None), by("acme/other", AGENT, None)]);
+    let log = fs::read_to_string(factory.root.join(".local/state/egregore/daemon.log"))?;
+    let logged = |project: &str, why: &str| {
+        log.lines().any(|line| [project, "file a snag", why].iter().all(|part| line.contains(part)))
+    };
+    assert!(logged("[app]", "403") && logged("[other]", "templates/snag.md"), "{log}");
     Ok(())
 }
 

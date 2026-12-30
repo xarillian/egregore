@@ -76,7 +76,7 @@ fn archon_projects(archon: ArchonLimits<'_>) -> Option<String> {
     (!named.is_empty()).then(|| {
         ARCHON_PROJECTS
             .trim_end()
-            .replace("{{projects}}", &named.join(", "))
+            .replace("{{allowed_projects}}", &named.join(", "))
             .replace("{{open_pull_requests}}", &archon.open_pull_requests.to_string())
     })
 }

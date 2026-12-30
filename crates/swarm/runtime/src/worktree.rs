@@ -162,8 +162,10 @@ impl WorktreeManager for LocalWorktreeManager {
         Ok(())
     }
 
-    fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
-        main_checkout_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()).join(".agents").join("target")
+    fn shared_target_dir(&self, repo_path: &Path) -> Result<PathBuf> {
+        let shared = main_checkout_root(repo_path)?.join(".agents").join("target");
+        fs::create_dir_all(&shared)?;
+        Ok(shared)
     }
 
     fn bring_guarded_files(&self, worktree: &Path, default_branch: &str, tip: &str) -> Result<GuardedFiles> {

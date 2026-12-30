@@ -12,12 +12,12 @@ use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::ports::{IssueId, LedgerStore as _, RepoId, Resolution};
-use egregore_test_support::git::git_as_author;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use egregore_test_support::{temp_socket_dir, write_executable};
 
 use crate::isolated;
 use crate::processes::{start_paused, wait_for_socket, with_gitlab};
+pub(crate) use crate::support::{git, text};
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -62,8 +62,8 @@ impl Factory {
         for name in ["app", "other"] {
             add_checkout(&root.join(name), name, &gitlab.base_url())?;
         }
-        git_as_author(&root.join("app"), &["worktree", "add", "--quiet", "-b", BRANCH, "../wt"])?;
-        git_as_author(&root.join("wt"), &["commit", "--quiet", "--allow-empty", "-m", "ahead of origin"])?;
+        git(&root.join("app"), &["worktree", "add", "--quiet", "-b", BRANCH, "../wt"])?;
+        git(&root.join("wt"), &["commit", "--quiet", "--allow-empty", "-m", "ahead of origin"])?;
         write_hc(&root)?;
         fs::write(
             root.join("config.toml"),
@@ -134,10 +134,10 @@ pub(crate) fn add_checkout(path: &Path, name: &str, host: &str) -> TestResult {
              \"gitlab\"\n[pickup]\nunfiltered = true\n[spec]\nenabled = true\n"
         ),
     )?;
-    git_as_author(path, &["init", "--quiet", "-b", "main"])?;
-    git_as_author(path, &["remote", "add", "origin", &format!("https://gitlab.com/acme/{name}.git")])?;
-    git_as_author(path, &["commit", "--quiet", "--allow-empty", "-m", "init"])?;
-    git_as_author(path, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    git(path, &["init", "--quiet", "-b", "main"])?;
+    git(path, &["remote", "add", "origin", &format!("https://gitlab.com/acme/{name}.git")])?;
+    git(path, &["commit", "--quiet", "--allow-empty", "-m", "init"])?;
+    git(path, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
     Ok(())
 }
 
@@ -180,8 +180,4 @@ pub(crate) fn servitor(root: &Path, dir: &Path, socket: &Path, args: &[&str]) ->
         .output()?;
     assert_eq!(fs::read_dir(&home)?.count(), 0, "`egregore {args:?}` wrote to the servitor's home");
     Ok(output)
-}
-
-pub(crate) fn text(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }

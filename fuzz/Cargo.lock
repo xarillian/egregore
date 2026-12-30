@@ -170,7 +170,9 @@ dependencies = [
  "egregore-harness-core",
  "jiff",
  "ring",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

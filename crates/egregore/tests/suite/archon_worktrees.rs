@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::ports::{ArchonWorktree, LedgerStore as _};
 use egregore_swarm_store::SwarmStore;
-use egregore_test_support::git::git_as_author;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use egregore_test_support::{temp_socket_dir, write_executable};
 
 use crate::processes::{start_paused, wait_for_socket, with_gitlab};
+use crate::support::{git, text};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -108,11 +108,8 @@ impl Machine {
         let made = self.create_worktree(&project, branch)?;
         assert!(made.status.success(), "{}", text(&made));
         let path = String::from_utf8(made.stdout)?.lines().next().ok_or("no path")?.to_owned();
-        git_as_author(
-            Path::new(&path),
-            &["commit", "--quiet", "--allow-empty", "-m", "fix(app): load the manifest once"],
-        )?;
-        git_as_author(Path::new(&path), &["push", "--quiet", "origin", branch])?;
+        git(Path::new(&path), &["commit", "--quiet", "--allow-empty", "-m", "fix(app): load the manifest once"])?;
+        git(Path::new(&path), &["push", "--quiet", "origin", branch])?;
         let body = self.root.join("body.md").display().to_string();
         let title = "fix(app): load the manifest once";
         self.herald(&[
@@ -159,17 +156,13 @@ fn add_checkout(root: &Path, name: &str, host: &str) -> TestResult {
         "default_branch = \"main\"\n[forge]\nkind = \"gitlab\"\nhost = \"{host}\"\n[tracker]\nkind = \"gitlab\"\n[pickup]\nunfiltered = true\n"
     );
     fs::write(path.join(".agents/egregore.toml"), manifest)?;
-    git_as_author(root, &["init", "--quiet", "--bare", "-b", "main", &format!("{name}.git")])?;
-    git_as_author(&path, &["init", "--quiet", "-b", "main"])?;
-    git_as_author(&path, &["add", "."])?;
-    git_as_author(&path, &["commit", "--quiet", "-m", "init"])?;
-    git_as_author(&path, &["remote", "add", "origin", &root.join(format!("{name}.git")).display().to_string()])?;
-    git_as_author(&path, &["push", "--quiet", "origin", "main"])?;
+    git(root, &["init", "--quiet", "--bare", "-b", "main", &format!("{name}.git")])?;
+    git(&path, &["init", "--quiet", "-b", "main"])?;
+    git(&path, &["add", "."])?;
+    git(&path, &["commit", "--quiet", "-m", "init"])?;
+    git(&path, &["remote", "add", "origin", &root.join(format!("{name}.git")).display().to_string()])?;
+    git(&path, &["push", "--quiet", "origin", "main"])?;
     Ok(())
-}
-
-fn text(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
 #[test]
@@ -203,9 +196,9 @@ fn an_archon_opens_a_pull_request_in_each_project_it_may_change() -> TestResult 
 fn a_refused_worktree_leaves_no_folder_branch_or_row() -> TestResult {
     // Setup
     let machine = Machine::start("archon-refused")?;
-    git_as_author(&machine.root.join("app"), &["branch", "local-only"])?;
-    git_as_author(&machine.root.join("app"), &["push", "--quiet", "origin", "main:refs/heads/remote-only"])?;
-    let branches = |name: &str| git_as_author(&machine.root.join(name), &["branch", "--all"]);
+    git(&machine.root.join("app"), &["branch", "local-only"])?;
+    git(&machine.root.join("app"), &["push", "--quiet", "origin", "main:refs/heads/remote-only"])?;
+    let branches = |name: &str| git(&machine.root.join(name), &["branch", "--all"]);
     let before = [branches("app")?, branches("other")?];
 
     // Execute
@@ -261,12 +254,9 @@ fn a_fourth_pull_request_waits_for_one_of_the_three_to_merge_and_a_used_branch_i
         "--repo-path",
         &path,
     ])?;
-    git_as_author(
-        &machine.root.join("app"),
-        &["worktree", "remove", "--force", &machine.rows()?[0].path.display().to_string()],
-    )?;
-    git_as_author(&machine.root.join("app"), &["branch", "-D", "one"])?;
-    git_as_author(&machine.root.join("app"), &["push", "--quiet", "origin", "--delete", "one"])?;
+    git(&machine.root.join("app"), &["worktree", "remove", "--force", &machine.rows()?[0].path.display().to_string()])?;
+    git(&machine.root.join("app"), &["branch", "-D", "one"])?;
+    git(&machine.root.join("app"), &["push", "--quiet", "origin", "--delete", "one"])?;
     let reused = machine.create_worktree("acme/app", "one")?;
 
     // Assert

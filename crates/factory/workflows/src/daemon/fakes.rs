@@ -184,8 +184,8 @@ impl WorktreeManager for NoopWorktrees {
     fn remove_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<()> {
         Ok(())
     }
-    fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
-        repo_path.to_path_buf()
+    fn shared_target_dir(&self, repo_path: &Path) -> Result<PathBuf> {
+        Ok(repo_path.to_path_buf())
     }
 }
 

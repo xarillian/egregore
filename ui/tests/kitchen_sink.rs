@@ -378,6 +378,9 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
     let answers = [
         ("pages", json!([{ "mod": "inbox", "name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": 1 }])),
         ("resolvedConfig", json!({ "manifest": null, "machine": null, "error": null })),
+        ("configPlaces", json!({ "places": [], "error": null })),
+        ("configRevision", json!(0)),
+        ("prompts", json!({ "prompts": [], "placeholders": {} })),
         (
             "daemon",
             json!({ "running": true, "error": null, "polling": "polling", "stopping": 0, "stopped": 0, "change": null }),
@@ -411,6 +414,18 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         module = module.async_function(name, move |_| {
             state.borrow_mut().called.insert(name.to_owned());
             Ok(std::future::ready(Ok(to_host(&json!({ "id": "1" })))))
+        });
+    }
+    let found = state.clone();
+    module = module.async_function("projectAt", move |_| {
+        found.borrow_mut().called.insert("projectAt".into());
+        Ok(std::future::ready(Ok(to_host(&json!({ "root": "/app", "project": "acme/app" })))))
+    });
+    for name in ["previewConfig", "saveConfig"] {
+        let state = state.clone();
+        module = module.async_function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(std::future::ready(Ok(to_host(&json!({ "places": [], "files": [], "refusals": [] })))))
         });
     }
     module

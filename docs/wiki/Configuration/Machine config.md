@@ -6,6 +6,8 @@ tags: [egregore/configuration]
 
 `~/.config/egregore/config.toml` configures one machine: the repositories it manages, its harnesses and slot pools, the local models it serves, and what each agent role receives from paths on this machine. Settings that belong to a repository live in its [[Project manifest]], and `[defaults]` gives every project a value for a setting its manifest leaves out.
 
+The [[Desktop window#The Config page|Config page of the window]] edits this file.
+
 The first line of the file names its JSON Schema, which editors with Taplo or Tombi read for completion and validation:
 
 ```toml
@@ -172,7 +174,7 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults.triage.environment` | string | `"Triage"` | GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow. |
 | `defaults.triage.on_fail` | string | `"move_and_comment"` | What a failing issue verdict does to the issue. Allowed: `move_and_comment`, `move`, `comment`, `none`. |
 | `defaults.worktree` | table |  | How agent worktrees share build output, and what the daemon runs before it removes one. |
-| `defaults.worktree.shared_target_dir` | boolean | `true` | Shares one Cargo target directory between agent worktrees. |
+| `defaults.worktree.shared_target_dir` | boolean | `true` | Shares compiled dependencies between agent worktrees. Each worktree keeps the workspace's own crates to itself. |
 | `defaults.worktree.teardown_cmd` | list of strings |  | Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the worktree's Docker Compose stack. A failure is logged and the worktree is still removed. |
 | `digest` | table |  | The morning digest email. |
 | `digest.enabled` | boolean | `true` | Sends the morning digest email. |

@@ -269,3 +269,20 @@ fn worktree_list_keeps_every_branch_checkout_and_skips_detached_and_bare_ones() 
     });
     assert_eq!(checkouts, expected);
 }
+
+#[test]
+fn every_worktree_gets_the_same_shared_target_directory_created_in_the_main_checkout() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("shared-target")?;
+    let worktree = pushed.open()?;
+
+    // Execute
+    let from_worktree = LocalWorktreeManager.shared_target_dir(&worktree)?;
+    let from_checkout = LocalWorktreeManager.shared_target_dir(&pushed.repo.path)?;
+
+    // Assert
+    assert_eq!(from_worktree, from_checkout);
+    assert_eq!(from_checkout, pushed.repo.path.join(".agents/target"));
+    assert!(from_checkout.is_dir());
+    Ok(())
+}
