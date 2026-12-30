@@ -1118,10 +1118,10 @@ declare module "gpui-kit" {
     /**
      * A stable name for this element, used as its identity.
      *
-     * Without one, an element is counted among those with the same component
-     * and role around it — which shifts the moment one more of them appears
-     * before it, taking the pressed state, the focus and anything else keyed by
-     * identity with it. Name anything whose identity has to survive that.
+     * Without one, an element is counted among the elements of its kind around
+     * it — which shifts the moment one more of them appears before it, taking
+     * the pressed state, the focus and anything else keyed by identity with it.
+     * Name anything whose identity has to survive that.
      *
      * Any component whose factory takes an id is already identified by that id
      * and ignores this.
