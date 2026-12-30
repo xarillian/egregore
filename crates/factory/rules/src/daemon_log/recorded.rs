@@ -5,6 +5,7 @@ use egregore_contracts::{AEON_TERMINAL_NAME, LogTone};
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
+use crate::daemon::mentions::MentionedWork;
 use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{LabelledAgent, Work};
@@ -474,6 +475,13 @@ impl DaemonEvent<'_> {
             }
             Self::LintHoldPosted { repo, pr_number, description } => {
                 pr(repo, *pr_number, "lints", "put on the board".to_owned(), Some((*description).to_owned()))
+            }
+            Self::MentionNoticePosted { notice } => {
+                let (field, new, why) = ("mention", "heard by no agent".to_owned(), Some(notice.text()));
+                match &notice.work {
+                    MentionedWork::Issue(repo, issue) => change(repo, issue.to_string(), field, new, why),
+                    MentionedWork::PullRequest(repo, number) => pr(repo, *number, field, new, why),
+                }
             }
             Self::ProjectPaused { repo, failed_run_url } => {
                 let why = format!("default branch CI failed in {failed_run_url}");

@@ -111,6 +111,8 @@ A project that leaves `implement_in` loses its mounts at the archon's next launc
 
 An archon requests an [[#Approvals|approval]] as a servitor does, from inside the worktree. An archon has no terminal label and can have several worktrees, so the request carries the worktree's [[Fingerprints|fingerprint]]. The approval writer writes only into a worktree that the ledger records for that archon with that fingerprint. Otherwise it writes nothing and says so on the thread.
 
+The agent of [[config#Propose|`egregore config propose`]] runs in this sandbox too, with its folder at `archons/setup.agent`. The project is in its `read_only_paths`. It has no checkout to change, no worktree, no board or swarm socket, no `broker.sock`, no `gh` or `glab` that asks for a token, and no `memory.db`. The project's files are untrusted, so egregore also removes the tools that run commands, write files, or reach the network or other sessions. Claude Code and pi keep the tools that read. Antigravity cannot have tools removed, so there the sandbox is the only limit.
+
 ## Scopes and limits
 
 On a host with a systemd user session, `systemd-run` starts each servitor, archon, and aeon in a scope of its own in `egregore-agents.slice`. The scope is outside `bwrap`, which hides the session bus. See [[Usage optimization#CPU and memory limits]].

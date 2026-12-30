@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use egregore_contracts::{LogRecord, LogTone, StructuredLog};
@@ -544,6 +545,7 @@ fn board_news_names_its_subject_and_who_heard_it() {
         subject: "q-3".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: "Forks.".to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute
@@ -838,6 +840,7 @@ fn the_log_prints_the_change_the_ledger_committed_under_the_agents_own_name() ->
         subject: "q-3".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: "Forks.".to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute

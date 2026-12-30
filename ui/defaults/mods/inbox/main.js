@@ -128,6 +128,7 @@ class InboxPage extends AnsweringPage {
     this.followReminders(now);
     this.items = threads.map((listed) => this.itemOf(listed));
     this.followQuestions(now);
+    this.listNames(this.item);
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
   }
 
@@ -184,6 +185,7 @@ class InboxPage extends AnsweringPage {
   // ---------- Stepping and scrolling ----------
 
   scrollTo(top) {
+    this.picker.close();
     this.markTop = Math.max(0, top);
     this.itemScroll.scroll_to_item(0);
   }
@@ -218,6 +220,7 @@ class InboxPage extends AnsweringPage {
 
   // Steps once in a gesture, and only when the item stood at that end as the gesture began.
   wheel(event, cx) {
+    this.closeNames(cx);
     const now = Date.now();
     if (now - this.wheelAt >= GESTURE_ENDS) this.gesture = { ...this.scrollState(), stepped: false };
     this.wheelAt = now;
@@ -240,7 +243,10 @@ class InboxPage extends AnsweringPage {
       this.closeMenu();
       return cx.notify();
     }
-    this.press(cx, () => { this.menu = new RemindMenu(listed.id, cx); });
+    this.press(cx, () => {
+      this.picker.close();
+      this.menu = new RemindMenu(listed.id, cx);
+    });
   }
 
   closeMenu() {
@@ -315,7 +321,7 @@ class InboxPage extends AnsweringPage {
   key(event, cx) {
     if (this.menu) return this.menuKey(event, cx);
     if (this.isTyping) {
-      if (event.key !== "escape") return;
+      if (this.keyInNames(event, cx) || event.key !== "escape") return;
       cx.stop_propagation();
       return this.leaveField(cx);
     }
