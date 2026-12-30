@@ -271,7 +271,8 @@ impl OldItem {
         !self.is_block_text() && self.lines.get(1..).is_some_and(has_comment)
     }
 
-    /// Returns whether `line`, which follows the item's lines, belongs to its block text. Such a line can start with a `#`.
+    /// Returns whether `line`, which follows the item's lines, belongs to its block text, where a `#` starts no
+    /// comment.
     fn has_block_text_line(&self, line: &str) -> bool {
         let first_of_text = self.lines.iter().skip(1).find(|line| !line.trim().is_empty());
         let dash = self.lines.first().map_or(0, |line| indentation(line));
