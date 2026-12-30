@@ -795,7 +795,8 @@ pub trait SwarmRuntimeState: Sync {
     /// Returns an error if the backing store or RPC fails.
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool>;
 
-    /// Places `harness` into cooldown until `until_epoch_secs`.
+    /// Places `harness` into cooldown until `until_epoch_secs`, for a limit that a launch met just now. For a limit seen
+    /// earlier, use [`Self::set_cooldown_unless_ended`].
     ///
     /// # Errors
     ///
@@ -809,7 +810,8 @@ pub trait SwarmRuntimeState: Sync {
     /// Returns an error if the backing store or RPC fails.
     fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool>;
 
-    /// Places `(harness, model)` into cooldown until `until_epoch_secs`.
+    /// Places `(harness, model)` into cooldown until `until_epoch_secs`, for a limit that a launch met just now. For a
+    /// limit seen earlier, use [`Self::set_cooldown_unless_ended`].
     ///
     /// # Errors
     ///

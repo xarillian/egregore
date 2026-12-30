@@ -1,5 +1,5 @@
-//! `egregore daemon pause`, `stop`, `resume`, `end-cooldown`, `quit`, and `log`, with and without a daemon that serves `swarm.sock`,
-//! and `egregore status` against one.
+//! `egregore daemon pause`, `stop`, `resume`, `end-cooldown`, `quit`, and `log`, with and without a daemon
+//! that serves `swarm.sock`, and `egregore status` against one.
 
 use crate::isolated;
 use crate::support::write_stand_in;

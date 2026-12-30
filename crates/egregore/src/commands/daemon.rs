@@ -1,4 +1,5 @@
-//! `egregore daemon run`, `pause`, `stop`, `resume`, and `end-cooldown`: control and run the dispatch and cleanup daemon.
+//! `egregore daemon run`, `pause`, `stop`, `resume`, and `end-cooldown`: control and run the dispatch and cleanup
+//! daemon.
 
 mod live;
 

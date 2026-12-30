@@ -1379,20 +1379,7 @@ nighttime_slots = 1
         assert_eq!(agent_after_recover.state, ArchonState::Sleeping);
 
         // Execute 2: settle a rate-limited turn with resets_at = 9_000 and verify claude enters harness cooldown.
-        let rate_limited_delivery = WakeTurnDelivery {
-            session_id: Some("sess-1".to_owned()),
-            terminal_address: None,
-            harness: Some("claude".to_owned()),
-            model: Some("sonnet".to_owned()),
-            usage: TurnUsage::default(),
-            context_tokens: 0,
-            cost_microusd: 0,
-            outcome: TurnOutcome::RateLimited,
-            error_text: Some("five_hour limit".to_owned()),
-            rate_limit_resets_at: Some(9_000),
-            allowance: Vec::new(),
-            handoff_captured: None,
-        };
+        let rate_limited_delivery = rate_limited_turn("claude", "sonnet", 9_000);
         let outcome = router
             .settle_prepared(
                 &store,
@@ -1759,20 +1746,7 @@ nighttime_slots = 1
         };
 
         // Settle with rate_limit_resets_at == now (not strictly in the future): must use default_cooldown_end.
-        let at_boundary = WakeTurnDelivery {
-            session_id: None,
-            terminal_address: None,
-            harness: Some("pi".to_owned()),
-            model: Some("qwen".to_owned()),
-            usage: TurnUsage::default(),
-            context_tokens: 0,
-            cost_microusd: 0,
-            outcome: TurnOutcome::RateLimited,
-            error_text: Some("limited".to_owned()),
-            rate_limit_resets_at: Some(now),
-            allowance: Vec::new(),
-            handoff_captured: None,
-        };
+        let at_boundary = rate_limited_turn("pi", "qwen", now);
         let default_end = now + 1_800;
         drop(
             router
