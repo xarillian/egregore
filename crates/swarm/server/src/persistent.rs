@@ -5,15 +5,26 @@ use std::sync::{Arc, Mutex};
 
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{
-    AgentAlarm, ArchonRecord, ArchonState, ArchonSummary, AttachPreparation, ItemClosure, MuteAction,
-    RpcEnqueueOutcome, RpcMailboxItemRequest, WakeSource,
+    AgentAlarm, ArchonActivity, ArchonMail, ArchonRecord, ArchonSession, ArchonState, ArchonSummary, ArchonWake,
+    AttachPreparation, ItemClosure, MailboxItem, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, WakeBatchRecord,
+    WakeSource,
 };
 use egregore_swarm_store::{EnqueueResult, NewMailboxItem, SwarmStore};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
+/// How many wakes of each archon the operator sees.
+const SHOWN_WAKES: usize = 8;
+
+/// The aeon has a row in the store too, and it is not an archon.
+const AEON: &str = "aeon";
+
 /// Callback invoked when `triggerWake` requests an immediate manual wake.
 pub type WakeTriggerHook = Arc<dyn Fn(&str, &str, WakeSource) -> Result<()> + Send + Sync>;
+
+/// Callback returning when the archon with the given name wakes next, as the daemon last evaluated it, in seconds since
+/// the epoch.
+pub type NextWakeHook = Arc<dyn Fn(&str) -> Result<Option<u64>> + Send + Sync>;
 
 /// Callback invoked when `prepareAttach` requests hibernating any warm worker and taking the attach lock.
 pub type PrepareAttachHook = Arc<dyn Fn(&str, Option<i32>) -> Result<()> + Send + Sync>;
@@ -23,12 +34,56 @@ pub type CompleteAttachHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
 /// Thread-safe backend serving `MailboxIngress` and `PersistentAgentControl` RPC calls.
 pub trait ArchonSwarmBackend: Send + Sync {
-    /// Enqueues a mailbox item for a registered persistent agent.
+    /// Enqueues a mailbox item for a registered persistent agent, which gets it at once.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or storage failure.
-    fn enqueue(&self, item: &RpcMailboxItemRequest) -> Result<(RpcEnqueueOutcome, String)>;
+    fn enqueue(&self, item: &RpcMailboxItemRequest) -> Result<(RpcEnqueueOutcome, String)> {
+        self.enqueue_at(item, item.arrived_at)
+    }
+
+    /// Enqueues a mailbox item for a registered persistent agent, which gets it from `next_eligible_at` on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or storage failure.
+    fn enqueue_at(&self, item: &RpcMailboxItemRequest, next_eligible_at: u64) -> Result<(RpcEnqueueOutcome, String)>;
+
+    /// Deletes a pending item that `agent` cannot get yet, and returns whether there was one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on storage failure.
+    fn delete_held(&self, agent: &str, item_id: &str, now_epoch_secs: u64) -> Result<bool>;
+
+    /// Dismisses an item that no turn reads, and returns whether it was pending.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on storage failure.
+    fn dismiss_pending(&self, agent: &str, item_id: &str, reason: &str, now_epoch_secs: u64) -> Result<bool>;
+
+    /// Makes a dismissed item pending again, and returns whether it was dismissed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on storage failure.
+    fn reopen(&self, agent: &str, item_id: &str) -> Result<bool>;
+
+    /// Returns the state, pending mail, and last wakes of every archon in the config.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on storage failure.
+    fn archon_activity(&self, now_epoch_secs: u64) -> Result<Vec<ArchonActivity>>;
+
+    /// Refuses an `agent` that is not in the config.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `agent` is unknown, or [`Error::Database`] on storage failure.
+    fn require_archon(&self, agent: &str) -> Result<()>;
 
     /// Marks one mailbox item as `answered` or `dismissed`.
     ///
@@ -135,6 +190,7 @@ pub trait ArchonSwarmBackend: Send + Sync {
 pub struct SwarmStoreBackend {
     store: Mutex<SwarmStore>,
     on_trigger_wake: Option<WakeTriggerHook>,
+    next_wake: Option<NextWakeHook>,
     on_prepare_attach: Option<PrepareAttachHook>,
     on_complete_attach: Option<CompleteAttachHook>,
 }
@@ -149,7 +205,20 @@ impl SwarmStoreBackend {
     /// Wraps `store` as a thread-safe persistent-agent backend.
     #[must_use]
     pub fn new(store: SwarmStore) -> Self {
-        Self { store: Mutex::new(store), on_trigger_wake: None, on_prepare_attach: None, on_complete_attach: None }
+        Self {
+            store: Mutex::new(store),
+            on_trigger_wake: None,
+            next_wake: None,
+            on_prepare_attach: None,
+            on_complete_attach: None,
+        }
+    }
+
+    /// Attaches a hook that tells when an archon wakes next.
+    #[must_use]
+    pub fn with_next_wake_hook(mut self, hook: NextWakeHook) -> Self {
+        self.next_wake = Some(hook);
+        self
     }
 
     /// Attaches a hook invoked whenever `triggerWake` is called.
@@ -170,10 +239,15 @@ impl SwarmStoreBackend {
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, SwarmStore>> {
         self.store.lock().map_err(|err| Error::Ipc(format!("swarm store lock poisoned: {err}")))
     }
+
+    fn next_wake_after(&self, agent: &str, now_epoch_secs: u64) -> Result<Option<u64>> {
+        let next = self.next_wake.as_ref().map_or(Ok(None), |hook| hook(agent))?;
+        Ok(next.filter(|at| *at > now_epoch_secs))
+    }
 }
 
 impl ArchonSwarmBackend for SwarmStoreBackend {
-    fn enqueue(&self, item: &RpcMailboxItemRequest) -> Result<(RpcEnqueueOutcome, String)> {
+    fn enqueue_at(&self, item: &RpcMailboxItemRequest, next_eligible_at: u64) -> Result<(RpcEnqueueOutcome, String)> {
         let store = self.lock()?;
         if active_agent(&store, &item.agent_name)?.is_none() {
             return Ok((RpcEnqueueOutcome::UnknownAgent, String::new()));
@@ -191,12 +265,46 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
             body: item.body.clone(),
             payload_json: item.payload_json.clone(),
             arrived_at: item.arrived_at,
-            next_eligible_at: item.arrived_at,
+            next_eligible_at,
         })?;
         match outcome {
             EnqueueResult::Queued { item_id } => Ok((RpcEnqueueOutcome::Queued, item_id)),
             EnqueueResult::Deduplicated { item_id } => Ok((RpcEnqueueOutcome::Deduplicated, item_id)),
         }
+    }
+
+    fn delete_held(&self, agent: &str, item_id: &str, now_epoch_secs: u64) -> Result<bool> {
+        self.lock()?.delete_held_item(agent, item_id, now_epoch_secs)
+    }
+
+    fn dismiss_pending(&self, agent: &str, item_id: &str, reason: &str, now_epoch_secs: u64) -> Result<bool> {
+        self.lock()?.dismiss_pending_item(agent, item_id, reason, now_epoch_secs)
+    }
+
+    fn reopen(&self, agent: &str, item_id: &str) -> Result<bool> {
+        self.lock()?.reopen_item(agent, item_id)
+    }
+
+    fn archon_activity(&self, now_epoch_secs: u64) -> Result<Vec<ArchonActivity>> {
+        let store = self.lock()?;
+        let archons = store.list_agents()?.into_iter().filter(|row| row.name != AEON);
+        archons
+            .map(|row| {
+                Ok(ArchonActivity {
+                    next_wake_at: self.next_wake_after(&row.name, now_epoch_secs)?,
+                    mail: store.list_pending_items(&row.name)?.into_iter().rev().map(shown_mail).collect(),
+                    wakes: store.recent_batches(&row.name, SHOWN_WAKES)?.iter().map(shown_wake).collect(),
+                    session: row.active_session_id.map_or(ArchonSession::Missing, |_| ArchonSession::Kept),
+                    state: row.state,
+                    name: row.name,
+                })
+            })
+            .collect()
+    }
+
+    fn require_archon(&self, agent: &str) -> Result<()> {
+        let store = self.lock()?;
+        require_active_agent(&store, agent).map(drop)
     }
 
     fn close_item(
@@ -359,6 +467,27 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
         let store = self.lock()?;
         drop(require_active_agent(&store, agent)?);
         store.list_pending_alarms(agent)
+    }
+}
+
+fn shown_mail(item: MailboxItem) -> ArchonMail {
+    ArchonMail {
+        id: item.id,
+        title: item.title,
+        body: item.body,
+        from_role: item.peer_role,
+        from_id: item.peer_id,
+        source: item.source,
+        arrived_at: item.arrived_at,
+    }
+}
+
+const fn shown_wake(batch: &WakeBatchRecord) -> ArchonWake {
+    ArchonWake {
+        fired_at: batch.fired_at,
+        trigger: batch.trigger_kind,
+        outcome: batch.outcome,
+        tokens: batch.input_tokens.saturating_add(batch.cache_read_tokens).saturating_add(batch.output_tokens),
     }
 }
 

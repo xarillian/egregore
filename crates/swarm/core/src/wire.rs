@@ -11,8 +11,9 @@ use egregore_contracts::{
 };
 
 use crate::{
-    AgentAlarm, AlarmStatus, ArchonSummary, ItemClosure, MailboxPriority, PeerRole, RpcEnqueueOutcome,
-    RpcMailboxItemRequest,
+    AgentAlarm, AlarmStatus, ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonSession, ArchonState,
+    ArchonSummary, ArchonWake, BatchOutcome, ItemClosure, MailboxPriority, PeerRole, RpcEnqueueOutcome,
+    RpcMailboxItemRequest, TriggerKind,
 };
 
 pub fn to_capnp_polling(state: DaemonPollingState) -> sc::PollingState {
@@ -464,6 +465,111 @@ pub fn read_archon_alarm(reader: sc::archon_alarm_record::Reader<'_>) -> capnp::
     })
 }
 
+pub fn write_archon_activity(mut builder: sc::archon_activity::Builder<'_>, activity: &ArchonActivity) {
+    builder.set_name(&activity.name);
+    builder.set_state(activity.state.as_str());
+    builder.set_has_session(activity.session == ArchonSession::Kept);
+    if let Some(at) = activity.next_wake_at {
+        builder.set_has_next_wake_at(true);
+        builder.set_next_wake_at(at);
+    }
+    let mut mail = builder.reborrow().init_mail(list_len(activity.mail.len()));
+    for (i, item) in (0..).zip(&activity.mail) {
+        write_archon_mail(mail.reborrow().get(i), item);
+    }
+    let mut wakes = builder.init_wakes(list_len(activity.wakes.len()));
+    for (i, wake) in (0..).zip(&activity.wakes) {
+        write_archon_wake(wakes.reborrow().get(i), wake);
+    }
+}
+
+/// Reads an [`ArchonActivity`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if a field is unreadable or not valid UTF-8, or if a state, trigger, or outcome is unknown.
+pub fn read_archon_activity(reader: sc::archon_activity::Reader<'_>) -> capnp::Result<ArchonActivity> {
+    Ok(ArchonActivity {
+        name: reader.get_name()?.to_string()?,
+        state: ArchonState::parse(reader.get_state()?.to_str()?).map_err(capnp::Error::from)?,
+        session: if reader.get_has_session() { ArchonSession::Kept } else { ArchonSession::Missing },
+        next_wake_at: reader.get_has_next_wake_at().then_some(reader.get_next_wake_at()),
+        mail: reader.get_mail()?.iter().map(read_archon_mail).collect::<capnp::Result<_>>()?,
+        wakes: reader.get_wakes()?.iter().map(read_archon_wake).collect::<capnp::Result<_>>()?,
+    })
+}
+
+fn write_archon_mail(mut builder: sc::archon_mail::Builder<'_>, item: &ArchonMail) {
+    builder.set_id(&item.id);
+    builder.set_title(&item.title);
+    builder.set_body(&item.body);
+    builder.set_from_role(item.from_role.map_or("", PeerRole::as_str));
+    builder.set_from_id(item.from_id.as_deref().unwrap_or(""));
+    builder.set_source(&item.source);
+    builder.set_arrived_at(item.arrived_at);
+}
+
+fn read_archon_mail(reader: sc::archon_mail::Reader<'_>) -> capnp::Result<ArchonMail> {
+    let from_role = reader.get_from_role()?.to_str()?;
+    let from_id = reader.get_from_id()?.to_string()?;
+    Ok(ArchonMail {
+        id: reader.get_id()?.to_string()?,
+        title: reader.get_title()?.to_string()?,
+        body: reader.get_body()?.to_string()?,
+        from_role: (!from_role.is_empty()).then(|| PeerRole::parse_lossy(from_role)),
+        from_id: (!from_id.is_empty()).then_some(from_id),
+        source: reader.get_source()?.to_string()?,
+        arrived_at: reader.get_arrived_at(),
+    })
+}
+
+fn write_archon_wake(mut builder: sc::archon_wake::Builder<'_>, wake: &ArchonWake) {
+    builder.set_fired_at(wake.fired_at);
+    builder.set_trigger(wake.trigger.as_str());
+    builder.set_outcome(wake.outcome.as_str());
+    builder.set_tokens(wake.tokens);
+}
+
+fn read_archon_wake(reader: sc::archon_wake::Reader<'_>) -> capnp::Result<ArchonWake> {
+    Ok(ArchonWake {
+        fired_at: reader.get_fired_at(),
+        trigger: TriggerKind::parse(reader.get_trigger()?.to_str()?).map_err(capnp::Error::from)?,
+        outcome: BatchOutcome::parse(reader.get_outcome()?.to_str()?).map_err(capnp::Error::from)?,
+        tokens: reader.get_tokens(),
+    })
+}
+
+pub fn write_archon_change(mut builder: sc::archon_change::Builder<'_>, change: &ArchonChange) {
+    builder.set_id(change.id);
+    builder.set_kind(match change.kind {
+        ArchonChangeKind::Wake => sc::ArchonChangeKind::Wake,
+        ArchonChangeKind::Message => sc::ArchonChangeKind::Message,
+        ArchonChangeKind::Dismiss => sc::ArchonChangeKind::Dismiss,
+    });
+    builder.set_agent(&change.agent);
+    builder.set_undo_until_ms(change.undo_until_ms);
+    builder.set_undo_ms(change.undo_ms);
+}
+
+/// Reads an [`ArchonChange`] from `reader`.
+///
+/// # Errors
+///
+/// Returns an error if the agent is not valid UTF-8 or the kind is not in the schema.
+pub fn read_archon_change(reader: sc::archon_change::Reader<'_>) -> capnp::Result<ArchonChange> {
+    Ok(ArchonChange {
+        id: reader.get_id(),
+        kind: match reader.get_kind()? {
+            sc::ArchonChangeKind::Wake => ArchonChangeKind::Wake,
+            sc::ArchonChangeKind::Message => ArchonChangeKind::Message,
+            sc::ArchonChangeKind::Dismiss => ArchonChangeKind::Dismiss,
+        },
+        agent: reader.get_agent()?.to_string()?,
+        undo_until_ms: reader.get_undo_until_ms(),
+        undo_ms: reader.get_undo_ms(),
+    })
+}
+
 #[cfg(test)]
 mod properties {
     use proptest::prelude::*;
@@ -620,7 +726,94 @@ mod properties {
         )
     }
 
+    fn archon_mail() -> impl Strategy<Value = ArchonMail> {
+        let roles = vec![PeerRole::Operator, PeerRole::Aeon, PeerRole::Archon, PeerRole::System, PeerRole::Unknown];
+        (any::<[String; 4]>(), prop::option::of(select(roles)), prop::option::of(".+"), any::<u64>()).prop_map(
+            |([id, title, body, source], from_role, from_id, arrived_at)| ArchonMail {
+                id,
+                title,
+                body,
+                from_role,
+                from_id,
+                source,
+                arrived_at,
+            },
+        )
+    }
+
+    fn archon_wake() -> impl Strategy<Value = ArchonWake> {
+        let triggers = vec![
+            TriggerKind::Mailbox,
+            TriggerKind::Schedule,
+            TriggerKind::Alarm,
+            TriggerKind::Manual,
+            TriggerKind::Retry,
+            TriggerKind::Reoffer,
+        ];
+        let outcomes = vec![
+            BatchOutcome::Running,
+            BatchOutcome::Completed,
+            BatchOutcome::Failed,
+            BatchOutcome::RateLimited,
+            BatchOutcome::Silent,
+        ];
+        (any::<[u64; 2]>(), select(triggers), select(outcomes))
+            .prop_map(|([fired_at, tokens], trigger, outcome)| ArchonWake { fired_at, trigger, outcome, tokens })
+    }
+
+    fn archon_activity() -> impl Strategy<Value = ArchonActivity> {
+        let states = vec![
+            ArchonState::Sleeping,
+            ArchonState::Starting,
+            ArchonState::Working,
+            ArchonState::WarmIdle,
+            ArchonState::Attached,
+            ArchonState::Error,
+        ];
+        (
+            any::<String>(),
+            select(states),
+            select(vec![ArchonSession::Kept, ArchonSession::Missing]),
+            any::<Option<u64>>(),
+            prop::collection::vec(archon_mail(), 0..4),
+            prop::collection::vec(archon_wake(), 0..4),
+        )
+            .prop_map(|(name, state, session, next_wake_at, mail, wakes)| ArchonActivity {
+                name,
+                state,
+                session,
+                next_wake_at,
+                mail,
+                wakes,
+            })
+    }
+
     proptest! {
+        #[test]
+        fn the_activity_of_an_archon_survives_the_wire(sent in archon_activity()) {
+            // Setup / Execute
+            let received = over_the_wire!((&sent), write_archon_activity, read_archon_activity);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
+        fn a_change_of_an_archon_survives_the_wire(
+            [id, undo_until_ms, undo_ms] in any::<[u64; 3]>(),
+            kind in select(vec![ArchonChangeKind::Wake, ArchonChangeKind::Message, ArchonChangeKind::Dismiss]),
+            agent in any::<String>(),
+        ) {
+            // Setup
+            let sent = ArchonChange { id, kind, agent, undo_until_ms, undo_ms };
+
+            // Execute
+            let received = over_the_wire!((&sent), write_archon_change, read_archon_change);
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
         #[test]
         fn a_mailbox_item_request_survives_the_wire(sent in mailbox_item()) {
             // Setup / Execute
