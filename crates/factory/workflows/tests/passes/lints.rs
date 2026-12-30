@@ -7,7 +7,8 @@ use std::sync::Mutex;
 use egregore_factory_rules::config::LintResult;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, OpenIssueQuestion, OpenRequest,
+    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, OpenIssueQuestion,
+    OpenRequest, SpecOnBoard,
 };
 use egregore_factory_rules::triage::lints::{LintVerdict, lint_report};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
@@ -91,6 +92,14 @@ impl BoardStore for HoldBoard {
     }
 
     fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>> {
+        Ok(Vec::new())
+    }
+
+    fn withdraw_spec(&self, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 }

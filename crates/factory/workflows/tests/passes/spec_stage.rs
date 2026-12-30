@@ -3,7 +3,7 @@
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
 use egregore_factory_rules::ports::{
-    IssueId, SpecReview, SpecRuling, SpecStore as _, SpecVerdict, StateStore as _, StoredSpec,
+    IssueId, SpecReview, SpecRuling, SpecStore as _, SpecVerdict, Stage, StateStore as _, StoredSpec,
 };
 use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
 
@@ -164,6 +164,96 @@ fn a_spec_that_waits_for_the_operator_stays_pending_once_a_person_opens_a_pull_r
     Ok(())
 }
 
+/// Returns what the thread of the factory's one spec on the board says last.
+fn said_on_the_spec(factory: &Factory) -> TestResult<String> {
+    let threads = factory.specs.spec_threads()?;
+    let [(_, said)] = threads.as_slice() else { return Err(format!("expected one thread: {threads:?}").into()) };
+    Ok(said.clone())
+}
+
+#[test]
+fn a_spec_that_waits_for_the_operator_leaves_the_board_once_its_issue_closed() -> TestResult {
+    // Setup
+    let (factory, _) = submitted("")?;
+    factory.pass(1_060)?;
+    let waiting = review(&factory)?;
+
+    // Execute
+    factory.app.tracker.remove(42);
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!(waiting, SpecReview::WithOperator);
+    assert_eq!(review(&factory)?, SpecReview::WithAeon);
+    let said = said_on_the_spec(&factory)?;
+    assert!(said.contains("closed"), "{said}");
+    Ok(())
+}
+
+#[test]
+fn a_spec_that_waits_for_the_operator_leaves_the_board_once_its_issue_is_claimed_again() -> TestResult {
+    // Setup
+    let (factory, writer) = submitted("")?;
+    factory.pass(1_060)?;
+
+    // Execute
+    factory.herdr.close(&writer);
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::Ready);
+    factory.pass(1_120)?;
+    factory.pass(1_180)?;
+
+    // Assert
+    assert_eq!(review(&factory)?, SpecReview::WithAeon);
+    let said = said_on_the_spec(&factory)?;
+    assert!(said.contains("claimed again"), "{said}");
+    Ok(())
+}
+
+#[test]
+fn a_spec_that_waits_for_the_operator_stays_on_the_board_while_its_issue_is_open_and_not_claimed_again() -> TestResult {
+    // Setup
+    let (factory, _) = submitted("")?;
+    factory.pass(1_060)?;
+    let asked = said_on_the_spec(&factory)?;
+
+    // Execute
+    factory.pass(1_120)?;
+    factory.app.tracker.fail_with(Some("502"));
+    let unread = factory.pass(1_180);
+    factory.app.tracker.fail_with(None);
+    factory.app.tracker.unlist(42);
+    factory.pass(1_240)?;
+
+    // Assert
+    assert!(unread.is_err_and(|error| error.to_string().contains("502")));
+    assert_eq!(review(&factory)?, SpecReview::WithOperator);
+    assert_eq!(said_on_the_spec(&factory)?, asked);
+    Ok(())
+}
+
+#[test]
+fn the_aeon_is_asked_again_about_a_withdrawn_spec_when_its_issue_reopens_under_the_same_claim() -> TestResult {
+    // Setup
+    let (factory, _) = submitted_under(AEON, BOTH_APPROVE)?;
+    factory.pass(1_060)?;
+    let asked = factory.herdr.take_sent("aeon");
+    factory.desk().review_approve(&factory.app.repo, &ISSUE, "aeon", 1_070)?;
+
+    // Execute
+    factory.herdr.close("aeon");
+    factory.app.tracker.remove(42);
+    factory.pass(1_120)?;
+    factory.herdr.seed_aeon();
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::InProgress);
+    factory.pass(1_180)?;
+
+    // Assert
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(factory.herdr.take_sent("aeon"), asked);
+    Ok(())
+}
+
 #[test]
 fn a_spec_under_the_operators_eyes_or_approved_takes_no_new_revision() -> TestResult {
     // Setup
@@ -242,6 +332,8 @@ fn a_revision_the_aeon_makes_goes_to_the_operator_in_place_of_the_spec_it_replac
     assert_eq!(latest(&factory)?.body, "1. Read egregore.toml.");
     assert_eq!(review(&factory)?, SpecReview::WithOperator);
     assert_eq!(factory.specs.spec_review(&first)?, SpecReview::WithAeon, "the old revision stays off the board");
+    let said = said_on_the_spec(&factory)?;
+    assert!(said.contains("aeon rewrote this spec") && said.contains("your approval too"), "{said}");
     Ok(())
 }
 
