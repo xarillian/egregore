@@ -55,6 +55,15 @@ pub(super) fn passing_issues_filter(
     })))
 }
 
+/// Returns the filter for the finished issues of `team_key` with one of `numbers`.
+pub(super) fn finished_issues_filter(team_key: &str, numbers: &[u64]) -> Value {
+    json!({
+        "team": { "key": { "eq": team_key } },
+        "number": { "in": numbers },
+        "state": { "type": { "in": FINISHED_TYPES } }
+    })
+}
+
 /// Returns what every issue passing `filter` matches, apart from its state, with the raw filter last. `None` when the
 /// filter names no assignee.
 fn passing_parts(

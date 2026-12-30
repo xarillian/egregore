@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { QUESTIONS, answer, asked, failureReason, openQuestions } from "../defaults/mods/config/questions.js";
 import { DEFAULT_JEV, HARNESSES, groups, harnessCells, pageWarning, pages, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, acts, arrows, counts, nameOf, promptsOf } from "../defaults/mods/config/steps.js";
 import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
@@ -429,7 +430,7 @@ const ELSEWHERE: [RegExp, string][] = [
   [/^(aeon|archons)\./, "#622, the pages of the aeon and the archons"],
   [/^notify\.herdr\./, "#622, because it points Herdr at the terminal of the aeon"],
   [/^role_slots\[\]\.mode$/, "#622, because only the aeon and the archons take one"],
-  [/^pickup\./, "#617, the filter on Home"],
+  [/^pickup\./, "Setup, and #617, the filter on Home"],
   [/^role_slots\[\]\.role$/, "Harnesses, where Add harness sets it"],
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],
   [/^agents\.<name>\.mcp_servers\./, "New server, and only the name of a server is ever shown"],
@@ -457,4 +458,119 @@ test("every setting that egregore reads has a row, or is listed with the place t
   const missing = keys.filter(key => !rows.some(row => named(new Set([key]), row)) && !ELSEWHERE.some(([pattern]) => pattern.test(key)));
 
   expect(missing).toEqual([]);
+});
+
+const openIds = (v: Values) => openQuestions(v, APP).map(({ id }) => id);
+const questionOf = (id: string) => QUESTIONS.find(question => question.id === id)!;
+const choose = (v: Values, id: string, label: string) =>
+  answer(v, APP, questionOf(id), questionOf(id).choices(v, APP).findIndex(([name]) => name === label));
+
+test("Setup asks its six questions in order, and none about a project that sets everything", () => {
+  const set = { "tracker.kind": file("github"), "pickup.unfiltered": file(true), "labels.priority": file(["high", "low"]), "spec.enabled": file(false), "review.auto_merge": file("off"), "snags.target": file("ledger") };
+
+  expect(openIds(values())).toEqual(["tracker", "filter", "priorities", "spec", "merging", "snags"]);
+  expect(openIds(values(set))).toEqual([]);
+});
+
+test("a setting from Global is settled, and one that only egregore gives is not", () => {
+  const v = values({ "spec.enabled": { value: true, source: "defaults" }, "review.auto_merge": fallback("off"), "snags.target": fallback("tracker"), "tracker.kind": fallback("github"), "labels.priority": fallback(["p0"]) });
+
+  expect(openIds(v)).toEqual(["tracker", "filter", "priorities", "merging", "snags"]);
+});
+
+test("egregore's default assignees leave the filter open, and each answer closes it", () => {
+  for (const [label] of questionOf("filter").choices(values(), APP)) {
+    const v = values({ "pickup.assignee": fallback(["@none"]) });
+    expect(openIds(v)).toContain("filter");
+
+    choose(v, "filter", label);
+
+    expect(openIds(v)).not.toContain("filter");
+  }
+});
+
+test("a project on Linear keeps the priorities of Linear and is not asked about them", () => {
+  const v = values();
+
+  choose(v, "tracker", "Linear");
+  choose(v, "filter", "The top two priorities");
+
+  expect(openIds(v)).toEqual(["spec", "merging", "snags"]);
+  expect(v.value(APP, ["pickup", "priority"])).toEqual(["Urgent", "High"]);
+});
+
+test("keeping the priorities writes them down, as the question showed them", () => {
+  const v = values({ "labels.priority": fallback(["p0", "p1", "p2", "p3"]) });
+
+  const said = choose(v, "priorities", "Keep them");
+
+  expect(said).toEqual({ id: "priorities", text: "Your priorities are p0, p1, p2, p3. Keep them?", label: "Keep them" });
+  expect(v.changes()).toEqual([{ path: MANIFEST, key: ["labels", "priority"], value: ["p0", "p1", "p2", "p3"] }]);
+});
+
+test("new priorities rename the ones in the filter, drafted or in the file", () => {
+  const drafted = values();
+  choose(drafted, "filter", "The top two priorities");
+  choose(drafted, "priorities", "Urgent, soon, later");
+  const written = values({ "pickup.priority": file(["p0"]) });
+  choose(written, "priorities", "Urgent, soon, later");
+
+  expect(drafted.value(APP, ["pickup", "priority"])).toEqual(["urgent", "soon"]);
+  expect(written.value(APP, ["pickup", "priority"])).toEqual(["urgent"]);
+});
+
+test("whatever the answers are, each closes its question, none is asked twice, and each writes a setting that egregore reads", async () => {
+  const manifest = await schema("manifest");
+  const walk = (choices: number[]) => {
+    const v = values();
+    const seen: string[] = [];
+    for (const index of choices) {
+      const [question] = openQuestions(v, APP);
+      if (!question) break;
+      if (index >= question.choices(v, APP).length) return;
+      seen.push(answer(v, APP, question, index).id);
+      expect(openIds(v)).not.toContain(question.id);
+    }
+    expect(openIds(v)).toEqual([]);
+    expect(new Set(seen).size).toBe(seen.length);
+    for (const change of v.changes()) expect(named(manifest, dotted(change.key))).toBeDefined();
+  };
+
+  const most = Math.max(...QUESTIONS.map(question => question.choices(values(), APP).length));
+  for (let n = 0; n < most ** QUESTIONS.length; n++) walk(QUESTIONS.map((_, i) => Math.floor(n / most ** i) % most));
+});
+
+test("Setup asks again after a discard", () => {
+  const v = values();
+  choose(v, "tracker", "GitHub");
+  choose(v, "filter", "Everything");
+
+  v.discard();
+
+  expect(openIds(v)).toEqual(QUESTIONS.map(({ id }) => id));
+});
+
+test("the agent gets the open questions alone, with the answers that the panel offers", () => {
+  const v = values({ "tracker.kind": file("github"), "pickup.unfiltered": file(true), "labels.priority": file(["p0"]), "snags.target": file("ledger") });
+
+  expect(asked(v, APP)).toEqual([
+    { id: "spec", question: "Should an agent write a spec before anyone writes code?", answers: ["Yes", "No"] },
+    { id: "merging", question: "When a change passes review triage, should I merge it?", answers: ["Squash it", "Leave it to me"] },
+  ]);
+});
+
+test("a project's file that egregore cannot read is told apart from one that sets nothing", () => {
+  const unread = values({ "forge.kind": fallback(null), "tracker.kind": fallback(null) });
+
+  expect(unread.isRead(APP)).toBe(false);
+  expect(values({ "forge.kind": fallback("github") }).isRead(APP)).toBe(true);
+});
+
+test("a failure of egregore reads as its reason alone", () => {
+  const reason = (stderr: string) => failureReason({ code: 1, stderr });
+
+  expect(reason("The agent runs without limits.\nError: Configuration error: No harness is set up.\n")).toBe("No harness is set up.");
+  expect(reason("Error: claude did not answer: error: 429")).toBe("claude did not answer: error: 429");
+  expect(reason("unrecognized subcommand")).toBe("unrecognized subcommand");
+  expect(reason("")).toBe("egregore ended with exit code 1.");
 });

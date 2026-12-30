@@ -18,6 +18,7 @@ use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{MessagePurpose, PullRequestEvent, SpecDenial};
+use crate::daemon::mentions::MentionNotice;
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::reconciler::WaitingRepair;
 use crate::daemon::roles::Role;
@@ -223,6 +224,9 @@ pub enum DaemonEvent<'a> {
         repo: &'a RepoId,
         pr_number: u64,
         description: &'a str,
+    },
+    MentionNoticePosted {
+        notice: &'a MentionNotice,
     },
     IssueSkipped {
         repo: &'a RepoId,

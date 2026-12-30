@@ -688,6 +688,7 @@ fn an_agent_that_waits_for_an_answer_or_has_yet_to_hear_it_is_never_stalled() {
         subject: "thr-7".to_owned(),
         about: "approved by xarillian".to_owned(),
         text: "Go on.".to_owned(),
+        addressees: BTreeSet::new(),
     };
     unheard.ledger.letters.insert("agent".to_owned(), vec![letter]);
     let mut others_question = Scene::implementing_agent("idle").quiet_for(300);

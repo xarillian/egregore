@@ -10,7 +10,7 @@ use egregore_factory_rules::ports::{
 
 use crate::world::{Factory, TestResult, red};
 
-const HERALD: &str = "[archons.herald]\nimplement_in = [\"acme/app\"]\n";
+pub(crate) const HERALD: &str = "[archons.herald]\nimplement_in = [\"acme/app\"]\n";
 const MANIFEST: &str =
     "[ci]\nmax_repair_attempts = 2\nrepair_delay_minutes = 0\n[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n";
 const BRANCH: &str = "fix/loader";
@@ -23,7 +23,7 @@ fn herald_fingerprint() -> TestResult<Fingerprint> {
 
 /// Opens a factory where herald's pull request 7 is on [`BRANCH`], checked out in its worktree. The machine config adds
 /// `machine`.
-fn with_pull_request(machine: &str) -> TestResult<Factory> {
+pub(crate) fn with_pull_request(machine: &str) -> TestResult<Factory> {
     let factory = Factory::new(machine, MANIFEST)?;
     let fingerprint = herald_fingerprint()?;
     factory.ledger.record_archon_worktree(&ArchonWorktree {
