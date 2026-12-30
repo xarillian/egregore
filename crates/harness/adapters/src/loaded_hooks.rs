@@ -10,7 +10,6 @@ use egregore_harness_core::environment::EnvironmentSpec;
 use egregore_harness_env::environment::{self, ANTIGRAVITY_HOOK_NAME, LaunchEnvironment, Machine};
 use serde_json::Value;
 
-use crate::flag_value;
 use crate::launch::start;
 
 /// Egregore's hooks in one environment, and the command that makes `agy` list what it loads there.
@@ -43,9 +42,7 @@ impl AntigravityHooks {
     }
 
     fn of_launch(launch: &LaunchEnvironment) -> Result<Self> {
-        let dir = flag_value(&launch.flags, "--gemini_dir")
-            .ok_or_else(|| Error::Config("the launch of agy names no environment directory".to_owned()))?;
-        let hooks_file = Path::new(dir).join("config/hooks.json");
+        let hooks_file = launch.dir.join("config/hooks.json");
         let written: Value = serde_json::from_str(&fs::read_to_string(&hooks_file)?)
             .map_err(|err| Error::Config(format!("{} is not JSON: {err}", hooks_file.display())))?;
         let commands = written.get(ANTIGRAVITY_HOOK_NAME).map(hook_commands).unwrap_or_default();
@@ -123,23 +120,19 @@ fn hook_commands(named: &Value) -> Vec<String> {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use egregore_harness_env::environment::LaunchEnvironment;
+    use egregore_test_support::temp_socket_dir;
     use serde_json::{Value, json};
 
     use super::{AntigravityHooks, HookListing};
-
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
 
     /// An environment whose `egregore` hook guards tool calls with `eg secrets` and ends a session with `eg stop`.
     struct Environment(PathBuf);
 
     impl Environment {
         fn new() -> Self {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("egregore-loaded-hooks-{}-{id}", std::process::id()));
-            drop(fs::remove_dir_all(&dir));
+            let dir = temp_socket_dir("loaded-hooks");
             fs::create_dir_all(dir.join("config")).expect("environment");
             let hooks = json!({
                 "memory": {"Stop": [{"command": "memory ingest"}]},
@@ -154,8 +147,12 @@ mod tests {
         }
 
         fn hooks(&self) -> AntigravityHooks {
-            let flags = vec!["--gemini_dir".to_owned(), self.0.display().to_string()];
-            AntigravityHooks::of_launch(&LaunchEnvironment { prefix: vec!["env".to_owned()], flags }).expect("hooks")
+            let launch = LaunchEnvironment {
+                prefix: vec!["env".to_owned()],
+                flags: vec!["--gemini_dir".to_owned(), self.0.display().to_string()],
+                dir: self.0.clone(),
+            };
+            AntigravityHooks::of_launch(&launch).expect("hooks")
         }
 
         fn source(&self) -> String {

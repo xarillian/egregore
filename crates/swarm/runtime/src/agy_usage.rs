@@ -6,7 +6,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::usage::AllowanceLimit;
 use egregore_harness_adapters::allowance::antigravity_limits;
 
-use crate::agy::{ANSWERS_WITHIN, output_within};
+use crate::agy::{ANSWERS_WITHIN, output_while};
 
 /// Returns the limits that `agy usage --json` prints, or `None` when `keep_running` turns false before it ends.
 ///
@@ -23,7 +23,7 @@ fn allowance_within(
     keep_running: impl Fn() -> bool,
 ) -> Result<Option<Vec<AllowanceLimit>>> {
     let failed = |reason: String| Error::Config(format!("`{agy} usage --json` {reason}"));
-    let Some(output) = output_within(&[agy, "usage", "--json"], within, keep_running)? else {
+    let Some(output) = output_while(&[agy, "usage", "--json"], within, keep_running)? else {
         return Ok(None);
     };
     if !output.status.success() {

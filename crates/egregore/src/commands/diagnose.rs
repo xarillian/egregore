@@ -1,9 +1,7 @@
 //! `egregore diagnose`: checks configuration, credentials, secret scanner, merge rule, and local models.
 
 use std::env;
-use std::fs::{self, DirBuilder};
 use std::io::{self, Write as _};
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -15,7 +13,7 @@ use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig, TrackerKin
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig, RoleEnvironment};
-use egregore_factory_rules::error::{Error, Result};
+use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::share::{CpuShare, MemoryShare};
@@ -39,6 +37,7 @@ use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
 
 use super::hook::checks_ci_must_repeat;
+use super::scratch::Scratch;
 use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
 use crate::wiring::{
@@ -236,11 +235,8 @@ fn diagnose_agy_hooks() -> DoctorFinding {
 
 /// Builds the environment in a temporary directory, since a sandbox mounts the state directory read-only.
 fn list_agy_hooks() -> Result<HookListing> {
-    let home = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .ok_or_else(|| Error::Config("HOME is not set for agent environments".to_owned()))?;
-    let dir = env::temp_dir().join(format!("egregore-agy-hooks-{}", std::process::id()));
-    DirBuilder::new().mode(0o700).create(&dir)?;
+    let scratch = Scratch::create("agy-hooks")?;
+    let machine = Machine::from_env()?.with_state_home(scratch.path());
     let agent = AgentEnvironment {
         role: Role::Implementation,
         repo: None,
@@ -248,10 +244,7 @@ fn list_agy_hooks() -> Result<HookListing> {
         declared: RoleEnvironment::default(),
     };
     let spec = to_environment_spec(&agent.to_environment_bundle(), Compaction::AtModelWindow);
-    let listing =
-        AntigravityHooks::prepare(&spec, &Machine::new(Path::new(&home), &dir)).map(|hooks| agy_listing(&hooks));
-    fs::remove_dir_all(&dir)?;
-    listing
+    agy_listing(&AntigravityHooks::prepare(&spec, &machine)?)
 }
 
 fn diagnose_compose(repo_path: &Path) -> Vec<DoctorFinding> {
