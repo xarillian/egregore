@@ -154,7 +154,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("props".into(), props),
         ("checking".into(), json!(false)),
         ("machines".into(), json!([{ "name": null, "layout": "ready" }])),
-        ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("resolvedConfig".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
+        ("spaces".into(), json!([])), ("agents".into(), json!([])), ("pages".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layoutOptions".into(), json!({})),
         ("layouts".into(), json!(crate::window::shipped_layouts())),
@@ -184,7 +184,90 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     values
 }
 
-fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+/// One held answer of the thread `title`, as `waitingAnswers()` gives it.
+fn held_row(id: u32, action: &str, choice: Option<&str>, state: &str, title: &str) -> Value {
+    let reason = (state == "not_applied").then_some("The daemon stopped before it applied this.");
+    json!({ "id": id.to_string(), "thread": "thr-1", "title": title, "attachment": null, "action": action,
+            "choice": choice, "text": "", "state": state, "reason": reason, "undo_until": 0, "undo_ms": 8000 })
+}
+
+/// 2100-01-01T00:00:00Z in milliseconds, so that no limit or cooldown has ended.
+const ENDS: u64 = 4_102_444_800_000;
+
+/// Claude Code in cooldown with two limits, Antigravity with a limit for one group, and pi with only tokens.
+fn usage_of_harnesses() -> Value {
+    let limit = |window: &str, group: Option<&str>, used: u32, resets_at: Option<u64>| json!({ "window": window, "group": group, "used": used, "resets_at": resets_at });
+    let tokens =
+        |role: &str, archon: Option<&str>, output: u64| json!({ "role": role, "archon": archon, "output": output });
+    json!([
+        { "id": "claude", "limits": [limit("five_hour", None, 23, Some(ENDS)), limit("week", None, 62, None)],
+          "cooldowns": [{ "model": null, "until": ENDS }, { "model": "fable", "until": ENDS }],
+          "tokens": [tokens("spec", None, 0), tokens("archon", Some("herald"), 41_000)] },
+        { "id": "antigravity", "limits": [limit("week", Some("Gemini Models"), 40, None)], "cooldowns": [],
+          "tokens": [] },
+        { "id": "pi", "limits": [], "cooldowns": [], "tokens": [tokens("other", None, 772)] },
+    ])
+}
+
+/// What `daemon()` gives while the daemon runs.
+fn daemon_read(polling: &str, stopping: u32, change: &Value) -> Value {
+    json!({ "running": true, "error": null, "polling": polling, "stopping": stopping, "stopped": 0, "change": change })
+}
+
+/// The `egregore` module of the shipped mods: the fixture's pages, its `daemon` or else one that polls, three
+/// harnesses in use, an answer of each kind that it holds, and the fixture's `inbox_threads`, or else none.
+fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
+    let pages = values["pages"].clone();
+    let daemon = values.get("daemon").cloned().unwrap_or_else(|| daemon_read("polling", 0, &Value::Null));
+    let threads = values.get("inbox_threads").cloned().unwrap_or_else(|| json!([]));
+    let inbox = json!({ "running": true, "error": null, "threads": threads.clone() });
+    let issue = json!({ "project": "acme/app", "issue": "#7", "url": "https://github.com/acme/app/issues/7" });
+    HostModule::new("egregore")
+        .function("inbox", move |_| Ok(to_host(&inbox)))
+        .function("thread", move |arguments| {
+            let id = arguments.string(0)?;
+            let thread = threads.as_array().and_then(|threads| threads.iter().find(|thread| thread["id"] == id));
+            Ok(to_host(&json!({ "running": true, "error": null, "thread": thread })))
+        })
+        .function("work", move |_| Ok(to_host(&json!({ "running": true, "error": null, "issues": [issue] }))))
+        .function("mergedPullRequests", |_| {
+            Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))
+        })
+        .function("setPageCount", |_| Ok(HostValue::Null))
+        .function("setFloatClearance", |_| Ok(HostValue::Null))
+        .function("pages", move |_| Ok(to_host(&pages)))
+        .function("daemon", move |_| Ok(to_host(&daemon)))
+        .function("usage", |_| {
+            Ok(to_host(&json!({ "running": true, "error": null, "harnesses": usage_of_harnesses() })))
+        })
+        .function("waitingAnswers", |_| {
+            let answers = [
+                held_row(1, "reply", None, "waiting", "Forks or clones?"),
+                held_row(2, "approve", None, "waiting", "Add a dependency?"),
+                held_row(3, "refuse", None, "not_applied", "Drop the cache?"),
+                held_row(4, "revise", None, "waiting", "Spec for #7"),
+                held_row(5, "ack", None, "waiting", "Disk is full"),
+                held_row(6, "choice", Some("Clones"), "waiting", "Which one?"),
+                held_row(7, "dismiss", None, "applied", "Old news"),
+                held_row(8, "upvote", None, "applied", "Good news"),
+                held_row(9, "reply", None, "not_applied", "Late reply"),
+            ];
+            Ok(to_host(&json!({ "running": true, "error": null, "answers": answers })))
+        })
+        .async_function("reply", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("answer", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("react", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("removeReaction", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("recordEngagement", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("setDaemon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("sendAgain", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+}
+
+fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+    values.remove("pages");
+    values.remove("daemon");
+    values.remove("inbox_threads");
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
@@ -633,6 +716,7 @@ fn describe_with_values(
     let policy = Policy::new()
         .with_storage_path(staged.0.join(format!("store-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(egregore_module(&values))?
         .with_host_module(module(values, calls.clone()))?;
     let runtime = ShellRuntime::new_isolated()?;
     let root = setup.map(|s| staged.wrapper(entry, s)).unwrap_or_else(|| staged.0.join(entry));
@@ -688,11 +772,41 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
         (json!({"part":"foot"}), "This computer"),
         (json!({"menu":"machines"}), "Manage machines"),
         (json!({"menu":"space","space":"s1"}), "Color"),
+        (json!({"menu":"usage","harness":"claude"}), "Tokens written"),
+        (json!({"part":"lists","look":"pages"}), "Usage"),
     ] {
         let mut values = fixture(true, props, updates());
         values.insert("checking".into(), json!(true));
         let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
         assert!(tree.contains(expected), "{tree}");
+    }
+}
+
+#[gpui::test]
+fn sidebar_with_pages_names_each_page_and_folded_draws_only_the_counts(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (width, names_shown) in [(252, true), (54, false)] {
+        // Setup
+        let mut values = fixture(true, json!({"part":"lists","look":"pages"}), updates());
+        values.insert("checking".into(), json!(true));
+        values.insert(
+            "pages".into(),
+            json!([
+                {"mod":"inbox","name":"Inbox","icon":"mods/inbox/inbox.svg","count":11},
+                {"mod":"metrics","name":"Metrics","icon":"mods/metrics/metrics.svg","count":null},
+            ]),
+        );
+        values.get_mut("layout").unwrap()["children"][0]["size"] = json!({ "px": width });
+
+        // Execute
+        let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+
+        // Assert
+        for name in ["Inbox", "Metrics", "Spaces", "Local"] {
+            assert_eq!(tree.contains(&format!("text \"{name}\"")), names_shown, "{name} at {width}px: {tree}");
+        }
+        assert!(tree.contains("text \"11\""), "the count shows at {width}px: {tree}");
     }
 }
 
@@ -778,6 +892,8 @@ fn herdr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
             values.insert("window".into(), json!({"platform":platform,"buttons":true,"maximized":true}));
             values.get_mut("settings").unwrap()["zoom"] = json!(1.6);
             values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(sidebar);
+            // A layout whose tab row has no block for the window's buttons, such as a copy from before there was one.
+            values.get_mut("layout").unwrap()["children"][1]["children"].as_array_mut().unwrap().remove(0);
             let setup = format!("this.rowWidth = {} * 1.6;", width - sidebar);
             let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, Some(&setup)).unwrap();
             for visible in ["tab-tab1", "tab-new", "win-min.svg", "win-restore.svg", "win-close.svg"] {
@@ -1247,7 +1363,7 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) {
+fn confirm_dialog_background_is_square_like_its_frame(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     let mut p = props();
@@ -1255,7 +1371,250 @@ fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) 
     p["command"] = json!({"name": "space.close", "args": {"id": "s1"}});
     let tree = describe(cx, &staged, "mods/confirm", true, p, updates(), None).unwrap();
     let root = tree.lines().find(|l| l.contains(":id[Str(\"confirm\")]")).unwrap();
-    assert!(root.contains(".rounded[Number(8.0)]"), "the dialog background must follow the frame's corners: {root}");
+    assert!(!root.contains(".rounded"), "the dialog background must be square like its frame: {root}");
+}
+
+#[gpui::test]
+fn the_kits_own_widgets_have_square_corners(cx: &mut TestAppContext) {
+    // Setup / Execute
+    cx.update(crate::mods::init);
+
+    // Assert
+    let radius = cx.update(|cx| gpui_base::Theme::global(cx).tokens.radius.clone());
+    assert_eq!([radius.sm, radius.md, radius.lg, radius.xl], [gpui::px(0.0); 4]);
+}
+
+/// Whether a described element has a corner other than `rounded_full`, which status dots keep, or a shadow.
+fn is_rounded_or_shadowed(line: &str) -> bool {
+    line.replace(".rounded_full", "").contains(".rounded") || line.contains(".shadow")
+}
+
+#[gpui::test]
+fn the_undo_bar_names_each_held_answer_and_offers_to_send_again_the_one_not_applied(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let values = fixture(false, props(), updates());
+
+    // Execute
+    let tree = describe_with_values(cx, &staged, "mods/undo", values, None).unwrap();
+
+    // Assert
+    for label in [
+        "Sending reply",
+        "Approve: Add a dependency?",
+        "Not applied. Refuse: Drop the cache?",
+        "Revise: Spec for #7",
+        "Acknowledge: Disk is full",
+        "Clones: Which one?",
+        "Dismiss: Old news",
+        "Not applied. Reply: Late reply",
+    ] {
+        assert!(tree.contains(label), "no {label}: {tree}");
+    }
+    assert!(!tree.contains("Good news"), "a reaction other than dismiss has no bar: {tree}");
+    for (button, bars) in [("\"Undo\"", 6), ("\"Send again\"", 2), ("\"Discard\"", 2)] {
+        assert_eq!(tree.matches(button).count(), bars, "{button}: {tree}");
+    }
+}
+
+/// Describes the Inbox page with one thread that has the fields of `more`.
+fn describe_inbox_thread(cx: &mut TestAppContext, more: Value) -> String {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut thread = json!({
+        "id": "thr-1", "board": "egregore", "title": "The item", "body": "", "author": "alice", "author_role": "servitor",
+        "urgency": "normal", "status": "open", "parent_ref": "acme/app#7", "tags": [], "created_at": 0, "updated_at": 0,
+        "last_activity_at": 0, "unread": true, "message_count": 0, "unresolved_attachments": 1, "pinned": false,
+        "dismissed_at": null, "attachments": [], "messages": [],
+    });
+    thread.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    let mut values = fixture(false, json!({}), updates());
+    values.insert("inbox_threads".into(), json!([thread]));
+    describe_with_values(cx, &staged, "mods/inbox", values, None).unwrap()
+}
+
+#[gpui::test]
+fn a_file_request_shows_its_path_and_every_line_of_its_change(cx: &mut TestAppContext) {
+    // Setup
+    let diff = ["@@ line 3", "-an old line", "+a new line", "+one more line"];
+    let files = json!([{ "path": "docs/AGENTS.md", "reason": "It names the check.", "diff": diff },
+                       { "path": "empty.txt", "reason": "", "diff": null }]);
+    let request = json!({ "id": "att-1", "kind": "file_request", "verdict": null, "files": files });
+
+    // Execute
+    let tree = describe_inbox_thread(cx, json!({ "attachments": [request] }));
+
+    // Assert
+    for text in ["docs/AGENTS.md", "It names the check.", "empty.txt", "No content: approving writes nothing."] {
+        assert!(tree.contains(text), "no {text}: {tree}");
+    }
+    for line in diff {
+        assert!(tree.contains(line), "no {line}: {tree}");
+    }
+}
+
+#[gpui::test]
+fn an_issue_in_the_prose_of_a_thread_links_to_its_page_and_one_in_code_does_not(cx: &mut TestAppContext) {
+    // Execute
+    let tree = describe_inbox_thread(cx, json!({ "body": "Fixes #7, unlike #8 or `#7`." }));
+
+    // Assert
+    let linked = "Fixes [#7](https://github.com/acme/app/issues/7), unlike #8 or `#7`.";
+    assert!(tree.contains(linked), "{tree}");
+}
+
+/// Describes the mod `entry` with `daemon()` giving `read`.
+fn describe_with_daemon(cx: &mut TestAppContext, staged: &Staged, entry: &str, read: Value) -> String {
+    let mut values = fixture(false, json!({}), updates());
+    values.insert("checking".into(), json!(true));
+    values.insert("daemon".into(), read);
+    describe_with_values(cx, staged, entry, values, None).unwrap()
+}
+
+/// Returns the line of each daemon button: Stop, Play, and Pause.
+fn daemon_buttons(tree: &str) -> [&str; 3] {
+    ["stop", "play", "pause"].map(|name| {
+        let id = format!("daemon-{name}\"");
+        tree.lines().find(|line| line.contains(&id)).unwrap_or_else(|| panic!("no {name}: {tree}"))
+    })
+}
+
+#[gpui::test]
+fn the_daemon_button_of_the_current_state_is_filled_and_so_is_play_while_it_waits(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let waiting = json!({ "id": "daemon-1", "from": "paused", "to": "polling", "undo_until": 0, "undo_ms": 8000 });
+    let mut no_daemon = daemon_read("polling", 0, &Value::Null);
+    no_daemon["running"] = json!(false);
+    let cases = [
+        (daemon_read("stopped", 0, &Value::Null), [true, false, false]),
+        (daemon_read("polling", 0, &Value::Null), [false, true, false]),
+        (daemon_read("paused", 0, &Value::Null), [false, false, true]),
+        (daemon_read("paused", 0, &waiting), [false, true, false]),
+        (no_daemon, [false; 3]),
+    ];
+
+    for (read, filled) in cases {
+        // Execute
+        let tree = describe_with_daemon(cx, &staged, "mods/daemon-buttons", read.clone());
+
+        // Assert
+        assert_eq!(daemon_buttons(&tree).map(|line| line.contains(" .bg[")), filled, "{read}: {tree}");
+    }
+}
+
+#[gpui::test]
+fn each_daemon_button_names_itself_and_its_effect_and_stop_counts_the_agents_left(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let describe = |cx: &mut _, stopping| {
+        describe_with_daemon(cx, &staged, "mods/daemon-buttons", daemon_read("stopped", stopping, &Value::Null))
+    };
+
+    // Execute
+    let [rested, one, three] = [0, 1, 3].map(|stopping| describe(cx, stopping));
+
+    // Assert
+    for text in [
+        "Stop: egregore changes nothing, and asks all agents to stop",
+        "Play: egregore works, and stopped agents continue",
+        "Pause: egregore changes nothing, and running agents finish their work",
+    ] {
+        assert!(rested.contains(text), "no {text}: {rested}");
+    }
+    assert!(!rested.contains("text \"0\""), "{rested}");
+    assert!(one.contains("Stop: 1 agent is finishing its step") && one.contains("text \"1\""), "{one}");
+    assert!(three.contains("Stop: 3 agents are finishing their step") && three.contains("text \"3\""), "{three}");
+}
+
+#[gpui::test]
+fn the_undo_bar_names_each_change_of_the_daemon(cx: &mut TestAppContext) {
+    // Setup
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let change = |to| json!({ "id": "daemon-1", "from": "paused", "to": to, "undo_until": 0, "undo_ms": 8000 });
+    let mut two_asked = daemon_read("stopped", 1, &change("stopped"));
+    two_asked["stopped"] = json!(1);
+    let cases = [
+        (daemon_read("paused", 0, &change("polling")), "Starting daemon"),
+        (daemon_read("paused", 0, &change("paused")), "Paused daemon"),
+        (daemon_read("stopped", 0, &change("stopped")), "Stopped daemon"),
+        (daemon_read("stopped", 1, &change("stopped")), "Asked 1 agent to stop"),
+        (two_asked, "Asked 2 agents to stop"),
+    ];
+
+    for (read, text) in cases {
+        // Execute
+        let tree = describe_with_daemon(cx, &staged, "mods/undo", read);
+
+        // Assert
+        assert!(tree.contains(&format!("\"{text}\"")), "no {text}: {tree}");
+        assert_eq!(tree.matches("\"Undo\"").count(), 7, "one more than the held answers have: {tree}");
+    }
+}
+
+#[gpui::test]
+fn the_window_buttons_are_drawn_once_in_their_own_block_when_the_layout_has_one(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let icons = ["win-min.svg", "win-restore.svg", "win-close.svg"];
+    for (look, drawn) in [(json!({"look":"pages"}), false), (json!({"look":"pages","part":"window-buttons"}), true)] {
+        // Setup
+        let mut values = fixture(true, look.clone(), updates());
+        values.insert("checking".into(), json!(true));
+        values.insert("window".into(), json!({"platform":"linux","buttons":true,"maximized":true}));
+
+        // Execute
+        let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, None).unwrap();
+
+        // Assert
+        for icon in icons {
+            assert_eq!(tree.contains(icon), drawn, "{icon} with {look}: {tree}");
+        }
+    }
+}
+
+#[gpui::test]
+fn shipped_mods_other_than_win98_describe_no_rounded_corner_and_no_shadow(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let entries = staged.entries();
+    let shown = entries.iter().filter(|entry| *entry != "mods/win98").map(|entry| (entry.as_str(), json!({}), None));
+    let parts = [
+        json!({"part":"top"}),
+        json!({"part":"spaces"}),
+        json!({"part":"agents"}),
+        json!({"part":"foot"}),
+        json!({"menu":"machines"}),
+        json!({"menu":"space","space":"s1"}),
+        json!({"menu":"usage","harness":"claude"}),
+    ];
+    let sidebar = parts.into_iter().map(|part| ("mods/sheet-side", part, None));
+    let paged = ["top", "lists", "foot"]
+        .into_iter()
+        .map(|part| ("mods/sheet-side", json!({"part":part,"look":"pages"}), None))
+        .chain([
+            ("mods/sheet-tabs", json!({"look":"pages"}), None),
+            ("mods/sheet-pane", json!({"part":"banner","pane":"p1"}), None),
+        ]);
+    let sections =
+        ["look", "machines", "alerts"].into_iter().map(|section| ("frame/settings", json!({"section":section}), None));
+    let pages = (1..=4).map(|page| ("frame/welcome", json!({}), Some(format!("this.page = {page};"))));
+    for (entry, patch, setup) in shown.chain(sidebar).chain(paged).chain(sections).chain(pages) {
+        // Setup
+        let mut p = props();
+        p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+
+        // Execute
+        let tree = describe(cx, &staged, entry, true, p, updates(), setup.as_deref())
+            .unwrap_or_else(|e| panic!("{entry} {patch}: {e:#}"));
+
+        // Assert
+        assert_eq!(tree.lines().find(|line| is_rounded_or_shadowed(line)), None, "{entry} {patch}");
+    }
 }
 
 #[gpui::test]
@@ -1469,6 +1828,8 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
     let policy = Policy::new()
         .with_storage_path(staged.0.join("store-palette.json"))
         .with_capabilities(capabilities_at(home, staged.0.clone(), true))
+        .with_host_module(egregore_module(&values))
+        .unwrap()
         .with_host_module(module(values, calls.clone()))
         .unwrap();
     let root = staged.wrapper("frame/palette", "this.query = 'zebra';");
@@ -1651,7 +2012,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             describe(cx, &staged, "frame/palette", true, props(), updates(), Some(&format!("this.query = {query:?};")))
                 .unwrap();
         // The query sits in a native text field; what the list shows tells it apart.
-        let expected = if query == "settings" { "Settings" } else { "Nothing matches" };
+        let expected = if query == "settings" { "Settings" } else { "No match." };
         assert!(tree.contains(expected), "palette query {query}: {tree}");
     }
     // Reviewed overlay contract table, not extracted from arbitrary JS call sites.

@@ -119,6 +119,13 @@
             "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
             "type": "object"
           },
+          "model_attribution": {
+            "description": "Allows the agent's commits and pull request descriptions to carry model attribution, such as a\n`Co-Authored-By` trailer naming a model. Off by default.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "no_context": {
             "default": false,
             "description": "Silences the warning the daemon logs when a role gets the baseline alone.",
@@ -180,7 +187,7 @@
         },
         "repair_delay_minutes": {
           "default": 10,
-          "description": "Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.",
+          "description": "Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon\nhands it to an agent to repair.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -326,7 +333,7 @@
     },
     "labels": {
       "additionalProperties": false,
-      "description": "The names the project gives the priority and duplicate labels.",
+      "description": "The project's priorities, and the name of its duplicate label.",
       "properties": {
         "duplicate": {
           "description": "Label marking an issue the default branch already solves. Defaults to `duplicate`.",
@@ -335,31 +342,13 @@
             "null"
           ]
         },
-        "priority_0": {
-          "description": "Label for the highest priority. Defaults to `p0`.",
+        "priority": {
+          "description": "The project's priorities, highest first, each the name of a label. Defaults to `p0`, `p1`, `p2`, and `p3`. A project on Linear uses Linear's `Urgent`, `High`, `Medium`, and `Low`, and may not set the key.",
+          "items": {
+            "type": "string"
+          },
           "type": [
-            "string",
-            "null"
-          ]
-        },
-        "priority_1": {
-          "description": "Label for the second priority. Defaults to `p1`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "priority_2": {
-          "description": "Label for the third priority. Defaults to `p2`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "priority_3": {
-          "description": "Label for the lowest priority. Defaults to `p3`.",
-          "type": [
-            "string",
+            "array",
             "null"
           ]
         }
@@ -373,6 +362,53 @@
       "additionalProperties": false,
       "description": "How the decision model judges `.agents/lints/`.",
       "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "description": "Model classifier backend configured for issue and review triage.",
+              "oneOf": [
+                {
+                  "enum": [
+                    "jev",
+                    "harness",
+                    "none"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "local",
+                  "description": "Runs only decision models declared on the machine, so the project's code never reaches Jev.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which classifier judges the lints. Without it, `[classifier]` judges them."
+        },
+        "command": {
+          "description": "Harness command the lints' `harness` backend runs.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "exclude": {
+          "default": [],
+          "description": "Path patterns, in `.agents/guardrails` syntax, that no lint judges.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "fallback": {
           "anyOf": [
             {
@@ -395,14 +431,110 @@
             }
           ],
           "default": "none",
-          "description": "Model that judges the lints when the project's own cannot be built or fails a call."
+          "description": "Model that judges the lints when their judge cannot be built or fails a call."
         },
-        "min_probability": {
-          "default": 0.8,
-          "description": "Lowest decision model probability a lint verdict needs.",
-          "format": "double",
+        "model": {
+          "description": "Model the lints' backend runs.",
           "type": [
-            "number",
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "anyOf": [
+            {
+              "description": "Where lints run, from `[lint] run`.",
+              "oneOf": [
+                {
+                  "enum": [
+                    "both"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "before",
+                  "description": "Only before a pull request opens.",
+                  "type": "string"
+                },
+                {
+                  "const": "ci",
+                  "description": "Only in CI, as the `Lints` status.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "both",
+          "description": "Where lints run: `before` a pull request opens, in `ci`, or `both`."
+        },
+        "samples": {
+          "description": "Votes the lints' `harness` backend takes per question.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "thresholds": {
+          "default": [
+            {
+              "at_least": 0.8,
+              "result": "pass"
+            },
+            {
+              "at_least": 0.0,
+              "result": "fail"
+            }
+          ],
+          "description": "What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One entry of `thresholds`: the lowest confidence that gets `result`.",
+            "properties": {
+              "at_least": {
+                "description": "Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1.",
+                "format": "double",
+                "type": "number"
+              },
+              "result": {
+                "description": "What a lint does with a change. Later variants are worse.",
+                "oneOf": [
+                  {
+                    "enum": [
+                      "pass"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "const": "warn",
+                    "description": "Passes, and the `Lints` status names the lint.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "hold",
+                    "description": "Waits for the operator.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "fail",
+                    "description": "Fails the `Lints` status, which an agent repairs.",
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "at_least",
+              "result"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
             "null"
           ]
         }
@@ -459,7 +591,7 @@
           ]
         },
         "priority": {
-          "description": "Priorities an issue may have, such as `p0`.",
+          "description": "Priorities an issue may have, by their names in `labels.priority`, such as `p0`. On Linear, `Urgent`, `High`, `Medium`, or `Low`.",
           "items": {
             "type": "string"
           },
@@ -507,7 +639,7 @@
     },
     "review": {
       "additionalProperties": false,
-      "description": "Review triage, merging, and the review passes agents run.",
+      "description": "Review triage, merging, and the self-review of implementing agents.",
       "properties": {
         "auto_merge": {
           "default": "off",
@@ -543,16 +675,86 @@
           ]
         },
         "passes": {
-          "default": [
-            "/simplify",
-            "/code-review medium"
-          ],
-          "description": "Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon.",
-          "items": {
-            "type": "string"
+          "additionalProperties": false,
+          "description": "Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness.",
+          "properties": {
+            "antigravity": {
+              "default": [
+                "Remove duplicated and unneeded code from the change.",
+                "Review the change for bugs."
+              ],
+              "description": "Self-review steps of an agent on Antigravity.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "claude": {
+              "default": [
+                "/simplify",
+                "/code-review medium"
+              ],
+              "description": "Self-review steps of an agent on Claude Code.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "pi": {
+              "default": [
+                "Remove duplicated and unneeded code from the change.",
+                "Review the change for bugs."
+              ],
+              "description": "Self-review steps of an agent on pi.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
           },
           "type": [
-            "array",
+            "object",
+            "null"
+          ]
+        },
+        "runs": {
+          "anyOf": [
+            {
+              "description": "Where review triage runs.",
+              "oneOf": [
+                {
+                  "const": "daemon",
+                  "description": "The daemon judges each head whose CI passed, and merges by the verdict it stored.",
+                  "type": "string"
+                },
+                {
+                  "const": "ci",
+                  "description": "A workflow in the repository judges, and the daemon merges by the status that workflow posts.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "daemon",
+          "description": "Where review triage runs: in the `daemon` on this machine, or in a `ci` workflow of the repository. A project that has the review workflow and does not set this key uses `ci`, whatever the machine's default is."
+        },
+        "self": {
+          "default": true,
+          "description": "Whether an implementing agent reviews its own change before it opens a pull request.",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -574,10 +776,7 @@
           ]
         },
         "thorough_priorities": {
-          "default": [
-            "p0"
-          ],
-          "description": "Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.",
+          "description": "Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority.",
           "items": {
             "type": "string"
           },
@@ -604,10 +803,24 @@
     },
     "snags": {
       "additionalProperties": false,
-      "description": "Where `egregore snag` files issues met in this repository.",
+      "description": "Where `egregore snag` files snags about this project, and at which priorities.",
       "properties": {
+        "improvement_priority": {
+          "description": "Priority of an `improvement` snag, by its name in the list of the place it goes to. Defaults to the third priority, or to the last one of a shorter list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "project": {
           "description": "Linear project, by name, that snags go to when `target` is `linear`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repair_priority": {
+          "description": "Priority of a `repair` snag, by its name in the list of the place it goes to. Defaults to the second priority, or to the last one of a shorter list.",
           "type": [
             "string",
             "null"
@@ -652,6 +865,35 @@
       "additionalProperties": false,
       "description": "The spec stage that runs before an implementing agent starts.",
       "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "description": "Who approves each spec before an implementing agent starts, from `[spec] approval`.",
+              "oneOf": [
+                {
+                  "const": "aeon",
+                  "description": "The aeon approves each spec, or sends it to the operator.",
+                  "type": "string"
+                },
+                {
+                  "const": "operator",
+                  "description": "The operator approves each spec on the board, and the aeon is not asked.",
+                  "type": "string"
+                },
+                {
+                  "const": "both",
+                  "description": "The aeon approves each spec first, and the operator then approves it on the board.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "aeon",
+          "description": "Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec."
+        },
         "dir": {
           "default": ".agents/specs",
           "description": "Relative directory in the issue's worktree that holds the spec file. Git ignores it.",

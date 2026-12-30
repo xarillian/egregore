@@ -10,9 +10,9 @@ Bare `egregore` runs the paused daemon in a terminal of the [[Desktop window]], 
 
 From its first frame, the interface shows the Bauhaus composition and `[egregore: initializing]`. Each startup step prints one line while it runs and updates that line when it finishes:
 
-1. `config` reads the machine config.
-2. `secrets` reads `secrets.env`. When a password manager prompts for a password, the interface hands the terminal back for this step.
-3. `projects` connects each configured project and names them.
+1. `config` reads the machine config. The manifests of the projects to poll load after this step, so a broken manifest stops the start before any question about secrets.
+2. `secrets` reads the entries of `secrets.env` that those projects and the enabled features need. When a password manager has to be unlocked, the interface hands the terminal back and asks first. Enter skips the password manager. See [[Secrets#What the daemon reads]].
+3. `projects` connects each project to poll and names them.
 4. `socket` opens the credential socket (`broker.sock`).
 5. `ledger` opens `egregore.db`, initializes the in-memory `swarm` state and mirror store, and starts `DaemonRpcHost` serving `divining.sock`, `swarm.sock`, and `factory.sock`. See [[Capabilities and IPC]].
 6. `strata` stops idle Strata servers started by egregore that no agent has used for `idle_stop_minutes`.
@@ -50,7 +50,7 @@ Panel-switch keys apply outside text-input prompts. Each page closes with the ke
 | Key | Context | Action |
 |---|---|---|
 | `m`, `g`, `c` | Outside prompts | Open the board, the graph, or the read-only machine config view. On that page, the same key goes back |
-| `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState`. `r` while already polling runs a pass at once |
+| `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState`. `r` while already polling runs a pass at once, and `r` while stopped is Play |
 | `↑`, `↓`, `k`, `j`, mouse wheel | Log, Board, Graph, Config | Scroll log, move board selection, scroll the open thread, cycle graph node, or scroll config |
 | `Enter` | Board feed | Open selected thread (`FeedViewer::get_thread`) |
 | `Esc` | Open thread, prompt, board, graph, config | Close the open thread, cancel the prompt, or go back to the log |
@@ -70,13 +70,15 @@ Actions in `Panel::Board` emit engagement events into `divining`'s `attention_lo
 - High-frequency events (`feed_impression`, `scroll_skip`, `dwell_sample`) buffer in memory and flush every 3 seconds, at 64 buffered events, or on panel switch and exit.
 - Immediate events (`thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, `thread_snoozed`) flush right away.
 
+The window's [[Desktop window#Inbox page|Inbox page]] records engagement through the same method.
+
 ## Image and modes
 
 In egregore's own window, which `EGREGORE_WINDOW` names, the interface paints the bands in cell backgrounds. In any other terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition draws as an image over the ground color and under the text. Elsewhere, it paints cell backgrounds too. Day mode uses Studio White with Bauhaus Black ink; night mode uses Bauhaus Black with Studio White ink. `[aeon] interface_mode` picks `day`, `night`, or `auto`, and the interface redraws when a running daemon applies a change to it. `[aeon] show = "aeon"` focuses the aeon pane instead of the interface as bare `egregore` starts, so a change to it waits for the next start.
 
 ## Log
 
-Every log line the interface shows also appends to `daemon.log`, as [[Daemon log and console]] describes. The queue and the pass times are live status and never reach the file. When paused, the status line reads `paused`, and the log shows `hit r to begin polling`.
+Every log line the interface shows also appends to `daemon.log`, as [[Daemon log and console]] describes. The queue and the pass times are live status and never reach the file. When paused, the status line reads `paused`. When stopped, it reads `stopped`, or `stopping · 2 left` while two agents that were asked to stop are still mid-turn. In both states, the log shows `hit r to begin polling`.
 
 ## See also
 

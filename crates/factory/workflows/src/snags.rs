@@ -1,13 +1,31 @@
 //! Agent friction reporting (`egregore report`) feeding self-repair and self-improvement loops.
 
+use std::fmt;
+
+use egregore_factory_rules::config::SnagPriorities;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::fnv1a_64;
-use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, LedgerStore, SnagInput, SnagKind, SnagRecord};
 use egregore_factory_rules::template::fill;
+use egregore_factory_rules::templates::FoundTemplate;
+use egregore_factory_rules::text::one_line;
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
-const SNAG_ISSUE_TEMPLATE: &str = include_str!("snag_issue_template.md");
+/// Where a snag's issue is filed.
+#[derive(Clone, Copy)]
+pub struct SnagDestination<'a> {
+    pub tracker: &'a dyn IssueTracker,
+    /// The priority of each kind of snag, as a position in the tracker's list.
+    pub priorities: SnagPriorities,
+    /// The `snag` template that the issue's body fills in.
+    pub template: &'a FoundTemplate,
+}
+
+impl fmt::Debug for SnagDestination<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SnagDestination").field("priorities", &self.priorities).finish_non_exhaustive()
+    }
+}
 
 /// Outcome of recording a snag locally and optionally filing an issue for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,12 +37,12 @@ pub struct SnagReportOutcome {
 /// Computes a stable 64-bit FNV-1a hex fingerprint normalized over kind, repo, and summary whitespace.
 #[must_use]
 pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
-    let normalized_summary = collapse_whitespace(summary).to_ascii_lowercase();
+    let normalized_summary = one_line(summary).to_ascii_lowercase();
     let canonical = format!("{}:{}:{}", kind.as_str(), repo.trim().to_ascii_lowercase(), normalized_summary);
     format!("{:016x}", fnv1a_64(canonical.as_bytes()))
 }
 
-/// Deduplicates `input` in SQLite and opens an issue on `tracker` the first time it appears.
+/// Deduplicates `input` in SQLite and opens an issue at `destination` the first time it appears.
 ///
 /// The issue waits unqueued until someone writes its acceptance criteria and queues it for triage.
 ///
@@ -33,7 +51,7 @@ pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
 /// Returns an error if SQLite storage or remote issue creation fails.
 pub fn report_snag(
     ledger: &dyn LedgerStore,
-    tracker: Option<&dyn IssueTracker>,
+    destination: Option<SnagDestination<'_>>,
     input: &SnagInput,
 ) -> Result<SnagReportOutcome> {
     let fingerprint = snag_fingerprint(input.kind, &input.repo, &input.summary);
@@ -41,7 +59,7 @@ pub fn report_snag(
     let mut created_issue = None;
 
     if record.github_issue_number.is_none()
-        && let Some(issue_tracker) = tracker
+        && let Some(SnagDestination { tracker, priorities, template }) = destination
     {
         let title_prefix = match input.kind {
             SnagKind::Repair => "[self-repair]",
@@ -49,10 +67,10 @@ pub fn report_snag(
         };
         let short_summary = single_line_summary(&input.summary, 72);
         let title = format!("{title_prefix} {short_summary}");
-        let body = render_snag_issue_body(&record);
+        let body = render_snag_issue_body(template.text(), &record);
         let (priority, issue_type) = match input.kind {
-            SnagKind::Repair => (Priority::P1, IssueType::Bug),
-            SnagKind::Improvement => (Priority::P2, IssueType::Enhancement),
+            SnagKind::Repair => (priorities.repair, IssueType::Bug),
+            SnagKind::Improvement => (priorities.improvement, IssueType::Enhancement),
         };
         let draft = IssueDraft {
             title,
@@ -62,7 +80,7 @@ pub fn report_snag(
             labels: vec![format!("snag:{}", input.kind.as_str())],
             ready_for_triage: false,
         };
-        let issue_id = issue_tracker.create_issue(&draft)?;
+        let issue_id = tracker.create_issue(&draft)?;
         let num = issue_id.telemetry_number();
         if num > 0 {
             ledger.link_snag_issue(&fingerprint, num)?;
@@ -74,10 +92,10 @@ pub fn report_snag(
     Ok(SnagReportOutcome { record, created_issue })
 }
 
-fn render_snag_issue_body(record: &SnagRecord) -> String {
+fn render_snag_issue_body(template: &str, record: &SnagRecord) -> String {
     let hypothesis = suspected_cause(record.hypothesis.as_deref());
     fill(
-        SNAG_ISSUE_TEMPLATE,
+        template,
         &[
             ("summary", &record.summary),
             ("repo", &record.repo),
@@ -98,12 +116,8 @@ fn suspected_cause(hypothesis: Option<&str>) -> String {
     }
 }
 
-fn collapse_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn single_line_summary(summary: &str, max_chars: usize) -> String {
-    let joined = collapse_whitespace(summary);
+    let joined = one_line(summary);
     let count = joined.chars().count();
     if count <= max_chars {
         joined
@@ -116,6 +130,7 @@ fn single_line_summary(summary: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use egregore_factory_rules::ports::{SnagKind, SnagRecord};
+    use egregore_factory_rules::templates::SNAG;
 
     use super::render_snag_issue_body;
 
@@ -127,6 +142,7 @@ mod tests {
             model: "claude-sonnet".into(),
             summary: "cargo is not on PATH in daemon-launched shells".into(),
             hypothesis: hypothesis.map(str::to_owned),
+            reporter: None,
             occurrences: 1,
             github_issue_number: None,
             updated_at: "2026-12-09T00:00:00Z".into(),
@@ -139,7 +155,7 @@ mod tests {
         let snag = SnagRecord { occurrences: 3, ..record(Some("rustup installs no proxies")) };
 
         // Execute
-        let body = render_snag_issue_body(&snag);
+        let body = render_snag_issue_body(SNAG.shipped(), &snag);
 
         // Assert
         assert_eq!(
@@ -169,7 +185,7 @@ rustup installs no proxies
         let snag = record(None);
 
         // Execute
-        let body = render_snag_issue_body(&snag);
+        let body = render_snag_issue_body(SNAG.shipped(), &snag);
 
         // Assert
         assert!(body.contains("# Suspected Cause\nNo hypothesis provided yet."), "{body}");

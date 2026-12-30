@@ -16,17 +16,20 @@ use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, OwnedProject};
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_interface::Update;
+use egregore_swarm_runtime::agent_limits::agent_limits_context;
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_scopes, limit_unit};
 use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
-use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost};
+use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost, manifest_defaults_file};
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
 
-use crate::commands::daemon::unset_optional_secrets;
 use crate::credentials::{LocalCredentials, secret};
 use crate::interface::mode_choice;
+use crate::needed_secrets::{needed_secrets, project_needs, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
 use crate::projects::ProjectScope;
 use crate::wiring::{
-    build_classifier, build_herdr_launcher, connect_projects, digest_delivery, reconnect_project, reload_projects,
+    LoadedProject, build_classifier, build_herdr_launcher, connect_projects, digest_delivery, reconnect_project,
+    reload_projects,
 };
 
 /// A value several threads read while the daemon may replace it. A reader keeps the value it took.
@@ -73,8 +76,10 @@ pub(crate) struct MachineBuilder {
 
 impl MachineBuilder {
     pub(crate) fn build(&self, config: &DaemonConfig) -> Result<Machine> {
-        let sandbox = SandboxHost { locked: config.sandbox.read_only.clone(), ..self.sandbox.clone() };
-        let herdr = build_herdr_launcher(config, self.config_path.as_deref())?
+        let sandbox =
+            SandboxHost { locked: config.sandbox.read_only.clone(), ..self.sandbox.with_machine_shares(config) };
+        let limits = agent_limits_context(&sandbox, None)?;
+        let herdr = build_herdr_launcher(config, self.config_path.as_deref(), limits)?
             .with_aeon_place(self.aeon_place)
             .with_board_sockets(self.board_sockets.clone())
             .with_sandbox(Sandbox::new(sandbox))
@@ -202,6 +207,10 @@ impl HarnessLauncher for LiveLauncher {
         self.strata.machine.current().herdr.kill_and_remove(address)
     }
 
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        self.strata.machine.current().herdr.finished_at(address)
+    }
+
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         self.strata.machine.current().herdr.name_pending_tabs(terminals)
     }
@@ -234,11 +243,12 @@ impl LiveMachine {
     /// Returns why the config cannot be applied, having changed nothing.
     pub(crate) fn apply(&self, config: &DaemonConfig, running: &[&OwnedProject]) -> Result<Applied> {
         let loaded = reload_projects(config, &self.scope, running)?;
-        let warnings = unset_optional_secrets(config, &loaded, secret);
+        let mut warnings = unset_optional_secrets(&needed_secrets(config, &loaded), secret);
         let projects = connect_projects(loaded, config, self.ledger_path.as_deref())?;
         let credentials = LocalCredentials::for_machine(Some(config))?;
         let machine = self.builder.build(config)?;
         let outgoing = self.strata.left_out_by(&config.strata)?;
+        config.defaults.write(&manifest_defaults_file(&self.builder.sandbox.state_dir))?;
 
         // Replace only from here on, where nothing can fail. Set the outgoing servers before the config that drops
         // them, so the keeper never misses one.
@@ -252,12 +262,23 @@ impl LiveMachine {
             // An interface that already closed has nothing left to redraw.
             drop(interface.send(Update::Mode(mode_choice(config))));
         }
+        if self.builder.sandbox.systemd_run.is_some() {
+            warnings.extend(relimit(config));
+        }
         Ok(Applied { projects, warnings })
     }
 
-    /// Rebuilds a project whose manifest changed.
-    pub(crate) fn reconnect(&self, repo: &RepoId, path: &Path, config: ProjectConfig) -> Result<OwnedProject> {
-        reconnect_project(&self.strata.machine.current().config, repo, path, config, self.ledger_path.as_deref())
+    /// Rebuilds a project whose manifest changed, and returns a warning for each optional secret it needs but lacks.
+    pub(crate) fn reconnect(
+        &self,
+        repo: &RepoId,
+        path: &Path,
+        config: ProjectConfig,
+    ) -> Result<(OwnedProject, Vec<String>)> {
+        let machine = self.strata.machine.current();
+        let loaded = LoadedProject { repo: repo.clone(), path: path.to_path_buf(), config: config.clone() };
+        let project = reconnect_project(&machine.config, repo, path, config, self.ledger_path.as_deref())?;
+        Ok((project, unset_optional_secrets(&project_needs(&machine.config, &loaded), secret)))
     }
 
     /// Builds the decision model that judges a project's triage.
@@ -277,6 +298,28 @@ impl LiveMachine {
         }
         Some(delivery)
     }
+}
+
+/// Puts the CPU and memory limits of `config` on the agents that already run, returning a warning for each that could
+/// not be. Sets every limit, so that one that failed before is tried again.
+fn relimit(config: &DaemonConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Err(err) = limit_unit(AGENTS_SLICE, Shares::of_machine(config)) {
+        warnings.push(format!("the limits of {AGENTS_SLICE} did not change: {err}"));
+    }
+    warnings.extend(relimit_archons(config));
+    warnings
+}
+
+/// Puts the limits of `config` on each archon that already runs, returning a warning for each that could not be.
+pub(crate) fn relimit_archons(config: &DaemonConfig) -> Vec<String> {
+    let archons = config.archons.iter();
+    archons
+        .filter_map(|archon| {
+            let err = limit_archon_scopes(&archon.name, Shares::of_archon(archon)).err()?;
+            Some(format!("the limits of archon {} did not change: {err}", archon.name))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -376,6 +419,7 @@ mod tests {
         SandboxHost {
             bwrap: None,
             systemd_run: None,
+            slice_shares: Default::default(),
             home: dir.to_path_buf(),
             runtime_dir: None,
             state_dir: dir.to_path_buf(),
@@ -408,8 +452,8 @@ mod tests {
     fn an_applied_config_replaces_every_live_value_and_tells_the_interface_its_mode() {
         // Setup
         let fixture = Fixture::started_on("");
-        let changed =
-            "[notify.herdr]\n[interface]\ninterface_mode = \"night\"\n[sandbox]\nread_only = [\"kept.lock\"]\n";
+        let changed = "cpu_share = 0.05\n[notify.herdr]\n[interface]\ninterface_mode = \"night\"\n\
+                       [sandbox]\nread_only = [\"kept.lock\"]\n";
 
         // Execute
         fixture.apply(changed);
@@ -420,6 +464,7 @@ mod tests {
         assert_eq!(*fixture.live.slots.current(), parsed(changed));
         assert_eq!(*fixture.live.issue_config.current(), parsed(changed));
         assert!(format!("{:?}", machine.herdr).contains("kept.lock"), "the sandbox follows [sandbox]");
+        assert!(format!("{:?}", machine.herdr).contains("CpuShare(0.05)"), "new launches follow cpu_share");
         assert!(fixture.live.bridge.current().is_some());
         assert_eq!(fixture.updates.try_recv(), Ok(Update::Mode(ModeChoice::Night)));
     }
@@ -535,7 +580,8 @@ mod tests {
     fn an_applied_config_warns_about_a_feature_whose_secret_is_missing() {
         // Setup
         let fixture = Fixture::started_on("");
-        let digest = parsed("[digest]\nenabled = true\nto = \"me@example.com\"\nfrom = \"egregore@example.com\"\n");
+        let digest =
+            parsed("[digest]\nhour = 7\nenabled = true\nto = \"me@example.com\"\nfrom = \"egregore@example.com\"\n");
 
         // Execute
         let applied = fixture.live.apply(&digest, &[]).expect("applied");
@@ -575,6 +621,10 @@ mod tests {
 
         fn kill_and_remove(&self, _: &str) -> Result<()> {
             Ok(())
+        }
+
+        fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+            Ok(None)
         }
 
         fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
@@ -645,22 +695,28 @@ mod tests {
     }
 
     #[test]
-    fn a_message_and_a_kill_go_through_the_herdr_adapter_in_force() {
+    fn a_message_a_kill_and_a_finish_time_go_through_the_herdr_adapter_in_force() {
         // Setup
         let fixture = Fixture::started_on("");
         let launcher = LiveLauncher::new(fixture.live.strata.clone());
         let (hc, calls) = (fixture.dir.join("hc"), fixture.dir.join("hc.calls"));
-        write_executable(&hc, &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display())).expect("fake hc");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = get ]; then echo '{{\"address\":\"t7\",\"finished_ms\":9000}}'; fi\n",
+            calls.display()
+        );
+        write_executable(&hc, &script).expect("fake hc");
         let herdr = HerdrAdapter::with_bin(hc.display().to_string(), Duration::ZERO, Duration::ZERO);
         fixture.live.strata.machine.replace(Machine { config: parsed(""), herdr });
 
         // Execute
         let sent = launcher.send("t7", "hello");
+        let finished_at = launcher.finished_at("t7");
         let killed = launcher.kill_and_remove("t7");
 
         // Assert
         assert!(sent.is_ok() && killed.is_ok(), "{sent:?} {killed:?}");
-        assert_eq!(fs::read_to_string(&calls).expect("calls"), "send t7 hello\nkill t7\nrm t7\n");
+        assert_eq!(finished_at.expect("finished_at"), Some(9));
+        assert_eq!(fs::read_to_string(&calls).expect("calls"), "send t7 hello\nget --json t7\nkill t7\nrm t7\n");
     }
 
     #[test]

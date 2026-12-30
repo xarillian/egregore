@@ -1,13 +1,19 @@
 //! `egregore config schema` and `egregore config explain`: what the schema of each configuration file says.
 
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 
+use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::migration::ConfigFile;
-use egregore_factory_rules::schema::{KeyDoc, explain, pretty};
+use egregore_factory_rules::schema::{Field, KeyDoc, explain, fields, names, pretty};
+
+use super::migrate::named_or_checkout_manifest;
+use super::show::{inherited_fields, read, source};
+use crate::wiring::{daemon_config_path, defaults_path};
 
 #[derive(Args)]
 pub(crate) struct SchemaArgs {
@@ -37,6 +43,12 @@ impl From<SchemaFile> for ConfigFile {
 pub(crate) struct ExplainArgs {
     /// The key, as dotted TOML: `aeon.watch_minutes`, `review.passes`, or `projects."owner/repo".path`.
     key: String,
+    /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Path to the project manifest (`.agents/egregore.toml` in the checkout that holds the current directory).
+    #[arg(long)]
+    manifest: Option<PathBuf>,
 }
 
 pub(super) fn handle_schema(args: &SchemaArgs) -> Result<ExitCode> {
@@ -45,7 +57,7 @@ pub(super) fn handle_schema(args: &SchemaArgs) -> Result<ExitCode> {
 }
 
 /// Explains the key, and the keys under it, from each file that has it, since a key such as `agents.spec.skills`
-/// lives in both.
+/// lives in both, and prints what each holds now.
 pub(super) fn handle_explain(args: &ExplainArgs) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
     let found: Vec<(ConfigFile, KeyDoc)> = [ConfigFile::Machine, ConfigFile::Manifest]
@@ -56,13 +68,76 @@ pub(super) fn handle_explain(args: &ExplainArgs) -> Result<ExitCode> {
         writeln!(stdout, "Neither the machine config nor the project manifest has a key {}.", args.key)?;
         return Ok(ExitCode::FAILURE);
     }
+    let values = InForce::read(args)?;
     for (index, (file, doc)) in found.iter().enumerate() {
         if index > 0 {
             writeln!(stdout)?;
         }
         describe(&mut stdout, *file, doc)?;
+        if doc.is_leaf(found.iter().filter(|(other, _)| other == file).map(|(_, key)| key)) {
+            values.print(&mut stdout, *file, &doc.key, &args.key)?;
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The settings of one file and its path, or why it holds no value to print.
+type FileValues = std::result::Result<(PathBuf, Vec<Field>), String>;
+
+/// What the machine config and the project manifest hold now.
+struct InForce {
+    defaults_path: PathBuf,
+    machine: FileValues,
+    manifest: FileValues,
+}
+
+impl InForce {
+    fn read(args: &ExplainArgs) -> Result<Self> {
+        let machine_path = daemon_config_path(args.config.as_deref())?;
+        let machine = match read(&machine_path)? {
+            Some(text) => match DaemonConfig::parse(&text) {
+                Ok(_) => Ok((machine_path, fields(ConfigFile::Machine, &text)?)),
+                Err(err) => Err(format!("the machine config does not load: {err}")),
+            },
+            None => Err(format!("there is no machine config at {}", machine_path.display())),
+        };
+        let defaults_path = defaults_path(args.config.as_deref())?;
+        let manifest = manifest_values(args, read(&defaults_path)?.as_deref())?;
+        Ok(Self { defaults_path, machine, manifest })
+    }
+
+    /// Prints each value of `file` that `documented`, a key of its schema, holds and `wanted` names.
+    fn print(&self, out: &mut impl Write, file: ConfigFile, documented: &str, wanted: &str) -> Result<()> {
+        let values = match file {
+            ConfigFile::Machine => &self.machine,
+            ConfigFile::Manifest => &self.manifest,
+        };
+        let (path, fields) = match values {
+            Ok(values) => values,
+            Err(reason) => return Ok(writeln!(out, "  No value, because {reason}.")?),
+        };
+        let mut matching =
+            fields.iter().filter(|field| field.doc.key == documented && names(wanted, &field.setting.key)).peekable();
+        if matching.peek().is_none() {
+            writeln!(out, "  No value: the file does not set it, and it has no default.")?;
+        }
+        for Field { setting, .. } in matching {
+            let from = source(path, &self.defaults_path, setting.source);
+            writeln!(out, "  In force: {} = {}  # {from}", setting.key, setting.value)?;
+        }
+        Ok(())
+    }
+}
+
+/// Reads the manifest `args` names, or the current checkout's, over the `[defaults]` of the machine config `machine`.
+fn manifest_values(args: &ExplainArgs, machine: Option<&str>) -> Result<FileValues> {
+    let Some(path) = named_or_checkout_manifest(args.manifest.as_deref())? else {
+        return Ok(Err("the current directory is in no checkout with a project manifest".to_owned()));
+    };
+    let Some(text) = read(&path)? else {
+        return Ok(Err(format!("there is no project manifest at {}", path.display())));
+    };
+    Ok(inherited_fields(&path, &text, machine).map(|fields| (path, fields)))
 }
 
 fn describe(out: &mut impl Write, file: ConfigFile, doc: &KeyDoc) -> Result<()> {

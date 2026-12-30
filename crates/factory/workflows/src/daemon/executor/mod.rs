@@ -9,12 +9,13 @@ use egregore_factory_rules::daemon::reconciler::Reconciler;
 use egregore_factory_rules::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DaemonPollingState, RepoId, WaitObservation};
+use egregore_factory_rules::ports::{LintHold, RepoId};
 
 use super::{DaemonDeps, Failure, Outcome, PassSummary, ProjectHandle, attempt};
 
 mod forge_effects;
 mod launch;
+mod review_effects;
 mod worktree_effects;
 
 /// Carries out primitive reconciler effects for one daemon pass and records each idempotency key in SQLite.
@@ -32,7 +33,7 @@ enum Round {
     Replan,
     /// Issue triage sent an issue back, so the reconciler plans again to offer its slot to the next one.
     SlotFreed,
-    /// The maintainer paused the daemon, so the pass applies nothing more.
+    /// The maintainer paused or stopped the daemon, so the pass applies nothing more.
     Paused,
 }
 
@@ -45,7 +46,7 @@ enum Applied {
     /// The effect could not run yet, as when the forge refused a write because the branch moved, so its key stays
     /// unrecorded for a later pass.
     Deferred,
-    /// The daemon was paused while the effect ran, so its result was dropped before anything was written.
+    /// The daemon was paused or stopped while the effect ran, so its result was dropped before anything was written.
     Paused,
 }
 
@@ -67,6 +68,8 @@ impl Executor<'_> {
         'reconcilers: for reconciler in reconcilers {
             let mut replans_left = self.config.harnesses.len();
             loop {
+                // A long pass can reach the limit after its mirrors were read.
+                overlay.hold_at_memory_limit(self.deps.runtime_state.memory_limit_since()?);
                 let view = WorldView { config: self.config, snapshot, diff, ledger, overlay: &overlay };
                 let intents = reconciler.reconcile(&view);
                 match self.apply_reconciler(
@@ -108,6 +111,10 @@ impl Executor<'_> {
             if self.paused()? {
                 return Ok(Round::Paused);
             }
+            if reaches_an_agent(&intent.effect) && self.reached_memory_limit(overlay)? {
+                // Drop the round's remaining intents, since some follow from this one. A later pass plans them again.
+                return Ok(Round::Settled);
+            }
             match self.apply_intent(intent, snapshot, overlay, summary) {
                 Ok(Applied::RateLimited) => return Ok(Round::Replan),
                 // Drop the round's remaining intents: triage runs in dispatch order, so planning again here keeps the
@@ -124,9 +131,18 @@ impl Executor<'_> {
         Ok(Round::Settled)
     }
 
-    /// Returns whether the maintainer has paused the daemon since the pass began.
+    /// Returns whether the maintainer has paused or stopped the daemon since the pass began.
     fn paused(&self) -> Result<bool> {
-        Ok(self.deps.ledger.daemon_polling_state()? == DaemonPollingState::Paused)
+        Ok(self.deps.ledger.daemon_polling_state()?.stands_by())
+    }
+
+    /// Returns whether agents reached their shared memory limit since `overlay` last recorded it, and records it there.
+    fn reached_memory_limit(&self, overlay: &mut PassOverlay) -> Result<bool> {
+        if overlay.memory_limit_since.is_some() {
+            return Ok(false);
+        }
+        overlay.hold_at_memory_limit(self.deps.runtime_state.memory_limit_since()?);
+        Ok(overlay.memory_limit_since.is_some())
     }
 
     fn skip(&self, reconciler: &str, repo: &RepoId, failure: &Failure) -> Result<()> {
@@ -150,6 +166,17 @@ impl Executor<'_> {
             Effect::RemoveWorktree { worktree, reason, terminals } => {
                 self.remove_worktree(&intent.repo, worktree, *reason, terminals, overlay, summary)?
             }
+            Effect::PostLintHold { pr_number, head_sha, description, report } => {
+                let hold = LintHold {
+                    repo: intent.repo.clone(),
+                    pr_number: *pr_number,
+                    url: self.project(&intent.repo)?.forge.pull_request_url(*pr_number),
+                    head_sha: head_sha.clone(),
+                    description: description.clone(),
+                    report: report.clone(),
+                };
+                self.post_lint_hold(&hold)?
+            }
             Effect::RecordPause { failed_run_url } => {
                 self.log(&DaemonEvent::ProjectPaused { repo: &intent.repo, failed_run_url })?;
                 Applied::Done
@@ -166,6 +193,12 @@ impl Executor<'_> {
             Effect::DispatchTriage { pr_number, head_sha } => {
                 self.dispatch_triage(&intent.repo, *pr_number, head_sha)?
             }
+            Effect::JudgeReview { pr_number, head_sha, cause } => {
+                self.judge_review(&intent.repo, *pr_number, head_sha, *cause)?
+            }
+            Effect::PostReviewVerdict { pr_number, head_sha, verdict } => {
+                self.post_review_verdict(&intent.repo, *pr_number, head_sha, verdict)?
+            }
             Effect::RecordUsageLimit(pause) => self.pause_at_usage_limit(pause, overlay)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {
                 let recorded =
@@ -180,11 +213,6 @@ impl Executor<'_> {
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
             Effect::SendSpecToOperator { issue_id } => self.send_spec_to_operator(&intent.repo, issue_id)?,
             Effect::HoldMessage(held) => self.hold_message(&intent.repo, held, summary)?,
-            Effect::LaunchWaiting { work, reason } => {
-                let wait = WaitObservation { work: work.clone(), reason: reason.to_string() };
-                summary.other_waits.push((intent.repo.clone(), wait));
-                Applied::Done
-            }
             Effect::MergePullRequest { pr_number, head_sha, method, basis } => {
                 self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method, *basis, summary)?
             }
@@ -228,16 +256,38 @@ impl Executor<'_> {
     }
 }
 
+/// Returns whether `effect` starts an agent, messages one, or claims an issue for one about to start.
+const fn reaches_an_agent(effect: &Effect) -> bool {
+    matches!(effect, Effect::LaunchAgent(_) | Effect::MessageAgent { .. } | Effect::ClaimIssue { .. })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
     use egregore_factory_rules::daemon::CiRepairCandidate;
-    use egregore_factory_rules::daemon::comment_handover::AgentMarker;
+    use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
+    use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 
     use crate::prompts::assemble_ci_repair_prompt;
+
+    fn signature() -> CommentSignature {
+        CommentSignature::new("By {{model}}", Some("opus"), AgentMarker::for_issue(&IssueId::GitHub(12)))
+    }
+
+    #[test]
+    fn the_ci_repair_prompt_shows_the_signature_of_the_launched_model_and_the_agents_marker() {
+        // Execute
+        let prompt = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &signature(), &[]);
+
+        // Assert
+        assert!(
+            prompt.contains("with this text:\n\n```\nBy opus\n\n<!-- egregore:agent issue-12 -->\n```\n"),
+            "{prompt}"
+        );
+    }
 
     fn candidate() -> CiRepairCandidate {
         CiRepairCandidate {
@@ -251,19 +301,20 @@ mod tests {
             run_id: None,
             failed_at_epoch_secs: 1_700_000_000,
             attempt: 1,
-            fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
+            fingerprint: RepairFingerprint::Stored(Fingerprint::parse("fx-abc123").expect("fingerprint")),
+            issue: None,
+            lints: None,
         }
     }
 
     #[test]
     fn repair_prompts_tell_the_agent_to_keep_the_fingerprint_marker_in_the_pull_request_body() {
-        let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
-        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, &[]);
+        let signature = signature();
+        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &signature, &[]);
 
         assert!(
             ci.contains(
-                "Keep the `egregore:fingerprint` marker that `egregore pr open` wrote in the pull request body whenever \
-                 you edit it"
+                "When the pull request body has an `egregore:fingerprint` marker, keep it whenever you edit the body"
             ),
             "{ci}"
         );
@@ -273,12 +324,7 @@ mod tests {
     fn ci_repair_prompt_reserves_egregore_ask_for_functional_questions() {
         let candidate = candidate();
 
-        let prompt = assemble_ci_repair_prompt(
-            &candidate,
-            Path::new("/wt/issue-12"),
-            &AgentMarker::for_issue(&IssueId::GitHub(12)),
-            &[],
-        );
+        let prompt = assemble_ci_repair_prompt(&candidate, Path::new("/wt/issue-12"), &signature(), &[]);
         let decide = prompt
             .find("Make implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
@@ -296,12 +342,7 @@ mod tests {
 
     #[test]
     fn ci_repair_prompt_treats_review_size_limits_as_hold_reasons_never_targets() {
-        let prompt = assemble_ci_repair_prompt(
-            &candidate(),
-            Path::new("/wt/issue-12"),
-            &AgentMarker::for_issue(&IssueId::GitHub(12)),
-            &[],
-        );
+        let prompt = assemble_ci_repair_prompt(&candidate(), Path::new("/wt/issue-12"), &signature(), &[]);
 
         assert!(prompt.contains("hold reasons for the maintainer, not targets"), "{prompt}");
         assert!(prompt.contains("Never split, trim, compress, restack, or revert in-scope work"), "{prompt}");
@@ -310,7 +351,7 @@ mod tests {
     #[test]
     fn ci_repair_prompt_renders_failed_job_logs_with_safe_fences_and_omits_section_when_empty() {
         // Setup
-        let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
+        let signature = signature();
         let candidate = candidate();
         let logs = [
             JobLog { job_name: "test".to_owned(), tail: "```rs\npanic!(\"{{decisions}}\")\n```".to_owned() },
@@ -318,8 +359,8 @@ mod tests {
         ];
 
         // Execute
-        let with_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &logs);
-        let without_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &[]);
+        let with_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &signature, &logs);
+        let without_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &signature, &[]);
 
         // Assert
         assert!(with_logs.contains("Failed run: https://ci.example/1\n\n## Failed job logs"), "{with_logs}");

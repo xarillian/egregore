@@ -2,15 +2,17 @@ use crate::support::{ClassifierSet, MockServer, TempRepo, lint_deps_without_mode
 use egregore_factory_classify::jev::JevAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
-use egregore_factory_rules::config::ForgeKind;
+use egregore_factory_rules::config::{ForgeKind, ProjectConfig};
 use egregore_factory_rules::config::{LinearStates, TrackerKind};
+use egregore_factory_rules::model_attribution::ModelAttribution;
 use egregore_factory_rules::ports::{
-    CodeForge, CommitStatus, IssueId, Mergeability, OpenPullRequest, PullRequestDraft, RepoId, StatusVerdict,
+    CodeForge, CommitStatus, IssueId, Mergeability, OpenPullRequest, PullRequestDraft, RepoId, StatusSource,
+    StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::authoring::create_pr;
 use egregore_factory_workflows::sync::sync_labels;
-use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use egregore_factory_workflows::triage::review::{
     CommitSource, ReviewDeps, ReviewOutcome, ReviewTriageInput, run_review_triage,
 };
@@ -71,7 +73,7 @@ auto_merge = "squash"
             (200, "[]".to_owned())
         }
         ("GET", p) if p.starts_with("/projects/acme%2Fplatform%2Fpayments/pipelines?sha=") => {
-            (200, serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/pipelines/1", "created_at": "2026-12-04T00:00:00Z" }]).to_string())
+            (200, serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/pipelines/1", "created_at": "2026-12-04T00:00:00Z" }]).to_string())
         }
         ("POST", p) if p.starts_with("/projects/acme%2Fplatform%2Fpayments/statuses/") => (201, "{}".to_owned()),
         ("PUT", "/projects/acme%2Fplatform%2Fpayments/merge_requests/14/merge") => (200, "{}".to_owned()),
@@ -238,24 +240,23 @@ backend = "none"
         None,
         &RepoId::parse("xarillian/gl-app").expect("repo"),
         &IssueId::GitLab(5),
-        &repo.path,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
         None,
     )
     .expect("issue triage");
     assert_eq!(outcome, IssueTriageOutcome::Ready);
 
     let git = LocalGit::default();
-    let mr = create_pr(
-        &adapter,
-        &repo.path,
-        &PullRequestDraft {
+    let config = ProjectConfig::load_or_default(&repo.path).expect("manifest");
+    let mr = create_pr(&adapter, &repo.path, &config, &PullRequestDraft {
             title: "Add GitLab sync".into(),
-            body: "Closes #5\n\n# Description\nAdd GitLab adapter.\n\n## Divergences\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            body: "Closes #5\n\n# Description\nAdd GitLab adapter.\n\n## Divergences\nNone.\n\n# Testing\n## Suite\nRan.\n## Benchmarks\nNot applicable.\n\n# Reversion\nRevert merge commit.\n\n# Detail Log\n# Detail\nMore.\n# Changelog\n- A file.\n".into(),
             head_branch: "egregore/issue-5".into(),
             base_branch: "main".into(),
         },
         &lint_deps_without_model(&git),
         None,
+        &crate::support::shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("create mr");
     assert_eq!(mr.pull_request.number, 9);
@@ -278,6 +279,8 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
                 "iid": 7,
                 "title": "Fix 7",
                 "sha": "sha-7",
+                "source_project_id": 1,
+                "target_project_id": 1,
                 "source_branch": "egregore/issue-7",
                 "target_branch": "main",
                 "labels": [],
@@ -305,6 +308,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             .to_string(),
         ),
         ("GET", "/projects/acme%2Fapp/repository/commits/sha-8/statuses?name=Review%20triage") => (200, "[]".to_owned()),
+        ("GET", p) if p.ends_with("/statuses?name=Lints") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock gitlab");
@@ -317,11 +321,12 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
     let expected = StatusVerdict {
         state: "success".to_owned(),
         description: "Approved by the maintainer".to_owned(),
-        creator: None,
+        source: StatusSource::Forge(None),
     };
     assert_eq!(
         open,
         [OpenPullRequest {
+            lints: None,
             number: 7,
             approval: egregore_factory_rules::ports::Approval::None,
             title: "Fix 7".to_owned(),
@@ -334,6 +339,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             body: String::new(),
             label_actors: Vec::new(),
             mergeable: Mergeability::Clean,
+            origin: egregore_factory_rules::ports::PullRequestOrigin::SameRepository,
             unresolved_threads: true,
         }]
     );

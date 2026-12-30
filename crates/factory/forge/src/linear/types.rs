@@ -178,6 +178,11 @@ pub(super) struct OpenLinearIssueNode {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct LinearIdentifiersData {
+    pub(super) issues: Nodes<IdentifierNode>,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct TeamLookupData {
     pub(super) teams: Nodes<RawTeam>,
 }

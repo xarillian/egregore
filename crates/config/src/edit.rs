@@ -76,13 +76,13 @@ fn descend<'a>(parent: &'a mut Item, step: &Step) -> Result<&'a mut Item> {
 }
 
 /// Returns a table that prints no header until it holds a value of its own.
-fn implicit_table() -> Table {
+pub(crate) fn implicit_table() -> Table {
     let mut table = Table::new();
     table.set_implicit(true);
     table
 }
 
-fn put(table: &mut Item, key: &str, new: Option<Value>) -> Result<()> {
+pub(crate) fn put(table: &mut Item, key: &str, new: Option<Value>) -> Result<()> {
     let table = table.as_table_like_mut().ok_or_else(|| not_a_table(key))?;
     let Some(mut new) = new else {
         table.remove(key);

@@ -21,12 +21,15 @@ The name `jev` is reserved for Jev, so no local model may take it. A triage run 
 
 1. `--decision-model <name>` on `egregore triage issue` or `egregore triage review`.
 2. The manifest's `[classifier]`, when it names a `backend`.
-3. The machine's `[decision].default`.
-4. The manifest's `[classifier]` defaults, which mean Jev.
+3. The `backend` of the machine's `[defaults.classifier]`, when the run applies [[Machine config#Defaults for every project|defaults]].
+4. The machine's `[decision].default`.
+5. The manifest's `[classifier]` defaults, which mean Jev.
 
 A name that is neither `jev` nor a configured model is a configuration error that lists the known names. CI has no machine config, so it always runs the manifest's classifier.
 
-A project whose code must never reach Jev sets `backend = "local"`. Triage then runs `--decision-model <name>` when it names a model under `[decision.models]`, and otherwise the machine's `[decision].default`. A missing `[decision]` table, a missing default, a default of `jev`, `--decision-model jev`, or an unknown name is a configuration error, and triage never falls back to Jev. CI has no machine config, so triage of a local project fails there. A local project needs no `TYPESAFE_API_KEY`, and `egregore diagnose` fails its `local-backend` check unless the machine's default names a local model.
+Review triage in CI or by hand applies no defaults, so a project there whose code must not reach Jev names `backend = "local"` in its own manifest. A `backend` in `[defaults.classifier]` changes issue triage, lints run on this machine, and [[triage review#In the daemon|review triage in the daemon]], and leaves `egregore triage review` as it was.
+
+A project whose code must never reach Jev sets `backend = "local"`. Triage then runs `--decision-model <name>` when it names a model under `[decision.models]`, and otherwise the machine's `[decision].default`. A missing `[decision]` table, a missing default, a default of `jev`, `--decision-model jev`, or an unknown name is a configuration error, and triage never falls back to Jev. CI has no machine config, so triage of a local project fails there. Such a project runs review triage in the daemon. A local project needs no `TYPESAFE_API_KEY`, and `egregore diagnose` fails its `local-backend` check unless the machine's default names a local model.
 
 For each request Egregore runs `<command...> <path>`, writes the request as one JSON line to stdin, and closes stdin. `chorus-decide` loads the model, answers with one line, either `{"answers": {...}, "usage": {...}}` or `{"error": {"code": "...", "message": "..."}}`, and exits 0. A model that fails to load exits non-zero with the reason on stderr. An error line, a non-zero exit, output that is not a decision line, or a run longer than 300 seconds fails triage with a message naming the model. Triage feedback names the local model, and the review check reports it as `chorus:<name>`.
 

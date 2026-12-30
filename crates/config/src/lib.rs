@@ -5,6 +5,7 @@
 pub mod aeon;
 pub mod compose;
 pub mod config;
+pub mod context_limit;
 pub mod decision;
 pub mod edit;
 pub mod environment;
@@ -22,9 +23,13 @@ pub mod sandbox;
 pub mod schema;
 pub mod secrets;
 pub mod settings;
+pub mod share;
 pub mod stage;
 pub mod strata;
 pub mod subscription;
+pub mod template;
+pub mod templates;
+pub mod undo;
 
 pub use aeon::InterfaceConfig;
 pub use egregore_contracts::error::{self, Error, Result};

@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS archon_wake_batches (
     batch_id              TEXT PRIMARY KEY,
     agent_name            TEXT NOT NULL,
     trigger_kind          TEXT NOT NULL CHECK (trigger_kind IN ('mailbox', 'schedule', 'alarm', 'manual', 'retry', 'reoffer')),
+    wake_source           TEXT NOT NULL DEFAULT 'exempt' CHECK (wake_source IN ('other_agent', 'exempt')),
     fired_at              INTEGER NOT NULL,
     finished_at           INTEGER,
     outcome               TEXT NOT NULL CHECK (outcome IN ('running', 'completed', 'failed', 'rate_limited', 'silent')),
@@ -147,10 +148,33 @@ CREATE INDEX IF NOT EXISTS idx_archon_action_ledger_agent_time
     ON archon_action_ledger (agent_name, created_at DESC);
 ";
 
-/// Initializes the `swarm` v1 schema inside `egregore.db`.
+/// Initializes the `swarm` v2 schema inside `egregore.db`.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
-    conn.execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('swarm', 1, 0)", [])
+    ensure_column(
+        conn,
+        "archon_wake_batches",
+        "wake_source",
+        "TEXT NOT NULL DEFAULT 'exempt' CHECK (wake_source IN ('other_agent', 'exempt'))",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
+         VALUES ('swarm', 1, 0), ('swarm', 2, 0)",
+        [],
+    )
+    .map_err(|err| Error::Database(err.to_string()))?;
+    Ok(())
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<()> {
+    let exists: bool = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)", [table, column], |row| {
+            row.get(0)
+        })
         .map_err(|err| Error::Database(err.to_string()))?;
+    if !exists {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])
+            .map_err(|err| Error::Database(err.to_string()))?;
+    }
     Ok(())
 }

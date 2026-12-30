@@ -41,6 +41,8 @@ enum Fact {
     MainCiFailed,
     HeadMovesBeforeMerge,
     HeadCiFailed,
+    /// The head's CI run passed although one of its jobs was cancelled.
+    HeadJobCancelled,
     Draft,
     /// The passing `Review triage` status came from the agent identity rather than GitHub Actions.
     TriageByAgent,
@@ -96,7 +98,7 @@ impl Factory {
             ".agents/egregore.toml",
             &format!(
                 "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[forge]\nkind = \"{forge_kind}\"\n\n\
-                 [tracker]\nkind = \"{forge_kind}\"\n\n[review]\nauto_merge = \"squash\"\n"
+                 [tracker]\nkind = \"{forge_kind}\"\n\n[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n"
             ),
         )?;
         repo.write("README.md", "ok\n")?;
@@ -175,6 +177,8 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?;
         Ok(())
@@ -232,7 +236,9 @@ fn github(pr: &Shared) -> TestResult<(MockServer, GitHubAdapter)> {
     let server = MockServer::github(move |req| {
         let pr = lock(&served);
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (200, github_main_runs(&pr).to_string()),
+            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => {
+                (200, github_main_runs(&pr).to_string())
+            }
             ("GET", "/repos/acme/app/branches/main") => {
                 (200, serde_json::json!({ "name": "main", "commit": { "sha": pr.tip } }).to_string())
             }
@@ -297,6 +303,7 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
         "title": "Fix #7",
         "body": pr.body,
         "headRefOid": pr.head,
+        "isCrossRepository": false,
         "headRefName": BRANCH,
         "baseRefName": "main",
         "isDraft": pr.has(Fact::Draft),
@@ -308,7 +315,10 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
             "conclusion": if pr.has(Fact::HeadCiFailed) { "FAILURE" } else { "SUCCESS" },
             "createdAt": "2026-12-04T11:00:00Z",
             "updatedAt": "2026-12-04T11:00:00Z",
-            "workflowRun": { "url": "https://ci.example/7", "workflow": { "name": "CI" } }
+            "workflowRun": { "url": "https://ci.example/7", "workflow": { "name": "CI" } },
+            "checkRuns": { "nodes": [{
+                "conclusion": if pr.has(Fact::HeadJobCancelled) { "CANCELLED" } else { "SUCCESS" }
+            }] }
         }] } } }] }
     }] } } } })
 }
@@ -389,6 +399,37 @@ fn neither_forge_is_asked_to_merge_a_draft() -> TestResult {
 
     assert_eq!(writes_to(&github_server, GITHUB_MERGE), Vec::<String>::new(), "GitHub draft");
     assert_eq!(writes_to(&gitlab_server, GITLAB_MERGE), Vec::<String>::new(), "GitLab draft");
+    Ok(())
+}
+
+#[test]
+fn neither_forge_is_asked_to_merge_a_head_with_a_cancelled_job_until_its_ci_passes_in_full() -> TestResult {
+    // Setup
+    let cancelled = [Fact::BuiltOnTip, Fact::TriagePassed, Fact::HeadJobCancelled];
+    let on_github = Factory::new("merge-gh-cancelled", "github")?;
+    let github_pr = on_github.pull_request(&cancelled);
+    let (github_server, github_forge) = github(&github_pr)?;
+    let on_gitlab = Factory::new("merge-gl-cancelled", "gitlab")?;
+    let gitlab_pr = on_gitlab.pull_request(&cancelled);
+    let (gitlab_server, gitlab_forge) = gitlab(&gitlab_pr)?;
+
+    // Execute
+    on_github.pass(&github_forge, &on_github.ledger()?)?;
+    on_gitlab.pass(&gitlab_forge, &on_gitlab.ledger()?)?;
+
+    // Assert
+    assert_eq!(writes_to(&github_server, GITHUB_MERGE), Vec::<String>::new(), "GitHub head with a cancelled job");
+    assert_eq!(writes_to(&gitlab_server, GITLAB_MERGE), Vec::<String>::new(), "GitLab head with a cancelled job");
+
+    // Execute
+    lock(&github_pr).facts.remove(&Fact::HeadJobCancelled);
+    lock(&gitlab_pr).facts.remove(&Fact::HeadJobCancelled);
+    on_github.pass(&github_forge, &on_github.ledger()?)?;
+    on_gitlab.pass(&gitlab_forge, &on_gitlab.ledger()?)?;
+
+    // Assert
+    assert_eq!(writes_to(&github_server, GITHUB_MERGE).len(), 1, "the same GitHub head merges once its CI passes");
+    assert_eq!(writes_to(&gitlab_server, GITLAB_MERGE).len(), 1, "the same GitLab head merges once its CI passes");
     Ok(())
 }
 
@@ -548,6 +589,17 @@ fn gitlab(pr: &Shared) -> TestResult<(MockServer, GitLabAdapter)> {
             {
                 (200, serde_json::json!({ "id": if pr.has(Fact::BuiltOnTip) { pr.tip.as_str() } else { "older-main" } }).to_string())
             }
+            ("GET", p) if p.contains("/statuses?pipeline_id=") => (
+                200,
+                serde_json::json!([{
+                    "id": 2,
+                    "name": "audit",
+                    "status": if pr.has(Fact::HeadJobCancelled) { "canceled" } else { "success" },
+                    "allow_failure": true,
+                    "created_at": "2026-12-04T00:00:00Z"
+                }])
+                .to_string(),
+            ),
             ("GET", p) if p.contains("/statuses") && p.contains(&pr.head) && pr.has(Fact::TriagePassed) => (
                 200,
                 serde_json::json!([{
@@ -578,7 +630,7 @@ fn gitlab(pr: &Shared) -> TestResult<(MockServer, GitLabAdapter)> {
             ("PUT", GITLAB_REBASE) => (202, r#"{"rebase_in_progress":true}"#.to_owned()),
             ("GET", p) if p.contains("/pipelines?") => (
                 200,
-                serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
+                serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
                     .to_string(),
             ),
             ("GET", p)
@@ -603,6 +655,8 @@ fn gitlab_open_merge_requests(pr: &PullRequest) -> serde_json::Value {
         "description": pr.body,
         "sha": pr.head,
         "source_branch": BRANCH,
+        "source_project_id": 1,
+        "target_project_id": 1,
         "target_branch": "main",
         "labels": [],
         "has_conflicts": pr.has(Fact::Conflicting),

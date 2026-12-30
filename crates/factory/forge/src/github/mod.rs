@@ -292,13 +292,16 @@ impl GitHubAdapter {
             self.rest_get(&format!("{}/comments?per_page=100", self.issue_path(number)))?;
         let found_id = existing.into_iter().rev().find(|c| c.body.contains(crate::feedback::MARKER)).map(|c| c.id);
 
-        if let Some(comment_id) = found_id {
-            let patch_path = format!("{}/issues/comments/{comment_id}", self.repo_path());
-            let payload = serde_json::json!({ "body": body });
-            let _: serde_json::Value = self.rest_json("PATCH", &patch_path, Some(&payload))?;
-        } else {
-            self.post_comment(number, body)?;
+        match found_id {
+            Some(comment_id) => self.edit_comment(comment_id, body),
+            None => self.post_comment(number, body),
         }
+    }
+
+    fn edit_comment(&self, comment_id: u64, body: &str) -> Result<()> {
+        let path = format!("{}/issues/comments/{comment_id}", self.repo_path());
+        let payload = serde_json::json!({ "body": body });
+        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&payload))?;
         Ok(())
     }
 
@@ -381,6 +384,39 @@ pub(super) fn with_github_headers<B>(builder: ureq::RequestBuilder<B>, token: &s
 }
 
 impl GitHubAdapter {
+    /// Returns the first of `runs` that GitHub cancelled because a job ran past its `timeout-minutes`.
+    ///
+    /// GitHub concludes such a run as `cancelled`, like one that a newer push cancelled. The annotation on the job is
+    /// what tells them apart. Sends no request when no run was cancelled.
+    fn newest_timed_out<'a>(&self, runs: &'a [RestWorkflowRun]) -> Result<Option<&'a RestWorkflowRun>> {
+        let cancelled = runs.iter().filter(|run| run.conclusion.as_deref() == Some(CANCELLED));
+        let suites: Vec<&str> = cancelled.filter_map(|run| run.check_suite_node_id.as_deref()).collect();
+        if suites.is_empty() {
+            return Ok(None);
+        }
+        let query = r"
+            query($suites: [ID!]!) {
+              nodes(ids: $suites) {
+                ... on CheckSuite {
+                  id
+                  checkRuns(first: 100, filterBy: { checkType: LATEST }) {
+                    nodes { conclusion annotations(first: 10) { nodes { message } } }
+                  }
+                }
+              }
+            }
+        ";
+        let data: GraphQlCheckSuitesData = self.graphql(query, &serde_json::json!({ "suites": suites }))?;
+        let timed_out: Vec<String> = data
+            .nodes
+            .into_iter()
+            .flatten()
+            .filter(GraphQlSuiteJobs::has_timed_out_job)
+            .map(|suite| suite.id)
+            .collect();
+        Ok(runs.iter().find(|run| run.check_suite_node_id.as_ref().is_some_and(|suite| timed_out.contains(suite))))
+    }
+
     fn get_ruleset(&self, id: u64) -> Result<RestRuleset> {
         self.rest_get(&format!("{}/rulesets/{id}", self.repo_path()))
     }
@@ -507,6 +543,12 @@ impl GitHubAdapter {
             return Ok(None);
         }
         read(crate::http::require_success("GET", path, response)?.body_mut()).map(Some)
+    }
+
+    /// Lists the workflow runs that a pull request event started on `sha`, newest first.
+    fn pull_request_runs(&self, sha: &str) -> Result<Vec<types::RestWorkflowRun>> {
+        let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request&per_page=50", self.repo_path());
+        Ok(self.rest_get::<types::RestWorkflowRuns>(&path)?.workflow_runs)
     }
 
     fn repo_path(&self) -> String {

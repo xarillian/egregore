@@ -18,7 +18,7 @@ Herdr notifications are for operator attention only, and `divining` never calls 
 
 Each daemon pass types the news an agent has not heard into its session with `hc send`: a servitor's question for the aeon, an answer to a question, and each reply or verdict on a thread the agent started. The message holds the whole text and the `egregore divine reply` command for it. Text such as `@name` in a post wakes no one.
 
-- **When:** a question, reply, or verdict starts a pass at once, so an agent does not wait for the next interval. A paused daemon delivers nothing until it resumes.
+- **When:** a question, reply, or verdict starts a pass at once, so an agent does not wait for the next interval. A paused or stopped daemon delivers nothing until it resumes.
 - **Slots:** a servitor hears its news once it has a [[Harness slots|slot]]. The aeon needs none.
 - **Once:** `daemon_actions` records each delivery, so news survives a daemon restart and arrives once. A failed `hc send` is a fault, and the next pass tries again. An unanswered question goes to the aeon again after each `stall_minutes` of the harness.
 - **A new aeon** hears every open question.

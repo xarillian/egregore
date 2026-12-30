@@ -7,17 +7,18 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::config::LinearStates;
-use egregore_factory_rules::config::{CiConfig, ProjectConfig};
+use egregore_factory_rules::config::{CiConfig, ProjectConfig, SnagPriorities};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
 use egregore_factory_rules::ports::{
     AgentObservation, AgentStage, IssueId, LedgerStore, OverrideRecord, RepoId, RunWork, SnagInput, SnagKind,
     StateStore, TriageVerdict, TriageVerdictRecord,
 };
+use egregore_factory_rules::templates::SNAG;
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
 use egregore_factory_workflows::digest::send_digest;
-use egregore_factory_workflows::snags::report_snag;
+use egregore_factory_workflows::snags::{SnagDestination, report_snag};
 use egregore_swarm_runtime::email::ResendEmailAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
@@ -68,7 +69,7 @@ esac
     let [body_21, body_22, body_23, body_24] =
         [21, 22, 23, 24].map(|number| factory_body(&ledger, number).expect("factory body"));
     let github_server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -76,6 +77,12 @@ esac
             200,
             serde_json::json!([{ "state": "open", "merged_at": null }]).to_string(),
         ),
+        ("GET", "/repos/xarillian/app/pulls/23") => {
+            (200, serde_json::json!({ "created_at": "2026-12-04T11:50:00Z" }).to_string())
+        }
+        ("GET", p) if p.starts_with("/repos/xarillian/app/actions/runs?branch=fix%2Frecent-ci&") => {
+            (200, serde_json::json!({ "workflow_runs": [] }).to_string())
+        }
         ("GET", p) if p.contains("/issues/comments") || p.contains("/pulls/comments") || p.contains("/reviews?") => {
             (200, "[]".to_owned())
         }
@@ -93,6 +100,7 @@ esac
                                     "title": "Hold for review",
                                     "body": body_21,
                                     "headRefOid": "sha-review",
+                                    "isCrossRepository": false,
                                     "headRefName": "fix/review-only",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -109,6 +117,7 @@ esac
                                     "title": "Fix the stale suite",
                                     "body": body_22,
                                     "headRefOid": "sha-stale",
+                                    "isCrossRepository": false,
                                     "headRefName": "fix/stale-ci",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -125,6 +134,7 @@ esac
                                     "title": "Fix a fresh failure",
                                     "body": body_23,
                                     "headRefOid": "sha-recent",
+                                    "isCrossRepository": false,
                                     "headRefName": "fix/recent-ci",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -140,6 +150,7 @@ esac
                                     "title": "Rerun the suite",
                                     "body": body_24,
                                     "headRefOid": "sha-rerunning",
+                                    "isCrossRepository": false,
                                     "headRefName": "fix/rerunning",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -213,6 +224,8 @@ default_effort = "high"
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     // Pass 1 repairs PR #22 and leaves PR #21/#23/#24 alone.
@@ -278,11 +291,30 @@ fn repeated_snag_reports_file_one_issue_and_leave_it_in_backlog() {
         model: "claude-sonnet".into(),
         summary: "hook fails when target directory symlink points outside repo".into(),
         hypothesis: Some("Canonicalize symlink parent before prefix stripping.".into()),
+        reporter: None,
     };
 
     // Execute
-    let first = report_snag(&ledger, Some(&tracker), &snag).expect("first snag");
-    let second = report_snag(&ledger, Some(&tracker), &snag).expect("repeat snag");
+    let first = report_snag(
+        &ledger,
+        Some(SnagDestination {
+            tracker: &tracker,
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
+        &snag,
+    )
+    .expect("first snag");
+    let second = report_snag(
+        &ledger,
+        Some(SnagDestination {
+            tracker: &tracker,
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
+        &snag,
+    )
+    .expect("repeat snag");
 
     // Assert
     assert_eq!(first.created_issue, Some(IssueId::GitHub(77)));
@@ -323,16 +355,6 @@ fn linear_project_tracker(server: &MockServer) -> LinearAdapter {
         .with_project(Some("Tech Debt".to_owned()))
 }
 
-fn path_snag() -> SnagInput {
-    SnagInput {
-        kind: SnagKind::Repair,
-        repo: "acme/billing".into(),
-        model: "claude-sonnet".into(),
-        summary: "node is missing from PATH in daemon-launched shells".into(),
-        hypothesis: None,
-    }
-}
-
 #[test]
 fn snag_filed_on_a_linear_project_joins_that_project() {
     // Setup
@@ -340,7 +362,16 @@ fn snag_filed_on_a_linear_project_joins_that_project() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
     // Execute
-    let outcome = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect("snag");
+    let outcome = report_snag(
+        &ledger,
+        Some(SnagDestination {
+            tracker: &linear_project_tracker(&linear),
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
+        &support::path_snag(),
+    )
+    .expect("snag");
 
     // Assert
     assert_eq!(outcome.created_issue, Some(IssueId::Linear("OPS-12".to_owned())));
@@ -357,7 +388,16 @@ fn snag_filed_on_a_missing_linear_project_creates_no_issue() {
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
     // Execute
-    let err = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect_err("unknown project");
+    let err = report_snag(
+        &ledger,
+        Some(SnagDestination {
+            tracker: &linear_project_tracker(&linear),
+            priorities: SnagPriorities::default(),
+            template: &SNAG.as_shipped(),
+        }),
+        &support::path_snag(),
+    )
+    .expect_err("unknown project");
 
     // Assert
     assert!(err.to_string().contains("Linear project `Tech Debt` was not found"), "{err}");
@@ -394,6 +434,7 @@ fn digest_renders_tuning_and_snag_sections_sends_via_resend_and_advances_cursor(
                 number: 290,
                 head_sha: "abc".into(),
                 conclusion: CheckConclusion::ActionRequired,
+                description: "held diff".into(),
             },
             reasons: vec!["held diff".into()],
             classifiers: vec!["diff".into()],
@@ -417,6 +458,7 @@ fn digest_renders_tuning_and_snag_sections_sends_via_resend_and_advances_cursor(
             model: "gemini-4-neon".into(),
             summary: "Cache xtask build between review runs".into(),
             hypothesis: None,
+            reporter: None,
         },
     )
     .expect("snag");

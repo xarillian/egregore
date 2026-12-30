@@ -6,6 +6,8 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter, linear_raw_filter};
 
+use super::relations::FINISHED_TYPES;
+
 /// Workflow state names the listing reads: the unclaimed states the pickup filter narrows, and the claimed state it
 /// leaves alone.
 pub(super) struct ListedStates<'a> {
@@ -24,31 +26,67 @@ pub(super) fn open_issues_filter(
 ) -> Result<Value> {
     let claimed = json!({ "state": { "name": { "in": [states.claimed] } } });
     let team = json!({ "key": { "eq": team_key } });
+    let Some(passing) = passing_parts(filter, maintainer, project_id)? else {
+        return Ok(json!({ "team": team, "or": [claimed] }));
+    };
+    let mut parts = vec![json!({ "state": { "name": { "in": states.unclaimed } } })];
+    parts.extend(status_part(filter));
+    parts.extend(passing);
+    Ok(json!({ "team": team, "or": [claimed, { "and": parts }] }))
+}
+
+/// Returns the filter for the issues of `team_key` with one of `numbers` that are open and pass `filter`, at any stage.
+/// `None` when the filter names no assignee, so that no issue passes.
+pub(super) fn passing_issues_filter(
+    filter: &PickupFilter,
+    team_key: &str,
+    numbers: &[u64],
+    maintainer: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Option<Value>> {
+    let Some(passing) = passing_parts(filter, maintainer, project_id)? else {
+        return Ok(None);
+    };
+    Ok(Some(json!({
+        "team": { "key": { "eq": team_key } },
+        "number": { "in": numbers },
+        "state": { "type": { "nin": FINISHED_TYPES } },
+        "and": passing
+    })))
+}
+
+/// Returns what every issue passing `filter` matches, apart from its state, with the raw filter last. `None` when the
+/// filter names no assignee.
+fn passing_parts(
+    filter: &PickupFilter,
+    maintainer: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Option<Vec<Value>>> {
     let assignees = filter.assignee_terms(None, maintainer);
     if assignees.is_empty() {
-        return Ok(json!({ "team": team, "or": [claimed] }));
+        return Ok(None);
     }
-    let mut parts = vec![
-        json!({ "state": { "name": { "in": states.unclaimed } } }),
-        json!({ "or": assignees.into_iter().map(assignee).collect::<Vec<_>>() }),
-    ];
+    let mut parts = vec![json!({ "or": assignees.into_iter().map(assignee).collect::<Vec<_>>() })];
     parts.extend(narrowing_parts(filter, project_id));
     if let Some(raw) = filter.raw() {
         parts.push(linear_raw_filter(raw)?);
     }
-    Ok(json!({ "team": team, "or": [claimed, { "and": parts }] }))
+    Ok(Some(parts))
+}
+
+fn status_part(filter: &PickupFilter) -> Option<Value> {
+    (!filter.statuses().is_empty()).then(|| json!({ "state": { "name": { "in": filter.statuses() } } }))
 }
 
 fn narrowing_parts(filter: &PickupFilter, project_id: Option<&str>) -> Vec<Value> {
     let labels = filter.labels().iter().map(|label| json!({ "labels": { "some": { "name": { "eq": label } } } }));
     let excluded = (!filter.excluded_labels().is_empty())
         .then(|| json!({ "labels": { "every": { "name": { "nin": filter.excluded_labels() } } } }));
-    let statuses = (!filter.statuses().is_empty()).then(|| json!({ "state": { "name": { "in": filter.statuses() } } }));
     let project = project_id.map(|id| json!({ "project": { "id": { "eq": id } } }));
     let priorities: Vec<u8> = filter.priorities().iter().filter_map(|priority| linear_priority(*priority)).collect();
     let priority = (!priorities.is_empty()).then(|| json!({ "priority": { "in": priorities } }));
     let creator = filter.creator().map(|user| json!({ "creator": user_match(user) }));
-    labels.chain(excluded).chain(statuses).chain(project).chain(priority).chain(creator).collect()
+    labels.chain(excluded).chain(project).chain(priority).chain(creator).collect()
 }
 
 fn assignee(term: AssigneeTerm<'_>) -> Value {
@@ -68,24 +106,36 @@ fn user_match(user: &str) -> Value {
     ] })
 }
 
-/// Returns Linear's number for `priority`, where 1 is urgent and 4 is low.
-pub(super) const fn linear_priority(priority: Priority) -> Option<u8> {
+/// Linear's number for its lowest priority.
+const LOWEST_PRIORITY: u8 = 4;
+
+/// Returns Linear's number for `priority`, where 1 is urgent and 4 is low. A position past Linear's list gets 4.
+pub(super) fn linear_priority(priority: Priority) -> Option<u8> {
     match priority {
-        Priority::P0 => Some(1),
-        Priority::P1 => Some(2),
-        Priority::P2 => Some(3),
-        Priority::P3 => Some(4),
+        Priority::Position(position) => {
+            Some(u8::try_from(position.saturating_add(1)).map_or(LOWEST_PRIORITY, |number| number.min(LOWEST_PRIORITY)))
+        }
         Priority::Unset => None,
+    }
+}
+
+/// Returns the priority that Linear's `number` stands for, where 0 means none.
+pub(super) fn priority_from_linear(number: u8) -> Priority {
+    match number {
+        1..=LOWEST_PRIORITY => Priority::Position(usize::from(number - 1)),
+        _ => Priority::Unset,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use egregore_factory_rules::config::ProjectConfig;
+    use egregore_factory_rules::labels::Priority;
     use egregore_factory_rules::pickup::PickupFilter;
+    use proptest::prelude::*;
     use serde_json::json;
 
-    use super::{ListedStates, open_issues_filter};
+    use super::{LOWEST_PRIORITY, ListedStates, linear_priority, open_issues_filter, priority_from_linear};
 
     const STATES: ListedStates<'static> =
         ListedStates { unclaimed: ["Queued", "Todo", "Agent Queue"], claimed: "In Progress" };
@@ -128,7 +178,7 @@ mod tests {
         // Setup
         let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[pickup]\nassignee = [\"alice\"]\n\
                         labels = [\"agent\"]\nexclude_labels = [\"blocked\"]\nstatus = [\"Agent Queue\"]\n\
-                        project = \"Factory\"\npriority = [\"p0\", \"p3\"]\ncreator = \"bob\"\n\
+                        project = \"Factory\"\npriority = [\"Urgent\", \"Low\"]\ncreator = \"bob\"\n\
                         raw = '{\"estimate\": {\"eq\": 3}}'";
         let pickup = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
 
@@ -140,10 +190,10 @@ mod tests {
             filter["or"][1]["and"],
             json!([
                 { "state": { "name": { "in": ["Queued", "Todo", "Agent Queue"] } } },
+                { "state": { "name": { "in": ["Agent Queue"] } } },
                 { "or": [{ "assignee": user("alice") }] },
                 { "labels": { "some": { "name": { "eq": "agent" } } } },
                 { "labels": { "every": { "name": { "nin": ["blocked"] } } } },
-                { "state": { "name": { "in": ["Agent Queue"] } } },
                 { "project": { "id": { "eq": "proj-factory" } } },
                 { "priority": { "in": [1, 4] } },
                 { "creator": user("bob") },
@@ -163,5 +213,38 @@ mod tests {
 
         // Assert
         assert_eq!(filter["or"], json!([{ "state": { "name": { "in": ["In Progress"] } } }]));
+    }
+
+    #[test]
+    fn linears_numbers_1_to_4_are_the_positions_of_its_list_and_any_other_is_no_priority() {
+        // Setup
+        let numbers = [0, 1, 2, 3, 4, 5];
+
+        // Execute
+        let priorities = numbers.map(priority_from_linear);
+
+        // Assert
+        let [urgent, high, medium, low] = [0, 1, 2, 3].map(Priority::Position);
+        assert_eq!(priorities, [Priority::Unset, urgent, high, medium, low, Priority::Unset]);
+    }
+
+    proptest! {
+        #[test]
+        fn a_priority_of_linears_list_keeps_its_number_there_and_back(number in 1..=LOWEST_PRIORITY) {
+            // Execute
+            let priority = priority_from_linear(number);
+
+            // Assert
+            prop_assert_eq!(linear_priority(priority), Some(number));
+        }
+
+        #[test]
+        fn a_position_past_linears_list_gets_its_lowest_number(position in usize::from(LOWEST_PRIORITY)..) {
+            // Execute
+            let number = linear_priority(Priority::Position(position));
+
+            // Assert
+            prop_assert_eq!(number, Some(LOWEST_PRIORITY));
+        }
     }
 }

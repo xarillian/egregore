@@ -38,8 +38,11 @@ CREATE TABLE IF NOT EXISTS triage_verdicts (
     verdict TEXT NOT NULL,
     reasons_json TEXT NOT NULL,
     classifiers_json TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
+
+CREATE INDEX IF NOT EXISTS triage_verdicts_head ON triage_verdicts (repo, kind, target_number, head_sha);
 
 CREATE TABLE IF NOT EXISTS overrides (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,6 +73,7 @@ CREATE TABLE IF NOT EXISTS verdict_handovers (
     state TEXT NOT NULL,
     description TEXT NOT NULL,
     creator TEXT,
+    source TEXT NOT NULL DEFAULT 'forge',
     handed_over_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (repo, pr_number, head_sha)
 );
@@ -84,6 +88,7 @@ CREATE TABLE IF NOT EXISTS snags (
     hypothesis TEXT,
     occurrences INTEGER NOT NULL DEFAULT 1,
     github_issue_number INTEGER,
+    reporter TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
@@ -109,6 +114,14 @@ CREATE TABLE IF NOT EXISTS fingerprints (
     fingerprint TEXT NOT NULL,
     minted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (repo, tracker_kind, issue)
+);
+
+CREATE TABLE IF NOT EXISTS pull_request_fingerprints (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
+    minted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, pr_number)
 );
 
 CREATE TABLE IF NOT EXISTS resolutions (
@@ -150,12 +163,20 @@ CREATE TABLE IF NOT EXISTS issue_stages (
 CREATE TABLE IF NOT EXISTS daemon_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     polling INTEGER NOT NULL DEFAULT 1,
+    stopped INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stop_requests (
+    terminal TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    asked_at INTEGER NOT NULL,
+    resumed_at INTEGER
 );
 ";
 
-/// State tables added in ledger schema v3. Times are UTC text such as `2026-12-22T20:00:00Z`, so they sort and read
-/// as written.
+/// State tables added in ledger schema v3, and the step and usage limit tables added in v5. Times are UTC text such as
+/// `2026-12-22T20:00:00Z`, so they sort and read as written.
 const STATE_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -187,15 +208,21 @@ CREATE TABLE IF NOT EXISTS pull_requests (
     review TEXT,
     state TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    title TEXT,
+    url TEXT,
+    merged_at TEXT,
     PRIMARY KEY (repo, number)
 );
 
 CREATE TABLE IF NOT EXISTS waits (
     repo TEXT NOT NULL,
     work TEXT NOT NULL,
+    condition TEXT NOT NULL,
     reason TEXT NOT NULL,
+    waits_on TEXT NOT NULL,
+    until TEXT,
     since TEXT NOT NULL,
-    PRIMARY KEY (repo, work)
+    PRIMARY KEY (repo, work, condition)
 );
 
 CREATE TABLE IF NOT EXISTS faults (
@@ -220,9 +247,38 @@ CREATE TABLE IF NOT EXISTS changes (
     reason TEXT
 );
 
+CREATE INDEX IF NOT EXISTS changes_subject ON changes (repo, subject);
+
 CREATE TABLE IF NOT EXISTS change_reads (
     reader TEXT PRIMARY KEY,
     last_id INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS issue_steps (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    step TEXT NOT NULL,
+    waits_on TEXT,
+    since TEXT NOT NULL,
+    PRIMARY KEY (repo, issue)
+);
+
+CREATE TABLE IF NOT EXISTS step_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    old TEXT,
+    new TEXT NOT NULL,
+    waited_on TEXT
+);
+
+CREATE TABLE IF NOT EXISTS usage_limits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    resets_at TEXT,
+    UNIQUE (harness, resets_at)
 );
 ";
 
@@ -239,7 +295,7 @@ DROP TABLE legacy_runs;
 ";
 
 /// Runs the durable factory schema, adds columns introduced in earlier releases, applies v2 cleanup dropping
-/// pure-RAM tables moved into daemon memory, and adds the v3 state tables.
+/// pure-RAM tables moved into daemon memory, and adds the state tables.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
     conn.execute(
@@ -248,7 +304,12 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     )
     .db()?;
     ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
+    ensure_column(conn, "verdict_handovers", "source", "TEXT NOT NULL DEFAULT 'forge'")?;
+    ensure_column(conn, "triage_verdicts", "description", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "daemon_state", "stopped", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "daemon_actions", "detail", "TEXT")?;
+    ensure_column(conn, "snags", "reporter", "TEXT")?;
     drop_retired_ram_tables(conn)?;
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 2, 0)",
@@ -258,19 +319,31 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     add_state_tables(conn)
 }
 
-/// Creates the v3 state tables in one transaction, rebuilding a `runs` table that requires an issue number.
+/// Creates the state tables in one transaction, rebuilding a `runs` table that requires an issue number and, since v4,
+/// a `waits` table that names no condition.
 fn add_state_tables(conn: &Connection) -> Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).db()?;
     let has_legacy_runs = has_column(&tx, "runs", "issue_number")?;
     if has_legacy_runs {
         tx.execute_batch("ALTER TABLE runs RENAME TO legacy_runs;").db()?;
     }
+    // Drop the old rows, which the next pass writes again.
+    if !has_column(&tx, "waits", "condition")? {
+        tx.execute_batch("DROP TABLE IF EXISTS waits;").db()?;
+    }
     tx.execute_batch(STATE_SQL).db()?;
+    for column in ["title", "url", "merged_at"] {
+        ensure_column(&tx, "pull_requests", column, "TEXT")?;
+    }
     if has_legacy_runs {
         tx.execute_batch(COPY_LEGACY_RUNS_SQL).db()?;
     }
-    tx.execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 3, 0)", [])
-        .db()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
+         VALUES ('ledger', 3, 0), ('ledger', 4, 0), ('ledger', 5, 0), ('ledger', 6, 0)",
+        [],
+    )
+    .db()?;
     tx.commit().db()
 }
 

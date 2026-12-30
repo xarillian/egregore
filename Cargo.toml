@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/client",
     "crates/config",
     "crates/divining/*",
     "crates/egregore",
@@ -24,6 +25,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 egregore-betterleaks = { path = "crates/foundation/betterleaks" }
 egregore-build-commit = { path = "crates/foundation/build-commit" }
+egregore-client = { path = "crates/client" }
 egregore-config = { path = "crates/config" }
 egregore-contracts = { path = "crates/foundation/contracts" }
 egregore-contracts-gen = { path = "crates/foundation/contracts-gen" }
@@ -64,7 +66,7 @@ notify = "7"
 proptest = "1"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 ring = "0.17"
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
 schemars = "1"
 rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }

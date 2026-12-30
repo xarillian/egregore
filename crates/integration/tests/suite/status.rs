@@ -95,7 +95,7 @@ esac
     .expect("fake hc");
 
     let github = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/0", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] })
                 .to_string(),
@@ -133,6 +133,7 @@ esac
                                     "number": 20,
                                     "title": "Add five",
                                     "headRefOid": "sha-20",
+                                    "isCrossRepository": false,
                                     "headRefName": "egregore/issue-5",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -164,6 +165,7 @@ esac
                                     "number": 21,
                                     "title": "External PR",
                                     "headRefOid": "sha-21",
+                                    "isCrossRepository": false,
                                     "headRefName": "someone/branch",
                                     "baseRefName": "main",
                                     "labels": { "nodes": [] },
@@ -227,6 +229,8 @@ esac
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
@@ -245,7 +249,11 @@ esac
             "  Agents".to_owned(),
             "    #5 in t1 [sgnd-5a5a5a]: claude, claude-opus, running 1h2m, working for 5m: Running tests; holds a claude slot"
                 .to_owned(),
-            "  Held messages: none".to_owned(),
+            "  In progress".to_owned(),
+"    #5 Add five: pull request; waits on the operator: review triage holds it: Classifier held scope; waits on an agent: answering review".to_owned(),
+"    #7 Half done: implementation; waits on the operator: no agent runs it".to_owned(),
+"    #8 Never started: implementation; waits on the operator: no agent runs it".to_owned(),
+"  Held messages: none".to_owned(),
             "  Stalled".to_owned(),
             "    #7 Half done: claimed, but no agent runs it, 2 unpushed on egregore/issue-7:".to_owned(),
             format!("      {} feat: second half", shas[0]),
@@ -283,7 +291,7 @@ fn status_tells_a_repair_agent_on_a_merge_request_from_the_agent_for_the_issue_w
     write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
     work.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n\n[review]\nruns = \"ci\"\n",
     )
     .expect("manifest");
     work.init_git_with_base("main").expect("init base");
@@ -300,8 +308,8 @@ esac
     )
     .expect("fake hc");
     let gitlab = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/projects/acme%2Fapp/pipelines?ref=main&per_page=20") => {
-            (200, serde_json::json!([{ "status": "success", "web_url": "https://gl.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]).to_string())
+        ("GET", "/projects/acme%2Fapp/pipelines?ref=main&per_page=100") => {
+            (200, serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gl.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]).to_string())
         }
         ("GET", "/projects/acme%2Fapp/issues?state=opened&labels=egregore%3Ain-progress&per_page=100") => {
             (200, serde_json::json!([gitlab_issue(47, "Fix the parser"), gitlab_issue(48, "Add a flag")]).to_string())
@@ -309,7 +317,7 @@ esac
         ("GET", p) if p.starts_with("/projects/acme%2Fapp/issues?state=opened") => (200, "[]".to_owned()),
         ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
             200,
-            serde_json::json!([{ "iid": 47, "title": "Speed up CI", "sha": "sha-47", "source_branch": "ci/speed", "target_branch": "main", "labels": [] }])
+            serde_json::json!([{ "iid": 47, "title": "Speed up CI", "sha": "sha-47", "source_branch": "ci/speed", "source_project_id": 1, "target_project_id": 1, "target_branch": "main", "labels": [] }])
                 .to_string(),
         ),
         ("GET", p) if p.contains("/pipelines?sha=") || p.contains("/statuses") => (200, "[]".to_owned()),
@@ -346,6 +354,8 @@ esac
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
@@ -366,6 +376,9 @@ esac
                 .to_owned(),
             "    #48 being specced in t-spec [spcgtd-484848]: claude, default model, working; holds a claude slot"
                 .to_owned(),
+            "  In progress".to_owned(),
+            "    #47 Fix the parser: implementation; waits on the operator: no agent runs it".to_owned(),
+            "    #48 Add a flag: implementation; waits on an agent: implementing".to_owned(),
             "  Held messages: none".to_owned(),
             "  Stalled".to_owned(),
             "    #47 Fix the parser: claimed, but no agent runs it, no worktree".to_owned(),
@@ -381,6 +394,7 @@ fn untriaged_pull_request_node(number: u64, head_ref: &str) -> serde_json::Value
         "number": number,
         "title": format!("Fix {number}"),
         "headRefOid": format!("sha-{number}"),
+        "isCrossRepository": false,
         "headRefName": head_ref,
         "baseRefName": "main",
         "labels": { "nodes": [] },
@@ -440,7 +454,7 @@ esac
     )
     .expect("fake hc");
     let github = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/0", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] })
                 .to_string(),
@@ -516,6 +530,8 @@ esac
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
@@ -533,8 +549,11 @@ esac
             "  Pickup for acme/app: no [pickup] section, so egregore run will not start.".to_owned(),
             "  Agents".to_owned(),
             "    #5 in t1 [wrkng-050505]: claude, default model, working; holds a claude slot".to_owned(),
-            "    #6 in t6 [wtng-060606]: claude, default model, idle; waiting on review triage, holds no slot"
+            "    #6 in t6 [wtng-060606]: claude, default model, idle; waits on egregore: review triage; holds no slot"
                 .to_owned(),
+            "  In progress".to_owned(),
+            "    #5 Add five: implementation; waits on an agent: implementing".to_owned(),
+            "    #6 Add six: pull request; waits on egregore: review triage".to_owned(),
             "  Held messages".to_owned(),
             "    t6: 1 comment on pull request #30 and issue #6: no free claude slot (1 of 1 held), held for 2m"
                 .to_owned(),
@@ -559,7 +578,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         "#!/usr/bin/env sh\nif [ \"$1\" = \"ls\" ]; then echo '{\"terminals\":[]}'; fi\n",
     )?;
     let github = pickup_fakes::github_serving(issues, |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => {
             (200, serde_json::json!({ "workflow_runs": [] }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
@@ -590,6 +609,8 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     Ok(collect_status(&config, &projects, &deps, 14, NOW)?.lines())

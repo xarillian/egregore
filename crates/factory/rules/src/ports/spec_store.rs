@@ -67,10 +67,10 @@ pub trait SpecStore: Send + Sync {
     /// operator on the board, and database errors.
     fn rule_on_spec(&self, spec: &StoredSpec, ruling: &SpecRuling) -> Result<()>;
 
-    /// Posts `spec` on the board for the operator to rule on, saying `why`.
+    /// Posts `spec` on the board as `by` for the operator to rule on, saying `why`. `by` hears the operator's verdict.
     ///
     /// # Errors
     ///
     /// Returns validation or database errors.
-    fn send_spec_to_operator(&self, spec: &StoredSpec, why: &str, at: u64) -> Result<()>;
+    fn send_spec_to_operator(&self, spec: &StoredSpec, by: &str, why: &str, at: u64) -> Result<()>;
 }

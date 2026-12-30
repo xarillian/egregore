@@ -1,0 +1,360 @@
+use super::{graph, inbox, thread, work_item};
+use egregore_client::{
+    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, EdgeCourse,
+    FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, Message, MessageId,
+    NodeMembership, NodePlacement, RankedThread, RequestedFile, Seq, Step, ThreadDetail, ThreadId, ThreadStatus,
+    ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue,
+    WorkItem, WorkPullRequest, WorkQuestion, WorkSpec,
+};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+fn summary(id: &str) -> ThreadSummary {
+    ThreadSummary {
+        id: ThreadId::parse(id).unwrap(),
+        board_id: BoardId::parse("egregore").unwrap(),
+        author_id: "servitor-1".into(),
+        author_role: AuthorRole::Servitor,
+        title: "Title".into(),
+        body: "Body".into(),
+        status: ThreadStatus::Open,
+        urgency: Urgency::Blocking,
+        parent_ref: Some("acme/app#1".into()),
+        created_at: 1,
+        updated_at: 2,
+        last_activity_at: 3,
+        reply_count: 4,
+        unresolved_attachments: 5,
+        tags: vec!["ui".into()],
+    }
+}
+
+fn ranked(id: &str, score: f64, reasons: Vec<String>) -> RankedThread {
+    RankedThread {
+        summary: summary(id),
+        score,
+        reasons,
+        read_at: Some(7),
+        pinned: FlagState::Present,
+        dismissed_at: Some(8),
+    }
+}
+
+fn attachment(payload: &AttachmentPayload, verdict: Option<AttachmentVerdict>) -> Attachment {
+    Attachment {
+        id: AttachmentId::parse("att-1").unwrap(),
+        thread_id: ThreadId::parse("thr-1").unwrap(),
+        message_id: Some(MessageId::parse("msg-1").unwrap()),
+        kind: payload.kind(),
+        payload_json: payload.to_json().unwrap(),
+        verdict,
+    }
+}
+
+fn verdict() -> AttachmentVerdict {
+    AttachmentVerdict {
+        attachment_id: AttachmentId::parse("att-1").unwrap(),
+        seq: Seq::new(8),
+        actor_id: "operator".into(),
+        actor_role: AuthorRole::Operator,
+        verdict: VerdictKind::Choice,
+        choice: Some("forks".into()),
+        note: "go".into(),
+        message_id: None,
+        resolved_at: 9,
+    }
+}
+
+/// Returns the JSON of the one attachment of a thread.
+fn attached(payload: &AttachmentPayload, verdict: Option<AttachmentVerdict>, specs: &[(&str, &str)]) -> Value {
+    let detail = ThreadDetail {
+        summary: summary("thr-1"),
+        messages: Vec::new(),
+        attachments: vec![attachment(payload, verdict)],
+    };
+    let specs: HashMap<_, _> = specs.iter().map(|&(id, text)| (id.to_owned(), text.to_owned())).collect();
+    thread(&detail, &specs).unwrap()["attachments"][0].clone()
+}
+
+fn file_request(change: Option<FileChange>) -> AttachmentPayload {
+    AttachmentPayload::FileRequest {
+        files: vec![RequestedFile { path: "AGENTS.md".into(), reason: "a rule".into(), change }],
+    }
+}
+
+fn spec_draft(spec_id: &str) -> AttachmentPayload {
+    AttachmentPayload::SpecDraft {
+        repo: "acme/app".into(),
+        issue: "#7".into(),
+        episode: 1,
+        spec_id: spec_id.into(),
+        revision: 2,
+        spec_path: "spec.md".into(),
+        commit_sha: String::new(),
+    }
+}
+
+#[test]
+fn a_thread_has_its_fields_and_replies_with_times_in_milliseconds() {
+    // Setup
+    let detail = ThreadDetail {
+        summary: summary("thr-1"),
+        messages: vec![Message {
+            id: MessageId::parse("msg-1").unwrap(),
+            thread_id: ThreadId::parse("thr-1").unwrap(),
+            parent_message_id: None,
+            author_id: "operator".into(),
+            author_role: AuthorRole::Operator,
+            body: "Reply".into(),
+            created_at: 6,
+        }],
+        attachments: Vec::new(),
+    };
+
+    // Execute
+    let shown = thread(&detail, &HashMap::new()).unwrap();
+
+    // Assert
+    assert_eq!(
+        shown,
+        json!({
+            "id": "thr-1", "board": "egregore", "author": "servitor-1", "author_role": "servitor",
+            "title": "Title", "body": "Body", "status": "open", "urgency": "blocking", "parent_ref": "acme/app#1",
+            "tags": ["ui"], "created_at": 1000, "updated_at": 2000, "last_activity_at": 3000,
+            "unresolved_attachments": 5, "attachments": [],
+            "messages": [{ "id": "msg-1", "parent": null, "author": "operator", "author_role": "operator",
+                "body": "Reply", "created_at": 6000 }],
+        })
+    );
+}
+
+#[test]
+fn each_kind_of_attachment_has_its_fields_with_and_without_a_verdict() {
+    // Setup
+    let change = FileChange { before: Some("a\n".into()), after: "b\n".into() };
+    let poll = AttachmentPayload::Poll {
+        question: "Forks?".into(),
+        why_now: "Both fit.".into(),
+        options: vec!["forks".into(), "clones".into()],
+        recommendation: "forks".into(),
+    };
+    let note = AttachmentPayload::Note { text: "Note".into(), context: "Context".into() };
+    let cases = [
+        (
+            file_request(Some(change)),
+            json!({ "files": [{ "path": "AGENTS.md", "reason": "a rule", "diff": ["@@ line 1", "-a", "+b"] }] }),
+        ),
+        (spec_draft("spec-1"), json!({ "repo": "acme/app", "issue": "#7", "revision": 2, "text": "# Spec" })),
+        (
+            poll,
+            json!({ "question": "Forks?", "why_now": "Both fit.", "options": ["forks", "clones"],
+                "recommendation": "forks" }),
+        ),
+        (note, json!({ "text": "Note", "context": "Context" })),
+    ];
+    let resolved = json!({ "by": "operator", "by_role": "operator", "verdict": "choice", "choice": "forks",
+        "note": "go", "at": 9000 });
+
+    for (payload, fields) in cases {
+        // Execute
+        let waiting = attached(&payload, None, &[("spec-1", "# Spec")]);
+        let answered = attached(&payload, Some(verdict()), &[("spec-1", "# Spec")]);
+
+        // Assert
+        let mut expected = fields;
+        expected["id"] = json!("att-1");
+        expected["message"] = json!("msg-1");
+        expected["kind"] = json!(payload.kind().as_str());
+        expected["verdict"] = Value::Null;
+        assert_eq!(waiting, expected);
+        expected["verdict"] = resolved.clone();
+        assert_eq!(answered, expected);
+    }
+}
+
+#[test]
+fn a_spec_draft_without_a_stored_spec_has_no_text() {
+    // Setup
+    let drafts = [spec_draft(""), spec_draft("spec-9")];
+
+    for draft in drafts {
+        // Execute
+        let shown = attached(&draft, None, &[("spec-1", "# Spec")]);
+
+        // Assert
+        assert_eq!(shown["text"], Value::Null);
+    }
+}
+
+#[test]
+fn a_file_request_without_content_has_no_diff() {
+    // Setup
+    let request = file_request(None);
+
+    // Execute
+    let shown = attached(&request, None, &[]);
+
+    // Assert
+    assert_eq!(shown["files"][0]["diff"], Value::Null);
+}
+
+#[test]
+fn a_stored_attachment_that_does_not_decode_is_an_error() {
+    // Setup
+    let mut stored = attachment(&file_request(None), None);
+    stored.kind = AttachmentKind::Note;
+    let detail = ThreadDetail { summary: summary("thr-1"), messages: Vec::new(), attachments: vec![stored] };
+
+    // Execute
+    let shown = thread(&detail, &HashMap::new());
+
+    // Assert
+    assert!(shown.is_err());
+}
+
+proptest! {
+    #[test]
+    fn the_inbox_keeps_the_ranked_order_whatever_the_scores_and_reasons_say(
+        threads in prop::collection::vec(("[a-z]{1,8}", any::<f64>(), any::<f64>(), ".{0,12}"), 0..8),
+    ) {
+        // Setup
+        let feed: Vec<_> = threads.iter().map(|(id, score, ..)| ranked(id, *score, Vec::new())).collect();
+        let rescored: Vec<_> =
+            threads.iter().map(|(id, _, score, reason)| ranked(id, *score, vec![reason.clone()])).collect();
+
+        // Execute
+        let shown = inbox(&feed);
+        let shown_again = inbox(&rescored);
+
+        // Assert
+        let ids: Vec<&str> = shown.as_array().unwrap().iter().filter_map(|thread| thread["id"].as_str()).collect();
+        prop_assert_eq!(ids, threads.iter().map(|(id, ..)| id.as_str()).collect::<Vec<_>>());
+        prop_assert_eq!(shown, shown_again);
+    }
+}
+
+#[test]
+fn a_thread_in_the_inbox_counts_its_replies_and_says_when_it_was_read_pinned_and_dismissed() {
+    // Setup
+    let feed = [ranked("thr-1", 2.5, vec!["urgent".into()])];
+
+    // Execute
+    let shown = inbox(&feed);
+
+    // Assert
+    assert_eq!((&shown[0]["replies"], &shown[0]["read_at"]), (&json!(4), &json!(7000)));
+    assert_eq!((&shown[0]["pinned"], &shown[0]["dismissed_at"]), (&json!(true), &json!(8000)));
+}
+
+#[test]
+fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds() {
+    // Setup
+    let item = WorkItem {
+        issue: WorkIssue {
+            id: "acme/app#4".into(),
+            project: "acme/app".into(),
+            issue: "#4".into(),
+            title: None,
+            priority: Some("p1".into()),
+            step: Step::SpecReview,
+            conditions: vec![WorkCondition {
+                name: "ci".into(),
+                reason: "CI".into(),
+                waits_on: WaitsOn::Egregore,
+                until: Some(2),
+            }],
+            url: Some("https://example.com/4".into()),
+        },
+        pull_request: Some(WorkPullRequest { number: 7, url: "https://example.com/pull/7".into() }),
+        agents: vec![WorkAgent {
+            name: "scribe".into(),
+            terminal: "t5".into(),
+            stage: Some("spec".into()),
+            harness: "claude".into(),
+            model: None,
+        }],
+        spec: Some(WorkSpec { revision: 2, author: "scribe".into(), text: "# Spec".into(), created_at: 3 }),
+        questions: vec![WorkQuestion {
+            id: "q-1".into(),
+            agent: "scribe".into(),
+            question: "Forks?".into(),
+            why: "Both fit.".into(),
+            thread: None,
+            asked_at: 4,
+            answer: Some(WorkAnswer { by: "operator".into(), text: "Forks.".into(), at: 5 }),
+        }],
+        history: vec![WorkChange {
+            id: 9,
+            at: 6,
+            subject: "#4".into(),
+            field: "wait".into(),
+            old: None,
+            new: Some("CI".into()),
+            reason: None,
+        }],
+    };
+
+    // Execute
+    let shown = work_item(&item);
+
+    // Assert
+    assert_eq!(
+        shown,
+        json!({
+            "id": "acme/app#4", "project": "acme/app", "issue": "#4", "title": null, "priority": "p1",
+            "step": "spec_review", "url": "https://example.com/4",
+            "conditions": [{ "name": "ci", "reason": "CI", "waits_on": "egregore", "until": 2000 }],
+            "pull_request": { "number": 7, "url": "https://example.com/pull/7" },
+            "agents": [{ "name": "scribe", "terminal": "t5", "stage": "spec", "harness": "claude", "model": null }],
+            "spec": { "revision": 2, "author": "scribe", "text": "# Spec", "created_at": 3000 },
+            "questions": [{ "id": "q-1", "agent": "scribe", "question": "Forks?", "why": "Both fit.", "thread": null,
+                "asked_at": 4000, "answer": { "by": "operator", "text": "Forks.", "at": 5000 } }],
+            "history": [{ "id": 9, "at": 6000, "subject": "#4", "field": "wait", "old": null, "new": "CI",
+                "reason": null }],
+        })
+    );
+}
+
+fn node(key: &str, hold: GraphHold) -> GraphNode {
+    GraphNode {
+        key: key.into(),
+        label: key.into(),
+        title: "Title".into(),
+        status: "Ready".into(),
+        progress: GraphProgress::NotStarted,
+        membership: NodeMembership::Outside,
+        column: 1,
+        row: 2,
+        placement: NodePlacement::Loose,
+        hold,
+        holds_up: vec!["#2".into()],
+        url: None,
+    }
+}
+
+#[test]
+fn a_graph_names_the_issues_of_each_edge_and_hold_by_key() {
+    // Setup
+    let snapshot = GraphSnapshot {
+        project: "acme/app".into(),
+        nodes: vec![node("#1", GraphHold::Free), node("#2", GraphHold::WaitsOn(vec!["#1".into()]))],
+        edges: vec![GraphEdge { from_index: 0, to_index: 1, course: EdgeCourse::Cycle }],
+        finished_note: String::new(),
+    };
+
+    // Execute
+    let shown = graph(&snapshot);
+
+    // Assert
+    assert_eq!(shown["edges"], json!([{ "from": "#1", "to": "#2", "cycle": true }]));
+    assert_eq!(shown["issues"][0]["hold"], json!({ "kind": "free", "keys": [] }));
+    assert_eq!(
+        shown["issues"][1],
+        json!({
+            "key": "#2", "title": "Title", "status": "Ready", "progress": "not_started", "outside": true,
+            "hold": { "kind": "waits_on", "keys": ["#1"] }, "holds_up": ["#2"], "url": null,
+            "column": 1, "row": 2, "loose": true,
+        })
+    );
+}

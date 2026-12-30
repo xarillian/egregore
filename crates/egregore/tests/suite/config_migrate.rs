@@ -50,6 +50,24 @@ impl Drop for ScratchHome {
     }
 }
 
+#[test]
+fn migrate_replaces_the_archon_limits_with_the_shares_it_names() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-limits").expect("scratch home");
+    fs::write(home.machine_config(), "[archons.smith]\nmemory_max = \"2G\"\ncpu_quota = \"200%\"\ntasks_max = 8\n")
+        .expect("old config");
+
+    // Execute
+    let written = home.migrate(&["--write"]).expect("write");
+    let config = fs::read_to_string(home.machine_config()).expect("config");
+
+    // Assert
+    let out = String::from_utf8_lossy(&written.stdout);
+    assert!(written.status.success(), "{out}");
+    assert!(out.contains("Set memory_share to give smith") && out.contains("Set cpu_share to give smith"), "{out}");
+    assert!(!["memory_max", "cpu_quota", "tasks_max"].iter().any(|key| config.contains(key)), "{config}");
+}
+
 const OLD_CONFIG: &str =
     "digest_hour = 6\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 

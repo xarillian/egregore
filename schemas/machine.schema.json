@@ -141,6 +141,13 @@
             "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
             "type": "object"
           },
+          "model_attribution": {
+            "description": "Allows the agent's commits and pull request descriptions to carry model attribution, such as a\n`Co-Authored-By` trailer naming a model. Off by default.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "no_context": {
             "default": false,
             "description": "Silences the warning the daemon logs when a role gets the baseline alone.",
@@ -191,46 +198,29 @@
         "additionalProperties": false,
         "description": "Fields under one `[archons.<name>]` table in `~/.config/egregore/config.toml`.\n\nAn archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).\n`aeon` is the built-in resident archon configured under `[aeon]`.",
         "properties": {
-          "budget": {
-            "additionalProperties": false,
-            "description": "Wake, outbound write, turn duration, and optional spend caps.",
-            "properties": {
-              "max_budget_usd": {
-                "description": "Optional per-turn spend cap in US dollars forwarded to harnesses that support it.",
-                "format": "double",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "max_turn_secs": {
-                "default": 600,
-                "description": "Maximum duration in seconds allowed for a single turn.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "max_wakes_per_day": {
-                "default": 48,
-                "description": "Maximum wakes permitted per UTC day before holding further wakes.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "max_writes_per_hour": {
-                "default": 16,
-                "description": "Maximum outbound writes permitted per hour (0 disables the write cap).",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "type": "object"
+          "agent_wakes_per_day": {
+            "default": 20,
+            "description": "Maximum wakes by other agents (servitors, the aeon, or other archons) in one day in the system time zone\n(`0` means no limit). At the limit, their messages wait until the next local midnight. The operator, events,\nthe schedule, alarms, retries, and reoffers still wake the archon.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
-          "cpu_quota": {
-            "description": "Optional cgroup v2 `CPUQuota` limit passed to `systemd-run --user --scope` (for example `100%`).",
+          "context_limit": {
+            "description": "Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness.\nA `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a\nsmaller context window hands off at 80% of it.",
+            "format": "uint64",
+            "minimum": 0,
             "type": [
-              "string",
+              "integer",
+              "null"
+            ]
+          },
+          "cpu_share": {
+            "description": "Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the\nshared `cpu_share` limits the archon, and a value above the shared one has no effect.",
+            "format": "double",
+            "maximum": 1,
+            "minimum": 0.05,
+            "type": [
+              "number",
               "null"
             ]
           },
@@ -238,20 +228,6 @@
             "default": "",
             "description": "Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.",
             "type": "string"
-          },
-          "handoff_max_tokens": {
-            "default": 300000,
-            "description": "Context token threshold at which the daemon triggers a handoff turn and rotates to a fresh session.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "handoff_warn_tokens": {
-            "default": 250000,
-            "description": "Context token threshold at which the wake envelope asks the archon to prepare a handoff note.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
           },
           "idle_ttl_secs": {
             "default": 3000,
@@ -275,10 +251,13 @@
               }
             ]
           },
-          "memory_max": {
-            "description": "Optional cgroup v2 `MemoryMax` limit passed to `systemd-run --user --scope` (for example `2G`).",
+          "memory_share": {
+            "description": "Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it,\nonly the shared `memory_share` limits the archon, and a value above the shared one has no effect.",
+            "format": "double",
+            "maximum": 1,
+            "minimum": 0.1,
             "type": [
-              "string",
+              "number",
               "null"
             ]
           },
@@ -395,15 +374,6 @@
               ]
             },
             "type": "array"
-          },
-          "tasks_max": {
-            "description": "Optional cgroup v2 `TasksMax` limit passed to `systemd-run --user --scope`.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
           },
           "wake": {
             "additionalProperties": false,
@@ -543,6 +513,14 @@
       "description": "User-defined archons (long-lived persistent agents tending a domain) managed by the swarm daemon, keyed by\narchon name. `aeon` is the built-in resident archon.",
       "type": "object"
     },
+    "cpu_share": {
+      "default": 0.75,
+      "description": "CPU rate limit: the part of all cores that every agent and everything it starts may use together. It applies on\nLinux, where agents run in the systemd slice `egregore-agents.slice`.",
+      "format": "double",
+      "maximum": 1,
+      "minimum": 0.05,
+      "type": "number"
+    },
     "decision": {
       "additionalProperties": false,
       "description": "Local decision models for triage.",
@@ -594,6 +572,676 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "defaults": {
+      "additionalProperties": false,
+      "description": "Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review\ntriage in CI never reads them.",
+      "properties": {
+        "ci": {
+          "additionalProperties": false,
+          "description": "When and how often the daemon repairs failed CI.",
+          "properties": {
+            "max_repair_attempts": {
+              "default": 2,
+              "description": "CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "repair_delay_minutes": {
+              "default": 10,
+              "description": "Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon\nhands it to an agent to repair.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "classifier": {
+          "additionalProperties": false,
+          "description": "The classifier that triages issues and pull requests.",
+          "properties": {
+            "backend": {
+              "anyOf": [
+                {
+                  "description": "Model classifier backend configured for issue and review triage.",
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "jev",
+                        "harness",
+                        "none"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "local",
+                      "description": "Runs only decision models declared on the machine, so the project's code never reaches Jev.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which classifier runs. Naming one beats the machine's `[decision] default`."
+            },
+            "command": {
+              "description": "Harness command the `harness` backend runs.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "model": {
+              "description": "Model the backend runs, such as a Jev version.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "samples": {
+              "default": 3,
+              "description": "Votes the `harness` backend takes per question.",
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "forge": {
+          "additionalProperties": false,
+          "description": "Where the repository and its pull requests live.",
+          "properties": {
+            "host": {
+              "description": "GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "default": "github",
+              "description": "The forge.",
+              "enum": [
+                "github",
+                "gitlab",
+                "forgejo",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "graph": {
+          "additionalProperties": false,
+          "description": "What the dependency graph from `egregore graph` shows.",
+          "properties": {
+            "finished": {
+              "default": false,
+              "description": "Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "lint": {
+          "additionalProperties": false,
+          "description": "How the decision model judges `.agents/lints/`.",
+          "properties": {
+            "backend": {
+              "anyOf": [
+                {
+                  "description": "Model classifier backend configured for issue and review triage.",
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "jev",
+                        "harness",
+                        "none"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "local",
+                      "description": "Runs only decision models declared on the machine, so the project's code never reaches Jev.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which classifier judges the lints. Without it, `[classifier]` judges them."
+            },
+            "command": {
+              "description": "Harness command the lints' `harness` backend runs.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "exclude": {
+              "default": [],
+              "description": "Path patterns, in `.agents/guardrails` syntax, that no lint judges.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "fallback": {
+              "anyOf": [
+                {
+                  "description": "Model that judges a project's lints when its own decision model cannot be built or fails a call.",
+                  "oneOf": [
+                    {
+                      "const": "none",
+                      "description": "Leaves the lints unable to run.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "local",
+                      "description": "Falls back to the machine's `[decision].default` local model, when the machine names one.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "none",
+              "description": "Model that judges the lints when their judge cannot be built or fails a call."
+            },
+            "model": {
+              "description": "Model the lints' backend runs.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run": {
+              "anyOf": [
+                {
+                  "description": "Where lints run, from `[lint] run`.",
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "both"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "const": "before",
+                      "description": "Only before a pull request opens.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "ci",
+                      "description": "Only in CI, as the `Lints` status.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "both",
+              "description": "Where lints run: `before` a pull request opens, in `ci`, or `both`."
+            },
+            "samples": {
+              "description": "Votes the lints' `harness` backend takes per question.",
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "thresholds": {
+              "default": [
+                {
+                  "at_least": 0.8,
+                  "result": "pass"
+                },
+                {
+                  "at_least": 0.0,
+                  "result": "fail"
+                }
+              ],
+              "description": "What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them.",
+              "items": {
+                "additionalProperties": false,
+                "description": "One entry of `thresholds`: the lowest confidence that gets `result`.",
+                "properties": {
+                  "at_least": {
+                    "description": "Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1.",
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "result": {
+                    "description": "What a lint does with a change. Later variants are worse.",
+                    "oneOf": [
+                      {
+                        "enum": [
+                          "pass"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "const": "warn",
+                        "description": "Passes, and the `Lints` status names the lint.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "hold",
+                        "description": "Waits for the operator.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "fail",
+                        "description": "Fails the `Lints` status, which an agent repairs.",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "at_least",
+                  "result"
+                ],
+                "type": "object"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "review": {
+          "additionalProperties": false,
+          "description": "Review triage, merging, and the self-review of implementing agents.",
+          "properties": {
+            "auto_merge": {
+              "default": "off",
+              "description": "How the daemon merges passing pull requests.",
+              "enum": [
+                "off",
+                "merge",
+                "squash",
+                "rebase",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max_diff_lines": {
+              "default": 500,
+              "description": "Code lines a change may add or remove before review triage holds it. Zero turns the size hold off.",
+              "format": "int128",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_probability": {
+              "default": 0.8,
+              "description": "Lowest classifier probability review triage accepts.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "passes": {
+              "additionalProperties": false,
+              "description": "Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness.",
+              "properties": {
+                "antigravity": {
+                  "default": [
+                    "Remove duplicated and unneeded code from the change.",
+                    "Review the change for bugs."
+                  ],
+                  "description": "Self-review steps of an agent on Antigravity.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "claude": {
+                  "default": [
+                    "/simplify",
+                    "/code-review medium"
+                  ],
+                  "description": "Self-review steps of an agent on Claude Code.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "pi": {
+                  "default": [
+                    "Remove duplicated and unneeded code from the change.",
+                    "Review the change for bugs."
+                  ],
+                  "description": "Self-review steps of an agent on pi.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "runs": {
+              "anyOf": [
+                {
+                  "description": "Where review triage runs.",
+                  "oneOf": [
+                    {
+                      "const": "daemon",
+                      "description": "The daemon judges each head whose CI passed, and merges by the verdict it stored.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "ci",
+                      "description": "A workflow in the repository judges, and the daemon merges by the status that workflow posts.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "daemon",
+              "description": "Where review triage runs: in the `daemon` on this machine, or in a `ci` workflow of the repository. A project that has the review workflow and does not set this key uses `ci`, whatever the machine's default is."
+            },
+            "self": {
+              "default": true,
+              "description": "Whether an implementing agent reviews its own change before it opens a pull request.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "size_exclude": {
+              "default": [
+                "**/tests/",
+                "crates/integration/",
+                "**/*_test.rs",
+                "**/tests.rs",
+                "**/*.md"
+              ],
+              "description": "Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "thorough_priorities": {
+              "description": "Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "snags": {
+          "additionalProperties": false,
+          "description": "Where `egregore snag` files snags about this project, and at which priorities.",
+          "properties": {
+            "project": {
+              "description": "Linear project, by name, that snags go to when `target` is `linear`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "repo": {
+              "description": "GitHub repository, as `owner/repo`, that snags go to when `target` is `github`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "target": {
+              "default": "tracker",
+              "description": "Where snags go.",
+              "enum": [
+                "tracker",
+                "ledger",
+                "github",
+                "linear",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "team_key": {
+              "description": "Linear team that snags go to when `target` is `linear`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "spec": {
+          "additionalProperties": false,
+          "description": "The spec stage that runs before an implementing agent starts.",
+          "properties": {
+            "approval": {
+              "anyOf": [
+                {
+                  "description": "Who approves each spec before an implementing agent starts, from `[spec] approval`.",
+                  "oneOf": [
+                    {
+                      "const": "aeon",
+                      "description": "The aeon approves each spec, or sends it to the operator.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "operator",
+                      "description": "The operator approves each spec on the board, and the aeon is not asked.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "both",
+                      "description": "The aeon approves each spec first, and the operator then approves it on the board.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "aeon",
+              "description": "Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec."
+            },
+            "dir": {
+              "default": ".agents/specs",
+              "description": "Relative directory in the issue's worktree that holds the spec file. Git ignores it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": false,
+              "description": "Runs a spec agent for each issue before an implementing agent starts.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "triage": {
+          "additionalProperties": false,
+          "description": "The triage workflow and what a failed issue verdict does.",
+          "properties": {
+            "environment": {
+              "default": "Triage",
+              "description": "GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on_fail": {
+              "anyOf": [
+                {
+                  "description": "What issue triage does to an issue it fails, from `[triage] on_fail`.",
+                  "oneOf": [
+                    {
+                      "const": "move_and_comment",
+                      "description": "Moves the issue back to the maintainer and comments the reasons.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "move",
+                      "description": "Moves the issue back to the maintainer and writes the reasons to the daemon log alone.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "comment",
+                      "description": "Comments the reasons and leaves the issue's status where it is.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "none",
+                      "description": "Changes nothing on the issue: no move, no label, no comment. The verdict reaches the maintainer through the\ndaemon log and the command's output alone.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "move_and_comment",
+              "description": "What a failing issue verdict does to the issue."
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "worktree": {
+          "additionalProperties": false,
+          "description": "How agent worktrees share build output, and what the daemon runs before it removes one.",
+          "properties": {
+            "shared_target_dir": {
+              "default": true,
+              "description": "Shares one Cargo target directory between agent worktrees.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "teardown_cmd": {
+              "description": "Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the\nworktree's Docker Compose stack. A failure is logged and the worktree is still removed.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "digest": {
       "additionalProperties": false,
@@ -667,6 +1315,15 @@
         "additionalProperties": false,
         "description": "Fields under a `[harnesses.<name>]` table.",
         "properties": {
+          "context_limit": {
+            "description": "Context tokens at which an agent on this harness compacts, or an archon on it hands off to a new session.\nWithout it, 400,000. `claude` takes 100,000 or more and the other harnesses 50,000 or more, up to 1,000,000\nand the model's context window.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "daytime_slots": {
             "description": "Agents of this harness that may run at once during the daytime window.",
             "format": "uint",
@@ -763,6 +1420,35 @@
       },
       "type": "object"
     },
+    "keep_awake": {
+      "default": "computer",
+      "description": "What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "The computer sleeps and locks as usual.",
+          "type": "string"
+        },
+        {
+          "const": "computer",
+          "description": "The computer stays awake, and the screen can turn off and lock.",
+          "type": "string"
+        },
+        {
+          "const": "screen",
+          "description": "The computer and the screen stay on.",
+          "type": "string"
+        }
+      ]
+    },
+    "memory_share": {
+      "default": 0.5,
+      "description": "Memory rate limit: the part of the physical memory that every agent and everything it starts may use together.\nAt the limit, the kernel stops a process, and no agent starts until memory is free. It applies on Linux.",
+      "format": "double",
+      "maximum": 1,
+      "minimum": 0.1,
+      "type": "number"
+    },
     "notify": {
       "additionalProperties": false,
       "description": "Where the maintainer hears about pending decisions.",
@@ -831,6 +1517,15 @@
         "additionalProperties": false,
         "description": "One `[[role_slots]]` entry as written in `~/.config/egregore/config.toml`.",
         "properties": {
+          "context_limit": {
+            "description": "Context tokens the role is limited to on this entry. Without it, the archon's `context_limit`, then the\nharness's, then 400,000.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "daytime_slots": {
             "description": "Agents of the role this entry may run at once during the daytime window.",
             "format": "uint",
@@ -984,6 +1679,14 @@
       },
       "description": "Local Strata servers that egregore starts before a pi agent runs on their model.",
       "type": "object"
+    },
+    "undo_secs": {
+      "default": 8,
+      "description": "Seconds the daemon holds a reply, an answer, or Play from the window before it applies it, so that the operator\ncan undo it. Pause and Stop from the window apply at once, and can be undone for as long.",
+      "format": "uint64",
+      "maximum": 10,
+      "minimum": 5,
+      "type": "integer"
     }
   },
   "title": "egregore machine config",

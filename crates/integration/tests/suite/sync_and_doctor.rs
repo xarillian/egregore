@@ -8,8 +8,8 @@ use crate::support::{
 };
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
-use egregore_factory_rules::config::ForgeKind;
 use egregore_factory_rules::config::{ClassifierBackendKind, ProjectConfig, TrackerKind};
+use egregore_factory_rules::config::{ForgeKind, ManifestDefaults};
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::decision::DecisionConfig;
 use egregore_factory_rules::environment::AgentsConfig;
@@ -19,6 +19,7 @@ use egregore_factory_workflows::diagnose::{
     AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_agent_identity, check_decision_models,
     check_github_token, run_doctor,
 };
+use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_factory_workflows::sync::{sync_labels, write_workflow_stubs};
 
 #[test]
@@ -132,7 +133,13 @@ fn doctor_passes_on_egregore_repo_and_flags_uncovered_guardrails() {
         .and_then(Path::parent)
         .expect("workspace root")
         .to_path_buf();
-    let self_findings = run_doctor(&workspace_root, Err("offline"), &AgentsConfig::new());
+    let self_findings = run_doctor(
+        &workspace_root,
+        Err("offline"),
+        &AgentsConfig::new(),
+        &ManifestDefaults::default(),
+        StatusPoster::Unknown,
+    );
     assert!(
         self_findings.iter().all(|f| f.status != CheckStatus::Fail),
         "expected self doctor pass, got: {self_findings:?}"
@@ -141,7 +148,13 @@ fn doctor_passes_on_egregore_repo_and_flags_uncovered_guardrails() {
     let broken = TempRepo::new("doctor-fail").expect("temp repo");
     write_standard_classifiers(&broken, ClassifierSet::IssuesAndReview).expect("classifiers");
     broken.write(".agents/guardrails", ".agents/classifiers/\n").expect("write guardrails");
-    let findings = run_doctor(&broken.path, Err("offline"), &AgentsConfig::new());
+    let findings = run_doctor(
+        &broken.path,
+        Err("offline"),
+        &AgentsConfig::new(),
+        &ManifestDefaults::default(),
+        StatusPoster::Unknown,
+    );
     let coverage = findings.iter().find(|f| f.check == "guardrail-coverage").expect("coverage finding");
     assert_eq!(coverage.status, CheckStatus::Fail);
     assert!(coverage.detail.contains(".agents/protected"));
@@ -152,7 +165,9 @@ fn doctor_finding(check: &str, arrange: impl FnOnce(&TempRepo) -> io::Result<()>
     let repo = TempRepo::new("doctor-lints").ok()?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).ok()?;
     arrange(&repo).ok()?;
-    run_doctor(&repo.path, Err("offline"), &AgentsConfig::new()).into_iter().find(|f| f.check == check)
+    run_doctor(&repo.path, Err("offline"), &AgentsConfig::new(), &ManifestDefaults::default(), StatusPoster::Unknown)
+        .into_iter()
+        .find(|f| f.check == check)
 }
 
 fn pickup_finding(manifest: &'static str) -> Option<DoctorFinding> {
@@ -312,7 +327,7 @@ fn doctor_passes_a_repository_without_lints() {
     let finding = doctor_finding("lints", |_| Ok(())).expect("lints finding");
 
     assert_eq!(finding.status, CheckStatus::Pass);
-    assert_eq!(finding.detail, "no .agents/lints/ directory, so `egregore lint` has nothing to judge");
+    assert_eq!(finding.detail, "no lint in .agents/lints/, so `egregore lint` has nothing to judge");
 }
 
 #[test]
@@ -376,7 +391,9 @@ fn guardrail_coverage(manifest: &str, ci_guardrail: &str) -> Option<DoctorFindin
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).ok()?;
     repo.write(".agents/egregore.toml", manifest).ok()?;
     repo.write(".agents/guardrails", &format!("{AGENTS_GUARDRAILS}{ci_guardrail}\n")).ok()?;
-    run_doctor(&repo.path, Err("offline"), &AgentsConfig::new()).into_iter().find(|f| f.check == "guardrail-coverage")
+    run_doctor(&repo.path, Err("offline"), &AgentsConfig::new(), &ManifestDefaults::default(), StatusPoster::Unknown)
+        .into_iter()
+        .find(|f| f.check == "guardrail-coverage")
 }
 
 #[test]
@@ -436,9 +453,11 @@ fn environment_server(secrets: &'static [&'static str]) -> io::Result<MockServer
 fn triage_secrets_finding(manifest: &str, forge: Result<&GitHubAdapter, &str>) -> Option<DoctorFinding> {
     let repo = TempRepo::new("doctor-secrets").ok()?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).ok()?;
-    repo.write(".agents/egregore.toml", manifest).ok()?;
+    repo.write(".agents/egregore.toml", &format!("{manifest}\n[review]\nruns = \"ci\"\n")).ok()?;
     let forge = forge.map(|github| -> &dyn egregore_factory_rules::ports::CodeForge { github });
-    run_doctor(&repo.path, forge, &AgentsConfig::new()).into_iter().find(|f| f.check == "triage-secrets")
+    run_doctor(&repo.path, forge, &AgentsConfig::new(), &ManifestDefaults::default(), StatusPoster::Unknown)
+        .into_iter()
+        .find(|f| f.check == "triage-secrets")
 }
 
 fn github_at(base_url: &str) -> egregore_factory_rules::error::Result<GitHubAdapter> {
@@ -806,4 +825,23 @@ fn a_machine_config_with_an_unknown_role_fails_diagnose_naming_it() -> TestResul
     assert_eq!((finding.check.as_str(), finding.status), ("machine-config", CheckStatus::Fail));
     assert!(finding.detail.contains("unknown role `reviewer`"), "{}", finding.detail);
     Ok(())
+}
+
+#[test]
+fn doctor_reports_the_spec_stage_from_the_defaults_and_the_size_limit_from_the_manifest_alone() {
+    // Setup
+    let repo = TempRepo::new("doctor-defaults").expect("repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
+    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[review]\nruns = \"ci\"\n").expect("manifest");
+    let machine = DaemonConfig::parse("[defaults.spec]\nenabled = true\n[defaults.review]\nmax_diff_lines = 9\n")
+        .expect("machine config");
+
+    // Execute
+    let findings =
+        run_doctor(&repo.path, Err("offline"), &AgentsConfig::new(), &machine.defaults, StatusPoster::Unknown);
+
+    // Assert
+    let detail = |check: &str| findings.iter().find(|f| f.check == check).map(|f| f.detail.as_str());
+    assert_eq!(detail("spec"), Some("enabled, with specs stored in egregore.db"));
+    assert_eq!(detail("size-limit"), Some("500 code lines"));
 }

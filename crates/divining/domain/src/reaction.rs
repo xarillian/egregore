@@ -20,7 +20,8 @@ persisted_enum! {
 }
 
 /// Target of a reaction: either a thread or a message, never both.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReactionTarget {
     Thread(ThreadId),
     Message(MessageId),

@@ -9,15 +9,16 @@ impl SqliteLedger {
     pub(crate) fn do_upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         self.conn
             .query_row(
-                "INSERT INTO snags (fingerprint, kind, repo, model, summary, hypothesis)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO snags (fingerprint, kind, repo, model, summary, hypothesis, reporter)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(fingerprint) DO UPDATE SET
                      occurrences = snags.occurrences + 1,
                      model = excluded.model,
                      hypothesis = COALESCE(excluded.hypothesis, snags.hypothesis),
+                     reporter = COALESCE(excluded.reporter, snags.reporter),
                      updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-                 RETURNING fingerprint, kind, repo, model, summary, hypothesis, occurrences, github_issue_number, updated_at",
-                params![fingerprint, input.kind.as_str(), input.repo, input.model, input.summary, input.hypothesis],
+                 RETURNING fingerprint, kind, repo, model, summary, hypothesis, occurrences, github_issue_number, updated_at, reporter",
+                params![fingerprint, input.kind.as_str(), input.repo, input.model, input.summary, input.hypothesis, input.reporter],
                 snag_from_row,
             )
             .db()
@@ -40,7 +41,7 @@ impl SqliteLedger {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT fingerprint, kind, repo, model, summary, hypothesis, occurrences, github_issue_number, updated_at
+                "SELECT fingerprint, kind, repo, model, summary, hypothesis, occurrences, github_issue_number, updated_at, reporter
                  FROM snags
                  ORDER BY updated_at DESC, id DESC
                  LIMIT ?1",
@@ -91,7 +92,7 @@ impl SqliteLedger {
 }
 
 /// Reads a snag selected as `fingerprint, kind, repo, model, summary, hypothesis, occurrences, github_issue_number,
-/// updated_at`.
+/// updated_at, reporter`.
 fn snag_from_row(row: &Row<'_>) -> rusqlite::Result<SnagRecord> {
     let kind: String = row.get(1)?;
     let occurrences: i64 = row.get(6)?;
@@ -106,6 +107,7 @@ fn snag_from_row(row: &Row<'_>) -> rusqlite::Result<SnagRecord> {
         occurrences: u64::try_from(occurrences.max(0)).unwrap_or(1),
         github_issue_number: issue_number.and_then(|n| u64::try_from(n).ok()),
         updated_at: row.get(8)?,
+        reporter: row.get(9)?,
     })
 }
 

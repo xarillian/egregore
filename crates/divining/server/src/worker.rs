@@ -2,17 +2,20 @@
 
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentVerdict, AuthorRole, Board, Message, NewEngagementEvent, NewQuestion, NewReply, NewSpec,
-    NewThread, NewVerdict, ProposalDecision, Question, ReactionKind, ReactionTarget, SpecRecord, ThreadDetail,
-    ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary, WeightProposal,
+    ActiveRankWeights, AttachmentId, AttachmentVerdict, AuthorRole, Board, HeldAction, HeldAnswer, Message,
+    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
+    SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::{RankedThread, rank};
-use egregore_divining_store::DiviningStore;
+use egregore_divining_store::{Application, BoardWrite, DiviningStore, UndoPeriod};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
+
+use crate::held::now_ms;
 
 const WORKER_QUEUE_CAPACITY: usize = 64;
 const EVENT_BROADCAST_CAPACITY: usize = 128;
@@ -80,6 +83,15 @@ impl StoreHandle {
     /// Returns [`Error::Database`] on SQLite failure.
     pub async fn questions(&self) -> Result<Vec<Question>> {
         self.run(DiviningStore::questions).await
+    }
+
+    /// Returns the questions asked about `issue` of `repo`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn questions_about(&self, repo: String, issue: String) -> Result<Vec<Question>> {
+        self.run(move |store| store.questions_about(&repo, &issue)).await
     }
 
     /// Subscribes to live [`ThreadEvent`] notifications before replaying missed rows.
@@ -202,12 +214,7 @@ impl StoreHandle {
         let events = self.events_tx.clone();
         self.run(move |store| {
             let (msg, seq) = store.add_reply(&request)?;
-            drop(events.send(ThreadEvent {
-                seq,
-                thread_id: msg.thread_id.clone(),
-                created_at: msg.created_at,
-                body: ThreadEventBody::ReplyPosted(msg.clone()),
-            }));
+            publish_reply(&events, &msg, seq);
             Ok((msg, seq))
         })
         .await
@@ -322,6 +329,15 @@ impl StoreHandle {
         self.run(move |store| store.add_reaction(&target, &actor_id, kind, created_at)).await
     }
 
+    /// Takes every `kind` reaction off `thread_id`. See [`DiviningStore::remove_reaction`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn remove_reaction(&self, thread_id: ThreadId, kind: ReactionKind) -> Result<()> {
+        self.run(move |store| store.remove_reaction(&thread_id, kind)).await
+    }
+
     /// Appends engagement events and returns the latest sequence number.
     ///
     /// # Errors
@@ -331,36 +347,13 @@ impl StoreHandle {
         self.run(move |store| store.record_engagement(&events)).await
     }
 
-    /// Proposes weights learned from the recent attention log, if there is anything new to learn.
+    /// Runs a learning pass if one is due, and returns the weights it made active.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn learn_from_attention(&self, now_epoch_secs: u64) -> Result<Option<WeightProposal>> {
+    pub async fn learn_from_attention(&self, now_epoch_secs: u64) -> Result<Option<ActiveRankWeights>> {
         self.run(move |store| store.learn_from_attention(now_epoch_secs)).await
-    }
-
-    /// Lists all weight proposals.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure.
-    pub async fn list_proposals(&self) -> Result<Vec<WeightProposal>> {
-        self.run(DiviningStore::list_weight_proposals).await
-    }
-
-    /// Resolves a pending weight proposal.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid state or SQLite failure.
-    pub async fn resolve_proposal(
-        &self,
-        proposal_id: String,
-        decision: ProposalDecision,
-        resolved_at: u64,
-    ) -> Result<WeightProposal> {
-        self.run(move |store| store.resolve_weight_proposal(&proposal_id, decision, resolved_at)).await
     }
 
     /// Saves a new factory issue spec revision.
@@ -390,6 +383,84 @@ impl StoreHandle {
         self.run(move |store| store.latest_spec(&repo, &issue, episode)).await
     }
 
+    /// Holds `action` for `undo_time` and returns its id. See [`DiviningStore::hold`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
+    pub async fn hold(&self, action: HeldAction, undo_time: Duration) -> Result<u64> {
+        self.run(move |store| store.hold(&action, undo_period(undo_time))).await
+    }
+
+    /// Writes the waiting answer `id` to the board, and broadcasts what it wrote.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn apply_held(&self, id: u64, now_ms: u64) -> Result<Application> {
+        let events = self.events_tx.clone();
+        self.run(move |store| {
+            let application = store.apply_held(id, now_ms)?;
+            match &application {
+                Application::Written(BoardWrite::Reply(message, seq)) => publish_reply(&events, message, *seq),
+                Application::Written(BoardWrite::Verdict(verdict)) => publish_verdict(store, &events, verdict),
+                Application::Written(BoardWrite::Reaction(_)) | Application::Refused { .. } | Application::Gone => {}
+            }
+            Ok(application)
+        })
+        .await
+        .inspect(|application| {
+            if matches!(application, Application::Written(_)) {
+                self.news.notify_one();
+            }
+        })
+    }
+
+    /// Forgets the held action `id`. See [`DiviningStore::undo_held`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
+    pub async fn undo_held(&self, id: u64) -> Result<()> {
+        self.run(move |store| store.undo_held(id)).await
+    }
+
+    /// Holds the answer `id`, which was not applied, for `undo_time`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
+    pub async fn send_again(&self, id: u64, undo_time: Duration) -> Result<()> {
+        self.run(move |store| store.send_again(id, undo_period(undo_time))).await
+    }
+
+    /// Lists every held action, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn held_answers(&self) -> Result<Vec<HeldAnswer>> {
+        self.run(DiviningStore::held_answers).await
+    }
+
+    /// Lists the ids of the waiting answers, in the order their undo times end.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn waiting_ids(&self) -> Result<Vec<u64>> {
+        self.run(DiviningStore::waiting_ids).await
+    }
+
+    /// Marks every waiting answer as not applied for `reason`, and returns them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn mark_not_applied(&self, reason: String) -> Result<Vec<HeldAnswer>> {
+        self.run(move |store| store.mark_not_applied(&reason)).await
+    }
+
     /// Saves a revised spec and records a `revise` verdict on the referencing `spec_draft` attachment.
     ///
     /// # Errors
@@ -414,6 +485,21 @@ impl StoreHandle {
         .await
         .inspect(|_| self.news.notify_one())
     }
+}
+
+/// Returns an undo time of `length` that starts now.
+fn undo_period(length: Duration) -> UndoPeriod {
+    UndoPeriod { now_ms: now_ms(), undo_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX) }
+}
+
+/// Announces `message` to live subscribers.
+fn publish_reply(events: &broadcast::Sender<ThreadEvent>, message: &Message, seq: Seq) {
+    drop(events.send(ThreadEvent {
+        seq,
+        thread_id: message.thread_id.clone(),
+        created_at: message.created_at,
+        body: ThreadEventBody::ReplyPosted(message.clone()),
+    }));
 }
 
 /// Announces `verdict` to live subscribers. A verdict whose attachment has gone missing goes unannounced.

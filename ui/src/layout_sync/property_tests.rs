@@ -151,6 +151,10 @@ proptest! {
             let background = if set.background == was.background { clicked } else { set };
             prop_assert_eq!(&node.background, &background.background);
         }
+        // A file that stops naming a theme leaves the person's pick in place.
+        let names_another = edited.look.theme.is_some() && edited.look.theme != file.look.theme;
+        let theme = if names_another || left.look.theme == file.look.theme { &edited } else { &left };
+        prop_assert_eq!(&opened.look.theme, &theme.look.theme);
     }
 
     #[test]

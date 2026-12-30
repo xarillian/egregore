@@ -3,25 +3,29 @@
 use std::env;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use clap::Args;
 
 use egregore_factory_forge::github::GitHubAppTokenProvider;
 use egregore_factory_rules::app_permissions::AppGrant;
-use egregore_factory_rules::config::{ProjectConfig, TrackerKind};
+use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
 use egregore_factory_rules::environment::AgentsConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_rules::secrets::Secret;
+use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
-    AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config, check_agent_identity,
-    check_app_permissions, check_compose_networks, check_decision_models, check_github_token, check_issue_statuses,
-    check_secret_scanner, check_secrets, check_strata, check_worktree_stacks, run_doctor,
+    AgentIdentityCheck, AgentLimits, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
+    check_agent_identity, check_agent_limits, check_app_permissions, check_compose_networks, check_decision_models,
+    check_git_version, check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata,
+    check_templates, check_worktree_stacks, run_doctor,
 };
+use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_harness_env::secret_guard::BetterleaksScanner;
+use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe, runs_inside};
 use egregore_swarm_runtime::docker::compose_projects;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
@@ -29,7 +33,9 @@ use egregore_swarm_runtime::worktree::managed_worktrees_dir;
 use super::hook::checks_ci_must_repeat;
 use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
-use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config};
+use crate::wiring::{
+    build_forge_with_machine, github_adapter, load_optional_daemon_config, manifest_defaults, template_scope,
+};
 
 #[derive(Args)]
 pub(crate) struct DiagnoseArgs {
@@ -45,7 +51,15 @@ pub(crate) struct DiagnoseArgs {
 }
 
 pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
-    let project_config = ProjectConfig::load_from_repo(&args.repo_path).ok();
+    let (defaults, unread_defaults) = match manifest_defaults(args.config.as_deref()) {
+        Ok(defaults) => (defaults, None),
+        Err(err) => {
+            let failed =
+                DoctorFinding { check: "defaults".to_owned(), status: CheckStatus::Fail, detail: err.to_string() };
+            (ManifestDefaults::default(), Some(failed))
+        }
+    };
+    let project_config = ProjectConfig::load_layered(&args.repo_path, &defaults).ok();
     let machine_cfg_res = load_optional_daemon_config(args.config.as_deref());
     let machine_cfg = machine_cfg_res.as_ref().ok().and_then(Option::as_ref);
     let forge = diagnose_forge(args.repo.as_deref(), project_config.as_ref(), machine_cfg);
@@ -55,7 +69,9 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     };
     let no_machine_agents = AgentsConfig::new();
     let machine_agents = machine_cfg.map_or(&no_machine_agents, |cfg| &cfg.agents);
-    let mut findings = run_doctor(&args.repo_path, forge_ref, machine_agents);
+    let mut findings =
+        run_doctor(&args.repo_path, forge_ref, machine_agents, &defaults, StatusPoster::of_machine(machine_cfg));
+    findings.extend(unread_defaults);
     let identity = machine_cfg.map_or(Identity::Operator, DaemonConfig::identity);
     let file = secrets_file().map_err(|err| err.to_string());
     let serving = daemon_is_serving().map_err(|err| err.to_string());
@@ -76,7 +92,13 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     let app_grant = diagnose_app_grant(&machine_cfg_res);
     findings.push(check_app_permissions(app_grant.as_ref().map(Option::as_ref).map_err(String::as_str)));
     findings.push(check_secret_scanner(BetterleaksScanner.probe()));
+    let git = git_version();
+    findings.push(check_git_version(git.as_deref().map_err(String::as_str)));
+    findings.push(diagnose_agent_limits(machine_cfg));
     findings.extend(diagnose_compose(&args.repo_path));
+    if let Some(cfg) = project_config.as_ref() {
+        findings.extend(diagnose_templates(&args.repo_path, cfg));
+    }
     if let Some(cfg) = project_config.as_ref() {
         let check =
             AgentIdentityCheck { identity, github_app: github_app_check, linear_auth: linear_identity_mode(identity)? };
@@ -90,6 +112,15 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     let guard_cmd = project_config.as_ref().and_then(|cfg| cfg.guard_cmd.as_deref());
     findings.extend(check_ci_parity(&args.repo_path, &checks_ci_must_repeat(), guard_cmd));
     report(&findings)
+}
+
+/// Returns what `git --version` prints, or why it could not run.
+fn git_version() -> std::result::Result<String, String> {
+    let output = Command::new("git").arg("--version").output().map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!("`git --version` exited with {}", output.status));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Prints one line per finding and fails when any finding failed.
@@ -166,6 +197,19 @@ fn diagnose_decision_models(
     }
 }
 
+/// Probes whether agents can be limited, without changing any limit.
+fn diagnose_agent_limits(machine: Option<&DaemonConfig>) -> DoctorFinding {
+    match probe(AGENTS_SLICE) {
+        Limits::Available(_) => check_agent_limits(AgentLimits::Shared {
+            cpu: machine.map_or_else(CpuShare::default, |cfg| cfg.cpu_share),
+            memory: machine.map_or_else(MemoryShare::default, |cfg| cfg.memory_share),
+        }),
+        Limits::Unavailable(_) if runs_inside(AGENTS_SLICE) => check_agent_limits(AgentLimits::Inside(AGENTS_SLICE)),
+        Limits::Unavailable(reason) => check_agent_limits(AgentLimits::Unavailable(&reason)),
+        Limits::Unsupported => check_agent_limits(AgentLimits::MacOs),
+    }
+}
+
 fn diagnose_compose(repo_path: &Path) -> Vec<DoctorFinding> {
     let listed = compose_projects().map_err(|err| err.to_string());
     let projects = listed.as_ref().map(Option::as_deref).map_err(String::as_str);
@@ -174,6 +218,17 @@ fn diagnose_compose(repo_path: &Path) -> Vec<DoctorFinding> {
         findings.push(check_worktree_stacks(&worktrees, projects));
     }
     findings
+}
+
+fn diagnose_templates(repo_path: &Path, config: &ProjectConfig) -> Vec<DoctorFinding> {
+    match template_scope(repo_path, config.forge.kind) {
+        Ok(scope) => check_templates(&scope),
+        Err(err) => vec![DoctorFinding {
+            check: "templates".to_owned(),
+            status: CheckStatus::Skip,
+            detail: format!("cannot tell where the templates are: {err}"),
+        }],
+    }
 }
 
 fn diagnose_strata(machine: Option<&DaemonConfig>, search_path: Option<&std::ffi::OsStr>) -> Vec<DoctorFinding> {

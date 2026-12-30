@@ -34,7 +34,8 @@ impl LogLine {
             LogTone::Quiet => Tone::Quiet,
             LogTone::Warning => Tone::Warning,
         };
-        let text = if record.verb == "paused" && record.tone == LogTone::Plain {
+        let standing_by = matches!(record.verb.as_str(), "paused" | "stopped") && record.tone == LogTone::Plain;
+        let text = if standing_by {
             // The daemon log's sentence names `egregore daemon run`, which the interface's r key stands in for.
             TO_POLL.to_owned()
         } else {
@@ -63,21 +64,12 @@ pub fn clock(time: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use egregore_contracts::{LogBlock, LogRecord, LogTone};
+    use egregore_contracts::{LogRecord, LogTone};
 
     use super::{LogLine, Tone};
 
     fn record(verb: &str, text: &str, tone: LogTone, timestamp: &str) -> LogRecord {
-        LogRecord {
-            seq: 1,
-            timestamp: timestamp.to_owned(),
-            verb: verb.to_owned(),
-            text: text.to_owned(),
-            sentences: vec![text.to_owned()],
-            tone,
-            block: LogBlock::None,
-            next_pass: None,
-        }
+        LogRecord { seq: 1, timestamp: timestamp.to_owned(), ..LogRecord::sentence(tone, verb, text.to_owned()) }
     }
 
     #[test]

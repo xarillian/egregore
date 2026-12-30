@@ -4,6 +4,9 @@ use std::io::{self, Write as _};
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
+use egregore_client::{
+    rpc_get_thread, rpc_list_threads, rpc_ranked_feed, rpc_reply, rpc_search_threads, rpc_set_tags, rpc_submit_verdict,
+};
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
@@ -11,10 +14,7 @@ use egregore_divining_domain::{
     AttachmentId, NewReply, NewVerdict, Question, ThreadFilter, ThreadSummary, VerdictKind,
 };
 use egregore_divining_rank::RankedThread;
-use egregore_divining_server::{
-    compute_ranked_feed, rpc_get_thread, rpc_list_threads, rpc_ranked_feed, rpc_reply, rpc_search_threads,
-    rpc_set_tags, rpc_submit_verdict,
-};
+use egregore_divining_server::compute_ranked_feed;
 use egregore_divining_store::DiviningStore;
 
 use super::views::{hashtags, print_listing, print_question, print_ranked, print_summaries, print_thread};

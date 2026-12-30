@@ -1,0 +1,221 @@
+//! What mods have the daemon do. The reader thread sends each action once and never again: after a lost connection the
+//! daemon may already have it. Changes of the board and of the daemon each have a queue and a socket of their own, so
+//! that Pause does not wait behind a slow board.
+use super::{
+    Act, Failure,
+    json::{daemon_change_id, read_daemon_change_id},
+    reader::Socket,
+};
+use crate::model::now_ms;
+use capnp::capability::FromClientHook;
+use egregore_client::{
+    AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, NewEngagementEvent, ReactionKind, Result,
+    ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_hold, rpc_record_engagement,
+    rpc_remove_reaction, rpc_send_again, rpc_undo, rpc_undo_polling, swarm_capnp as sc,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::rc::Rc;
+use tokio::sync::{Notify, mpsc};
+
+/// One action, checked and ready to send.
+pub(super) enum Action {
+    Board(BoardAction),
+    Daemon(DaemonAction),
+}
+
+pub(super) enum BoardAction {
+    Hold(HeldAction),
+    Undo(u64),
+    SendAgain(u64),
+    RemoveReaction(ThreadId, ReactionKind),
+    RecordEngagement(Vec<Engagement>),
+}
+
+/// What the operator did with one thread.
+pub(super) struct Engagement {
+    thread: ThreadId,
+    kind: EngagementKind,
+}
+
+pub(super) enum DaemonAction {
+    Set(DaemonPollingState),
+    Undo(u64),
+}
+
+/// One entry of the `events` argument of the `recordEngagement` function.
+#[derive(Deserialize)]
+struct EngagementArgument {
+    thread: String,
+    kind: String,
+}
+
+/// Where the answer to an action goes.
+pub(super) type Answered = async_channel::Sender<std::result::Result<Value, String>>;
+pub(super) type Queued<A> = (A, Answered);
+
+/// The `answer` argument of the `answer` function.
+#[derive(Deserialize)]
+#[serde(tag = "verdict", rename_all = "lowercase")]
+enum Answer {
+    Approve { note: Option<String> },
+    Refuse { note: Option<String> },
+    Ack { note: Option<String> },
+    Choice { choice: String, note: Option<String> },
+    Revise { text: String, note: Option<String> },
+}
+
+impl TryFrom<Act> for Action {
+    type Error = String;
+
+    fn try_from(act: Act) -> std::result::Result<Self, String> {
+        Ok(match act {
+            Act::Reply { thread, body, parent } => Self::hold(HeldAction::Reply {
+                thread_id: ThreadId::parse(&thread).map_err(reason_of)?,
+                parent_message_id: parent.as_deref().map(MessageId::parse).transpose().map_err(reason_of)?,
+                body,
+            }),
+            Act::Answer { attachment, answer } => Self::hold(verdict(&attachment, answer)?),
+            Act::React { target, reaction } => Self::hold(HeldAction::Reaction {
+                target: serde_json::from_value(target)
+                    .map_err(|error| format!("target: give one of `thread` and `message` ({error})"))?,
+                reaction: ReactionKind::parse(&reaction).map_err(reason_of)?,
+            }),
+            Act::RemoveReaction { thread, reaction } => Self::Board(BoardAction::RemoveReaction(
+                ThreadId::parse(&thread).map_err(reason_of)?,
+                ReactionKind::parse(&reaction).map_err(reason_of)?,
+            )),
+            Act::RecordEngagement { events } => Self::Board(BoardAction::RecordEngagement(engagements(events)?)),
+            Act::Undo { id } => match read_daemon_change_id(&id) {
+                Some(change) => Self::Daemon(DaemonAction::Undo(change)),
+                None => Self::Board(BoardAction::Undo(held_id(&id)?)),
+            },
+            Act::SendAgain { id } => Self::Board(BoardAction::SendAgain(held_id(&id)?)),
+            Act::SetDaemon { state } => Self::Daemon(DaemonAction::Set(daemon_state(&state)?)),
+        })
+    }
+}
+
+impl Action {
+    fn hold(action: HeldAction) -> Self {
+        Self::Board(BoardAction::Hold(action))
+    }
+}
+
+fn daemon_state(state: &str) -> std::result::Result<DaemonPollingState, String> {
+    match state {
+        "polling" => Ok(DaemonPollingState::Polling),
+        "paused" => Ok(DaemonPollingState::Paused),
+        "stopped" => Ok(DaemonPollingState::Stopped),
+        _ => Err(format!("state: give `polling`, `paused`, or `stopped`, not `{state}`")),
+    }
+}
+
+fn verdict(attachment: &str, answer: Value) -> std::result::Result<HeldAction, String> {
+    let attachment_id = AttachmentId::parse(attachment).map_err(reason_of)?;
+    let answer = serde_json::from_value(answer).map_err(|error| format!("answer: {error}"))?;
+    let (verdict, choice, note) = match answer {
+        Answer::Approve { note } => (VerdictKind::Approve, None, note),
+        Answer::Refuse { note } => (VerdictKind::Refuse, None, note),
+        Answer::Ack { note } => (VerdictKind::Ack, None, note),
+        Answer::Choice { choice, note } => (VerdictKind::Choice, Some(choice), note),
+        Answer::Revise { text, note } => {
+            return Ok(HeldAction::Revision { attachment_id, body: text, note: note.unwrap_or_else(String::new) });
+        }
+    };
+    Ok(HeldAction::Verdict { attachment_id, verdict, choice, note: note.unwrap_or_else(String::new) })
+}
+
+fn engagements(events: Value) -> std::result::Result<Vec<Engagement>, String> {
+    let events: Vec<EngagementArgument> = serde_json::from_value(events).map_err(|error| format!("events: {error}"))?;
+    events
+        .iter()
+        .map(|event| {
+            Ok(Engagement {
+                thread: ThreadId::parse(&event.thread).map_err(reason_of)?,
+                kind: EngagementKind::parse(&event.kind).map_err(reason_of)?,
+            })
+        })
+        .collect()
+}
+
+fn held_id(id: &str) -> std::result::Result<u64, String> {
+    id.parse().map_err(|_| format!("`{id}` is not the id of a held answer"))
+}
+
+/// Sends each queued action in turn, answers it, and tells `performed`, so that the reader reads what it changed.
+pub(super) async fn perform_actions<A, C: FromClientHook + Clone>(
+    mut socket: Socket<C>,
+    perform: impl AsyncFn(&C, &A) -> Result<Value>,
+    mut queued: mpsc::UnboundedReceiver<Queued<A>>,
+    performed: Rc<Notify>,
+) {
+    while let Some((action, answer)) = queued.recv().await {
+        let done = socket.call(async |client| perform(&client, &action).await).await.map_err(rejection);
+        // The copy that asked may be gone, which closes the channel. The daemon has the action either way.
+        drop(answer.try_send(done));
+        performed.notify_one();
+    }
+}
+
+/// Returns what the action's function resolves with.
+pub(super) async fn change_board(client: &dc::divining_service::Client, action: &BoardAction) -> Result<Value> {
+    match action {
+        BoardAction::Hold(held) => rpc_hold(client, held).await.map(with_id),
+        BoardAction::Undo(id) => rpc_undo(client, *id).await.map(|()| Value::Null),
+        BoardAction::SendAgain(id) => rpc_send_again(client, *id).await.map(|()| with_id(*id)),
+        BoardAction::RemoveReaction(thread, reaction) => {
+            rpc_remove_reaction(client, thread, *reaction).await.map(|()| Value::Null)
+        }
+        BoardAction::RecordEngagement(engagements) => {
+            record_engagement(client, engagements).await.map(|()| Value::Null)
+        }
+    }
+}
+
+/// Records each engagement at the current time. The daemon knows the board of its thread.
+async fn record_engagement(client: &dc::divining_service::Client, engagements: &[Engagement]) -> Result<()> {
+    let created_at = now_ms() / 1000;
+    let events: Vec<_> = engagements
+        .iter()
+        .map(|Engagement { thread, kind }| NewEngagementEvent {
+            kind: *kind,
+            thread_id: Some(thread.clone()),
+            board_id: None,
+            dwell_ms: 0,
+            metadata_json: "{}".to_owned(),
+            created_at,
+        })
+        .collect();
+    rpc_record_engagement(client, &events).await.map(drop)
+}
+
+/// Returns what the action's function resolves with.
+pub(super) async fn change_daemon(client: &sc::swarm_service::Client, action: &DaemonAction) -> Result<Value> {
+    match action {
+        DaemonAction::Set(state) => {
+            let id = rpc_change_polling(client, *state).await?;
+            Ok(json!({ "id": id.map(daemon_change_id) }))
+        }
+        DaemonAction::Undo(id) => rpc_undo_polling(client, *id).await.map(|()| Value::Null),
+    }
+}
+
+fn with_id(id: u64) -> Value {
+    json!({ "id": id.to_string() })
+}
+
+fn rejection(failure: Failure) -> String {
+    match failure {
+        Failure::Refused(error) => reason(&error),
+        Failure::Unanswered(error) => error,
+    }
+}
+
+fn reason_of(error: egregore_client::Error) -> String {
+    reason(&error.to_string())
+}
+
+fn reason(error: &str) -> String {
+    egregore_contracts::Error::validation_reason(error).to_owned()
+}

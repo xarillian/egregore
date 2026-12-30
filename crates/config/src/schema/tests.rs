@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{REFERENCE_END, REFERENCE_START, explain, generated_files, reference, undocumented_keys};
+use super::{REFERENCE_END, REFERENCE_START, explain, generated_files, keys, names, reference, undocumented_keys};
 use crate::migration::ConfigFile;
 
 const FILES: [ConfigFile; 2] = [ConfigFile::Machine, ConfigFile::Manifest];
@@ -94,7 +94,7 @@ fn explained_keys(file: ConfigFile, dotted: &str) -> Vec<String> {
 fn explain_finds_a_key_under_a_name_the_file_chooses() {
     // Execute
     let path = explain(ConfigFile::Machine, "projects.\"acme/app\".path");
-    let passes = explain(ConfigFile::Manifest, "review.passes");
+    let passes = explain(ConfigFile::Manifest, "review.passes.claude");
     let auto_merge = explain(ConfigFile::Manifest, "review.auto_merge");
     let unknown = explain(ConfigFile::Machine, "review.passes");
 
@@ -102,7 +102,7 @@ fn explain_finds_a_key_under_a_name_the_file_chooses() {
     let [path] = path.as_slice() else { panic!("one projects path, got {path:?}") };
     assert_eq!(path.key, "projects.<name>.path");
     assert_eq!(path.kind, "string");
-    let [passes] = passes.as_slice() else { panic!("one review passes, got {passes:?}") };
+    let [passes] = passes.as_slice() else { panic!("one list of steps, got {passes:?}") };
     assert_eq!(passes.default.as_deref(), Some("[\"/simplify\",\"/code-review medium\"]"));
     assert_eq!(passes.kind, "list of strings");
     let [auto_merge] = auto_merge.as_slice() else { panic!("one auto merge, got {auto_merge:?}") };
@@ -136,4 +136,31 @@ fn explain_lists_every_key_under_a_table() {
     assert!(review.contains(&"review.passes".to_owned()), "{review:?}");
     assert!(review.iter().skip(1).all(|key| key.starts_with("review.")), "{review:?}");
     assert!(partial_segment.is_empty(), "a prefix matches whole segments only: {partial_segment:?}");
+}
+
+#[test]
+fn a_key_with_keys_under_it_as_a_table_or_a_list_is_not_a_leaf() {
+    // Setup
+    let docs = keys(ConfigFile::Machine);
+    let is_leaf = |key: &str| docs.iter().find(|doc| doc.key == key).map(|doc| doc.is_leaf(&docs));
+
+    // Execute
+    let leaves = ["projects", "role_slots", "poll_interval_secs"].map(is_leaf);
+
+    // Assert
+    assert_eq!(leaves, [Some(false), Some(false), Some(true)]);
+}
+
+#[test]
+fn a_wanted_key_names_only_the_settings_at_or_under_it() {
+    // Setup
+    let settings = [r#"projects."acme/app".path"#, r#"projects."acme/other".path"#, "role_slots[0].harness"];
+
+    // Execute
+    let named = |wanted: &str| settings.map(|setting| names(wanted, setting));
+
+    // Assert
+    assert_eq!(named(r#"projects."acme/app""#), [true, false, false]);
+    assert_eq!(named("projects.<name>.path"), [true, true, false]);
+    assert_eq!(named("role_slots.harness"), [false, false, true]);
 }

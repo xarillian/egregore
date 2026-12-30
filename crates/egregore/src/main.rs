@@ -21,12 +21,25 @@ mod interface;
 mod issue_command;
 mod issue_desk;
 mod live_machine;
+#[cfg(test)]
+mod logged_lines;
+mod memory_limit;
+mod memory_stops;
+mod needed_secrets;
 mod operator_bridge;
 mod persistent_runner;
 mod projects;
+mod repeated_failure;
+mod rounds;
 mod rpc;
+mod snag_desk;
+mod snag_filing;
+mod usage_desk;
+mod usage_viewer;
+mod usage_watcher;
 mod window;
 mod wiring;
+mod work_viewer;
 
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
 
@@ -59,7 +72,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Manage the factory daemon (run, pause).
+    /// Manage the factory daemon (run, pause, stop, resume, quit).
     Daemon {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
@@ -131,6 +144,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::prompt::PromptAction,
     },
+    /// Print the pull request, snag, or comment signature template in use (show).
+    Template {
+        #[command(subcommand)]
+        action: commands::template::TemplateAction,
+    },
     /// Git credential helper for GitHub App installation tokens.
     #[command(hide = true)]
     Token(commands::token::TokenArgs),
@@ -179,6 +197,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Update => commands::update::handle_update(),
         Commands::Hook { action } => commands::hook::handle_hook(action),
         Commands::Prompt { action } => commands::prompt::handle_prompt(&action),
+        Commands::Template { action } => commands::template::handle_template(action),
         Commands::Token(args) => commands::token::handle_token(&args),
     }
 }
@@ -200,13 +219,16 @@ mod tests {
     }
 
     #[test]
-    fn daemon_run_and_pause_parse() {
+    fn daemon_state_commands_parse() {
         // Setup
         let cases: &[&[&str]] = &[
             &["egregore", "daemon", "run"],
             &["egregore", "daemon", "run", "--once"],
             &["egregore", "daemon", "run", "--paused"],
             &["egregore", "daemon", "pause"],
+            &["egregore", "daemon", "stop"],
+            &["egregore", "daemon", "resume", "t3"],
+            &["egregore", "daemon", "quit"],
         ];
 
         // Execute / Assert
@@ -242,6 +264,7 @@ mod tests {
             &["egregore", "hook", "pi", "stop"],
             &["egregore", "hook", "claude", "guard", "{}", "--file", "src/lib.rs"],
             &["egregore", "prompt", "show", "nudge"],
+            &["egregore", "template", "show", "pull-request", "--repo-path", "."],
             &["egregore", "archon", "list"],
             &["egregore", "archon", "status", "herald"],
             &[
@@ -306,9 +329,6 @@ mod tests {
             &["egregore", "divine", "record", "--question", "Which?", "--answer", "A"],
             &["egregore", "divine", "search", "ship"],
             &["egregore", "divine", "migrate", "--from", "/tmp/old.db", "--db", "/tmp/new.db"],
-            &["egregore", "divine", "proposals", "list", "--pending", "--format", "json"],
-            &["egregore", "divine", "proposals", "approve", "wp-1"],
-            &["egregore", "divine", "proposals", "reject", "wp-1"],
         ];
 
         // Execute / Assert

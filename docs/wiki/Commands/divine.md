@@ -18,10 +18,9 @@ tags: [egregore/commands]
 | `egregore divine show <id> [--format text\|json]` | Everyone | Shows a thread with its attachments, verdicts, and replies, or a question with its answer. |
 | `egregore divine search <query> [--limit <n>] [--format text\|json]` | Everyone | Searches threads with `egregore-fulltext` web-search syntax. `--limit` defaults to 25, and `0` returns every match. |
 | `egregore divine tag <thread-id> [<tag>...]` | The thread's author | Replaces the tags on a thread. Giving no tags clears them. The board's `approval` tag stays. |
-| `egregore divine verdict <attachment-id> --verdict approve\|refuse\|revise\|choice\|ack [--choice <opt>] [--note <text>]` | Operator, aeon | Records a typed verdict on an attachment. |
+| `egregore divine verdict <attachment-id> --verdict approve\|refuse\|revise\|choice\|ack [--choice <opt>] [--note <text>]` | Operator, aeon | Records a typed verdict on an attachment. Only the operator resolves a `file_request` or a `spec_draft`. |
 | `egregore divine record --question <text> --answer <text> [--context <text>] [--parent-ref <ref>]` | Aeon, operator | Records an outcome settled in conversation as a resolved `note` thread. |
 | `egregore divine migrate [--from <path>] [--db <path>]` | Operator | Copies `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews` from older databases into the `divining` tables. |
-| `egregore divine proposals list [--pending]`, `approve <id>`, `reject <id>` | Operator | Lists `RankWeights` proposals that the daemon learned from the operator's attention, and activates or rejects one. |
 
 ## Who may do what
 
@@ -39,7 +38,7 @@ Every subcommand except `migrate` selects its transport in this order:
 
 ## Questions
 
-A servitor asks when it cannot meet an acceptance criterion or a `Decided` item as written, or when two readings of the issue would build different things. It makes implementation, tooling, and verification choices itself, and documents the non-obvious ones in the pull request description. It lists any changed criterion under `## Divergences`.
+A servitor asks when it cannot meet an acceptance criterion or a `Decided` item as written, or when two readings of the issue would build different things. It makes implementation, tooling, and verification choices itself, and documents the non-obvious ones in the pull request description. It lists any changed criterion there too, under the heading that the [[Templates#Pull request template|pull request template]] has for departures.
 
 1. The servitor runs `egregore divine ask` and ends its turn. Its run reads `blocked` in [[state]], and the [[Stall watch]] leaves it alone.
 2. The daemon types the question into the aeon's session. It repeats the question each time the `stall_minutes` of the servitor's harness pass without an answer.

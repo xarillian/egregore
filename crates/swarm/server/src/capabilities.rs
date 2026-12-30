@@ -7,19 +7,21 @@ use capnp::capability::Rc;
 use egregore_contracts::SwarmRuntimeState as _;
 use egregore_contracts::error::Result;
 use egregore_contracts::swarm_capnp as sc;
+use egregore_contracts::wire::list_len;
 use egregore_contracts::{AgentCounts, LogRecord, RepoId};
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
-use egregore_swarm_core::{SwarmCapability, SwarmGrants};
+use egregore_swarm_core::wire::{
+    from_capnp_closure, from_capnp_polling, read_mailbox_item_request, to_capnp_enqueue_outcome, to_capnp_polling,
+    write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary, write_cooldown,
+    write_held_message, write_log_record, write_polling_undo, write_terminal,
+};
+use egregore_swarm_core::{MuteAction, SwarmCapability, SwarmGrants, WakeSource};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::handle::SwarmHandle;
-use crate::persistent::{ArchonSwarmBackend, MuteAction};
-use crate::wire::{
-    from_capnp_closure, from_capnp_polling, list_len, read_mailbox_item_request, to_capnp_enqueue_outcome,
-    to_capnp_polling, write_activity_mark, write_agent_counts, write_archon_alarm, write_archon_summary,
-    write_cooldown, write_held_message, write_log_record, write_terminal,
-};
+use crate::persistent::ArchonSwarmBackend;
+use crate::polling;
 
 /// Identity and attenuated capability grant bound to a per-agent `swarm` socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,11 +142,14 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         let polling = self.handle.state.polling_state()?;
         let list = Arc::clone(&self.handle.list_terminals);
         let terminals = off_thread(move || list()).await?;
-        let counts = AgentCounts::from_terminals(&terminals);
+        let requests = Arc::clone(&self.handle.stop_requests);
+        let requests = off_thread(move || requests()).await?;
+        let counts = AgentCounts::from_terminals(&terminals, &requests);
         let now = (self.handle.now_epoch_secs)();
         let cooldowns = self.handle.state.cooldowns(now)?;
         let no_agents_until = (self.handle.launch_stop)(now)?;
         let aeon_limit_until = self.handle.state.aeon_limit(&counts.aeon, now)?;
+        let memory_limit_since = self.handle.state.memory_limit_since()?;
         let mut snap = results.get().init_snapshot();
         snap.set_polling(to_capnp_polling(polling));
         write_agent_counts(snap.reborrow().init_agents(), &counts);
@@ -163,6 +168,10 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         if let Some(until) = aeon_limit_until {
             snap.set_has_aeon_limit_until(true);
             snap.set_aeon_limit_until(until);
+        }
+        if let Some(since) = memory_limit_since {
+            snap.set_has_memory_limit_since(true);
+            snap.set_memory_limit_since(since);
         }
         snap.set_now_epoch_secs(now);
         Ok(())
@@ -309,10 +318,63 @@ impl sc::daemon_control::Server for DaemonControlServer {
         let state = from_capnp_polling(p.get_state()?);
         let updated_at = p.get_updated_at();
         self.handle.state.set_polling_state(state)?;
-        if let Some(hook) = &self.handle.on_polling_change {
-            hook(state, updated_at)?;
+        self.handle.report_polling(state, updated_at)?;
+        Ok(())
+    }
+
+    async fn change_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::ChangePollingParams,
+        mut results: sc::daemon_control::ChangePollingResults,
+    ) -> capnp::Result<()> {
+        let state = from_capnp_polling(params.get()?.get_state()?);
+        if let Some(id) = polling::change(&self.handle, state)? {
+            results.get().set_changed(true);
+            results.get().set_id(id);
         }
         Ok(())
+    }
+
+    async fn undo_polling(
+        self: Rc<Self>,
+        params: sc::daemon_control::UndoPollingParams,
+        _results: sc::daemon_control::UndoPollingResults,
+    ) -> capnp::Result<()> {
+        let id = params.get()?.get_id();
+        if let Some(asked_since) = polling::undo(&self.handle, id)? {
+            polling::start_resuming(self.handle.clone(), asked_since);
+        }
+        Ok(())
+    }
+
+    async fn polling_undo(
+        self: Rc<Self>,
+        _params: sc::daemon_control::PollingUndoParams,
+        mut results: sc::daemon_control::PollingUndoResults,
+    ) -> capnp::Result<()> {
+        let (state, undo) = self.handle.state.polling_undo()?;
+        let mut out = results.get();
+        out.set_state(to_capnp_polling(state));
+        if let Some(undo) = undo {
+            out.set_found(true);
+            write_polling_undo(out.init_undo(), &undo);
+        }
+        Ok(())
+    }
+
+    async fn resume_agent(
+        self: Rc<Self>,
+        params: sc::daemon_control::ResumeAgentParams,
+        _results: sc::daemon_control::ResumeAgentResults,
+    ) -> capnp::Result<()> {
+        let agent = params.get()?.get_agent()?.to_string()?;
+        let hook = self
+            .handle
+            .resume_agent
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("swarm resume control is not enabled".to_owned()))?;
+        let hook = Arc::clone(hook);
+        off_thread(move || hook(&agent)).await
     }
 
     async fn request_shutdown(
@@ -560,7 +622,11 @@ impl sc::archon_control::Server for ArchonControlServer {
         let backend = self.backend()?;
         let agent = p.get_agent()?.to_string()?;
         let reason = p.get_reason()?.to_string()?;
-        off_thread(move || backend.trigger_wake(&agent, &reason)).await
+        let source = match &self.identity {
+            Some(identity) if identity.name != agent => WakeSource::OtherAgent,
+            Some(_) | None => WakeSource::Exempt,
+        };
+        off_thread(move || backend.trigger_wake(&agent, &reason, source)).await
     }
 
     async fn prepare_attach(

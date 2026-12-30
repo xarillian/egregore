@@ -240,17 +240,18 @@ fn count_mutants(runner: &dyn Runner, workspace: Workspace, diff: &DiffFile) -> 
 }
 
 fn run_options(workspace: Workspace, machine: Machine) -> Invocation {
-    workspace.cargo_mutants().args(build_options(machine)).arg("--cargo-arg=--locked")
+    workspace.cargo_mutants().args(build_options(workspace, machine)).arg("--cargo-arg=--locked")
 }
 
 /// Returns the `cargo-mutants` arguments that choose where mutants build.
-const fn build_options(machine: Machine) -> &'static [&'static str] {
-    match machine {
+const fn build_options(workspace: Workspace, machine: Machine) -> &'static [&'static str] {
+    match (workspace, machine) {
         // Copies keep mutants out of the checkout that someone works in.
-        Machine::Shared => &["--jobs", "2"],
-        // A copy would leave behind the dependencies that the workflow restored to `target/`. `--in-place` excludes
-        // `--jobs`.
-        Machine::CiRunner => &["--in-place"],
+        (Workspace::Egregore, Machine::Shared) => &["--jobs", "2"],
+        // A copy would leave behind the dependencies that the workflow restored to `target/`. Also, cargo-mutants
+        // rewrites outward `path`s in a copy only under `[dependencies]`, `[replace]`, and `[patch]`, so a copy of
+        // `ui/` cannot find its `[target]` path dependencies. `--in-place` excludes `--jobs`.
+        (Workspace::Ui, _) | (_, Machine::CiRunner) => &["--in-place"],
     }
 }
 

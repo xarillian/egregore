@@ -2,7 +2,15 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{Error, Result};
+
+/// Prefix naming a numbered issue in its branch and worktree slug, as in `issue-12`.
+pub const ISSUE_SLUG_PREFIX: &str = "issue-";
+
+/// Prefix of the branch the daemon opens for an issue whose tracker suggests none, as in `egregore/issue-12`.
+pub const ISSUE_BRANCH_PREFIX: &str = "egregore/";
 
 /// Validated `owner/repo` identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -29,6 +37,12 @@ impl RepoId {
             return Err(Error::Validation(format!("invalid repository slug `{slug}`")));
         }
         Ok(Self { owner: owner.to_owned(), name: name.to_owned() })
+    }
+
+    /// Returns the slug as one folder name, such as `owner__repo`.
+    #[must_use]
+    pub fn folder_name(&self) -> String {
+        self.to_string().replace('/', "__")
     }
 
     /// Parses the repository slug out of a git remote URL such as `https://host/owner/repo.git` or
@@ -68,7 +82,8 @@ fn validate_opaque_id(raw: &str, kind: &str) -> Result<String> {
 macro_rules! opaque_id {
     ($(#[$doc:meta])* $name:ident, $label:expr) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
 
         impl $name {
@@ -91,6 +106,20 @@ macro_rules! opaque_id {
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(&self.0)
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = Error;
+
+            fn try_from(raw: String) -> Result<Self> {
+                Self::parse(&raw)
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(id: $name) -> Self {
+                id.0
             }
         }
     };
@@ -172,6 +201,18 @@ impl fmt::Display for Cursor {
 #[cfg(test)]
 mod tests {
     use super::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
+
+    #[test]
+    fn a_nested_slug_gives_one_folder_name() {
+        // Setup
+        let nested = RepoId::parse("acme/platform/payments").expect("slug");
+
+        // Execute
+        let folder = nested.folder_name();
+
+        // Assert
+        assert_eq!(folder, "acme__platform__payments");
+    }
 
     #[test]
     fn repo_id_parses_valid_slug_and_rejects_malformed_ones() {

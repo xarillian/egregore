@@ -24,7 +24,7 @@ use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::PickupFilter;
 
 use egregore_factory_rules::ports::{
-    CiFailure, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, StatusVerdict,
+    CiFailure, CommentKind, ForgeComment, HeadCi, HeadGuarded, IssueId, RepoId, RunOutcome, StatusSource, StatusVerdict,
 };
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
@@ -97,11 +97,11 @@ impl GitLabAdapter {
 
     /// Returns the queries that list the open issues at `stage`: claimed issues skip the pickup filter.
     fn listing_queries(&self, stage: Stage, label: EgregoreLabel) -> Vec<String> {
-        if stage.is_claimed() {
-            vec![label_query(label.name())]
-        } else {
-            pickup::unclaimed_queries(&self.pickup, Some(&self.maintainer), label.name(), &self.labels)
-        }
+        if stage.is_claimed() { vec![label_query(label.name())] } else { self.passing_queries(Some(label.name())) }
+    }
+
+    fn passing_queries(&self, stage_label: Option<&str>) -> Vec<String> {
+        pickup::passing_queries(&self.pickup, Some(&self.maintainer), stage_label, &self.labels)
     }
 
     fn encoded_project(&self) -> String {
@@ -257,35 +257,59 @@ impl GitLabAdapter {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/pipelines?sha={sha}&per_page=20");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        let has_newer_run = pipelines.iter().any(|p| matches!(p.status.as_str(), "running" | "pending" | "created"));
-        let Some(latest) =
-            pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
-        else {
+        let mut newest_first = pipelines.into_iter();
+        let mut has_newer_run = false;
+        // Pass over an active pipeline older than the ended one: a pending `Lints` status keeps its pipeline active after
+        // the maintainer's approval starts a new one.
+        let latest = newest_first.find(|pipeline| {
+            has_newer_run |= pipeline.is_active();
+            pipeline.has_ended()
+        });
+        let Some(latest) = latest else {
             return Ok(HeadCi::Unfinished);
         };
-        match latest.status.as_str() {
-            "success" => Ok(HeadCi::Passed),
-            "failed" | "canceled" => {
-                let ts = latest.updated_at.as_deref().unwrap_or(&latest.created_at);
-                let failed_at_epoch_secs =
-                    crate::http::forge_epoch_secs(&format_args!("pipeline {}", latest.web_url), ts)?;
-                Ok(HeadCi::Failed(CiFailure {
-                    workflow_name: "CI".to_owned(),
-                    run_url: latest.web_url,
-                    run_id: None,
-                    failed_at_epoch_secs,
-                    has_newer_run,
-                }))
-            }
-            other => Ok(HeadCi::Other(other.to_owned())),
+        let jobs = if latest.outcome().is_some() { self.pipeline_jobs(sha, latest.id)? } else { Vec::new() };
+        if latest.outcome_without_hold(&jobs) != Some(RunOutcome::Passed) {
+            let failed_at_epoch_secs = latest.finished_at_epoch_secs()?;
+            return Ok(HeadCi::Failed(CiFailure {
+                workflow_name: "CI".to_owned(),
+                run_url: latest.web_url,
+                run_id: None,
+                failed_at_epoch_secs,
+                has_newer_run,
+            }));
         }
+        if has_newer_run {
+            return Ok(HeadCi::Unfinished);
+        }
+        // GitLab passes a pipeline whose cancelled job has `allow_failure`.
+        if jobs.iter().any(|job| job.status == "canceled") {
+            return Ok(HeadCi::Other("cancelled".to_owned()));
+        }
+        Ok(HeadCi::Passed)
+    }
+
+    /// Returns whether `pipeline` on commit `sha` passed or failed, and `None` when it ended another way or still runs.
+    /// A pipeline that only a `Review triage` hold failed counts as passed.
+    fn pipeline_outcome(&self, sha: &str, pipeline: &GitLabPipeline) -> Result<Option<RunOutcome>> {
+        let failed = pipeline.outcome() == Some(RunOutcome::Failed);
+        let jobs = if failed { self.pipeline_jobs(sha, pipeline.id)? } else { Vec::new() };
+        Ok(pipeline.outcome_without_hold(&jobs))
+    }
+
+    /// Lists the newest attempt of each job of pipeline `id` on commit `sha`, and the statuses posted on the pipeline.
+    fn pipeline_jobs(&self, sha: &str, id: u64) -> Result<Vec<GitLabCommitStatus>> {
+        self.rest_pages(&format!(
+            "/projects/{}/repository/commits/{sha}/statuses?pipeline_id={id}",
+            self.encoded_project()
+        ))
     }
 
     fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {
         Ok(self.latest_status(sha, REVIEW_TRIAGE)?.map(|status| StatusVerdict {
             state: status.status,
             description: status.description.unwrap_or_default(),
-            creator: None,
+            source: StatusSource::Forge(None),
         }))
     }
 
@@ -302,7 +326,7 @@ impl GitLabAdapter {
     }
 
     /// Returns whether a resolvable thread on merge request `iid` is unresolved.
-    fn has_unresolved_threads(&self, iid: u64) -> Result<bool> {
+    fn reads_unresolved_threads(&self, iid: u64) -> Result<bool> {
         let path = format!("/projects/{}/merge_requests/{iid}/discussions", self.encoded_project());
         let threads: Vec<GitLabThread> = self.rest_pages(&path)?;
         Ok(threads.iter().flat_map(|thread| &thread.notes).any(|note| note.resolvable && note.resolved != Some(true)))

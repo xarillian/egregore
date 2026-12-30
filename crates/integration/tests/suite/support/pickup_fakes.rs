@@ -1,14 +1,13 @@
 //! Tracker fakes that apply a pickup filter the way each service reads it, over one shared set of issues, so a query
 //! the adapter builds wrongly lists the wrong issues.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_rules::config::ProjectConfig;
 use egregore_factory_rules::error;
-use egregore_factory_rules::ports::{RepoId, SleepInhibitor};
+use egregore_factory_rules::ports::{KeepAwake, RepoId, SleepInhibitor};
 use egregore_factory_workflows::daemon::OwnedProject;
 use serde_json::{Value, json};
 
@@ -93,7 +92,7 @@ pub(crate) fn rest_of_github(req: &RecordedRequest) -> (u16, String) {
     }
     let variables = serde_json::from_str::<Value>(&req.body).map(|b| b["variables"].clone());
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-06T00:00:00Z" }] })
                 .to_string(),
@@ -127,15 +126,32 @@ where
     F: Fn(&RecordedRequest) -> (u16, String) + Send + Sync + 'static,
 {
     let issues = Arc::new(issues);
-    move |req| {
-        let Some(search) = graphql_variables(req)["search"].as_str().map(str::to_owned) else {
-            return rest(req);
-        };
-        match github_search(&issues, &search) {
-            Ok(nodes) => (200, json!({ "data": { "search": { "nodes": nodes } } }).to_string()),
-            Err(unknown) => (400, json!({ "message": unknown }).to_string()),
-        }
+    move |req| github_search_reply(&issues, req).unwrap_or_else(|| rest(req))
+}
+
+/// Issues on one page of a search that follows a cursor, so that a test needs few issues to fill two.
+const SEARCH_PAGE: usize = 2;
+
+/// Returns whether `req` asks GitHub which issues pass the filter, whatever their stage.
+pub(crate) fn is_filter_query(req: &RecordedRequest) -> bool {
+    graphql_variables(req)["search"].is_string() && req.body.contains("pageInfo")
+}
+
+/// Answers `req` when it is an issue search, a search that follows a cursor one page at a time.
+pub(crate) fn github_search_reply(issues: &[FakeIssue], req: &RecordedRequest) -> Option<(u16, String)> {
+    let variables = graphql_variables(req);
+    let nodes = match github_search(issues, variables["search"].as_str()?) {
+        Ok(nodes) => nodes,
+        Err(unknown) => return Some((400, json!({ "message": unknown }).to_string())),
+    };
+    if !is_filter_query(req) {
+        return Some((200, json!({ "data": { "search": { "nodes": nodes } } }).to_string()));
     }
+    let start = variables["after"].as_str().and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
+    let end = start + SEARCH_PAGE;
+    let page: Vec<&Value> = nodes.iter().skip(start).take(SEARCH_PAGE).collect();
+    let page_info = json!({ "hasNextPage": end < nodes.len(), "endCursor": end.to_string() });
+    Some((200, json!({ "data": { "search": { "pageInfo": page_info, "nodes": page } } }).to_string()))
 }
 
 fn github_search(issues: &[FakeIssue], search: &str) -> Result<Vec<Value>, String> {
@@ -222,11 +238,16 @@ pub(crate) fn gitlab(issues: Vec<FakeIssue>) -> std::io::Result<MockServer> {
             let related = req.path.ends_with("/links") || req.path.contains("/resource_label_events");
             return if related { (200, "[]".to_owned()) } else { (404, "{}".to_owned()) };
         };
-        match gitlab_listing(&issues, query) {
-            Ok(found) => (200, Value::Array(found).to_string()),
-            Err(unknown) => (400, json!({ "message": unknown }).to_string()),
-        }
+        gitlab_listing_reply(&issues, query)
     })
+}
+
+/// Answers an issue listing with the issues that the parameters in `query` select.
+pub(crate) fn gitlab_listing_reply(issues: &[FakeIssue], query: &str) -> (u16, String) {
+    match gitlab_listing(issues, query) {
+        Ok(found) => (200, Value::Array(found).to_string()),
+        Err(unknown) => (400, json!({ "message": unknown }).to_string()),
+    }
 }
 
 fn gitlab_labels(issue: &FakeIssue) -> Vec<&str> {
@@ -235,13 +256,15 @@ fn gitlab_labels(issue: &FakeIssue) -> Vec<&str> {
 }
 
 fn gitlab_listing(issues: &[FakeIssue], query: &str) -> Result<Vec<Value>, String> {
-    let params: BTreeMap<String, String> = query
+    let params: Vec<(String, String)> = query
         .split('&')
         .map(|pair| pair.split_once('=').map(|(k, v)| (k.to_owned(), percent_decode(v))).ok_or(pair.to_owned()))
         .collect::<Result<_, _>>()?;
+    // GitLab lists the issues with any of the repeated `iids[]`.
+    let (iids, params): (Vec<_>, Vec<_>) = params.into_iter().partition(|(key, _)| key == "iids[]");
     let mut found = Vec::new();
     for issue in issues {
-        let mut keep = true;
+        let mut keep = iids.is_empty() || iids.iter().any(|(_, iid)| *iid == issue.number.to_string());
         for (key, value) in &params {
             keep &= gitlab_parameter(issue, key, value)?;
         }
@@ -360,7 +383,9 @@ fn linear_matches(issue: &FakeIssue, filter: &Value) -> Result<bool, String> {
             "and" => every(clause, |part| linear_matches(issue, part))?,
             "or" => any(clause, |part| linear_matches(issue, part))?,
             "team" => clause == &json!({ "key": { "eq": "OPS" } }),
+            "state" if clause["type"]["nin"] == json!(["completed", "canceled"]) => true,
             "state" => name_in(&clause["name"]["in"], linear_state(issue)),
+            "number" => clause["in"].as_array().is_some_and(|numbers| numbers.contains(&json!(issue.number))),
             "assignee" => user_clause(issue.assignee, clause)?,
             "creator" => user_clause(Some(issue.creator), clause)?,
             "labels" => labels_clause(&issue.labels, clause)?,
@@ -471,7 +496,7 @@ pub(crate) fn connect(
 pub(crate) struct NoInhibitor;
 
 impl SleepInhibitor for NoInhibitor {
-    fn acquire(&mut self, _: &str) -> error::Result<()> {
+    fn acquire(&mut self, _: KeepAwake, _: &str) -> error::Result<()> {
         Ok(())
     }
     fn release(&mut self) -> error::Result<()> {

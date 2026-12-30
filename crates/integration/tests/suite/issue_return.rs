@@ -165,6 +165,8 @@ impl Factory {
             board: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
+            review: None,
+            machine_templates: None,
         };
         let summary =
             run_pass(&config, &projects, &deps, 14, NOW, &PassContext { reconcilers, ..PassContext::default() })?;
@@ -244,7 +246,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
         "comments": { "nodes": [] }
     });
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-06T00:00:00Z" }] })
                 .to_string(),
@@ -253,6 +255,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             let closed = (scene.pull_request == Listing::ClosedUnmerged).then(|| {
                 serde_json::json!({
                     "number": 74,
+                    "title": "Add the flag",
                     "head": { "ref": "feature/flag" },
                     "base": { "ref": "main" },
                     "labels": [],
@@ -286,6 +289,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
                     "title": "Add the flag",
                     "body": "Adds the flag.\n\nCloses #53",
                     "headRefOid": "sha-74",
+                    "isCrossRepository": false,
                     "headRefName": "feature/flag",
                     "baseRefName": "main",
                     "labels": { "nodes": [] },
@@ -311,7 +315,7 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
     match (req.method.as_str(), path) {
         ("GET", p) if p.starts_with("/pipelines?") => (
             200,
-            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }]).to_string(),
+            serde_json::json!([{ "id": 1, "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }]).to_string(),
         ),
         ("GET", p) if p.starts_with("/issues?state=opened&labels=") => {
             let carries = scene.labels.iter().any(|name| p.contains(&name.replace(':', "%3A")));
@@ -334,6 +338,8 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
                     "title": "Add the flag",
                     "sha": "sha-74",
                     "source_branch": "feature/flag",
+                    "source_project_id": 1,
+                    "target_project_id": 1,
                     "target_branch": "main",
                     "labels": [],
                     "description": "Adds the flag.\n\nCloses #53"
@@ -345,8 +351,11 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             let closed = (scene.pull_request == Listing::ClosedUnmerged).then(|| {
                 serde_json::json!({
                     "iid": 74,
+                    "title": "Add the flag",
                     "state": "closed",
                     "source_branch": "feature/flag",
+                    "source_project_id": 1,
+                    "target_project_id": 1,
                     "target_branch": "main",
                     "labels": [],
                     "merged_at": null,

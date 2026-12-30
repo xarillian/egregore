@@ -2,9 +2,12 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use egregore_config::DaemonConfig;
 use egregore_config::sandbox::SandboxConfig;
+use egregore_config::share::CpuShare;
 
-use super::{AgentRoom, Sandbox, SandboxHost, paths_after};
+use super::{AgentRoom, Sandbox, SandboxHost, paths_after, with_linked_files};
+use crate::agent_slice::Shares;
 
 fn scratch(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("egregore-sandbox-{label}-{}", std::process::id()));
@@ -22,6 +25,7 @@ fn host(home: &Path) -> SandboxHost {
     SandboxHost {
         bwrap: Some(PathBuf::from("/usr/bin/bwrap")),
         systemd_run: None,
+        slice_shares: Shares::default(),
         home: home.to_path_buf(),
         runtime_dir: Some(PathBuf::from("/run/user/1000")),
         state_dir: home.join(".local/state/egregore"),
@@ -38,6 +42,19 @@ fn host(home: &Path) -> SandboxHost {
 fn mount(args: &[String], flag: &str, path: &Path) -> Option<usize> {
     let path = path.display().to_string();
     args.windows(3).position(|w| w[0] == flag && w[1] == path && w[2] == path)
+}
+
+#[test]
+fn a_reloaded_config_gives_the_host_its_shares_for_all_agents() {
+    // Setup
+    let config = DaemonConfig::parse("cpu_share = 0.25").expect("config");
+
+    // Execute
+    let reloaded = host(Path::new("/home/me")).with_machine_shares(&config);
+
+    // Assert
+    let cpu = CpuShare::new(0.25).expect("a share");
+    assert_eq!(reloaded.slice_shares, Shares { cpu: Some(cpu), memory: Some(config.memory_share) });
 }
 
 #[test]
@@ -170,4 +187,50 @@ fn resolve_memory_dir_prefers_db_parent_then_xdg_state_then_home_default() {
     assert_eq!(from_bare_db, PathBuf::from("/xdg/state/oneironautics"));
     assert_eq!(from_empty_xdg, PathBuf::from("/home/tester/.local/state/oneironautics"));
     assert!(!live.as_os_str().is_empty());
+}
+
+#[test]
+fn a_servitor_reads_the_handed_over_defaults_from_the_mounted_environments() {
+    // Setup
+    let dir = scratch("defaults");
+    let sandbox = Sandbox::new(host(&dir));
+    let room = AgentRoom { worktree: &dir, checkout: &dir, cargo_target: None, board_socket: None };
+
+    // Execute
+    let args = sandbox.wrap(&room).expect("args");
+
+    // Assert
+    let environments = sandbox.host().state_dir.join("environments");
+    let handed_over = environments.join("manifest_defaults.toml").display().to_string();
+    assert!(args.windows(3).any(|w| w == ["--setenv", "EGREGORE_MANIFEST_DEFAULTS", handed_over.as_str()]));
+    assert!(mount(&args, "--ro-bind-try", &environments).is_some());
+}
+
+#[test]
+fn the_machines_templates_and_the_files_they_link_to_are_mounted_read_only_without_the_directory_of_secrets() {
+    // Setup
+    let dir = scratch("templates");
+    let config = dir.join("home/.config/egregore");
+    let linked = dir.join("dotfiles/snag.md");
+    write(&config.join("secrets.env"), "GH_TOKEN=x");
+    write(&config.join("templates/pull-request.md"), "# Why");
+    write(&linked, "{{summary}}");
+    symlink(&linked, config.join("templates/snag.md")).expect("link");
+    let first_hop = dir.join("dotfiles/signature.md");
+    symlink(&linked, &first_hop).expect("link to a link");
+    symlink(&first_hop, config.join("templates/comment-signature.md")).expect("link");
+    let read_only = with_linked_files(config.join("templates"));
+    let sandbox = Sandbox::new(SandboxHost { read_only, ..host(&dir.join("home")) });
+    let room = AgentRoom { worktree: &dir, checkout: &dir, cargo_target: None, board_socket: None };
+
+    // Execute
+    let args = sandbox.wrap(&room).expect("args");
+
+    // Assert
+    assert!(mount(&args, "--ro-bind-try", &config.join("templates")).is_some(), "{args:?}");
+    assert!(mount(&args, "--ro-bind-try", &linked).is_some(), "{args:?}");
+    assert!(mount(&args, "--ro-bind-try", &first_hop).is_some(), "{args:?}");
+    let secrets = [config.clone(), config.join("secrets.env")].map(|path| path.display().to_string());
+    assert!(!args.iter().any(|arg| secrets.contains(arg)), "{args:?}");
+    drop(fs::remove_dir_all(&dir));
 }

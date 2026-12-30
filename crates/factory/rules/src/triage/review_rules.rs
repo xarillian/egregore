@@ -4,10 +4,14 @@ pub use egregore_contracts::git::{HoldReason, parse_rule_command_output};
 
 use crate::attribution::attribution_lines;
 use crate::config::{TrackerConfig, TrackerKind};
-use crate::ports::{CommitMessage, ISSUE_SLUG_PREFIX, IssueEvent, IssueId, PrReview};
+use crate::model_attribution::ModelAttribution;
+use crate::ports::{CommitMessage, ISSUE_SLUG_PREFIX, IssueEvent, IssueId, PrReview, PullRequest, PullRequestOrigin};
 
 /// Name of the review triage commit status and GitHub workflow.
 pub const REVIEW_TRIAGE: &str = "Review triage";
+
+/// Name of the workflow that runs review triage and the lints. Its runs judge a pull request rather than build it.
+pub const TRIAGE_WORKFLOW_NAME: &str = "Egregore";
 
 /// Maintainer sign-off that passes review triage immediately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,14 +172,54 @@ pub fn model_attribution_hold(commits: &[CommitMessage], description: &str) -> O
     (!findings.is_empty()).then(|| HoldReason { reason: "carries model attribution".to_owned(), findings })
 }
 
+/// Returns the model attribution the marker in `pr`'s body allows. A fork's marker allows nothing, since anyone can
+/// type it into the description of their own pull request.
+#[must_use]
+pub fn marked_attribution(pr: &PullRequest) -> ModelAttribution {
+    match pr.origin {
+        PullRequestOrigin::SameRepository => ModelAttribution::in_body(&pr.body),
+        PullRequestOrigin::Fork => ModelAttribution::Refused,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off, model_attribution_hold,
-        parse_rule_command_output,
+        HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off, marked_attribution,
+        model_attribution_hold, parse_rule_command_output,
     };
     use crate::config::{TrackerConfig, TrackerKind};
-    use crate::ports::{CommitMessage, IssueEvent, IssueId, PrReview};
+    use crate::model_attribution::ModelAttribution;
+    use crate::ports::{CommitMessage, IssueEvent, IssueId, PrReview, PullRequest, PullRequestOrigin};
+
+    fn marked(origin: PullRequestOrigin) -> PullRequest {
+        PullRequest {
+            node_id: String::new(),
+            number: 1,
+            title: String::new(),
+            body: ModelAttribution::Allowed.mark_body("Closes #53"),
+            head_sha: String::new(),
+            head_ref: String::new(),
+            base_ref: String::new(),
+            base_sha: String::new(),
+            author: String::new(),
+            origin,
+            labels: Vec::new(),
+            auto_merge_enabled: false,
+        }
+    }
+
+    #[test]
+    fn a_marker_allows_attribution_only_on_a_pull_request_from_the_same_repository() {
+        // Setup
+        let pull_requests = [PullRequestOrigin::SameRepository, PullRequestOrigin::Fork].map(marked);
+
+        // Execute
+        let allowed = pull_requests.each_ref().map(marked_attribution);
+
+        // Assert
+        assert_eq!(allowed, [ModelAttribution::Allowed, ModelAttribution::Refused]);
+    }
 
     fn commit(sha: &str, message: &str) -> CommitMessage {
         CommitMessage { sha: sha.to_owned(), message: message.to_owned() }

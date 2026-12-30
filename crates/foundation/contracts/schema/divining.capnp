@@ -61,12 +61,6 @@ enum EngagementKind {
   threadSnoozed @7;
 }
 
-enum ProposalStatus {
-  pending @0;
-  approved @1;
-  rejected @2;
-}
-
 struct Board {
   id @0 :Common.BoardId;
   slug @1 :Text;
@@ -138,6 +132,8 @@ struct RankedThread {
   score @1 :Float64;
   reasons @2 :List(Text);
   readAt @3 :UInt64; # 0 when the operator never read the thread
+  pinned @4 :Bool;
+  dismissedAt @5 :UInt64; # 0 when no dismissal stands
 }
 
 struct EngagementEvent {
@@ -157,35 +153,6 @@ struct NewEngagementEvent {
   dwellMs @3 :UInt64;
   metadataJson @4 :Text;
   createdAt @5 :UInt64;
-}
-
-struct RankWeights {
-  urgencyBlocking @0 :Float64;
-  urgencyUrgent @1 :Float64;
-  unresolvedAttachment @2 :Float64;
-  authorAffinity @3 :Float64;
-  boardAffinity @4 :Float64;
-  replyVelocity @5 :Float64;
-  unresolvedMention @6 :Float64;
-  recencyWeight @7 :Float64;
-  recencyHalfLifeSecs @8 :Float64;
-  openBoost @9 :Float64;
-  skipPenalty @10 :Float64;
-  pinBoost @11 :Float64;
-  dismissPenalty @12 :Float64;
-  snoozePenalty @13 :Float64;
-}
-
-struct WeightProposal {
-  id @0 :Text;
-  proposerId @1 :Text;
-  weights @2 :RankWeights;
-  rationale @3 :Text;
-  basedOnSeq @4 :Common.Seq;
-  status @5 :ProposalStatus;
-  createdAt @6 :UInt64;
-  resolvedAt @7 :UInt64;
-  hasResolvedAt @8 :Bool;
 }
 
 struct NewAttachment {
@@ -262,6 +229,23 @@ struct Answer {
   at @2 :UInt64;
 }
 
+enum HeldState {
+  waiting @0;
+  applied @1;
+  notApplied @2;
+}
+
+struct HeldAnswer {
+  id @0 :UInt64;
+  threadId @1 :Common.ThreadId;
+  threadTitle @2 :Text;
+  actionJson @3 :Text;
+  state @4 :HeldState;
+  reason @5 :Text;
+  undoUntilMs @6 :UInt64;
+  undoMs @7 :UInt64;
+}
+
 interface ThreadEventSink {
   onEvent @0 (event :ThreadEvent) -> (ack :Common.StreamAck);
 }
@@ -304,10 +288,13 @@ interface FeedViewer {
   submitVerdict @3 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, verdict :VerdictKind, choice :Text, note :Text, resolvedAt :UInt64) -> (resolved :AttachmentVerdict);
   setReaction @4 (threadId :Text, messageId :Text, actorId :Text, kind :ReactionKind, createdAt :UInt64) -> ();
   recordEngagement @5 (events :List(NewEngagementEvent)) -> (lastSeq :Common.Seq);
-  listProposals @6 () -> (proposals :List(WeightProposal));
-  resolveProposal @7 (proposalId :Text, approve :Bool, resolvedAt :UInt64) -> (proposal :WeightProposal);
-  getSpec @8 (specId :Text) -> (spec :SpecRecord, found :Bool);
-  reviseSpec @9 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, body :Text, note :Text, resolvedAt :UInt64) -> (spec :SpecRecord, resolved :AttachmentVerdict);
+  getSpec @6 (specId :Text) -> (spec :SpecRecord, found :Bool);
+  reviseSpec @7 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, body :Text, note :Text, resolvedAt :UInt64) -> (spec :SpecRecord, resolved :AttachmentVerdict);
+  hold @8 (actionJson :Text) -> (id :UInt64);
+  undo @9 (id :UInt64) -> ();
+  sendAgain @10 (id :UInt64) -> ();
+  waitingAnswers @11 () -> (answers :List(HeldAnswer));
+  removeReaction @12 (threadId :Common.ThreadId, kind :ReactionKind) -> ();
 }
 
 interface DiviningService {
@@ -317,4 +304,6 @@ interface DiviningService {
   feedViewer @3 () -> (viewer :FeedViewer);
   questionDesk @4 () -> (desk :QuestionDesk);
   issueDesk @5 () -> (desk :Factory.IssueDesk);
+  usageDesk @6 () -> (desk :Factory.UsageDesk);
+  snagDesk @7 () -> (desk :Factory.SnagDesk);
 }

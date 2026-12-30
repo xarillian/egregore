@@ -13,44 +13,19 @@ Before opening a pull request (or a merge request on GitLab), run `egregore veri
 
 - Derive the pull request title from the linked issue.
 - Link the issue in the pull request body using `Closes #<number>` (or `Closes <KEY-123>` for key-based trackers, or `Fixes ...`).
-- The tracked issue is authoritative. Review triage holds a pull request that departs from it in substance, whether or not `## Divergences` declares the departure.
+- The tracked issue is authoritative. Review triage holds a pull request that departs from it in substance, whether or not the description declares the departure.
 - Apply `humanize` and `humanize-technical` to the description.
 - Do not write pull requests in first person.
-- Review triage holds (`Requires maintainer review: Classifier held diff`, `max_diff_lines`, and decision-model context limits) route the pull request to the maintainer. Never split, trim, compress, restack, or revert in-scope work to clear a classifier or size hold. Fix code only when a verdict names a failing lint or fixed-rule failure.
+- Review triage holds (`Requires maintainer review: Classifier held diff`, `max_diff_lines`, and decision-model context limits) route the pull request to the maintainer. Never split, trim, compress, restack, or revert in-scope work to clear a classifier or size hold. Fix code only when a verdict names a fixed-rule failure. A failed `Lints` status is yours to fix.
 
-Template:
+Write the description from the template in use, which this command prints:
 
-```markdown
-Closes <<key>>
-
-# Description
-<<A brief summary for human consumption. Target audience is a tired engineer who is working in an agentic way and may not have the full context or history of the change.>>
-
-## Divergences
-<<Behaviour the change adds that no acceptance criterion asked for.>>
-<<Include why any criteria was changed or dropped in this section.>>
-
-# Testing
-## Suite
-<<Notes on added tests and commands run>>
-## Benchmarks
-<<Notes on benchmarks run, or "Not applicable.">>
-
-# Reversion
-[Steps to revert the change, or confirm reverting the merge commit is sufficient]
-
-# Detail Log
-
-<details>
-  <summary><<Short tagline summarizing the change>></summary>
-
-  # Detail
-  <<Full technical description of the change.>>
-
-  # Changelog
-  <<Detailed list of file and behavior changes>>
-</details>
+```sh
+egregore template show pull-request
 ```
+
+- Keep every heading. `egregore pr open` refuses a description that lacks one.
+- Replace each `<<...>>` note and HTML comment with what it asks for.
 
 ## Report
 
@@ -71,5 +46,5 @@ gh run watch --exit-status --compact "$(gh run list --workflow CI --commit "$(gi
 ## On editing
 
 - Keep the brief concise.
-- Keep details inside `<details>` synchronized with the sections above it.
-- Give any added scope its own subheading under `# Description`.
+- If the template has a `<details>` block, keep what is inside it synchronized with the sections above it.
+- Give any added scope its own subheading below the summary.

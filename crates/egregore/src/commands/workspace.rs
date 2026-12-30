@@ -14,7 +14,7 @@ use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{HarnessLauncher as _, PaneManager as _, RepoId, TerminalInfo};
+use egregore_factory_rules::ports::{HarnessLauncher as _, PaneManager as _, RepoId, StateStore, TerminalInfo};
 use egregore_factory_workflows::aeon::factory_aeon_section;
 use egregore_factory_workflows::daemon::DaemonDeps;
 use egregore_factory_workflows::time::regina_hour;
@@ -48,7 +48,8 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
         )?;
         return Ok(ExitCode::FAILURE);
     }
-    let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
+    // This launcher has no sandbox host, so the agents it starts have no limits.
+    let launcher = build_herdr_launcher(&daemon_cfg, config_path, None)?;
     let scope = ProjectScope::StartedIn(env::current_dir()?);
     // Check before anything starts, so a refusal reaches the operator as plain text.
     load_runnable_projects(&daemon_cfg, &scope)?;
@@ -160,7 +161,7 @@ pub(crate) fn summon_aeon(
     let environment = aeon_environment(daemon_cfg, cwd)?;
     let sections = [factory_aeon_section(daemon_cfg, aeon_cfg)];
     let services = AeonServices { store: swarm_store, runtime_state: deps.runtime_state, launcher: deps.launcher };
-    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.log, event);
+    let mut record = |event: &AeonEvent<'_>| record_aeon_event(deps.ledger, deps.log, event, now);
     drop(ensure_aeon_running(
         daemon_cfg,
         &services,
@@ -177,7 +178,12 @@ pub(crate) fn summon_aeon(
 }
 
 /// Translates swarm `aeon` lifecycle observations into daemon log records.
-pub(crate) fn record_aeon_event(log: &dyn DaemonLog, event: &AeonEvent<'_>) -> Result<()> {
+pub(crate) fn record_aeon_event(
+    ledger: &dyn StateStore,
+    log: &dyn DaemonLog,
+    event: &AeonEvent<'_>,
+    at: u64,
+) -> Result<()> {
     match event {
         AeonEvent::RoleWithoutContext { repo, role } => {
             log.record(&DaemonEvent::RoleWithoutContext { repo: *repo, role })
@@ -190,8 +196,13 @@ pub(crate) fn record_aeon_event(log: &dyn DaemonLog, event: &AeonEvent<'_>) -> R
             call: "name aeon Herdr tab",
             error: &Error::Config((*reason).to_owned()),
         }),
-        AeonEvent::ModelRateLimited { harness, model, cooldown_ends_at, reason } => log
-            .record(&DaemonEvent::AeonModelRateLimited { harness, model, cooldown_ends_at: *cooldown_ends_at, reason }),
+        AeonEvent::ModelRateLimited { harness, model, cooldown_ends_at, reason } => {
+            let cooldown_ends_at = *cooldown_ends_at;
+            let limited = DaemonEvent::AeonModelRateLimited { harness, model, cooldown_ends_at, reason };
+            // The log that records an aeon's events writes no ledger.
+            limited.store_usage_limit(ledger, at)?;
+            log.record(&limited)
+        }
         AeonEvent::Unavailable { reason } => log.record(&DaemonEvent::AeonUnavailable { reason }),
         AeonEvent::LaunchFailed { error } => {
             log.record(&DaemonEvent::CallFailed { repo: None, call: "launch aeon", error })
@@ -237,4 +248,51 @@ pub(crate) fn aeon_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<
     let repo = RepoId::parse(&entry.repo)?;
     let agents = ProjectConfig::load_or_default(&root)?.agents;
     Ok(AgentEnvironment::for_project(Role::Aeon, &repo, &root, &daemon_cfg.agents, &agents))
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_factory_ledger::{SqliteLedger, StateReader};
+    use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
+    use egregore_factory_rules::error::Result;
+    use egregore_swarm_daemon::AeonEvent;
+
+    use super::record_aeon_event;
+
+    /// A log that prints nothing, since only the ledger is under test.
+    struct NoLog;
+
+    impl DaemonLog for NoLog {
+        fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
+            Ok(())
+        }
+
+        fn local_time(&self, epoch_secs: u64) -> String {
+            epoch_secs.to_string()
+        }
+    }
+
+    #[test]
+    fn an_aeon_model_refused_at_its_usage_limit_stores_the_limit_without_a_reset_time() {
+        // Setup
+        let path = std::env::temp_dir().join(format!("egregore-aeon-limit-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let refused = AeonEvent::ModelRateLimited {
+            harness: "claude",
+            model: "fable",
+            cooldown_ends_at: 1_797_971_400,
+            reason: "You've hit your limit",
+        };
+
+        // Execute
+        record_aeon_event(&ledger, &NoLog, &refused, 1_797_969_600).expect("record");
+
+        // Assert
+        let limits = StateReader::open(&path)
+            .and_then(|state| state.query("SELECT at, harness, resets_at FROM usage_limits"))
+            .expect("usage limits");
+        assert_eq!(limits.rows, [["2026-12-22T20:00:00Z", "claude", ""]]);
+        drop(std::fs::remove_file(&path));
+    }
 }

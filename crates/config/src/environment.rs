@@ -159,8 +159,7 @@ impl AgentEnvironment {
     /// Converts this role-aware environment request into the decoupled [`EnvironmentBundle`].
     #[must_use]
     pub fn to_environment_bundle(&self) -> EnvironmentBundle {
-        let scope_label =
-            self.repo.as_ref().map_or_else(|| "no-project".to_owned(), |repo| repo.to_string().replace('/', "__"));
+        let scope_label = self.repo.as_ref().map_or_else(|| "no-project".to_owned(), RepoId::folder_name);
         let (claude_disallowed_tools, pi_excluded_tools) = match &self.role {
             Role::Spec => (vec!["Edit".to_owned(), "NotebookEdit".to_owned()], vec!["edit".to_owned()]),
             Role::Implementation | Role::Aeon | Role::Archon(_) => (Vec::new(), Vec::new()),
@@ -201,6 +200,7 @@ mod tests {
     use crate::prompts::PROMPTS;
     use crate::roles::Role;
     use egregore_contracts::declared_env::profile_skills;
+    use egregore_contracts::model_attribution::ModelAttribution;
 
     #[derive(serde::Deserialize)]
     struct Manifest {
@@ -670,5 +670,27 @@ mod tests {
 
         // Assert
         assert_eq!(names, vec!["mending"]);
+    }
+
+    #[test]
+    fn a_role_the_aeon_and_a_custom_archon_each_take_model_attribution_from_their_agents_table() {
+        // Setup
+        let text = "[agents.implementation]\nmodel_attribution = true\n[agents.aeon]\nmodel_attribution = true\n\
+                    [agents.herald]\nmodel_attribution = true\n";
+        let machine = agents(text).expect("parses");
+        let repo = egregore_contracts::RepoId::parse("acme/green").expect("repo");
+
+        // Execute
+        let allowed = [
+            AgentEnvironment::for_project(Role::Implementation, &repo, repo_root(), &machine, &AgentsConfig::new()),
+            AgentEnvironment::aeon_outside_projects(&machine),
+            AgentEnvironment::for_archon("herald", &machine),
+            AgentEnvironment::for_project(Role::Spec, &repo, repo_root(), &machine, &AgentsConfig::new()),
+        ]
+        .map(|environment| environment.declared.model_attribution());
+
+        // Assert
+        let (on, off) = (ModelAttribution::Allowed, ModelAttribution::Refused);
+        assert_eq!(allowed, [on, on, on, off]);
     }
 }

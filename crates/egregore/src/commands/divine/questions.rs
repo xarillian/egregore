@@ -5,17 +5,17 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
+use egregore_client::{rpc_answer_question, rpc_ask, rpc_questions};
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{Answer, NewQuestion, QUESTION_ID_PREFIX, Question};
-use egregore_divining_server::{rpc_answer_question, rpc_ask, rpc_questions};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::ports::IssueId;
 use egregore_swarm_runtime::git::current_branch;
 
 use super::{CommonTarget, Transport, run_with_rpc, select_transport};
 use crate::commands::spec::ProjectLinks;
-use crate::wiring::now_epoch_secs;
+use crate::wiring::{manifest_defaults, now_epoch_secs};
 
 #[derive(Args)]
 pub(crate) struct AskArgs {
@@ -32,7 +32,7 @@ pub(crate) struct AskArgs {
 }
 
 pub(super) fn handle_ask(args: &AskArgs) -> Result<ExitCode> {
-    let project = ProjectLinks::read(&args.repo_path)?;
+    let project = ProjectLinks::read(&args.repo_path, &manifest_defaults(None)?)?;
     let issue = IssueId::from_issue_branch(&current_branch(&args.repo_path)?, project.config.tracker.kind);
     let asked = NewQuestion {
         at: now_epoch_secs(),

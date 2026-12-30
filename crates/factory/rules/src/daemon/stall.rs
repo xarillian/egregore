@@ -93,7 +93,8 @@ pub struct Assessment {
 pub enum Verdict {
     /// Working, and not stuck on one status.
     Acting,
-    /// Nothing is expected of it yet: its pull request awaits CI or review, or it asked for an approval or an answer.
+    /// Nothing is expected of it yet: its pull request awaits CI or review, it asked for an approval or an answer, or
+    /// it was asked to stop.
     Waiting,
     Stalled(Stall),
 }
@@ -174,8 +175,8 @@ fn nudge(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo, noti
 #[must_use]
 pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessment> {
     let agent = LabelledAgent::read(terminal)?;
-    let touched = world.overlay.messaged_terminals.contains(&terminal.address)
-        || world.overlay.launched_agents.iter().any(|launched| launched.address == terminal.address);
+    let touched =
+        world.overlay.messaged_terminals.contains(&terminal.address) || world.was_launched_this_pass(&terminal.address);
     if touched {
         return None;
     }
@@ -206,7 +207,8 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
         branch,
         usage_limit_resets_at: terminal.activity.usage_limit.as_ref().and_then(|limit| limit.resets_at),
     };
-    let verdict = if world.awaits_answer(terminal) { Verdict::Waiting } else { judge(world, &observation, open_prs) };
+    let waits = world.is_waiting(terminal);
+    let verdict = if waits { Verdict::Waiting } else { judge(world, &observation, open_prs) };
     Some(Assessment { observation, verdict })
 }
 

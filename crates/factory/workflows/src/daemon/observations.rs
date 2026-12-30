@@ -1,69 +1,156 @@
 //! Records what a pass observed of agents, pull requests, and waiting work in the ledger, and logs each change.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use egregore_contracts::board_name;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
+use egregore_factory_rules::daemon::work_state::{Condition, Step, WorkState, issue_of_pull_request};
 use egregore_factory_rules::daemon::world::{
-    LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, is_busy_status,
+    LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, WorldView, is_busy_status,
 };
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ClosedObservation, HeadCi, PullRequestEnding, PullRequestObservation, RunWork,
-    TerminalInfo, WaitObservation,
+    AgentObservation, Change, ClosedObservation, FinishedTerminal, HeadCi, IssueId, PullRequestEnding,
+    PullRequestObservation, RepoId, RunWork, StepObservation, StopProgress, TerminalInfo, WaitObservation,
 };
-use egregore_factory_rules::triage::review_rules::linked_issue_number;
 
-use super::{DaemonDeps, ObservedPass, PassSummary};
+use super::{DaemonDeps, PassSummary};
 
 /// Records the agents and pull requests a pass observed, then logs each change and each label change.
 ///
 /// # Errors
 ///
 /// Returns an error if the ledger or the log cannot be written.
-pub(super) fn record_observations(deps: &DaemonDeps<'_>, observed: &ObservedPass) -> Result<()> {
-    let ObservedPass { snapshot, diff, ledger, .. } = observed;
+pub(super) fn record_observations(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Result<()> {
+    let WorldView { snapshot, diff, ledger, .. } = *view;
     let at = snapshot.now_epoch_secs;
     let agents: Vec<AgentObservation> =
         snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger)).collect();
-    let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, at))?;
+    let finished = finished_terminals(deps, snapshot)?;
+    let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, &finished, at))?;
     log_changes(deps.log, &changes)?;
+    // A closed agent's request has no agent to continue.
+    deps.check(None, "drop stop requests", deps.ledger.drop_closed_stop_requests(&snapshot.terminals))?;
     for project in &snapshot.projects {
-        let (open, closed) = observed_pull_requests(project);
+        let (open, closed) = observed_pull_requests(view, project);
         let observed = deps.ledger.observe_pull_requests(&project.repo, &open, &closed, at);
         log_changes(deps.log, &deps.check(Some(&project.repo), "record pull requests", observed)?)?;
     }
     diff.projects.iter().try_for_each(|project| log_labels(deps.log, project))
 }
 
-/// Records the work that waits in each project once a pass ends with `summary`, and logs each change.
+/// Asks the launcher when each terminal with an open run finished, for those `snapshot` no longer lists. A terminal it
+/// cannot answer for is left out, so its run ends at the time of the pass.
+fn finished_terminals(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<Vec<FinishedTerminal>> {
+    // Ask before the ledger's transaction opens, so no `hc` process runs under its write lock.
+    let open = deps.check(None, "read open runs", deps.ledger.open_run_terminals())?;
+    let listed = |terminal: &str| snapshot.terminals.iter().any(|listed| listed.address == terminal);
+    let mut finished = Vec::new();
+    for terminal in open.into_iter().filter(|terminal| !listed(terminal)) {
+        let asked = deps.launcher.finished_at(&terminal);
+        if let Some(finished_at) = deps.tolerate(None, "read finish time", asked)?.flatten() {
+            finished.push(FinishedTerminal { terminal, finished_at });
+        }
+    }
+    Ok(finished)
+}
+
+/// Records the step each issue in `states` is at, so the ledger holds each change of step. A project the pass could not
+/// read in full keeps the steps last stored, since a missing read can move an issue back a step and forward again. It
+/// still records its merged issues when the pass read its open pull requests, because no later pass reads that merge.
 ///
 /// # Errors
 ///
 /// Returns an error if the ledger or the log cannot be written.
-pub(super) fn record_waits(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot, summary: &PassSummary) -> Result<()> {
+pub(super) fn record_steps(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+) -> Result<()> {
     for project in &snapshot.projects {
-        // Keyed by the work, since a reconciler that plans again names the same wait twice.
-        let waits: BTreeMap<String, String> = summary
-            .waiting
-            .iter()
-            .filter(|waiting| waiting.issue.repo == project.repo)
-            .map(|waiting| (waiting.issue.issue_id.to_string(), waiting.reason.to_string()))
-            .chain(
-                summary
-                    .other_waits
-                    .iter()
-                    .filter(|(repo, _)| *repo == project.repo)
-                    .map(|(_, wait)| (wait.work.clone(), wait.reason.clone())),
-            )
+        let read_in_full = is_read_in_full(project);
+        // The closed pull request cursor moves past a merge once both lists of pull requests are read.
+        let keeps_merges = project.open_prs.as_ref().is_some();
+        let issues = states.iter().filter(|((repo, _), state)| {
+            *repo == project.repo && (read_in_full || (keeps_merges && state.step == Step::Merged))
+        });
+        let steps: Vec<StepObservation> = issues
+            .map(|((_, issue), state)| StepObservation {
+                issue: issue.to_string(),
+                step: state.step,
+                waits_on: state.conditions.first().map(Condition::waits_on),
+            })
             .collect();
-        let waits: Vec<WaitObservation> =
-            waits.into_iter().map(|(work, reason)| WaitObservation { work, reason }).collect();
+        let observed = deps.ledger.observe_steps(&project.repo, &steps, snapshot.now_epoch_secs);
+        deps.check(Some(&project.repo), "record issue steps", observed)?;
+    }
+    Ok(())
+}
+
+/// Returns whether the pass read everything an issue's step comes from. Closed pull requests may be skipped, which the
+/// pass does until it has a cursor for them.
+pub(crate) fn is_read_in_full(project: &ProjectWorld) -> bool {
+    project.issues.as_ref().is_some()
+        && project.open_prs.as_ref().is_some()
+        && project.worktrees.as_ref().is_some()
+        && project.closed_prs.failure().is_none()
+}
+
+/// Records the work that waits in each project once a pass ends with `states` and `summary`, and logs each change. An
+/// issue has one row for each of its conditions that no agent ends by going on with its work.
+///
+/// # Errors
+///
+/// Returns an error if the ledger or the log cannot be written.
+pub(super) fn record_waits(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+    summary: &PassSummary,
+) -> Result<()> {
+    for project in &snapshot.projects {
+        let issues = states.iter().filter(|((repo, _), _)| *repo == project.repo).flat_map(|((_, issue), state)| {
+            let recorded = state.conditions.iter().filter(|condition| condition.is_recorded());
+            recorded.map(move |condition| issue_wait(issue, condition))
+        });
+        let others = summary.other_waits.iter().filter(|(repo, _)| *repo == project.repo).map(|(_, wait)| wait.clone());
+        let waits = one_per_condition(issues.chain(others));
         let observed = deps.ledger.observe_waits(&project.repo, &waits, snapshot.now_epoch_secs);
         log_changes(deps.log, &deps.check(Some(&project.repo), "record waiting work", observed)?)?;
     }
     Ok(())
+}
+
+fn issue_wait(issue: &IssueId, condition: &Condition) -> WaitObservation {
+    WaitObservation {
+        work: issue.to_string(),
+        condition: condition.name().to_owned(),
+        waits_on: condition.waits_on(),
+        reason: condition.to_string(),
+        until: condition.until(),
+    }
+}
+
+/// Joins the reasons of the waits that share a work and a condition, such as two open questions, since the ledger holds
+/// one row for each pair.
+fn one_per_condition(waits: impl Iterator<Item = WaitObservation>) -> Vec<WaitObservation> {
+    let mut rows: BTreeMap<(String, String), WaitObservation> = BTreeMap::new();
+    for wait in waits {
+        match rows.entry((wait.work.clone(), wait.condition.clone())) {
+            Entry::Vacant(row) => {
+                row.insert(wait);
+            }
+            Entry::Occupied(row) => {
+                let row = row.into_mut();
+                if row.reason != wait.reason {
+                    row.reason = format!("{}; {}", row.reason, wait.reason);
+                }
+            }
+        }
+    }
+    rows.into_values().collect()
 }
 
 /// Clears each fault not seen since `since` and logs that it cleared.
@@ -99,6 +186,7 @@ fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<Ag
         Some(request) => (BLOCKED.to_owned(), Some(request.to_string())),
         None => (terminal.status_state.clone(), terminal.activity.status_message.clone()),
     };
+    let state = StopProgress::of(&ledger.stop_requests, terminal).map_or(state, |stop| stop.as_str().to_owned());
     Some(AgentObservation {
         repo: agent.repo,
         work: match agent.work {
@@ -106,7 +194,7 @@ fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<Ag
             Work::PullRequest(number) => RunWork::PullRequest(number),
         },
         stage: agent.stage,
-        agent: terminal.name.clone().unwrap_or_else(|| terminal.address.clone()),
+        agent: terminal.name_or_address().to_owned(),
         terminal: terminal.address.clone(),
         harness: agent.harness,
         model: terminal.labels.get(MODEL_LABEL).cloned(),
@@ -118,10 +206,13 @@ fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<Ag
     })
 }
 
-fn observed_pull_requests(project: &ProjectWorld) -> (Vec<PullRequestObservation>, Vec<ClosedObservation>) {
+fn observed_pull_requests(
+    view: &WorldView<'_>,
+    project: &ProjectWorld,
+) -> (Vec<PullRequestObservation>, Vec<ClosedObservation>) {
     let open = project.open_prs.as_ref().into_iter().flatten().map(|pr| PullRequestObservation {
         number: pr.number,
-        issue: linked_issue_number(&pr.body, &pr.head_ref),
+        issue: issue_of_pull_request(view, project, pr),
         head_sha: pr.head_sha.clone(),
         ci: pr.ci.summary().describe().to_owned(),
         ci_run: match &pr.ci {
@@ -133,6 +224,9 @@ fn observed_pull_requests(project: &ProjectWorld) -> (Vec<PullRequestObservation
     let closed = project.closed_prs.as_ref().into_iter().flatten().map(|pr| ClosedObservation {
         number: pr.number,
         ending: if pr.merged { PullRequestEnding::Merged } else { PullRequestEnding::Closed },
+        title: pr.title.clone(),
+        url: pr.url.clone(),
+        ended_at: pr.closed_at_epoch_secs,
     });
     (open.collect(), closed.collect())
 }

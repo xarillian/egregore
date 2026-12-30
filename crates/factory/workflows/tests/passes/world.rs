@@ -1,7 +1,7 @@
 //! A factory of two projects held in memory, over a real ledger.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -34,8 +34,48 @@ fn unused<T>() -> Result<T> {
     Err(Error::Config("no test expects this call".to_owned()))
 }
 
+/// Whether the forge merges a pull request by itself once its checks pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoMerge {
+    Off,
+    On,
+    /// On, and the forge fails to turn it off.
+    Stuck,
+}
+
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Returns a failed CI run.
+pub(crate) fn red() -> HeadCi {
+    red_at(900)
+}
+
+fn red_at(failed_at_epoch_secs: u64) -> HeadCi {
+    HeadCi::Failed(CiFailure {
+        workflow_name: "CI".to_owned(),
+        run_url: "https://ci.example/runs/7".to_owned(),
+        run_id: Some(7),
+        failed_at_epoch_secs,
+        has_newer_run: false,
+    })
+}
+
+/// Returns the question about #42 that `agent` asked the aeon at `asked_at`.
+pub(crate) fn question(agent: &str, asked_at: u64) -> OpenRequest {
+    OpenRequest {
+        id: "q-1".to_owned(),
+        agent: agent.to_owned(),
+        asked_at,
+        kind: RequestKind::Question(AskedQuestion {
+            repo: "acme/app".to_owned(),
+            issue: "#42".to_owned(),
+            question: "Which store holds it?".to_owned(),
+            why: "Both fit.".to_owned(),
+            with: AnswerFrom::Aeon,
+        }),
+    }
 }
 
 /// The project `acme/app` under test, and an `acme/other` nothing happens in.
@@ -50,6 +90,8 @@ pub(crate) struct Factory {
     pub(crate) specs: MemorySpecStore,
     pub(crate) log: Lines,
     mirrors: InMemoryMirrorStore,
+    /// The writes asked of either project's tracker and forge.
+    writes: Journal,
 }
 
 impl Factory {
@@ -62,10 +104,12 @@ impl Factory {
             herdr.seed_aeon();
         }
         let worktrees = Worktrees { journal: Arc::clone(&herdr.journal), ..Worktrees::default() };
+        let writes = Journal::default();
         Ok(Self {
             config,
-            app: Project::new("acme/app", manifest)?,
-            other: Project::new("acme/other", "")?,
+            app: Project::new("acme/app", manifest, &writes)?,
+            other: Project::new("acme/other", "", &writes)?,
+            writes,
             herdr,
             worktrees,
             runtime: Runtime::default(),
@@ -91,6 +135,8 @@ impl Factory {
             board: &self.specs,
             log: &self.log,
             decision_model: &|_| Ok(None),
+            review: None,
+            machine_templates: None,
         }
     }
 
@@ -103,7 +149,13 @@ impl Factory {
     }
 
     pub(crate) fn desk(&self) -> SpecDesk<'_> {
-        SpecDesk { tracker: &self.app.tracker, ledger: &self.ledger, specs: &self.specs, log: &self.log }
+        SpecDesk {
+            tracker: &self.app.tracker,
+            ledger: &self.ledger,
+            specs: &self.specs,
+            log: &self.log,
+            approval: self.app.config.spec.approval,
+        }
     }
 
     /// Returns each change the ledger kept, as `<subject> <field> <new value>`.
@@ -121,30 +173,54 @@ impl Factory {
         Ok(self.ledger.waits(&project.repo)?.into_iter().map(|wait| wait.work).collect())
     }
 
+    /// Returns the writes asked of the trackers and forges, oldest first.
+    pub(crate) fn writes(&self) -> Vec<String> {
+        lock(&self.writes).clone()
+    }
+
     pub(crate) fn other(&self) -> &Project {
         &self.other
+    }
+
+    /// Returns the open pull request last observed on `branch` of `acme/app`.
+    pub(crate) fn pull_request_on_branch(&self, branch: &str) -> Result<Option<u64>> {
+        self.mirrors.open_pull_request_on_branch(&self.app.repo, branch)
     }
 }
 
 /// One repository, its manifest, its issues, and its pull requests.
 pub(crate) struct Project {
     pub(crate) repo: RepoId,
+    /// Checkout the daemon reads lints from. No directory is there unless a test makes one.
+    pub(crate) path: PathBuf,
     config: ProjectConfig,
     pub(crate) tracker: Tracker,
     pub(crate) forge: Forge,
 }
 
 impl Project {
-    fn new(repo: &str, manifest: &str) -> Result<Self> {
+    fn new(repo: &str, manifest: &str, writes: &Journal) -> Result<Self> {
         let repo = RepoId::parse(repo)?;
         Ok(Self {
             config: ProjectConfig::parse(&format!("{TRACKER}{manifest}"))?,
-            tracker: Tracker::default(),
+            path: PathBuf::from("/").join(repo.to_string()),
+            tracker: Tracker { writes: Arc::clone(writes), ..Tracker::default() },
             forge: Forge {
+                writes: Arc::clone(writes),
                 repo: repo.clone(),
                 open: Mutex::default(),
                 closed: Mutex::default(),
                 down: Mutex::default(),
+                reports: Mutex::default(),
+                closed_down: Mutex::default(),
+                runs: Mutex::default(),
+                runs_down: Mutex::default(),
+                reviews: Mutex::default(),
+                label_events: Mutex::default(),
+                unlisted_threads: Mutex::default(),
+                origin: Mutex::new(PullRequestOrigin::SameRepository),
+                auto_merge: Mutex::new(AutoMerge::Off),
+                status_poster: Mutex::new(Err("no test expects this status".to_owned())),
             },
             repo,
         })
@@ -153,7 +229,7 @@ impl Project {
     fn handle(&self) -> ProjectHandle<'_> {
         ProjectHandle {
             repo: self.repo.clone(),
-            path: PathBuf::from("/").join(self.repo.to_string()),
+            path: self.path.clone(),
             config: self.config.clone(),
             tracker: &self.tracker,
             forge: &self.forge,
@@ -167,7 +243,7 @@ impl Project {
             issue_id: IssueId::GitLab(number),
             stage: Stage::Ready,
             title: title.to_owned(),
-            priority: Priority::P1,
+            priority: Priority::Position(1),
             issue_type: None,
             labels: Vec::new(),
             created_at: "2026-12-07T00:00:00Z".to_owned(),
@@ -182,6 +258,7 @@ impl Project {
     /// Opens a pull request for `issue` whose CI still runs.
     pub(crate) fn open_pull_request(&self, number: u64, issue: u64) {
         lock(&self.forge.open).push(OpenPullRequest {
+            lints: None,
             number,
             title: "Load the manifest".to_owned(),
             head_sha: "abc1234".to_owned(),
@@ -194,40 +271,81 @@ impl Project {
             label_actors: Vec::new(),
             mergeable: Mergeability::Clean,
             approval: Approval::None,
+            origin: PullRequestOrigin::SameRepository,
             unresolved_threads: false,
         });
     }
 
+    /// Puts every open pull request on `branch` with only `marker` in its body.
+    pub(crate) fn rewrite_all(&self, branch: &str, marker: &str) {
+        for pr in lock(&self.forge.open).iter_mut() {
+            pr.head_ref = branch.to_owned();
+            pr.body = marker.to_owned();
+        }
+    }
+
     /// Makes every open pull request conflict with `main`, its body ending with `marker`.
     pub(crate) fn conflict_all(&self, marker: &str) {
-        for pr in lock(&self.forge.open).iter_mut() {
-            pr.mergeable = Mergeability::Conflicting;
-            pr.body = format!("{}\n\n{marker}", pr.body);
-        }
+        self.mark_all(marker);
+        lock(&self.forge.open).iter_mut().for_each(|pr| pr.mergeable = Mergeability::Conflicting);
+    }
+
+    /// Ends every open pull request's body with `marker`, which routes work on it to the agent that carries it.
+    pub(crate) fn mark_all(&self, marker: &str) {
+        lock(&self.forge.open).iter_mut().for_each(|pr| pr.body = format!("{}\n\n{marker}", pr.body));
     }
 
     /// Merges every open pull request.
     pub(crate) fn merge_all(&self, at: u64) {
+        self.close_all(at, PullRequestEnding::Merged);
+    }
+
+    /// Closes every open pull request without merging it.
+    pub(crate) fn abandon_all(&self, at: u64) {
+        self.close_all(at, PullRequestEnding::Closed);
+    }
+
+    fn close_all(&self, at: u64, ending: PullRequestEnding) {
         let open = std::mem::take(&mut *lock(&self.forge.open));
-        let merged = open.into_iter().map(|pr| ClosedPullRequest {
+        let closed = open.into_iter().map(|pr| ClosedPullRequest {
             number: pr.number,
+            title: format!("Pull request {}", pr.number),
+            url: self.forge.pull_request_url(pr.number),
             head_ref: pr.head_ref,
             base_ref: pr.base_ref,
             labels: pr.labels,
-            merged: true,
+            merged: ending == PullRequestEnding::Merged,
             closed_at_epoch_secs: at,
             body: pr.body,
         });
-        lock(&self.forge.closed).extend(merged);
+        lock(&self.forge.closed).extend(closed);
     }
+}
+
+/// Records that `call` was asked to change something.
+fn wrote(writes: &Journal, call: &str) {
+    lock(writes).push(call.to_owned());
+}
+
+/// Records and fails a write no test lets through.
+fn unused_write<T>(writes: &Journal, call: &str) -> Result<T> {
+    wrote(writes, call);
+    unused()
 }
 
 #[derive(Default)]
 pub(crate) struct Tracker {
     issues: Mutex<Vec<QueuedIssue>>,
+    writes: Journal,
+    /// The error every listing of open issues answers with, while set.
+    down: Mutex<Option<String>>,
 }
 
 impl Tracker {
+    pub(crate) fn fail_with(&self, error: Option<&str>) {
+        *lock(&self.down) = error.map(str::to_owned);
+    }
+
     pub(crate) fn change(&self, number: u64, change: impl FnOnce(&mut QueuedIssue)) {
         if let Some(issue) = lock(&self.issues).iter_mut().find(|issue| issue.issue_id == IssueId::GitLab(number)) {
             change(issue);
@@ -256,43 +374,53 @@ impl IssueTracker for Tracker {
         })
     }
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
-        Ok(lock(&self.issues).clone())
+        match &*lock(&self.down) {
+            Some(error) => Err(Error::Tracker(error.clone())),
+            None => Ok(lock(&self.issues).clone()),
+        }
+    }
+    fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let open = lock(&self.issues);
+        Ok(open.iter().map(|issue| &issue.issue_id).filter(|id| issues.contains(id)).cloned().collect())
     }
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         Ok(Vec::new())
     }
     fn release_issue(&self, _: &IssueId, _: &[String]) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "release_issue")
     }
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        wrote(&self.writes, "claim_issue");
         self.set_stage(id, Stage::InProgress)
     }
     fn mark_ready(&self, _: &IssueId, _: Option<&str>) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "mark_ready")
     }
     fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "drop_claim")
     }
-    fn mark_not_ready(&self, _: &IssueId, _: SentBackBy, _: &[String], _: TriageOnFail) -> Result<()> {
-        unused()
+    fn mark_not_ready(&self, id: &IssueId, _: SentBackBy, reasons: &[String], _: TriageOnFail) -> Result<()> {
+        wrote(&self.writes, &format!("mark_not_ready {id}: {}", reasons.join("\n")));
+        Ok(())
     }
     fn comment_on_issue(&self, _: &IssueId, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "comment_on_issue")
     }
     fn close_as_solved(&self, _: &IssueId, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "close_as_solved")
     }
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        wrote(&self.writes, "set_stage");
         for issue in lock(&self.issues).iter_mut().filter(|issue| issue.issue_id == *id) {
             issue.stage = stage;
         }
         Ok(IssueTransition::State { to: format!("{stage:?}") })
     }
     fn revert_stage(&self, _: &IssueId, _: Stage, _: &str) -> Result<IssueTransition> {
-        unused()
+        unused_write(&self.writes, "revert_stage")
     }
     fn create_issue(&self, _: &IssueDraft) -> Result<IssueId> {
-        unused()
+        unused_write(&self.writes, "create_issue")
     }
     fn list_blocking_relations(&self, _: FinishedIssues) -> Result<Vec<RelatedIssue>> {
         Ok(lock(&self.issues)
@@ -303,7 +431,7 @@ impl IssueTracker for Tracker {
                 status: "Ready".to_owned(),
                 progress: Progress::NotStarted,
                 membership: Membership::Inside,
-                url: None,
+                url: Some(format!("https://tracker.example/{}/{}", issue.repo, issue.issue_id)),
                 blocked_by: Vec::new(),
             })
             .collect())
@@ -312,13 +440,126 @@ impl IssueTracker for Tracker {
 
 pub(crate) struct Forge {
     repo: RepoId,
+    writes: Journal,
     open: Mutex<Vec<OpenPullRequest>>,
     closed: Mutex<Vec<ClosedPullRequest>>,
-    /// The error every listing of pull requests answers with, while set.
+    /// The error every listing of open pull requests answers with, while set.
     down: Mutex<Option<String>>,
+    /// Conversation comments, on every pull request alike.
+    reports: Mutex<Vec<ReportComment>>,
+    /// The error every listing of closed pull requests answers with, while set.
+    closed_down: Mutex<Option<String>>,
+    /// The finished CI runs, on every pull request alike.
+    runs: Mutex<Vec<FinishedRun>>,
+    /// The error every listing of finished CI runs answers with, while set.
+    runs_down: Mutex<Option<String>>,
+    reviews: Mutex<Vec<PrReview>>,
+    label_events: Mutex<Vec<IssueEvent>>,
+    /// Pull requests with an unresolved thread that the listing does not show.
+    unlisted_threads: Mutex<BTreeSet<u64>>,
+    origin: Mutex<PullRequestOrigin>,
+    auto_merge: Mutex<AutoMerge>,
+    /// The login that posts commit statuses, or the error every post answers with.
+    status_poster: Mutex<std::result::Result<String, String>>,
 }
 
 impl Forge {
+    /// Passes review triage, as `creator` posts it, on every open pull request.
+    pub(crate) fn pass_review_triage(&self, creator: &str) {
+        let verdict = StatusVerdict {
+            state: "success".to_owned(),
+            description: "May merge on its own".to_owned(),
+            source: StatusSource::Forge(Some(creator.to_owned())),
+        };
+        lock(&self.open).iter_mut().for_each(|pr| pr.review_triage = Some(verdict.clone()));
+    }
+
+    /// Posts `verdict` as the `Review triage` status on every open pull request, or takes the status away.
+    pub(crate) fn show_review_triage(&self, verdict: Option<&StatusVerdict>) {
+        lock(&self.open).iter_mut().for_each(|pr| pr.review_triage = verdict.cloned());
+    }
+
+    /// Returns the state, description, and login of the `Review triage` status on pull request `number`.
+    pub(crate) fn shown_review_triage(&self, number: u64) -> Option<(String, String, StatusSource)> {
+        let open = lock(&self.open);
+        let shown = open.iter().find(|pr| pr.number == number)?.review_triage.clone()?;
+        Some((shown.state, shown.description, shown.source))
+    }
+
+    /// Sets auto-merge on every open pull request.
+    pub(crate) fn set_auto_merge(&self, auto_merge: AutoMerge) {
+        *lock(&self.auto_merge) = auto_merge;
+    }
+
+    /// Accepts commit statuses as `poster`'s, or refuses each with the error.
+    pub(crate) fn take_statuses(&self, poster: std::result::Result<&str, &str>) {
+        *lock(&self.status_poster) = poster.map(str::to_owned).map_err(str::to_owned);
+    }
+
+    /// Pushes `head_sha` to every open pull request, whose CI and statuses start over.
+    pub(crate) fn push(&self, head_sha: &str) {
+        for pr in lock(&self.open).iter_mut() {
+            pr.head_sha = head_sha.to_owned();
+            pr.ci = HeadCi::Unfinished;
+            pr.review_triage = None;
+        }
+    }
+
+    /// Opens a thread on pull request `number` that only reading its threads shows, as on GitLab and Forgejo.
+    pub(crate) fn open_unlisted_thread(&self, number: u64) {
+        lock(&self.unlisted_threads).insert(number);
+    }
+
+    pub(crate) fn resolve_unlisted_threads(&self) {
+        lock(&self.unlisted_threads).clear();
+    }
+
+    /// Has `author` approve `head_sha` in a review.
+    pub(crate) fn review_as(&self, author: &str, head_sha: &str) {
+        let (author, commit_id) = (author.to_owned(), head_sha.to_owned());
+        lock(&self.reviews).push(PrReview { author, state: "APPROVED".to_owned(), commit_id });
+    }
+
+    /// Makes every open pull request one from a fork.
+    pub(crate) fn open_from_fork(&self) {
+        *lock(&self.origin) = PullRequestOrigin::Fork;
+    }
+
+    /// Has `actor` add `label` to every open pull request, after its CI ran.
+    pub(crate) fn label_all(&self, label: &str, actor: &str) {
+        lock(&self.open).iter_mut().for_each(|pr| pr.labels.push(label.to_owned()));
+        lock(&self.label_events).push(IssueEvent {
+            event: "labeled".to_owned(),
+            label: Some(label.to_owned()),
+            actor: Some(actor.to_owned()),
+            created_at: "2026-12-08T00:00:00Z".to_owned(),
+        });
+    }
+
+    /// Has the maintainer approve every open pull request's head.
+    pub(crate) fn approve_all(&self) {
+        lock(&self.open).iter_mut().for_each(|pr| pr.approval = Approval::Maintainer);
+    }
+
+    /// Leaves `body` as a comment `author` posted.
+    pub(crate) fn comment(&self, author: &str, body: &str) {
+        let mut comments = lock(&self.reports);
+        let id = u64::try_from(comments.len()).unwrap_or(u64::MAX);
+        comments.push(ReportComment { id, author: author.to_owned(), body: body.to_owned() });
+    }
+
+    /// Posts the `Lints` status as `creator` on every open pull request.
+    pub(crate) fn post_lints(&self, state: &str, description: &str, creator: &str, at: u64) {
+        let verdict = StatusVerdict {
+            state: state.to_owned(),
+            description: description.to_owned(),
+            source: StatusSource::Forge(Some(creator.to_owned())),
+        };
+        let status =
+            CommitStatus { verdict, target_url: "https://ci.example/lints".to_owned(), created_at_epoch_secs: at };
+        lock(&self.open).iter_mut().for_each(|pr| pr.lints = Some(status.clone()));
+    }
+
     /// Ends CI on every open pull request with `ci`.
     pub(crate) fn finish_ci(&self, ci: &HeadCi) {
         lock(&self.open).iter_mut().for_each(|pr| pr.ci = ci.clone());
@@ -327,9 +568,49 @@ impl Forge {
     pub(crate) fn fail_with(&self, error: Option<&str>) {
         *lock(&self.down) = error.map(str::to_owned);
     }
+
+    /// Passes CI on open pull request `number` and has the maintainer approve it, so a pass merges it.
+    pub(crate) fn approve(&self, number: u64) {
+        for pr in lock(&self.open).iter_mut().filter(|pr| pr.number == number) {
+            (pr.ci, pr.approval) = (HeadCi::Passed, Approval::Maintainer);
+        }
+    }
+
+    /// Moves every open pull request to `head_sha`, whose CI has yet to finish.
+    pub(crate) fn push_all(&self, head_sha: &str) {
+        for pr in lock(&self.open).iter_mut() {
+            (pr.head_sha, pr.ci) = (head_sha.to_owned(), HeadCi::Unfinished);
+        }
+    }
+
+    /// Ends a CI run, started a minute before `at`, on every open pull request's head with `outcome`.
+    pub(crate) fn finish_run(&self, outcome: RunOutcome, at: u64) {
+        let heads: Vec<String> = lock(&self.open).iter().map(|pr| pr.head_sha.clone()).collect();
+        lock(&self.runs).extend(heads.into_iter().map(|head_sha| FinishedRun {
+            outcome,
+            head_sha,
+            started_at_epoch_secs: at.saturating_sub(60),
+            finished_at_epoch_secs: at,
+        }));
+        self.finish_ci(&match outcome {
+            RunOutcome::Passed => HeadCi::Passed,
+            RunOutcome::Failed => red_at(at),
+        });
+    }
+
+    pub(crate) fn fail_run_listing_with(&self, error: &str) {
+        *lock(&self.runs_down) = Some(error.to_owned());
+    }
+
+    pub(crate) fn fail_closed_listing_with(&self, error: &str) {
+        *lock(&self.closed_down) = Some(error.to_owned());
+    }
 }
 
 impl CodeForge for Forge {
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        Ok(pr.unresolved_threads || lock(&self.unlisted_threads).contains(&pr.number))
+    }
     fn repo_id(&self) -> &RepoId {
         &self.repo
     }
@@ -337,28 +618,62 @@ impl CodeForge for Forge {
         Ok(AuthenticatedActor { login: "egregore-operator".to_owned(), is_bot: false })
     }
     fn comment_on_pull_request(&self, _: u64, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "comment_on_pull_request")
     }
-    fn get_pull_request(&self, _: u64) -> Result<PullRequest> {
-        unused()
+    fn report_comments(&self, _: u64, opening: &str) -> Result<Vec<ReportComment>> {
+        Ok(lock(&self.reports).iter().filter(|comment| comment.body.starts_with(opening)).cloned().collect())
+    }
+    fn edit_pull_request_comment(&self, _: u64, _: u64, _: &str) -> Result<()> {
+        unused_write(&self.writes, "edit_pull_request_comment")
+    }
+    fn pull_request_url(&self, number: u64) -> String {
+        format!("https://forge.example/{}/pull/{number}", self.repo)
+    }
+    fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
+        let open = lock(&self.open);
+        let pr = open.iter().find(|pr| pr.number == number);
+        let pr = pr.ok_or_else(|| Error::Forge(format!("no open pull request {number}")))?;
+        Ok(PullRequest {
+            node_id: format!("node-{number}"),
+            number,
+            title: pr.title.clone(),
+            body: pr.body.clone(),
+            head_sha: pr.head_sha.clone(),
+            head_ref: pr.head_ref.clone(),
+            base_ref: pr.base_ref.clone(),
+            base_sha: "base123".to_owned(),
+            author: "egregore-servitor[bot]".to_owned(),
+            origin: *lock(&self.origin),
+            labels: pr.labels.clone(),
+            auto_merge_enabled: *lock(&self.auto_merge) != AutoMerge::Off,
+        })
     }
     fn find_open_pr_for_commit(&self, _: &str) -> Result<Option<u64>> {
         unused()
     }
     fn dispatch_review_triage(&self, _: u64, _: &str, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "dispatch_review_triage")
     }
     fn list_pr_reviews(&self, _: u64) -> Result<Vec<PrReview>> {
-        unused()
+        Ok(lock(&self.reviews).clone())
     }
     fn list_issue_events(&self, _: u64) -> Result<Vec<IssueEvent>> {
-        unused()
+        Ok(lock(&self.label_events).clone())
     }
     fn latest_ci_run(&self, _: &str) -> Result<Option<CiRun>> {
-        Ok(None)
+        Ok(Some(CiRun { conclusion: Some("success".to_owned()), created_at: "2026-12-07T00:00:00Z".to_owned() }))
+    }
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
     }
     fn default_branch_failure(&self, _: &str) -> Result<Option<String>> {
         Ok(None)
+    }
+    fn finished_workflow_runs(&self, _: &OpenPullRequest, _: &str) -> Result<Vec<FinishedRun>> {
+        match &*lock(&self.runs_down) {
+            Some(error) => Err(Error::Forge(error.clone())),
+            None => Ok(lock(&self.runs).clone()),
+        }
     }
     fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
         Ok(Vec::new())
@@ -379,13 +694,13 @@ impl CodeForge for Forge {
         Ok(true)
     }
     fn merge_pull_request(&self, _: u64, _: &str, _: MergeMethod) -> Result<HeadGuarded> {
-        unused()
+        unused_write(&self.writes, "merge_pull_request")
     }
     fn update_pull_request_branch(&self, _: u64, _: &str) -> Result<HeadGuarded> {
-        unused()
+        unused_write(&self.writes, "update_pull_request_branch")
     }
     fn change_pull_request_base(&self, _: u64, _: &str) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "change_pull_request_base")
     }
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         match &*lock(&self.down) {
@@ -397,40 +712,60 @@ impl CodeForge for Forge {
         Ok(Vec::new())
     }
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
+        if let Some(error) = &*lock(&self.closed_down) {
+            return Err(Error::Forge(error.clone()));
+        }
         Ok(lock(&self.closed).iter().filter(|pr| pr.closed_at_epoch_secs >= since).cloned().collect())
     }
     fn commit_status(&self, _: &str, _: &str) -> Result<Option<CommitStatus>> {
         Ok(None)
     }
     fn create_pull_request(&self, _: &PullRequestDraft) -> Result<CreatedPullRequest> {
-        unused()
+        unused_write(&self.writes, "create_pull_request")
     }
-    fn create_commit_status(&self, _: &CommitStatusRequest) -> Result<()> {
-        unused()
+    fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
+        wrote(&self.writes, "create_commit_status");
+        let login = lock(&self.status_poster).clone().map_err(Error::Forge)?;
+        for pr in lock(&self.open).iter_mut().filter(|pr| pr.head_sha == request.sha) {
+            pr.review_triage = Some(StatusVerdict {
+                state: request.state.as_str().to_owned(),
+                description: request.description.clone(),
+                source: StatusSource::Forge(Some(login.clone())),
+            });
+        }
+        Ok(())
     }
     fn branch_rulesets(&self, _: &str) -> Result<Vec<BranchRuleset>> {
         unused()
     }
     fn add_merge_rule(&self, _: u64, _: &RequiredCheck) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "add_merge_rule")
     }
     fn create_merge_rule(&self, _: &str, _: &str, _: &RequiredCheck) -> Result<String> {
-        unused()
+        unused_write(&self.writes, "create_merge_rule")
     }
     fn environment_secret_names(&self, _: &str) -> Result<Option<Vec<String>>> {
         unused()
     }
     fn disable_auto_merge(&self, _: &str) -> Result<()> {
-        unused()
+        wrote(&self.writes, "disable_auto_merge");
+        let mut auto_merge = lock(&self.auto_merge);
+        match *auto_merge {
+            AutoMerge::Stuck => Err(Error::Forge("502 Bad Gateway".to_owned())),
+            AutoMerge::On | AutoMerge::Off => {
+                *auto_merge = AutoMerge::Off;
+                Ok(())
+            }
+        }
     }
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
         unused()
     }
     fn create_label(&self, _: LabelSpec) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "create_label")
     }
     fn update_label(&self, _: LabelSpec) -> Result<()> {
-        unused()
+        unused_write(&self.writes, "update_label")
     }
 }
 
@@ -441,7 +776,15 @@ pub(crate) struct Herdr {
     prompts: Mutex<Vec<String>>,
     sent: Mutex<Vec<(String, String)>>,
     listings: Mutex<usize>,
+    /// The terminal address that takes no message, while set.
+    refusing: Mutex<Option<String>>,
+    /// The error every listing of terminals answers with, while set.
+    down: Mutex<Option<String>>,
     named: Mutex<usize>,
+    /// The address and finish time of each agent closed with [`Herdr::finish`].
+    finished: Mutex<Vec<(String, u64)>>,
+    /// The issue each agent was launched for, oldest first.
+    issues: Mutex<Vec<Option<String>>>,
     journal: Journal,
 }
 
@@ -475,12 +818,43 @@ impl Herdr {
         Fingerprint::parse(terminal.labels.get(FINGERPRINT_LABEL)?)
     }
 
+    /// Opens a working agent on harness `claude` that the daemon launched for no issue, so it only holds a slot.
+    pub(crate) fn seed_bystander(&self) {
+        let labels = BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]);
+        drop(self.open("bystander", Path::new("/"), "", labels));
+    }
+
+    /// Refuses each message to the agent named `agent`, or takes every message again for `None`.
+    pub(crate) fn refuse_sends_to(&self, agent: Option<&str>) {
+        *lock(&self.refusing) = agent.map(|name| format!("t-{name}"));
+    }
+
     pub(crate) fn seed_aeon(&self) {
         drop(self.open("aeon", Path::new("/"), "", BTreeMap::new()));
     }
 
+    /// Opens a second terminal, named `name`, on the work of the agent named `agent`.
+    pub(crate) fn double(&self, agent: &str, name: &str) {
+        let mut terminals = lock(&self.terminals);
+        let doubled = terminals.iter().find(|terminal| terminal.name.as_deref() == Some(agent)).map(|terminal| {
+            TerminalInfo { address: format!("t-{name}"), name: Some(name.to_owned()), ..terminal.clone() }
+        });
+        terminals.extend(doubled);
+    }
+
     pub(crate) fn close(&self, agent: &str) {
         lock(&self.terminals).retain(|terminal| terminal.name.as_deref() != Some(agent));
+    }
+
+    /// Closes the terminal of the agent named `agent`, whose process finished at `at`.
+    pub(crate) fn finish(&self, agent: &str, at: u64) {
+        lock(&self.finished).push((format!("t-{agent}"), at));
+        self.close(agent);
+    }
+
+    /// Returns the issue each agent was launched for, oldest first.
+    pub(crate) fn launched_issues(&self) -> Vec<Option<String>> {
+        lock(&self.issues).clone()
     }
 
     /// Returns the prompts agents were launched with, oldest first.
@@ -495,6 +869,10 @@ impl Herdr {
         *lock(&self.sent) = rest;
         let heard: Vec<(String, String)> = heard;
         heard.into_iter().map(|(_, text)| text).collect()
+    }
+
+    pub(crate) fn fail_with(&self, error: &str) {
+        *lock(&self.down) = Some(error.to_owned());
     }
 
     /// Returns how many times the terminals were listed.
@@ -525,10 +903,14 @@ impl Herdr {
 impl HarnessLauncher for Herdr {
     fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
         *lock(&self.listings) += 1;
-        Ok(lock(&self.terminals).clone())
+        match &*lock(&self.down) {
+            Some(error) => Err(Error::Config(error.clone())),
+            None => Ok(lock(&self.terminals).clone()),
+        }
     }
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         lock(&self.journal).push(format!("launch {}", spec.work.kind));
+        lock(&self.issues).push(spec.issue.clone());
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),
             (REPO_LABEL, spec.repo.to_string()),
@@ -539,9 +921,13 @@ impl HarnessLauncher for Herdr {
         Ok(self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect()))
     }
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
+        lock(&self.journal).push("launch aeon".to_owned());
         Ok(self.open(&spec.name, &spec.cwd, &spec.prompt, BTreeMap::new()))
     }
     fn send(&self, address: &str, text: &str) -> Result<()> {
+        if lock(&self.refusing).as_deref() == Some(address) {
+            return Err(Error::Config("the terminal takes no input".to_owned()));
+        }
         lock(&self.journal).push(format!("send {address}"));
         lock(&self.sent).push((address.to_owned(), text.to_owned()));
         Ok(())
@@ -550,6 +936,9 @@ impl HarnessLauncher for Herdr {
         lock(&self.journal).push(format!("close {address}"));
         lock(&self.terminals).retain(|terminal| terminal.address != address);
         Ok(())
+    }
+    fn finished_at(&self, address: &str) -> Result<Option<u64>> {
+        Ok(lock(&self.finished).iter().find(|(terminal, _)| terminal == address).map(|(_, at)| *at))
     }
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         *lock(&self.named) += 1;
@@ -617,8 +1006,9 @@ impl WorktreeManager for Worktrees {
     fn tear_down(&self, _: &Path, _: &[String]) -> Result<()> {
         unused()
     }
-    fn remove_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<()> {
-        unused()
+    fn remove_worktree(&self, _: &Path, worktree: &Path, _: &str) -> Result<()> {
+        lock(&self.checkouts).retain(|checkout| checkout.path != worktree);
+        Ok(())
     }
     fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
         repo_path.join("target")
@@ -629,17 +1019,37 @@ impl WorktreeManager for Worktrees {
     }
 }
 
-/// The swarm state a pass reads back on the next one. No harness ever counts as cooling down.
+/// The swarm state a pass reads back on the next one.
 #[derive(Default)]
 pub(crate) struct Runtime {
     marks: Mutex<Vec<ActivityMark>>,
     cooldowns: Mutex<Vec<u64>>,
+    /// The cooldowns already running when a pass starts.
+    cooling: Mutex<Vec<Cooldown>>,
+    /// What each coming read of the memory limit answers. The last one stays.
+    memory_limit: Mutex<VecDeque<Option<u64>>>,
+    down: Mutex<Option<String>>,
 }
 
 impl Runtime {
+    /// Fails every pass with `error` once it has listed the terminals, until given `None`.
+    pub(crate) fn fail_with(&self, error: Option<&str>) {
+        *lock(&self.down) = error.map(str::to_owned);
+    }
+
     /// Returns the end of each harness cooldown a pass set, oldest first.
     pub(crate) fn cooldowns(&self) -> Vec<u64> {
         lock(&self.cooldowns).clone()
+    }
+
+    /// Cools `harness` down until `until`.
+    pub(crate) fn cool(&self, harness: &str, until: u64) {
+        lock(&self.cooling).push(Cooldown { harness: harness.to_owned(), model: None, until });
+    }
+
+    /// Answers the coming reads of the memory limit with `readings`, and every read after them with the last one.
+    pub(crate) fn read_memory_limit(&self, readings: impl IntoIterator<Item = Option<u64>>) {
+        *lock(&self.memory_limit) = readings.into_iter().collect();
     }
 
     /// Returns since when the agent named `agent` counts as doing the same thing.
@@ -658,7 +1068,7 @@ impl SwarmRuntimeState for Runtime {
         Ok(())
     }
     fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
-        Ok(())
+        lock(&self.down).clone().map_or(Ok(()), |error| Err(Error::Config(error)))
     }
     fn held_messages(&self, _: &RepoId) -> Result<Vec<(HeldMessage, u64)>> {
         Ok(Vec::new())
@@ -677,7 +1087,7 @@ impl SwarmRuntimeState for Runtime {
         unused()
     }
     fn cooldowns(&self, _: u64) -> Result<Vec<Cooldown>> {
-        Ok(Vec::new())
+        Ok(lock(&self.cooling).clone())
     }
     fn set_aeon_limit(&self, _: &str, _: u64) -> Result<()> {
         unused()
@@ -688,22 +1098,37 @@ impl SwarmRuntimeState for Runtime {
     fn set_launch_stop(&self, _: Option<u64>) -> Result<()> {
         Ok(())
     }
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        let mut readings = lock(&self.memory_limit);
+        Ok(if readings.len() > 1 { readings.pop_front() } else { readings.front().copied() }.flatten())
+    }
 }
 
 /// The lines the daemon log printed.
 #[derive(Default)]
-pub(crate) struct Lines(RefCell<Vec<String>>);
+pub(crate) struct Lines {
+    printed: RefCell<Vec<String>>,
+    /// The error every write answers with, while set.
+    down: RefCell<Option<String>>,
+}
 
 impl Lines {
+    pub(crate) fn fail_with(&self, error: &str) {
+        *self.down.borrow_mut() = Some(error.to_owned());
+    }
+
     /// Returns the lines that contain `text`.
     pub(crate) fn with(&self, text: &str) -> Vec<String> {
-        self.0.borrow().iter().filter(|line| line.contains(text)).cloned().collect()
+        self.printed.borrow().iter().filter(|line| line.contains(text)).cloned().collect()
     }
 }
 
 impl DaemonLog for Lines {
     fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
-        self.0.borrow_mut().push(event.notice(&|at| at.to_string()).line);
+        if let Some(error) = &*self.down.borrow() {
+            return Err(Error::Config(error.clone()));
+        }
+        self.printed.borrow_mut().push(event.notice(&|at| at.to_string()).line);
         Ok(())
     }
     fn local_time(&self, epoch_secs: u64) -> String {
@@ -711,20 +1136,27 @@ impl DaemonLog for Lines {
     }
 }
 
-/// Holds sleep off while told to.
+/// Holds sleep off while told to, keeping what it was last told to keep awake.
 #[derive(Default)]
-pub(crate) struct Inhibitor(bool);
+pub(crate) struct Inhibitor(Option<KeepAwake>);
 
 impl SleepInhibitor for Inhibitor {
-    fn acquire(&mut self, _: &str) -> Result<()> {
-        self.0 = true;
+    fn acquire(&mut self, keep_awake: KeepAwake, _: &str) -> Result<()> {
+        self.0 = Some(keep_awake);
         Ok(())
     }
     fn release(&mut self) -> Result<()> {
-        self.0 = false;
+        self.0 = None;
         Ok(())
     }
     fn is_active(&self) -> bool {
-        self.0
+        self.0.is_some()
     }
+}
+
+/// Returns the lines of `egregore status` below the heading of `repo`.
+pub(crate) fn project_lines<'l>(lines: &'l [String], repo: &str) -> impl Iterator<Item = &'l String> {
+    let heading = format!("{repo} (");
+    let below = lines.iter().skip_while(move |line| !line.starts_with(&heading)).skip(1);
+    below.take_while(|line| line.starts_with(' '))
 }

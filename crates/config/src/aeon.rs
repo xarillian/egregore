@@ -1,5 +1,6 @@
 //! Configuration, model fallback chain, and terminal identification for the aeon agent.
 
+use egregore_contracts::ContextLimit;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,7 @@ pub struct AeonModelCandidate {
     pub harness: String,
     pub model: String,
     pub mode: Option<String>,
+    pub context_limit: ContextLimit,
 }
 
 /// Machine-level configuration for `[aeon]` in `~/.config/egregore/config.toml`. The aeon's harness and
@@ -96,6 +98,7 @@ impl AeonConfig {
                 harness: harness.to_owned(),
                 model: model.to_owned(),
                 mode: None,
+                context_limit: ContextLimit::Default,
             })
             .collect()
     }

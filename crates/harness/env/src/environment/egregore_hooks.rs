@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde_json::{Map, Value, json};
 
 use egregore_contracts::error::{Error, Result};
+use egregore_harness_core::environment::Compaction;
 use egregore_harness_core::{HarnessKind, HookEvent};
 
 use super::Word;
@@ -78,8 +79,8 @@ impl EgregoreHooks {
         Self { bin: PathBuf::from(bin), events: events.to_vec() }
     }
 
-    /// Adds the hooks to Claude Code `settings`, after the user's and the repository's own. `disableAllHooks` is forced
-    /// false, since either could set it true.
+    /// Adds the hooks to Claude Code `settings`, after the user's and the repository's own, and the status line command
+    /// that reports usage limits. `disableAllHooks` is forced false, since either could set it true.
     pub(super) fn join_claude_settings(&self, settings: &mut Map<String, Value>) -> Result<()> {
         settings.insert("disableAllHooks".to_owned(), Value::Bool(false));
         let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
@@ -93,7 +94,24 @@ impl EgregoreHooks {
             };
             entries.push(self.entry("claude", &hook));
         }
+        self.wrap_status_line(settings);
         Ok(())
+    }
+
+    /// Puts `egregore hook claude-status-line` in front of the status line command that `settings` hold, which it runs.
+    /// The status line keeps its other settings, such as `padding`.
+    fn wrap_status_line(&self, settings: &mut Map<String, Value>) {
+        let mut status_line = match settings.remove("statusLine") {
+            Some(Value::Object(status_line)) => status_line,
+            _ => Map::new(),
+        };
+        let mut command = self.hook_command("claude-status-line");
+        if let Some(own) = status_line.get("command").and_then(Value::as_str) {
+            command = format!("{command} --then {}", shell_quote(own));
+        }
+        status_line.insert("type".to_owned(), Value::String("command".to_owned()));
+        status_line.insert("command".to_owned(), Value::String(command));
+        settings.insert("statusLine".to_owned(), Value::Object(status_line));
     }
 
     /// Adds the hooks to agy's named `hooks`, replacing any copy of its own the user's hooks file holds.
@@ -108,19 +126,23 @@ impl EgregoreHooks {
         hooks.insert(ANTIGRAVITY_HOOK_NAME.to_owned(), Value::Object(named));
     }
 
-    /// Returns the pi flags that load the extension written at [`PI_EXTENSION_ENTRY`] and tell it which binary to run
-    /// and which hooks.
-    pub(super) fn pi_flags(&self) -> [Word; 6] {
+    /// Returns the pi flags that load the extension written at [`PI_EXTENSION_ENTRY`] and tell it which binary to run,
+    /// which hooks, and where to compact. Without that last flag the extension leaves compaction to pi.
+    pub(super) fn pi_flags(&self, compaction: Compaction) -> Vec<Word> {
         let events: Vec<_> =
             LAUNCH_EVENTS.into_iter().filter(|event| self.events.contains(event)).map(HookEvent::name).collect();
-        [
+        let mut flags = vec![
             Word::plain("-e"),
             Word::entry(PI_EXTENSION_ENTRY),
             Word::plain("--egregore-bin"),
             Word::Plain(self.bin.display().to_string()),
             Word::plain("--egregore-hooks"),
             Word::Plain(events.join(",")),
-        ]
+        ];
+        if let Compaction::At(tokens) = compaction {
+            flags.extend([Word::plain("--egregore-compact-at"), Word::Plain(tokens.to_string())]);
+        }
+        flags
     }
 
     /// Returns the hooks of `events` for `harness`, whose file-writing tools `edit_tools` names. Claude Code and agy
@@ -136,8 +158,12 @@ impl EgregoreHooks {
         hooks.into_iter().filter(|hook| self.events.contains(&hook.event))
     }
 
+    fn hook_command(&self, args: &str) -> String {
+        format!("{} hook {args}", shell_quote(&self.bin.display().to_string()))
+    }
+
     fn entry(&self, harness: &str, hook: &Hook) -> Value {
-        let command = format!("{} hook {harness} {}", shell_quote(&self.bin.display().to_string()), hook.event.name());
+        let command = self.hook_command(&format!("{harness} {}", hook.event.name()));
         let mut entry = json!({ "hooks": [{ "type": "command", "command": command, "timeout": hook.timeout }] });
         if let (Some(tools), Value::Object(object)) = (hook.tools, &mut entry) {
             object.insert("matcher".to_owned(), Value::String(tools.to_owned()));
@@ -148,7 +174,7 @@ impl EgregoreHooks {
 
 /// Returns the running binary's path. On Linux a binary replaced while it runs, as by `egregore update`, reads as
 /// `<path> (deleted)`, and the replacement the hooks should run sits at `<path>`.
-fn running_binary() -> Result<PathBuf> {
+pub(crate) fn running_binary() -> Result<PathBuf> {
     let exe = env::current_exe()?;
     let replaced = exe.to_str().and_then(|path| path.strip_suffix(" (deleted)")).map(PathBuf::from);
     Ok(replaced.unwrap_or(exe))
@@ -159,6 +185,7 @@ mod tests {
     use serde_json::{Map, Value, json};
 
     use egregore_harness_core::HookEvent;
+    use egregore_harness_core::environment::Compaction;
 
     use super::{ANTIGRAVITY_HOOK_NAME, EgregoreHooks};
 
@@ -203,6 +230,28 @@ mod tests {
             (command(stop), &stop["hooks"][0]["timeout"]),
             ("'/opt/egregore bin/egregore' hook claude stop", &json!(1800))
         );
+    }
+
+    #[test]
+    fn the_status_line_reports_limits_and_then_runs_the_users_own_command_with_its_other_settings() {
+        // Setup
+        let own = json!({"type": "command", "command": "echo 'hi'", "padding": 2});
+        let joined = |settings: Value| {
+            let mut settings = object(&settings);
+            EgregoreHooks::at("/opt/egregore bin/egregore", ALL_EVENTS)
+                .join_claude_settings(&mut settings)
+                .expect("join");
+            settings["statusLine"].clone()
+        };
+
+        // Execute
+        let [with, without] = [json!({"statusLine": own}), json!({})].map(joined);
+
+        // Assert
+        let command = "'/opt/egregore bin/egregore' hook claude-status-line";
+        let then = format!("{command} --then {}", crate::shell_quote("echo 'hi'"));
+        assert_eq!(with, json!({"type": "command", "command": then, "padding": 2}));
+        assert_eq!(without, json!({"type": "command", "command": command}));
     }
 
     #[test]
@@ -267,7 +316,7 @@ mod tests {
     fn pi_is_told_to_run_every_requested_hook_event() {
         // Setup
         let hooks_flag = |events: &[HookEvent]| {
-            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags();
+            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags(Compaction::AtModelWindow);
             flags
                 .into_iter()
                 .map(|word| word.resolve(std::path::Path::new("/env")))
@@ -283,20 +332,18 @@ mod tests {
     }
 
     #[test]
-    fn pi_extension_compacts_at_400k_tokens_on_turn_end() {
+    fn pi_is_told_where_to_compact_unless_it_compacts_at_the_model_window() {
         // Setup
-        let extension = super::PI_EXTENSION;
+        let limit_flag = |compaction: Compaction| {
+            let words = EgregoreHooks::at("/bin/egregore", SECRETS_AND_FILTER).pi_flags(compaction);
+            let flags: Vec<String> = words.into_iter().map(|word| word.resolve(std::path::Path::new("/env"))).collect();
+            crate::flag_value(&flags, "--egregore-compact-at").map(str::to_owned)
+        };
 
         // Execute
-        let has_threshold = extension.contains("const COMPACT_AT_TOKENS = 400_000;");
-        let has_turn_end = extension.contains("pi.on(\"turn_end\"");
-        let reads_usage = extension.contains("ctx.getContextUsage()");
-        let compacts = extension.contains("ctx.compact(");
+        let flags = [Compaction::At(250_000), Compaction::AtModelWindow].map(limit_flag);
 
         // Assert
-        assert!(has_threshold, "missing 400_000 compaction threshold in pi extension");
-        assert!(has_turn_end, "missing turn_end handler in pi extension");
-        assert!(reads_usage, "missing ctx.getContextUsage() in pi extension");
-        assert!(compacts, "missing ctx.compact() in pi extension");
+        assert_eq!(flags, [Some("250000".to_owned()), None]);
     }
 }

@@ -1,7 +1,7 @@
 //! Hands each new forge comment to the agent working on the pull request or issue it was left on.
 //!
-//! A comment goes to the agent carrying the fingerprint of the work it was left on: the fingerprint in a pull request's
-//! body, or the fingerprint the ledger stores for an issue. Comments by authors without write access, comments carrying
+//! A comment goes to the agent carrying the fingerprint of the work it was left on: the one the ledger stores for a pull
+//! request or names through the marker in its body, or the one it stores for an issue. Comments by authors without write access, comments carrying
 //! the receiving agent's own [`AgentMarker`], and comments on work without a fingerprint are skipped and logged once.
 //! The rest reach the agent as one message per fingerprint.
 
@@ -12,11 +12,13 @@ use crate::config::TrackerKind;
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{EffectKey, EffectKind, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
-use crate::daemon::slots::{BranchHandover, Slots};
-use crate::daemon::world::{ProjectWorld, WorldView};
+use crate::daemon::slots::{BranchHandover, MissingCheckout, Slots};
+use crate::daemon::world::{MODEL_LABEL, ProjectWorld, WorldView};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
 use crate::template::fill;
+use crate::text::fence_for;
+use crate::triage::lints::is_lint_report;
 
 /// Returns the ledger key recording that `comment` on `repo` was handed over or skipped.
 ///
@@ -29,6 +31,9 @@ pub fn comment_key(repo: &RepoId, comment: &ForgeComment) -> EffectKey {
         event: comment.id.to_string(),
     }
 }
+
+/// The name every [`AgentMarker`] starts with.
+pub const AGENT_TAG: &str = "egregore:agent";
 
 /// Hidden HTML comment an agent ends each of its forge comments with.
 ///
@@ -64,7 +69,42 @@ impl AgentMarker {
 
 impl fmt::Display for AgentMarker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "<!-- egregore:agent {} -->", self.0)
+        write!(f, "<!-- {AGENT_TAG} {} -->", self.0)
+    }
+}
+
+/// Text an agent ends each of its forge comments with: the visible signature, then its [`AgentMarker`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentSignature {
+    /// Empty when the comment carries the marker alone.
+    visible: String,
+    marker: AgentMarker,
+}
+
+impl CommentSignature {
+    /// Fills in the `comment-signature` template `template` for the agent that `marker` names, running `model`. An empty
+    /// template or an unknown model leaves the marker alone.
+    #[must_use]
+    pub fn new(template: &str, model: Option<&str>, marker: AgentMarker) -> Self {
+        let visible = model.map_or_else(String::new, |model| fill(template, &[("model", model), ("work", &marker.0)]));
+        Self { visible: visible.trim().to_owned(), marker }
+    }
+
+    /// Returns the signature in a code block, as a prompt shows it to the agent.
+    #[must_use]
+    pub fn in_code_block(&self) -> String {
+        let text = self.to_string();
+        let fence = fence_for(&text);
+        format!("{fence}\n{text}\n{fence}")
+    }
+}
+
+impl fmt::Display for CommentSignature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.visible.is_empty() {
+            write!(f, "{}\n\n", self.visible)?;
+        }
+        self.marker.fmt(f)
     }
 }
 
@@ -134,6 +174,8 @@ pub enum SkipReason {
     OwnComment,
     /// The pull request or issue carries no fingerprint, so it is not the factory's work.
     NotFactoryWork,
+    /// The comment is the report the `Lints` job keeps on the pull request, which CI repair hands over.
+    LintReport,
 }
 
 /// Returns the pull requests and issues whose comments the daemon reads.
@@ -151,15 +193,16 @@ pub fn watched_targets(open_prs: &[OpenPullRequest], checkouts: &[Checkout], tra
     WatchedTargets { pull_requests, issues }
 }
 
-/// Formats the message handing `batch` to its agent: one line on what to do, then one entry per comment.
+/// Formats the message handing `batch` to its agent: what to do, the `signature` to end each comment with, then one
+/// entry per comment.
 #[must_use]
-pub fn format_comment_message(batch: &CommentBatch) -> String {
+pub fn format_comment_message(batch: &CommentBatch, signature: &CommentSignature) -> String {
     fill(
         COMMENT_MESSAGE,
         &[
             ("repo", &batch.repo.to_string()),
             ("work", &batch.work.describe()),
-            ("agent_marker", &batch.work.marker().to_string()),
+            ("agent_marker", &signature.in_code_block()),
             ("comments", &format_comment_entries(&batch.comments)),
         ],
     )
@@ -212,14 +255,14 @@ impl Reconciler for CommentHandover {
         for project in &world.snapshot.projects {
             let (skips, batches) = sort_comments(world, project);
             intents.extend(skips);
-            intents.extend(batches.into_iter().filter_map(|batch| hand_over(world, &mut slots, batch)));
+            intents.extend(batches.into_iter().filter_map(|batch| hand_over(world, &mut slots, project, batch)));
         }
         intents
     }
 }
 
 /// Splits `project`'s unhandled comments into skips and one batch per branch.
-fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (Vec<Intent>, Vec<CommentBatch>) {
+pub(crate) fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (Vec<Intent>, Vec<CommentBatch>) {
     let (Some(comments), Some(open_prs)) = (project.comments.as_ref(), project.open_prs.as_ref()) else {
         return (Vec::new(), Vec::new());
     };
@@ -264,7 +307,9 @@ fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (Vec<Intent>,
 }
 
 fn skip_reason(comment: &ForgeComment, marker: &AgentMarker) -> Option<SkipReason> {
-    if !comment.author_can_write {
+    if is_lint_report(&comment.body) {
+        Some(SkipReason::LintReport)
+    } else if !comment.author_can_write {
         Some(SkipReason::NoWriteAccess)
     } else if marker.marks(&comment.body) {
         Some(SkipReason::OwnComment)
@@ -273,8 +318,7 @@ fn skip_reason(comment: &ForgeComment, marker: &AgentMarker) -> Option<SkipReaso
     }
 }
 
-/// Returns the fingerprint of the work a comment was left on: the one in its pull request's body, or the one stored for
-/// its issue.
+/// Returns the fingerprint of the work a comment was left on: its pull request's, or the one stored for its issue.
 fn route_fingerprint(
     world: &WorldView<'_>,
     repo: &RepoId,
@@ -293,20 +337,20 @@ fn route_fingerprint(
 
 /// Holds back comments on an issue whose spec awaits handover: the spec handover starts the implementing agent, and
 /// the comments reach it on a later pass instead of waking the finished spec agent.
-fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> Option<Intent> {
+fn hand_over(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWorld, batch: CommentBatch) -> Option<Intent> {
     if let BranchWork::Issue { issue, .. } = &batch.work
         && world.awaiting_handover(&batch.repo, issue).is_some()
     {
         return None;
     }
-    Some(match slots.hand_over(world, &batch.repo, &batch.fingerprint, &batch.branch)? {
-        BranchHandover::Deliver(terminal) => slots.deliver(world, terminal, MessagePurpose::Comments(Box::new(batch))),
-        BranchHandover::Launch(checkout, entry) => Intent::launch_for_comments(batch, checkout, entry),
-        BranchHandover::Wait(reason) => {
-            let (repo, work) = (batch.repo.clone(), MessagePurpose::Comments(Box::new(batch)).describe());
-            Intent::launch_waiting(repo, work, reason)
+    match slots.hand_over(world, &batch.repo, &batch.fingerprint, &batch.branch, MissingCheckout::Waits)? {
+        BranchHandover::Deliver(terminal) => {
+            let model = terminal.labels.get(MODEL_LABEL).map(String::as_str);
+            let signature = CommentSignature::new(&project.comment_signature, model, batch.work.marker());
+            Some(slots.deliver(world, terminal, MessagePurpose::Comments { batch: Box::new(batch), signature }))
         }
-    })
+        BranchHandover::Launch(checkout, entry) => Some(Intent::launch_for_comments(batch, checkout?, entry)),
+    }
 }
 
 /// Branch a comment goes to, what the agent there works for, and the title of that work.
@@ -360,26 +404,31 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
+    use proptest::prelude::*;
+
     use super::{
-        AgentMarker, BranchWork, CommentBatch, CommentHandover, SkipReason, comment_key, format_comment_message,
-        watched_targets,
+        AgentMarker, BranchWork, CommentBatch, CommentHandover, CommentSignature, SkipReason, comment_key,
+        format_comment_message, watched_targets,
     };
-    use crate::config::{AutoMergeMode, TrackerKind};
+    use crate::config::TrackerKind;
     use crate::daemon::effect::{Effect, EffectKind, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
-    use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
-    use crate::daemon::world::{
-        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec, WorldDiff,
-        WorldSnapshot, WorldView,
+    use crate::daemon::world::testing::{
+        branch_fingerprint, ci_verdict, empty_project, fingerprint_factory_work, passed_pr,
     };
-    use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
+    use crate::daemon::world::{
+        HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SubmittedSpec,
+        WorldDiff, WorldSnapshot, WorldView,
+    };
+    use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
     use crate::fingerprint::Fingerprint;
     use crate::labels::Priority;
     use crate::ports::{
-        Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadCi, HeldMessage, IssueId,
-        OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
+        Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeldMessage, IssueId, OpenPullRequest,
+        RepoId, TerminalActivity, TerminalInfo, WatchedTargets,
     };
     use crate::ports::{Mergeability, SpecReview};
+    use crate::templates::COMMENT_SIGNATURE;
 
     const ISSUE_86: &str = "egregore/issue-86";
     const ISSUE_86_PATH: &str = "/repo/.agents/worktrees/issue-86";
@@ -399,22 +448,8 @@ mod tests {
     fn passing_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         OpenPullRequest {
             mergeable: Mergeability::Unknown,
-            unresolved_threads: false,
-            number,
-            approval: crate::ports::Approval::None,
-            title: format!("Fix {number}"),
-            head_sha: format!("sha-{number}"),
-            head_ref: head_ref.to_owned(),
-            base_ref: "main".to_owned(),
-            labels: Vec::new(),
-            ci: HeadCi::Passed,
-            review_triage: Some(StatusVerdict {
-                state: "success".to_owned(),
-                description: "Pass".to_owned(),
-                creator: Some("github-actions[bot]".to_owned()),
-            }),
-            body: String::new(),
-            label_actors: Vec::new(),
+            review_triage: Some(ci_verdict("success", "Pass")),
+            ..passed_pr(number, head_ref)
         }
     }
 
@@ -452,27 +487,10 @@ mod tests {
 
     fn project(open_prs: Vec<OpenPullRequest>, checkouts: Vec<Checkout>, comments: Vec<ForgeComment>) -> ProjectWorld {
         ProjectWorld {
-            auto_merge: AutoMergeMode::Off,
-            merge_state: Observed::Skipped,
-            failed_runs: Observed::Skipped,
-            triage_statuses: Observed::Skipped,
-            repo: repo(),
-            spec_enabled: false,
-            ci: crate::config::CiConfig::default(),
-            triage_on_fail: crate::config::TriageOnFail::default(),
-            forge: crate::config::ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
-            maintainer: "acme".to_owned(),
-            default_branch: "main".to_owned(),
-            default_branch_failure: Observed::Fresh(None),
-            issues: Observed::Fresh(Vec::new()),
-            closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(open_prs),
-            closed_prs: Observed::Fresh(Vec::new()),
-            worktrees: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(checkouts),
             comments: Observed::Fresh(comments),
-            stacked_prs: Observed::Skipped,
+            ..empty_project(repo())
         }
     }
 
@@ -538,18 +556,21 @@ mod tests {
 
     fn messaged(intent: &Intent) -> Option<(&str, String, &CommentBatch)> {
         match &intent.effect {
-            Effect::MessageAgent { terminal, purpose: purpose @ MessagePurpose::Comments(batch) } => {
+            Effect::MessageAgent { terminal, purpose: purpose @ MessagePurpose::Comments { batch, .. } } => {
                 Some((terminal.as_str(), purpose.message(), batch))
             }
             Effect::MessageAgent { .. }
             | Effect::RemoveWorktree { .. }
             | Effect::RecordPause { .. }
+            | Effect::PostLintHold { .. }
             | Effect::LaunchAgent(_)
             | Effect::ClaimIssue { .. }
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
             | Effect::TriageIssue { .. }
             | Effect::DispatchTriage { .. }
+            | Effect::JudgeReview { .. }
+            | Effect::PostReviewVerdict { .. }
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }
@@ -561,7 +582,6 @@ mod tests {
             | Effect::RevertReadyStage { .. }
             | Effect::RecordUsageLimit(_)
             | Effect::HoldMessage(_)
-            | Effect::LaunchWaiting { .. }
             | Effect::StopAgent(_) => None,
         }
     }
@@ -592,6 +612,84 @@ mod tests {
         assert!(message.contains("inline review comment"), "{message}");
         assert!(message.contains("src/lib.rs line 42"), "{message}");
         assert!(message.contains("   > Rename this."), "{message}");
+    }
+
+    #[test]
+    fn a_live_agent_signs_its_comments_with_the_projects_signature_and_the_model_of_its_terminal() {
+        // Setup
+        let mut labelled = agent("t86", ISSUE_86_PATH, "idle");
+        labelled.labels.insert(MODEL_LABEL.to_owned(), "opus".to_owned());
+        let messages = [labelled, agent("t86", ISSUE_86_PATH, "idle")].map(|terminal| {
+            let project = ProjectWorld {
+                comment_signature: "{{model}} on {{work}}\n".to_owned(),
+                ..project(
+                    Vec::new(),
+                    vec![checkout(ISSUE_86, ISSUE_86_PATH)],
+                    vec![comment(3, CommentTarget::Issue(86), 500)],
+                )
+            };
+
+            // Execute
+            let intents = World::new(project, vec![terminal]).hand_over();
+            messaged(&intents[0]).expect("a comment message").1
+        });
+
+        // Assert
+        let marker = "<!-- egregore:agent issue-86 -->";
+        assert!(messages[0].contains(&format!("```\nopus on issue-86\n\n{marker}\n```")), "{}", messages[0]);
+        assert!(messages[1].contains(&format!("```\n{marker}\n```")), "{}", messages[1]);
+    }
+
+    #[test]
+    fn a_signature_fills_in_every_placeholder_that_its_template_declares() {
+        // Setup
+        let template: String = COMMENT_SIGNATURE
+            .placeholders()
+            .iter()
+            .map(|placeholder| format!("{{{{{}}}}} ", placeholder.name))
+            .collect();
+
+        // Execute
+        let signature = CommentSignature::new(&template, Some("opus"), AgentMarker::for_pull_request(47)).to_string();
+
+        // Assert
+        assert_eq!(signature, "opus pr-47\n\n<!-- egregore:agent pr-47 -->");
+    }
+
+    #[test]
+    fn an_empty_template_or_an_unknown_model_leaves_the_marker_alone() {
+        // Setup
+        let marker = AgentMarker::for_pull_request(47);
+        let sign = |template: &str, model| CommentSignature::new(template, model, marker.clone()).to_string();
+
+        // Execute
+        let signatures = [sign(" \n", Some("opus")), sign("Written by {{model}}.", None), sign("Ours.", None)];
+
+        // Assert
+        assert_eq!(signatures, [marker.to_string(), marker.to_string(), marker.to_string()]);
+    }
+
+    proptest! {
+        #[test]
+        fn a_marker_finds_its_own_comment_and_not_another_issues_under_any_signature(
+            template in "(\\PC|\n|<!--|-->|`|\\{\\{(model|work)\\}\\}){0,12}",
+            model in proptest::option::of("\\PC{0,12}"),
+            own in 1_u64..200,
+            other in 1_u64..200,
+        ) {
+            // Setup
+            prop_assume!(own != other);
+            let marker = AgentMarker::for_issue(&IssueId::GitHub(own));
+            let signature = CommentSignature::new(&template, model.as_deref(), marker.clone());
+
+            // Execute
+            let body = format!("Done.\n\n{signature}");
+
+            // Assert
+            prop_assert!(marker.marks(&body));
+            prop_assert!(!AgentMarker::for_issue(&IssueId::GitHub(other)).marks(&body));
+            prop_assert!(!AgentMarker::for_pull_request(own).marks(&body));
+        }
     }
 
     #[test]
@@ -703,6 +801,31 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_on_a_branch_checked_out_nowhere_launches_nothing_and_leaves_the_slot_for_the_next_comment() {
+        // Setup
+        let checked_out = checkout(ISSUE_86, ISSUE_86_PATH);
+        let comments =
+            vec![comment(1, CommentTarget::PullRequest(11), 100), comment(2, CommentTarget::PullRequest(12), 200)];
+        let nowhere = branch_fingerprint("hand/fix");
+        let marked = OpenPullRequest { body: nowhere.marker(), ..passing_pr(11, "hand/fix") };
+        let open_prs = vec![marked, passing_pr(12, ISSUE_86)];
+        let mut world = World::new(project(open_prs, vec![checked_out], comments), Vec::new());
+        world.ledger.fingerprints.insert((repo(), IssueId::GitHub(11)), nowhere);
+
+        // Execute
+        let intents = world.hand_over();
+
+        // Assert
+        let [Intent { effect: Effect::LaunchAgent(launch), .. }] = intents.as_slice() else {
+            panic!("expected one launch: {intents:?}");
+        };
+        let LaunchIntent::Comments { batch, .. } = launch.as_ref() else {
+            panic!("expected a comment launch: {launch:?}");
+        };
+        assert_eq!(batch.branch, ISSUE_86);
+    }
+
+    #[test]
     fn a_checkout_without_a_live_agent_gets_one_launched_in_it() {
         let world = World::new(
             project(
@@ -740,14 +863,7 @@ mod tests {
 
         let intents = world.hand_over();
 
-        assert_eq!(
-            intents,
-            [Intent::launch_waiting(
-                repo(),
-                "1 comment on issue #86".to_owned(),
-                WaitReason::AgentErrored { terminal: "t-err".to_owned() }
-            )]
-        );
+        assert_eq!(intents, []);
     }
 
     #[test]
@@ -765,6 +881,36 @@ mod tests {
 
         let skipped = comment(4, CommentTarget::PullRequest(12), 500);
         assert_eq!(intents, [Intent::skip_comment(repo(), skipped, SkipReason::NotFactoryWork)]);
+    }
+
+    #[test]
+    fn comments_whose_branch_is_checked_out_nowhere_wait_and_leave_the_last_slot_to_others() {
+        // Setup
+        let (gone, open) = ("egregore/issue-85", ISSUE_86);
+        let mut world = World::new(
+            project(
+                Vec::new(),
+                vec![checkout(gone, "/repo/.agents/worktrees/issue-85"), checkout(open, ISSUE_86_PATH)],
+                vec![comment(1, CommentTarget::Issue(85), 400), comment(2, CommentTarget::Issue(86), 500)],
+            ),
+            Vec::new(),
+        );
+        let Observed::Fresh(checkouts) = &mut world.snapshot.projects[0].checkouts else {
+            panic!("checkouts");
+        };
+        checkouts.retain(|checkout| checkout.branch != gone);
+
+        // Execute
+        let intents = world.hand_over();
+
+        // Assert
+        let [Intent { effect: Effect::LaunchAgent(launch), .. }] = intents.as_slice() else {
+            panic!("expected one launch: {intents:?}");
+        };
+        let LaunchIntent::Comments { batch, .. } = launch.as_ref() else {
+            panic!("expected a launch for comments: {launch:?}");
+        };
+        assert_eq!(batch.branch, open);
     }
 
     #[test]
@@ -800,20 +946,9 @@ mod tests {
             vec![agent("t-other", "/elsewhere", "working")],
         );
 
-        let waits: Vec<String> = world
-            .hand_over()
-            .into_iter()
-            .map(|intent| {
-                let Effect::LaunchWaiting { work, reason } = intent.effect else {
-                    panic!("expected a launch wait, got {intent:?}");
-                };
-                format!("{work}: {reason}")
-            })
-            .collect();
-        assert_eq!(
-            waits,
-            ["1 comment on issue #86: no free implementation slot: claude/sonnet (no free claude slot (1 of 1 held))"]
-        );
+        let intents = world.hand_over();
+
+        assert_eq!(intents, []);
         assert_eq!(world.view().pending_comment_floor(&repo()), Some(500));
     }
 
@@ -870,13 +1005,15 @@ mod tests {
             ],
             fingerprint: branch_fingerprint(ISSUE_86),
         };
+        let signature = CommentSignature::new("Written by {{model}}.\n", Some("opus"), batch.work.marker());
 
-        let message = format_comment_message(&batch);
+        let message = format_comment_message(&batch, &signature);
 
         assert_eq!(
             message,
             "New comments on acme/app pull request #12, oldest first. Address each one, reply on the forge where a \
-             reply helps, and end every comment you post on the forge with `<!-- egregore:agent pr-12 -->`.\n\n\
+             reply helps, and end every comment you post on the forge with this text:\n\n\
+             ```\nWritten by opus.\n\n<!-- egregore:agent pr-12 -->\n```\n\n\
              1. xarillian, review, https://forge.example/acme/app/c/1\n   > Two things.\n   >\n   > First, tests.\n\n\
              2. alice, inline review comment, https://forge.example/acme/app/c/2, src/main.rs\n   > Comment 2"
         );

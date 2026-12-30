@@ -1,6 +1,7 @@
 //! Unit tests for the Forgejo adapter's payload mappings.
 
-use egregore_factory_rules::ports::{CommentTarget, Mergeability};
+use egregore_factory_rules::ports::CheckSource;
+use egregore_factory_rules::ports::{CodeForge as _, CommentTarget, HeadCi, Mergeability, RunOutcome};
 
 use super::ForgejoAdapter;
 use super::forge::{mergeability, rule_id};
@@ -196,14 +197,6 @@ fn forgejo_branch_protection_and_action_run_helpers_cover_all_variants() {
     assert!(issue.is_closed());
     assert_eq!(issue.label_names(), ["bug"]);
     assert_eq!(issue.assignee_logins(), ["alice"]);
-    assert_eq!(
-        super::types::status_state(egregore_factory_rules::triage::review_rules::CheckConclusion::Success),
-        "success"
-    );
-    assert_eq!(
-        super::types::status_state(egregore_factory_rules::triage::review_rules::CheckConclusion::ActionRequired),
-        "failure"
-    );
 }
 
 #[test]
@@ -377,7 +370,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
         ),
         ("GET", p) if p.starts_with("/api/v1/repos/acme/app/actions/runs?ref=main") => MockResponse::json(
             200,
-            r#"{"workflow_runs":[{"id":5,"status":"failure","commit_sha":"m1","created":"2026-12-13T03:00:00Z","html_url":"http://ci/main-fail"}]}"#,
+            r#"{"workflow_runs":[{"id":5,"status":"failure","commit_sha":"m1","created":"2026-12-13T03:00:00Z","html_url":"http://ci/main-fail"},{"id":7,"workflow_id":"egregore.yml","title":"Egregore","status":"failure","commit_sha":"m1","created":"2026-12-13T04:00:00Z","html_url":"http://ci/main-triage"}]}"#,
         ),
         ("GET", p) if p.starts_with("/api/v1/repos/acme/app/actions/runs?status=failure") => MockResponse::json(
             200,
@@ -477,7 +470,7 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
         .create_commit_status(&CommitStatusRequest {
             sha: "sha-head".to_owned(),
             context: "egregore/review-triage".to_owned(),
-            conclusion: CheckConclusion::Success,
+            state: CheckConclusion::Success.into(),
             description: "ok".to_owned(),
             target_url: "http://ci".to_owned(),
         })
@@ -485,19 +478,30 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     adapter.dispatch_review_triage(7, "sha-head", "main").expect("dispatch");
     let rulesets = adapter.branch_rulesets("main").expect("rulesets");
     adapter
-        .add_merge_rule(rulesets[0].id, &RequiredCheck { context: "egregore/review-triage".to_owned(), ci_only: true })
+        .add_merge_rule(
+            rulesets[0].id,
+            &RequiredCheck { context: "egregore/review-triage".to_owned(), source: CheckSource::ForgeCi },
+        )
         .expect("add rule");
     let created_rule = adapter
-        .create_merge_rule("r", "dev", &RequiredCheck { context: "egregore/review-triage".to_owned(), ci_only: true })
+        .create_merge_rule(
+            "r",
+            "dev",
+            &RequiredCheck { context: "egregore/review-triage".to_owned(), source: CheckSource::ForgeCi },
+        )
         .expect("create rule");
     let secrets = adapter.environment_secret_names("prod").expect("secrets");
     let auto_merge_err = adapter.disable_auto_merge("7");
     let labels = adapter.list_labels().expect("labels");
     adapter
-        .create_label(LabelSpec { name: "egregore:new".to_owned(), color: "112233", description: "New" })
+        .create_label(LabelSpec { name: "egregore:new".to_owned(), color: "112233", description: "New".to_owned() })
         .expect("create lbl");
     adapter
-        .update_label(LabelSpec { name: "egregore:ready".to_owned(), color: "abcdef", description: "Updated" })
+        .update_label(LabelSpec {
+            name: "egregore:ready".to_owned(),
+            color: "abcdef",
+            description: "Updated".to_owned(),
+        })
         .expect("update lbl");
 
     // Assert
@@ -526,6 +530,8 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     assert!(comments.iter().all(|c| c.author_can_write));
     assert_eq!(closed_prs.len(), 1);
     assert!(closed_prs[0].merged);
+    assert_eq!(closed_prs[0].title, "Merged");
+    assert_eq!(closed_prs[0].url, adapter.pull_request_url(closed_prs[0].number));
     assert_eq!(created.number, 12);
     assert_eq!(rulesets.len(), 1);
     assert_eq!(rulesets[0].required_checks.len(), 1);
@@ -533,4 +539,195 @@ fn forgejo_adapter_exercises_pull_request_ci_merge_rules_and_comment_endpoints()
     assert_eq!(secrets, Some(vec!["TOKEN_A".to_owned()]));
     assert!(auto_merge_err.is_err());
     assert_eq!(labels[0].color, "00ff00");
+}
+
+#[test]
+fn finished_workflow_runs_keeps_the_pull_requests_runs_of_the_failed_workflow_that_passed_or_failed() {
+    // Setup
+    use crate::testing::open_pull_request;
+    use egregore_factory_rules::ports::{CodeForge as _, FinishedRun, RepoId, RunOutcome};
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let run = |status: &str, pull_request: u64, workflow_id: &str, created: &str| {
+        serde_json::json!({
+            "id": 1,
+            "workflow_id": workflow_id,
+            "status": status,
+            "commit_sha": "sha-7",
+            "created": created,
+            "event_payload": serde_json::json!({ "pull_request": { "number": pull_request } }).to_string(),
+        })
+    };
+    let runs = serde_json::json!({ "workflow_runs": [
+        run("failure", 7, "ci.yml", "2026-12-05T16:02:00Z"),
+        run("success", 7, "ci.yml", "2026-12-05T16:00:00Z"),
+        run("cancelled", 7, "ci.yml", "2026-12-05T16:00:00Z"),
+        run("running", 7, "ci.yml", "2026-12-05T16:03:00Z"),
+        run("success", 8, "ci.yml", "2026-12-05T16:01:00Z"),
+        run("success", 7, "docs.yml", "2026-12-05T16:01:00Z"),
+    ] })
+    .to_string();
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        "/api/v1/repos/acme/app/actions/runs?event=pull_request&limit=50" => MockResponse::json(200, runs.clone()),
+        path => MockResponse::text(404, format!("unhandled {path}")),
+    })
+    .expect("server");
+    let adapter =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url()), "tok");
+    let pr = open_pull_request(7, "feat/7");
+
+    // Execute
+    let finished = adapter.finished_workflow_runs(&pr, "CI").expect("runs");
+
+    // Assert
+    let at = 1_796_486_400;
+    let ended = |outcome, at| FinishedRun {
+        outcome,
+        head_sha: "sha-7".to_owned(),
+        started_at_epoch_secs: at,
+        finished_at_epoch_secs: at,
+    };
+    assert_eq!(finished, [ended(RunOutcome::Failed, at + 120), ended(RunOutcome::Passed, at)]);
+}
+
+/// Returns an adapter for a forge that lists `runs` as `(workflow file, status)` on the head `sha-7` of pull request #7,
+/// oldest first and a minute apart. A run's ID is its position, from 1.
+fn adapter_with_head_runs(runs: &[(&str, &str)]) -> (egregore_test_support::http::MockHttpServer, ForgejoAdapter) {
+    use egregore_test_support::http::{MockHttpServer, MockResponse};
+
+    let runs: Vec<_> = (1..)
+        .zip(runs)
+        .map(|(id, (workflow_id, status)): (u64, _)| {
+            serde_json::json!({
+                "id": id,
+                "workflow_id": workflow_id,
+                "status": status,
+                "commit_sha": "sha-7",
+                "created": format!("2026-12-05T16:{id:02}:00Z"),
+                "html_url": format!("https://ci.example/{id}"),
+                "event_payload": r#"{"pull_request":{"number":7}}"#,
+            })
+        })
+        .collect();
+    let runs = serde_json::json!({ "workflow_runs": runs }).to_string();
+    let pulls = serde_json::json!([{
+        "number": 7,
+        "title": "Seven",
+        "state": "open",
+        "head": { "ref": "feat/7", "sha": "sha-7", "repo_id": 1 },
+        "base": { "ref": "main", "sha": "main", "repo_id": 1 },
+    }])
+    .to_string();
+    let server = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        path if path.contains("/actions/runs?event=pull_request") => MockResponse::json(200, runs.clone()),
+        path if path.contains("/pulls?state=open") => MockResponse::json(200, pulls.clone()),
+        path if path.contains("/status") => MockResponse::json(200, r#"{"statuses":[]}"#),
+        _ => MockResponse::json(200, "[]"),
+    })
+    .expect("server");
+    let repo = egregore_factory_rules::ports::RepoId::parse("acme/app").expect("repo");
+    let adapter = ForgejoAdapter::new(repo, format!("{}/api/v1", server.base_url()), "tok");
+    (server, adapter)
+}
+
+fn ci_of_head_runs(runs: &[(&str, &str)]) -> HeadCi {
+    let (_server, adapter) = adapter_with_head_runs(runs);
+    adapter.list_open_pull_requests().expect("open pull requests").remove(0).ci
+}
+
+/// Returns the URL of the run that `ci` reports as failed, and whether a newer run is active.
+fn reported_failure(ci: &HeadCi) -> Option<(&str, bool)> {
+    match ci {
+        HeadCi::Failed(failure) => Some((failure.run_url.as_str(), failure.has_newer_run)),
+        HeadCi::Unfinished | HeadCi::Passed | HeadCi::Other(_) => None,
+    }
+}
+
+#[test]
+fn a_cancelled_workflow_fails_the_head_until_a_later_run_of_that_workflow_passes() {
+    // Setup
+    let hidden = [("ci.yml", "success"), ("ci.yml", "cancelled"), ("docs.yml", "success")];
+    let passed_later = [("ci.yml", "cancelled"), ("docs.yml", "success"), ("ci.yml", "success")];
+
+    // Execute
+    let hidden = ci_of_head_runs(&hidden);
+    let passed_later = ci_of_head_runs(&passed_later);
+
+    // Assert
+    assert_eq!(reported_failure(&hidden), Some(("https://ci.example/2", false)));
+    assert_eq!(passed_later, HeadCi::Passed);
+}
+
+#[test]
+fn a_failed_workflow_is_reported_over_one_that_was_cancelled_later() {
+    // Setup
+    let runs = [("ci.yml", "failure"), ("docs.yml", "cancelled")];
+
+    // Execute
+    let ci = ci_of_head_runs(&runs);
+
+    // Assert
+    assert_eq!(reported_failure(&ci), Some(("https://ci.example/1", false)));
+}
+
+#[test]
+fn an_active_run_of_a_passed_workflow_leaves_the_head_unfinished() {
+    // Setup
+    let active = ["waiting", "running", "blocked"];
+
+    // Execute
+    let ci = active.map(|status| ci_of_head_runs(&[("ci.yml", "success"), ("ci.yml", status)]));
+
+    // Assert
+    assert_eq!(ci, [HeadCi::Unfinished, HeadCi::Unfinished, HeadCi::Unfinished]);
+}
+
+#[test]
+fn only_an_active_run_counts_as_newer_than_the_failed_one() {
+    // Setup
+    let failed = ("ci.yml", "failure");
+
+    // Execute
+    let running = ci_of_head_runs(&[failed, ("ci.yml", "running")]);
+    let skipped = ci_of_head_runs(&[failed, ("docs.yml", "skipped")]);
+
+    // Assert
+    assert_eq!(reported_failure(&running), Some(("https://ci.example/1", true)));
+    assert_eq!(reported_failure(&skipped), Some(("https://ci.example/1", false)));
+}
+
+#[test]
+fn a_skipped_workflow_and_a_failed_triage_run_leave_a_passed_head_passed() {
+    // Setup
+    let runs = [("ci.yml", "success"), ("docs.yml", "skipped"), ("egregore.yml", "failure")];
+
+    // Execute
+    let ci = ci_of_head_runs(&runs);
+
+    // Assert
+    assert_eq!(ci, HeadCi::Passed);
+}
+
+#[test]
+fn finished_workflow_runs_reads_the_workflow_that_head_ci_reports_when_another_passed_later() {
+    // Setup
+    use crate::testing::open_pull_request;
+
+    let pr = open_pull_request(7, "feat/7");
+    let unsuccessful = |status| [("ci.yml", "failure"), ("ci.yml", status), ("docs.yml", "success")];
+    let outcomes = |runs: &[(&str, &str)]| -> Vec<RunOutcome> {
+        let (_server, adapter) = adapter_with_head_runs(runs);
+        let finished = adapter.finished_workflow_runs(&pr, "CI").expect("runs");
+        finished.iter().map(|run| run.outcome).collect()
+    };
+
+    // Execute
+    let cancelled = outcomes(&unsuccessful("cancelled"));
+    let failed = outcomes(&unsuccessful("failure"));
+    let passed = outcomes(&unsuccessful("success"));
+
+    // Assert
+    assert_eq!(cancelled, [RunOutcome::Failed]);
+    assert_eq!(failed, [RunOutcome::Failed, RunOutcome::Failed]);
+    assert_eq!(passed, []);
 }

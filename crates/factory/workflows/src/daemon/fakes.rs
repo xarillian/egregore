@@ -14,9 +14,9 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, GuardedFiles,
-    HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, Letter, MirrorStore, NamedTab, NewStoredSpec, OpenRequest,
-    ProjectMirrorState, RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState,
-    TerminalInfo, WorktreeManager,
+    HarnessLauncher, HeldMessage, HoldPost, IssueId, KeepAwake, LaunchOutcome, Letter, LintHold, MirrorStore, NamedTab,
+    NewStoredSpec, OpenRequest, ProjectMirrorState, RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore,
+    StoredSpec, SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -58,6 +58,8 @@ impl Fakes {
             board: &TestSpecStore,
             log: &self.log,
             decision_model: &|_| Ok(None),
+            review: None,
+            machine_templates: None,
         }
     }
 }
@@ -125,6 +127,9 @@ impl SwarmRuntimeState for FakeSwarm {
     fn set_launch_stop(&self, until: Option<u64>) -> Result<()> {
         *locked(&self.stop) = until;
         Ok(())
+    }
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        Ok(None)
     }
 }
 
@@ -207,6 +212,9 @@ impl HarnessLauncher for CountingLauncher {
     fn kill_and_remove(&self, _: &str) -> Result<()> {
         Ok(())
     }
+    fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }
@@ -230,7 +238,7 @@ impl DaemonLog for CaptureLog {
 #[derive(Default)]
 pub(crate) struct NoopInhibitor;
 impl SleepInhibitor for NoopInhibitor {
-    fn acquire(&mut self, _: &str) -> Result<()> {
+    fn acquire(&mut self, _: KeepAwake, _: &str) -> Result<()> {
         Ok(())
     }
     fn release(&mut self) -> Result<()> {
@@ -268,7 +276,7 @@ impl SpecStore for TestSpecStore {
     fn rule_on_spec(&self, _: &StoredSpec, _: &SpecRuling) -> Result<()> {
         Ok(())
     }
-    fn send_spec_to_operator(&self, _: &StoredSpec, _: &str, _: u64) -> Result<()> {
+    fn send_spec_to_operator(&self, _: &StoredSpec, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 }
@@ -279,5 +287,8 @@ impl BoardStore for TestSpecStore {
     }
     fn letters_to(&self, _: &str) -> Result<Vec<Letter>> {
         Ok(Vec::new())
+    }
+    fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
+        Ok(HoldPost::Posted)
     }
 }

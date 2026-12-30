@@ -10,8 +10,9 @@ use serde::Serialize;
 
 use egregore_contracts::time::rfc3339_utc;
 use egregore_contracts::{AEON_TERMINAL_NAME, operator_name};
-use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig, SpecApproval};
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work, format_duration};
+use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon_log::StructuredDaemonLog;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -25,7 +26,7 @@ use crate::OutputFormat;
 use crate::divining_adapter::DiviningSpecStore;
 use crate::issue_command::{IssueCommand, IssueRequest, command_log};
 use crate::rpc::agent_socket;
-use crate::wiring::{load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
+use crate::wiring::{load_optional_daemon_config, manifest_defaults, now_epoch_secs, open_ledger, resolve_ledger_path};
 
 #[derive(Subcommand)]
 pub(crate) enum SpecAction {
@@ -76,10 +77,10 @@ pub(crate) struct SubmitArgs {
 pub(crate) struct ReviewArgs {
     /// Issue number, or a Linear identifier like `ENG-123`.
     issue: String,
-    /// Approve the submitted spec as written.
+    /// Approve the submitted spec as written. With `[spec] approval = "both"`, the operator then approves it on the board.
     #[arg(long)]
     approve: bool,
-    /// Save this Markdown file as a new revision in `egregore.db` and approve it.
+    /// Save this Markdown file as a new revision in `egregore.db` and approve it, as `--approve` does.
     #[arg(long)]
     revise: Option<PathBuf>,
     /// Send the spec back to its spec agent with this reason. The agent submits a new revision.
@@ -121,7 +122,7 @@ fn show(args: &ShowArgs) -> Result<ExitCode> {
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
     let origin = origin_url(&args.repo_path)?;
     let repo = RepoId::from_remote_url(&origin)?;
-    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let config = ProjectConfig::load_layered(&args.repo_path, &manifest_defaults(None)?)?;
     let issue = IssueId::parse_for_tracker(&args.issue, config.tracker.kind)?;
     let specs = DiviningSpecStore::open(&ledger_path)?;
     let spec = specs
@@ -137,7 +138,8 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let Some(config) = config.as_ref() else {
         return print_pending(args.format, &ledger_path, &[]);
     };
-    let projects: Vec<ProjectLinks> = config.projects.iter().filter_map(|p| readable_project(&p.path)).collect();
+    let projects: Vec<ProjectLinks> =
+        config.projects.iter().filter_map(|p| readable_project(&p.path, &config.defaults)).collect();
     let listed: Vec<SpecReviewProject> =
         projects.iter().map(|p| SpecReviewProject { repo: p.repo.clone(), tracker: p.config.tracker.kind }).collect();
     let ledger = open_ledger(Some(&ledger_path))?;
@@ -149,6 +151,8 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
         .iter()
         .map(|review| -> Result<SpecReviewView> {
             let spec = &review.spec;
+            let written = projects.iter().find(|p| p.repo == spec.repo).map(|p| p.config.spec.approval);
+            let approval = written.unwrap_or_default().on_machine(config.aeon.as_ref());
             Ok(SpecReviewView {
                 repo: spec.repo.to_string(),
                 issue: spec.issue.to_string(),
@@ -157,7 +161,7 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
                 revision: spec.revision,
                 episode: spec.episode,
                 agent: spec_agent(&agents, spec),
-                reviewer: if review.review == SpecReview::WithOperator { "operator" } else { "aeon" },
+                reviewer: reviewer(&review.review, approval).as_str(),
                 submitted_at: rfc3339_utc(spec.created_at)?,
                 seconds_waited: now.saturating_sub(spec.created_at),
             })
@@ -166,8 +170,17 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
     print_pending(args.format, &ledger_path, &views)
 }
 
-fn readable_project(path: &Path) -> Option<ProjectLinks> {
-    match ProjectLinks::read(path) {
+/// Returns who rules next on a spec whose review stands at `review`, where `approval` says who approves specs.
+fn reviewer(review: &SpecReview, approval: SpecApproval) -> WaitsOn {
+    if *review == SpecReview::WithOperator || approval == SpecApproval::Operator {
+        WaitsOn::Operator
+    } else {
+        WaitsOn::Aeon
+    }
+}
+
+fn readable_project(path: &Path, defaults: &ManifestDefaults) -> Option<ProjectLinks> {
+    match ProjectLinks::read(path, defaults) {
         Ok(project) => Some(project),
         Err(err) => {
             drop(writeln!(io::stderr().lock(), "warning: spec reviews of {} are not listed: {err}", path.display()));
@@ -222,16 +235,17 @@ fn print_pending(format: OutputFormat, ledger: &Path, views: &[SpecReviewView]) 
     Ok(ExitCode::SUCCESS)
 }
 
-/// A checkout's repository and manifest.
+/// A checkout's repository and config.
 pub(super) struct ProjectLinks {
     pub(super) repo: RepoId,
     pub(super) config: ProjectConfig,
 }
 
 impl ProjectLinks {
-    pub(super) fn read(path: &Path) -> Result<Self> {
+    pub(super) fn read(path: &Path, defaults: &ManifestDefaults) -> Result<Self> {
         let origin = origin_url(path)?;
-        Ok(Self { repo: RepoId::from_remote_url(&origin)?, config: ProjectConfig::load_from_repo(path)? })
+        let config = ProjectConfig::load_layered(path, defaults)?;
+        Ok(Self { repo: RepoId::from_remote_url(&origin)?, config })
     }
 }
 
@@ -244,7 +258,7 @@ struct SpecReviewView {
     revision: u32,
     episode: u64,
     agent: Option<String>,
-    /// Who rules on the spec: `aeon`, or `operator` once it is on the board.
+    /// Who rules on the spec next: `aeon`, or `operator` once it is on the board or when only the operator approves specs.
     reviewer: &'static str,
     submitted_at: String,
     seconds_waited: u64,
@@ -286,6 +300,9 @@ fn review(args: ReviewArgs) -> Result<ExitCode> {
         SpecReviewOutcome::Denied => "Denied",
     };
     writeln!(out, "{verb} spec for {repo} {issue} (episode {}).", result.episode)?;
+    if result.review == SpecReview::WithOperator {
+        writeln!(out, "It now waits for the operator on the board, because `[spec] approval` is `both`.")?;
+    }
     if !result.check.acceptance_criteria.is_empty() {
         writeln!(
             out,

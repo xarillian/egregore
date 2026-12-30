@@ -3,23 +3,22 @@
 use std::collections::BTreeMap;
 
 use super::types::*;
-use super::{ForgejoAdapter, PAGE_SIZE};
+use super::{ForgejoAdapter, PAGE_SIZE, latest_in};
 use egregore_factory_rules::config::MergeMethod;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelSpec;
 use egregore_factory_rules::ports::{
-    Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
-    ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
-    FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog, Mergeability, OpenPullRequest, PrReview,
-    PullRequest, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, StatusVerdict,
-    WatchedTargets,
+    Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CheckSource,
+    CiFailure, CiRun, ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
+    CreatedPullRequest, FailedTriageRun, FinishedRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, JobLog,
+    Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestDraft, RemoteLabel, RepoId, ReportComment,
+    RequiredCheck, RunOutcome, StatusVerdict, WatchedTargets,
 };
+use egregore_factory_rules::triage::lints::LINTS;
+use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 use crate::http::TransportResult as _;
 
-/// A branch protection cannot pin a status to a CI app on Forgejo, so the check is reported as CI-only, which the daemon
-/// enforces by trusting only the maintainer's status at merge time.
-const CI_ONLY: bool = true;
 const CI_WORKFLOW: &str = "CI";
 const AUTO_MERGE_UNSUPPORTED: &str = "Forgejo exposes no auto-merge field, so it cannot be disabled";
 
@@ -37,11 +36,29 @@ impl CodeForge for ForgejoAdapter {
         self.post_comment(number, body)
     }
 
+    fn report_comments(&self, number: u64, opening: &str) -> Result<Vec<ReportComment>> {
+        Ok(self
+            .raw_issue_comments(number)?
+            .into_iter()
+            .filter_map(|comment| {
+                let body = comment.body.filter(|body| body.starts_with(opening))?;
+                Some(ReportComment { id: comment.id, author: comment.user?.login, body })
+            })
+            .collect())
+    }
+
+    fn edit_pull_request_comment(&self, _number: u64, comment_id: u64, body: &str) -> Result<()> {
+        self.edit_comment(comment_id, body)
+    }
+
+    fn pull_request_url(&self, number: u64) -> String {
+        self.web_page("pulls", number)
+    }
+
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
         let raw: ForgejoPullRequest = self.rest_get(&format!("{}/pulls/{number}", self.encoded_repo()))?;
         let labels = raw.label_names();
-        let head_repo = raw.head.repo_id;
-        let base_repo = raw.base.repo_id;
+        let origin = raw.origin();
         Ok(PullRequest {
             node_id: raw.number.to_string(),
             number: raw.number,
@@ -52,10 +69,7 @@ impl CodeForge for ForgejoAdapter {
             base_ref: raw.base.branch,
             base_sha: raw.base.sha,
             author: raw.user.map(|user| user.login).unwrap_or_default(),
-            origin: match (head_repo, base_repo) {
-                (Some(head), Some(base)) if head == base => PullRequestOrigin::SameRepository,
-                _ => PullRequestOrigin::Fork,
-            },
+            origin,
             labels,
             auto_merge_enabled: false,
         })
@@ -109,6 +123,10 @@ impl CodeForge for ForgejoAdapter {
         }))
     }
 
+    fn head_pushed_by(&self, sha: &str) -> Result<Option<String>> {
+        Ok(self.latest_ci_run(sha)?.map(|run| run.created_at))
+    }
+
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let encoded = crate::http::encode_path_segment(branch);
         let path = format!("{}/actions/runs?ref={encoded}&limit={PAGE_SIZE}", self.encoded_repo());
@@ -118,9 +136,23 @@ impl CodeForge for ForgejoAdapter {
         let latest = runs
             .workflow_runs
             .into_iter()
-            .filter(|run| run.conclusion().is_some())
-            .max_by_key(ForgejoActionRun::created_epoch_secs);
-        Ok(latest.filter(|run| run.conclusion() != Some("success")).and_then(|run| run.html_url))
+            .filter(|run| run.outcome().is_some() && !run.is_triage_run())
+            .max_by_key(ForgejoActionRun::creation_order);
+        Ok(latest.filter(|run| run.outcome() == Some(RunOutcome::Failed)).and_then(|run| run.html_url))
+    }
+
+    /// Reads every pull request's runs, because Forgejo cannot filter them by pull request. A run names its workflow's
+    /// file and not the workflow, so the workflow is the one of the run that `head_ci` reports as failed. Returns no runs
+    /// when `head_ci` reports no failure.
+    fn finished_workflow_runs(&self, pr: &OpenPullRequest, _workflow_name: &str) -> Result<Vec<FinishedRun>> {
+        let runs = self.pull_request_runs()?;
+        let Some(failed) = failed_run(&newest_finished_per_workflow(&ci_runs_on(&runs, &pr.head_sha))) else {
+            return Ok(Vec::new());
+        };
+        runs.iter()
+            .filter(|run| run.pull_request_number() == Some(pr.number) && run.workflow_id == failed.workflow_id)
+            .filter_map(|run| run.finished_run().transpose())
+            .collect()
     }
 
     fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
@@ -212,12 +244,14 @@ impl CodeForge for ForgejoAdapter {
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let mut open = Vec::new();
         for pull in self.open_pull_requests()? {
-            let review_triage = self.latest_status_verdict(&pull.head.sha)?;
+            let statuses = self.head_statuses(&pull.head.sha)?;
+            let review_triage = latest_in(statuses.clone(), REVIEW_TRIAGE).map(ForgejoCommitStatus::into_verdict);
             let passed = review_triage.as_ref().is_some_and(StatusVerdict::passed);
             let head_sha = pull.head.sha.clone();
             let head_sha_for_ci = pull.head.sha.clone();
             let head_ref = pull.head.branch.clone();
             let labels = pull.label_names();
+            let origin = pull.origin();
             open.push(OpenPullRequest {
                 number: pull.number,
                 approval: if self.maintainer_approved(pull.number, &head_sha_for_ci)? {
@@ -232,13 +266,19 @@ impl CodeForge for ForgejoAdapter {
                 labels,
                 ci: self.head_ci(&head_sha_for_ci)?,
                 review_triage,
+                lints: latest_in(statuses, LINTS).map(ForgejoCommitStatus::into_commit_status).transpose()?,
                 body: pull.body.unwrap_or_default(),
                 label_actors: Vec::new(),
                 mergeable: mergeability(pull.mergeable),
-                unresolved_threads: passed && self.has_unresolved_threads(pull.number)?,
+                origin,
+                unresolved_threads: passed && self.reads_unresolved_threads(pull.number)?,
             });
         }
         Ok(open)
+    }
+
+    fn has_unresolved_threads(&self, pr: &OpenPullRequest) -> Result<bool> {
+        self.reads_unresolved_threads(pr.number)
     }
 
     fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
@@ -281,6 +321,8 @@ impl CodeForge for ForgejoAdapter {
                 let merged = pull.is_merged();
                 Some(ClosedPullRequest {
                     number: pull.number,
+                    title: pull.title,
+                    url: self.pull_request_url(pull.number),
                     head_ref: pull.head.branch,
                     base_ref: pull.base.branch,
                     labels,
@@ -293,7 +335,7 @@ impl CodeForge for ForgejoAdapter {
     }
 
     fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
-        self.latest_status(sha, context)?.map(ForgejoCommitStatus::into_commit_status).transpose()
+        latest_in(self.head_statuses(sha)?, context).map(ForgejoCommitStatus::into_commit_status).transpose()
     }
 
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
@@ -315,12 +357,14 @@ impl CodeForge for ForgejoAdapter {
 
     fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
         let path = format!("{}/statuses/{}", self.encoded_repo(), request.sha);
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "context": request.context,
             "description": request.description,
-            "state": crate::forgejo::types::status_state(request.conclusion),
-            "target_url": request.target_url,
+            "state": request.state.as_str(),
         });
+        if !request.target_url.is_empty() {
+            payload["target_url"] = request.target_url.as_str().into();
+        }
         let _: ForgejoCommitStatus = self.rest_post(&path, &payload)?;
         Ok(())
     }
@@ -443,37 +487,26 @@ impl ForgejoAdapter {
 
     fn head_ci(&self, sha: &str) -> Result<HeadCi> {
         // Forgejo's `head_sha` filter does not match a pull request run's commit, so filter here.
-        let runs = self
-            .rest_get_optional::<ForgejoActionRuns>(&format!(
-                "{}/actions/runs?event=pull_request&limit={PAGE_SIZE}",
-                self.encoded_repo()
-            ))?
-            .unwrap_or_default();
-        let mine: Vec<&ForgejoActionRun> =
-            runs.workflow_runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
-        let completed =
-            mine.iter().filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs()).copied();
-        let unfinished =
-            mine.iter().filter(|run| run.conclusion().is_none()).max_by_key(|run| run.created_epoch_secs()).copied();
-        match completed.and_then(ForgejoActionRun::conclusion) {
-            Some("success") => Ok(HeadCi::Passed),
-            Some("failure" | "cancelled") => {
-                let run = completed.ok_or_else(|| Error::Forge("completed CI run vanished".to_owned()))?;
-                let has_newer_run =
-                    unfinished.is_some_and(|later| later.created_epoch_secs() > run.created_epoch_secs());
-                Ok(HeadCi::Failed(CiFailure {
-                    workflow_name: CI_WORKFLOW.to_owned(),
-                    run_url: run.html_url.clone().unwrap_or_default(),
-                    run_id: None,
-                    failed_at_epoch_secs: run.created_epoch_secs(),
-                    has_newer_run,
-                }))
-            }
-            Some(other) => Ok(HeadCi::Other(other.to_owned())),
-            None if unfinished.is_some() => Ok(HeadCi::Unfinished),
-            None if self.has_ci_workflow()? => Ok(HeadCi::Unfinished),
-            None => Ok(HeadCi::Passed),
+        let runs = self.pull_request_runs()?;
+        let on_head = ci_runs_on(&runs, sha);
+        let newest_active = on_head.iter().filter(|run| run.is_active()).map(|run| run.creation_order()).max();
+        let finished = newest_finished_per_workflow(&on_head);
+        if let Some(run) = failed_run(&finished) {
+            return Ok(HeadCi::Failed(CiFailure {
+                workflow_name: CI_WORKFLOW.to_owned(),
+                run_url: run.html_url.clone().unwrap_or_default(),
+                run_id: None,
+                failed_at_epoch_secs: run.created_epoch_secs(),
+                has_newer_run: newest_active > Some(run.creation_order()),
+            }));
         }
+        if newest_active.is_some() {
+            return Ok(HeadCi::Unfinished);
+        }
+        if !finished.is_empty() {
+            return Ok(HeadCi::Passed);
+        }
+        if !on_head.is_empty() || self.has_ci_workflow()? { Ok(HeadCi::Unfinished) } else { Ok(HeadCi::Passed) }
     }
 
     /// Returns whether the maintainer approved `head_sha` on pull request `number`, with the review still standing.
@@ -489,7 +522,7 @@ impl ForgejoAdapter {
         }))
     }
 
-    fn has_unresolved_threads(&self, number: u64) -> Result<bool> {
+    fn reads_unresolved_threads(&self, number: u64) -> Result<bool> {
         let path = format!("{}/pulls/{number}/comments", self.encoded_repo());
         let comments: Vec<ForgejoReviewComment> = self.rest_pages(&path)?;
         Ok(comments.iter().any(|comment| comment.resolver.is_none()))
@@ -556,6 +589,31 @@ impl ForgejoAdapter {
     }
 }
 
+/// Returns the runs on commit `sha`, leaving out review triage, which judges the pull request rather than building it.
+fn ci_runs_on<'a>(runs: &'a [ForgejoActionRun], sha: &str) -> Vec<&'a ForgejoActionRun> {
+    runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha) && !run.is_triage_run()).collect()
+}
+
+/// Returns each workflow's newest run that passed, failed, or was cancelled, so a workflow that passed later cannot hide
+/// another that did not.
+fn newest_finished_per_workflow<'a>(runs: &[&'a ForgejoActionRun]) -> Vec<&'a ForgejoActionRun> {
+    let mut newest: BTreeMap<Option<&str>, &ForgejoActionRun> = BTreeMap::new();
+    for &run in runs.iter().filter(|run| run.conclusion().is_some()) {
+        let seen = newest.entry(run.workflow_id.as_deref()).or_insert(run);
+        if run.creation_order() > seen.creation_order() {
+            *seen = run;
+        }
+    }
+    newest.into_values().collect()
+}
+
+/// Returns the newest of the `finished` runs that failed, or else the newest that was cancelled, so a repair agent gets
+/// the run whose jobs failed.
+fn failed_run<'a>(finished: &[&'a ForgejoActionRun]) -> Option<&'a ForgejoActionRun> {
+    let unsuccessful = finished.iter().copied().filter(|run| run.outcome() != Some(RunOutcome::Passed));
+    unsuccessful.max_by_key(|run| (run.outcome() == Some(RunOutcome::Failed), run.creation_order()))
+}
+
 /// Returns a stable identifier for a branch protection, since Forgejo's protection carries no numeric ID.
 pub(super) fn rule_id(rule: &str) -> u64 {
     rule.bytes()
@@ -578,6 +636,7 @@ pub(super) fn mergeability(mergeable: Option<bool>) -> Mergeability {
     }
 }
 
+/// Reports every check as one that anyone satisfies, since a Forgejo branch protection cannot name whose status it needs.
 fn required_checks(protection: &ForgejoBranchProtection) -> Vec<RequiredCheck> {
     if !protection.enable_status_check {
         return Vec::new();
@@ -585,7 +644,7 @@ fn required_checks(protection: &ForgejoBranchProtection) -> Vec<RequiredCheck> {
     protection
         .status_check_contexts
         .iter()
-        .map(|context| RequiredCheck { context: context.clone(), ci_only: CI_ONLY })
+        .map(|context| RequiredCheck { context: context.clone(), source: CheckSource::Anyone })
         .collect()
 }
 

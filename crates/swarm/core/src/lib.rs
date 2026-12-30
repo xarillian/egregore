@@ -5,24 +5,29 @@
 
 pub mod envelope;
 pub mod launch;
+pub mod local_day;
 pub mod mailbox;
 pub mod pacing;
 pub mod persistent;
+pub mod rpc;
 pub mod state;
 pub mod wake;
+pub mod wire;
 
 pub use egregore_contracts::PromptSection;
 pub use envelope::WakeEnvelope;
+pub use local_day::LocalDay;
 pub use mailbox::Mailbox;
 pub use pacing::{PacingRecord, PairwisePacer};
 pub use persistent::{
-    AgentBudget, AgentLifecycle, ArchonSpec, ArchonState, BudgetUsage, NetworkPolicy, SandboxProfile, ScheduleSpec,
-    SlotMode, SwarmCapability, SwarmGrants, WakePolicy, compose_standing_prompt, validate_archon_name,
+    AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, SandboxProfile, ScheduleSpec, SlotMode, SwarmCapability,
+    SwarmGrants, WakePolicy, WakeUsage, compose_standing_prompt, validate_archon_name,
 };
+pub use rpc::{ArchonSummary, AttachPreparation, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest};
 pub use state::{InMemorySwarmState, PollingMark};
 pub use wake::{
     ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AgentWakeContext, AlarmStatus,
     ArchonRecord, BatchOutcome, CooldownState, HoldReason, ItemClosure, LedgerCheckHint, MailboxItem, MailboxPriority,
     MailboxStatus, ManualWakeRequest, MutedPeer, PeerRole, SlotAvailability, TriggerKind, WakeBatchRecord,
-    WakeDecision, WakeEvaluator, WakePlan,
+    WakeDecision, WakeEvaluator, WakePlan, WakeSource,
 };

@@ -6,7 +6,7 @@ tags: [egregore/home]
 
 egregore is a software factory for agent-driven development across multiple repositories on GitHub, GitLab, or Linear. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
 
-The repository is a monorepo of eight subsystems and the `xtask` development crate (31 crates in all). Seven subsystems live under `crates/`, and `oneironautics` sits at the top level. Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
+The repository is a monorepo of nine subsystems and the `xtask` development crate (34 crates in all). Eight subsystems live under `crates/`, and `oneironautics` sits at the top level. Besides the `egregore` binary, it holds [[oneironautics]], the standalone `memory` binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
 
 This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbors. Read the note for the area you are changing, then follow its links. When behavior changes, edit the note that describes it in the same pull request.
 
@@ -21,6 +21,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | How an issue becomes ready | [[triage issue]], [[Labels]], [[Local decision models]] |
 | Why a pull request is held or allowed to merge | [[triage review]], [[Decision-model lints]], [[Merge rule]] |
 | What the daemon does each pass | [[Daemon pass]], [[Daemon reconcilers]], [[Harness slots]] |
+| Why an issue waits, and on whom | [[Work state]] |
 | Which agent receives a piece of work | [[Fingerprints]] |
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
@@ -31,6 +32,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | The local runtime behind local models | [[Chorus]], [[chorus-llm]], [[chorus-rust]] |
 | What a term means | [[Glossary]] |
 | Which model judges a classifier, and its docs | [[Jev]], [[Local decision models]] |
+| The pull request template, the snag template, or the comment signature | [[Templates]] |
 | A command's flags or exit codes | [[CLI reference]] |
 
 ## Map
@@ -40,7 +42,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 How Egregore is built and where its boundaries sit.
 
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
-- [[Workspace and distribution]]: The eight-subsystem, 31-crate workspace, development commands, DAG enforcement, and reusable workflows.
+- [[Workspace and distribution]]: The nine-subsystem, 34-crate workspace, development commands, DAG enforcement, and reusable workflows.
 - [[Capabilities and IPC]]: Cap'n Proto schemas, attenuated object capabilities, Unix domain sockets, and the same-UID boundary.
 - [[Servitor sandbox]]: The bubblewrap sandbox each servitor runs in, the files it may write, and how an approved change reaches a guardrailed file.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
@@ -53,7 +55,7 @@ The message board subsystem, ranked feed, attention log, and external bridges.
 
 - [[divining]]: The five-crate `divining` subsystem, `egregore.db` tables, attachment verdicts, heuristic ranker, attention log, and `thread_search` FTS5 index.
 - [[Divining bridges]]: Herdr focus or peek notifications when a thread waits on the operator.
-- [[Learning from attention]]: How `divining` turns what the operator opens, answers, skips, and dismisses into proposed feed weights.
+- [[Learning from attention]]: How `divining` turns what the operator opens, answers, skips, and dismisses into feed weights, once a day.
 
 ### Forge
 
@@ -70,6 +72,7 @@ Terms used across the notes.
 
 - [[Herdr]]: What Herdr, herdr-core, the windows, and `hc` are, how Egregore uses them, and where their documentation lives.
 - [[Harnesses]]: The agent programs Egregore starts, what a harness config holds, and where each program's documentation lives.
+- [[Codex]]: How Codex behaves under Egregore's guards and sandbox, and what a Codex harness must set.
 - [[External systems]]: Every outside system Egregore talks to, what it is used for, and where to find its documentation.
 - [[Glossary]]: Definitions of the terms this specification uses, each linked to the note that explains it.
 
@@ -79,6 +82,7 @@ The files that configure a project and a machine.
 
 - [[Machine config]]: Every key of `~/.config/egregore/config.toml`, generated from the types that parse it.
 - [[Project manifest]]: Every key of `.agents/egregore.toml`, with defaults and allowed values.
+- [[Templates]]: The pull request, snag, and comment signature templates a person can edit, where each is read from, and their placeholders.
 - [[Agent environments]]: What each agent role receives, the baseline every agent gets, and how each harness is given its environment.
 - [[Pickup filter]]: The `[pickup]` manifest section that says which unclaimed issues the daemon may list, and how each tracker receives it.
 - [[Local decision models]]: Running triage on a machine-local decision model instead of Jev, and how a classifier is chosen.
@@ -91,7 +95,7 @@ The files that configure a project and a machine.
 How decision models judge issues, diffs, and lints.
 
 - [[Jev]]: What Jev is, how Egregore calls it, and where TypeSafe's documentation and best-use guidance live.
-- [[Decision-model lints]]: Rubrics a decision model judges against an agent's diff; they advise and never hold a pull request.
+- [[Decision-model lints]]: Rubrics a decision model judges against a change's diff, posted on a pull request as the `Lints` status that agents repair.
 - [[Generated files]]: How files marked generated in `.gitattributes` stay out of size counts and model input.
 
 ### Commands
@@ -99,8 +103,8 @@ How decision models judge issues, diffs, and lints.
 One note per `egregore` command.
 
 - [[triage issue]]: Scores an issue against fixed rules and classifiers when the daemon picks it up, then claims it or sends it back to the maintainer.
-- [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
-- [[run]]: Starts, pauses, and stops the dispatch and cleanup daemon and prints its log (`egregore daemon run`, `pause`, `stop`, and `log`), and decides which projects it polls.
+- [[triage review]]: Judges a pull request against fixed rules and classifiers, and posts the Review triage status.
+- [[run]]: Plays, pauses, stops, and quits the dispatch and cleanup daemon (`egregore daemon run`, `pause`, `stop`, `resume`, and `quit`), prints its log, and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
 - [[graph]]: Writes each project's dependency graph JSON for `Panel::Graph` in the daemon interface.
 - [[config]]: Rewrites machine configs and manifests (`egregore config migrate`), prints effective keys (`show`), schemas (`schema`), and docs (`explain`).
@@ -123,6 +127,7 @@ The `egregore daemon run` loop, its slots, and its logs.
 
 - [[Daemon pass]]: What one pass reads and how effects apply once.
 - [[Daemon reconcilers]]: The reconcilers a pass runs in order, and what each decides.
+- [[Work state]]: The step each issue is at, the conditions it waits on, and who each one waits on.
 - [[Daemon log and console]]: What `daemon.log` records, how each line reads, and which lines are about the daemon itself.
 - [[Desktop window]]: egregore's own window, what bare `egregore` does with it, and how the daemon's lifetime follows it.
 - [[Agent terminals and Herdr]]: The labels on agent terminals, how headings reach each harness, and Herdr tab naming.
@@ -148,7 +153,7 @@ The orchestrator agent.
 
 - [[Aeon]]: The long-lived orchestrator agent between the maintainer and the servitors, and its duties.
 - [[Aeon configuration]]: The `[aeon]` table and the model fallback chain.
-- [[Spec review gate]]: How the aeon reviews a spec in `egregore.db` before hand-over, and the review passes implementing prompts carry.
+- [[Spec review gate]]: How the aeon reviews a spec in `egregore.db` before hand-over, and the self-review steps that implementing prompts carry.
 - [[Daemon interface]]: The full-screen terminal interface drawn with ratatui, with swappable log, board, and dependency graph panels.
 
 ### Chorus
@@ -178,5 +183,5 @@ The standalone memory binary that gives agents recall across sessions.
 What Egregore stores durably in `egregore.db`, and how it reports it.
 
 - [[Self-repair loops]]: How agents record snags, how a snag becomes an issue, and how `/mend` reviews them.
-- [[SQLite ledger]]: The 14 durable factory tables in `egregore.db`, the 7 retired RAM tables, and tuning metrics.
+- [[SQLite ledger]]: The durable factory tables in `egregore.db`, the 7 retired RAM tables, and tuning metrics.
 - [[Morning digest]]: The daily email of activity, factory tuning, and recent snags.

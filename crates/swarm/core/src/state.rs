@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{
-    ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, Result, SwarmRuntimeState,
+    ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo, RepoId, Result, SwarmRuntimeState,
 };
 
 use crate::mailbox::Mailbox;
@@ -26,6 +27,9 @@ struct AeonLimit {
 #[derive(Debug, Default)]
 struct Inner {
     polling: PollingMark,
+    /// The one change that can be undone.
+    polling_undo: Option<PollingUndo>,
+    last_polling_undo_id: u64,
     /// Whether something asked for a pass that has not started yet.
     pass_requested: bool,
     activity: Vec<ActivityMark>,
@@ -34,9 +38,27 @@ struct Inner {
     harness_cooldowns: BTreeMap<String, u64>,
     /// When each `(harness, model)` leaves cooldown, in epoch seconds.
     model_cooldowns: BTreeMap<(String, String), u64>,
+    /// The limits that each harness last reported.
+    allowances: BTreeMap<String, Vec<AllowanceLimit>>,
     aeon_limit: Option<AeonLimit>,
     /// When polling starts again after every harness reached its usage limit, in epoch seconds.
     launch_stop: Option<u64>,
+    /// Since when agents are at their shared memory limit, in epoch seconds.
+    memory_limit_since: Option<u64>,
+}
+
+impl Inner {
+    /// Sets the polling state, counting each resume.
+    fn poll(&mut self, state: DaemonPollingState) {
+        self.polling.state = state;
+        if state == DaemonPollingState::Polling {
+            self.polling.resumes += 1;
+        }
+    }
+
+    fn take_polling_undo(&mut self, id: u64) -> Option<PollingUndo> {
+        self.polling_undo.take_if(|undo| undo.id == id)
+    }
 }
 
 /// Thread-safe in-memory store holding ephemeral swarm state served over Cap'n Proto RPC.
@@ -74,17 +96,92 @@ impl InMemorySwarmState {
         Ok(self.lock()?.polling)
     }
 
-    /// Updates the current polling state, counting each resume.
+    /// Updates the current polling state, counting each resume. The last change can no longer be undone, and one that
+    /// waits never applies.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Ipc`] if the mutex is poisoned.
     pub fn set_polling_state(&self, state: DaemonPollingState) -> Result<()> {
         let mut inner = self.lock()?;
-        inner.polling.state = state;
-        if state == DaemonPollingState::Polling {
-            inner.polling.resumes += 1;
+        inner.polling_undo = None;
+        inner.poll(state);
+        drop(inner);
+        Ok(())
+    }
+
+    /// Changes the polling state to `to` so that the change can be undone, and returns what to undo. Pause and Stop
+    /// apply at once, and Play waits for [`Self::end_polling_undo`]. The change before it can no longer be undone.
+    ///
+    /// Returns `None` when `to` is already in force, and drops a Play that waits. Returns `None` too when a Play already
+    /// waits and `to` is Play, whose undo time goes on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn change_polling(
+        &self,
+        to: DaemonPollingState,
+        undo_until_ms: u64,
+        undo_ms: u64,
+    ) -> Result<Option<PollingUndo>> {
+        let mut inner = self.lock()?;
+        let from = inner.polling.state;
+        if from == to {
+            inner.polling_undo.take_if(|undo| undo.waits());
+            return Ok(None);
         }
+        if inner.polling_undo.is_some_and(|undo| undo.to == to) {
+            return Ok(None);
+        }
+        inner.last_polling_undo_id += 1;
+        let undo = PollingUndo { id: inner.last_polling_undo_id, from, to, undo_until_ms, undo_ms };
+        inner.polling_undo = Some(undo);
+        if !undo.waits() {
+            inner.poll(to);
+        }
+        drop(inner);
+        Ok(Some(undo))
+    }
+
+    /// Returns the polling state in force, with the change that can still be undone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn polling_undo(&self) -> Result<(DaemonPollingState, Option<PollingUndo>)> {
+        let inner = self.lock()?;
+        Ok((inner.polling.state, inner.polling_undo))
+    }
+
+    /// Undoes the change `id` and returns it. A Play that waited never applies, and after any other change the state
+    /// before it is in force again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] when the change can no longer be undone, and [`Error::Ipc`] if the mutex is
+    /// poisoned.
+    pub fn undo_polling(&self, id: u64) -> Result<PollingUndo> {
+        let mut inner = self.lock()?;
+        let undo =
+            inner.take_polling_undo(id).ok_or_else(|| Error::Validation("This can no longer be undone.".to_owned()))?;
+        inner.poll(undo.from);
+        drop(inner);
+        Ok(undo)
+    }
+
+    /// Ends the undo time of the change `id`. A Play that waited is in force from now on. Nothing ends when a later
+    /// change replaced `id`, or it was undone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn end_polling_undo(&self, id: u64) -> Result<()> {
+        let mut inner = self.lock()?;
+        if inner.take_polling_undo(id).is_some_and(|undo| undo.waits()) {
+            inner.poll(DaemonPollingState::Polling);
+        }
+        drop(inner);
         Ok(())
     }
 
@@ -98,6 +195,56 @@ impl InMemorySwarmState {
         let inner = self.lock()?;
         let limit = inner.aeon_limit.as_ref().filter(|limit| limit.terminal == terminal);
         Ok(limit.map(|limit| limit.until).filter(|until| *until > now_epoch_secs))
+    }
+
+    /// Replaces the limits of `harness` with `limits`, which are all that it has.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn set_allowance(&self, harness: &str, limits: Vec<AllowanceLimit>) -> Result<()> {
+        self.lock()?.allowances.insert(harness.to_owned(), limits);
+        Ok(())
+    }
+
+    /// Replaces the limits of `harness` that `reported` holds and keeps the others, because a Claude archon reports
+    /// fewer limits than a terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn update_allowance(&self, harness: &str, reported: Vec<AllowanceLimit>) -> Result<()> {
+        let mut inner = self.lock()?;
+        let limits = inner.allowances.entry(harness.to_owned()).or_default();
+        for limit in reported {
+            match limits.iter_mut().find(|stored| (stored.window, &stored.group) == (limit.window, &limit.group)) {
+                Some(stored) => *stored = limit,
+                None => limits.push(limit),
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the limits that `harness` last reported, without the ones that have reset by `now_epoch_secs`. No
+    /// dispatch decision may read them, because any agent can report limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn allowance(&self, harness: &str, now_epoch_secs: u64) -> Result<Vec<AllowanceLimit>> {
+        let inner = self.lock()?;
+        let limits = inner.allowances.get(harness).into_iter().flatten();
+        Ok(limits.filter(|limit| !limit.has_reset(now_epoch_secs)).cloned().collect())
+    }
+
+    /// Records since when agents are at their shared memory limit, or that they are below it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn set_memory_limit_since(&self, since_epoch_secs: Option<u64>) -> Result<()> {
+        self.lock()?.memory_limit_since = since_epoch_secs;
+        Ok(())
     }
 
     /// Asks for a pass as soon as the loop can start one.
@@ -203,13 +350,145 @@ impl SwarmRuntimeState for InMemorySwarmState {
         self.lock()?.launch_stop = until_epoch_secs;
         Ok(())
     }
+
+    fn memory_limit_since(&self) -> Result<Option<u64>> {
+        Ok(self.lock()?.memory_limit_since)
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use egregore_contracts::{ActivityMark, Cooldown, DaemonPollingState, HeldMessage, RepoId, SwarmRuntimeState};
+pub(crate) mod tests {
+    use egregore_contracts::usage::{AllowanceLimit, LimitWindow};
+    use egregore_contracts::{
+        ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, SwarmRuntimeState,
+    };
+
+    use proptest::prelude::*;
+    use proptest::sample::select;
 
     use super::{InMemorySwarmState, PollingMark};
+
+    pub(crate) const POLLING_STATES: [DaemonPollingState; 3] =
+        [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Set(DaemonPollingState),
+        Change(DaemonPollingState),
+        /// Undoes the change with this id, which may be an old one or none.
+        Undo(u64),
+        /// Ends the undo time of the change with this id.
+        End(u64),
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            select(&POLLING_STATES[..]).prop_map(Step::Set),
+            select(&POLLING_STATES[..]).prop_map(Step::Change),
+            (0_u64..8).prop_map(Step::Undo),
+            (0_u64..8).prop_map(Step::End),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn polling_starts_only_by_a_set_a_play_whose_time_ended_or_an_undo_back_to_it(
+            start in select(&POLLING_STATES[..]),
+            steps in prop::collection::vec(step(), 0..24),
+        ) {
+            // Setup
+            let state = InMemorySwarmState::new();
+            state.set_polling_state(start).expect("start");
+
+            for step in steps {
+                let (before, undo) = state.polling_undo().expect("before");
+
+                // Execute
+                match step {
+                    Step::Set(to) => state.set_polling_state(to).expect("set"),
+                    Step::Change(to) => drop(state.change_polling(to, 10, 10).expect("change")),
+                    Step::Undo(id) => drop(state.undo_polling(id)),
+                    Step::End(id) => state.end_polling_undo(id).expect("end"),
+                }
+
+                // Assert
+                let after = state.polling_state().expect("after");
+                let may_start = match step {
+                    Step::Set(to) => to == DaemonPollingState::Polling,
+                    Step::Change(_) => false,
+                    Step::Undo(id) => undo.is_some_and(|undo| undo.id == id && undo.from == DaemonPollingState::Polling),
+                    Step::End(id) => undo.is_some_and(|undo| undo.id == id && undo.to == DaemonPollingState::Polling),
+                };
+                let started = before != DaemonPollingState::Polling && after == DaemonPollingState::Polling;
+                prop_assert_eq!(started, may_start && before != DaemonPollingState::Polling, "{:?}", step);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_replaces_a_waiting_play_and_applies_at_once() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        state.change_polling(DaemonPollingState::Polling, 10, 10).expect("play").expect("changed");
+
+        // Execute
+        let stop = state.change_polling(DaemonPollingState::Stopped, 20, 10).expect("stop");
+
+        // Assert
+        assert!(stop.is_some());
+        assert_eq!(state.polling_undo().expect("stopped"), (DaemonPollingState::Stopped, stop));
+    }
+
+    #[test]
+    fn the_id_of_a_replaced_change_undoes_nothing() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let pause = state.change_polling(DaemonPollingState::Paused, 10, 10).expect("pause").expect("changed");
+        let stop = state.change_polling(DaemonPollingState::Stopped, 10, 10).expect("stop");
+
+        // Execute
+        let undone = state.undo_polling(pause.id);
+
+        // Assert
+        assert!(matches!(undone, Err(Error::Validation(_))), "{undone:?}");
+        assert_eq!(state.polling_undo().expect("stopped"), (DaemonPollingState::Stopped, stop));
+    }
+
+    #[test]
+    fn a_second_play_neither_replaces_nor_extends_the_one_that_waits() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        let play = state.change_polling(DaemonPollingState::Polling, 10, 10).expect("play");
+
+        // Execute
+        let again = state.change_polling(DaemonPollingState::Polling, 20, 10).expect("play again");
+
+        // Assert
+        assert_eq!(again, None);
+        assert_eq!(state.polling_undo().expect("waiting"), (DaemonPollingState::Paused, play));
+    }
+
+    #[test]
+    fn a_change_to_the_state_in_force_drops_a_waiting_play_and_keeps_a_change_that_applied() {
+        // Setup
+        let (waiting, applied) = (InMemorySwarmState::new(), InMemorySwarmState::new());
+        waiting.set_polling_state(DaemonPollingState::Paused).expect("pause");
+        waiting.change_polling(DaemonPollingState::Polling, 10, 10).expect("play").expect("changed");
+        let stop = applied.change_polling(DaemonPollingState::Stopped, 10, 10).expect("stop");
+
+        // Execute
+        let answers = [
+            waiting.change_polling(DaemonPollingState::Paused, 20, 10).expect("pause again"),
+            applied.change_polling(DaemonPollingState::Stopped, 20, 10).expect("stop again"),
+        ];
+
+        // Assert
+        assert_eq!(answers, [None, None]);
+        assert_eq!(waiting.polling_undo().expect("waiting"), (DaemonPollingState::Paused, None));
+        assert_eq!(applied.polling_undo().expect("applied"), (DaemonPollingState::Stopped, stop));
+    }
 
     #[test]
     fn running_cooldowns_list_harnesses_before_models_and_leave_out_ended_ones() {
@@ -232,6 +511,44 @@ mod tests {
         let (pi, fable) = (cooldown("pi", None, 300), cooldown("claude", Some("fable"), 250));
         assert_eq!(before, [cooldown("claude", None, 200), pi.clone(), fable.clone()]);
         assert_eq!(at_the_end, [pi, fable]);
+    }
+
+    #[test]
+    fn an_allowance_leaves_out_a_limit_that_has_reset_and_keeps_one_without_a_reset_time() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let limit = |window, resets_at| AllowanceLimit { window, group: None, used_percent: 40, resets_at };
+        let (hours, week) = (limit(LimitWindow::FiveHour, Some(200)), limit(LimitWindow::Week, None));
+        state.set_allowance("claude", vec![hours.clone(), week.clone()]).expect("set");
+
+        // Execute
+        let [before, at_the_reset] = [199, 200].map(|now| state.allowance("claude", now).expect("read"));
+        let other = state.allowance("pi", 199).expect("read");
+
+        // Assert
+        assert_eq!(before, [hours, week.clone()]);
+        assert_eq!(at_the_reset, [week]);
+        assert_eq!(other, []);
+    }
+
+    #[test]
+    fn an_update_keeps_the_limits_that_it_leaves_out_and_a_new_allowance_drops_them() {
+        // Setup
+        let limit = |window, used_percent| AllowanceLimit { window, group: None, used_percent, resets_at: Some(200) };
+        let (spend, week) = (limit(LimitWindow::Spend, 95), limit(LimitWindow::Week, 40));
+        let state = InMemorySwarmState::new();
+        state.set_allowance("claude", vec![limit(LimitWindow::FiveHour, 50), spend.clone()]).expect("set");
+        let lower = limit(LimitWindow::FiveHour, 20);
+
+        // Execute
+        state.update_allowance("claude", vec![lower.clone(), week.clone()]).expect("update");
+        let updated = state.allowance("claude", 0).expect("read");
+        state.set_allowance("claude", vec![week.clone()]).expect("set");
+        let replaced = state.allowance("claude", 0).expect("read");
+
+        // Assert
+        assert_eq!(updated, [lower, spend, week.clone()]);
+        assert_eq!(replaced, [week]);
     }
 
     #[test]

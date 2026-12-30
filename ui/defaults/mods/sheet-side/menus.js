@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
-import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+import { coreMachines, DEFAULT_COLOR, PALETTE, inkOn, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -53,6 +53,19 @@ export function formatShortcut(keys, mac) {
 export function icon(name, size) {
   return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 }
+
+export const stopPress = (_e, cx) => cx.stop_propagation();
+
+// A square that runs `action`. The caller sizes it and gives it an icon.
+export const iconButton = (t, id, label, action) => h_flex().id(id).flex_none().items_center().justify_center()
+  .hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
+  .on_mouse_down("left", stopPress).on_click(action);
+
+export const openMachines = () =>
+  openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } });
+
+export const paletteHint = mac =>
+  formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
 
 export class SidebarMenu {
   constructor(options, cx) {
@@ -141,7 +154,7 @@ export class SidebarMenu {
   render(t) {
     const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
-    return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+    return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(15)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
@@ -164,7 +177,7 @@ export class SidebarMenu {
       })
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
-        const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
+        const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => {
             this.at = i;
@@ -173,18 +186,18 @@ export class SidebarMenu {
           })
           .child(icon(item.icon, 14).text_color(t.muted))
           .child(div().flex_1().truncate().child(item.label))
-          .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
+          .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(13).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))
           .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)));
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
         if (!color || !this.colors) return [row];
         return [row, h_flex().h(33).px(6).gap(3).items_center().children(PALETTE.map(([token, name], j) =>
-          h_flex().id(`swatch-${token}`).size(28).items_center().justify_center().rounded(5)
+          h_flex().id(`swatch-${token}`).size(28).items_center().justify_center()
             .tooltip(name).cursor_pointer().hover(s => s.bg(t.hover))
             .when(j === this.colorAt, el => el.bg(t.selected))
             .on_click(() => this.chooseColor(token))
-            .child(h_flex().size(16).items_center().justify_center().rounded(4).bg(markFill(t, token))
-              .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
+            .child(h_flex().size(16).items_center().justify_center().bg(markFill(t, token))
+              .when(token === selected, el => el.child(icon("check", 11).text_color(inkOn(markFill(t, token))))))))];
       }));
   }
 }

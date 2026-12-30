@@ -429,8 +429,12 @@ impl LinearAdapter {
             unclaimed: [self.states.triage.as_str(), self.states.not_ready.as_str(), self.states.ready.as_str()],
             claimed: self.states.claimed.as_str(),
         };
-        let project_id = self.pickup.project().map(|name| self.project_id(name)).transpose()?;
+        let project_id = self.pickup_project_id()?;
         pickup::open_issues_filter(&self.pickup, team_key, &states, self.maintainer.as_deref(), project_id.as_deref())
+    }
+
+    fn pickup_project_id(&self) -> Result<Option<String>> {
+        self.pickup.project().map(|name| self.project_id(name)).transpose()
     }
 
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {

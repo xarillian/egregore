@@ -1,0 +1,442 @@
+//! What an issue waits for, and who it waits on.
+
+use std::fmt;
+use std::path::PathBuf;
+
+pub use egregore_contracts::work::WaitsOn;
+
+use crate::daemon::Stage;
+use crate::daemon::implementing_agent::is_errored;
+use crate::daemon::roles::Role;
+use crate::daemon::slots::{HoldReason, SkippedEntry};
+use crate::daemon::world::WorldView;
+use crate::fingerprint::Fingerprint;
+use crate::ports::{AnswerFrom, TerminalInfo};
+
+impl From<AnswerFrom> for WaitsOn {
+    fn from(with: AnswerFrom) -> Self {
+        match with {
+            AnswerFrom::Aeon => Self::Aeon,
+            AnswerFrom::Operator => Self::Operator,
+        }
+    }
+}
+
+/// The repair whose attempts on a pull request's head ran out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repair {
+    Ci,
+    Conflict,
+}
+
+impl fmt::Display for Repair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Ci => "CI",
+            Self::Conflict => "conflict",
+        })
+    }
+}
+
+/// One thing an issue waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Condition {
+    SpecWithOperator,
+    Question {
+        id: String,
+        with: AnswerFrom,
+    },
+    FileRequest {
+        id: String,
+        title: String,
+    },
+    HeldByReviewTriage {
+        reason: String,
+    },
+    /// The `Lints` status holds the change, or the lints could not judge it.
+    HeldByLints {
+        reason: String,
+    },
+    RepairAttemptsUsedUp {
+        repair: Repair,
+        attempts: u64,
+    },
+    WritingSpec,
+    Implementing,
+    FixingCi,
+    AnsweringReview,
+    SpecWithAeon,
+    OpenBlockers(Vec<String>),
+    DefaultBranchRed,
+    ProjectFull {
+        limit: usize,
+    },
+    NoFreeSlot {
+        role: Role,
+        skipped: Vec<SkippedEntry>,
+    },
+    /// Agents are at their shared memory limit, so none starts.
+    AtMemoryLimit,
+    Ci,
+    ReviewTriage,
+    Lints,
+    CiRepairDelay {
+        /// When the repair starts (Unix epoch seconds).
+        starts_at: u64,
+    },
+    Merge,
+    AgentErrored {
+        terminal: String,
+        with: AnswerFrom,
+    },
+    NoFingerprint,
+    /// The pull request needs a repair, and its issue does not pass `[pickup]` or it has none.
+    OutsideFilter,
+    /// The pull request needs a repair, and its head is in another repository.
+    FromFork,
+    /// The pull request needs a repair, and the tracker did not say whether its issue passes `[pickup]`.
+    FilterUnread,
+    CheckedOutElsewhere {
+        branch: String,
+        path: PathBuf,
+    },
+    WorktreeCarriesOther {
+        path: PathBuf,
+        fingerprint: Fingerprint,
+    },
+    FingerprintLive {
+        terminal: String,
+    },
+    NoLiveAeon,
+    NotReady {
+        stage: Stage,
+    },
+    UntrustedReady {
+        actor: String,
+    },
+    /// The issue has work for an agent, and no agent runs it.
+    NoAgent {
+        with: AnswerFrom,
+    },
+    AwaitsReapproval,
+    MergeByHand,
+    MergeBlocked,
+    CiInconclusive {
+        conclusion: String,
+    },
+    ResolvingConflict,
+    StackedOn {
+        base: String,
+    },
+    /// Work is due for a resting agent that has no slot to do it in.
+    AgentWithoutSlot {
+        terminal: String,
+        reason: HoldReason,
+    },
+    /// Work is due that nothing else holds, and the daemon is not polling.
+    PollingPaused,
+}
+
+/// Returns who handles an agent that stopped or went missing: the aeon while one is live, else the operator.
+fn aeon_or_operator(world: &WorldView<'_>) -> AnswerFrom {
+    world.active_aeon().map_or(AnswerFrom::Operator, |_| AnswerFrom::Aeon)
+}
+
+impl Condition {
+    /// Returns the wait on the agent in `terminal`, which stopped on an error.
+    #[must_use]
+    pub(crate) fn agent_errored(world: &WorldView<'_>, terminal: &TerminalInfo) -> Self {
+        Self::AgentErrored { terminal: terminal.address.clone(), with: aeon_or_operator(world) }
+    }
+
+    /// Returns how `carriers`, the live agents that carry the fingerprint of work for a new agent, hold that work, or
+    /// `None` when there are none. One that stopped on an error comes first, since someone has to close it.
+    #[must_use]
+    pub(crate) fn fingerprint_carried<'a>(
+        world: &WorldView<'_>,
+        carriers: impl IntoIterator<Item = &'a TerminalInfo>,
+    ) -> Option<Self> {
+        let carrier = carriers.into_iter().min_by_key(|terminal| !is_errored(terminal))?;
+        Some(if is_errored(carrier) {
+            Self::agent_errored(world, carrier)
+        } else {
+            Self::FingerprintLive { terminal: carrier.address.clone() }
+        })
+    }
+
+    /// Returns the wait of a claimed issue that no agent runs.
+    #[must_use]
+    pub(crate) fn no_agent(world: &WorldView<'_>) -> Self {
+        Self::NoAgent { with: aeon_or_operator(world) }
+    }
+
+    /// Returns who has to act before the wait ends.
+    #[must_use]
+    pub fn waits_on(&self) -> WaitsOn {
+        match self {
+            Self::SpecWithOperator
+            | Self::FileRequest { .. }
+            | Self::HeldByReviewTriage { .. }
+            | Self::HeldByLints { .. }
+            | Self::RepairAttemptsUsedUp { .. }
+            | Self::NoFingerprint
+            | Self::OutsideFilter
+            | Self::FromFork
+            | Self::CheckedOutElsewhere { .. }
+            | Self::WorktreeCarriesOther { .. }
+            | Self::NotReady { .. }
+            | Self::UntrustedReady { .. }
+            | Self::AwaitsReapproval
+            | Self::MergeByHand
+            | Self::MergeBlocked
+            | Self::CiInconclusive { .. }
+            | Self::PollingPaused => WaitsOn::Operator,
+            Self::Question { with, .. } | Self::AgentErrored { with, .. } | Self::NoAgent { with } => (*with).into(),
+            Self::WritingSpec
+            | Self::Implementing
+            | Self::FixingCi
+            | Self::AnsweringReview
+            | Self::FingerprintLive { .. }
+            | Self::ResolvingConflict => WaitsOn::Agent,
+            Self::SpecWithAeon | Self::NoLiveAeon => WaitsOn::Aeon,
+            Self::OpenBlockers(_)
+            | Self::DefaultBranchRed
+            | Self::ProjectFull { .. }
+            | Self::NoFreeSlot { .. }
+            | Self::AtMemoryLimit
+            | Self::Ci
+            | Self::ReviewTriage
+            | Self::Lints
+            | Self::CiRepairDelay { .. }
+            | Self::Merge
+            | Self::FilterUnread
+            | Self::StackedOn { .. }
+            | Self::AgentWithoutSlot { .. } => WaitsOn::Egregore,
+        }
+    }
+
+    /// Returns when the wait ends (Unix epoch seconds), or `None` when nothing says when.
+    ///
+    /// A full role pool ends no sooner than some agent finishes, so only a pool whose every entry cools down has a
+    /// known end: the earliest of the cooldowns.
+    #[must_use]
+    pub fn until(&self) -> Option<u64> {
+        match self {
+            Self::CiRepairDelay { starts_at } => Some(*starts_at),
+            Self::NoFreeSlot { skipped, .. } => {
+                let ends: Option<Vec<u64>> = skipped.iter().map(|entry| entry.reason.until()).collect();
+                ends?.into_iter().min()
+            }
+            Self::AgentWithoutSlot { reason, .. } => reason.until(),
+            Self::SpecWithOperator
+            | Self::Question { .. }
+            | Self::FileRequest { .. }
+            | Self::HeldByReviewTriage { .. }
+            | Self::HeldByLints { .. }
+            | Self::RepairAttemptsUsedUp { .. }
+            | Self::WritingSpec
+            | Self::Implementing
+            | Self::FixingCi
+            | Self::AnsweringReview
+            | Self::SpecWithAeon
+            | Self::OpenBlockers(_)
+            | Self::DefaultBranchRed
+            | Self::ProjectFull { .. }
+            | Self::AtMemoryLimit
+            | Self::Ci
+            | Self::ReviewTriage
+            | Self::Lints
+            | Self::Merge
+            | Self::AgentErrored { .. }
+            | Self::NoFingerprint
+            | Self::OutsideFilter
+            | Self::FromFork
+            | Self::FilterUnread
+            | Self::CheckedOutElsewhere { .. }
+            | Self::WorktreeCarriesOther { .. }
+            | Self::FingerprintLive { .. }
+            | Self::NoLiveAeon
+            | Self::NotReady { .. }
+            | Self::UntrustedReady { .. }
+            | Self::NoAgent { .. }
+            | Self::AwaitsReapproval
+            | Self::MergeByHand
+            | Self::MergeBlocked
+            | Self::CiInconclusive { .. }
+            | Self::ResolvingConflict
+            | Self::StackedOn { .. }
+            | Self::PollingPaused => None,
+        }
+    }
+
+    /// Returns the stable name the `waits` table keys the condition by.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::SpecWithOperator => "spec_with_operator",
+            Self::Question { .. } => "question",
+            Self::FileRequest { .. } => "file_request",
+            Self::HeldByReviewTriage { .. } => "held_by_review_triage",
+            Self::HeldByLints { .. } => "held_by_lints",
+            Self::RepairAttemptsUsedUp { .. } => "repair_attempts_used_up",
+            Self::WritingSpec => "writing_spec",
+            Self::Implementing => "implementing",
+            Self::FixingCi => "fixing_ci",
+            Self::AnsweringReview => "answering_review",
+            Self::SpecWithAeon => "spec_with_aeon",
+            Self::OpenBlockers(_) => "open_blockers",
+            Self::DefaultBranchRed => "default_branch_red",
+            Self::ProjectFull { .. } => "project_full",
+            Self::NoFreeSlot { .. } => "no_free_slot",
+            Self::AtMemoryLimit => "at_memory_limit",
+            Self::Ci => "ci",
+            Self::ReviewTriage => "review_triage",
+            Self::Lints => "lints",
+            Self::CiRepairDelay { .. } => "ci_repair_delay",
+            Self::Merge => "merge",
+            Self::AgentErrored { .. } => "agent_errored",
+            Self::NoFingerprint => "no_fingerprint",
+            Self::OutsideFilter => "outside_filter",
+            Self::FromFork => "from_fork",
+            Self::FilterUnread => "filter_unread",
+            Self::CheckedOutElsewhere { .. } => "checked_out_elsewhere",
+            Self::WorktreeCarriesOther { .. } => "worktree_carries_other",
+            Self::FingerprintLive { .. } => "fingerprint_live",
+            Self::NoLiveAeon => "no_live_aeon",
+            Self::NotReady { .. } => "not_ready",
+            Self::UntrustedReady { .. } => "untrusted_ready",
+            Self::NoAgent { .. } => "no_agent",
+            Self::AwaitsReapproval => "awaits_reapproval",
+            Self::MergeByHand => "merge_by_hand",
+            Self::MergeBlocked => "merge_blocked",
+            Self::CiInconclusive { .. } => "ci_inconclusive",
+            Self::ResolvingConflict => "resolving_conflict",
+            Self::StackedOn { .. } => "stacked_on",
+            Self::AgentWithoutSlot { .. } => "agent_without_slot",
+            Self::PollingPaused => "polling_paused",
+        }
+    }
+
+    /// Returns whether the `waits` table keeps a row for the condition.
+    ///
+    /// The `runs` table already says what agents do, `pull_requests` holds CI and review triage, which every change
+    /// passes through, and a message that waits for a slot has a row of its own. Only reads of a daemon that is not
+    /// polling see [`Condition::PollingPaused`], and they write no rows.
+    #[must_use]
+    pub fn is_recorded(&self) -> bool {
+        match self {
+            Self::Ci
+            | Self::ReviewTriage
+            | Self::Lints
+            | Self::Merge
+            | Self::AgentWithoutSlot { .. }
+            | Self::PollingPaused => false,
+            Self::SpecWithOperator
+            | Self::Question { .. }
+            | Self::FileRequest { .. }
+            | Self::HeldByReviewTriage { .. }
+            | Self::HeldByLints { .. }
+            | Self::RepairAttemptsUsedUp { .. }
+            | Self::WritingSpec
+            | Self::Implementing
+            | Self::FixingCi
+            | Self::AnsweringReview
+            | Self::SpecWithAeon
+            | Self::OpenBlockers(_)
+            | Self::DefaultBranchRed
+            | Self::ProjectFull { .. }
+            | Self::NoFreeSlot { .. }
+            | Self::AtMemoryLimit
+            | Self::CiRepairDelay { .. }
+            | Self::AgentErrored { .. }
+            | Self::NoFingerprint
+            | Self::OutsideFilter
+            | Self::FromFork
+            | Self::FilterUnread
+            | Self::CheckedOutElsewhere { .. }
+            | Self::WorktreeCarriesOther { .. }
+            | Self::FingerprintLive { .. }
+            | Self::NoLiveAeon
+            | Self::NotReady { .. }
+            | Self::UntrustedReady { .. }
+            | Self::NoAgent { .. }
+            | Self::AwaitsReapproval
+            | Self::MergeByHand
+            | Self::MergeBlocked
+            | Self::CiInconclusive { .. }
+            | Self::ResolvingConflict
+            | Self::StackedOn { .. } => self.waits_on() != WaitsOn::Agent,
+        }
+    }
+}
+
+impl fmt::Display for Condition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SpecWithOperator => f.write_str("its spec waits for the operator's verdict"),
+            Self::Question { id, .. } => write!(f, "question {id}"),
+            Self::FileRequest { id, title } => write!(f, "file request {id}: {title}"),
+            Self::HeldByReviewTriage { reason } if reason.is_empty() => f.write_str("review triage holds it"),
+            Self::HeldByReviewTriage { reason } => write!(f, "review triage holds it: {reason}"),
+            Self::HeldByLints { reason } => write!(f, "the lints hold it: {reason}"),
+            Self::RepairAttemptsUsedUp { repair, attempts } => {
+                write!(f, "its {repair} repair attempts are used up ({attempts})")
+            }
+            Self::WritingSpec => f.write_str("writing the spec"),
+            Self::Implementing => f.write_str("implementing"),
+            Self::FixingCi => f.write_str("fixing CI"),
+            Self::AnsweringReview => f.write_str("answering review"),
+            Self::SpecWithAeon => f.write_str("its spec waits for the aeon's review"),
+            Self::OpenBlockers(blockers) => write!(f, "blocked by {}", blockers.join(", ")),
+            Self::DefaultBranchRed => f.write_str("default branch CI is red"),
+            Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
+            Self::NoFreeSlot { role, skipped } => no_free_slot(f, role, skipped),
+            Self::AtMemoryLimit => HoldReason::AtMemoryLimit.fmt(f),
+            Self::Ci => f.write_str("CI"),
+            Self::ReviewTriage => f.write_str("review triage"),
+            Self::Lints => f.write_str("Lints"),
+            Self::CiRepairDelay { .. } => f.write_str("the delay before a CI repair"),
+            Self::Merge => f.write_str("the merge"),
+            Self::AgentErrored { terminal, .. } => {
+                write!(f, "agent {terminal} carries its fingerprint and stopped on an error. Close it to free the work")
+            }
+            Self::NoFingerprint => f.write_str("it has no fingerprint egregore knows, so no agent takes it over"),
+            Self::OutsideFilter => f.write_str("it does not pass [pickup], so no agent repairs its pull request"),
+            Self::FromFork => f.write_str("its pull request comes from a fork, so no agent repairs it"),
+            Self::FilterUnread => f.write_str("the tracker did not say whether it passes [pickup]"),
+            Self::CheckedOutElsewhere { branch, path } => {
+                write!(
+                    f,
+                    "its branch {branch} is checked out in {}, which does not carry its fingerprint",
+                    path.display()
+                )
+            }
+            Self::WorktreeCarriesOther { path, fingerprint } => {
+                write!(f, "its worktree {} carries fingerprint {fingerprint} of other work", path.display())
+            }
+            Self::FingerprintLive { terminal } => write!(f, "agent {terminal} already carries its fingerprint"),
+            Self::NoLiveAeon => f.write_str("its spec waits for an aeon to start and review it"),
+            Self::NotReady { stage } => write!(f, "it is not ready for pickup at stage {}", stage.as_str()),
+            Self::UntrustedReady { actor } => write!(f, "{actor} marked it ready, and only the maintainer may"),
+            Self::NoAgent { .. } => f.write_str("no agent runs it"),
+            Self::AwaitsReapproval => f.write_str("its updated head needs a fresh approval"),
+            Self::MergeByHand => f.write_str("auto_merge is off, so it merges by hand"),
+            Self::MergeBlocked => f.write_str("the forge blocks the merge"),
+            Self::CiInconclusive { conclusion } => write!(f, "CI ended in {conclusion}"),
+            Self::ResolvingConflict => f.write_str("resolving its conflict"),
+            Self::StackedOn { base } => write!(f, "it is stacked on {base}"),
+            Self::AgentWithoutSlot { terminal, reason } => write!(f, "agent {terminal} has no slot: {reason}"),
+            Self::PollingPaused => {
+                f.write_str("the daemon is not polling, and egregore acts on it once the operator resumes")
+            }
+        }
+    }
+}
+
+fn no_free_slot(f: &mut fmt::Formatter<'_>, role: &Role, skipped: &[SkippedEntry]) -> fmt::Result {
+    if skipped.is_empty() {
+        return write!(f, "no free {role} slot, because its pool has no entries");
+    }
+    let skipped: Vec<String> = skipped.iter().map(ToString::to_string).collect();
+    write!(f, "no free {role} slot: {}", skipped.join("; "))
+}

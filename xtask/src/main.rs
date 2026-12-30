@@ -447,7 +447,8 @@ mod tests {
 
         // Assert
         assert!(outcome.expect_err("fmt fails").contains("fmt"));
-        assert_eq!(runner.lines().len(), Check::value_variants().len());
+        // Crate boundaries runs one `cargo metadata` for each Cargo workspace.
+        assert_eq!(runner.lines().len(), Check::value_variants().len() + 1);
     }
 
     #[test]

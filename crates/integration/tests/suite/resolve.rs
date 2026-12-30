@@ -324,7 +324,7 @@ fn github_closing_issue_21(closed: Arc<AtomicBool>) -> std::io::Result<MockServe
     MockServer::github(move |req| {
         let is_closed = closed.load(Ordering::SeqCst);
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
                 200,
                 serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
             ),
@@ -379,7 +379,7 @@ fn fake_herdr(work: &TempRepo) -> HerdrAdapter {
 fn github_with_merged_issue_32() -> std::io::Result<MockServer> {
     MockServer::github(|req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
@@ -444,6 +444,8 @@ fn a_failed_comparison_with_the_default_branch_keeps_the_resolved_worktree_and_s
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000, &PassContext::default())
@@ -530,6 +532,8 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
         board: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
+        review: None,
+        machine_templates: None,
     };
     let status_mentions_21 = || {
         let status = collect_status(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("status");

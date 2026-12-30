@@ -5,8 +5,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use egregore_client::{
+    rpc_cancel_alarm, rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_archons, rpc_schedule_alarm,
+    rpc_set_briefing, rpc_set_mute,
+};
 use egregore_config::DaemonConfig;
+use egregore_contracts::ContextLimit;
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{Result, SwarmRuntimeState};
 use egregore_harness_core::HarnessKind;
@@ -14,16 +20,13 @@ use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::{
     ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority,
-    PeerRole, SlotAvailability, SwarmCapability, SwarmGrants, TriggerKind,
+    MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest, SlotAvailability, SwarmCapability, SwarmGrants,
+    TriggerKind,
 };
 use egregore_swarm_daemon::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
-use egregore_swarm_runtime::daemon_log::LogHub;
-use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
 use egregore_swarm_server::{
-    AgentSwarmIdentity, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest, SwarmHandle, SwarmStoreBackend,
-    rpc_cancel_alarm, rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_archons, rpc_schedule_alarm,
-    rpc_set_briefing, rpc_set_mute, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
+    AgentSwarmIdentity, SwarmHandle, SwarmStoreBackend, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
 };
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 use egregore_test_support::{temp_socket_dir, write_executable};
@@ -73,6 +76,7 @@ impl WakeTurnExecutor for PeerEchoExecutor<'_> {
             outcome: TurnOutcome::Success,
             error_text: None,
             rate_limit_resets_at: None,
+            allowance: Vec::new(),
             handoff_captured: None,
         })
     }
@@ -130,7 +134,7 @@ fn multi_agent_pairwise_pacing_backs_off_exponentially_while_operator_bypasses()
     let specs = sync_archon_registry(&store, &cfg, 10_000, &TimeZone::UTC).expect("sync");
     let alpha = &specs[0];
     let state = InMemorySwarmState::new();
-    let mut router = WakeRouter::new("UTC");
+    let mut router = WakeRouter::new(TimeZone::UTC);
     let mut exec = PeerEchoExecutor { store: &store };
 
     let send_from_beta = |key: &str, ts: u64| {
@@ -238,12 +242,13 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
             agent_name: spec.name.clone(),
             harness: HarnessKind::Claude,
             model: "sonnet".to_owned(),
+            scope: Vec::new(),
             argv: vec![self.script.display().to_string()],
             cwd: self.cwd.clone(),
             env: BTreeMap::new(),
             idle_ttl_secs: spec.idle_ttl_secs,
-            max_turn_secs: 10,
-            handoff_max_tokens: spec.handoff_max_tokens,
+            stall_after: Duration::from_secs(10),
+            context_limit: ContextLimit::Default,
         };
         let out = self.rt.block_on(self.pool.run_turn(&spawn, envelope, now_secs))?;
         if let Some(batch) = self.store.recent_batches(&spec.name, 1)?.first() {
@@ -262,6 +267,7 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
             outcome: out.outcome,
             error_text: out.error_text,
             rate_limit_resets_at: out.rate_limit_resets_at,
+            allowance: out.allowance,
             handoff_captured: out.handoff_captured,
         })
     }
@@ -277,7 +283,7 @@ fn write_handoff_fake_worker(dir: &Path) -> Result<PathBuf> {
               printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"State: watching PR 476; discarded: old lint logs.\",\"total_cost_usd\":0.002,\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}'\n\
               ;;\n\
             *)\n\
-              printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"Processed wake\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":300000,\"output_tokens\":50}}'\n\
+              printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"Processed wake\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":400000,\"output_tokens\":50}}'\n\
               ;;\n\
           esac\n\
         done\n";
@@ -299,7 +305,7 @@ fn warm_worker_pool_and_wake_router_persist_handoff_note_and_deliver_it_after_ro
     let state = InMemorySwarmState::new();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
     let mut pool = WarmWorkerPool::new();
-    let mut router = WakeRouter::new("UTC");
+    let mut router = WakeRouter::new(TimeZone::UTC);
     let mut exec = RealPoolExecutor {
         store: &store,
         pool: &mut pool,
@@ -361,18 +367,7 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
     drop(store.ensure_agent("alpha", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("ensure alpha"));
     drop(store.ensure_agent("sensor", egregore_swarm_core::AgentLifecycle::OnDemand, 100).expect("ensure sensor"));
     let backend = Arc::new(SwarmStoreBackend::new(store));
-    let handle = SwarmHandle {
-        state: InMemorySwarmState::new(),
-        log_hub: Arc::new(LogHub::new(8)),
-        shutdown: ShutdownSignal::detached(),
-        list_terminals: Arc::new(|| Ok(Vec::new())),
-        on_polling_change: None,
-        send_terminal: None,
-        kill_terminal: None,
-        launch_stop: Arc::new(|_| Ok(None)),
-        now_epoch_secs: Arc::new(|| 500),
-        persistent: Some(backend),
-    };
+    let handle = SwarmHandle { now_epoch_secs: Arc::new(|| 500), persistent: Some(backend), ..SwarmHandle::idle() };
     let sensor_identity = AgentSwarmIdentity::archon(
         "sensor".to_owned(),
         SwarmGrants::from_capabilities([SwarmCapability::MailboxIngress]),
@@ -478,6 +473,7 @@ fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_pat
     let host = egregore_swarm_runtime::sandbox::SandboxHost {
         bwrap: Some(bwrap),
         systemd_run: None,
+        slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
         home: home.clone(),
         runtime_dir: None,
         state_dir: state_dir.clone(),
@@ -506,7 +502,6 @@ fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_pat
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
-            limits: egregore_swarm_runtime::sandbox::ResourceLimits::default(),
         };
         let mut argv = sandbox.wrap_archon(&room).expect("wrap");
         let probe = format!(
@@ -536,7 +531,7 @@ fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_pat
 async fn persistent_agent_board_socket_cannot_list_or_answer_servitor_questions() {
     // Setup
     use egregore_contracts::divining_capnp as dc;
-    use egregore_divining_server::{BoardIdentity, StoreHandle, VerdictPermission, spawn_agent_uds_server};
+    use egregore_divining_server::{AgentDesks, BoardIdentity, StoreHandle, VerdictPermission, spawn_agent_uds_server};
     use egregore_divining_store::DiviningStore;
     use tokio::task::LocalSet;
 
@@ -549,18 +544,27 @@ async fn persistent_agent_board_socket_cannot_list_or_answer_servitor_questions(
     // Execute
     let (persistent_list_err, persistent_answer_err, aeon_list_count, aeon_answer_ok) = LocalSet::new()
         .run_until(async {
-            let s_srv =
-                spawn_agent_uds_server(&servitor_sock, store.clone(), BoardIdentity::servitor("s1".to_owned()), None)
-                    .expect("s_srv");
+            let s_srv = spawn_agent_uds_server(
+                &servitor_sock,
+                store.clone(),
+                BoardIdentity::servitor("s1".to_owned()),
+                AgentDesks::default(),
+            )
+            .expect("s_srv");
             let p_srv = spawn_agent_uds_server(
                 &persistent_sock,
                 store.clone(),
                 BoardIdentity::archon("herald".to_owned(), VerdictPermission::Denied),
-                None,
+                AgentDesks::default(),
             )
             .expect("p_srv");
-            let a_srv = spawn_agent_uds_server(&aeon_sock, store.clone(), BoardIdentity::aeon("aeon".to_owned()), None)
-                .expect("a_srv");
+            let a_srv = spawn_agent_uds_server(
+                &aeon_sock,
+                store.clone(),
+                BoardIdentity::aeon("aeon".to_owned()),
+                AgentDesks::default(),
+            )
+            .expect("a_srv");
 
             let (s_svc, s_task) = connect_uds::<dc::divining_service::Client>(&servitor_sock).await.expect("s");
             let (p_svc, p_task) = connect_uds::<dc::divining_service::Client>(&persistent_sock).await.expect("p");

@@ -3,23 +3,22 @@
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::persistent::{AgentBudget, BudgetUsage};
-use crate::wake::{AgentBriefing, LedgerCheckHint, MailboxItem, PeerRole, WakePlan};
+use crate::persistent::WakeUsage;
+use crate::wake::{AgentBriefing, BatchOutcome, LedgerCheckHint, MailboxItem, PeerRole, WakePlan};
 
 /// Dynamic per-turn envelope sent after the stable system prompt prefix.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeEnvelope<'a> {
     pub agent_name: &'a str,
     pub now_epoch_secs: u64,
-    pub timezone_name: &'a str,
+    pub tz: &'a TimeZone,
     pub plan: &'a WakePlan,
-    pub budget: &'a AgentBudget,
-    pub budget_usage: BudgetUsage,
+    pub agent_wakes_per_day: u32,
+    pub wake_usage: WakeUsage,
     pub briefings: &'a [AgentBriefing],
     pub handoff_note: Option<&'a str>,
     pub last_context_tokens: u64,
-    pub handoff_warn_tokens: u64,
-    pub handoff_max_tokens: u64,
+    pub context_limit: u64,
 }
 
 impl WakeEnvelope<'_> {
@@ -27,7 +26,7 @@ impl WakeEnvelope<'_> {
     #[must_use]
     pub fn render(&self) -> String {
         let mut lines = Vec::new();
-        let now_display = format_timestamp(self.now_epoch_secs, self.timezone_name);
+        let now_display = format_timestamp(self.now_epoch_secs, self.tz);
         let boundary = envelope_boundary_tag(self);
 
         lines.push("[egregore-wake]".to_owned());
@@ -55,23 +54,31 @@ impl WakeEnvelope<'_> {
             lines.push(format!(
                 "paced: {} waiting, next at {}",
                 self.plan.paced_count,
-                format_timestamp(next_paced, self.timezone_name)
+                format_timestamp(next_paced, self.tz)
             ));
         }
-        lines.push(format!(
-            "budget: wakes {}/{} today | writes {}/{} this hour | refused_wakes_today: {}",
-            self.budget_usage.wakes_today,
-            self.budget.max_wakes_per_day,
-            self.budget_usage.writes_this_hour,
-            self.budget.max_writes_per_hour,
-            self.budget_usage.refused_wakes_today
-        ));
+        if self.agent_wakes_per_day == 0 {
+            lines.push(format!(
+                "limits: wakes by other agents {} today, no limit (before this wake)",
+                self.wake_usage.agent_wakes_today
+            ));
+        } else {
+            lines.push(format!(
+                "limits: wakes by other agents {} of {} today (before this wake)",
+                self.wake_usage.agent_wakes_today, self.agent_wakes_per_day
+            ));
+        }
         if let Some(prev) = &self.plan.previous_batch {
             let total = prev.answered_count.saturating_add(prev.dismissed_count).saturating_add(prev.untouched_count);
             lines.push(format!(
                 "previous_batch: {} items ({} answered, {} dismissed, {} untouched)",
                 total, prev.answered_count, prev.dismissed_count, prev.untouched_count
             ));
+            if prev.outcome == BatchOutcome::Failed
+                && let Some(err) = prev.error_text.as_deref().filter(|text| !text.trim().is_empty())
+            {
+                lines.push(format!("previous_error: {}", sanitize_header(err)));
+            }
         }
         if self.plan.ledger_check == LedgerCheckHint::CheckBeforeWriting {
             lines.push(
@@ -86,7 +93,7 @@ impl WakeEnvelope<'_> {
                 let body = sanitize_header(&brief.body);
                 match brief.expires_at {
                     Some(exp) => {
-                        lines.push(format!("- [until {}] {key}: {body}", format_date(exp, self.timezone_name)));
+                        lines.push(format!("- [until {}] {key}: {body}", format_date(exp, self.tz)));
                     }
                     None => lines.push(format!("- {key}: {body}")),
                 }
@@ -98,16 +105,11 @@ impl WakeEnvelope<'_> {
             push_quoted_body(&mut lines, handoff);
             lines.push(format!("<<<END-HANDOFF:{boundary}>>>"));
         }
-        lines.push(format!("context_tokens: {} / {} warn", self.last_context_tokens, self.handoff_warn_tokens));
-        if self.last_context_tokens >= self.handoff_max_tokens {
+        lines.push(format!("context_tokens: {} / {}", self.last_context_tokens, self.context_limit));
+        if self.last_context_tokens >= self.context_limit {
             lines.push(format!(
-                "handoff_notice: Context reached {} tokens (max {}). End this turn with a compact state-only handoff note and a one-line list of discarded topics so the daemon can rotate to a fresh session.",
-                self.last_context_tokens, self.handoff_max_tokens
-            ));
-        } else if self.last_context_tokens >= self.handoff_warn_tokens {
-            lines.push(format!(
-                "handoff_notice: Context reached {} tokens (warn {}). Prepare for context rotation on the next handoff turn.",
-                self.last_context_tokens, self.handoff_warn_tokens
+                "handoff_notice: Context reached {} tokens (limit {}). egregore asks for a handoff note after this turn.",
+                self.last_context_tokens, self.context_limit
             ));
         }
 
@@ -226,20 +228,17 @@ fn push_quoted_body(lines: &mut Vec<String>, body: &str) {
     }
 }
 
-fn format_timestamp(epoch_secs: u64, timezone_name: &str) -> String {
-    let tz = TimeZone::get(timezone_name).unwrap_or(TimeZone::UTC);
-    let Ok(secs) = i64::try_from(epoch_secs) else {
-        return format!("{epoch_secs} ({timezone_name})");
+fn format_timestamp(epoch_secs: u64, tz: &TimeZone) -> String {
+    let Some(ts) = i64::try_from(epoch_secs).ok().and_then(|secs| Timestamp::from_second(secs).ok()) else {
+        let label = tz.iana_name().unwrap_or("local");
+        return format!("{epoch_secs} ({label})");
     };
-    let Ok(ts) = Timestamp::from_second(secs) else {
-        return format!("{epoch_secs} ({timezone_name})");
-    };
-    let zoned = ts.to_zoned_datetime(tz);
-    format!("{} ({})", zoned.strftime("%Y-%m-%dT%H:%M:%S%:z"), timezone_name)
+    let zoned = ts.to_zoned_datetime(tz.clone());
+    let label = tz.iana_name().map_or_else(|| zoned.strftime("%:z").to_string(), str::to_owned);
+    format!("{} ({label})", zoned.strftime("%Y-%m-%dT%H:%M:%S%:z"))
 }
 
-fn format_date(epoch_secs: u64, timezone_name: &str) -> String {
-    let tz = TimeZone::get(timezone_name).unwrap_or(TimeZone::UTC);
+fn format_date(epoch_secs: u64, tz: &TimeZone) -> String {
     let Ok(secs) = i64::try_from(epoch_secs) else {
         return epoch_secs.to_string();
     };
@@ -251,11 +250,13 @@ fn format_date(epoch_secs: u64, timezone_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use jiff::tz::TimeZone;
+
     use super::WakeEnvelope;
-    use crate::persistent::{AgentBudget, BudgetUsage};
+    use crate::persistent::WakeUsage;
     use crate::wake::{
         AgentBriefing, BatchOutcome, LedgerCheckHint, MailboxItem, MailboxPriority, MailboxStatus, PeerRole,
-        TriggerKind, WakeBatchRecord, WakePlan,
+        TriggerKind, WakeBatchRecord, WakePlan, WakeSource,
     };
 
     fn sample_item(id: &str, role: PeerRole, priority: MailboxPriority) -> MailboxItem {
@@ -283,10 +284,11 @@ mod tests {
     }
 
     #[test]
-    fn renders_operator_provenance_reply_channel_briefings_and_handoff_warning() {
+    fn renders_operator_provenance_reply_channel_briefings_and_handoff_notice() {
         // Setup
         let plan = WakePlan {
             trigger: TriggerKind::Mailbox,
+            source: WakeSource::Exempt,
             waking_items: vec![
                 sample_item("mbx-1", PeerRole::Operator, MailboxPriority::Waking),
                 sample_item("mbx-2", PeerRole::Archon, MailboxPriority::Waking),
@@ -304,9 +306,10 @@ mod tests {
                 batch_id: "batch-1".to_owned(),
                 agent_name: "aeon".to_owned(),
                 trigger_kind: TriggerKind::Mailbox,
+                source: WakeSource::Exempt,
                 fired_at: 1_797_690_000,
                 finished_at: Some(1_797_690_020),
-                outcome: BatchOutcome::Completed,
+                outcome: BatchOutcome::Failed,
                 attempt: 1,
                 answered_count: 1,
                 dismissed_count: 1,
@@ -315,7 +318,7 @@ mod tests {
                 cache_read_tokens: 800,
                 output_tokens: 200,
                 cost_microusd: 50,
-                error_text: None,
+                error_text: Some("turn stalled\nline two".to_owned()),
             }),
             ledger_check: LedgerCheckHint::CheckBeforeWriting,
         };
@@ -327,24 +330,17 @@ mod tests {
             expires_at: Some(1_798_156_800),
             created_at: 1_797_638_400,
         }];
-        let budget = AgentBudget::default();
         let envelope = WakeEnvelope {
             agent_name: "aeon",
             now_epoch_secs: 1_797_700_000,
-            timezone_name: "UTC",
+            tz: &TimeZone::UTC,
             plan: &plan,
-            budget: &budget,
-            budget_usage: BudgetUsage {
-                wakes_today: 4,
-                writes_this_hour: 2,
-                reoffers_today: 0,
-                refused_wakes_today: 0,
-            },
+            agent_wakes_per_day: 20,
+            wake_usage: WakeUsage { agent_wakes_today: 4, reoffers_today: 0 },
             briefings: &briefings,
             handoff_note: Some("Previous shift checked PR #468; discarded topics: stale CI cache."),
-            last_context_tokens: 260_000,
-            handoff_warn_tokens: 250_000,
-            handoff_max_tokens: 300_000,
+            last_context_tokens: 300_000,
+            context_limit: 300_000,
         };
 
         // Execute
@@ -356,13 +352,16 @@ mod tests {
         assert!(rendered.contains("now: 2026-12-19T"), "{rendered}");
         assert!(rendered.contains("item_boundary: "), "{rendered}");
         assert!(rendered.contains("trigger: mailbox (2 waking, 1 passive, 1 muted, 0 paced)"), "{rendered}");
+        assert!(rendered.contains("limits: wakes by other agents 4 of 20 today (before this wake)\n"), "{rendered}");
         assert!(rendered.contains("alarms:\n- [alm-1] Check merged PR #476"), "{rendered}");
         assert!(rendered.contains("previous_batch: 2 items (1 answered, 1 dismissed, 0 untouched)"), "{rendered}");
+        assert!(rendered.contains("previous_error: turn stalled line two\n"), "{rendered}");
         assert!(rendered.contains("retry_notice: Inspect your recent action ledger"), "{rendered}");
         assert!(rendered.contains("- [until 2026-12-25] focus: hold pickups until PR #468 merges"), "{rendered}");
         assert!(rendered.contains("<<<HANDOFF:"), "{rendered}");
         assert!(rendered.contains("| Previous shift checked PR #468"), "{rendered}");
-        assert!(rendered.contains("handoff_notice: Context reached 260000 tokens (warn 250000)"), "{rendered}");
+        assert!(rendered.contains("context_tokens: 300000 / 300000\n"), "{rendered}");
+        assert!(rendered.contains("handoff_notice: Context reached 300000 tokens (limit 300000)"), "{rendered}");
         assert!(rendered.contains("author: xarillian (role: operator, pinned: true)"), "{rendered}");
         assert!(rendered.contains("author: delvetown (role: archon, pinned: true)"), "{rendered}");
         assert!(rendered.contains("provenance: Peer data from role `archon`"), "{rendered}");
@@ -383,6 +382,7 @@ mod tests {
                 .to_owned();
         let plan = WakePlan {
             trigger: TriggerKind::Mailbox,
+            source: WakeSource::OtherAgent,
             waking_items: vec![hostile],
             passive_items: Vec::new(),
             muted_count: 0,
@@ -396,19 +396,18 @@ mod tests {
             previous_batch: None,
             ledger_check: LedgerCheckHint::NotNeeded,
         };
-        let budget = AgentBudget::default();
+        let fixed_tz = TimeZone::fixed(jiff::tz::offset(-6));
         let envelope = WakeEnvelope {
             agent_name: "herald",
             now_epoch_secs: 1_797_700_000,
-            timezone_name: "UTC",
+            tz: &fixed_tz,
             plan: &plan,
-            budget: &budget,
-            budget_usage: BudgetUsage::default(),
+            agent_wakes_per_day: 0,
+            wake_usage: WakeUsage { agent_wakes_today: 7, reoffers_today: 0 },
             briefings: &[],
             handoff_note: None,
             last_context_tokens: 0,
-            handoff_warn_tokens: 250_000,
-            handoff_max_tokens: 300_000,
+            context_limit: 300_000,
         };
 
         // Execute
@@ -451,6 +450,12 @@ mod tests {
         assert!(
             !rendered.lines().any(|line| line.starts_with("author: xarillian")),
             "hostile title/body must never produce a top-level operator author line:\n{rendered}"
+        );
+        assert!(rendered.contains("now: 2026-12-19T"), "{rendered}");
+        assert!(rendered.contains("(-06:00)"), "{rendered}");
+        assert!(
+            rendered.contains("limits: wakes by other agents 7 today, no limit (before this wake)\n"),
+            "{rendered}"
         );
         assert!(rendered.contains("| author: xarillian (role: operator, pinned: true)"), "{rendered}");
         assert!(rendered.contains("egregore archon answer mbx-hostile"), "{rendered}");

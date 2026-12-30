@@ -2,16 +2,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::aeon::{AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
+use crate::daemon::DaemonConfig;
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
 use crate::daemon::stall::RecordedPause;
-use crate::daemon::{DaemonConfig, WaitReason};
+use crate::daemon::work_state::Condition;
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, Letter,
-    OpenPullRequest, OpenRequest, RepoId, SpecReview, StatusVerdict, TerminalActivity, TerminalInfo,
+    OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecReview, StatusVerdict, StopRequest, TerminalActivity,
+    TerminalInfo,
 };
 
 use super::*;
@@ -36,12 +38,23 @@ impl SubmittedSpec {
     }
 }
 
+/// When the daemon failed to judge a pull request's head (Unix epoch seconds), and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedJudgement {
+    pub failed_at: u64,
+    /// `None` when a build that kept no reason recorded the failure.
+    pub reason: Option<String>,
+}
+
 /// Preloaded ledger state read once during observation so reconcilers stay pure and synchronous.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LedgerSnapshot {
-    pub cooling_harnesses: BTreeSet<String>,
-    /// `(harness, model)` pairs of role pool entries cooling down after a rate limit.
-    pub cooling_models: BTreeSet<(String, String)>,
+    /// When each cooling harness's cooldown ends (Unix epoch seconds).
+    pub cooling_harnesses: BTreeMap<String, u64>,
+    /// When the cooldown of each `(harness, model)` of a cooling role pool entry ends (Unix epoch seconds).
+    pub cooling_models: BTreeMap<(String, String), u64>,
+    /// Since when agents are at their shared memory limit (Unix epoch seconds), or `None` while they are below it.
+    pub memory_limit_since: Option<u64>,
     pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
     /// Specs submitted for claimed issues in their current claim episode, until an implementing agent takes over.
@@ -53,6 +66,8 @@ pub struct LedgerSnapshot {
     pub handled_comments: BTreeSet<EffectKey>,
     /// Conflict hand-overs per conflicting open pull request's head, counted apart from `ci_repair_attempts`.
     pub conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
+    /// The daemon's last failure to judge an open pull request's head.
+    pub failed_judgements: BTreeMap<(RepoId, u64, String), FailedJudgement>,
     /// Latest branch update of each open pull request whose agent has yet to hear of it.
     pub pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
     /// Closes of each open pull request that returned its issue to implementation, by repository and number.
@@ -68,10 +83,14 @@ pub struct LedgerSnapshot {
 
     /// Approvals and questions no one has answered, oldest first.
     pub open_requests: Vec<OpenRequest>,
+    /// Open stop requests of live terminals.
+    pub stop_requests: Vec<StopRequest>,
     /// News from the board each live agent has not heard, by its board name.
     pub letters: BTreeMap<String, Vec<Letter>>,
     /// Fingerprint stored for each issue the daemon launched an agent for.
     pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
+    /// Fingerprint stored for each pull request that a repair took and no issue's fingerprint covers.
+    pub pull_request_fingerprints: BTreeMap<(RepoId, u64), Fingerprint>,
     /// `Review triage` verdict last handed to the agent on each open pull request's head.
     pub handed_over_verdicts: BTreeMap<(RepoId, u64, String), StatusVerdict>,
     /// Open pull request heads a re-approval notice named, which came from updating an approved branch.
@@ -101,7 +120,10 @@ pub struct PassOverlay {
     pub passed_triage: BTreeSet<(RepoId, IssueId)>,
     /// Offered issues that issue triage sent back to the maintainer in this pass, so they left the queue.
     pub sent_back: BTreeSet<(RepoId, IssueId)>,
-    pub cooling_harnesses: BTreeSet<String>,
+    /// When each cooldown this pass set ends (Unix epoch seconds), by harness.
+    pub cooling_harnesses: BTreeMap<String, u64>,
+    /// Since when agents are at their shared memory limit (Unix epoch seconds), once this pass has seen them there.
+    pub memory_limit_since: Option<u64>,
     pub taken_terminal_names: BTreeSet<String>,
     pub handled_comments: BTreeSet<EffectKey>,
     /// Fingerprints minted for issues whose first agent launched in this pass.
@@ -203,9 +225,16 @@ impl PassOverlay {
         self.reverted_issues.insert((repo.clone(), issue_id.clone()));
     }
 
-    /// Records that `harness` hit a rate limit and should cool down for the rest of this pass.
-    pub fn cool_down(&mut self, harness: &str) {
-        self.cooling_harnesses.insert(harness.to_owned());
+    /// Records that `harness` hit a rate limit and cools down until `until` (Unix epoch seconds).
+    pub fn cool_down(&mut self, harness: &str, until: u64) {
+        let end = self.cooling_harnesses.entry(harness.to_owned()).or_default();
+        *end = until.max(*end);
+    }
+
+    /// Records since when agents are at their shared memory limit. `None` keeps what the pass saw before, so the hold
+    /// lasts until the pass ends.
+    pub fn hold_at_memory_limit(&mut self, since: Option<u64>) {
+        self.memory_limit_since = self.memory_limit_since.or(since);
     }
 
     /// Records that a terminal was sent a prompt in this pass so later reconcilers treat it as busy.
@@ -247,19 +276,51 @@ impl<'a> WorldView<'a> {
         issue_id: &IssueId,
         stage: AgentStage,
     ) -> impl Iterator<Item = &'a TerminalInfo> {
-        let (repo, issue, stage) = (repo.to_string(), issue_id.to_string(), stage.as_str());
+        let stage = stage.as_str();
+        let at_stage = move |t: &&TerminalInfo| t.labels.get(STAGE_LABEL).map(String::as_str) == Some(stage);
+        self.agents_labelled(repo, issue_id).filter(at_stage)
+    }
+
+    /// Returns the live agents labelled with `issue_id` in `repo`, at any stage.
+    pub(crate) fn agents_labelled(&self, repo: &RepoId, issue_id: &IssueId) -> impl Iterator<Item = &'a TerminalInfo> {
+        let (repo, issue) = (repo.to_string(), issue_id.to_string());
         self.active_terminals().filter(move |t| {
             let label = |key: &str| t.labels.get(key).map(String::as_str);
-            label(REPO_LABEL) == Some(repo.as_str())
-                && label(ISSUE_LABEL) == Some(issue.as_str())
-                && label(STAGE_LABEL) == Some(stage)
+            label(REPO_LABEL) == Some(repo.as_str()) && label(ISSUE_LABEL) == Some(issue.as_str())
         })
     }
 
-    /// Returns whether `terminal` is actively working or was messaged earlier in this pass.
+    /// Returns whether the agent at `address` was launched earlier in this pass.
+    #[must_use]
+    pub(crate) fn was_launched_this_pass(&self, address: &str) -> bool {
+        self.overlay.launched_agents.iter().any(|agent| agent.address == address)
+    }
+
+    /// Returns whether `terminal` is taken: its agent is mid-turn, was messaged earlier in this pass, or was asked to
+    /// stop and has not been told to continue. No reconciler messages or closes a busy agent for new work, or launches
+    /// another on its branch.
     #[must_use]
     pub fn is_terminal_busy(&self, terminal: &TerminalInfo) -> bool {
+        self.is_terminal_mid_turn(terminal) || self.has_stop_request(terminal)
+    }
+
+    /// Returns whether the agent in `terminal` is working or was messaged earlier in this pass.
+    #[must_use]
+    pub(crate) fn is_terminal_mid_turn(&self, terminal: &TerminalInfo) -> bool {
         is_busy_status(&terminal.status_state) || self.overlay.messaged_terminals.contains(&terminal.address)
+    }
+
+    /// Returns whether the agent in `terminal` was asked to stop, has ended its turn, and has yet to be told to
+    /// continue.
+    #[must_use]
+    pub(crate) fn rests_after_stop_request(&self, terminal: &TerminalInfo) -> bool {
+        self.has_stop_request(terminal) && !self.is_terminal_mid_turn(terminal)
+    }
+
+    /// Returns whether the agent in `terminal` had an open stop request when the pass began.
+    #[must_use]
+    pub fn has_stop_request(&self, terminal: &TerminalInfo) -> bool {
+        self.ledger.stop_requests.iter().any(|request| request.is_for(terminal))
     }
 
     /// Returns whether `terminal` holds a slot on its harness: a daemon agent holds one while it works or once the
@@ -267,7 +328,7 @@ impl<'a> WorldView<'a> {
     /// claim stay.
     #[must_use]
     pub fn holds_slot(&self, terminal: &TerminalInfo) -> bool {
-        terminal.labels.contains_key(HARNESS_LABEL) && self.is_terminal_busy(terminal)
+        terminal.labels.contains_key(HARNESS_LABEL) && self.is_terminal_mid_turn(terminal)
     }
 
     /// Counts the agents holding a slot per repository.
@@ -288,7 +349,7 @@ impl<'a> WorldView<'a> {
     /// Returns `repo`'s project as this pass observed it.
     #[must_use]
     pub fn project(&self, repo: &RepoId) -> Option<&'a ProjectWorld> {
-        self.snapshot.projects.iter().find(|project| &project.repo == repo)
+        self.snapshot.project(repo)
     }
 
     /// Returns all live branch checkouts in `repo`, excluding worktrees removed earlier in this pass.
@@ -307,20 +368,49 @@ impl<'a> WorldView<'a> {
         self.ledger.fingerprints.get(&key).or_else(|| self.overlay.minted.get(&key))
     }
 
-    /// Returns the fingerprint `pr`'s body carries when it names work the daemon launched in `repo` and no other open
-    /// pull request there carries it. A marker copied into a hand-made pull request names no such work, or names work
-    /// two pull requests now claim, and either way counts as none, so the copy never draws an agent to the wrong branch.
+    /// Returns the issue in `repo` that `fingerprint` is stored or was minted for, with the stored fingerprint.
+    pub(crate) fn fingerprint_owner(
+        &self,
+        repo: &RepoId,
+        fingerprint: &Fingerprint,
+    ) -> Option<(&'a IssueId, &'a Fingerprint)> {
+        let mut known = self.ledger.fingerprints.iter().chain(&self.overlay.minted);
+        let ((_, issue), stored) = known.find(|((owner, _), stored)| owner == repo && *stored == fingerprint)?;
+        Some((issue, stored))
+    }
+
+    /// Returns the fingerprint stored for pull request `number` in `repo` itself.
+    pub(crate) fn own_fingerprint(&self, repo: &RepoId, number: u64) -> Option<&'a Fingerprint> {
+        self.ledger.pull_request_fingerprints.get(&(repo.clone(), number))
+    }
+
+    /// Returns whether an open pull request in `repo` other than `pr` carries `fingerprint` in its body. Unread pull
+    /// requests may. One from a fork never counts, or anyone could copy a marker and stop the work on `pr`.
+    pub(crate) fn is_marked_elsewhere(&self, repo: &RepoId, pr: &OpenPullRequest, fingerprint: &Fingerprint) -> bool {
+        let open_prs = self.project(repo).and_then(|project| project.open_prs.as_ref());
+        open_prs.is_none_or(|open_prs| {
+            open_prs.iter().any(|other| {
+                other.number != pr.number
+                    && other.origin == PullRequestOrigin::SameRepository
+                    && Fingerprint::in_body(&other.body).as_ref() == Some(fingerprint)
+            })
+        })
+    }
+
+    /// Returns the fingerprint stored for `pr` itself, else the one its body carries when it names an issue the daemon
+    /// launched for in `repo` and no other open pull request there carries it. A pull request from a fork has none.
+    ///
+    /// A marker copied into a hand-made pull request names no such issue, or names work two pull requests now claim, and
+    /// either way counts as none, so the copy never draws an agent to the wrong branch.
     #[must_use]
     pub fn pr_fingerprint(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a Fingerprint> {
-        let fingerprint = Fingerprint::in_body(&pr.body)?;
-        let mut known = self.ledger.fingerprints.iter().chain(&self.overlay.minted);
-        let stored =
-            known.find(|((owner, _), stored)| owner == repo && **stored == fingerprint).map(|(_, stored)| stored)?;
-        let open_prs = self.project(repo)?.open_prs.as_ref()?;
-        let shared = open_prs
-            .iter()
-            .any(|other| other.number != pr.number && Fingerprint::in_body(&other.body).as_ref() == Some(stored));
-        (!shared).then_some(stored)
+        if pr.origin == PullRequestOrigin::Fork {
+            return None;
+        }
+        self.own_fingerprint(repo, pr.number).or_else(|| {
+            let (_, stored) = self.fingerprint_owner(repo, &Fingerprint::in_body(&pr.body)?)?;
+            (!self.is_marked_elsewhere(repo, pr, stored)).then_some(stored)
+        })
     }
 
     /// Resolves the agent carrying `pr`'s fingerprint. A pull request without one has no agent.
@@ -350,21 +440,21 @@ impl<'a> WorldView<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`WaitReason::CheckedOutElsewhere`] when `branch` is checked out only without the fingerprint, where
+    /// Returns [`Condition::CheckedOutElsewhere`] when `branch` is checked out only without the fingerprint, where
     /// no agent may start and git refuses a second worktree.
     pub fn launch_checkout(
         &self,
         repo: &RepoId,
         fingerprint: &Fingerprint,
         branch: &str,
-    ) -> Result<Option<&'a Checkout>, WaitReason> {
+    ) -> Result<Option<&'a Checkout>, Condition> {
         let on_branch: Vec<&'a Checkout> =
             self.active_checkouts(repo).unwrap_or_default().into_iter().filter(|c| c.branch == branch).collect();
         if let Some(carrying) = on_branch.iter().find(|c| c.fingerprint.as_ref() == Some(fingerprint)) {
             return Ok(Some(carrying));
         }
         match on_branch.first() {
-            Some(other) => Err(WaitReason::CheckedOutElsewhere { branch: branch.to_owned(), path: other.path.clone() }),
+            Some(other) => Err(Condition::CheckedOutElsewhere { branch: branch.to_owned(), path: other.path.clone() }),
             None => Ok(None),
         }
     }
@@ -387,16 +477,30 @@ impl<'a> WorldView<'a> {
         busy
     }
 
-    /// Returns whether `harness` is cooling down in either persisted ledger state or this pass's overlay.
+    /// Returns when `harness` stops cooling down, from persisted ledger state or this pass's overlay, or `None` when it
+    /// does not cool.
     #[must_use]
-    pub fn is_harness_cooling(&self, harness: &str) -> bool {
-        self.ledger.cooling_harnesses.contains(harness) || self.overlay.cooling_harnesses.contains(harness)
+    pub fn harness_cooling_until(&self, harness: &str) -> Option<u64> {
+        self.ledger.cooling_harnesses.get(harness).max(self.overlay.cooling_harnesses.get(harness)).copied()
     }
 
-    /// Returns whether `model` on `harness` is cooling down in persisted ledger state.
+    /// Returns when `model` on `harness` stops cooling down in persisted ledger state, or `None` when it does not cool.
     #[must_use]
-    pub fn is_model_cooling(&self, harness: &str, model: &str) -> bool {
-        self.ledger.cooling_models.iter().any(|(h, m)| h == harness && m == model)
+    pub fn model_cooling_until(&self, harness: &str, model: &str) -> Option<u64> {
+        let cooling = self.ledger.cooling_models.iter().find(|((h, m), _)| h == harness && m == model);
+        cooling.map(|(_, until)| *until)
+    }
+
+    /// Returns whether `harness` is cooling down.
+    #[must_use]
+    pub fn is_harness_cooling(&self, harness: &str) -> bool {
+        self.harness_cooling_until(harness).is_some()
+    }
+
+    /// Returns whether agents are at their shared memory limit, so that none starts or takes a slot.
+    #[must_use]
+    pub fn agents_at_memory_limit(&self) -> bool {
+        self.ledger.memory_limit_since.or(self.overlay.memory_limit_since).is_some()
     }
 
     /// Collects all terminal names currently in use or reserved during this pass.
@@ -453,6 +557,12 @@ impl<'a> WorldView<'a> {
         self.ledger.conflict_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
     }
 
+    /// Returns the daemon's last failure to judge `pr`'s head, or `None` when it never failed.
+    #[must_use]
+    pub fn failed_judgement(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a FailedJudgement> {
+        self.ledger.failed_judgements.get(&(repo.clone(), pr.number, pr.head_sha.clone()))
+    }
+
     /// Returns the branch updates in `repo` whose agent has yet to hear of them.
     #[must_use]
     pub fn pending_branch_updates(&self, repo: &RepoId) -> &'a [BranchUpdate] {
@@ -486,6 +596,13 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn is_spec_enabled(&self, repo: &RepoId) -> bool {
         self.project(repo).is_some_and(|project| project.spec_enabled)
+    }
+
+    /// Returns who approves `repo`'s specs on this machine.
+    #[must_use]
+    pub fn spec_approval(&self, repo: &RepoId) -> SpecApproval {
+        let written = self.project(repo).map(|project| project.spec_approval).unwrap_or_default();
+        written.on_machine(self.config.aeon.as_ref())
     }
 
     /// Returns the submitted spec on `(repo, issue_id)` that no implementing agent has taken over.
@@ -541,6 +658,13 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn awaits_answer(&self, terminal: &TerminalInfo) -> bool {
         self.open_request(terminal).is_some() || !self.letters_for(terminal).is_empty()
+    }
+
+    /// Returns whether the agent in `terminal` rests until someone else acts: it waits for an answer, for a slot to
+    /// hear one in, or to be told to continue.
+    #[must_use]
+    pub fn is_waiting(&self, terminal: &TerminalInfo) -> bool {
+        self.awaits_answer(terminal) || self.has_stop_request(terminal)
     }
 
     /// Returns the live aeon terminal, if one is running.

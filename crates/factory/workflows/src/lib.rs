@@ -20,6 +20,8 @@ pub mod servitor;
 pub mod snags;
 pub mod spec;
 pub mod status;
+pub mod stop;
 pub mod sync;
 pub mod time;
 pub mod triage;
+pub mod work_registry;

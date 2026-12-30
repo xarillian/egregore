@@ -47,8 +47,9 @@ elements, a native GPU UI (`div()`, flex, children,
 `.on_click`). There's no DOM: the script describes, Rust draws. Background:
 https://gpui-kit.com. The egregore app carries its own copy with additions
 (`frames`, `loop`), so **the type files here are the truth**:
-`gpui-kit.d.ts` for elements and `herdr.d.ts` for the app's data and
-commands. They're rewritten on every start to match this version.
+`gpui-kit.d.ts` for elements, `herdr.d.ts` for the app's data and
+commands, and `egregore.d.ts` for egregore's config, daemon, and board. They're rewritten on every start to match this
+version.
 
 ## Changing things safely
 
@@ -165,7 +166,7 @@ the highlighted line shows where it will land.
   records the starter as `parent` (see `terminals()`). Parent addresses use
   the app's machine names, or a bare ID for this computer, when they can be
   mapped; otherwise they stay as the core reported them. They belong to their
-  parent's tab without a pane; the default sidebar shows them,
+  parent's tab without a pane; the Classic layout's sidebar shows them,
   `terminal.peek` opens one, `terminal.keep` gives one a pane.
   When the shown space is on another machine, the peek's Keep button uses the
   nearest ancestor's space on the terminal's machine, or the first space there
@@ -183,27 +184,38 @@ the highlighted line shows where it will land.
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. The default is `main` ("egregore"). Its active tab joins
-the terminal surface, with Files and Changes beside the panes when open.
-`sheet-side` groups spaces by machine and shows agents and their helpers.
-`sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
-Changes panel per space. The welcome sets which panels are available in
-shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
-status row; the agent count sits in the Agents heading (with how many need
-you when agents are grouped by space), and pane headers
-show their folder's git branch.
+shown one's name. The default is `main` ("egregore"). Its sidebar has
+search, the pages mods add, the spaces and the running agents (`sheet-side`,
+blocks with the prop `look: "pages"`). Its tabs (`sheet-tabs`) open the
+new-tab menu and remember the Files or Changes panel per space. Right of them,
+`daemon-buttons` has Stop, Play and Pause for egregore's daemon. Beside them,
+the active tab joins the terminal surface, with Files and Changes beside the
+panes when open. `sheet-pane` draws pane headers, with each folder's git
+branch, and the banner over the aeon's pane in a window wider than 860 px.
+There is no status row. The welcome sets which panels are available in
+shared `"workspace.panels"`. `egregore-classic` ("Classic") is the window
+`main` was before: spaces grouped by machine, with agents and their helpers.
+
+The sidebar lists an agent by its work: `aeon` first, then egregore's agents
+as their stage and number (`impl-528`, from the `egregore.stage`,
+`egregore.issue` or `egregore.pull_request` labels, with `egregore.title` on
+hover), then every other running agent by its tab. A helper has a row there only
+while it is blocked.
+A window narrower than 1100 px folds the sidebar to a rail of icons, until
+the person folds or unfolds it (`sheet-tabs.fold`, the palette's Fold or
+unfold the sidebar).
 
 Under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a
 color dot or as a colored square with its first letter or leading emoji,
-also on the rail. Helpers sets whether an agent's helpers start shown or
-folded; a person's own fold per agent is kept across restarts, and a
-helper that needs you always shows. These choices are saved under
-`settings.json`'s `layouts.main` as `pane_gaps`, `sidebar_button`,
-`space_marks` and `helpers`. The sidebar remembers its size, and machine
-groups remember their folds. The Idle section remembers whether it is
-open. Other agent groups fold for the current session.
+also on the rail. Classic also has Helpers, which sets whether an agent's
+helpers start shown or folded; a person's own fold per agent is kept across
+restarts, and a helper that needs you always shows. These choices are saved
+under `settings.json`'s `layouts.<layout>` as `pane_gaps`, `sidebar_button`,
+`space_marks` and `helpers`. The sidebar remembers its size. In Classic,
+machine groups remember their folds, the Idle section remembers whether it
+is open, and other agent groups fold for the current session.
 
 egregore also ships `terminals` ("Terminals", with tabs in the title bar and
 a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).
@@ -215,6 +227,21 @@ only when expanded. For either panel, put `bare` in the layout block's
 `"content": { "mod": "files", "props": { "bare": true } }` drops the
 panel's border, rounded corners and background so the layout's surface
 shows through. It uses a 32 pt header without a line beneath it.
+
+To add the daemon's buttons to another layout, put this block in a row, at least 42 px high. For your own buttons, name
+your mod there instead: it reads `daemon()` and calls `setDaemon`.
+
+```json
+{ "id": "daemon-buttons", "type": "block", "size": { "px": 144 }, "content": { "mod": "daemon-buttons" } }
+```
+
+`sheet-tabs` draws the window's own buttons at its right end. With other blocks right of it, give those buttons a block
+of their own, and `sheet-tabs` shows it where the window needs one:
+
+```json
+{ "id": "window-buttons", "type": "block", "hidden": true, "size": { "px": 120 },
+  "content": { "mod": "sheet-tabs", "props": { "look": "pages", "part": "window-buttons" } } }
+```
 
 Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
 `pane`, `workspace-chrome`, and `workspace-status` mods.
@@ -248,6 +275,7 @@ paths and self-opening overlay names to the new name. Point your layout's
 If you edit a shipped file anyway, the next start moves it to
 `<name>-edited` (a mod folder or layout JSON; a number is added if taken),
 copies its layout clicks, restores egregore's version and shows a toast.
+A layout that was on screen stays there, under its new name.
 No-longer-shipped things go if
 untouched, otherwise they stay.
 
@@ -472,19 +500,21 @@ layout's look and a block can differ:
   "terminal_padding": [10, 6], "terminal_opacity": 1, ... }
 ```
 
-- `theme`: `graphite`, `ink`, `moss` (dark), `paper` (light), or the name
-  of a file in `themes/`; or one for each appearance:
+- `theme`: `egregore-light`, `egregore-dark`, `graphite`, `ink`, `moss` (dark),
+  `paper` (light), or the name of a file in `themes/`; or one for each appearance:
   `"theme": { "light": "paper", "dark": "graphite" }` follows the system's
   light or dark mode (or the person's `appearance`). `app.theme {name}`
   sets the half of the name's lightness. A layout without a theme shows
-  settings.json's theme, else graphite or paper. `colors` overrides any theme color by name (see
+  settings.json's theme, else `egregore-light` or `egregore-dark`. `colors`
+  overrides any theme color by name (see
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
   writing hex when a layout should work light and dark.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. egregore ships
-  `atom-one-dark`. The original unedited Atom One Dark and Win98 theme files
+  `egregore-light`, `egregore-dark` and `atom-one-dark`; a file of the same
+  name in `themes/` replaces the shipped one. The original unedited Atom One Dark and Win98 theme files
   are upgraded to readable terminal colors; edited theme files are kept.
   A theme named like a layout (`themes/win98.json`) is
   that layout's own: Settings offers it only there.
@@ -507,18 +537,18 @@ layout's look and a block can differ:
 - `font` / `font_size`: the terminals', the Files preview's and the Changes
   diff's (px at zoom 1); `ui_font`: the mods' (their text sizes are their own,
   in px, and follow zoom). Optional: without them a layout uses settings.json's,
-  else egregore's (JetBrains Mono 14, Geist).
+  else egregore's (JetBrains Mono 14, Jost).
   egregore (main) leaves these unset; Terminals sets text size 15, and Herdr 98
   brings its own fonts.
-  JetBrains Mono, Geist Mono and Geist ship with egregore; any installed font
+  JetBrains Mono, Jost, Geist Mono and Geist ship with egregore; any installed font
   works (a terminal font the machine lacks falls back to JetBrains Mono).
   A layout brings its own fonts: `.ttf`/`.otf` files in a mod's `fonts/`
   folder (or the home's `fonts/`) load at start and on the next look change,
   so a layout and its mod folder travel together (Herdr 98's do: its pixel
   fonts are in `mods/win98/fonts/`).
-- `font_weight` (100..900): the terminals' text weight. Default 500
-  (Medium); 400 is Regular, 300 Light, using the family's nearest face.
-- `font_weight_bold` (100..900): bold terminal weight (default 700), using the nearest face.
+- `font_weight` (100..900): the terminals' text weight. Default 400
+  (Regular); 500 is Medium, 300 Light, using the family's nearest face.
+- `font_weight_bold` (100..900): bold terminal weight (default 600), using the nearest face.
 - `pane_scrollbars` in settings.json (default `true`): show terminal scrollback
   with a slim thumb and track. Drag the thumb or click the track to jump there.
   With little or no terminal padding, the hit lane overlays the last 8px;
@@ -601,6 +631,12 @@ The tab block says how each pane of the shown tab is wrapped:
   when the tab has one pane or a pane is zoomed. The header and the rest
   of the frame still show. By default the focus line shows whenever a
   framed pane has the keyboard.
+- `labelled_headers` gives some terminals another header:
+  `[{ "label": "egregore.role=aeon", "wider_than": 860, "header": { "content": { "mod": "sheet-pane", "props": { "part": "banner" } }, "height": 118 } }]`.
+  The first entry whose `label` (`key=value`) is on the pane's terminal, and
+  whose `wider_than` the window's width in logical pixels exceeds, replaces
+  `header` for that pane. Leave out `wider_than` for any width.
+- A page (`page` in mod.json) alone in its tab has no header.
 - Each layout has its own, so one can stay bare while another makes
   every pane a card.
 
@@ -621,6 +657,10 @@ edge show until it's hovered, then the rest slides out; it slides back a
 moment after the pointer leaves. The mod draws one full layout and never
 changes it on hover (that's what keeps it smooth): put what should peek
 (status, icons) on the edge side of each row.
+
+`"frame": "none"` leaves out that frame and the 5 px, and the block cannot be
+dragged: the mod draws all there is to see, as the shipped `undo` mod does.
+The block is never wider than its node, so the mod can truncate a long line.
 
 egregore draws the frame around a floating mod (theme background, border,
 rounded corners, shadow; accent border while dragged), like a dialog's,
@@ -651,7 +691,8 @@ A small layout using the retained sidebar and tab mods:
 Sidebar on the right: swap the two children of `root`. No sidebar: set
 `"hidden": true` on `sidebar` (the user can toggle it: `ctrl-shift-b`).
 Narrower than 160px, the sidebar mods draw a compact rail; folding resizes
-`sidebar` to 44 (76 on macOS, room for the traffic lights). On macOS,
+`sidebar` to 44, or 54 for a sidebar with pages (76 on macOS, room for the
+traffic lights). On macOS,
 the tabs also leave room for the window buttons when the sidebar is narrower.
 
 ### Layouts and mods other people made
@@ -783,6 +824,11 @@ The main ones:
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": egregore's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
+- Pages: `page.open {name, mod?}` shows the page a mod adds (`page` in its mod.json),
+  the one of `mod` when two share a name:
+  the pane of this computer that already shows it, else a new tab in the
+  selected space of this computer, or in a new space for the home folder.
+  Answers `{space, tab, pane}`.
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
@@ -813,8 +859,8 @@ The main ones:
   pane doesn't zoom, and a zoom ends when its tab is back to one pane.
   `pane.go` prefers the most recently focused pane along the nearest edge in that
   direction; unvisited panes fall back to overlap, then top/left layout order.
-  `pane.go` also reaches visible mods whose `mod.json` says `"focusable": true`, and
-  starts from that mod while it holds the keyboard.
+  `pane.go` also reaches visible mods whose `mod.json` or block props say
+  `"focusable": true`, and starts from that mod while it holds the keyboard.
   `pane.swap {direction}` uses geometry only. Focus history lasts until the window closes.
   `pane.swap {target}` trades the places of `pane` (default: the focused one) and
   `target`, another pane of the same tab; give `direction` or `target`, not both.
@@ -889,7 +935,7 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`, `app.config {space?}` (egregore's config for a space, or for this computer without one; again: closes it)
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (search: pages, spaces, agents and commands; again: closes it), `app.settings {section?}`, `app.config {space?}` (egregore's config for a space, or for this computer without one; again: closes it)
   (sections: `look`, `machines`, `alerts`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.welcome`, `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1075,11 +1121,24 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   *.js, *.svg   more modules ("./ui.js"), its own icons
 ```
 
-- `"focusable": true` in `mod.json` lets `pane.go` give a shown copy the keyboard.
-  It gets `"focus"` from `nextCommand()`: focus your own handle then
+- `"focusable": true` in `mod.json` lets `pane.go` give a shown copy the keyboard,
+  and in a block's `props` that block's copy alone. It gets `"focus"` from `nextCommand()`: focus your own handle then
   (`this.handle.focus()`) and handle keys with `on_key_down`. The copy gets `"focus"`
   again after a popup over it closes. Leave with `run("pane.go", {direction})`.
   Without this opt-in, navigation and clicks stay unchanged.
+
+- `"page"` in `mod.json` adds a page to the sidebar:
+  `"page": { "name": "Inbox", "icon": "mods/inbox/inbox.svg", "order": 20, "count": true }`.
+  `name` and `icon` (an svg path) are needed, and so is `main.js`. Pages sort
+  by `order` (default 100), then name. egregore keeps 10 for Home, 20 for
+  Inbox, 30 for Archons, 40 for Metrics and 50 for Config. Removing the folder
+  removes the page. Selecting it runs `page.open {name}`, which shows the mod
+  in a tab. With `"count": true`, egregore also runs a second copy of the mod
+  for as long as the window is open, drawn at no size with
+  `props().part === "count"`: call `setPageCount(n)` there with how much waits
+  for the person. The sidebar shows a count over 0, and the banner's red band
+  shows while any page has one. A broken `page` adds no page and shows in
+  `egregore-ui status`.
 
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
@@ -1142,7 +1201,7 @@ The first time a mod has link rules on a personal layout, egregore adds it to
 that layout. Edit `link_handlers` to reorder or remove it.
 
 Export `handleLink(click)` from `link.js` (it can be async). It receives
-`{link, source}` and can import the usual functions from `"herdr"`. The source
+`{link, source}` and can import the usual functions from `"herdr"` and `"egregore"`. The source
 names the clicked terminal and its machine, cwd, pane, tab and space.
 `link.raw` keeps the original text or the OSC 8 destination. `link.path` is
 null for remote, unresolved or non-UTF-8 paths. Plain paths can carry a
@@ -1350,15 +1409,15 @@ The full surface is in `gpui-kit.d.ts` next to this file.
 All of it is in `herdr.d.ts`. In short:
 
 - Live data: `spaces()` (each with its tabs, status, name, named, folder,
-  machine, kind, branch), `resolvedConfig(spaceId)` (the egregore config that applies to a space: every
-  setting in force by its dotted key, from the project's manifest and this computer's config; read-only),
+  machine, kind, branch),
   `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on
   the first read even if it fails, and offline machines are unavailable),
   `agents()` (status, app, space, tab, pinned, focused and `since`, which is
   null when the initial time is unknown and stays the same when looking at a
   "done" agent on any Herdr client turns it "idle"), `terminals()` (every core
-  terminal), `focused()`, `layout()`, `theme()` (every color by
+  terminal),
+  `focused()`, `layout()`, `theme()` (every color by
   name: background (the terminals', cards), canvas (behind cards), chrome
   (sidebars, bars), surface, popover, raised, hover, selected, border,
   input (a stronger border), foreground, muted, dim, accent,
@@ -1385,6 +1444,8 @@ All of it is in `herdr.d.ts`. In short:
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops egregore's border, corners and shadow so the mod draws its own.
+  `at: "top"` with `offset` centers a dialog or popup that many pixels below
+  the window's top. An `offset` up to 1 is a share of the window's height.
   `notify({ title, body, level, icon, timeout })` posts a notification, drawn
   by the layout-chosen mod (default: `toast`).
 - Windows (`kind: "window"`): stay open until closed, over the layout and
@@ -1444,6 +1505,55 @@ All of it is in `herdr.d.ts`. In short:
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/egregore-ui`).
+
+### The `egregore` module
+
+What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. A mod
+draws again when a value changes. Only `setPageCount`, `setFloatClearance`, `setDaemon`, and the functions that change
+the board write anything.
+
+- `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of
+  the mod's own page.
+- `setFloatClearance({ right, bottom })` keeps that much of this copy's pane free of the frameless blocks that float on
+  the window's bottom edge, such as the `undo` bar, while the pane is on screen. Give the width of what stands at the
+  right and the height of what stands at the bottom, in logical px, and `null` to end it. The `inbox` mod keeps its list
+  and its answer buttons free with it.
+- `resolvedConfig(spaceId)`: the egregore config that applies to a space, as every setting in force by its dotted
+  key, from the project's manifest and this computer's config, and in `sources` whether each comes from that file,
+  from the `[defaults]` of this computer's config, or from egregore.
+- `daemon()` (`polling`: "polling", "paused" or "stopped"; `stopping` and `stopped`: how many agents that were asked to
+  stop are still on their step, and how many rest; `change`: the last `setDaemon`, while it can be undone), `inbox()` (`threads`: the open threads of egregore's Inbox in
+  ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
+  text).
+- `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step` and
+  the `conditions` it waits for), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
+  questions and history) and `graph(project)` (`graph`: the dependency graph of one owner/repo). An issue that
+  egregore would act on while the daemon is paused or stopped has the condition `polling_paused`.
+- `usage()` (`harnesses`: each harness that a role runs on or that was used in the last 7 days, with its `limits`, its
+  running `cooldowns`, and the output `tokens` of each role). A harness whose limits nothing reports has none.
+- `mergedPullRequests(count)` (`pull_requests`: the newest merged pull requests of the projects egregore polls, at most
+  `count`). Each `count` is a read of its own, so keep the rows of the smaller one on screen until the larger one has
+  some.
+- All these daemon functions are read every 2 seconds and carry `running` (the daemon answered) and `error` (why
+  the value is not current, else null). The daemon is asked for each only while a loaded copy reads
+  it. Right after the daemon starts, `work()` and `workItem()` say in `error` that it has not read its projects yet,
+  and `graph()` gives a null graph. Without a daemon they keep their last value and say "The daemon is not running." A
+  copy in a pane of a space on another machine gets an error instead, and so does `handleLink` for a click there.
+  A copy outside every tab (a sidebar, header, popup or floating block) reads this computer's daemon.
+- `reply(thread, body)`, `answer(attachment, answer)`, `react(target, reaction)`, `removeReaction(thread, reaction)`,
+  `undo(id)`, and `sendAgain(id)` change the board as the operator. The daemon holds a reply or an answer for the undo time (`undo_secs` in the
+  machine config) before it applies it, and `waitingAnswers()`, which only reads, lists what it holds. Each function
+  that changes the board returns a promise that rejects with the reason, so always handle it. Call them from an event such as a click, never from `render`.
+  The shipped `undo` mod draws the bar with the Undo button.
+- `recordEngagement([{ thread, kind }])` records what the operator opened, passed over, and answered, which the order of
+  the Inbox learns from. A page that lists threads records it, and a copy that only counts does not.
+- To replace the Inbox page, clone it with `mod.clone {"name": "inbox"}` or write a mod with its own `page` in
+  `mod.json`. It needs only the functions above. egregore restores the shipped `inbox` folder on every start, so both
+  pages are in the sidebar.
+- `setDaemon("polling" | "paused" | "stopped")` plays, pauses, or stops this computer's daemon, for real: agents start,
+  or are asked to stop. Pause and Stop apply at once, and Play when the undo time ends. `undo(id)` takes the change back.
+  The id is null when nothing changed. It rejects as the board functions do. The shipped `daemon-buttons` mod draws
+  the three buttons.
 
 ## herdr-core (`hc`)
 

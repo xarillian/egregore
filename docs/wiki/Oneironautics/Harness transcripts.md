@@ -19,6 +19,18 @@ Each harness writes transcripts differently. The shared parsers live in `crates/
 
 No adapter keeps the agent's thinking.
 
+## Tool outcomes
+
+A `tool_result` event has the outcome that its harness reports for the call:
+
+| Harness | `failed` | `succeeded` |
+|---|---|---|
+| Claude Code | The result block has `is_error: true` | Any other result block |
+| pi | The record has `isError: true` | `isError: false` |
+| Antigravity | The step's status is `ERROR` or `INVALID`, or its command exits non-zero | The status is `DONE` |
+
+A result that gives neither has no outcome.
+
 ## Claude Code
 
 | Item | Value |
@@ -74,12 +86,14 @@ A transcript does not name its session's role. Ingestion reads it from the first
 | `# Resolve Conflicts` | `conflict-repair` |
 | `# Answer comments on` | `comment-handover` |
 
-Any other first line gives `other`. The role is set once and does not change, with one exception for the aeon.
+Any other first line gives `other`. The role is set once and does not change, except in the sessions of the aeon and of archons.
 
 The aeon transcript does not open with its prompt heading:
 
 - Claude Code receives the aeon prompt as a system prompt and has no first message. Its session file holds the record `{"type":"agent-name","agentName":"egregore-aeon"}` (and ingestion also recognizes older `egregore-demiurge` transcripts). When ingestion reads either record, it sets the role `aeon` and replaces `other`, because the first user message of the aeon is the operator's own text.
 - Antigravity and pi receive the prompt in their first message, after a wait instruction. A first user message that holds the line `# Egregore Aeon` (or legacy `# Egregore Demiurge`) anywhere gives `aeon`. This rule stops matching when #421 moves the prompt on those two harnesses to system context.
+
+An archon's session opens with a wake envelope, which names no role. The daemon sets `EGREGORE_ARCHON` to the archon's name in its environment. When ingestion runs with that variable, it sets the role `archon:<name>` and replaces `other`. A session that was saved as `other` before this rule changes only when ingestion reads more of it.
 
 ## See also
 

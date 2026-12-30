@@ -56,7 +56,7 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     Ok(count > 0)
 }
 
-fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+pub(crate) fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).db()?;
     let names = stmt.query_map([], |r| r.get::<_, String>(1)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
     Ok(names.iter().any(|n| n == column))

@@ -766,6 +766,8 @@ fn registered_argument_conversion_has_recursive_depth_and_aggregate_budgets(cx: 
         )
         .unwrap();
     let runtime = ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap();
+    // A loaded machine can spend the render's 50 ms before the script reaches the size limits.
+    runtime.remove_time_budget();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 

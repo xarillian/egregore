@@ -25,6 +25,10 @@ When the agent is still stalled `stall_minutes` after its nudge, the daemon stop
 2. For a spec or implementing agent, it releases the issue. It moves a GitHub issue to Backlog, removes `egregore:in-progress` on GitLab, or moves a Linear issue to `not_ready_state`, and comments on the issue. The comment names the stage, the stall, the last status message, the foreground command, how long before the stop the nudge went out, the last commit on the agent's branch, and its pull request or the absence of one. It ends with the stopped agent's marker, so [[Comment hand-over|comment hand-over]] takes it for that agent's own comment and launches nothing. The issue waits until the maintainer marks it ready again, which on GitHub means moving it back to Todo.
 3. It ends the agent's run with the outcome `stalled` and logs the stop. A CI repair agent has no claimed issue, so its stop goes to `egregore.db` and the daemon log only.
 
+## Agents asked to stop
+
+An agent that [[run#How Stop asks agents to stop|Stop asked to stop]] is waiting: the stall watch neither nudges nor stops it, even when a nudge from before the Stop has run its window. Its stall window starts again when it is told to continue.
+
 ## Agents paused at a usage limit
 
 An agent whose harness reached its usage limit rests until the limit resets, which can be hours away. Herdr reports it as `done` or `error`, so the Herdr adapter reads the screen of each resting agent with `hc read`. It reads the resting [[Aeon|aeon]] the same way. It never reads a terminal that is working or whose rest time Herdr does not report, since without that time it cannot resolve a reset. A line counts as a usage-limit notice only when it is among the screen's last 12 non-blank lines and opens with a rate-limit marker such as `usage limit` or `quota`, after any leading symbols and one lead-in such as `You've` or `Individual`. These rules keep an agent's own prose about limits from pausing it. The bottom-most notice or reset line wins, so an old notice left on screen after the reset is not a pause. Claude Code prints `Usage limit reset` when it resumes by itself and `Usage limit has reset` when it waits for enter.
@@ -38,6 +42,17 @@ An aeon paused at its usage limit cools its harness down in the same way, becaus
 The [[Daemon interface#Usage limits|daemon interface]] shows each cooldown, and [[Daemon pass#When no agent can start|the daemon stops polling]] when no harness can start an agent.
 
 The stall watch samples each agent once per pass, so it misses changes that come and go between two passes, and it acts up to `poll_interval_secs` after a window ends. An agent whose harness reports no status message is judged on its state and foreground command alone.
+
+## Archons
+
+An `on_demand` archon runs as a stdio worker instead of a Herdr terminal, so the daemon checks for stalls on the worker's stdout stream:
+
+- **Window:** Twice the `stall_minutes` of the candidate's harness (the window before a nudge plus the window after it).
+- **Progress:** Only a line that decodes to at least one harness event resets the timer. Non-protocol lines do not count as progress.
+- **Stop:** Writing the prompt and each wait for a decodable event each have a window of `stall_after` (twice `stall_minutes`). Writing any abort frame uses a 5-second timeout (capped at `stall_after` when shorter). When a window expires with no event, the worker is shut down and the batch fails with an error naming the harness and quiet duration. No nudge is sent because a hung turn cannot process one and a second response frame would confuse turn parsing.
+- **Retry:** A stopped turn is a failed batch and retries under the normal backoff and `max_retry_attempts`. The next wake envelope includes a `previous_error:` line explaining why the prior batch failed.
+
+The [[Aeon|aeon]] and an archon attached with `egregore archon attach` stay outside this check.
 
 ## See also
 

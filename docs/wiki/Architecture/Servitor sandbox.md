@@ -20,10 +20,12 @@ The sandbox mounts these paths:
 | The machine's `[sandbox] read_only` paths in the checkout | Read-only, mounted last |
 | Harness state and sign-in (`~/.claude`, `~/.claude.json`, `~/.pi`, `~/.gemini`, `~/.config/antigravity`, and their caches), `~/.config/egregore/gh`, and the cargo registry | Writable |
 | The directory holding `memory.db` (`$ONEIRONAUTICS_DB`, or `~/.local/state/oneironautics`) | Writable, so servitors share memory with the daemon and every other session |
-| Harness and tool binaries, `~/.rustup`, git config, `~/.ssh/known_hosts` and `~/.ssh/config`, the symlink targets inside the harness config, and `$XDG_STATE_HOME/egregore/{environments,pi}` | Read-only |
+| Harness and tool binaries, `~/.rustup`, git config, `~/.ssh/known_hosts` and `~/.ssh/config`, the symlink targets inside the harness config, `~/.config/egregore/templates` with its symlink targets (see [[Templates#Sandbox]]), and `$XDG_STATE_HOME/egregore/{environments,pi}` | Read-only |
 | The directory of `broker.sock`, and the directory of the servitor's own board socket | Read-only, and the sockets in them are reachable. A socket that a restarted daemon binds there appears in the running sandbox |
 
 Git reads `.git/config`, hooks, and each worktree's pointers on the host too, and they can name programs to run, such as `core.fsmonitor` or a hook. `[sandbox] read_only` in the [[Machine config]] keeps them read-only in every repository. It defaults to `.git/config`, `.git/hooks/`, each worktree's `commondir`, `gitdir`, and `config.worktree`, and the `.git` pointer files under `.agents/worktrees`. A project's `.agents/guardrails` cannot list them, since it covers only files inside the worktree, where `.git` is a one-line pointer. A servitor cannot run `git config`, and `git push -u` pushes but leaves the upstream unrecorded. The daemon sets `core.hooksPath` before launch, since the `start` hook cannot write it inside the sandbox.
+
+`$XDG_STATE_HOME/egregore/environments/manifest_defaults.toml` is a machine config that holds the `[defaults]` tables and nothing else. The daemon writes the file at start and after each reload, and each sandbox sets `EGREGORE_MANIFEST_DEFAULTS` to its path, so `egregore` inside the sandbox reads a manifest as the daemon does. The mount is read-only.
 
 A listed guardrail directory that does not exist yet is created before launch, so the servitor cannot create it either.
 
@@ -34,6 +36,8 @@ The sandbox unsets `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE`, and m
 ## Issue commands
 
 `egregore.db` stays hidden, so `egregore spec submit` and `egregore issue resolve` go through the servitor's board socket, and the daemon runs them outside the sandbox. The daemon reads the servitor's repository, issue, and worktree from the labels it set on the servitor's terminal, and refuses a command for any other issue. See [[spec submit#From a servitor's sandbox]].
+
+`egregore snag` goes through the same socket. A servitor can report a snag about any project that the machine config lists. See [[report#From an agent's socket]].
 
 ## Approvals
 
@@ -90,7 +94,11 @@ Configured `[archons.<name>]` (long-lived persistent agents tending a domain) se
 | `read_only` | `/tmp` tmpfs and the `memory.db` directory (plus optional `--overlay-src` and `--tmp-overlay` scratch) | `host` by default, or `none` (`--unshare-net`) | Ephemeral tmpfs home, host auth and Pi `models.json`/`settings.json` mounted read-only |
 | `unsandboxed` | Host user permissions | Host | Host |
 
-All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, a read-only mount of the directory that holds the archon's `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), optional read-only directory mounts from `read_only_paths` (such as local repository checkouts), and optional `systemd-run --user --scope` cgroup v2 limits (`memory_max`, `tasks_max`, `cpu_quota`).
+All sandboxed archon profiles use `--new-session`, `--clearenv` with an explicit `--setenv` allowlist, a read-only mount of the directory that holds the archon's `EGREGORE_BOARD_SOCKET` and `EGREGORE_SWARM_SOCKET`, read-only mounts of only `$XDG_STATE_HOME/egregore/{environments,pi}` (keeping sibling archon homes hidden), the machine's [[Templates#Sandbox|templates]] read-only, `EGREGORE_MANIFEST_DEFAULTS` set to the handed-over `[defaults]`, and optional read-only directory mounts from `read_only_paths` (such as local repository checkouts).
+
+## Scopes and limits
+
+On a host with a systemd user session, `systemd-run` starts each servitor, archon, and aeon in a scope of its own in `egregore-agents.slice`. The scope is outside `bwrap`, which hides the session bus. See [[Usage optimization#CPU and memory limits]].
 
 ## Without bubblewrap
 

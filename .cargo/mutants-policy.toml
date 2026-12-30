@@ -33,7 +33,7 @@ swarm = ["crates/swarm"]
 factory = ["crates/factory"]
 interface = ["crates/interface"]
 xtask = ["xtask"]
-egregore = ["crates/egregore", "crates/integration"]
+egregore = ["crates/client", "crates/egregore", "crates/integration"]
 # `ui/` is a Cargo workspace of its own, and its directories are relative to it.
 ui = ["."]
 
@@ -57,6 +57,7 @@ egregore-swarm-core = 90
 
 # Tier 3 (80%): orchestration, servers, adapters, and CLI
 egregore = 80
+egregore-client = 80
 egregore-divining-bridge = 80
 egregore-divining-server = 80
 egregore-divining-store = 80

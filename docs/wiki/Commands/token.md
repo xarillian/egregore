@@ -10,7 +10,7 @@ Usage:
 
 `egregore token` prints the credential that agents on this machine act with. The credential belongs to the identity that `identity` names in `~/.config/egregore/config.toml`. See [[Secrets]]. The credential defaults to `github`.
 
-When a daemon is running, `egregore token` asks it over the credential socket, so the command reads no secret itself. Without a daemon, the command reads the secrets it needs from the environment, the secrets file, or the keyring.
+When a daemon is running, `egregore token` asks it over the credential socket, so the command reads no secret itself. Without a daemon, or when the daemon cannot make the credential, the command reads the secrets it needs from the environment, the secrets file, or the keyring. A daemon cannot make a credential whose secret no polled project needed when it started. See [[Secrets#The credential socket]].
 
 | Credential | As the operator | As the servitor |
 |---|---|---|
@@ -46,13 +46,21 @@ The App needs these permissions:
 | Workflows | write | Pushing changes to files under `.github/workflows/` |
 | Actions | read | Reading workflow runs and job logs for CI repair |
 | Checks | read | Reading the CI results of pull requests in private repositories |
-| Commit statuses | read | Reading the `Review triage` status |
+| Commit statuses | write | Reading the `Review triage` and `Lints` statuses, and posting `Review triage` where the daemon judges pull requests |
 
 Without **Checks**, `egregore status` and the daemon report `Resource not accessible by integration (reading ...checkSuites.nodes)`.
 
 A changed permission takes effect only after the installation's owner approves it. After the approval, egregore can keep using a cached token without the permission for up to an hour.
 
 The `app-permissions` check of `egregore diagnose` compares this table with what GitHub granted the installation. See [[sync, diagnose, brief, tally]].
+
+## The token of an agent
+
+Agents get a narrower token than the daemon uses. Egregore reads the App's grant, then asks for a token with the permissions in the table and **Commit statuses** lowered to `read`. It leaves out a permission that the installation lacks. An agent can therefore read the `Review triage` status and cannot post one.
+
+`egregore token github` prints this token, with or without a running daemon. Egregore caches it in `github-app-agent-token.json`, beside the daemon's own token, and never hands out the other one. Each new token of an agent takes two exchanges.
+
+This holds only for the App. Egregore cannot narrow the operator's token. See [[Secrets#Limits]].
 
 ## Git credential helper
 
