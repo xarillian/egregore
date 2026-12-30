@@ -29,7 +29,7 @@ daily_hours = [9]
 
 - With `--config <path>`, the machine's folder is `archons/` beside that file.
 - Egregore reads only the `.toml` files directly in a folder, so a prompt can be there too. It ignores hidden files. A relative `prompt_file` starts at the folder of the file.
-- `docs.toml` of `acme/app` defines the archon `acme__app__docs`. The name is in lower case, and each character that an archon name does not take becomes `-`. The whole name has at most 64 characters, or fewer when the runtime directory of the machine has a long path, because the name is part of a socket path. The error says by how much to shorten it. The names from the other two places have at most 32.
+- `docs.toml` of `acme/app` defines the archon `acme__app__docs`. The name is in lower case. Any other character is escaped as `___<code point>-`, so `docs.toml` of `acme/app.js` defines `acme__app___2e-js__docs`. So is a `_` at the start or the end of an owner, repository, or file name, or beside another `_` or escaped character. No two archons of different projects therefore have the same name. The whole name has at most 64 characters, or fewer when the runtime directory of the machine has a long path, because the name is part of a socket path. The error says by how much to shorten it. The names from the other two places have at most 32.
 - Use the full name in `[[role_slots]]`, `[agents.<name>]`, and `egregore archon`. The machine config loads with such an entry even when the project has no such file now. `egregore diagnose` then warns.
 - Two definitions of one name are an error that names both places.
 
