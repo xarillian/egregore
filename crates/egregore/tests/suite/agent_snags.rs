@@ -165,9 +165,9 @@ fn the_daemons_log_says_why_a_recorded_snag_has_no_issue() -> TestResult {
         if request.method == "POST" { MockResponse::text(403, "no access") } else { answer_as_gitlab(request) }
     })?;
     let factory = start_on("snag-unfiled", refusing)?;
-    let template = factory.root.join("other/.agents/templates/snag.md");
-    fs::create_dir_all(template.parent().ok_or("no parent")?)?;
-    symlink("/nonexistent/snag.md", &template)?;
+    let templates = factory.root.join("other/.agents/templates");
+    fs::create_dir_all(&templates)?;
+    symlink("/nonexistent/snag.md", templates.join("snag.md"))?;
 
     // Execute
     let refused = factory.servitor("wt", &snag(&[]))?;

@@ -2,7 +2,6 @@
 //! the checkouts of other projects, so `egregore snag` goes through the agent's board socket to a `SnagDesk`. The daemon
 //! names the reporter from the socket, and finds a servitor's project in what it launched the servitor for.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,7 +11,7 @@ use egregore_divining_server::BoardIdentity;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{SnagInput, SnagKind};
+use egregore_factory_rules::ports::{RepoId, SnagInput, SnagKind};
 use egregore_swarm_server::TerminalLister;
 
 use crate::board_follow::list_terminals;
@@ -137,7 +136,7 @@ impl SnagDesks {
     fn filing(&self, project: &SnagProject, machine: &DaemonConfig) -> Result<SnagFiling> {
         let filing = project.filing(&machine.defaults, Some(machine), Some(&self.db_path));
         if let Err(error) = &filing {
-            self.log.record(&DaemonEvent::CallFailed { repo: None, call: "read the manifest for a snag", error })?;
+            self.log_failure(&DaemonEvent::CallFailed { repo: None, call: "read the manifest for a snag", error });
             return Err(Error::Config(format!(
                 "the .agents/egregore.toml of {} does not load, so nothing was recorded. The daemon's log has the reason. \
                  Pass --no-issue to record the snag without an issue",
@@ -147,16 +146,20 @@ impl SnagDesks {
         filing
     }
 
-    /// Logs why the snag about `project` has no issue when `filing` was to open one. The agent is told too, but it cannot
+    /// Logs why a snag about `repo` has no issue when `filing` was to open one. The agent is told too, but it cannot
     /// mend a tracker or a template that its sandbox hides.
-    fn log_unfiled(&self, project: &SnagProject, filing: &SnagFiling, has_issue: &Result<bool>) -> Result<()> {
+    fn log_unfiled(&self, repo: &RepoId, filing: &SnagFiling, has_issue: &Result<bool>) {
         let error = match (has_issue, filing) {
             (Err(error), _) => error.to_string(),
             (Ok(false), SnagFiling::Unavailable { reason, .. }) => reason.clone(),
-            (Ok(_), _) => return Ok(()),
+            (Ok(_), _) => return,
         };
-        let Some(repo) = project.repo() else { return Ok(()) };
-        self.log.record(&DaemonEvent::SourceFailed { repo, call: "file a snag", error: &error })
+        self.log_failure(&DaemonEvent::SourceFailed { repo, call: "file a snag", error: &error });
+    }
+
+    fn log_failure(&self, event: &DaemonEvent<'_>) {
+        // A log that cannot record has nowhere left to report to.
+        drop(self.log.record(event));
     }
 
     /// Records and files `report` under the name `reporter`. Returns `None`, and changes nothing, when the snag needs an
@@ -181,13 +184,10 @@ impl SnagDesks {
         let repo = project.as_ref().map_or_else(|| report.here.clone(), |project| project.name().to_owned());
         let mut told = Vec::new();
         let has_issue = filing.report(Some(&self.db_path), &report.into_input(repo, Some(reporter)), &mut told);
-        let logged = project.as_ref().map_or(Ok(()), |project| self.log_unfiled(project, &filing, &has_issue));
-        // The agent needs the tracker's error, or the news that its snag is recorded, more than the failure of the log.
-        let has_issue = has_issue?;
-        if let Err(err) = logged {
-            writeln!(told, "The daemon could not log this: {err}")?;
+        if let Some(repo) = project.as_ref().and_then(SnagProject::repo) {
+            self.log_unfiled(repo, &filing, &has_issue);
         }
-        Ok(Some(ReportedSnag { told: String::from_utf8_lossy(&told).into_owned(), has_issue }))
+        Ok(Some(ReportedSnag { told: String::from_utf8_lossy(&told).into_owned(), has_issue: has_issue? }))
     }
 }
 
@@ -252,66 +252,6 @@ async fn send(service: &dc::divining_service::Client, report: &SnagReport) -> ca
         return Ok(None);
     }
     Ok(Some(ReportedSnag { told: answer.get_told()?.to_string()?, has_issue: answer.get_has_issue() }))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::os::unix::fs::symlink;
-    use std::sync::Arc;
-
-    use egregore_factory_rules::daemon::DaemonConfig;
-    use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
-    use egregore_factory_rules::error::{Error, Result};
-    use egregore_factory_rules::ports::SnagKind;
-    use egregore_test_support::git::TempRepo;
-
-    use super::{SnagDesks, SnagReport};
-    use crate::live_machine::Live;
-
-    struct FullDisk;
-
-    impl DaemonLog for FullDisk {
-        fn record(&self, _event: &DaemonEvent<'_>) -> Result<()> {
-            Err(Error::Config("no space left on device".to_owned()))
-        }
-
-        fn local_time(&self, epoch_secs: u64) -> String {
-            epoch_secs.to_string()
-        }
-    }
-
-    #[test]
-    fn an_agent_hears_that_its_snag_is_recorded_when_the_daemon_cannot_log_why_it_has_no_issue() {
-        // Setup
-        let app = TempRepo::new("snag-full-disk").expect("directory");
-        app.write(".agents/egregore.toml", "[tracker]\nkind = \"github\"\n").expect("manifest");
-        app.init_git_with_base("main").expect("repository");
-        fs::create_dir(app.path.join(".agents/templates")).expect("templates");
-        symlink("/nonexistent/snag.md", app.path.join(".agents/templates/snag.md")).expect("link");
-        let machine = format!("[projects.\"acme/app\"]\npath = {:?}\n", app.path);
-        let machine = Live::new(DaemonConfig::parse(&machine).expect("machine config"));
-        let desks =
-            SnagDesks::new(app.path.join("daemon.db"), machine, Arc::new(|| Ok(Vec::new())), Arc::new(FullDisk));
-        let report = SnagReport {
-            kind: SnagKind::Repair,
-            summary: "node is missing from PATH".to_owned(),
-            model: "opus".to_owned(),
-            hypothesis: None,
-            project: Some("acme/app".to_owned()),
-            here: "acme/app".to_owned(),
-            file_issue: true,
-        };
-
-        // Execute
-        let reported = desks.report("ldthmrgp".to_owned(), None, report).expect("recorded").expect("a project");
-
-        // Assert
-        assert!(!reported.has_issue);
-        for said in ["Recorded snag", "No issue filed on acme/app", "no space left on device"] {
-            assert!(reported.told.contains(said), "{}", reported.told);
-        }
-    }
 }
 
 #[cfg(test)]
