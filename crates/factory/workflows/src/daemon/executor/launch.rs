@@ -142,6 +142,11 @@ impl Executor<'_> {
         {
             self.log(&DaemonEvent::RoleWithoutContext { repo: Some(&spec.repo), role: &role })?;
         }
+        if overlay.harnesses_not_starting.contains(&spec.harness) {
+            // A harness that hangs uses up its whole start timeout, so try it once in each pass.
+            let error = Error::Config(format!("{} did not start an earlier agent of this pass in time", spec.harness));
+            return Err(Failure { call: "launch agent", error });
+        }
         // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
         overlay.reserve_terminal_name(spec.name.clone());
         let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
@@ -151,6 +156,10 @@ impl Executor<'_> {
                     self.close_refused(&spec.name)?;
                 }
                 return self.cool_down(&spec.harness, &reason, overlay, summary);
+            }
+            LaunchOutcome::NotStarted { reason } => {
+                overlay.fail_start(&spec.harness);
+                return Err(Failure { call: "launch agent", error: Error::Config(reason) });
             }
             LaunchOutcome::NotResumed { reason, cause } => {
                 return self.follow_failed_resume(launch, &reason, cause, overlay);

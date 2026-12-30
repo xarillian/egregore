@@ -160,7 +160,7 @@ fn a_launch_is_refused_for_a_usage_limit_that_hc_or_the_terminal_reports() {
 }
 
 #[test]
-fn a_new_agent_that_does_not_start_is_an_error_with_its_last_state_and_leaves_no_terminal() -> Result<()> {
+fn a_new_agent_that_does_not_start_is_reported_with_its_last_state_and_leaves_no_terminal() -> Result<()> {
     // Setup
     let cases = [
         ("error", "no credentials", "terminal fxbg failed to start: no credentials", "kill t9\nrm t9\n"),
@@ -177,7 +177,12 @@ fn a_new_agent_that_does_not_start_is_an_error_with_its_last_state_and_leaves_no
         // Assert
         let closed = std::fs::read_to_string(dir.join("closed"))?;
         std::fs::remove_dir_all(&dir)?;
-        assert!(outcome.as_ref().is_err_and(|err| err.to_string().contains(expected)), "{state}: {outcome:?}");
+        let reason = match outcome {
+            Ok(LaunchOutcome::NotStarted { reason }) => reason,
+            Ok(other) => panic!("{state}: {other:?}"),
+            Err(error) => error.to_string(),
+        };
+        assert!(reason.contains(expected), "{state}: {reason}");
         assert_eq!(closed, removed, "{state}");
     }
     Ok(())

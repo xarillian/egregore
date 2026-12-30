@@ -534,6 +534,10 @@ pub enum LaunchOutcome {
     RateLimited {
         reason: String,
     },
+    /// A new agent did not start working in time. No terminal of the launch is left.
+    NotStarted {
+        reason: String,
+    },
     /// The harness could not continue the session that the launch names. No terminal of the launch is left.
     NotResumed {
         reason: String,

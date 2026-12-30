@@ -903,3 +903,26 @@ fn a_tracker_that_cannot_list_its_updated_issues_is_a_fault_and_the_pass_goes_on
     assert_eq!(faults.len(), 1, "{faults:?}");
     Ok(())
 }
+
+#[test]
+fn a_harness_that_hangs_at_start_is_tried_once_in_each_pass_and_does_not_cool_down() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.other.file(43, "Save the manifest");
+    factory.herdr.hang_at_start(Some("did not enter `working`"));
+
+    // Execute
+    factory.pass(1_000)?;
+    let in_first_pass = factory.herdr.launches().len();
+    factory.pass(1_060)?;
+    let in_both_passes = factory.herdr.launches().len();
+    factory.herdr.hang_at_start(None);
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!((in_first_pass, in_both_passes), (1, 2));
+    assert_eq!(factory.herdr.launches().len(), 4);
+    assert!(factory.runtime.cooldowns().is_empty());
+    Ok(())
+}
