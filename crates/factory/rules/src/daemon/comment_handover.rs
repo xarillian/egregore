@@ -594,6 +594,7 @@ mod tests {
             | Effect::ChangePullRequestBase { .. }
             | Effect::ConcludeHandover
             | Effect::SendSpecToOperator { .. }
+            | Effect::WithdrawSpec { .. }
             | Effect::MergePullRequest { .. }
             | Effect::UpdatePullRequestBranch { .. }
             | Effect::NotifyReapprovalNeeded { .. }
