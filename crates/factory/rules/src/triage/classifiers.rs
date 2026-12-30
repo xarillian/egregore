@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{LintThresholds, ProbabilityFloor};
+use crate::config::{IssueResult, IssueThresholds, LintThresholds, ReviewResult, ReviewThresholds};
 use crate::error::{Error, Result};
 use crate::guardrails::covers;
 use crate::ports::{ClassifierAnswer, ClassifierQuestion};
@@ -20,18 +20,28 @@ pub struct IssueClassifier {
     pub instructions: String,
     pub criteria: BTreeMap<String, String>,
     pub starts_on: Vec<String>,
-    /// Replaces the project's `[review].min_probability` for this classifier alone.
+    /// Replaces the project's `[triage] thresholds` for this classifier alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_probability: Option<ProbabilityFloor>,
+    pub thresholds: Option<IssueThresholds>,
 }
 
-/// Pull request review classifier loaded from `.agents/classifiers/review/*.yml`, and the rubric of a lint in
-/// `.agents/lints/*.yml`.
+/// What a decision model is asked about a change: the rubric of a review rule in `.agents/classifiers/review/*.yml` and
+/// of a lint in `.agents/lints/*.yml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ReviewClassifier {
     pub instructions: String,
     pub criteria: BTreeMap<String, String>,
     pub merges_on: Vec<String>,
+}
+
+/// Pull request review rule loaded from `.agents/classifiers/review/*.yml`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ReviewRule {
+    #[serde(flatten)]
+    pub rubric: ReviewClassifier,
+    /// Replaces the project's `[review] thresholds` for this rule alone.
+    #[serde(default)]
+    pub thresholds: Option<ReviewThresholds>,
 }
 
 /// Decision-model lint loaded from `.agents/lints/*.yml`.
@@ -62,7 +72,7 @@ const fn lint_enabled() -> bool {
     true
 }
 
-/// Highest-probability answer outside the passing set, surfaced when a classifier falls below the floor.
+/// Highest-probability answer outside the passing set, surfaced when a classifier does not pass.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassifierDoubt {
     pub choice: String,
@@ -80,7 +90,9 @@ pub struct ClassifierScore {
     pub merges_on: Vec<String>,
     pub probabilities: BTreeMap<String, f64>,
     pub doubt: Option<ClassifierDoubt>,
-    pub allowed: bool,
+    /// Lowest merging probability that passes, or `None` when no threshold passes.
+    pub passes_at: Option<f64>,
+    pub result: ReviewResult,
 }
 
 /// Loads and validates all issue classifiers under `<repo_path>/.agents/classifiers/issues/*.yml`.
@@ -103,13 +115,14 @@ pub fn load_issue_classifiers(repo_path: &Path) -> Result<BTreeMap<String, Issue
 /// # Errors
 ///
 /// Returns [`Error::Classifier`] if the directory is missing, empty, or contains invalid YAML/keys.
-pub fn load_review_classifiers(repo_path: &Path) -> Result<BTreeMap<String, ReviewClassifier>> {
+pub fn load_review_classifiers(repo_path: &Path) -> Result<BTreeMap<String, ReviewRule>> {
     let dir = repo_path.join(".agents").join("classifiers").join("review");
     load_classifiers_from_dir(&dir, |name, raw| {
-        let parsed: ReviewClassifier = serde_yaml_ng::from_str(raw)
+        let rule: ReviewRule = serde_yaml_ng::from_str(raw)
             .map_err(|err| Error::Classifier(format!("invalid review classifier `{name}`: {err}")))?;
-        validate_classifier(name, &parsed.instructions, &parsed.criteria, &parsed.merges_on, "merges_on")?;
-        Ok(parsed)
+        let ReviewClassifier { instructions, criteria, merges_on } = &rule.rubric;
+        validate_classifier(name, instructions, criteria, merges_on, "merges_on")?;
+        Ok(rule)
     })
 }
 
@@ -162,59 +175,87 @@ fn build_choice_questions<'a>(
         .collect()
 }
 
-/// One issue classifier that refused to start an issue, and the line saying why.
+/// One issue classifier that does not start an issue by itself, and the line saying why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueRefusal {
     pub classifier: String,
     pub reason: String,
+    pub result: IssueResult,
 }
 
-/// Evaluates classifier probabilities for issue triage and returns one refusal per failing check.
+/// Judges each classifier's answer against its own thresholds, or else `defaults`, and returns one refusal per
+/// classifier that does not pass.
 #[must_use]
 pub fn score_issue_answers(
     classifiers: &BTreeMap<String, IssueClassifier>,
     answers: &BTreeMap<String, ClassifierAnswer>,
-    floor: ProbabilityFloor,
+    defaults: &IssueThresholds,
     backend_label: &str,
 ) -> Vec<IssueRefusal> {
     let mut refusals = Vec::new();
 
     for (name, classifier) in classifiers {
-        let floor_value = classifier.min_probability.unwrap_or(floor).get();
+        let thresholds = classifier.thresholds.as_ref().unwrap_or(defaults);
         let probabilities = answers.get(name).map(|answer| &answer.probabilities);
         let starting = sum_selected_probabilities(probabilities, &classifier.starts_on);
-        if starting >= floor_value {
+        let result = thresholds.judge(starting);
+        if result == IssueResult::Pass {
             continue;
         }
 
         let doubt = highest_non_passing_doubt(probabilities, &classifier.starts_on, &classifier.criteria);
         let starting_rounded = round_two_decimals(starting);
-        let floor_rounded = round_two_decimals(floor_value);
+        // Say no floor where the confidence is not under one, since a list may pass a lower confidence than it refuses.
+        let floor = match thresholds.passes_at() {
+            Some(passes_at) if starting < passes_at => {
+                format!(", under the {:.2} floor", round_two_decimals(passes_at))
+            }
+            Some(_) | None => String::new(),
+        };
 
-        let mut line = format!(
-            "{name}: {backend_label} put {starting_rounded:.2} on the answers that start the issue, under the {floor_rounded:.2} floor."
-        );
+        let mut line =
+            format!("{name}: {backend_label} put {starting_rounded:.2} on the answers that start the issue{floor}.");
         if let Some(doubt) = doubt {
             let doubt_rounded = round_two_decimals(doubt.probability);
             line.push_str(&format!(" It put {doubt_rounded:.2} on {}: {}", doubt.choice, doubt.criteria));
         }
-        refusals.push(IssueRefusal { classifier: name.clone(), reason: line });
+        refusals.push(IssueRefusal { classifier: name.clone(), reason: line, result });
     }
 
     refusals
 }
 
-/// Evaluates classifier probabilities for review triage into structured scores.
+impl ClassifierScore {
+    /// Returns the merging probability that the rule passes at, when the score is under it.
+    #[must_use]
+    pub fn unmet_floor(&self) -> Option<f64> {
+        self.passes_at.filter(|passes_at| self.merging_probability < *passes_at)
+    }
+}
+
+/// Returns the strictest result among `refusals`, or `Pass` when no classifier refused.
+#[must_use]
+pub fn strictest_issue_result(refusals: &[IssueRefusal]) -> IssueResult {
+    refusals.iter().map(|refusal| refusal.result).max().unwrap_or(IssueResult::Pass)
+}
+
+/// Returns the strictest result among `scores`, or `Pass` when there are none.
+#[must_use]
+pub fn strictest_review_result(scores: &[ClassifierScore]) -> ReviewResult {
+    scores.iter().map(|score| score.result).max().unwrap_or(ReviewResult::Pass)
+}
+
+/// Judges each rule's answer against its own thresholds, or else `defaults`.
 #[must_use]
 pub fn score_review_answers(
-    classifiers: &BTreeMap<String, ReviewClassifier>,
+    rules: &BTreeMap<String, ReviewRule>,
     answers: &BTreeMap<String, ClassifierAnswer>,
-    floor: ProbabilityFloor,
+    defaults: &ReviewThresholds,
 ) -> Vec<ClassifierScore> {
-    let floor_value = floor.get();
-    classifiers
+    rules
         .iter()
-        .map(|(name, classifier)| {
+        .map(|(name, ReviewRule { rubric: classifier, thresholds })| {
+            let thresholds = thresholds.as_ref().unwrap_or(defaults);
             let answer = answers.get(name);
             let probabilities = answer.map(|entry| entry.probabilities.clone()).unwrap_or_default();
             let merging_probability = sum_selected_probabilities(Some(&probabilities), &classifier.merges_on);
@@ -228,7 +269,8 @@ pub fn score_review_answers(
                 merges_on: classifier.merges_on.clone(),
                 probabilities,
                 doubt,
-                allowed: merging_probability >= floor_value,
+                passes_at: thresholds.passes_at(),
+                result: thresholds.judge(merging_probability),
             }
         })
         .collect()
@@ -251,6 +293,7 @@ fn load_classifiers_from_dir<T>(dir: &Path, parse: impl Fn(&str, &str) -> Result
         };
         let raw = fs::read_to_string(&path)
             .map_err(|err| Error::Classifier(format!("failed to read classifier {}: {err}", path.display())))?;
+        refuse_min_probability(&path, &raw)?;
         result.insert(stem.to_owned(), parse(stem, &raw)?);
     }
 
@@ -259,6 +302,21 @@ fn load_classifiers_from_dir<T>(dir: &Path, parse: impl Fn(&str, &str) -> Result
     }
 
     Ok(result)
+}
+
+/// Refuses a rule file that still sets `min_probability`, which a parse would otherwise ignore in favour of the
+/// project's thresholds.
+fn refuse_min_probability(path: &Path, raw: &str) -> Result<()> {
+    // Leave a file that is not a YAML mapping to the typed parse, whose error says what is wrong with it.
+    let parsed = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(raw).ok();
+    if parsed.is_none_or(|rule| rule.get("min_probability").is_none()) {
+        return Ok(());
+    }
+    Err(Error::Classifier(format!(
+        "{} sets min_probability, which egregore no longer reads: write `thresholds` instead, such as \
+         [{{at_least: 0.8, result: pass}}, {{at_least: 0, result: fail}}]",
+        path.display()
+    )))
 }
 
 fn validate_classifier(
@@ -332,11 +390,18 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
     use super::{
-        IssueClassifier, ReviewClassifier, choice_questions, issue_choice_questions, load_issue_classifiers,
-        load_lints, load_review_classifiers, score_issue_answers, score_review_answers,
+        IssueClassifier, ReviewClassifier, ReviewRule, choice_questions, issue_choice_questions,
+        load_issue_classifiers, load_lints, load_review_classifiers, score_issue_answers, score_review_answers,
+        strictest_issue_result, strictest_review_result,
     };
-    use crate::config::{LintResult, ProbabilityFloor};
+    use crate::config::{
+        IssueResult, IssueThresholds, LintResult, ReviewResult, ReviewThresholds, Threshold, ThresholdResult,
+        Thresholds,
+    };
     use crate::ports::ClassifierAnswer;
 
     static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -500,7 +565,7 @@ mod tests {
             instructions: "Is scope bounded?".to_owned(),
             criteria: BTreeMap::from([("bounded".to_owned(), "Clear.".to_owned())]),
             starts_on: vec!["bounded".to_owned()],
-            min_probability: None,
+            thresholds: None,
         };
         let classifiers = BTreeMap::from([("scope".to_owned(), issue)]);
 
@@ -517,18 +582,20 @@ mod tests {
         let mut review_classifiers = BTreeMap::new();
         review_classifiers.insert(
             "diff".to_owned(),
-            ReviewClassifier {
-                instructions: "How far does `diff` depart? Details follow.".to_owned(),
-                criteria: BTreeMap::from([
-                    ("trivial".to_owned(), "No behavior change.".to_owned()),
-                    ("same_intent".to_owned(), "Keeps intent.".to_owned()),
-                    ("different".to_owned(), "Changes something else.".to_owned()),
-                ]),
-                merges_on: vec!["trivial".to_owned(), "same_intent".to_owned()],
+            ReviewRule {
+                rubric: ReviewClassifier {
+                    instructions: "How far does `diff` depart? Details follow.".to_owned(),
+                    criteria: BTreeMap::from([
+                        ("trivial".to_owned(), "No behavior change.".to_owned()),
+                        ("same_intent".to_owned(), "Keeps intent.".to_owned()),
+                        ("different".to_owned(), "Changes something else.".to_owned()),
+                    ]),
+                    merges_on: vec!["trivial".to_owned(), "same_intent".to_owned()],
+                },
+                thresholds: None,
             },
         );
 
-        let floor = ProbabilityFloor::new(0.8).expect("valid floor");
         let split_pass = BTreeMap::from([(
             "diff".to_owned(),
             ClassifierAnswer {
@@ -541,10 +608,10 @@ mod tests {
             },
         )]);
 
-        let scores = score_review_answers(&review_classifiers, &split_pass, floor);
+        let scores = score_review_answers(&review_classifiers, &split_pass, &ReviewThresholds::default());
         assert_eq!(scores.len(), 1);
         assert_eq!(scores[0].question, "How far does `diff` depart?");
-        assert!(scores[0].allowed);
+        assert_eq!(scores[0].result, ReviewResult::Pass);
 
         let mut issue_classifiers = BTreeMap::new();
         issue_classifiers.insert(
@@ -556,7 +623,7 @@ mod tests {
                     ("unbounded".to_owned(), "Missing bounds.".to_owned()),
                 ]),
                 starts_on: vec!["bounded".to_owned()],
-                min_probability: None,
+                thresholds: None,
             },
         );
 
@@ -567,7 +634,7 @@ mod tests {
                 probabilities: BTreeMap::from([("bounded".to_owned(), 0.72), ("unbounded".to_owned(), 0.28)]),
             },
         )]);
-        let refusals = score_issue_answers(&issue_classifiers, &low_issue, floor, "Jev");
+        let refusals = score_issue_answers(&issue_classifiers, &low_issue, &IssueThresholds::default(), "Jev");
         assert_eq!(refusals.len(), 1);
         assert_eq!(refusals[0].classifier, "scope");
         assert!(refusals[0].reason.starts_with("scope: "));
@@ -576,29 +643,172 @@ mod tests {
         assert!(refusals[0].reason.contains("Missing bounds."));
     }
 
-    #[test]
-    fn issue_classifier_floor_overrides_the_project_floor() {
-        let classifier = |min_probability| IssueClassifier {
-            instructions: "Is anything open?".to_owned(),
-            criteria: BTreeMap::from([
-                ("no".to_owned(), "Settled.".to_owned()),
-                ("yes".to_owned(), "Open.".to_owned()),
-            ]),
-            starts_on: vec!["no".to_owned()],
-            min_probability,
-        };
-        let project_floor = ProbabilityFloor::new(0.8).expect("valid floor");
-        let answers = BTreeMap::from([(
-            "open_questions".to_owned(),
-            ClassifierAnswer {
-                choice: "no".to_owned(),
-                probabilities: BTreeMap::from([("no".to_owned(), 0.75), ("yes".to_owned(), 0.25)]),
-            },
-        )]);
-        let lowered = BTreeMap::from([("open_questions".to_owned(), classifier(ProbabilityFloor::new(0.7).ok()))]);
-        let inherited = BTreeMap::from([("open_questions".to_owned(), classifier(None))]);
+    fn passing_at<R: ThresholdResult>(at_least: f64) -> Thresholds<R> {
+        Thresholds::new(vec![
+            Threshold { at_least, result: R::PASS },
+            Threshold { at_least: 0.0, result: R::BELOW_PASS },
+        ])
+        .expect("thresholds")
+    }
 
-        assert!(score_issue_answers(&lowered, &answers, project_floor, "Jev").is_empty());
-        assert_eq!(score_issue_answers(&inherited, &answers, project_floor, "Jev").len(), 1);
+    /// Returns the answer to a rule whose passing choice is `yes`, with `confidence` on that choice.
+    fn answer(confidence: f64) -> ClassifierAnswer {
+        ClassifierAnswer {
+            choice: "yes".to_owned(),
+            probabilities: BTreeMap::from([("yes".to_owned(), confidence), ("no".to_owned(), 1.0 - confidence)]),
+        }
+    }
+
+    fn criteria() -> BTreeMap<String, String> {
+        BTreeMap::from([("yes".to_owned(), "It does.".to_owned()), ("no".to_owned(), "It does not.".to_owned())])
+    }
+
+    fn issue_rule(thresholds: Option<IssueThresholds>) -> IssueClassifier {
+        IssueClassifier {
+            instructions: "Is it settled?".to_owned(),
+            criteria: criteria(),
+            starts_on: vec!["yes".to_owned()],
+            thresholds,
+        }
+    }
+
+    fn review_rule(thresholds: Option<ReviewThresholds>) -> ReviewRule {
+        let rubric = ReviewClassifier {
+            instructions: "Is it clean?".to_owned(),
+            criteria: criteria(),
+            merges_on: vec!["yes".to_owned()],
+        };
+        ReviewRule { rubric, thresholds }
+    }
+
+    #[test]
+    fn a_rule_is_judged_by_its_own_thresholds_or_the_projects() {
+        // Setup
+        let issue_rules = BTreeMap::from([
+            ("lenient".to_owned(), issue_rule(Some(passing_at(0.7)))),
+            ("strict".to_owned(), issue_rule(None)),
+        ]);
+        let review_rules = BTreeMap::from([
+            ("lenient".to_owned(), review_rule(Some(passing_at(0.7)))),
+            ("strict".to_owned(), review_rule(None)),
+        ]);
+        let answers = BTreeMap::from([("lenient".to_owned(), answer(0.75)), ("strict".to_owned(), answer(0.75))]);
+
+        // Execute
+        let refusals = score_issue_answers(&issue_rules, &answers, &IssueThresholds::default(), "Jev");
+        let scores = score_review_answers(&review_rules, &answers, &ReviewThresholds::default());
+
+        // Assert
+        let refused: Vec<(&str, IssueResult)> = refusals.iter().map(|r| (r.classifier.as_str(), r.result)).collect();
+        let scored: Vec<(&str, ReviewResult)> = scores.iter().map(|s| (s.name.as_str(), s.result)).collect();
+        assert_eq!(refused, [("strict", IssueResult::Fail)]);
+        assert_eq!(scored, [("lenient", ReviewResult::Pass), ("strict", ReviewResult::Hold)]);
+    }
+
+    #[test]
+    fn a_rule_file_reads_its_thresholds_and_one_with_min_probability_is_refused_by_name() {
+        // Setup
+        let dir = TempDir::new("rule-thresholds");
+        let write = |kind: &str, passing: &str, keys: &str| {
+            let rules = dir.0.join(".agents/classifiers").join(kind);
+            fs::create_dir_all(&rules).expect("mkdir rules");
+            let text =
+                format!("instructions: Is it?\ncriteria:\n  yes: It is.\n  no: It is not.\n{passing}: [yes]\n{keys}");
+            fs::write(rules.join("scope.yml"), text).expect("write rule");
+        };
+        let own =
+            |low: &str| format!("thresholds: [{{at_least: 0.5, result: pass}}, {{at_least: 0, result: {low}}}]\n");
+
+        // Execute
+        write("issues", "starts_on", &own("ask"));
+        write("review", "merges_on", &own("fix"));
+        let issue = load_issue_classifiers(&dir.0).expect("issue rule loads");
+        let review = load_review_classifiers(&dir.0).expect("review rule loads");
+        write("issues", "starts_on", "min_probability: 0.7\n");
+        write("review", "merges_on", "min_probability: 0.7\n");
+        let refused = [
+            load_issue_classifiers(&dir.0).expect_err("removed key").to_string(),
+            load_review_classifiers(&dir.0).expect_err("removed key").to_string(),
+        ];
+
+        // Assert
+        let asks = issue["scope"].thresholds.as_ref().expect("own thresholds");
+        let fixes = review["scope"].thresholds.as_ref().expect("own thresholds");
+        assert_eq!([0.5, 0.4].map(|c| asks.judge(c)), [IssueResult::Pass, IssueResult::Ask]);
+        assert_eq!([0.5, 0.4].map(|c| fixes.judge(c)), [ReviewResult::Pass, ReviewResult::Fix]);
+        for message in refused {
+            assert!(message.contains("min_probability") && message.contains("thresholds"), "{message}");
+            assert!(message.contains("scope.yml"), "{message}");
+        }
+    }
+
+    fn thresholds<R: ThresholdResult + std::fmt::Debug + 'static>(
+        results: &'static [R],
+    ) -> impl Strategy<Value = Thresholds<R>> {
+        (prop::collection::btree_set(1_u32..=100, 0..4), prop::collection::vec(select(results), 4)).prop_map(
+            |(above, results)| {
+                let at_least = above.into_iter().rev().chain([0]).map(|percent| f64::from(percent) / 100.0);
+                let listed = at_least.zip(results).map(|(at_least, result)| Threshold { at_least, result });
+                Thresholds::new(listed.collect()).expect("descends to 0")
+            },
+        )
+    }
+
+    /// Generates each rule's own thresholds, which it may lack, and the confidence of its answer.
+    fn rules<R: ThresholdResult + std::fmt::Debug + 'static>(
+        results: &'static [R],
+    ) -> impl Strategy<Value = Vec<(Option<Thresholds<R>>, f64)>> {
+        prop::collection::vec((prop::option::of(thresholds(results)), 0.0..=1.0), 1..6)
+    }
+
+    const ISSUE_RESULTS: &[IssueResult] = &[IssueResult::Pass, IssueResult::Ask, IssueResult::Fail];
+    const REVIEW_RESULTS: &[ReviewResult] = &[ReviewResult::Pass, ReviewResult::Fix, ReviewResult::Hold];
+
+    proptest! {
+        #[test]
+        fn an_issue_gets_the_strictest_result_of_its_rules_whatever_their_order(
+            rules in rules(ISSUE_RESULTS),
+            defaults in thresholds(ISSUE_RESULTS),
+        ) {
+            // Setup
+            let own = rules.iter().map(|(own, confidence)| own.as_ref().unwrap_or(&defaults).judge(*confidence));
+            let strictest = own.max().expect("at least one rule");
+            let verdict = |named: Vec<(String, &(Option<IssueThresholds>, f64))>| {
+                let classifiers = named.iter().map(|(name, (own, _))| (name.clone(), issue_rule(own.clone()))).collect();
+                let answers = named.iter().map(|(name, (_, confidence))| (name.clone(), answer(*confidence))).collect();
+                strictest_issue_result(&score_issue_answers(&classifiers, &answers, &defaults, "Jev"))
+            };
+
+            // Execute
+            let forward = verdict(rules.iter().enumerate().map(|(at, rule)| (format!("rule-{at}"), rule)).collect());
+            let reversed = verdict(rules.iter().rev().enumerate().map(|(at, rule)| (format!("rule-{at}"), rule)).collect());
+
+            // Assert
+            prop_assert_eq!(forward, strictest);
+            prop_assert_eq!(reversed, strictest);
+        }
+
+        #[test]
+        fn a_change_gets_the_strictest_result_of_its_rules_whatever_their_order(
+            rules in rules(REVIEW_RESULTS),
+            defaults in thresholds(REVIEW_RESULTS),
+        ) {
+            // Setup
+            let own = rules.iter().map(|(own, confidence)| own.as_ref().unwrap_or(&defaults).judge(*confidence));
+            let strictest = own.max().expect("at least one rule");
+            let verdict = |named: Vec<(String, &(Option<ReviewThresholds>, f64))>| {
+                let rules = named.iter().map(|(name, (own, _))| (name.clone(), review_rule(own.clone()))).collect();
+                let answers = named.iter().map(|(name, (_, confidence))| (name.clone(), answer(*confidence))).collect();
+                strictest_review_result(&score_review_answers(&rules, &answers, &defaults))
+            };
+
+            // Execute
+            let forward = verdict(rules.iter().enumerate().map(|(at, rule)| (format!("rule-{at}"), rule)).collect());
+            let reversed = verdict(rules.iter().rev().enumerate().map(|(at, rule)| (format!("rule-{at}"), rule)).collect());
+
+            // Assert
+            prop_assert_eq!(forward, strictest);
+            prop_assert_eq!(reversed, strictest);
+        }
     }
 }

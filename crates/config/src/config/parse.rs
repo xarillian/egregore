@@ -168,9 +168,9 @@ struct RawReviewConfig {
     /// Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default.
     #[schemars(extend("default" = DEFAULT_SIZE_EXCLUDE))]
     size_exclude: Option<Vec<String>>,
-    /// Lowest classifier probability review triage accepts.
-    #[schemars(extend("default" = DEFAULT_MIN_PROBABILITY))]
-    min_probability: Option<f64>,
+    /// What a review rule does with a change at each confidence, from the highest `at_least` down to 0. A rule file's `thresholds` replaces them, and the strictest result of all rules applies.
+    #[schemars(extend("default" = ReviewThresholds::default()))]
+    thresholds: Option<ReviewThresholds>,
     /// How the daemon merges passing pull requests.
     #[schemars(extend("default" = "off"))]
     auto_merge: Option<AutoMergeMode>,
@@ -263,6 +263,9 @@ struct RawTriageConfig {
     /// What a failing issue verdict does to the issue.
     #[schemars(extend("default" = "move_and_comment"))]
     on_fail: Option<TriageOnFail>,
+    /// What an issue rule does with an issue at each confidence, from the highest `at_least` down to 0. A rule file's `thresholds` replaces them, and the strictest result of all rules applies.
+    #[schemars(extend("default" = IssueThresholds::default()))]
+    thresholds: Option<IssueThresholds>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -640,15 +643,11 @@ fn parse_classifier(raw: Option<RawClassifierConfig>, table: &'static str) -> Re
 fn parse_review(raw: Option<RawReviewConfig>, labels: &LabelNames) -> Result<ReviewConfig> {
     let r = raw.unwrap_or_default();
     let max_diff_lines = parse_max_diff_lines(r.max_diff_lines)?;
-    let min_probability = match r.min_probability {
-        Some(v) => ProbabilityFloor::new(v)?,
-        None => ProbabilityFloor::default(),
-    };
     Ok(ReviewConfig {
         runs: r.runs.unwrap_or_default(),
         max_diff_lines,
         size_exclude: r.size_exclude.unwrap_or_else(default_size_exclude),
-        min_probability,
+        thresholds: r.thresholds.unwrap_or_default(),
         auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off),
         self_review: r.self_review.unwrap_or(true),
         passes: parse_review_passes(r.passes.unwrap_or_default()),
@@ -712,10 +711,7 @@ fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
     let Some(raw) = raw else {
         return Ok(TriageConfig::default());
     };
-    let on_fail = raw.on_fail.unwrap_or_default();
-    let Some(environment) = raw.environment else {
-        return Ok(TriageConfig { on_fail, ..TriageConfig::default() });
-    };
+    let environment = raw.environment.unwrap_or_else(|| DEFAULT_TRIAGE_ENVIRONMENT.to_owned());
     // Sync writes the name into a double-quoted YAML string, so quotes, backslashes and newlines must not pass.
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.');
     if environment.trim().is_empty() || environment.trim() != environment || !environment.chars().all(plain) {
@@ -724,7 +720,11 @@ fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
                 .to_owned(),
         ));
     }
-    Ok(TriageConfig { environment, on_fail })
+    Ok(TriageConfig {
+        environment,
+        on_fail: raw.on_fail.unwrap_or_default(),
+        thresholds: raw.thresholds.unwrap_or_default(),
+    })
 }
 
 fn parse_snags(raw: Option<RawSnagsConfig>, tracker: TrackerKind, labels: &LabelNames) -> Result<SnagsConfig> {

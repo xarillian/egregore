@@ -5,8 +5,8 @@ use std::sync::Mutex;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, HoldPost, IssueId, Letter, LintHold, NewStoredSpec, OpenRequest, RepoId, SpecReview, SpecRuling,
-    SpecStore, StoredSpec,
+    BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, NewStoredSpec, OpenIssueQuestion,
+    OpenRequest, RepoId, SpecReview, SpecRuling, SpecStore, StoredSpec,
 };
 
 /// Thread-safe in-memory [`SpecStore`] tracking spec revisions and review verdicts.
@@ -17,6 +17,7 @@ pub(crate) struct MemorySpecStore {
     reviews: Mutex<BTreeMap<String, SpecReview>>,
     open_requests: Mutex<Vec<OpenRequest>>,
     letters: Mutex<BTreeMap<String, Vec<Letter>>>,
+    issue_questions: Mutex<Vec<(OpenIssueQuestion, IssueAnswer)>>,
 }
 
 impl MemorySpecStore {
@@ -38,6 +39,15 @@ impl MemorySpecStore {
         letters.entry(to.to_owned()).or_default().push(letter);
         Ok(())
     }
+
+    /// Answers the issue question in `thread` as the operator does.
+    pub(crate) fn answer_issue_question(&self, thread: &str, given: &IssueAnswer) -> Result<()> {
+        let mut questions = self.issue_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        for (_, answer) in questions.iter_mut().filter(|(question, _)| question.thread == thread) {
+            *answer = given.clone();
+        }
+        Ok(())
+    }
 }
 
 impl BoardStore for MemorySpecStore {
@@ -52,6 +62,34 @@ impl BoardStore for MemorySpecStore {
 
     fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
         Ok(HoldPost::Posted)
+    }
+
+    fn ask_about_issue(&self, question: &IssueQuestion, _: u64) -> Result<String> {
+        let mut questions = self.issue_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let thread = format!("thr-{}", questions.len() + 1);
+        let IssueQuestion { repo, issue_id, .. } = question;
+        let open = OpenIssueQuestion { thread: thread.clone(), repo: repo.to_string(), issue: issue_id.to_string() };
+        questions.push((open, IssueAnswer::Unanswered));
+        Ok(thread)
+    }
+
+    fn open_issue_questions(&self) -> Result<Vec<OpenIssueQuestion>> {
+        let questions = self.issue_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let open = questions.iter().filter(|(_, answer)| *answer == IssueAnswer::Unanswered);
+        Ok(open.map(|(question, _)| question.clone()).collect())
+    }
+
+    fn issue_answer(&self, thread: &str) -> Result<IssueAnswer> {
+        let questions = self.issue_questions.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let asked = questions.iter().find(|(question, _)| question.thread == thread);
+        Ok(asked.map_or(IssueAnswer::Withdrawn, |(_, answer)| answer.clone()))
+    }
+
+    fn withdraw_issue_question(&self, thread: &str, _: &str, _: u64) -> Result<()> {
+        if self.issue_answer(thread)? == IssueAnswer::Unanswered {
+            self.answer_issue_question(thread, &IssueAnswer::Withdrawn)?;
+        }
+        Ok(())
     }
 }
 

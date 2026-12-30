@@ -128,6 +128,14 @@ pub(crate) fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {
     }
 }
 
+/// Returns `named`, or else this machine's `egregore.db` when it exists. CI has none.
+pub(crate) fn existing_database(named: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    match named {
+        Some(path) => Ok(Some(path)),
+        None => Ok(Some(SqliteLedger::default_path()?).filter(|path| path.is_file())),
+    }
+}
+
 pub(crate) fn open_ledger(path: Option<&Path>) -> Result<SqliteLedger> {
     SqliteLedger::open(&resolve_ledger_path(path)?)
 }

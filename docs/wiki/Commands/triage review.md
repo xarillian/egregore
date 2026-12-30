@@ -67,6 +67,21 @@ Review triage holds a pull request for the maintainer when an external author's 
 
 Review triage does not judge [[Decision-model lints|lints]]. The `Lints` job of the same workflow runs `egregore triage lints <owner/repo>` and posts their own status.
 
+## Thresholds
+
+A review classifier's confidence is the summed probability of its `merges_on` choices. `thresholds` lists `at_least` values from the highest down to `0`, and the first one that the confidence reaches gives the result. `[review] thresholds` applies to every classifier whose file has no `thresholds` of its own. The default passes at `0.8` and holds below it. When the classifiers lead to different results, the strictest one applies.
+
+| Result | What happens to the change |
+|---|---|
+| `pass` | It may merge on its own. |
+| `fix` | An agent gets the classifiers that sent it back, each with the answer that the model leaned to. See [[CI repair#A change that review triage sends back]]. |
+| `hold` | It waits for the maintainer. |
+
+- A change that is sent back has a failed `Review triage` status that starts with `Sent back to the agent`, such as `Sent back to the agent: diff (different)`. The daemon reads that heading from the status in CI and from its stored verdict otherwise.
+- An older daemon does not know the heading and holds the change like any other failed verdict.
+- The fixed rules only hold. A change that a fixed rule holds never reaches the classifiers.
+- A manifest or classifier file that still sets `min_probability` does not load. The error says what to write in its place.
+
 ## Model attribution marker
 
 Review triage judges the pull request and not the session that wrote it, so it cannot read an agent's [[Agent environments#Model attribution|`model_attribution`]]. When the setting is on, [[file and open|`egregore pr open`]] writes `<!-- egregore:model-attribution allowed -->` on a line of its own in the pull request body.
@@ -98,7 +113,7 @@ Review triage in CI reads only the repository. `egregore triage review`, with or
 
 - `[defaults.review] max_diff_lines` and `size_exclude` change no size hold.
 - `[defaults.classifier] backend` changes no review verdict. A project whose code must not reach Jev names `backend = "local"` in its own manifest.
-- `[defaults.review] min_probability` still applies to [[triage issue]], which the daemon runs on this machine.
+- `[defaults.review] thresholds` changes no verdict. `[defaults.triage] thresholds` still applies to [[triage issue]] when the daemon runs it.
 
 ## See also
 

@@ -3,8 +3,8 @@
 use std::iter;
 use std::num::NonZeroUsize;
 
-use crate::config::ProbabilityFloor;
-use crate::triage::classifiers::ClassifierScore;
+use crate::config::ReviewResult;
+use crate::triage::classifiers::{ClassifierScore, strictest_review_result};
 use crate::triage::review_rules::HoldReason;
 
 /// Scores a decision model gave the review classifiers for a change that passed the fixed rules.
@@ -12,15 +12,20 @@ use crate::triage::review_rules::HoldReason;
 pub struct ReviewClassifierSummary {
     pub model: String,
     pub input_tokens: u64,
-    pub floor: ProbabilityFloor,
     pub answers: Vec<ClassifierScore>,
 }
 
 impl ReviewClassifierSummary {
+    /// Returns the strictest result among the scores.
+    #[must_use]
+    pub fn result(&self) -> ReviewResult {
+        strictest_review_result(&self.answers)
+    }
+
     /// Returns whether every classifier allows the change.
     #[must_use]
     pub fn passed(&self) -> bool {
-        self.answers.iter().all(|score| score.allowed)
+        self.result() == ReviewResult::Pass
     }
 }
 
@@ -85,22 +90,15 @@ pub fn render_summary(
     out
 }
 
-/// Lists the scores under the floor with the model's top concern, then the ones that passed.
+/// Lists the scores that did not pass with the model's top concern, then the ones that passed.
 fn push_scores(out: &mut String, summary: &ReviewClassifierSummary) {
-    let failed: Vec<&ClassifierScore> = summary.answers.iter().filter(|a| !a.allowed).collect();
-    let passed: Vec<&ClassifierScore> = summary.answers.iter().filter(|a| a.allowed).collect();
+    let failed: Vec<&ClassifierScore> = summary.answers.iter().filter(|a| a.result != ReviewResult::Pass).collect();
+    let passed: Vec<&ClassifierScore> = summary.answers.iter().filter(|a| a.result == ReviewResult::Pass).collect();
     let total = summary.answers.len();
 
     if !failed.is_empty() {
         let noun = if total == 1 { "check" } else { "checks" };
-        push_line(
-            out,
-            &format!(
-                "**{} of {total} {noun} fell below the {} merge threshold:**\n",
-                failed.len(),
-                format_percent(summary.floor.get())
-            ),
-        );
+        push_line(out, &format!("**{} of {total} {noun} did not pass:**\n", failed.len()));
         for item in &failed {
             let doubt_note = match &item.doubt {
                 Some(doubt) => format!(" *(top concern: `{}` at {})*", doubt.choice, format_percent(doubt.probability)),
@@ -109,9 +107,10 @@ fn push_scores(out: &mut String, summary: &ReviewClassifierSummary) {
             push_line(
                 out,
                 &format!(
-                    "- **`{}`** - **{}** toward merging{doubt_note}",
+                    "- **`{}`** - **{}** toward merging{}{doubt_note}",
                     item.name,
-                    format_percent(item.merging_probability)
+                    format_percent(item.merging_probability),
+                    item.unmet_floor().map_or_else(String::new, |floor| format!(", needs {}", format_percent(floor)))
                 ),
             );
             if let Some(doubt) = &item.doubt
@@ -143,7 +142,7 @@ fn push_breakdown(out: &mut String, summary: &ReviewClassifierSummary) {
     push_line(out, "| Status | Check | Question | Top answer | Merging | Breakdown |");
     push_line(out, "|---|---|---|---|---|---|");
     for item in &summary.answers {
-        let status = if item.allowed { "Pass" } else { "Hold" };
+        let status = result_label(item.result);
         let breakdown = format_breakdown(item);
         push_line(
             out,
@@ -157,6 +156,14 @@ fn push_breakdown(out: &mut String, summary: &ReviewClassifierSummary) {
         );
     }
     push_line(out, "\n</details>");
+}
+
+const fn result_label(result: ReviewResult) -> &'static str {
+    match result {
+        ReviewResult::Pass => "Pass",
+        ReviewResult::Fix => "Fix",
+        ReviewResult::Hold => "Hold",
+    }
 }
 
 fn push_line(out: &mut String, line: &str) {
@@ -200,7 +207,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::{ALLOWED_BY_MARKER, ReviewClassifierSummary, render_summary};
-    use crate::config::ProbabilityFloor;
+    use crate::config::ReviewResult;
     use crate::triage::classifiers::{ClassifierDoubt, ClassifierScore};
 
     fn passing(name: &str, merging_probability: f64) -> ClassifierScore {
@@ -215,21 +222,17 @@ mod tests {
                 ("restates".into(), 1.0 - merging_probability),
             ]),
             doubt: None,
-            allowed: true,
+            passes_at: Some(0.8),
+            result: ReviewResult::Pass,
         }
     }
 
-    fn holding(name: &str, merging_probability: f64) -> ClassifierScore {
-        ClassifierScore { choice: "restates".into(), allowed: false, ..passing(name, merging_probability) }
+    fn failing(name: &str, merging_probability: f64, result: ReviewResult) -> ClassifierScore {
+        ClassifierScore { choice: "restates".into(), result, ..passing(name, merging_probability) }
     }
 
-    fn scored(model: &str, floor: f64, answers: Vec<ClassifierScore>) -> ReviewClassifierSummary {
-        ReviewClassifierSummary {
-            model: model.into(),
-            input_tokens: 1200,
-            floor: ProbabilityFloor::new(floor).expect("floor"),
-            answers,
-        }
+    fn scored(model: &str, answers: Vec<ClassifierScore>) -> ReviewClassifierSummary {
+        ReviewClassifierSummary { model: model.into(), input_tokens: 1200, answers }
     }
 
     #[test]
@@ -261,18 +264,20 @@ mod tests {
 
     #[test]
     fn renders_classifier_hold_summary_with_bypass_note_and_breakdown() {
-        let mut held = holding("diff", 0.25);
+        let mut held = failing("diff", 0.25, ReviewResult::Hold);
         held.doubt = Some(ClassifierDoubt {
             choice: "restates".into(),
             probability: 0.75,
             criteria: "Changes something else.".into(),
         });
-        let judgement = scored("jev-1.14.0", 0.8, vec![held]);
+        let judgement = scored("jev-1.14.0", vec![held]);
 
         let summary = render_summary("Requires maintainer review", &[], Some(&judgement), NonZeroUsize::new(500), &[]);
 
-        assert!(summary.contains("**1 of 1 check fell below the 80% merge threshold:**"), "{summary}");
-        assert!(summary.contains("- **`diff`** - **25%** toward merging *(top concern: `restates` at 75%)*"));
+        assert!(summary.contains("**1 of 1 check did not pass:**"), "{summary}");
+        assert!(
+            summary.contains("- **`diff`** - **25%** toward merging, needs 80% *(top concern: `restates` at 75%)*")
+        );
         assert!(summary.contains("  > Changes something else."));
         assert!(summary.contains("Approve the head commit to merge anyway."));
         assert!(!summary.contains("egregore:bypass"));

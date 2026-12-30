@@ -11,7 +11,7 @@ use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
 use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
 use egregore_factory_rules::daemon::stall::{StallReport, UsageLimitPause};
 use egregore_factory_rules::daemon::world::{PULL_REQUEST_LABEL, PassOverlay, WorldSnapshot};
-use egregore_factory_rules::daemon::{CiRepairCandidate, DispatchPlan};
+use egregore_factory_rules::daemon::{CiRepairCandidate, DispatchPlan, RepairCause};
 use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::Error;
@@ -251,12 +251,19 @@ impl Executor<'_> {
         match purpose {
             MessagePurpose::CiRepair(candidate) => {
                 self.record_repair_attempt(candidate)?;
-                self.log(&DaemonEvent::RepairMessaged {
-                    repo: &candidate.repo,
-                    pr_number: candidate.pr_number,
-                    terminal,
-                    workflow_name: &candidate.workflow_name,
-                    failed_run_url: &candidate.run_url,
+                let CiRepairCandidate { repo, pr_number, workflow_name, run_url, cause, .. } = candidate.as_ref();
+                let pr_number = *pr_number;
+                self.log(&match cause {
+                    RepairCause::Workflow | RepairCause::Lints(_) => DaemonEvent::RepairMessaged {
+                        repo,
+                        pr_number,
+                        terminal,
+                        workflow_name,
+                        failed_run_url: run_url,
+                    },
+                    RepairCause::SentBack(verdict) => {
+                        DaemonEvent::VerdictHandedOver { repo, pr_number, terminal, verdict }
+                    }
                 })?;
                 summary.repaired_prs.push(candidate.pr_number);
             }

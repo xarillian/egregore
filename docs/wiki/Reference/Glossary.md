@@ -74,7 +74,7 @@ The name of one issue's work, such as `dmstplch-3f9a2c`, minted at its first lau
 
 ## Floor
 
-The least probability that the passing choices of a classifier must sum to. `[review] min_probability` sets it, and a classifier file may set its own. A lint has `thresholds` in its place, which give each summed probability a result. See [[Project manifest]].
+The least probability that the passing choices of a rule must sum to for the rule to pass. It is the lowest `at_least` with the result `pass` in the rule's `thresholds`, which give each summed probability a result. `[triage] thresholds`, `[review] thresholds`, and `[lint] thresholds` set them, and a rule file may have its own list. See [[Project manifest]].
 
 ## Guardrails
 

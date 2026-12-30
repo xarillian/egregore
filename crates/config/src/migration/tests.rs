@@ -1387,7 +1387,7 @@ fn migrated_passes(file: ConfigFile, migrated: &str) -> ReviewPasses {
 #[test]
 fn a_passes_list_with_a_command_becomes_the_claude_list_and_keeps_its_comments() {
     // Setup
-    let old = "default_branch = \"trunk\"\n\n[review]\nmin_probability = 0.9\n\n# Agreed in review.\n\
+    let old = "default_branch = \"trunk\"\n\n[review]\nmax_diff_lines = 300\n\n# Agreed in review.\n\
                passes = [\"/simplify\", \"Think.\"] # both\nauto_merge = \"squash\"\n\n[ci]\nmax_repair_attempts = 3\n";
     let refused = ProjectConfig::parse(old).expect_err("one list").to_string();
 
@@ -1399,7 +1399,7 @@ fn a_passes_list_with_a_command_becomes_the_claude_list_and_keeps_its_comments()
     assert_eq!(
         migration.text,
         format!(
-            "{MANIFEST_SCHEMA_LINE}default_branch = \"trunk\"\n\n[review]\nmin_probability = 0.9\n\
+            "{MANIFEST_SCHEMA_LINE}default_branch = \"trunk\"\n\n[review]\nmax_diff_lines = 300\n\
              auto_merge = \"squash\"\n\n# Agreed in review.\n[review.passes]\n\
              claude = [\"/simplify\", \"Think.\"] # both\n\n[ci]\nmax_repair_attempts = 3\n"
         )
@@ -1475,9 +1475,9 @@ proptest::proptest! {
             ConfigFile::Manifest => "review",
         };
         let old = match form {
-            0 => format!("[{review}]\nmin_probability = 0.9\npasses = {steps:?}\n"),
-            1 => format!("{review}.min_probability = 0.9\n{review}.passes = {steps:?}\n"),
-            _ => format!("{review} = {{ min_probability = 0.9, passes = {steps:?} }}\n"),
+            0 => format!("[{review}]\nmax_diff_lines = 300\npasses = {steps:?}\n"),
+            1 => format!("{review}.max_diff_lines = 300\n{review}.passes = {steps:?}\n"),
+            _ => format!("{review} = {{ max_diff_lines = 300, passes = {steps:?} }}\n"),
         };
 
         // Execute
@@ -1673,5 +1673,27 @@ proptest::proptest! {
         proptest::prop_assert_eq!(config.review.thorough_priorities, named(&thorough, &expected));
         proptest::prop_assert_eq!(second.text, first.text);
         proptest::prop_assert!(second.changes.is_empty(), "{:?}", second.changes);
+    }
+}
+
+#[test]
+fn a_review_min_probability_is_refused_with_what_to_write_and_config_migrate_leaves_it() {
+    for (file, old, named) in [
+        (ConfigFile::Manifest, "[review]\nmin_probability = 0.9\n", "review.min_probability"),
+        (ConfigFile::Machine, "[defaults.review]\nmin_probability = 0.9\n", "defaults.review.min_probability"),
+    ] {
+        // Execute
+        let loaded = match file {
+            ConfigFile::Machine => DaemonConfig::parse(old).map(drop),
+            ConfigFile::Manifest => ProjectConfig::parse(old).map(drop),
+        };
+        let refused = loaded.expect_err("removed key").to_string();
+        let migrated = migrate(file, old).expect_err("no rewrite").to_string();
+
+        // Assert
+        for part in [named, "[review] thresholds", "[triage] thresholds"] {
+            assert!(refused.contains(part) && migrated.contains(part), "{refused}\n{migrated}");
+        }
+        assert!(!refused.contains("config migrate"), "{refused}");
     }
 }

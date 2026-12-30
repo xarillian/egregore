@@ -3,13 +3,14 @@
 use std::path::Path;
 
 use egregore_factory_rules::config::is_slash_command;
-use egregore_factory_rules::daemon::CiRepairCandidate;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, CommentSignature, format_comment_entries};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::SpecDenial;
+use egregore_factory_rules::daemon::{CiRepairCandidate, RepairCause};
 use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 use egregore_factory_rules::template::fill;
 use egregore_factory_rules::text::fence_for;
+use egregore_factory_rules::triage::review_rules::sent_back_findings;
 
 const DECISIONS_SECTION: &str = include_str!("prompts/decisions_prompt.md").trim_ascii_end();
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_kickoff_prompt.md");
@@ -17,6 +18,7 @@ const DAEMON_SPEC_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_spec_prom
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/ci_repair_prompt.md");
 const WORKFLOW_REPAIR_FAILURE: &str = include_str!("prompts/ci_repair_workflow_failure.md").trim_ascii_end();
 const LINT_REPAIR_FAILURE: &str = include_str!("prompts/ci_repair_lint_failure.md").trim_ascii_end();
+const SENT_BACK: &str = include_str!("prompts/ci_repair_sent_back.md").trim_ascii_end();
 const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("prompts/comment_handover_prompt.md");
 const CONFLICT_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/conflict_repair_prompt.md");
 const DENIED_SPEC_SECTION: &str = include_str!("prompts/denied_spec_section.md").trim_ascii_end();
@@ -93,7 +95,7 @@ pub(crate) fn assemble_spec_prompt(ctx: &KickoffContext<'_>) -> String {
     rendered
 }
 
-/// Assembles the CI repair prompt for `candidate`, including cleaned tails for any `logs`.
+/// Assembles the repair prompt for `candidate`, including cleaned tails for any `logs`.
 #[must_use]
 pub(crate) fn assemble_ci_repair_prompt(
     candidate: &CiRepairCandidate,
@@ -101,16 +103,27 @@ pub(crate) fn assemble_ci_repair_prompt(
     signature: &CommentSignature,
     logs: &[JobLog],
 ) -> String {
-    let (failure, inspect) = match &candidate.lints {
-        Some(lints) => (
+    let (task, failure, inspect) = match &candidate.cause {
+        RepairCause::Workflow => (
+            "Repair Failed CI",
+            workflow_failure(candidate, logs),
+            "Inspect the workflow failure and repository checks locally",
+        ),
+        RepairCause::Lints(lints) => (
+            "Repair Failed CI",
             fill(LINT_REPAIR_FAILURE, &[("run_url", &candidate.run_url), ("findings", &lints.findings())]),
             "Read what each failed lint names",
         ),
-        None => (workflow_failure(candidate, logs), "Inspect the workflow failure and repository checks locally"),
+        RepairCause::SentBack(verdict) => (
+            "Answer Review Triage",
+            fill(SENT_BACK, &[("findings", sent_back_findings(verdict))]),
+            "Read each rule that sent the change back",
+        ),
     };
     fill(
         CI_REPAIR_PROMPT_TEMPLATE,
         &[
+            ("task", task),
             ("decisions", DECISIONS_SECTION),
             ("pull_request_markers", PULL_REQUEST_MARKERS),
             ("agent_marker", &signature.in_code_block()),

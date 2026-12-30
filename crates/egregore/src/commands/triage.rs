@@ -21,6 +21,7 @@ use egregore_factory_rules::triage::summary::{
 };
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_logged_issue_triage};
 use egregore_factory_workflows::triage::lints::{LintTriageDeps, run_lint_triage};
+use egregore_factory_workflows::triage::operator_questions::TriageStores;
 use egregore_factory_workflows::triage::review::{
     CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDecision,
     WorkingTreeDeps, WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
@@ -28,9 +29,10 @@ use egregore_factory_workflows::triage::review::{
 use egregore_swarm_runtime::daemon_log::{self, StructuredLogWriter};
 use egregore_swarm_runtime::git::{LocalGit, LocalRuleRunner, current_branch};
 
+use crate::divining_adapter::DiviningSpecStore;
 use crate::wiring::{
-    build_classifier, build_forge, build_local_git, build_tracker, could_not_run, lint_judge, manifest_defaults,
-    now_epoch_secs, open_optional_ledger, triage_decision,
+    build_classifier, build_forge, build_local_git, build_tracker, could_not_run, existing_database, lint_judge,
+    manifest_defaults, now_epoch_secs, open_optional_ledger, triage_decision,
 };
 
 #[derive(Subcommand)]
@@ -44,7 +46,8 @@ pub(crate) enum TriageTarget {
         /// Target repository checkout path.
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
-        /// Path to the SQLite ledger (triage records no verdict without it).
+        /// Path to the SQLite ledger and board (defaults to this machine's `egregore.db` when there is one). Without
+        /// it, triage records no verdict and cannot ask the operator.
         #[arg(long)]
         ledger: Option<PathBuf>,
         /// Decision model to classify with (`jev` or a name under `[decision.models]` in the machine config).
@@ -129,9 +132,15 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
             let parsed_id = IssueId::parse_for_tracker(&issue_id, config.tracker.kind)?;
             let choice = triage_decision(decision_model.as_deref(), machine_config.as_deref(), &config)?;
             let classifier = build_classifier(&choice)?;
-            let ledger_conn = open_optional_ledger(ledger.as_deref())?;
             let tracker = build_tracker(&repo_id, &config, ledger.as_deref())?;
-            let ledger_ref = ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l });
+            let database = existing_database(ledger)?;
+            let ledger_conn = open_optional_ledger(database.as_deref())?;
+            let board = database.as_deref().map(DiviningSpecStore::open).transpose()?;
+            let stores = ledger_conn.as_ref().zip(board.as_ref()).map(|(ledger, board)| TriageStores {
+                ledger,
+                board,
+                now_epoch_secs: now_epoch_secs(),
+            });
 
             let writer = StructuredLogWriter::new(io::stderr(), daemon_log::default_path()?)?;
             let file_log = StructuredDaemonLog::new(&writer);
@@ -148,7 +157,7 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 &repo_id,
                 &parsed_id,
                 TriagedProject { config: &config, path: &repo_path },
-                ledger_ref,
+                stores,
             )?;
             let mut out = io::stdout().lock();
             match outcome {
@@ -158,6 +167,13 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 }
                 IssueTriageOutcome::NotReady(reasons) => {
                     writeln!(out, "{repo_id} {parsed_id} is not ready:")?;
+                    for reason in reasons {
+                        writeln!(out, "- {reason}")?;
+                    }
+                    Ok(ExitCode::from(3))
+                }
+                IssueTriageOutcome::Asked { thread, reasons } => {
+                    writeln!(out, "{repo_id} {parsed_id} waits for the operator's answer in {thread} on the board.")?;
                     for reason in reasons {
                         writeln!(out, "- {reason}")?;
                     }

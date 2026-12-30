@@ -561,3 +561,69 @@ fn a_paused_daemon_judges_nothing() -> TestResult {
     assert_eq!((bench.asked(), stored(&factory, HEAD)?, posts(&factory)), (0, None, 0));
     Ok(())
 }
+
+/// Thresholds that send every change the rule does not pass back to its agent.
+const FIX: &str = "thresholds:\n  - {at_least: 0.8, result: pass}\n  - {at_least: 0, result: fix}\n";
+
+/// Opens a factory under `manifest` whose resting agent on #42 has opened pull request 7 with passing CI, and returns
+/// the agent's name.
+fn open_with_agent(manifest: &str) -> TestResult<(Factory, String)> {
+    let factory = Factory::new("", manifest)?;
+    factory.app.file(42, "Load the manifest");
+    factory.pass(1_000)?;
+    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
+    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.mark_all(&fingerprint.marker());
+    factory.app.forge.finish_ci(&HeadCi::Passed);
+    factory.herdr.turn(&agent, "idle");
+    Ok((factory, agent))
+}
+
+#[test]
+fn a_change_the_daemon_sends_back_reaches_its_agent_once_and_merges_nothing() -> TestResult {
+    // Setup
+    let (factory, agent) = open_with_agent(MANIFEST)?;
+    factory.app.forge.take_statuses(Ok(SERVITOR));
+    let bench = Bench::new("fix", Answer::Holds)?;
+    let rule = bench.clones.join("acme__app/.agents/classifiers/review/diff.yml");
+    fs::write(&rule, format!("{}{FIX}", fs::read_to_string(&rule)?))?;
+
+    // Execute
+    for now in [1_060, 1_120, 1_180, 1_240] {
+        bench.pass(&factory, now)?;
+    }
+    let sent = factory.herdr.take_sent(&agent);
+
+    // Assert
+    assert_eq!(shown(&factory), posted_by_servitor("failure", "Sent back to the agent: diff (other)"));
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].contains("sent acme/app pull request #7 back to you") && sent[0].contains("diff (other)"),
+        "{sent:?}"
+    );
+    assert_eq!(merges_asked(&factory), 0, "{:?}", factory.writes());
+    Ok(())
+}
+
+#[test]
+fn a_change_ci_sends_back_launches_an_agent_when_none_is_on_the_branch() -> TestResult {
+    // Setup
+    let (factory, agent) = open_with_agent("[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n")?;
+    factory.herdr.close(&agent);
+    factory.app.forge.show_review_triage(Some(&StatusVerdict {
+        state: "failure".to_owned(),
+        description: "Sent back to the agent: diff (other)".to_owned(),
+        source: StatusSource::Forge(Some("github-actions[bot]".to_owned())),
+    }));
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    let prompts = factory.herdr.prompts();
+    let [_implementation, answer] = prompts.as_slice() else { return Err(format!("{prompts:?}").into()) };
+    assert!(answer.contains("# Answer Review Triage on PR") && answer.contains("diff (other)"), "{answer}");
+    assert_eq!(merges_asked(&factory), 0, "{:?}", factory.writes());
+    Ok(())
+}

@@ -144,12 +144,11 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults.lint.run` | string | `"both"` | Where lints run: `before` a pull request opens, in `ci`, or `both`. Allowed: `both`, `before`, `ci`. |
 | `defaults.lint.samples` | integer |  | Votes the lints' `harness` backend takes per question. |
 | `defaults.lint.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"fail"}]` | What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them. |
-| `defaults.lint.thresholds[].at_least` | float |  | Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1. |
+| `defaults.lint.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
 | `defaults.lint.thresholds[].result` | string |  | What a lint does with a change. Later variants are worse. Allowed: `pass`, `warn`, `hold`, `fail`. |
 | `defaults.review` | table |  | Review triage, merging, and the self-review of implementing agents. |
 | `defaults.review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
 | `defaults.review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |
-| `defaults.review.min_probability` | float | `0.8` | Lowest classifier probability review triage accepts. |
 | `defaults.review.passes` | table |  | Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness. |
 | `defaults.review.passes.antigravity` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on Antigravity. |
 | `defaults.review.passes.claude` | list of strings | `["/simplify","/code-review medium"]` | Self-review steps of an agent on Claude Code. |
@@ -158,6 +157,9 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults.review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `defaults.review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
 | `defaults.review.thorough_priorities` | list of strings |  | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority. |
+| `defaults.review.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"hold"}]` | What a review rule does with a change at each confidence, from the highest `at_least` down to 0. A rule file's `thresholds` replaces them, and the strictest result of all rules applies. |
+| `defaults.review.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
+| `defaults.review.thresholds[].result` | string |  | What review triage does with a change. Later variants are stricter. Allowed: `pass`, `fix`, `hold`. |
 | `defaults.snags` | table |  | Where `egregore snag` files issues met in this repository, and at which priorities. |
 | `defaults.snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
 | `defaults.snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
@@ -169,6 +171,9 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults.triage` | table |  | The triage workflow and what a failed issue verdict does. |
 | `defaults.triage.environment` | string | `"Triage"` | GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow. |
 | `defaults.triage.on_fail` | string | `"move_and_comment"` | What a failing issue verdict does to the issue. Allowed: `move_and_comment`, `move`, `comment`, `none`. |
+| `defaults.triage.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"fail"}]` | What an issue rule does with an issue at each confidence, from the highest `at_least` down to 0. A rule file's `thresholds` replaces them, and the strictest result of all rules applies. |
+| `defaults.triage.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
+| `defaults.triage.thresholds[].result` | string |  | What issue triage does with an issue. Later variants are stricter. Allowed: `pass`, `ask`, `fail`. |
 | `defaults.worktree` | table |  | How agent worktrees share build output, and what the daemon runs before it removes one. |
 | `defaults.worktree.shared_target_dir` | boolean | `true` | Shares one Cargo target directory between agent worktrees. |
 | `defaults.worktree.teardown_cmd` | list of strings |  | Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the worktree's Docker Compose stack. A failure is logged and the worktree is still removed. |

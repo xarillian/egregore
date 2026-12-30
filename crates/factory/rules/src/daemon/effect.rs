@@ -13,13 +13,14 @@ use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause, stall_key};
 use crate::daemon::world::HoldRelease;
-use crate::daemon::{CiRepairCandidate, DispatchPlan};
+use crate::daemon::{CiRepairCandidate, DispatchPlan, RepairCause};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
     Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId,
     SpecRuling, Stage, StatusVerdict,
 };
 use crate::template::fill;
+use crate::triage::review_rules::sent_back_findings;
 
 /// What an effect the daemon applied did. With its subject and event it keys the effect in the ledger, which counts
 /// and lists applied effects by kind.
@@ -43,6 +44,8 @@ pub enum EffectKind {
     Conflict,
     /// A specced issue reached its implementing agent.
     Handover,
+    /// Issue triage asked the operator whether to start an issue, keyed by the text it judged.
+    IssueQuestion,
     /// The first agent of a claim episode launched.
     Launch,
     /// An agent heard that the system stopped one of its processes because memory ran out.
@@ -68,6 +71,8 @@ pub enum EffectKind {
     ReviewJudgement,
     /// The daemon logged why it could not post a review verdict it stored.
     ReviewPost,
+    /// An agent took back a pull request's head that review triage sent back.
+    SendBack,
     /// The daemon asked an aeon to review an issue's submitted spec.
     SpecReviewRequest,
     /// A denied spec went back to a spec agent.
@@ -305,7 +310,12 @@ impl MessagePurpose {
     #[must_use]
     pub fn describe(&self) -> String {
         match self {
-            Self::CiRepair(candidate) => format!("CI repair for pull request #{}", candidate.pr_number),
+            Self::CiRepair(candidate) => match candidate.cause {
+                RepairCause::Workflow | RepairCause::Lints(_) => {
+                    format!("CI repair for pull request #{}", candidate.pr_number)
+                }
+                RepairCause::SentBack(_) => format!("review triage sending back pull request #{}", candidate.pr_number),
+            },
             Self::Nudge(notice) => format!("a stall nudge ({})", notice.stall.event(&notice.observation)),
             Self::Comments { batch, .. } => {
                 let count = batch.comments.len();
@@ -403,6 +413,15 @@ pub enum Effect {
     /// Runs issue triage on an offered issue the daemon would launch now.
     TriageIssue {
         issue_id: IssueId,
+    },
+    /// Withdraws the operator's question in `thread` when the issue it is about has a new text.
+    RecheckIssueQuestion {
+        issue_id: IssueId,
+        thread: String,
+    },
+    /// Withdraws the operator's question in `thread`, whose issue no longer waits for issue triage.
+    WithdrawIssueQuestion {
+        thread: String,
     },
     /// Asks the forge to run review triage on a pull request head whose CI concluded.
     DispatchTriage {
@@ -844,6 +863,13 @@ impl Intent {
     }
 }
 
+/// Returns the key recording that issue triage asked the operator about `issue_id` while its text had `text_digest`.
+#[must_use]
+pub fn issue_question_key(repo: &RepoId, issue_id: &IssueId, text_digest: u64) -> EffectKey {
+    let event = format!("text {text_digest:016x}");
+    EffectKey { kind: EffectKind::IssueQuestion, subject: issue_subject(repo, issue_id), event }
+}
+
 /// Returns the key recording that `issue_id`'s spec from claim `episode` reached an implementing agent.
 #[must_use]
 pub fn handover_key(repo: &RepoId, issue_id: &IssueId, episode: u64) -> EffectKey {
@@ -912,7 +938,8 @@ pub fn pr_subject(repo: &RepoId, number: u64) -> String {
     format!("{repo} pull request {number}")
 }
 
-/// Formats the single-line prompt sent to an implementing agent when its pull request's CI fails.
+/// Formats the single-line prompt sent to an implementing agent when its pull request's CI fails or review triage sends
+/// the change back.
 #[must_use]
 pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
     let failed_run = if candidate.run_url.is_empty() {
@@ -920,9 +947,10 @@ pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
     } else {
         format!(" {}", fill(CI_REPAIR_FAILED_RUN, &[("run_url", &candidate.run_url)]))
     };
-    let (template, findings) = match &candidate.lints {
-        Some(lints) => (LINT_REPAIR_MESSAGE, lints.findings()),
-        None => (CI_REPAIR_MESSAGE, String::new()),
+    let (template, findings) = match &candidate.cause {
+        RepairCause::Workflow => (CI_REPAIR_MESSAGE, String::new()),
+        RepairCause::Lints(lints) => (LINT_REPAIR_MESSAGE, lints.findings()),
+        RepairCause::SentBack(verdict) => (SENT_BACK_MESSAGE, sent_back_findings(verdict).to_owned()),
     };
     fill(
         template,
@@ -940,6 +968,7 @@ pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
 
 const CI_REPAIR_MESSAGE: &str = include_str!("prompts/ci_repair_message.md").trim_ascii_end();
 const LINT_REPAIR_MESSAGE: &str = include_str!("prompts/lint_repair_message.md").trim_ascii_end();
+const SENT_BACK_MESSAGE: &str = include_str!("prompts/sent_back_message.md").trim_ascii_end();
 const CI_REPAIR_FAILED_RUN: &str = include_str!("prompts/ci_repair_failed_run.md").trim_ascii_end();
 
 /// Formats the single-line message telling a stacked pull request's agent how the pull request underneath ended.
@@ -1006,10 +1035,17 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
 }
 
 fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
-    EffectKey {
-        kind: EffectKind::Repair,
-        subject: pr_subject(&candidate.repo, candidate.pr_number),
-        event: format!("{} attempt {}", candidate.head_sha, candidate.attempt),
+    let subject = pr_subject(&candidate.repo, candidate.pr_number);
+    match candidate.cause {
+        RepairCause::Workflow | RepairCause::Lints(_) => EffectKey {
+            kind: EffectKind::Repair,
+            subject,
+            event: format!("{} attempt {}", candidate.head_sha, candidate.attempt),
+        },
+        // Key by the head alone, so the applied effects on the pull request are the heads that an agent took back.
+        RepairCause::SentBack(_) => {
+            EffectKey { kind: EffectKind::SendBack, subject, event: candidate.head_sha.clone() }
+        }
     }
 }
 
@@ -1040,7 +1076,7 @@ mod tests {
     use crate::daemon::merge_queue::BranchUpdateNotice;
     use crate::daemon::repair_fingerprint::RepairFingerprint;
     use crate::daemon::roles::Role;
-    use crate::daemon::{CiRepairCandidate, DaemonConfig};
+    use crate::daemon::{CiRepairCandidate, DaemonConfig, RepairCause};
     use crate::fingerprint::Fingerprint;
     use crate::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
@@ -1082,7 +1118,7 @@ mod tests {
 
     fn candidate(run_url: &str) -> CiRepairCandidate {
         CiRepairCandidate {
-            lints: None,
+            cause: RepairCause::Workflow,
             repo: RepoId::parse("acme/app").expect("repo"),
             pr_number: 47,
             title: "Fix CI".to_owned(),

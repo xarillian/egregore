@@ -1,5 +1,6 @@
 //! Cache-friendly structured wake envelopes delivered as the dynamic per-turn tail.
 
+use egregore_contracts::digest::fnv1a_digest;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -191,23 +192,11 @@ fn push_item_lines(lines: &mut Vec<String>, item: &MailboxItem, boundary: &str, 
 /// Computes a deterministic 64-bit FNV-1a boundary tag over the envelope's inputs, including all item bodies, so no
 /// untrusted peer body can predict or forge the enclosing delimiter.
 fn envelope_boundary_tag(env: &WakeEnvelope<'_>) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut mix = |bytes: &[u8]| {
-        for &byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    };
-    mix(env.agent_name.as_bytes());
-    mix(&env.now_epoch_secs.to_le_bytes());
-    for item in env.plan.waking_items.iter().chain(env.plan.passive_items.iter()) {
-        mix(item.id.as_bytes());
-        mix(item.title.as_bytes());
-        mix(item.body.as_bytes());
-    }
-    format!("{hash:016x}")
+    let now = env.now_epoch_secs.to_le_bytes();
+    let items = env.plan.waking_items.iter().chain(env.plan.passive_items.iter());
+    let bodies = items.flat_map(|item| [item.id.as_bytes(), item.title.as_bytes(), item.body.as_bytes()]);
+    let digest = fnv1a_digest([env.agent_name.as_bytes(), now.as_slice()].into_iter().chain(bodies));
+    format!("{digest:016x}")
 }
 
 /// Collapses newlines and carriage returns in single-line envelope metadata fields so peer values cannot inject
