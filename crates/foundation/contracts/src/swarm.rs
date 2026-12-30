@@ -52,6 +52,15 @@ pub const DAEMON_ROLE_VALUE: &str = "daemon";
 /// slot and the aeon holds none.
 pub const AEON_HARNESS_LABEL: &str = "egregore.aeon-harness";
 
+/// Terminal label naming the archon that runs in the terminal. An archon's terminal has no [`HARNESS_LABEL`], because
+/// that label claims a harness slot and an archon holds none.
+pub const ARCHON_LABEL: &str = "egregore.archon";
+/// Terminal label naming the harness that an archon runs on.
+pub const ARCHON_HARNESS_LABEL: &str = "egregore.archon-harness";
+/// Terminal label carrying a hash of the command that an archon's terminal started with, without its session and its
+/// first message. The daemon replaces a terminal whose hash is out of date.
+pub const ARCHON_LAUNCH_LABEL: &str = "egregore.archon-launch";
+
 /// Whether the daemon works, stands by, or stands by and has asked the servitors to stop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DaemonPollingState {
@@ -332,6 +341,12 @@ pub fn is_aeon_terminal(terminal: &TerminalInfo) -> bool {
         Some(AEON_ROLE_VALUE | LEGACY_DEMIURGE_ROLE_VALUE)
     );
     by_name || by_label
+}
+
+/// Returns the archon that runs in `terminal`. The label decides, because Herdr's name for the terminal can be shortened.
+#[must_use]
+pub fn archon_in(terminal: &TerminalInfo) -> Option<&str> {
+    terminal.labels.get(ARCHON_LABEL).map(String::as_str)
 }
 
 /// Returns the name the agent in `terminal` goes by on the board: `aeon` for the aeon, whatever its terminal is called,

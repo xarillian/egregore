@@ -1,23 +1,32 @@
-//! Puts work on an archon's pull request into its mailbox, and stops its warm process when a new sandbox is needed.
+//! Puts work on an archon's pull request into its mailbox, and closes its terminal when a new sandbox is needed.
 
 use std::collections::BTreeSet;
 
+use egregore_contracts::HarnessLauncher as _;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox, Letter, PullRequestMail, RepoId};
 use egregore_swarm_core::{ItemClosure, MailboxPriority, MailboxStatus, PULL_REQUEST_SOURCE, PeerRole};
+use egregore_swarm_runtime::herdr::ArchonTerminal;
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 
-use crate::persistent_runner::{PersistentPoolHandle, item_of_letter};
+use crate::archon_session::takes_a_wake;
+use crate::live_machine::{Live, Machine};
+use crate::persistent_runner::item_of_letter;
 
 /// The archons of this machine, as a daemon pass reaches them.
 pub(crate) struct MachineArchons {
     store: SwarmStore,
-    pool: PersistentPoolHandle,
+    machine: Live<Machine>,
 }
 
 impl MachineArchons {
-    pub(crate) const fn new(store: SwarmStore, pool: PersistentPoolHandle) -> Self {
-        Self { store, pool }
+    pub(crate) const fn new(store: SwarmStore, machine: Live<Machine>) -> Self {
+        Self { store, machine }
+    }
+
+    /// Returns the terminal that `archon` has open.
+    fn terminal(&self, archon: &str) -> Result<Option<ArchonTerminal>> {
+        Ok(self.machine.current().herdr.archon_terminal(archon)?.filter(ArchonTerminal::is_live))
     }
 }
 
@@ -59,16 +68,21 @@ impl ArchonMailbox for MachineArchons {
     }
 
     fn activity(&self, archon: &str) -> Result<ArchonActivity> {
-        // A turn is claimed in the store before its worker leaves the pool.
-        let claimed = self.store.get_agent(archon)?.is_some_and(|agent| agent.state.is_busy());
-        Ok(if claimed || self.pool.is_occupied(archon) { ArchonActivity::Occupied } else { ArchonActivity::Resting })
+        // A wake is claimed in the store before it reaches the terminal.
+        let is_claimed = self.store.get_agent(archon)?.is_some_and(|agent| agent.state.is_busy());
+        let is_resting = !is_claimed
+            && self.terminal(archon)?.is_none_or(|terminal| takes_a_wake(&self.machine.current().herdr, &terminal));
+        Ok(if is_resting { ArchonActivity::Resting } else { ArchonActivity::Occupied })
     }
 
-    fn hibernate(&self, archon: &str, now_epoch_secs: u64) -> Result<ArchonActivity> {
-        if self.activity(archon)? == ArchonActivity::Occupied {
-            return Ok(ArchonActivity::Occupied);
+    fn close_terminal(&self, archon: &str) -> Result<ArchonActivity> {
+        let activity = self.activity(archon)?;
+        if activity == ArchonActivity::Resting
+            && let Some(terminal) = self.terminal(archon)?
+        {
+            self.machine.current().herdr.kill_and_remove(&terminal.address)?;
         }
-        self.pool.hibernate(&self.store, archon, now_epoch_secs)
+        Ok(activity)
     }
 }
 
@@ -102,16 +116,20 @@ pub(crate) fn close_pull_request_items(
 mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
+    use std::time::Duration;
 
+    use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::ports::{ArchonActivity, ArchonMailbox as _, Letter, PullRequestMail, RepoId};
     use egregore_swarm_core::{
         AgentLifecycle, ArchonState, MailboxPriority, PULL_REQUEST_SOURCE, PeerRole, TriggerKind, WakeSource,
     };
+    use egregore_swarm_runtime::herdr::HerdrAdapter;
     use egregore_swarm_store::{NewMailboxItem, NewWakeBatch, SwarmStore};
-    use egregore_test_support::TempDatabase;
+    use egregore_test_support::git::TempRepo;
+    use egregore_test_support::{TempDatabase, write_executable};
 
     use super::{MachineArchons, close_pull_request_items};
-    use crate::persistent_runner::PersistentPoolHandle;
+    use crate::live_machine::{Live, Machine};
 
     fn mail(event: &str, pr_number: u64) -> PullRequestMail {
         PullRequestMail {
@@ -128,19 +146,21 @@ mod tests {
         RepoId::parse("acme/app").expect("repo")
     }
 
-    /// Returns the archons over the database at `path`, and a second connection to it that knows herald.
-    fn archons_at(path: &Path) -> (MachineArchons, SwarmStore) {
+    /// Returns the archons over the database at `path`, whose Herdr answers as `hc` does, and a second connection to the
+    /// database that knows herald.
+    fn archons_at(path: &Path, hc: &Path) -> (MachineArchons, SwarmStore) {
         let store = SwarmStore::open(path).expect("store");
         drop(store.ensure_agent("herald", AgentLifecycle::OnDemand, 100).expect("herald"));
-        let pool = PersistentPoolHandle::new().expect("pool");
-        (MachineArchons::new(SwarmStore::open(path).expect("store"), pool), store)
+        let herdr = HerdrAdapter::with_bin(hc.display().to_string(), Duration::ZERO, Duration::ZERO);
+        let machine = Live::new(Machine { config: DaemonConfig::parse("").expect("config"), herdr });
+        (MachineArchons::new(SwarmStore::open(path).expect("store"), machine), store)
     }
 
     #[test]
     fn mail_waits_from_the_daemon_until_a_completed_turn_closes_it_and_the_same_event_never_queues_again() {
         // Setup
         let path = TempDatabase::new("mail").expect("database");
-        let (archons, store) = archons_at(&path);
+        let (archons, store) = archons_at(&path, Path::new("/bin/false"));
 
         // Execute
         archons.queue(&mail("sha-1", 7), 200).expect("queue");
@@ -179,7 +199,7 @@ mod tests {
     fn a_letter_wakes_the_archon_once_and_is_no_unfinished_work_on_a_pull_request() {
         // Setup
         let path = TempDatabase::new("letter").expect("database");
-        let (archons, store) = archons_at(&path);
+        let (archons, store) = archons_at(&path, Path::new("/bin/false"));
         let letter = Letter {
             id: "event 4".to_owned(),
             subject: "thr-1".to_owned(),
@@ -204,7 +224,7 @@ mod tests {
     fn an_item_that_names_no_pull_request_does_not_hide_the_others() {
         // Setup
         let path = TempDatabase::new("unreadable").expect("database");
-        let (archons, store) = archons_at(&path);
+        let (archons, store) = archons_at(&path, Path::new("/bin/false"));
         archons.queue(&mail("sha-1", 7), 200).expect("queue");
         let by_hand = NewMailboxItem {
             agent_name: "herald".to_owned(),
@@ -231,21 +251,39 @@ mod tests {
     }
 
     #[test]
-    fn only_an_archon_out_of_a_turn_is_hibernated() {
-        // Setup
-        let path = TempDatabase::new("hibernate").expect("database");
-        let (archons, store) = archons_at(&path);
-        store.set_agent_state("herald", ArchonState::Working, None, 200).expect("working");
+    fn the_terminal_of_an_archon_closes_only_between_turns_and_without_a_draft_of_the_operator() {
+        // Setup: the state in the store, that of the terminal, what its prompt box holds, and whether the terminal closes.
+        let cases = [
+            (ArchonState::Working, "done", "", false),
+            (ArchonState::Sleeping, "working", "", false),
+            (ArchonState::Sleeping, "done", "look at", false),
+            (ArchonState::Sleeping, "done", "", true),
+        ];
+        for (in_store, in_terminal, typed, closes) in cases {
+            let dir = TempRepo::new("archon-terminal").expect("dir");
+            let hc = dir.path.join("hc");
+            let script = format!(
+                r#"#!/bin/sh
+case "$1" in
+ls) echo '{{"terminals":[{{"address":"t1","cwd":"/","state":"live"}}]}}' ;;
+get) echo '{{"address":"t1","status":{{"state":"{in_terminal}"}},"labels":{{"egregore.archon-harness":"claude"}}}}' ;;
+read) echo '{{"text":"────\n❯ {typed}\n────"}}' ;;
+kill) touch '{}' ;;
+esac
+"#,
+                dir.path.join("closed").display()
+            );
+            write_executable(&hc, &script).expect("fake hc");
+            let path = TempDatabase::new("close").expect("database");
+            let (archons, store) = archons_at(&path, &hc);
+            store.set_agent_state("herald", in_store, None, 200).expect("state");
 
-        // Execute
-        let working = archons.hibernate("herald", 210).expect("hibernate");
-        let state_after_refusal = store.get_agent("herald").expect("get").expect("herald").state;
-        store.set_agent_state("herald", ArchonState::WarmIdle, None, 220).expect("idle");
-        let idle = archons.hibernate("herald", 230).expect("hibernate");
+            // Execute
+            let left = archons.close_terminal("herald").expect("close");
 
-        // Assert
-        assert_eq!((working, state_after_refusal), (ArchonActivity::Occupied, ArchonState::Working));
-        assert_eq!(idle, ArchonActivity::Resting);
-        assert_eq!(store.get_agent("herald").expect("get").expect("herald").state, ArchonState::Sleeping);
+            // Assert
+            let expected = if closes { ArchonActivity::Resting } else { ArchonActivity::Occupied };
+            assert_eq!((left, dir.path.join("closed").exists()), (expected, closes), "{in_terminal} {typed}");
+        }
     }
 }

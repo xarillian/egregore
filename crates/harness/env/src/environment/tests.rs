@@ -497,22 +497,18 @@ fn antigravity_gets_the_baseline_the_role_set_and_egregores_hooks_through_its_ge
 }
 
 #[test]
-fn antigravity_is_told_to_compact_at_the_agents_limit_or_at_the_models_window() {
+fn antigravity_is_told_to_compact_at_the_agents_limit() {
     // Setup
     let fixture = Fixture::new();
-    let cases = [(Compaction::At(250_000), "250000"), (Compaction::AtModelWindow, "100%")];
+    let mut spec = fixture.restricted();
+    spec.compaction = Compaction::At(250_000);
 
-    for (compaction, expected) in cases {
-        let mut spec = fixture.restricted();
-        spec.compaction = compaction;
+    // Execute
+    let (launch, _) = fixture.build(&spec, Harness::Antigravity);
 
-        // Execute
-        let (launch, _) = fixture.build(&spec, Harness::Antigravity);
-
-        // Assert
-        let setting = format!("AGY_CLI_AUTO_COMPACT_OVERRIDE={expected}");
-        assert!(launch.prefix.contains(&setting), "{:?}", launch.prefix);
-    }
+    // Assert
+    let setting = "AGY_CLI_AUTO_COMPACT_OVERRIDE=250000".to_owned();
+    assert!(launch.prefix.contains(&setting), "{:?}", launch.prefix);
 }
 
 #[test]

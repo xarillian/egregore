@@ -175,8 +175,8 @@ mod tests {
     use egregore_contracts::{Error, Result};
     use egregore_ipc::rpc::connect_uds;
     use egregore_swarm_core::{
-        AgentLifecycle, ArchonChangeKind, ArchonSession, MailboxItem, MailboxPriority, PeerRole, SwarmCapability,
-        SwarmGrants, WakeSource,
+        AgentLifecycle, ArchonChangeKind, MailboxItem, MailboxPriority, PeerRole, SwarmCapability, SwarmGrants,
+        WakeSource,
     };
     use egregore_swarm_store::{EnqueueResult, NewMailboxItem, SwarmStore};
     use egregore_test_support::{TempDatabase, temp_socket_dir};
@@ -487,7 +487,7 @@ mod tests {
 
         // Assert
         let [herald] = &archons[..] else { panic!("{archons:?}") };
-        assert_eq!((herald.name.as_str(), herald.session), ("herald", ArchonSession::Missing));
+        assert_eq!(herald.name, "herald");
         assert_eq!(herald.next_wake_at, Some(500));
         assert_eq!(herald.mail.iter().map(|item| &item.id).collect::<Vec<_>>(), [&second, &first]);
     }

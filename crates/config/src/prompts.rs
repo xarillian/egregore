@@ -602,10 +602,6 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("why", "Why the agent needs an answer."),
     ("window_minutes", "The number of minutes before egregore stops the stalled agent."),
     (
-        "window_share",
-        "The part of the model's context window that the limit is. Empty if egregore does not know the window.",
-    ),
-    (
         "work",
         "The issue or pull request that the agent works on. It can name both, such as pull request #12 and issue #86.",
     ),

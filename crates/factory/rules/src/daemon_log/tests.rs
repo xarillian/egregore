@@ -278,7 +278,7 @@ fn a_hand_over_names_the_pull_request_the_agent_and_what_it_was_told() {
             "PR 7 told: terminal t7 (https://forge.example/c1, https://forge.example/c2) [app]",
             "#11 told: terminal t7 (https://forge.example/c1, https://forge.example/c2) [app]",
             "PR 7 told: archon herald (the conflict of pull request #7 with main) [app]",
-            "PR 7 agent: hibernated archon herald (its sandbox does not mount new.toml read-only) [app]",
+            "PR 7 agent: closed the terminal of archon herald (its sandbox does not mount new.toml read-only) [app]",
         ]
     );
 }

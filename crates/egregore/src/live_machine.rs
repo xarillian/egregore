@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use egregore_contracts::window::window_socket;
 use egregore_factory_rules::config::ProjectConfig;
@@ -21,6 +21,7 @@ use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Shares, limit_archon_sco
 use egregore_swarm_runtime::herdr::{AeonPlace, BoardSockets, HerdrAdapter};
 use egregore_swarm_runtime::sandbox::{Sandbox, SandboxHost, manifest_defaults_file};
 use egregore_swarm_runtime::strata::{StrataEntries, StrataLauncher, StrataServer, Tended, Tending};
+use tokio::sync::watch;
 
 use crate::credentials::{LocalCredentials, secret};
 use crate::held_secrets::HeldSecrets;
@@ -34,25 +35,30 @@ use crate::wiring::{
 
 /// A value several threads read while the daemon may replace it. A reader keeps the value it took.
 #[derive(Debug)]
-pub(crate) struct Live<T>(Arc<RwLock<Arc<T>>>);
+pub(crate) struct Live<T>(watch::Sender<Arc<T>>);
 
 impl<T> Clone for Live<T> {
     fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+        Self(self.0.clone())
     }
 }
 
 impl<T> Live<T> {
     pub(crate) fn new(value: T) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(value))))
+        Self(watch::Sender::new(Arc::new(value)))
     }
 
     pub(crate) fn current(&self) -> Arc<T> {
-        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&self.0.borrow())
     }
 
     pub(crate) fn replace(&self, value: T) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(value);
+        self.0.send_replace(Arc::new(value));
+    }
+
+    /// Returns a receiver that is told of every later [`Self::replace`].
+    pub(crate) fn changes(&self) -> watch::Receiver<Arc<T>> {
+        self.0.subscribe()
     }
 }
 

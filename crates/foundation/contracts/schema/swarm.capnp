@@ -235,13 +235,12 @@ struct ArchonWake {
 struct ArchonActivity {
   name @0 :Text;
   state @1 :Text;
-  hasSession @2 :Bool;
-  hasNextWakeAt @3 :Bool;
+  hasNextWakeAt @2 :Bool;
   # Seconds since the epoch.
-  nextWakeAt @4 :UInt64;
+  nextWakeAt @3 :UInt64;
   # Both lists have the newest first.
-  mail @5 :List(ArchonMail);
-  wakes @6 :List(ArchonWake);
+  mail @4 :List(ArchonMail);
+  wakes @5 :List(ArchonWake);
 }
 
 enum ArchonChangeKind {
@@ -282,20 +281,20 @@ interface ArchonControl {
   clearBriefing @2 (agent :Text, key :Text) -> ();
   setMute @3 (agent :Text, peerId :Text, muted :Bool, reason :Text) -> ();
   triggerWake @4 (agent :Text, reason :Text) -> ();
-  prepareAttach @5 (agent :Text) -> (sessionId :Text, harness :Text, model :Text);
-  completeAttach @6 (agent :Text) -> ();
-  scheduleAlarm @7 (agent :Text, fireAt :UInt64, reason :Text) -> (alarm :ArchonAlarmRecord);
-  cancelAlarm @8 (agent :Text, alarmId :Text) -> (cancelled :Bool);
-  listAlarms @9 (agent :Text) -> (alarms :List(ArchonAlarmRecord));
+  # Returns the address of the archon's Herdr terminal. Without one, the daemon starts it and resumes the last session.
+  openTerminal @5 (agent :Text) -> (address :Text);
+  scheduleAlarm @6 (agent :Text, fireAt :UInt64, reason :Text) -> (alarm :ArchonAlarmRecord);
+  cancelAlarm @7 (agent :Text, alarmId :Text) -> (cancelled :Bool);
+  listAlarms @8 (agent :Text) -> (alarms :List(ArchonAlarmRecord));
   # Only the operator can call the methods below. No grant of an agent allows them.
-  archonActivity @10 () -> (archons :List(ArchonActivity), changes :List(ArchonChange));
+  archonActivity @9 () -> (archons :List(ArchonActivity), changes :List(ArchonChange));
   # Wakes `agent` when the undo time ends. `changed` is false, and `id` is unset, while such a wake already waits.
-  wakeArchon @11 (agent :Text) -> (changed :Bool, id :UInt64);
+  wakeArchon @10 (agent :Text) -> (changed :Bool, id :UInt64);
   # Queues `text` for `agent`, which gets it when the undo time ends.
-  messageArchon @12 (agent :Text, text :Text) -> (id :UInt64);
+  messageArchon @11 (agent :Text, text :Text) -> (id :UInt64);
   # Dismisses an item at once. It fails when the item is not pending, such as while a turn reads it.
-  dismissMail @13 (agent :Text, itemId :Text) -> (id :UInt64);
-  undoArchonChange @14 (id :UInt64) -> ();
+  dismissMail @12 (agent :Text, itemId :Text) -> (id :UInt64);
+  undoArchonChange @13 (id :UInt64) -> ();
 }
 
 interface SwarmService {

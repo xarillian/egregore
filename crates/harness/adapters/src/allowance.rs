@@ -1,4 +1,4 @@
-//! Decodes how much of its allowance a harness says is used. Each decoder skips a limit that is absent, null, or
+//! Decodes how much of its allowance a harness says is used, and what a session cost. Each decoder skips a limit that is absent, null, or
 //! malformed, so that a harness release that changes one limit leaves the others.
 
 use egregore_contracts::time::parse_rfc3339_epoch_secs;
@@ -13,27 +13,21 @@ const CLAUDE_WINDOWS: [(&str, LimitWindow); 3] =
 /// response, and none at all when it runs on an API key.
 #[must_use]
 pub fn claude_status_line_limits(payload: &Value) -> Vec<AllowanceLimit> {
-    claude_limits(payload.get("rate_limits"), |limit| {
-        let used_percent = percent(limit.get("used_percentage")?.as_f64()?)?;
-        Some((used_percent, limit.get("resets_at").and_then(Value::as_u64)))
-    })
-}
-
-/// Returns the limits in the `rate_limit_info` of a `rate_limit_event` that `claude -p` streams. Its `unifiedWindows`
-/// is undocumented.
-pub(crate) fn claude_stream_limits(rate_limit_info: &Value) -> Vec<AllowanceLimit> {
-    claude_limits(rate_limit_info.get("unifiedWindows"), |limit| {
-        let used_percent = percent(limit.get("utilization")?.as_f64()? * 100.0)?;
-        Some((used_percent, limit.get("resetsAt").and_then(Value::as_u64)))
-    })
-}
-
-fn claude_limits(windows: Option<&Value>, read: impl Fn(&Value) -> Option<(u32, Option<u64>)>) -> Vec<AllowanceLimit> {
     let limit = |(name, window)| {
-        let (used_percent, resets_at) = read(windows?.get(name)?)?;
+        let limit = payload.get("rate_limits")?.get(name)?;
+        let used_percent = percent(limit.get("used_percentage")?.as_f64()?)?;
+        let resets_at = limit.get("resets_at").and_then(Value::as_u64);
         Some(AllowanceLimit { window, group: None, used_percent, resets_at })
     };
     CLAUDE_WINDOWS.into_iter().filter_map(limit).collect()
+}
+
+/// Returns what the session has cost since its process started, in millionths of a US dollar, from `payload`, the input of
+/// Claude Code's status line command.
+#[must_use]
+pub fn claude_status_line_cost(payload: &Value) -> Option<u64> {
+    let usd = payload.pointer("/cost/total_cost_usd")?.as_f64()?;
+    (usd >= 0.0).then(|| format!("{:.0}", usd.abs() * 1_000_000.0).parse().ok()).flatten()
 }
 
 /// Returns the limits in `reply`, what `agy usage --json` prints. Each group of models has limits of its own.
@@ -73,10 +67,23 @@ mod tests {
     use proptest::prelude::*;
     use serde_json::{Value, json};
 
-    use super::{antigravity_limits, claude_status_line_limits, claude_stream_limits};
+    use super::{antigravity_limits, claude_status_line_cost, claude_status_line_limits};
 
     fn limit(window: LimitWindow, used_percent: u32, resets_at: Option<u64>) -> AllowanceLimit {
         AllowanceLimit { window, group: None, used_percent, resets_at }
+    }
+
+    #[test]
+    fn the_status_line_gives_the_cost_of_the_session_in_millionths_of_a_dollar() {
+        // Setup
+        let costs = [json!(0.123_456_7), json!(0), json!(-1.0), json!("0.1")];
+
+        // Execute
+        let read = costs.map(|usd| claude_status_line_cost(&json!({"cost": {"total_cost_usd": usd}})));
+
+        // Assert
+        assert_eq!(read, [Some(123_457), Some(0), None, None]);
+        assert_eq!(claude_status_line_cost(&json!({})), None);
     }
 
     #[test]
@@ -100,26 +107,6 @@ mod tests {
             limit(LimitWindow::Week, 41, Some(1_798_563_600)),
             limit(LimitWindow::Spend, 130, Some(1_798_761_600)),
         ];
-        assert_eq!(limits, expected);
-    }
-
-    #[test]
-    fn a_captured_rate_limit_event_gives_the_limits_of_its_unified_windows() {
-        // Setup
-        let info = json!({
-            "status": "allowed", "resetsAt": 1_798_555_800, "rateLimitType": "five_hour", "overageStatus": "rejected",
-            "unifiedWindows": {
-                "five_hour": {"utilization": 0.28, "resetsAt": 1_798_555_800, "status": "allowed"},
-                "seven_day": {"utilization": 0.69, "resetsAt": 1_798_563_600, "status": "allowed"}
-            }
-        });
-
-        // Execute
-        let limits = claude_stream_limits(&info);
-
-        // Assert
-        let expected =
-            [limit(LimitWindow::FiveHour, 28, Some(1_798_555_800)), limit(LimitWindow::Week, 69, Some(1_798_563_600))];
         assert_eq!(limits, expected);
     }
 
@@ -219,9 +206,8 @@ mod tests {
 
     proptest! {
         #[test]
-        fn claude_decoders_read_every_limit_that_has_a_share(
+        fn the_claude_decoder_reads_every_limit_that_has_a_share(
             status_line in [limit_fields(), limit_fields(), limit_fields()],
-            stream in [limit_fields(), limit_fields()],
         ) {
             // Setup
             let shown = windows(
@@ -230,16 +216,12 @@ mod tests {
                 &("resets_at", json!(90)),
                 &status_line,
             );
-            let streamed =
-                windows(&["five_hour", "seven_day"], &("utilization", json!(0.5)), &("resetsAt", json!(90)), &stream);
 
             // Execute
             let shown = claude_status_line_limits(&json!({"rate_limits": shown}));
-            let streamed = claude_stream_limits(&json!({"unifiedWindows": streamed}));
 
             // Assert
             prop_assert_eq!(reset_times(&shown), readable(&status_line, 90));
-            prop_assert_eq!(reset_times(&streamed), readable(&stream, 90));
         }
 
         #[test]

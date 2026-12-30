@@ -1,7 +1,7 @@
 //! Durable wake batch history backed by `archon_wake_batches`.
 
 use egregore_contracts::{Error, Result};
-use egregore_swarm_core::{BatchOutcome, TriggerKind, WakeBatchRecord, WakeSource};
+use egregore_swarm_core::{BatchOutcome, TriggerKind, WakeBatchRecord, WakeSource, WakeStart};
 use rusqlite::{OptionalExtension as _, Row, params};
 
 use crate::{SwarmStore, db_err, next_prefixed_id, to_i64, to_u32, to_u64, write_transaction};
@@ -102,6 +102,23 @@ impl SwarmStore {
             .ok_or_else(|| Error::Database(format!("wake batch `{batch_id}` disappeared after update")))
     }
 
+    /// Records what the archon's terminal had counted when the wake of `batch_id` went to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn record_wake_start(&self, batch_id: &str, start: WakeStart) -> Result<()> {
+        let turns = to_i64(start.turns, "start_turns")?;
+        let cost = to_i64(start.cost_microusd, "start_cost_microusd")?;
+        self.conn
+            .execute(
+                "UPDATE archon_wake_batches SET start_turns = ?2, start_cost_microusd = ?3 WHERE batch_id = ?1",
+                params![batch_id, turns, cost],
+            )
+            .map_err(|err| db_err(&err))?;
+        Ok(())
+    }
+
     /// Reads one wake batch by ID.
     ///
     /// # Errors
@@ -113,7 +130,8 @@ impl SwarmStore {
             .query_row(
                 "SELECT batch_id, agent_name, trigger_kind, wake_source, fired_at, finished_at, outcome, attempt,
                         answered_count, dismissed_count, untouched_count,
-                        input_tokens, cache_read_tokens, output_tokens, cost_microusd, error_text
+                        input_tokens, cache_read_tokens, output_tokens, cost_microusd, error_text,
+                        start_turns, start_cost_microusd
                  FROM archon_wake_batches
                  WHERE batch_id = ?1",
                 params![batch_id],
@@ -136,7 +154,8 @@ impl SwarmStore {
             .prepare(
                 "SELECT batch_id, agent_name, trigger_kind, wake_source, fired_at, finished_at, outcome, attempt,
                         answered_count, dismissed_count, untouched_count,
-                        input_tokens, cache_read_tokens, output_tokens, cost_microusd, error_text
+                        input_tokens, cache_read_tokens, output_tokens, cost_microusd, error_text,
+                        start_turns, start_cost_microusd
                  FROM archon_wake_batches
                  WHERE agent_name = ?1
                  ORDER BY fired_at DESC, rowid DESC
@@ -208,8 +227,27 @@ impl SwarmStore {
     }
 }
 
-type RawBatchRow =
-    (String, String, String, String, i64, Option<i64>, String, i64, i64, i64, i64, i64, i64, i64, i64, Option<String>);
+type RawBatchRow = (
+    String,
+    String,
+    String,
+    String,
+    i64,
+    Option<i64>,
+    String,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+    RawWakeStart,
+);
+
+type RawWakeStart = (Option<i64>, Option<i64>);
 
 fn read_batch_row(r: &Row<'_>) -> rusqlite::Result<RawBatchRow> {
     Ok((
@@ -229,6 +267,7 @@ fn read_batch_row(r: &Row<'_>) -> rusqlite::Result<RawBatchRow> {
         r.get(13)?,
         r.get(14)?,
         r.get(15)?,
+        (r.get(16)?, r.get(17)?),
     ))
 }
 
@@ -250,5 +289,11 @@ fn decode_batch_row(row: RawBatchRow) -> Result<WakeBatchRecord> {
         output_tokens: to_u64(row.13, "output_tokens")?,
         cost_microusd: to_u64(row.14, "cost_microusd")?,
         error_text: row.15,
+        start: decode_wake_start(row.16)?,
     })
+}
+
+fn decode_wake_start((turns, cost_microusd): RawWakeStart) -> Result<Option<WakeStart>> {
+    let (Some(turns), Some(cost)) = (turns, cost_microusd) else { return Ok(None) };
+    Ok(Some(WakeStart { turns: to_u64(turns, "start_turns")?, cost_microusd: to_u64(cost, "start_cost_microusd")? }))
 }

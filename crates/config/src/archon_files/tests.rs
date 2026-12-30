@@ -75,7 +75,7 @@ fn names(config: &DaemonConfig) -> Vec<&str> {
 fn an_archon_file_loads_as_the_same_table_in_the_machine_config_does() {
     // Setup
     let keys = "harness = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\nnetwork = \"host\"\n\
-                prompt_file = \"/prompts/docs.md\"\nread_only_paths = [\"~/notes\"]\nidle_ttl_secs = 60\n\
+                prompt_file = \"/prompts/docs.md\"\nread_only_paths = [\"~/notes\"]\n\
                 context_limit = 200000\nswarm_grants = [\"observe\"]\nagent_wakes_per_day = 10\n";
     let table = format!(
         "{HARNESSES}[archons.docs]\n{keys}[archons.docs.schedule]\ndaily_hours = [9]\n\

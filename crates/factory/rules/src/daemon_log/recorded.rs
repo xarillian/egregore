@@ -461,7 +461,13 @@ impl DaemonEvent<'_> {
             }
             Self::ArchonSandboxReplaced { conflict, archon, paths } => {
                 let why = format!("its sandbox does not mount {} read-only", paths.join(", "));
-                pr(&conflict.repo, conflict.pr_number, "agent", format!("hibernated archon {archon}"), Some(why))
+                pr(
+                    &conflict.repo,
+                    conflict.pr_number,
+                    "agent",
+                    format!("closed the terminal of archon {archon}"),
+                    Some(why),
+                )
             }
             Self::CommentsMessaged { batch, terminal } => {
                 change(&batch.repo, batch_subject(batch), "told", agent_in(terminal), Some(comment_links(batch)))

@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode};
 
 use clap::Args;
 
+use egregore_contracts::ContextLimit;
 use egregore_factory_forge::github::GitHubAppTokenProvider;
 use egregore_factory_rules::app_permissions::AppGrant;
 use egregore_factory_rules::archon_checks::CheckedArchons;
@@ -254,7 +255,7 @@ fn list_agy_hooks() -> Result<HookListing> {
         repo_root: None,
         declared: RoleEnvironment::default(),
     };
-    let spec = to_environment_spec(&agent.to_environment_bundle(), Compaction::AtModelWindow);
+    let spec = to_environment_spec(&agent.to_environment_bundle(), Compaction::At(ContextLimit::Default.tokens()));
     let hooks = AntigravityHooks::prepare(&spec, &machine)?;
     Ok(agy_listing(&hooks).unwrap_or_else(|err| HookListing::NotLoaded(err.into_reason())))
 }
