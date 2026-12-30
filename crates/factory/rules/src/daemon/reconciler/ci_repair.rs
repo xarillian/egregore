@@ -3,18 +3,21 @@ use std::collections::BTreeSet;
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::failure_streak::repair_starts_at;
 use crate::daemon::implementing_agent::ImplementingAgent;
+use crate::daemon::lint_gate::maintainer_approved;
 use crate::daemon::repair_fingerprint::repair_fingerprint;
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
 use crate::daemon::work_state::{Condition, Repair, issue_of_pull_request};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::daemon::{CiRepairCandidate, FailedLints};
-use crate::ports::{CiFailure, CommitStatus, HeadCi, OpenPullRequest, RepoId};
+use crate::daemon::{CiRepairCandidate, FailedCheck, FailedLints, RepairCause};
+use crate::ports::{CiFailure, CommitStatus, HeadCi, OpenPullRequest, RepoId, StatusVerdict};
 use crate::triage::lints::{LINTS, is_lint_failure};
+use crate::triage::review_rules::is_sent_back;
 
 use super::Reconciler;
 
-/// Reconciles open pull requests whose head CI or lint failure has outlived the grace period.
+/// Reconciles open pull requests whose head CI or lint failure has outlived the grace period, and those that review
+/// triage sent back.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CiRepair;
 
@@ -69,19 +72,6 @@ impl Reconciler for CiRepair {
     }
 }
 
-/// The check on a pull request's head that CI repair hands to an agent.
-#[derive(Clone)]
-struct FailedCheck {
-    workflow_name: String,
-    run_url: String,
-    run_id: Option<u64>,
-    /// When the check failed on the current head.
-    at_epoch_secs: u64,
-    /// When the consecutive failures of the check began, on this head or an earlier one.
-    failing_since_epoch_secs: u64,
-    lints: Option<FailedLints>,
-}
-
 /// CI repair that waits out the project's repair delay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitingRepair {
@@ -132,51 +122,72 @@ fn delayed_checks<'a>(
 ) -> Vec<(&'a OpenPullRequest, FailedCheck, u64)> {
     let busy = world.busy_branches();
     let delayed = |pr: &'a OpenPullRequest| {
-        let failed = failed_check(world, project, pr)?.ok()?;
-        match repair_of(world, project, pr, Ok(failed.clone()), &busy) {
-            Err(Condition::CiRepairDelay { starts_at }) => Some((pr, failed, starts_at)),
-            Ok(_) | Err(_) => None,
+        let cause = repair_cause(world, project, pr)?.ok()?;
+        match (repair_of(world, project, pr, Ok(cause.clone()), &busy), cause) {
+            (Err(Condition::CiRepairDelay { starts_at }), RepairCause::Check(failed)) => Some((pr, failed, starts_at)),
+            (Ok(_) | Err(_), RepairCause::Check(_) | RepairCause::SentBack(_)) => None,
         }
     };
     project.open_prs.as_ref().into_iter().flatten().filter_map(delayed).collect()
 }
 
-/// Returns the repair `pr`'s failed lints or failed CI is due, or what holds it. `None` when neither has a failure on
-/// its head that a repair takes.
+/// Returns the repair that `pr`'s failed lints, failed CI, or sent-back change is due, or what holds it. `None` when its
+/// head has none that a repair takes.
 ///
 /// A repair is due once the check kept failing for the project's repair delay with no newer run, no agent works on the
-/// branch, and the head has attempts left, which failed lints and failed CI share.
+/// branch, and the head has attempts left, which failed lints and failed CI share. A change that review triage sent back
+/// waits for no delay, goes to an agent once per head, and counts its attempts over every head of the pull request.
 pub(crate) fn ci_repair(
     world: &WorldView<'_>,
     project: &ProjectWorld,
     pr: &OpenPullRequest,
     busy: &BTreeSet<(RepoId, String)>,
 ) -> Option<Result<CiRepairCandidate, Condition>> {
-    let failed = failed_check(world, project, pr)?;
-    Some(repair_of(world, project, pr, failed, busy))
+    let cause = repair_cause(world, project, pr)?;
+    Some(repair_of(world, project, pr, cause, busy))
 }
 
-/// Returns whether `pr`'s head has failed lints or failed CI that a repair takes, now or once a newer run ends.
-pub(crate) fn has_failed_check(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
-    failed_check(world, project, pr).is_some()
+/// Returns whether `pr`'s head has failed lints, failed CI, or a sent-back change that a repair takes, now or once a
+/// newer run ends.
+pub(crate) fn has_repair_cause(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> bool {
+    repair_cause(world, project, pr).is_some()
 }
 
-/// Returns the check to repair on `pr`'s head, failed lints before failed CI, or what keeps a failed one from repair.
+/// Returns why an agent has to change `pr`'s head, failed lints before failed CI before a sent-back change, or what keeps
+/// a failed check from repair.
 ///
 /// Failed lints are left to the maintainer on a head that awaits reapproval, since an earlier approval cleared them. A
 /// GitLab pipeline that the lints keep from passing is left alone.
-fn failed_check(
+fn repair_cause(
     world: &WorldView<'_>,
     project: &ProjectWorld,
     pr: &OpenPullRequest,
-) -> Option<Result<FailedCheck, Condition>> {
+) -> Option<Result<RepairCause, Condition>> {
     match project.uncleared_lints(pr) {
         Some(status) if is_lint_failure(&status.verdict) && !world.awaits_reapproval(&project.repo, pr) => {
-            Some(Ok(failed_lints(project, pr, status)))
+            Some(Ok(RepairCause::Check(failed_lints(project, pr, status))))
         }
         Some(_) | None if project.lints_hold_pipeline(pr) => None,
-        Some(_) | None => failed_run(project, pr),
+        Some(_) | None => failed_run(project, pr)
+            .map(|failed| failed.map(RepairCause::Check))
+            .or_else(|| sent_back(world, project, pr).map(|verdict| Ok(RepairCause::SentBack(verdict.clone())))),
     }
+}
+
+/// Returns the verdict of review triage that sends `pr`'s head back to its agent. A head whose CI has yet to pass, that
+/// the maintainer approved, or that awaits their fresh approval goes to no agent.
+pub(crate) fn sent_back<'a>(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &'a OpenPullRequest,
+) -> Option<&'a StatusVerdict> {
+    let verdict = pr.review_triage.as_ref()?;
+    let returned = pr.ci == HeadCi::Passed
+        && is_sent_back(verdict)
+        && verdict.is_trusted_triage_status(project.forge, &project.maintainer)
+        && !maintainer_approved(pr, project.forge, &project.maintainer)
+        && !world.awaits_reapproval(&project.repo, pr);
+    returned.then_some(verdict)
 }
 
 fn failed_lints(project: &ProjectWorld, pr: &OpenPullRequest, status: &CommitStatus) -> FailedCheck {
@@ -185,7 +196,7 @@ fn failed_lints(project: &ProjectWorld, pr: &OpenPullRequest, status: &CommitSta
         workflow_name: LINTS.to_owned(),
         run_url: status.target_url.clone(),
         run_id: None,
-        at_epoch_secs: status.created_at_epoch_secs,
+        failed_at_epoch_secs: status.created_at_epoch_secs,
         failing_since_epoch_secs: status.created_at_epoch_secs,
         lints: Some(FailedLints { description: status.verdict.description.clone(), report }),
     }
@@ -203,7 +214,7 @@ fn failed_run(project: &ProjectWorld, pr: &OpenPullRequest) -> Option<Result<Fai
         workflow_name: failure.workflow_name.clone(),
         run_url: failure.run_url.clone(),
         run_id: failure.run_id,
-        at_epoch_secs: failure.failed_at_epoch_secs,
+        failed_at_epoch_secs: failure.failed_at_epoch_secs,
         failing_since_epoch_secs: failing_since.unwrap_or(failure.failed_at_epoch_secs),
         lints: None,
     }))
@@ -213,37 +224,75 @@ fn repair_of(
     world: &WorldView<'_>,
     project: &ProjectWorld,
     pr: &OpenPullRequest,
-    failed: Result<FailedCheck, Condition>,
+    cause: Result<RepairCause, Condition>,
     busy: &BTreeSet<(RepoId, String)>,
 ) -> Result<CiRepairCandidate, Condition> {
     let fingerprint = repair_fingerprint(world, project, pr)?;
-    let failed = failed?;
-    let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-    let starts_at = repair_starts_at(&project.ci, failed.failing_since_epoch_secs);
+    let cause = cause?;
     if busy.contains(&(project.repo.clone(), pr.head_ref.clone())) {
-        return Err(Condition::FixingCi);
+        return Err(cause.working());
     }
-    if attempts >= project.ci.max_repair_attempts {
-        return Err(Condition::RepairAttemptsUsedUp { repair: Repair::Ci, attempts: u64::from(attempts) });
-    }
-    if world.snapshot.now_epoch_secs < starts_at {
-        return Err(Condition::CiRepairDelay { starts_at });
-    }
+    let attempts = match &cause {
+        RepairCause::Check(failed) => check_attempts(world, project, pr, failed)?,
+        RepairCause::SentBack(verdict) => send_back_attempts(world, project, pr, verdict)?,
+    };
     Ok(CiRepairCandidate {
         repo: project.repo.clone(),
         pr_number: pr.number,
         title: pr.title.clone(),
         head_sha: pr.head_sha.clone(),
         head_ref: pr.head_ref.clone(),
-        workflow_name: failed.workflow_name,
-        run_url: failed.run_url,
-        run_id: failed.run_id,
-        failed_at_epoch_secs: failed.at_epoch_secs,
         attempt: attempts.saturating_add(1),
         fingerprint,
         issue: issue_of_pull_request(world, project, pr),
-        lints: failed.lints,
+        cause,
     })
+}
+
+/// Returns the repairs of failed lints and failed CI already spent on `pr`'s head.
+///
+/// # Errors
+///
+/// Returns the wait of a head with no attempt left, or whose repair delay goes on.
+fn check_attempts(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+    failed: &FailedCheck,
+) -> Result<u32, Condition> {
+    let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
+    if attempts >= project.ci.max_repair_attempts {
+        return Err(Condition::RepairAttemptsUsedUp { repair: Repair::Ci, attempts: u64::from(attempts) });
+    }
+    let starts_at = repair_starts_at(&project.ci, failed.failing_since_epoch_secs);
+    if world.snapshot.now_epoch_secs < starts_at {
+        return Err(Condition::CiRepairDelay { starts_at });
+    }
+    Ok(attempts)
+}
+
+/// Returns how many heads of `pr` an agent already took back. Every push has a new head, so only a count over all of them
+/// ends the exchange between review triage and the agent.
+///
+/// # Errors
+///
+/// Returns the operator's wait on a head that an agent took back and left as it is, or on a pull request with no attempt
+/// left.
+fn send_back_attempts(
+    world: &WorldView<'_>,
+    project: &ProjectWorld,
+    pr: &OpenPullRequest,
+    verdict: &StatusVerdict,
+) -> Result<u32, Condition> {
+    let sent_back = world.sent_back_heads(&project.repo, pr.number);
+    if sent_back.is_some_and(|heads| heads.contains(&pr.head_sha)) {
+        return Err(Condition::HeldByReviewTriage { reason: verdict.description.clone() });
+    }
+    let attempts = sent_back.map_or(0, |heads| u32::try_from(heads.len()).unwrap_or(u32::MAX));
+    if attempts >= project.ci.max_repair_attempts {
+        return Err(Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, attempts: u64::from(attempts) });
+    }
+    Ok(attempts)
 }
 
 /// Returns the pull requests in `project`'s filter whose head is due a repair. A repair of failed lints waits a
@@ -258,7 +307,8 @@ fn due_repairs(
     };
     let report_read = |candidate: &CiRepairCandidate| {
         let reports = project.lint_reports.as_ref();
-        candidate.lints.is_none() || reports.is_some_and(|reports| reports.contains_key(&candidate.pr_number))
+        !matches!(&candidate.cause, RepairCause::Check(failed) if failed.lints.is_some())
+            || reports.is_some_and(|reports| reports.contains_key(&candidate.pr_number))
     };
     open_prs.iter().filter_map(|pr| ci_repair(world, project, pr, busy)?.ok()).filter(report_read).collect()
 }

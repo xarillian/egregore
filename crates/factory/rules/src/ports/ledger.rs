@@ -336,6 +336,15 @@ pub trait LedgerStore: StateStore {
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn applied_effects(&self, kind: EffectKind, subject: &str) -> Result<Vec<AppliedEffect>>;
 
+    /// Returns the applied effect that `key` names, or `None` when the ledger has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure.
+    fn applied_effect(&self, key: &EffectKey) -> Result<Option<AppliedEffect>> {
+        Ok(self.applied_effects(key.kind, &key.subject)?.into_iter().find(|effect| effect.event == key.event))
+    }
+
     /// Counts the applied effects of `kind` on `subject` across every event.
     ///
     /// # Errors

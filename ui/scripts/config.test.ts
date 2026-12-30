@@ -109,7 +109,7 @@ test("a command keeps the words that quotes hold together", () => {
 
 test("each issue is counted at one step, by the first rule that matches", () => {
   const work = [
-    issue("queued"), issue("queued", [{ name: "not_ready", waits_on: "operator" }]), issue("spec"), issue("spec_review"), issue("implementation"),
+    issue("queued"), issue("queued", [{ name: "not_ready", waits_on: "operator" }]), issue("queued", [{ name: "start_with_operator", waits_on: "operator" }]), issue("spec"), issue("spec_review"), issue("implementation"),
     issue("pull_request", [{ name: "fixing_ci", waits_on: "agent" }]), issue("pull_request", [{ name: "ci_repair_delay" }]),
     issue("pull_request", [{ name: "resolving_conflict", waits_on: "agent" }]), issue("pull_request", [{ name: "answering_review", waits_on: "agent" }]),
     issue("pull_request", [{ name: "held_by_review_triage", waits_on: "operator" }]), issue("pull_request", [{ name: "review_triage" }]),
@@ -118,7 +118,7 @@ test("each issue is counted at one step, by the first rule that matches", () => 
   ];
 
   expect(counts(work, APP)).toEqual({
-    queue: 1, backlog: 1, spec: 1, specreview: 1, build: 1, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 2, merged: 1,
+    queue: 1, backlog: 1, issues: 1, spec: 1, specreview: 1, build: 1, cirepair: 2, conflict: 1, fix: 1, yours: 1, review: 1, merge: 1, ci: 2, merged: 1,
   });
 });
 
@@ -340,12 +340,20 @@ test("no context limit is above a million tokens, and Claude Code takes none und
   expect(limits.claude.least).toBe(100000);
 });
 
-test("a rule takes the threshold of its step until its file has one, and a lint can send a change to the operator", () => {
-  const v = values({ "review.min_probability": file(0.7) });
+test("a rule takes the thresholds of its own step until its file has some, with the results of that step", () => {
+  const list = (at_least: number, below: string) => [{ at_least, result: "pass" }, { at_least: 0, result: below }];
+  const v = values({ "triage.thresholds": file(list(0.7, "ask")), "review.thresholds": file(list(0.9, "fix")), "lint.thresholds": file(list(0.6, "warn")) });
   const row = (kind: string) => ruleRows(v, APP, { kind }).find(row => row.name === "Confidence");
+  const results = (kind: string) => row(kind).of.map(([result]) => result);
 
-  expect(row("issues").def).toBe(0.7);
-  expect(row("lints").of.map(([result]) => result)).toContain("hold");
+  expect(["issues", "review", "lints"].map(kind => row(kind).def)).toEqual([list(0.7, "ask"), list(0.9, "fix"), list(0.6, "warn")]);
+  expect(["issues", "review", "lints"].map(results)).toEqual([["pass", "ask", "fail"], ["pass", "fix", "hold"], ["pass", "warn", "fail", "hold"]]);
+});
+
+test("issue triage and review triage each edit their own thresholds", () => {
+  const key = (id: string) => dotted(pageRows(APP, id).find(row => row.name === "Confidence").key);
+
+  expect(["issues", "review", "lints"].map(key)).toEqual(["triage.thresholds", "review.thresholds", "lint.thresholds"]);
 });
 
 type Schema = Record<string, any>;
@@ -426,7 +434,7 @@ const ELSEWHERE: [RegExp, string][] = [
   [/^agents\.<name>\.commands$/, "the table of the Commands page"],
   [/^agents\.<name>\.mcp_servers\./, "New server, and only the name of a server is ever shown"],
   [/^tracker\.states\./, "the rows of the other spelling, `tracker.ready_state` and its like"],
-  [/^lint\.thresholds\[\]\./, "the row of `lint.thresholds`"],
+  [/^(triage|review|lint)\.thresholds\[\]\./, "the row of the list, such as `lint.thresholds`"],
   [/^\$schema$/, "editors"],
 ];
 
