@@ -8,7 +8,7 @@ use egregore_factory_rules::config::LintResult;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, Mention, OpenIssueQuestion,
-    OpenRequest, SpecOnBoard,
+    OpenRequest, SpecOnBoard, StallAnswer, StallQuestion,
 };
 use egregore_factory_rules::triage::lints::{LintVerdict, lint_report};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
@@ -99,7 +99,13 @@ impl BoardStore for HoldBoard {
         Ok(IssueAnswer::Withdrawn)
     }
 
-    fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+    fn ask_about_stall(&self, _: &StallQuestion, _: u64) -> Result<String> {
+        Ok("thr-2".to_owned())
+    }
+    fn stall_answer(&self, _: &str) -> Result<StallAnswer> {
+        Ok(StallAnswer::Unanswered)
+    }
+    fn withdraw_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 

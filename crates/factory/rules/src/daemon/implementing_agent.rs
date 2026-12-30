@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::ports::{ArchonWorktree, Checkout, TerminalInfo};
+use crate::ports::{ArchonWorktree, Checkout, StalledRun, TerminalInfo};
 
 /// Whether an agent carries a fingerprint, and whether it can take a message now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,7 +17,10 @@ pub enum ImplementingAgent<'a> {
     Archon(&'a ArchonWorktree),
     /// The archon that owns the branch left the machine config, or may no longer change the project.
     BarredArchon(&'a ArchonWorktree),
-    /// No live agent.
+    /// The daemon stopped the agent for a stall, and the work waits for the resumed session, a new agent, or the
+    /// operator. No other agent takes it until then.
+    Stalled(&'a StalledRun),
+    /// No live agent, and no open stall.
     Absent,
 }
 

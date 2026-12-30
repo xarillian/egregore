@@ -39,7 +39,10 @@ impl Reconciler for CiRepair {
                 ImplementingAgent::Ready(terminal) => ready_messages.push((project, candidate, terminal)),
                 ImplementingAgent::Absent => cold_launches.push(candidate),
                 ImplementingAgent::Archon(owned) => mail.push((project, candidate, owned)),
-                ImplementingAgent::Errored(_) | ImplementingAgent::BarredArchon(_) | ImplementingAgent::Busy => {}
+                ImplementingAgent::Errored(_)
+                | ImplementingAgent::BarredArchon(_)
+                | ImplementingAgent::Stalled(_)
+                | ImplementingAgent::Busy => {}
             }
         }
 

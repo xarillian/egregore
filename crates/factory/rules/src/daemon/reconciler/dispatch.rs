@@ -167,8 +167,8 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
 ///
 /// # Errors
 ///
-/// Returns why the issue waits: a live or errored agent already carries its fingerprint, or its worktree carries
-/// other work's.
+/// Returns why the issue waits: a live or errored agent already carries its fingerprint, an open stall holds it, or its
+/// worktree carries other work's.
 fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fingerprint, Condition> {
     let branch = issue.branch();
     let worktree = world
@@ -185,5 +185,5 @@ fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fi
         (None, _, Some(carried)) => carried.clone(),
         (None, _, None) => Fingerprint::mint(&issue.repo, &issue.issue_id, &issue.title),
     };
-    Condition::fingerprint_carried(world, world.live_agents_with(&fingerprint)).map_or(Ok(fingerprint), Err)
+    Condition::fingerprint_held(world, &fingerprint, world.live_agents_with(&fingerprint)).map_or(Ok(fingerprint), Err)
 }
