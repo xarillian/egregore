@@ -416,10 +416,6 @@ export class Values {
     });
   }
 
-  isNewArchon(archon) {
-    return this.newArchons().some(({ path }) => path === archon.path);
-  }
-
   // Whether a change writes an archon: its settings, its prompt, or what the machine config says about it.
   owns(archon, change) {
     if (change.path === archon.prompt.path || (!archon.key.length && change.path === archon.path)) return true;

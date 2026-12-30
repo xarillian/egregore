@@ -38,7 +38,7 @@ const clock = at => {
 };
 
 // What an archon does now. `polling` is the state of the daemon, or null when none runs.
-export function status(v, archon, read, polling, now = Date.now()) {
+export function status(archon, read, polling, now = Date.now()) {
   if (archon.isNew) return "Not saved";
   const seen = found(read, archon);
   if (isWorking(seen)) return "Working";

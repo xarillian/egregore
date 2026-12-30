@@ -3,7 +3,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { archons } from "egregore";
 import { icon, mark } from "./controls.js";
-import { partsOf } from "./rows.js";
+import { partsOf, projects } from "./rows.js";
 import { about, found, isAwake, refusedName } from "./states.js";
 
 export const LIST_WIDTH = 250;
@@ -41,7 +41,7 @@ export class List {
 
   form() {
     const { t, v, controls } = this.page;
-    const places = [[null, "Global"], ...v.places().filter(({ project }) => project !== null).map(({ project }) => [project, v.shortName(project)])];
+    const places = [[null, "Global"], ...projects(v)];
     const { project, text, error } = this.adding;
     return v_flex().w_full().px(14).pb(12).gap(6)
       .child(controls.text("archon-name", { value: text, placeholder: "Name", adds: true, commit: () => this.add() }, el => el.w_full()))

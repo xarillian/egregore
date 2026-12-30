@@ -1,7 +1,7 @@
 // What the pages that edit config files have in common: the draft with its bar, the text boxes, and the keyboard.
 import { View } from "gpui-kit";
 import { v_flex, ScrollHandle } from "gpui-base";
-import { nextCommand, theme } from "herdr";
+import { nextCommand, shared, theme } from "herdr";
 import { configPlaces, configRevision } from "egregore";
 import { Controls, readFont } from "./controls.js";
 import { Fields } from "./fields.js";
@@ -87,6 +87,14 @@ export class SettingsPage extends View {
     readFont();
     this.readPlaces();
     this.fields.begin();
+  }
+
+  // What another part of the window asked the page to open, once for each time it asks, or null.
+  takeOpen(key) {
+    const open = shared(key);
+    if (!open || !this.v.live.length || String(open.at) === localStorage.getItem("opened")) return null;
+    localStorage.setItem("opened", String(open.at));
+    return open;
   }
 
   // The element that holds the whole page.
