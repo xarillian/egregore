@@ -1,6 +1,8 @@
 //! Stand-ins for programs that a test must not run for real: `gh`, so the test machine's own login stays out of a test,
 //! and `systemctl` and `systemd-run`, so that no test touches its systemd user session.
 
+pub(crate) mod factory;
+
 use std::env;
 use std::ffi::OsString;
 use std::io;

@@ -81,6 +81,7 @@ fn a_reported_snag_is_recorded_as_under_specified() {
         model: "claude-sonnet".into(),
         summary: "node is missing from PATH in daemon-launched shells".into(),
         hypothesis: None,
+        reporter: None,
     };
 
     // Execute
