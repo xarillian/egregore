@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use proptest::prelude::*;
 
-use super::project_archon_name;
+use super::{project_archon_name, require_settled_paths};
 use crate::error::Result;
 use crate::machine::DaemonConfig;
 use crate::persistent::{ArchonConfig, SwarmCapabilityConfig};
@@ -144,6 +144,37 @@ fn a_link_in_place_of_an_archon_file_or_its_folder_is_refused() {
     // Assert
     assert!(refusals[0].contains(&linked_file.docs().display().to_string()), "{}", refusals[0]);
     assert!(refusals[1].contains(&folder.display().to_string()), "{}", refusals[1]);
+}
+
+#[test]
+fn a_settled_path_that_became_a_link_or_is_gone_is_refused_before_a_start() {
+    // Setup
+    let machine = Machine::new();
+    let (notes, prompt) = (machine.checkout().join("notes"), machine.docs().with_file_name("docs.md"));
+    machine.write(&notes.join("a.md"), "");
+    machine.write(&prompt, "");
+    let outside = machine.0.join("outside");
+    machine.write(&outside.join("key"), "");
+    let archon = machine.archon("read_only_paths = [\"notes\"]\nprompt_file = \"docs.md\"\n").expect("archon");
+
+    // Execute
+    let settled = require_settled_paths(&archon);
+    fs::remove_file(&prompt).expect("remove");
+    let gone = require_settled_paths(&archon);
+    symlink(outside.join("key"), &prompt).expect("link");
+    let linked_prompt = require_settled_paths(&archon);
+    fs::remove_file(&prompt).expect("remove");
+    machine.write(&prompt, "");
+    fs::remove_dir_all(&notes).expect("remove");
+    symlink(&outside, &notes).expect("link");
+    let linked_folder = require_settled_paths(&archon);
+
+    // Assert
+    assert!(settled.is_ok(), "{settled:?}");
+    for (refused, path) in [(gone, &prompt), (linked_prompt, &prompt), (linked_folder, &notes)] {
+        let refusal = refused.expect_err("moved").to_string();
+        assert!(refusal.contains(&path.display().to_string()), "{refusal}");
+    }
 }
 
 #[test]

@@ -406,7 +406,7 @@ fn guardrails_must_cover_archons_once_a_repository_has_them() {
 
     // Assert
     assert_eq!(uncovered.status, CheckStatus::Fail);
-    assert_eq!(uncovered.detail, "guardrails do not cover: .agents/archons/archon.toml");
+    assert_eq!(uncovered.detail, "guardrails do not cover: .agents/archons/archon.toml, .agents/archons/archon.md");
     assert_eq!(covered.status, CheckStatus::Pass);
     assert_eq!(unneeded.expect("coverage").status, CheckStatus::Pass);
 }

@@ -8,6 +8,7 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::persistent::ArchonConfig;
 use egregore_factory_rules::ports::ArchonWorktree;
+use egregore_factory_rules::project_archons::require_settled_paths;
 use egregore_swarm_daemon::spec_from_config;
 use egregore_swarm_runtime::agent_slice::{Agent, Shares};
 use egregore_swarm_runtime::git::main_checkout_root;
@@ -32,6 +33,7 @@ pub(crate) fn archon_launch(
     host: &SandboxHost,
     worktrees: &[ArchonWorktree],
 ) -> Result<ArchonLaunch> {
+    require_settled_paths(archon)?;
     let host = host.with_machine_config(config);
     let name = &archon.name;
     let mut scope = host.agent_scope(Agent::Archon(name), Shares::of_archon(archon))?;

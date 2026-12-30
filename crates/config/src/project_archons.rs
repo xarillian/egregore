@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use egregore_contracts::ids::RepoId;
+use egregore_contracts::xdg::agent_socket_path;
 
 use crate::archon_files::{archon_paths, archon_stem, read_file};
 use crate::error::{Error, Result};
@@ -14,6 +15,9 @@ use crate::persistent::{
     ArchonConfig, ArchonSource, MAX_PROJECT_ARCHON_NAME, is_archon_name_character, is_host_path,
     validate_custom_archon_name,
 };
+
+/// Longest path that Linux binds a Unix socket to.
+const MAX_SOCKET_PATH: usize = 107;
 
 /// The folder of a project's archon files, from the root of its checkout.
 pub const PROJECT_ARCHONS_DIR: &str = ".agents/archons";
@@ -137,7 +141,43 @@ pub(crate) fn settle_project_archon(archon: &ArchonConfig, project: &ProjectEntr
         watch.repos = vec![project.repo.clone()];
     }
     settled.validate()?;
+    require_bindable_socket(&settled)?;
     Ok(settled)
+}
+
+/// Refuses a name that is too long for the runtime directory of this machine, whose path contains the user id or the
+/// home directory.
+fn require_bindable_socket(archon: &ArchonConfig) -> Result<()> {
+    let socket = agent_socket_path(&archon.name)?;
+    let excess = socket.as_os_str().len().saturating_sub(MAX_SOCKET_PATH);
+    if excess == 0 {
+        return Ok(());
+    }
+    Err(archon.refusal(
+        "",
+        &format!(
+            "has a name that makes its socket {} longer than {MAX_SOCKET_PATH} bytes. Shorten the file's name by \
+             {excess} characters",
+            socket.display()
+        ),
+    ))
+}
+
+/// Refuses to start an archon of a project when one of its settled paths now leads elsewhere, as after a commit put a
+/// link in its place. An archon can wake before the next reload settles its paths again.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] naming the first path that is gone or leads elsewhere.
+pub fn require_settled_paths(archon: &ArchonConfig) -> Result<()> {
+    if !matches!(archon.source, ArchonSource::ProjectFile { .. }) {
+        return Ok(());
+    }
+    let mut paths = archon.read_only_paths.iter().chain(&archon.prompt_file);
+    match paths.find(|path| !fs::canonicalize(path).is_ok_and(|target| target == **path)) {
+        None => Ok(()),
+        Some(moved) => Err(archon.refusal("", &format!("names {}, which is gone or is now a link", moved.display()))),
+    }
 }
 
 /// What an archon file asks for, beside what its project and the machine config allow.

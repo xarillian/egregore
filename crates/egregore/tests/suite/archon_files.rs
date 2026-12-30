@@ -81,3 +81,42 @@ fn attach_refuses_an_archon_that_no_config_defines_and_still_reaches_for_the_aeo
     }
     Ok(())
 }
+
+#[test]
+fn a_broken_file_of_one_archon_does_not_stop_an_attach_to_another() -> io::Result<()> {
+    // Setup
+    let home = ArchonHome::new()?;
+    home.write("app/.agents/archons/docs.toml", "effort = \"low\"\n")?;
+    home.write("app/.agents/archons/broken.toml", "moddel = \"opus\"\n")?;
+
+    // Execute
+    let attached = ["acme__app__docs", "acme__app__broken"].map(|archon| home.egregore(&["archon", "attach", archon]));
+
+    // Assert
+    let [docs, broken] =
+        attached.map(|output| output.map(|output| String::from_utf8_lossy(&output.stderr).into_owned()));
+    let (docs, broken) = (docs?, broken?);
+    assert!(docs.contains("broken.toml") && docs.trim().ends_with("No daemon is running."), "{docs}");
+    assert!(broken.contains("broken.toml") && broken.contains("no config defines an archon"), "{broken}");
+    Ok(())
+}
+
+#[test]
+fn an_archon_whose_socket_path_is_too_long_for_the_machine_is_refused() -> io::Result<()> {
+    // Setup
+    let home = ArchonHome::new()?;
+    home.write("app/.agents/archons/docs.toml", "effort = \"low\"\n")?;
+    let runtime_dir = home.0.join("r".repeat(80));
+
+    // Execute
+    let shown = isolated::egregore(&home.0)
+        .args(["config", "show", "project"])
+        .env("XDG_RUNTIME_DIR", &runtime_dir)
+        .current_dir(&home.0)
+        .output()?;
+
+    // Assert
+    let said = String::from_utf8_lossy(&shown.stdout);
+    assert!(said.contains("docs.toml") && said.contains("longer than 107 bytes"), "{said}");
+    Ok(())
+}

@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -203,6 +204,45 @@ fn only_toml_files_right_in_the_folder_are_archons_in_the_order_of_their_names()
 
     // Assert
     assert_eq!(names(&config), ["zed", "docs", "scribe"]);
+}
+
+#[test]
+fn a_hidden_file_such_as_the_lock_of_an_editor_is_no_archon() {
+    // Setup
+    let machine = Machine::with("");
+    machine.write("docs.toml", "");
+    machine.write("._docs.toml", "not toml");
+    symlink("nowhere", machine.file(".#docs.toml")).expect("dangling lock");
+
+    // Execute
+    let config = machine.load().expect("config");
+
+    // Assert
+    assert_eq!(names(&config), ["docs"]);
+}
+
+#[test]
+fn a_broken_archon_file_refuses_an_edit_of_the_machine_config_and_not_of_a_manifest() {
+    // Setup
+    let machine = Machine::with("");
+    let manifest = machine.0.join("app/.agents/egregore.toml");
+    fs::create_dir_all(manifest.parent().expect("parent")).expect("directory");
+    fs::write(&manifest, "default_branch = \"main\"\n").expect("manifest");
+    let text = format!("poll_interval_secs = 60\n[projects.\"acme/app\"]\npath = {:?}\n", machine.0.join("app"));
+    fs::write(machine.config(), text).expect("config");
+    machine.write("docs.toml", "moddel = \"opus\"\n");
+    let files = MachineFiles { config: machine.config(), home: machine.0.join("home") };
+    let edit = |path: PathBuf, key: &str, value| {
+        let change = Change::Value { path, key: vec![Step::Key(key.to_owned())], value: Some(value) };
+        plan(&files, &[change]).expect("plan").refusals.len()
+    };
+
+    // Execute
+    let of_manifest = edit(manifest, "default_branch", json!("trunk"));
+    let of_machine = edit(machine.config(), "poll_interval_secs", json!(90));
+
+    // Assert
+    assert_eq!((of_manifest, of_machine), (0, 1));
 }
 
 #[test]

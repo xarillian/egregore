@@ -121,10 +121,17 @@ fn sync_schedule_cursor(store: &SwarmStore, spec: &ArchonSpec, now_secs: u64, tz
     // the time zone changed.
     let anchor = cursor.last_fired_at.unwrap_or(cursor.launched_at);
     let next_due_at = schedule.next_due_at(anchor, anchor, tz);
-    if is_new || cursor.next_due_at != next_due_at {
-        store.upsert_schedule(&AgentScheduleState { next_due_at, ..cursor })?;
+    if !is_new && cursor.next_due_at == next_due_at {
+        return Ok(());
     }
-    Ok(())
+    // An hour that passed before the edit must not wake the archon, so start the edited schedule now.
+    let edited = if next_due_at.is_some_and(|due| due <= now_secs) {
+        let next_due_at = schedule.next_due_at(now_secs, now_secs, tz);
+        AgentScheduleState { launched_at: now_secs, last_fired_at: None, next_due_at, ..cursor }
+    } else {
+        AgentScheduleState { next_due_at, ..cursor }
+    };
+    store.upsert_schedule(&edited)
 }
 
 fn retire_unconfigured_archons(store: &SwarmStore, config: &DaemonConfig, now_secs: u64) -> Result<()> {
@@ -852,6 +859,27 @@ mod tests {
             [started, unedited, edited, removed],
             [Some(Some(4_600)), Some(Some(4_600)), Some(Some(8_200)), None]
         );
+    }
+
+    #[test]
+    fn a_schedule_edited_to_an_hour_that_already_passed_waits_for_that_hour_of_the_next_day() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let hour = |hour: u64| hour * 3_600;
+        let next_wake = |daily_hour: u64, now: u64| {
+            let text = format!("[archons.herald]\nschedule = {{ daily_hours = [{daily_hour}] }}\n");
+            let config = DaemonConfig::parse(&text).expect("cfg");
+            drop(sync_archon_registry(&store, &config, now, &TimeZone::UTC).expect("sync"));
+            store.get_schedule("herald").expect("schedule").and_then(|cursor| cursor.next_due_at)
+        };
+
+        // Execute
+        let started = next_wake(20, hour(8));
+        let edited = next_wake(9, hour(15));
+        let unedited = next_wake(9, hour(16));
+
+        // Assert
+        assert_eq!([started, edited, unedited], [Some(hour(20)), Some(hour(24 + 9)), Some(hour(24 + 9))]);
     }
 
     impl WakeTurnExecutor for ScriptedExecutor<'_> {
