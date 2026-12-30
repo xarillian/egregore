@@ -77,6 +77,8 @@ pub struct Letter {
 pub struct Mention {
     /// The news of the reply.
     pub letter: Letter,
+    /// The id of the reply on the board.
+    pub message: String,
     /// The names after an `@`, such as `aeon` or `issue-528`.
     pub names: BTreeSet<String>,
     /// The board that holds the thread.
@@ -128,6 +130,27 @@ impl OpenIssueQuestion {
     }
 }
 
+/// Spec on the board that the operator has not ruled on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecOnBoard {
+    /// The board thread, such as `thr-7`.
+    pub thread: String,
+    /// The repository, as `owner/repo`.
+    pub repo: String,
+    /// The issue, as its tracker writes it, such as `#42`.
+    pub issue: String,
+    /// The claim episode the spec was submitted in.
+    pub episode: u64,
+}
+
+impl SpecOnBoard {
+    /// Returns whether the spec is about `issue_id` in `repo`.
+    #[must_use]
+    pub fn is_about(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.repo == repo.to_string() && self.issue == issue_id.to_string()
+    }
+}
+
 /// Where the thread of an [`IssueQuestion`] stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueAnswer {
@@ -165,15 +188,16 @@ pub trait BoardStore: Send + Sync {
     /// Returns database errors.
     fn mentions(&self) -> Result<Vec<Mention>>;
 
-    /// Replies `text` on `thread` in egregore's name. The reply is news to no agent.
+    /// Replies `text` to the message `answered` on `thread` in egregore's name. The reply is news to no agent.
     ///
     /// # Errors
     ///
     /// Returns database errors, or a validation error when there is no such thread.
-    fn post_mention_notice(&self, thread: &str, text: &str, at: u64) -> Result<()>;
+    fn post_mention_notice(&self, thread: &str, answered: &str, text: &str, at: u64) -> Result<()>;
 
-    /// Puts `hold` before the operator on its repository's board, unless the thread of an earlier hold on the same pull
-    /// request is still open.
+    /// Puts `hold` before the operator on its repository's board. While the thread of an earlier hold on the same pull
+    /// request is open, it replies there, which brings back a thread that the operator dismissed. A thread that already
+    /// names the head gets nothing.
     ///
     /// # Errors
     ///
@@ -207,11 +231,27 @@ pub trait BoardStore: Send + Sync {
     ///
     /// Returns database errors, or a validation error when `thread` is no thread name.
     fn withdraw_issue_question(&self, thread: &str, why: &str, at: u64) -> Result<()>;
+
+    /// Lists the specs the operator has not ruled on, on every board.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>>;
+
+    /// Resolves the spec's `thread` without a verdict and says `why` on it, unless it already closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors, or a validation error when `thread` is no thread name.
+    fn withdraw_spec(&self, thread: &str, why: &str, at: u64) -> Result<()>;
 }
 
 /// What posting a lint hold did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldPost {
+    /// The board has a new thread, or a new reply on the open one.
     Posted,
+    /// The open thread already named the head.
     ThreadAlreadyOpen,
 }

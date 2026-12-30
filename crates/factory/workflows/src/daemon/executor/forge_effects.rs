@@ -206,7 +206,8 @@ impl Executor<'_> {
 
     /// Records a mention of closed work as heard too, so that no agent hears it after the work reopens.
     pub(super) fn post_mention_notice(&self, notice: &MentionNotice) -> Outcome<Applied> {
-        let posted = self.deps.board.post_mention_notice(&notice.thread, &notice.text(), self.now_epoch_secs);
+        let MentionNotice { thread, message, .. } = notice;
+        let posted = self.deps.board.post_mention_notice(thread, message, &notice.text(), self.now_epoch_secs);
         attempt("answer mention on the board", posted)?;
         if notice.unheard == Unheard::Closed {
             let heard = letter_key(&notice.work.subject(), &notice.letter);

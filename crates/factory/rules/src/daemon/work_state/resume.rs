@@ -68,6 +68,7 @@ impl ResumeWork {
             | Effect::RecheckIssueQuestion { .. }
             | Effect::WithdrawIssueQuestion { .. }
             | Effect::SendSpecToOperator { .. }
+            | Effect::WithdrawSpec { .. }
             | Effect::MergePullRequest { .. }
             | Effect::UpdatePullRequestBranch { .. }
             | Effect::DispatchTriage { .. }

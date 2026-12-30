@@ -18,6 +18,7 @@ use crate::ports::{
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
+use crate::triage::review_rules::is_sent_back;
 
 use super::{ChangeLine, DaemonEvent, DaemonLog};
 
@@ -318,7 +319,13 @@ impl DaemonEvent<'_> {
                 }
             },
             Self::ReviewJudged { repo, pr_number, verdict } => {
-                let outcome = if verdict.passed() { "passed" } else { "held" };
+                let outcome = if verdict.passed() {
+                    "passed"
+                } else if is_sent_back(verdict) {
+                    "sent back"
+                } else {
+                    "held"
+                };
                 pr(repo, *pr_number, "review triage", outcome.to_owned(), Some(verdict.description.clone()))
             }
             Self::IssueUnlisted { repo, issue } => {

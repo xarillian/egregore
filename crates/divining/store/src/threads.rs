@@ -82,19 +82,20 @@ impl DiviningStore {
         }
         for att in &request.attachments {
             att.payload.validate()?;
-            if let AttachmentPayload::SpecDraft { spec_id, .. } = &att.payload {
-                check_postable(&self.conn, spec_id)?;
-            }
         }
         validate_author_tags(&request.tags)?;
+        let created_at = to_i64(request.created_at, "created_at")?;
 
+        let tx = write_transaction(&self.conn)?;
+        for att in &request.attachments {
+            if let AttachmentPayload::SpecDraft { spec_id, .. } = &att.payload {
+                check_postable(&tx, spec_id)?;
+            }
+        }
         let thread_id = match &request.id {
             Some(id) => id.clone(),
             None => self.next_id("thr")?,
         };
-        let created_at = to_i64(request.created_at, "created_at")?;
-
-        let tx = self.conn.unchecked_transaction().db()?;
         tx.execute(
             "INSERT INTO boards (id, slug, project_scope, description, created_at)
              VALUES (?1, ?2, ?3, '', ?4)
@@ -238,13 +239,33 @@ impl DiviningStore {
         Ok(posted)
     }
 
+    /// Marks the thread of `last_word` resolved without a verdict on its attachments, and appends `last_word` to it. A
+    /// thread that is no longer open takes no reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the body of `last_word` is empty, or [`Error::Database`] on SQLite failure.
+    pub fn resolve_with_reply(&self, last_word: &NewReply) -> Result<()> {
+        let tx = write_transaction(&self.conn)?;
+        let resolved = tx
+            .execute(
+                "UPDATE threads SET status = 'resolved' WHERE id = ?1 AND status = 'open'",
+                params![last_word.thread_id.as_str()],
+            )
+            .db()?;
+        if resolved > 0 {
+            insert_reply(&tx, last_word)?;
+        }
+        tx.commit().db()
+    }
+
     /// Records a typed verdict on an attachment, logs an `attachment_resolved` event, and marks
     /// the owning thread `resolved` once all of its attachments carry verdicts.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if the attachment does not exist, already has a verdict, or
-    /// the verdict violates the attachment kind's contract.
+    /// Returns [`Error::Validation`] if the attachment does not exist or already has a verdict, its thread is no longer
+    /// open, or the verdict violates the attachment kind's contract.
     pub fn submit_verdict(&self, request: &NewVerdict) -> Result<AttachmentVerdict> {
         let tx = write_transaction(&self.conn)?;
         let verdict = record_verdict(&tx, request)?;
@@ -324,8 +345,8 @@ impl DiviningStore {
         Ok(events)
     }
 
-    /// Reads what others said after `cursor` on the threads `author_id` started, oldest first. Leaves out the daemon's
-    /// replies, which answer the operator.
+    /// Reads what others said after `cursor` on the threads `author_id` started, oldest first. Leaves out each reply by
+    /// the factory to a message, which is for the author of that message.
     ///
     /// # Errors
     ///
@@ -335,7 +356,8 @@ impl DiviningStore {
         said.retain(|event| match &event.body {
             ThreadEventBody::ThreadPosted(_) => false,
             ThreadEventBody::ReplyPosted(reply) => {
-                reply.author_id != author_id && reply.author_role != AuthorRole::Factory
+                let answers_someone = reply.author_role == AuthorRole::Factory && reply.parent_message_id.is_some();
+                reply.author_id != author_id && !answers_someone
             }
             ThreadEventBody::AttachmentResolved(verdict) => verdict.actor_id != author_id,
         });
@@ -731,15 +753,16 @@ pub(crate) fn insert_reply(conn: &Connection, request: &NewReply) -> Result<(Mes
 
 /// Records `request` as [`DiviningStore::submit_verdict`] does, in the transaction `conn` holds.
 pub(crate) fn record_verdict(conn: &Connection, request: &NewVerdict) -> Result<AttachmentVerdict> {
-    let row: Option<(String, String)> = conn
+    let row: Option<(String, String, String)> = conn
         .query_row(
-            "SELECT thread_id, kind FROM attachments WHERE id = ?1",
+            "SELECT a.thread_id, a.kind, t.status FROM attachments a JOIN threads t ON t.id = a.thread_id
+             WHERE a.id = ?1",
             params![request.attachment_id.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .db()?;
-    let Some((raw_thread_id, raw_kind)) = row else {
+    let Some((raw_thread_id, raw_kind, status)) = row else {
         return Err(Error::Validation(format!("attachment `{}` was not found", request.attachment_id)));
     };
     let thread_id = ThreadId::parse(&raw_thread_id)?;
@@ -758,6 +781,9 @@ pub(crate) fn record_verdict(conn: &Connection, request: &NewVerdict) -> Result<
         .db()?;
     if existing.is_some() {
         return Err(Error::Validation(format!("attachment `{}` already has a verdict", request.attachment_id)));
+    }
+    if status != ThreadStatus::Open.as_str() {
+        return Err(Error::Validation(format!("thread `{thread_id}` is no longer open, so it takes no verdict")));
     }
 
     let resolved_at = to_i64(request.resolved_at, "resolved_at")?;

@@ -22,6 +22,7 @@ fn reply(factory: &Factory, seq: u64, names: &[&str]) -> TestResult {
     let mut mentions = factory.specs.mentions.lock().map_err(|e| Error::Database(e.to_string()))?;
     mentions.push(Mention {
         letter: news(seq),
+        message: format!("msg-{seq}"),
         names: names.iter().map(|name| (*name).to_owned()).collect(),
         board: "general".to_owned(),
         parent_ref: None,

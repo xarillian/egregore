@@ -99,6 +99,8 @@ pub struct MentionNotice {
     pub thread: String,
     /// The letter that carries the reply.
     pub letter: String,
+    /// The id of the reply on the board.
+    pub message: String,
     pub unheard: Unheard,
 }
 
@@ -194,6 +196,7 @@ pub fn mention_notices(world: &WorldView<'_>) -> Vec<MentionNotice> {
             work,
             thread: mention.letter.subject.clone(),
             letter: mention.letter.id.clone(),
+            message: mention.message.clone(),
             unheard,
         }),
         Reception::Agent(_) | Reception::Archon(_) | Reception::Unread => None,
@@ -374,7 +377,7 @@ mod tests {
             addressees: BTreeSet::new(),
         };
         let parent_ref = parent_ref.map(str::to_owned);
-        Mention { letter, names: BTreeSet::new(), board: board.to_owned(), parent_ref }
+        Mention { letter, message: "msg-1".to_owned(), names: BTreeSet::new(), board: board.to_owned(), parent_ref }
     }
 
     fn agent(project: &str, issue: &str) -> TerminalInfo {

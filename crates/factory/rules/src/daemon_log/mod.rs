@@ -338,7 +338,7 @@ pub enum DaemonEvent<'a> {
         /// Why a denied spec was denied.
         reason: Option<&'a str>,
     },
-    /// The daemon put a spec on the board, because no aeon is configured to review it.
+    /// A spec went on the board for the operator to approve, from the daemon or after the aeon approved it.
     SpecSentToOperator {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
