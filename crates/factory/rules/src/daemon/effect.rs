@@ -16,8 +16,8 @@ use crate::daemon::world::HoldRelease;
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
-    Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId,
-    SpecRuling, Stage, StatusVerdict,
+    Approval, ArchonWorktree, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, ForgeComment, HeldMessage,
+    IssueId, MergeBasis, RepoId, SpecRuling, Stage, StatusVerdict,
 };
 use crate::template::fill;
 
@@ -283,6 +283,20 @@ impl MessagePurpose {
         }
     }
 
+    /// Returns the pull request the message is about, or `None` for a message about an issue or the agent itself.
+    #[must_use]
+    pub const fn pull_request(&self) -> Option<u64> {
+        match self {
+            Self::CiRepair(candidate) => Some(candidate.pr_number),
+            Self::Comments { batch, .. } => batch.work.pull_request(),
+            Self::StackSettled(settlement) => Some(settlement.pr_number),
+            Self::BranchUpdated(notice) => Some(notice.pr_number),
+            Self::Conflict(conflict) => Some(conflict.pr_number),
+            Self::Verdict(notice) => Some(notice.pr_number),
+            Self::Nudge(_) | Self::SpecReview(_) | Self::SpecDenied(_) | Self::BoardMail(_) | Self::Continue(_) => None,
+        }
+    }
+
     /// Returns the key that keeps the message from going out twice. Comments and board mail carry none, because the
     /// executor records one key per comment or letter, and neither do verdicts, because the ledger keeps the last
     /// verdict handed over per head, nor the request to continue, because the executor removes the stop request.
@@ -298,6 +312,34 @@ impl MessagePurpose {
             Self::SpecDenied(denial) => Some(denial.key(SpecReturn::Message)),
 
             Self::Verdict(_) | Self::BoardMail(_) | Self::Continue(_) => None,
+        }
+    }
+
+    /// Returns what tells the event behind the message from every other event, for a mailbox that takes each one once.
+    #[must_use]
+    pub fn event(&self) -> String {
+        match self {
+            Self::Comments { batch, .. } => {
+                let keys = batch.keys().map(|key| format!("{} {}", key.subject, key.event));
+                keys.collect::<Vec<_>>().join(", ")
+            }
+            Self::Verdict(notice) => {
+                let VerdictNotice { repo, pr_number, head_sha, status } = notice.as_ref();
+                let CommitStatus { verdict, created_at_epoch_secs, .. } = status;
+                format!("verdict {repo}#{pr_number} {head_sha} {} at {created_at_epoch_secs}", verdict.state)
+            }
+            Self::CiRepair(_)
+            | Self::Nudge(_)
+            | Self::StackSettled(_)
+            | Self::BranchUpdated(_)
+            | Self::Conflict(_)
+            | Self::SpecReview(_)
+            | Self::SpecDenied(_)
+            | Self::BoardMail(_)
+            | Self::Continue(_) => self.key().map_or_else(
+                || self.describe(),
+                |EffectKey { kind, subject, event }| format!("{kind:?} {subject} {event}"),
+            ),
         }
     }
 
@@ -390,6 +432,11 @@ pub enum Effect {
     LaunchAgent(Box<LaunchIntent>),
     MessageAgent {
         terminal: String,
+        purpose: MessagePurpose,
+    },
+    /// Queues work on a pull request in the mailbox of the archon that owns its branch.
+    MailArchon {
+        owned: Box<ArchonWorktree>,
         purpose: MessagePurpose,
     },
     ClaimIssue {
@@ -536,6 +583,14 @@ impl Intent {
     #[must_use]
     pub(crate) fn message_agent(purpose: MessagePurpose, terminal: String) -> Self {
         Self { repo: purpose.repo().clone(), key: purpose.key(), effect: Effect::MessageAgent { terminal, purpose } }
+    }
+
+    /// Constructs the intent queueing `purpose`'s message for the archon that owns the pull request's branch in `owned`,
+    /// keyed as the purpose is.
+    #[must_use]
+    pub(crate) fn mail_archon(purpose: MessagePurpose, owned: &ArchonWorktree) -> Self {
+        let (repo, key) = (purpose.repo().clone(), purpose.key());
+        Self { repo, key, effect: Effect::MailArchon { owned: Box::new(owned.clone()), purpose } }
     }
 
     /// Constructs the intent stopping an agent still stalled after its nudge, once per stall.

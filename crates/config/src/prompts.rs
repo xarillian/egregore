@@ -292,6 +292,12 @@ pub const PROMPTS: &[Prompt] = &[
         "States the archon's own shares, budget, and context limit"
     ),
     prompt!(
+        "crates/swarm/runtime/src/prompts/archon_projects.md",
+        Reader::Roles(EVERY_ROLE),
+        "At the launch of an archon that `implement_in` lets change a project",
+        "Tells the archon how to make a worktree, open a pull request, and finish it"
+    ),
+    prompt!(
         "crates/swarm/runtime/src/prompts/memory_stop.md",
         Reader::Roles(EVERY_ROLE),
         "The system stops a process in an agent's scope because memory ran out",

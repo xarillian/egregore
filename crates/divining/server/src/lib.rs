@@ -93,7 +93,7 @@ mod tests {
         let (granted, refused) = LocalSet::new()
             .run_until(async {
                 let servitor = BoardIdentity::servitor("ldthmrgp".to_owned());
-                let desks = AgentDesks { issue: Some(capnp_rpc::new_client(FixedDesk)), usage: None };
+                let desks = AgentDesks { issue: Some(capnp_rpc::new_client(FixedDesk)), worktree: None, usage: None };
                 let desked = spawn_agent_uds_server(&with, handle.clone(), servitor, desks).expect("serve");
                 let aeon = BoardIdentity::aeon("aeon".to_owned());
                 let deskless = spawn_agent_uds_server(&without, handle, aeon, AgentDesks::default()).expect("serve");
@@ -181,6 +181,7 @@ mod tests {
                         reason: "refactor".to_owned(),
                         change: None,
                     }],
+                    fingerprint: None,
                 },
             }],
             created_at: 10_000,

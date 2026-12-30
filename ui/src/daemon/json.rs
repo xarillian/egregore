@@ -127,7 +127,7 @@ fn message(message: &Message) -> Value {
 
 fn attachment(attachment: &Attachment, specs: &HashMap<String, String>) -> Result<Value> {
     let mut value = match attachment.decode_payload()? {
-        AttachmentPayload::FileRequest { files } => json!({ "files": files.iter().map(file).collect::<Value>() }),
+        AttachmentPayload::FileRequest { files, .. } => json!({ "files": files.iter().map(file).collect::<Value>() }),
         AttachmentPayload::SpecDraft { repo, issue, spec_id, revision, .. } => {
             json!({ "repo": repo, "issue": issue, "revision": revision, "text": specs.get(&spec_id) })
         }

@@ -2,12 +2,13 @@
 //! only its board socket. A real daemon records each result in its own database.
 
 use crate::isolated;
+use crate::processes::{start_paused, wait_for_socket, with_gitlab};
 use std::error::Error;
 use std::fs;
 use std::io;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subjec
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::ports::{IssueId, LedgerStore as _, RepoId, Resolution, StateStore as _, WaitObservation};
 use egregore_ipc::rpc::connect_uds;
+use egregore_test_support::git::git_as_author;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
 use egregore_test_support::{temp_socket_dir, write_executable};
 use tokio::task::LocalSet;
@@ -47,13 +49,6 @@ fn serve_gitlab() -> io::Result<MockHttpServer> {
     })
 }
 
-fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-    let output = Command::new("git").args(identity).args(args).current_dir(dir).output()?;
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-}
-
 /// A running daemon that launched servitor [`AGENT`] for acme/app #7, and that servitor's side of the sandbox. Drop
 /// kills the daemon and removes everything.
 struct Factory {
@@ -70,8 +65,8 @@ impl Factory {
         for name in ["app", "other"] {
             add_checkout(&root.join(name), name, &gitlab.base_url())?;
         }
-        git(&root.join("app"), &["worktree", "add", "--quiet", "-b", BRANCH, "../wt"])?;
-        git(&root.join("wt"), &["commit", "--quiet", "--allow-empty", "-m", "ahead of origin"])?;
+        git_as_author(&root.join("app"), &["worktree", "add", "--quiet", "-b", BRANCH, "../wt"])?;
+        git_as_author(&root.join("wt"), &["commit", "--quiet", "--allow-empty", "-m", "ahead of origin"])?;
         write_hc(&root)?;
         fs::write(
             root.join("config.toml"),
@@ -79,22 +74,9 @@ impl Factory {
         )?;
         fs::write(root.join("sandbox/text.md"), "1. Add `--flag`.\n")?;
         record(&root, EffectKind::Claim)?;
-        let daemon = outside(&root)
-            .args(["daemon", "run", "--paused", "--config"])
-            .arg(root.join("config.toml"))
-            .arg("--ledger")
-            .arg(root.join("daemon.db"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(root.join("daemon.err"))?)
-            .spawn()?;
+        let daemon = start_paused(&root)?;
         let factory = Self { root, daemon, gitlab };
-        let until = Instant::now() + Duration::from_secs(30);
-        while !factory.socket().exists() {
-            let said = fs::read_to_string(factory.root.join("daemon.err"))?;
-            assert!(Instant::now() < until, "the daemon served no agent socket: {said}");
-            thread::sleep(Duration::from_millis(25));
-        }
+        wait_for_socket(&factory.root, &factory.socket())?;
         Ok(factory)
     }
 
@@ -113,7 +95,7 @@ impl Factory {
 
     /// Runs egregore as the operator does, outside the sandbox.
     fn operator(&self, args: &[&str]) -> TestResult<Output> {
-        let mut command = outside(&self.root);
+        let mut command = with_gitlab(&self.root);
         command.args(args).arg("--ledger").arg(self.db()).current_dir(self.root.join("app"));
         Ok(command.output()?)
     }
@@ -151,10 +133,10 @@ fn add_checkout(path: &Path, name: &str, host: &str) -> TestResult {
              \"gitlab\"\n[pickup]\nunfiltered = true\n[spec]\nenabled = true\n"
         ),
     )?;
-    git(path, &["init", "--quiet", "-b", "main"])?;
-    git(path, &["remote", "add", "origin", &format!("https://gitlab.com/acme/{name}.git")])?;
-    git(path, &["commit", "--quiet", "--allow-empty", "-m", "init"])?;
-    git(path, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    git_as_author(path, &["init", "--quiet", "-b", "main"])?;
+    git_as_author(path, &["remote", "add", "origin", &format!("https://gitlab.com/acme/{name}.git")])?;
+    git_as_author(path, &["commit", "--quiet", "--allow-empty", "-m", "init"])?;
+    git_as_author(path, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
     Ok(())
 }
 
@@ -183,16 +165,6 @@ fn record(root: &Path, kind: EffectKind) -> TestResult {
     let key = EffectKey { kind, subject, event: "episode 0".to_owned() };
     SqliteLedger::open(&root.join("daemon.db"))?.record_effect(&key, now)?;
     Ok(())
-}
-
-/// Returns a command with the daemon's home, tracker token, and fake `hc`.
-fn outside(root: &Path) -> Command {
-    let mut command = isolated::egregore(root);
-    command
-        .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
-        .env("GITLAB_TOKEN", "token")
-        .current_dir(root);
-    command
 }
 
 /// Runs egregore with an empty home, no tracker token, and the board socket at `socket`.
@@ -228,7 +200,7 @@ fn a_submitted_spec_reaches_the_daemons_database_and_the_pending_list() -> TestR
         until: None,
     };
     SqliteLedger::open(&factory.db())?.observe_waits(&RepoId::parse("acme/app")?, &[wait], 10)?;
-    let origin_main = git(&factory.root.join("app"), &["rev-parse", "origin/main"])?;
+    let origin_main = git_as_author(&factory.root.join("app"), &["rev-parse", "origin/main"])?;
 
     // Execute
     let submitted = factory.servitor("wt", &SUBMIT)?;
@@ -333,13 +305,13 @@ fn a_worktree_on_a_branch_of_other_work_resolves_nothing() -> TestResult {
     // Setup
     let factory = Factory::start("branch")?;
     let app = factory.root.join("app");
-    git(&app, &["branch", "egregore/issue-8"])?;
-    git(&app, &["worktree", "add", "--quiet", "-b", "someone/else", "../wt-else"])?;
+    git_as_author(&app, &["branch", "egregore/issue-8"])?;
+    git_as_author(&app, &["worktree", "add", "--quiet", "-b", "someone/else", "../wt-else"])?;
 
     // Execute
     let mut outputs = Vec::new();
     for branch in ["egregore/issue-8", "someone/else"] {
-        git(&factory.root.join("wt"), &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
+        git_as_author(&factory.root.join("wt"), &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
         outputs.push((branch, factory.servitor("wt", &RESOLVE)?));
     }
 

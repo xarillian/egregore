@@ -32,9 +32,17 @@ pub struct OpenedPullRequest {
     pub notice: Option<String>,
 }
 
+/// What [`create_pr`] adds to a body after preflight, so that no body check reads it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PullRequestMarks<'a> {
+    /// The fingerprint of the checkout, whose marker ends the body.
+    pub fingerprint: Option<&'a Fingerprint>,
+    /// The archon that opens the pull request, which a line of the body names.
+    pub archon: Option<&'a str>,
+}
+
 /// Opens the pull request via `forge` once the `preflight` checks on the checkout at `repo_path` pass. The body
-/// carries the model attribution marker only when `rules` allow attribution. When the checkout carries a
-/// `fingerprint`, the body ends with its marker. Both markers are added after preflight, so no body check reads them.
+/// carries the model attribution marker only when `rules` allow attribution, and then what `marks` holds.
 ///
 /// # Errors
 ///
@@ -45,7 +53,7 @@ pub fn create_pr(
     config: &ProjectConfig,
     draft: &PullRequestDraft,
     lints: &LintDeps<'_>,
-    fingerprint: Option<&Fingerprint>,
+    marks: PullRequestMarks<'_>,
     rules: &BodyRules,
 ) -> Result<OpenedPullRequest> {
     if draft.title.trim().is_empty() {
@@ -58,8 +66,12 @@ pub fn create_pr(
         HookVerdict::AllowWithNotice(notice) => Some(notice),
         HookVerdict::Allow => None,
     };
-    let marked = rules.attribution.mark_body(&draft.body);
-    let body = match fingerprint {
+    let named = match marks.archon {
+        Some(archon) => format!("{}\n\nOpened by the archon `{archon}`.\n", draft.body.trim_end()),
+        None => draft.body.clone(),
+    };
+    let marked = rules.attribution.mark_body(&named);
+    let body = match marks.fingerprint {
         Some(fingerprint) => with_marker(&marked, fingerprint),
         None => marked,
     };

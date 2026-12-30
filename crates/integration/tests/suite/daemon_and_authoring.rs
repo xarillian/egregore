@@ -25,7 +25,7 @@ use egregore_factory_rules::ports::{
     PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::templates::{PULL_REQUEST, TemplateScope};
-use egregore_factory_workflows::authoring::create_pr;
+use egregore_factory_workflows::authoring::{PullRequestMarks, create_pr};
 use egregore_factory_workflows::daemon::{
     DaemonDeps, PassContext, ProjectHandle, WaitOptions, WakeReason, run_once, run_pass, update_sleep_inhibitor,
     wait_for_next_pass,
@@ -64,7 +64,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
             base_branch: "main".into(),
         },
         &lints,
-        None,
+        PullRequestMarks::default(),
         &shipped_body_rules(ModelAttribution::Refused),
     );
     assert!(bad.is_err());
@@ -78,7 +78,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
             base_branch: "main".into(),
         },
         &lints,
-        Some(&fingerprint),
+        PullRequestMarks { fingerprint: Some(&fingerprint), archon: Some("herald") },
         &shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("opens valid PR");
@@ -89,7 +89,8 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     let sent: serde_json::Value = serde_json::from_str(&requests[0].body).expect("json body");
     let body = sent["body"].as_str().expect("body");
     assert!(body.starts_with("Closes #9\n"), "{body}");
-    assert!(body.ends_with("\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->"), "{body}");
+    let ending = "- A file.\n\nOpened by the archon `herald`.\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->";
+    assert!(body.ends_with(ending), "{body}");
     assert_eq!(Fingerprint::in_body(body), Some(fingerprint));
 }
 
@@ -124,7 +125,15 @@ fn create_pr_requires_the_headings_of_the_projects_template_and_no_others_before
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         };
-        create_pr(&forge, &checkout.path, &config, &draft, &lint_deps_without_model(&git), None, &rules)
+        create_pr(
+            &forge,
+            &checkout.path,
+            &config,
+            &draft,
+            &lint_deps_without_model(&git),
+            PullRequestMarks::default(),
+            &rules,
+        )
     };
 
     // Execute
@@ -165,8 +174,16 @@ fn create_pr_marks_the_body_only_while_model_attribution_is_allowed() {
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         };
-        create_pr(&forge, &checkout.path, &config, &draft, &lints, Some(&fingerprint), &shipped_body_rules(attribution))
-            .expect("opens")
+        create_pr(
+            &forge,
+            &checkout.path,
+            &config,
+            &draft,
+            &lints,
+            PullRequestMarks { fingerprint: Some(&fingerprint), archon: None },
+            &shipped_body_rules(attribution),
+        )
+        .expect("opens")
     };
 
     // Execute
@@ -220,7 +237,7 @@ fn create_pr_with_self_review_off_opens_the_pull_request_as_given_without_a_noti
         &config,
         &draft,
         &lints,
-        None,
+        PullRequestMarks::default(),
         &shipped_body_rules(ModelAttribution::Refused),
     );
 
@@ -268,7 +285,7 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
             base_branch: "main".into(),
         },
         &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback },
-        None,
+        PullRequestMarks::default(),
         &shipped_body_rules(ModelAttribution::Refused),
     )
     .expect("lints never refuse");
@@ -488,6 +505,7 @@ default_effort = "high"
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -799,6 +817,7 @@ fn linear_pass(
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -966,6 +985,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 

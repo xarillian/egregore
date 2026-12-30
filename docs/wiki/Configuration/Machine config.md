@@ -90,12 +90,13 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `archons.<name>.cpu_share` | float |  | Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the shared `cpu_share` limits the archon, and a value above the shared one has no effect. |
 | `archons.<name>.effort` | string | `""` | Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it. |
 | `archons.<name>.idle_ttl_secs` | integer | `3000` | Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn). |
+| `archons.<name>.implement_in` | list of strings | `[]` | Projects (`owner/repo`, each with a `[projects]` table) that the archon may change: it creates worktrees there with `egregore worktree create`, commits, and opens pull requests. |
 | `archons.<name>.lifecycle` | string |  | Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`. Allowed: `resident`, `on_demand`. |
 | `archons.<name>.memory_share` | float |  | Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it, only the shared `memory_share` limits the archon, and a value above the shared one has no effect. |
 | `archons.<name>.network` | string |  | Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs. Allowed: `none`, `host`. |
+| `archons.<name>.open_pull_requests` | integer | `3` | Pull requests the archon may have open at once, over all its projects. At the limit, `egregore pr open` refuses. |
 | `archons.<name>.prompt_file` | string |  | Optional path to a markdown file supplying the archon's standing system prompt. |
 | `archons.<name>.read_only_paths` | list of strings | `[]` | Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox. |
-| `archons.<name>.sandbox` | string |  | Filesystem isolation profile for the archon process. Defaults to `read_only`. Allowed: `workspace`, `read_only`, `unsandboxed`. |
 | `archons.<name>.schedule` | table |  | Optional typed wake schedule (`every_minutes`, `daily_hours`, or both). |
 | `archons.<name>.schedule.daily_hours` | list of integers | `[]` | Local wall-clock hours (0 to 23) when a scheduled wake fires each day. |
 | `archons.<name>.schedule.every_minutes` | integer |  | Fixed interval in minutes between scheduled practice wakes. |

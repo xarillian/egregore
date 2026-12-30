@@ -225,6 +225,7 @@ default_effort = "high"
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 

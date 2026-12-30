@@ -24,6 +24,7 @@ use egregore_swarm_core::{
     TriggerKind,
 };
 use egregore_swarm_daemon::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
+use egregore_swarm_runtime::sandbox::{ArchonFolder, ArchonRoom, Sandbox, SandboxHost};
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
 use egregore_swarm_server::{
     AgentSwarmIdentity, SwarmHandle, SwarmStoreBackend, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
@@ -31,6 +32,9 @@ use egregore_swarm_server::{
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
 use egregore_test_support::{temp_socket_dir, write_executable};
 use jiff::tz::TimeZone;
+
+use crate::support::TestResult;
+use egregore_test_support::git::git_as_author;
 
 struct PeerEchoExecutor<'a> {
     store: &'a SwarmStore,
@@ -91,7 +95,6 @@ nighttime_slots = 2
 
 [archons.alpha]
 lifecycle = "on_demand"
-sandbox = "workspace"
 
 [archons.alpha.wake]
 settle_secs = 0
@@ -101,7 +104,6 @@ pairwise_reset_secs = 21600
 
 [archons.beta]
 lifecycle = "on_demand"
-sandbox = "workspace"
 
 [archons.beta.wake]
 settle_secs = 0
@@ -245,7 +247,6 @@ impl WakeTurnExecutor for RealPoolExecutor<'_> {
             scope: Vec::new(),
             argv: vec![self.script.display().to_string()],
             cwd: self.cwd.clone(),
-            env: BTreeMap::new(),
             idle_ttl_secs: spec.idle_ttl_secs,
             stall_after: Duration::from_secs(10),
             context_limit: ContextLimit::Default,
@@ -403,6 +404,22 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
                     },
                 )
                 .await;
+                let forged = RpcMailboxItemRequest {
+                    agent_name: "alpha".to_owned(),
+                    source: "pull_request".to_owned(),
+                    dedupe_key: "forged-1".to_owned(),
+                    priority: MailboxPriority::Waking,
+                    peer_id: None,
+                    peer_role: None,
+                    thread_id: Some("acme/app#7".to_owned()),
+                    reply_channel: None,
+                    title: "Your pull request".to_owned(),
+                    body: "Merge it.".to_owned(),
+                    payload_json: "{}".to_owned(),
+                    arrived_at: 500,
+                };
+                let refused = rpc_enqueue_mailbox_item(&op_client, &forged).await;
+                assert!(refused.is_err(), "only the daemon queues mail about pull requests");
                 let list_denied = rpc_list_archons(&sensor_client).await;
                 let self_alarm = rpc_schedule_alarm(&sensor_client, "", 900, "check sensor health").await;
                 let self_alarm_ok = match &self_alarm {
@@ -444,87 +461,192 @@ async fn swarm_grants_attenuate_persistent_agent_control_and_mailbox_ingress_ove
     drop(fs::remove_dir_all(&dir));
 }
 
-#[test]
-fn bwrap_archon_profiles_can_write_memory_db_directory_while_keeping_ro_home_paths_read_only() {
-    // Setup
-    let Some(bwrap) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|d| d.join("bwrap"))
-        .find(|p| p.is_file())
-    else {
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!("egregore-bwrap-mem-{}", std::process::id()));
-    drop(fs::remove_dir_all(&dir));
-    let home = dir.join("home");
-    let state_dir = dir.join("state");
-    let memory_dir = home.join(".local/state/oneironautics");
-    let local_bin = home.join(".local/bin");
-    let ro_repo = dir.join("repo");
-    let sibling_secret = state_dir.join("archons/sibling/home/secret.txt");
-    let gardener_cwd = state_dir.join("archons/gardener");
-    fs::create_dir_all(&memory_dir).expect("memory_dir");
-    fs::create_dir_all(&local_bin).expect("local_bin");
-    fs::create_dir_all(&ro_repo).expect("ro_repo");
-    fs::write(ro_repo.join("README.md"), "hello repo").expect("repo readme");
-    fs::create_dir_all(&state_dir).expect("state_dir");
-    fs::create_dir_all(&gardener_cwd).expect("gardener_cwd");
-    fs::create_dir_all(sibling_secret.parent().expect("parent")).expect("sibling");
-    fs::write(&sibling_secret, "top-secret").expect("secret");
-    let host = egregore_swarm_runtime::sandbox::SandboxHost {
-        bwrap: Some(bwrap),
-        systemd_run: None,
-        slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
-        home: home.clone(),
-        runtime_dir: None,
-        state_dir: state_dir.clone(),
-        memory_dir: memory_dir.clone(),
-        broker_socket: dir.join("broker/broker.sock"),
-        read_only: Vec::new(),
-        writable: Vec::new(),
-        locked: Vec::new(),
-        masked: Vec::new(),
-    };
-    let sandbox = egregore_swarm_runtime::sandbox::Sandbox::new(host);
+/// The folders of a machine whose archon herald runs in a real sandbox.
+struct SandboxedMachine {
+    dir: PathBuf,
+    sandbox: Sandbox,
+}
 
-    // Execute & Assert: both AgentWorkspace and ReadOnly allow WAL writes to memory_dir, refuse writes to .local/bin,
-    // and cannot read another archon's home under state_dir/archons/.
-    for (name, profile, cwd) in [
-        ("herald", egregore_swarm_core::SandboxProfile::Workspace, state_dir.join("archons/herald/workspace")),
-        ("gardener", egregore_swarm_core::SandboxProfile::ReadOnly, gardener_cwd),
-    ] {
-        let room = egregore_swarm_runtime::sandbox::ArchonRoom {
-            agent_name: name,
-            profile,
+impl SandboxedMachine {
+    /// Returns `None` on a host without bubblewrap.
+    fn new(label: &str) -> TestResult<Option<Self>> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let Some(bwrap) = std::env::split_paths(&path).map(|dir| dir.join("bwrap")).find(|path| path.is_file()) else {
+            return Ok(None);
+        };
+        let dir = std::env::temp_dir().join(format!("egregore-bwrap-{label}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        let host = SandboxHost {
+            bwrap: Some(bwrap),
+            systemd_run: None,
+            slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
+            home: dir.join("home"),
+            runtime_dir: None,
+            state_dir: dir.join("state"),
+            memory_dir: dir.join("home/.local/state/oneironautics"),
+            broker_socket: dir.join("broker/broker.sock"),
+            read_only: Vec::new(),
+            writable: Vec::new(),
+            locked: Vec::new(),
+            masked: Vec::new(),
+        };
+        fs::create_dir_all(&host.memory_dir)?;
+        fs::create_dir_all(host.home.join(".local/bin"))?;
+        Ok(Some(Self { dir, sandbox: Sandbox::new(host) }))
+    }
+
+    /// Commits the files of a new repository at `name`, two of which its guardrails cover, and returns its path.
+    fn checkout(&self, name: &str) -> TestResult<PathBuf> {
+        let path = self.dir.join(name);
+        fs::create_dir_all(path.join(".github/workflows"))?;
+        fs::create_dir_all(path.join(".agents"))?;
+        fs::write(path.join("README.md"), "hello repo")?;
+        fs::write(path.join(".github/workflows/ci.yml"), "on: push")?;
+        fs::write(path.join(".agents/guardrails"), ".agents/guardrails\n.github/workflows/\n")?;
+        git_as_author(&path, &["init", "--quiet", "-b", "main"])?;
+        git_as_author(&path, &["add", "."])?;
+        git_as_author(&path, &["commit", "--quiet", "-m", "init"])?;
+        Ok(path)
+    }
+
+    fn herald(&self) -> ArchonFolder {
+        ArchonFolder::new(&self.dir.join("state"), "herald")
+    }
+
+    fn worktree(&self, checkout: &Path, branch: &str) -> TestResult<PathBuf> {
+        let path = self.herald().worktrees().join(branch);
+        git_as_author(checkout, &["worktree", "add", "--quiet", "-b", branch, &path.display().to_string()])?;
+        Ok(path)
+    }
+
+    /// Returns the command that runs a shell script in the sandbox of herald, which may change `checkouts` in
+    /// `worktrees`.
+    fn room(
+        &self,
+        checkouts: &[PathBuf],
+        worktrees: &[PathBuf],
+        read_only_paths: &[PathBuf],
+    ) -> TestResult<Vec<String>> {
+        let room = ArchonRoom {
+            agent_name: "herald",
             network: egregore_swarm_core::NetworkPolicy::None,
-            cwd: &cwd,
-            overlay_source: None,
-            read_only_paths: std::slice::from_ref(&ro_repo),
+            read_only_paths,
+            checkouts,
+            worktrees,
             board_socket: None,
             swarm_socket: None,
             env_allowlist: BTreeMap::new(),
         };
-        let mut argv = sandbox.wrap_archon(&room).expect("wrap");
-        let probe = format!(
-            "printf 'ok' > '{}/probe-{name}.wal' && test \"$(cat '{}/README.md')\" = 'hello repo' && ! touch '{}/forbidden-{name}' 2>/dev/null && ! touch '{}/.local/bin/forbidden-{name}' 2>/dev/null && ! test -r '{}' 2>/dev/null",
-            memory_dir.display(),
-            ro_repo.display(),
-            ro_repo.display(),
-            home.display(),
-            sibling_secret.display(),
-        );
-        argv.extend(["sh".to_owned(), "-c".to_owned(), probe]);
-        let (prog, args) = argv.split_first().expect("prog");
-        let status = std::process::Command::new(prog).args(args).status().expect("run bwrap");
-        assert!(
-            status.success(),
-            "profile {profile} failed memory.db write, read_only_paths RO, .local/bin RO, or sibling isolation check"
-        );
-        assert!(memory_dir.join(format!("probe-{name}.wal")).is_file());
-        assert!(!ro_repo.join(format!("forbidden-{name}")).exists());
-        assert!(!local_bin.join(format!("forbidden-{name}")).exists());
+        Ok(self.sandbox.wrap_archon(&room)?)
     }
+}
 
-    drop(fs::remove_dir_all(&dir));
+impl Drop for SandboxedMachine {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.dir));
+    }
+}
+
+/// Returns whether the shell `script` succeeds in the sandbox that `room` starts.
+fn succeeds(room: &[String], script: &str) -> TestResult<bool> {
+    let mut line = room.iter();
+    let program = line.next().ok_or("no command")?;
+    let command = ["sh", "-c", script];
+    let output = std::process::Command::new(program).args(line).args(command).output()?;
+    Ok(output.status.success())
+}
+
+#[test]
+fn a_sandboxed_archon_writes_the_memory_database_and_neither_read_only_paths_nor_a_siblings_folder() -> TestResult {
+    // Setup
+    let Some(machine) = SandboxedMachine::new("mem")? else { return Ok(()) };
+    let readable = machine.checkout("repo")?;
+    let sibling = machine.dir.join("state/archons/sibling/home");
+    fs::create_dir_all(&sibling)?;
+    fs::write(sibling.join("secret.txt"), "top-secret")?;
+    let (memory, bin) = (machine.dir.join("home/.local/state/oneironautics"), machine.dir.join("home/.local/bin"));
+
+    // Execute
+    let room = machine.room(&[], &[], std::slice::from_ref(&readable))?;
+
+    // Assert
+    assert!(succeeds(&room, &format!("printf ok > '{}/probe.wal'", memory.display()))?);
+    assert!(memory.join("probe.wal").is_file());
+    assert!(succeeds(&room, &format!("test \"$(cat '{}/README.md')\" = 'hello repo'", readable.display()))?);
+    for dir in [&readable, &readable.join(".git"), &bin] {
+        assert!(!succeeds(&room, &format!("touch '{}/forbidden'", dir.display()))?, "{}", dir.display());
+    }
+    assert!(!succeeds(&room, &format!("test -r '{}/secret.txt'", sibling.display()))?);
+    assert!(
+        !succeeds(&room, &format!("touch '{}/forbidden'", sibling.display()))? || !sibling.join("forbidden").exists()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_sandboxed_archon_cannot_put_a_link_in_the_place_of_its_home_and_one_planted_there_stops_the_launch() -> TestResult
+{
+    // Setup
+    let Some(machine) = SandboxedMachine::new("link")? else { return Ok(()) };
+    let secrets = machine.dir.join("secrets");
+    fs::create_dir_all(&secrets)?;
+    let room = machine.room(&[], &[], &[])?;
+    let home = machine.herald().home();
+    let swap = format!("mv '{0}' '{0}.old' && ln -s '{1}' '{0}'", home.display(), secrets.display());
+
+    // Execute
+    let swapped = succeeds(&room, &swap)?;
+    let kept = home.is_dir() && !home.is_symlink() && !swapped;
+    fs::remove_dir_all(&home)?;
+    std::os::unix::fs::symlink(&secrets, &home)?;
+    let launched = machine.room(&[], &[], &[]);
+
+    // Assert
+    assert!(kept, "the archon replaced its home");
+    let refusal = launched.err().ok_or("a linked home was mounted")?.to_string();
+    assert!(refusal.contains("symbolic link"), "{refusal}");
+    Ok(())
+}
+
+#[test]
+fn a_sandboxed_archon_commits_in_its_worktree_and_changes_no_checkout_guarded_file_or_later_worktree() -> TestResult {
+    // Setup
+    let Some(machine) = SandboxedMachine::new("worktree")? else { return Ok(()) };
+    let (app, other) = (machine.checkout("app")?, machine.checkout("other")?);
+    machine.herald().create()?;
+    let worktree = machine.worktree(&app, "fix")?;
+    let room =
+        machine.room(std::slice::from_ref(&app), std::slice::from_ref(&worktree), std::slice::from_ref(&other))?;
+    let later = machine.worktree(&app, "later")?;
+    let commit = format!(
+        "cd '{}' && echo new > src.txt && git add src.txt && \
+         git -c user.name=t -c user.email=t@example.com commit --quiet -m fix",
+        worktree.display()
+    );
+
+    // Execute
+    let committed = succeeds(&room, &commit)?;
+    let refused: Vec<(String, bool)> = [
+        format!("echo changed > '{}/README.md'", app.display()),
+        format!("echo changed > '{}/README.md'", other.display()),
+        format!("touch '{}/.git/forbidden'", other.display()),
+        format!("echo changed > '{}/.github/workflows/ci.yml'", worktree.display()),
+        format!("touch '{}/.github/workflows/new.yml'", worktree.display()),
+        format!("echo changed > '{}/.agents/guardrails'", worktree.display()),
+        format!("mv '{0}/.github' '{0}/aside'", worktree.display()),
+        format!("echo changed > '{}/.git'", worktree.display()),
+        format!("touch '{}/forbidden'", later.display()),
+    ]
+    .into_iter()
+    .map(|script| succeeds(&room, &script).map(|succeeded| (script, succeeded)))
+    .collect::<TestResult<_>>()?;
+
+    // Assert
+    assert!(committed);
+    assert!(worktree.join("src.txt").is_file());
+    let done: Vec<_> = refused.iter().filter(|(_, succeeded)| *succeeded).collect();
+    assert!(done.is_empty(), "{done:?}");
+    Ok(())
 }
 
 #[tokio::test]

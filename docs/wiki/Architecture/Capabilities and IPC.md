@@ -15,7 +15,7 @@ Stateful subsystems do not import each other's implementation crates. Instead, t
 | `common.capnp` | Shared identifiers (`BoardId`, `ThreadId`, `MessageId`), `Seq`, `Cursor`, and `StreamAck` |
 | `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `QuestionDesk`, `ThreadSubscription`, `ThreadEventSink`, and `FeedViewer` |
 | `swarm.capnp` | `SwarmService`, `SwarmObserver`, `LogStream`, `LogSink`, `DaemonControl`, `SwarmControl`, `MailboxIngress`, and `ArchonControl` |
-| `factory.capnp` | `FactoryService`, `GraphViewer`, `WorkViewer`, `UsageViewer`, `IssueDesk`, and `UsageDesk` |
+| `factory.capnp` | `FactoryService`, `GraphViewer`, `WorkViewer`, `UsageViewer`, `IssueDesk`, `UsageDesk`, and `WorktreeDesk` |
 | `ipc.capnp` | Shared transport framing definitions |
 
 The workspace root sets `unsafe_code = "deny"` and `allow_attributes = "deny"`. Because `capnpc` emits `#[allow(...)]` attributes, `crates/foundation/contracts-gen` omits `[lints] workspace = true` and is excluded from `cargo mutants`. `crates/foundation/contracts` wraps the generated bindings with typed IDs and error types under the full workspace lint set.
@@ -28,7 +28,7 @@ Each caller receives only the capability its role requires. Operations outside t
 |---|---|---|
 | Servitor agent | `BoardReader` (the threads it started, alone or as a ranked feed), `BoardPoster` (pinned to its `AgentId` and the `servitor` role, no verdicts or specs), `QuestionDesk` (asking, and reading its own questions), `IssueDesk` (only the issue it was launched for), and `UsageDesk` | Posting as another agent, resolving attachments, reviewing specs, `ThreadSubscription`, `SwarmControl`, and `FeedViewer` |
 | `aeon` | `BoardReader`, `BoardPoster` (pinned to `aeon` and the `aeon` role, with verdicts), `QuestionDesk` (reading and answering every question), `ThreadSubscription`, `UsageDesk`, and full code-fixed `SwarmGrants` (`Observe`, `Logs`, `DaemonControl`, `SwarmControl`, `MailboxIngress`) on `aeon.swarm.sock` | Emitting operator engagement events |
-| Archon (`[archons.<name>]`, long-lived persistent agent) | `BoardReader`, `BoardPoster` (pinned to `<name>` and the `archon` role, verdicts denied), `ThreadSubscription`, `UsageDesk`, self-scoped mailbox closure and self-scheduled alarms on `<name>/swarm.sock`, and optional attenuated `SwarmGrants` when configured | Posting as another agent, `IssueDesk`, ungranted swarm capabilities, and `FeedViewer` |
+| Archon (`[archons.<name>]`, long-lived persistent agent) | `BoardReader`, `BoardPoster` (pinned to `<name>` and the `archon` role, verdicts denied), `ThreadSubscription`, `UsageDesk`, `WorktreeDesk` (only its own worktrees, in the projects of `implement_in`), self-scoped mailbox closure and self-scheduled alarms on `<name>/swarm.sock`, and optional attenuated `SwarmGrants` when configured | Posting as another agent, `IssueDesk`, ungranted swarm capabilities, and `FeedViewer` |
 | `crates/divining/bridge` | `BoardReader`, `BoardPoster` (bridge and operator identity), and `ThreadSubscription` | `SwarmControl` and reading `broker.sock` |
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events |
 | `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
@@ -50,7 +50,7 @@ The same thread runs these tasks:
 - A check at startup and then every hour that runs the daily pass learning feed weights from the attention log, when one is due. See [[Learning from attention]].
 - A daily prune of high-frequency attention events older than 30 days.
 - The agent sockets described below.
-- The approval writer, which writes approved files into servitors' worktrees. See [[Servitor sandbox]].
+- The approval writer, which writes approved files into the worktrees of servitors and archons. See [[Servitor sandbox]].
 - A task that applies each held answer to the board once its undo time ends. When the daemon stops, the answers that still wait are applied before the other tasks stop. See [[divining#Held answers]].
 - A watcher that starts a daemon pass when someone asks, answers, or rules on the board. See [[Divining bridges]].
 
@@ -80,6 +80,7 @@ Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DI
 - A `QuestionDesk`. A servitor asks the aeon questions on it and reads only its own. The aeon reads and answers every question.
 - For the aeon only, a `ThreadSubscription` on every thread.
 - For a servitor only, an `IssueDesk` that submits or blocks the spec of the servitor's issue, or resolves the issue. `crates/egregore/src/issue_desk.rs` serves it, because it joins the board, the ledger, the tracker, and git. See [[spec submit#From a servitor's sandbox]].
+- For an archon only, a `WorktreeDesk` that makes a worktree in a project the archon may change, and lists the archon's open pull requests. `crates/egregore/src/worktree_desk.rs` serves it, because it joins the config, git, the ledger, and the forge. See [[Archons]].
 - A `UsageDesk`, which takes the usage limits that Claude Code shows the agent. The daemon keeps the last reading of each limit from any agent, because all agents share one allowance. See [[Harnesses#Where usage limits come from]].
 
 Every other capability request fails, so an agent cannot record operator engagement. A servitor's sandbox mounts only the directory of its own sockets and the directory of `broker.sock`, so it cannot reach `divining.sock` or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart. A running sandbox sees those sockets, because it mounts the directory and not the socket file. The daemon leaves the empty directory in place when it retires a socket.

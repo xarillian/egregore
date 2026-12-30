@@ -28,9 +28,9 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKin
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest, TerminalInfo,
-    TriageVerdictRecord,
+    ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore,
+    OverrideRecord, RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest,
+    TerminalInfo, TriageVerdictRecord,
 };
 
 pub use query::{StateReader, Table};
@@ -153,6 +153,15 @@ impl LedgerStore for SqliteLedger {
     }
     fn pull_request_fingerprints(&self, repo: &RepoId) -> Result<Vec<(u64, Fingerprint)>> {
         self.do_pull_request_fingerprints(repo)
+    }
+    fn record_archon_worktree(&self, worktree: &ArchonWorktree) -> Result<()> {
+        self.do_record_archon_worktree(worktree)
+    }
+    fn archon_worktrees(&self) -> Result<Vec<ArchonWorktree>> {
+        self.do_archon_worktrees()
+    }
+    fn forget_archon_worktree(&self, repo: &RepoId, branch: &str) -> Result<()> {
+        self.do_forget_archon_worktree(repo, branch)
     }
     fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
         self.do_ci_repair_attempts(repo, pr_number, head_sha)

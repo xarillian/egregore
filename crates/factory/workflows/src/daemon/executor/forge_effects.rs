@@ -169,11 +169,10 @@ impl Executor<'_> {
 
     /// Records `notice`'s verdict as the last one handed over on its head, so neither a later pass nor a restarted daemon
     /// hands it over again.
-    pub(super) fn record_handed_over_verdict(&self, notice: &VerdictNotice, terminal: &str) -> Outcome<()> {
+    pub(super) fn record_handed_over_verdict(&self, notice: &VerdictNotice) -> Outcome<()> {
         let VerdictNotice { repo, pr_number, head_sha, status } = notice;
         let recorded = self.deps.ledger.record_handed_over_verdict(repo, *pr_number, head_sha, &status.verdict);
-        attempt("record handed-over verdict", recorded)?;
-        self.log(&DaemonEvent::VerdictHandedOver { repo, pr_number: *pr_number, terminal, verdict: &status.verdict })
+        attempt("record handed-over verdict", recorded)
     }
 
     pub(super) fn record_repair_attempt(&self, candidate: &CiRepairCandidate) -> Outcome<()> {

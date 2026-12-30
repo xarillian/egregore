@@ -15,11 +15,11 @@ Transient swarm working state, such as servitor activity marks, held messages, a
 
 | Table | Holds |
 |---|---|
-| `archons` | Each archon's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID, context token count, latest shift handoff note and session ID, idle deadline, failure counter, and daily refused-wake counter. |
+| `archons` | Each archon's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID (cleared once in `swarm` schema v3, when every archon moved to one sandbox), context token count, latest shift handoff note and session ID, idle deadline, failure counter, and daily refused-wake counter. |
 | `archon_mailbox` | Durable deduplicated mailbox items (`waking` or `passive`), peer identity and role, thread ID, reply channel command, status (`pending`, `in_flight`, `answered`, `dismissed`, `expired`), batch assignment, and reoffer count. |
 | `archon_wake_batches` | Wake batch history, trigger kind, `wake_source` (`other_agent` or `exempt`, added in `swarm` schema v2 with older rows defaulting to `exempt`), disposition counts, token counts, cost in micro-USD, and error text. |
 | `archon_schedules` | Durable schedule watermarks (`launched_at`, `last_fired_at`, `last_boundary`, `next_due_at`) for `aeon` and scheduled archons. |
-| `archon_alarms` | Self-scheduled one-shot alarms (`fire_at`, `reason`, `status`) that wake archons when due. |
+| `archon_alarms` | One-shot alarms (`fire_at`, `reason`, `status`) that wake archons when due. An archon schedules its own, and the daemon schedules one for each new worktree. |
 | `archon_pacing` | Pairwise exponential backoff state per `(agent_name, peer_id, thread_id)`. |
 | `archon_muted_peers` | Per-archon muted peers whose messages do not trigger wakes. |
 | `archon_briefings` | Expiring keyed operator briefings injected into wake envelopes. |
@@ -67,6 +67,7 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 | `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, logged CI repair waits, and comment hand-overs, the failed status posts it logged, and when and why it last failed to judge a pull request's head, until that head gets a verdict, so no effect runs twice across restarts. |
 | `fingerprints` | The [[Fingerprints|fingerprint]] of each issue the daemon launched work for, one row per repository, tracker kind, and issue. |
 | `pull_request_fingerprints` | The [[Fingerprints#Pull request fingerprints|fingerprint]] of each pull request that a repair took and no issue's fingerprint covers, one row per repository and pull request, added in `ledger` schema v6. |
+| `archon_worktrees` | The worktree of each branch that an [[Archons|archon]] owns, one row per repository and branch, with the archon, the path, and the fingerprint, added in `ledger` schema v7. The daemon deletes the row when it removes the worktree. |
 | `resolutions` | Issues closed with `egregore issue resolve`, one row per repository, issue, and claim episode, with the worktree branch. |
 | `branch_updates` | Branch updates requested from the forge, keyed by repository, pull request, and old head SHA, with the default tip brought in. |
 | `stacked_pull_requests` | Open factory pull requests stacked on another pull request's branch. |

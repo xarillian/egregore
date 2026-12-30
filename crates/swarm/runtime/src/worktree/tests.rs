@@ -218,6 +218,31 @@ fn a_missing_worktree_outside_the_managed_directory_keeps_its_record_and_its_bra
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_branch_whose_checkout_hook_fails_leaves_neither_a_worktree_nor_a_branch() -> TestResult {
+    // Setup
+    let pushed = Pushed::new("prwt-hook")?;
+    let folder = TempRepo::new("prwt-folder")?;
+    let hook = pushed.repo.path.join(".git/hooks/post-checkout");
+    pushed.repo.write(".git/hooks/post-checkout", "#!/bin/sh\nexit 1\n")?;
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let worktree = folder.path.join("fix");
+    let open = || LocalWorktreeManager.open_on_new_branch(&pushed.repo.path, "main", &worktree, "fix");
+
+    // Execute
+    let failed = open();
+    let left = (worktree.exists(), pushed.repo.git(&["branch", "--list", "fix"])?);
+    std::fs::remove_file(&hook)?;
+    let again = open();
+
+    // Assert
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(left, (false, String::new()));
+    assert!(again.is_ok(), "{again:?}");
+    Ok(())
+}
+
 #[test]
 fn worktree_list_keeps_every_branch_checkout_and_skips_detached_and_bare_ones() {
     // Setup

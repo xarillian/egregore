@@ -11,7 +11,7 @@ use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry};
 use crate::daemon::world::WorldView;
 use crate::fingerprint::Fingerprint;
-use crate::ports::{AnswerFrom, TerminalInfo};
+use crate::ports::{AnswerFrom, ArchonWorktree, RepoId, TerminalInfo};
 
 impl From<AnswerFrom> for WaitsOn {
     fn from(with: AnswerFrom) -> Self {
@@ -107,6 +107,11 @@ pub enum Condition {
     FingerprintLive {
         terminal: String,
     },
+    /// Work is due on a branch whose archon may no longer change the project.
+    BarredArchon {
+        archon: String,
+        repo: RepoId,
+    },
     NoLiveAeon,
     NotReady {
         stage: Stage,
@@ -149,6 +154,12 @@ impl Condition {
         Self::AgentErrored { terminal: terminal.address.clone(), with: aeon_or_operator(world) }
     }
 
+    /// Returns the wait on the archon that owns the branch of `owned` and may no longer work on it.
+    #[must_use]
+    pub(crate) fn barred_archon(owned: &ArchonWorktree) -> Self {
+        Self::BarredArchon { archon: owned.archon.clone(), repo: owned.repo.clone() }
+    }
+
     /// Returns how `carriers`, the live agents that carry the fingerprint of work for a new agent, hold that work, or
     /// `None` when there are none. One that stopped on an error comes first, since someone has to close it.
     #[must_use]
@@ -184,6 +195,7 @@ impl Condition {
             | Self::FromFork
             | Self::CheckedOutElsewhere { .. }
             | Self::WorktreeCarriesOther { .. }
+            | Self::BarredArchon { .. }
             | Self::NotReady { .. }
             | Self::UntrustedReady { .. }
             | Self::AwaitsReapproval
@@ -255,6 +267,7 @@ impl Condition {
             | Self::CheckedOutElsewhere { .. }
             | Self::WorktreeCarriesOther { .. }
             | Self::FingerprintLive { .. }
+            | Self::BarredArchon { .. }
             | Self::NoLiveAeon
             | Self::NotReady { .. }
             | Self::UntrustedReady { .. }
@@ -302,6 +315,7 @@ impl Condition {
             Self::CheckedOutElsewhere { .. } => "checked_out_elsewhere",
             Self::WorktreeCarriesOther { .. } => "worktree_carries_other",
             Self::FingerprintLive { .. } => "fingerprint_live",
+            Self::BarredArchon { .. } => "barred_archon",
             Self::NoLiveAeon => "no_live_aeon",
             Self::NotReady { .. } => "not_ready",
             Self::UntrustedReady { .. } => "untrusted_ready",
@@ -356,6 +370,7 @@ impl Condition {
             | Self::CheckedOutElsewhere { .. }
             | Self::WorktreeCarriesOther { .. }
             | Self::FingerprintLive { .. }
+            | Self::BarredArchon { .. }
             | Self::NoLiveAeon
             | Self::NotReady { .. }
             | Self::UntrustedReady { .. }
@@ -415,6 +430,12 @@ impl fmt::Display for Condition {
                 write!(f, "its worktree {} carries fingerprint {fingerprint} of other work", path.display())
             }
             Self::FingerprintLive { terminal } => write!(f, "agent {terminal} already carries its fingerprint"),
+            Self::BarredArchon { archon, repo } => {
+                write!(
+                    f,
+                    "archon {archon} owns its branch, and `implement_in` in [archons.{archon}] does not name {repo}"
+                )
+            }
             Self::NoLiveAeon => f.write_str("its spec waits for an aeon to start and review it"),
             Self::NotReady { stage } => write!(f, "it is not ready for pickup at stage {}", stage.as_str()),
             Self::UntrustedReady { actor } => write!(f, "{actor} marked it ready, and only the maintainer may"),

@@ -302,4 +302,5 @@ interface DiviningService {
   questionDesk @4 () -> (desk :QuestionDesk);
   issueDesk @5 () -> (desk :Factory.IssueDesk);
   usageDesk @6 () -> (desk :Factory.UsageDesk);
+  worktreeDesk @7 () -> (desk :Factory.WorktreeDesk);
 }

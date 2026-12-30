@@ -8,7 +8,7 @@ use capnp::capability::Rc;
 use egregore_contracts::common_capnp::thread_id;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
-use egregore_contracts::factory_capnp::{issue_desk, usage_desk};
+use egregore_contracts::factory_capnp::{issue_desk, usage_desk, worktree_desk};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_contracts::wire::{
@@ -162,6 +162,8 @@ pub struct AgentDesks {
     pub issue: Option<issue_desk::Client>,
     /// Takes the limits that the agent's harness shows.
     pub usage: Option<usage_desk::Client>,
+    /// Makes the worktrees of an archon.
+    pub worktree: Option<worktree_desk::Client>,
 }
 
 impl fmt::Debug for AgentDesks {
@@ -169,6 +171,7 @@ impl fmt::Debug for AgentDesks {
         f.debug_struct("AgentDesks")
             .field("issue", &self.issue.is_some())
             .field("usage", &self.usage.is_some())
+            .field("worktree", &self.worktree.is_some())
             .finish()
     }
 }
@@ -305,6 +308,18 @@ impl dc::divining_service::Server for AgentServiceServer {
         mut results: dc::divining_service::UsageDeskResults,
     ) -> capnp::Result<()> {
         results.get().set_desk(self.desks.usage.clone().ok_or_else(|| Self::refuse("UsageDesk"))?);
+        Ok(())
+    }
+
+    async fn worktree_desk(
+        self: Rc<Self>,
+        _params: dc::divining_service::WorktreeDeskParams,
+        mut results: dc::divining_service::WorktreeDeskResults,
+    ) -> capnp::Result<()> {
+        let desk = self.desks.worktree.clone().ok_or_else(|| {
+            capnp::Error::failed("only an archon with an [archons.<name>] table can use WorktreeDesk".to_owned())
+        })?;
+        results.get().set_desk(desk);
         Ok(())
     }
 }
