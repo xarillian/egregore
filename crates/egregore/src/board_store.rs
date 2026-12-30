@@ -45,14 +45,13 @@ impl BoardStore for DiviningSpecStore {
     fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<HoldPost> {
         self.with_store(|store| {
             let thread = lint_hold_thread(hold, at)?;
-            let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
-            let Some(earlier) = open.iter().find(|earlier| is_of_factory(earlier, &thread.title)) else {
+            let Some(earlier) = open_of_factory(store, &thread.board_id, &thread.title)?.into_iter().next() else {
                 return store.post_thread(&thread).map(|_| HoldPost::Posted);
             };
-            if names_head(store, earlier, &hold.head_sha)? {
+            if names_head(store, &earlier, &hold.head_sha)? {
                 return Ok(HoldPost::ThreadAlreadyOpen);
             }
-            store.add_reply(&factory_reply(earlier.id.clone(), thread.body, at)).map(|_| HoldPost::Posted)
+            store.add_reply(&factory_reply(earlier.id, thread.body, at)).map(|_| HoldPost::Posted)
         })
     }
 
@@ -79,10 +78,8 @@ impl BoardStore for DiviningSpecStore {
     fn ask_about_stall(&self, question: &StallQuestion, at: u64) -> Result<String> {
         self.with_store(|store| {
             let thread = stall_question_thread(question, at)?;
-            let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
-            let is_asked =
-                |earlier: &&ThreadSummary| is_of_factory(earlier, &thread.title) && earlier.unresolved_attachments > 0;
-            match open.iter().find(is_asked) {
+            let open = open_of_factory(store, &thread.board_id, &thread.title)?;
+            match open.iter().find(|earlier| earlier.unresolved_attachments > 0) {
                 Some(earlier) => Ok(earlier.id.to_string()),
                 None => Ok(store.post_thread(&thread)?.summary.id.to_string()),
             }
@@ -211,9 +208,8 @@ fn threads_of(store: &DiviningStore, request: &BlockingRequest) -> Result<Vec<Th
         BlockingRequest::Thread(thread) => Ok(vec![ThreadId::parse(thread)?]),
         BlockingRequest::Spec { repo, issue } => store.threads_with_spec(&repo.to_string(), &issue.to_string()),
         BlockingRequest::LintHold { repo, pull_request } => {
-            let title = lint_hold_title(repo, *pull_request);
-            let open = store.list_threads(Some(&spec_board(repo)?), ThreadFilter::OpenOnly)?;
-            Ok(open.into_iter().filter(|thread| is_of_factory(thread, &title)).map(|thread| thread.id).collect())
+            let open = open_of_factory(store, &spec_board(repo)?, &lint_hold_title(repo, *pull_request))?;
+            Ok(open.into_iter().map(|thread| thread.id).collect())
         }
     }
 }
@@ -222,9 +218,11 @@ fn lint_hold_title(repo: &RepoId, pr_number: u64) -> String {
     format!("Lints hold {repo} pull request #{pr_number}")
 }
 
-/// Returns whether the factory posted `thread` with `title`.
-fn is_of_factory(thread: &ThreadSummary, title: &str) -> bool {
-    thread.author_role == AuthorRole::Factory && thread.title == title
+/// Returns the open threads on `board` that the factory posted with `title`.
+fn open_of_factory(store: &DiviningStore, board: &BoardId, title: &str) -> Result<Vec<ThreadSummary>> {
+    let mut open = store.list_threads(Some(board), ThreadFilter::OpenOnly)?;
+    open.retain(|thread| thread.author_role == AuthorRole::Factory && thread.title == title);
+    Ok(open)
 }
 
 /// A poll with which the factory holds work until the operator answers.
