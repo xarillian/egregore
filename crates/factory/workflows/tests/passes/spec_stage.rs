@@ -2,17 +2,27 @@
 
 use egregore_factory_rules::config::TrackerKind;
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
-use egregore_factory_rules::ports::{IssueId, SpecReview, SpecStore as _, SpecVerdict, StateStore as _};
+use egregore_factory_rules::ports::{
+    IssueId, SpecReview, SpecRuling, SpecStore as _, SpecVerdict, StateStore as _, StoredSpec,
+};
 use egregore_factory_workflows::spec::{SpecReviewProject, pending_spec_reviews};
 
 use crate::world::{Factory, TestResult};
 
 const SPECCED: &str = "[spec]\nenabled = true\n";
 const ISSUE: IssueId = IssueId::GitLab(42);
+const AEON: &str = "[aeon]\nwatch_minutes = 60000\n";
+const OPERATOR_APPROVES: &str = "[spec]\nenabled = true\napproval = \"operator\"\n";
+const BOTH_APPROVE: &str = "[spec]\nenabled = true\napproval = \"both\"\n";
 
 /// Opens a factory whose spec agent has submitted a spec for #42 and rests, and returns the agent's name.
 fn submitted(machine: &str) -> TestResult<(Factory, String)> {
-    let factory = Factory::new(machine, SPECCED)?;
+    submitted_under(machine, SPECCED)
+}
+
+/// Opens a factory as [`submitted`] does, whose `acme/app` manifest is `manifest`.
+fn submitted_under(machine: &str, manifest: &str) -> TestResult<(Factory, String)> {
+    let factory = Factory::new(machine, manifest)?;
     factory.app.file(42, "Load the manifest");
     factory.pass(1_000)?;
     let agent = factory.herdr.agent("spec").ok_or("no spec agent launched")?;
@@ -20,6 +30,20 @@ fn submitted(machine: &str) -> TestResult<(Factory, String)> {
     assert_eq!(episode, 0);
     factory.herdr.turn(&agent, "idle");
     Ok((factory, agent))
+}
+
+fn latest(factory: &Factory) -> TestResult<StoredSpec> {
+    Ok(factory.specs.latest_spec(&factory.app.repo, &ISSUE, None)?.ok_or("no spec")?)
+}
+
+fn review(factory: &Factory) -> TestResult<SpecReview> {
+    Ok(factory.specs.spec_review(&latest(factory)?)?)
+}
+
+/// Rules on the latest spec as the operator does on the board.
+fn operator_rules(factory: &Factory, verdict: SpecVerdict, reason: &str, at: u64) -> TestResult {
+    let ruling = SpecRuling { verdict, by: "austin".to_owned(), reason: reason.to_owned(), at };
+    Ok(factory.specs.rule_on_spec(&latest(factory)?, &ruling)?)
 }
 
 #[test]
@@ -150,7 +174,7 @@ fn a_spec_under_the_operators_eyes_or_approved_takes_no_new_revision() -> TestRe
     let spec = factory.specs.latest_spec(repo, &ISSUE, None)?.ok_or("no spec")?;
 
     // Execute
-    factory.specs.send_spec_to_operator(&spec, "It changes the board.", 1_020)?;
+    factory.specs.send_spec_to_operator(&spec, "aeon", "It changes the board.", 1_020)?;
     let with_operator = submit(1_030);
     factory.desk().review_approve(repo, &ISSUE, "austin", 1_040)?;
     let approved = submit(1_050);
@@ -164,5 +188,113 @@ fn a_spec_under_the_operators_eyes_or_approved_takes_no_new_revision() -> TestRe
         factory.specs.spec_review(&kept)?,
         SpecReview::Ruled(ruling) if ruling.verdict == SpecVerdict::Approved
     ));
+    Ok(())
+}
+
+#[test]
+fn a_spec_only_the_operator_approves_skips_the_aeon_and_starts_an_implementing_agent_once_they_approve() -> TestResult {
+    // Setup
+    let (factory, _) = submitted_under(AEON, OPERATOR_APPROVES)?;
+
+    // Execute
+    factory.pass(1_060)?;
+    let waiting = (review(&factory)?, factory.herdr.take_sent("aeon"), factory.herdr.agent("implement"));
+    operator_rules(&factory, SpecVerdict::Approved, "", 1_070)?;
+    factory.pass(1_120)?;
+
+    // Assert
+    assert_eq!(waiting, (SpecReview::WithOperator, Vec::new(), None));
+    assert!(factory.herdr.agent("implement").is_some());
+    Ok(())
+}
+
+#[test]
+fn a_spec_both_approve_starts_an_implementing_agent_only_after_the_aeon_and_then_the_operator() -> TestResult {
+    // Setup
+    let (factory, _) = submitted_under(AEON, BOTH_APPROVE)?;
+
+    // Execute
+    factory.pass(1_060)?;
+    let asked = factory.herdr.take_sent("aeon");
+    let approved = factory.desk().review_approve(&factory.app.repo, &ISSUE, "aeon", 1_070)?;
+    factory.pass(1_120)?;
+    let waiting = (review(&factory)?, factory.herdr.agent("implement"));
+    operator_rules(&factory, SpecVerdict::Approved, "", 1_130)?;
+    factory.pass(1_180)?;
+
+    // Assert
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(approved.review, SpecReview::WithOperator);
+    assert_eq!(waiting, (SpecReview::WithOperator, None));
+    assert!(factory.herdr.agent("implement").is_some());
+    Ok(())
+}
+
+#[test]
+fn a_revision_the_aeon_makes_goes_to_the_operator_in_place_of_the_spec_it_replaces_when_both_approve() -> TestResult {
+    // Setup
+    let (factory, _) = submitted_under(AEON, BOTH_APPROVE)?;
+    let first = latest(&factory)?;
+
+    // Execute
+    factory.desk().review_revise(&factory.app.repo, &ISSUE, "1. Read egregore.toml.", "aeon", 1_070)?;
+
+    // Assert
+    assert_eq!(latest(&factory)?.body, "1. Read egregore.toml.");
+    assert_eq!(review(&factory)?, SpecReview::WithOperator);
+    assert_eq!(factory.specs.spec_review(&first)?, SpecReview::WithAeon, "the old revision stays off the board");
+    Ok(())
+}
+
+#[test]
+fn a_revision_after_a_denial_by_either_reviewer_starts_with_the_aeon_when_both_approve() -> TestResult {
+    for denied_by in ["aeon", "austin"] {
+        // Setup
+        let (factory, writer) = submitted_under(AEON, BOTH_APPROVE)?;
+        let repo = &factory.app.repo;
+        factory.pass(1_060)?;
+        factory.herdr.take_sent("aeon");
+
+        // Execute
+        if denied_by == "aeon" {
+            factory.desk().review_deny(repo, &ISSUE, "Say which file.", denied_by, 1_070)?;
+        } else {
+            factory.desk().review_approve(repo, &ISSUE, "aeon", 1_070)?;
+            operator_rules(&factory, SpecVerdict::Denied, "Say which file.", 1_080)?;
+        }
+        factory.pass(1_120)?;
+        let heard = factory.herdr.take_sent(&writer);
+        factory.desk().submit(repo, &ISSUE, "1. Read egregore.toml.", "abc1234", 1_130)?;
+        factory.pass(1_180)?;
+
+        // Assert
+        assert!(heard.len() == 1 && heard[0].contains("Say which file."), "{denied_by}: {heard:?}");
+        assert_eq!(review(&factory)?, SpecReview::WithAeon, "{denied_by}");
+        let asked = factory.herdr.take_sent("aeon");
+        assert!(asked.iter().any(|sent| sent.contains("egregore spec review")), "{denied_by}: {asked:?}");
+        assert_eq!(factory.herdr.agent("implement"), None, "{denied_by}");
+    }
+    Ok(())
+}
+
+#[test]
+fn no_ruling_at_the_desk_counts_before_the_daemon_posts_a_spec_only_the_operator_approves() -> TestResult {
+    // Setup
+    let (factory, _) = submitted_under(AEON, OPERATOR_APPROVES)?;
+    let (desk, repo) = (factory.desk(), &factory.app.repo);
+
+    // Execute
+    let refusals = [
+        desk.review_approve(repo, &ISSUE, "aeon", 1_020).map(drop),
+        desk.review_revise(repo, &ISSUE, "2. Another plan.", "aeon", 1_030).map(drop),
+        desk.review_deny(repo, &ISSUE, "Too broad.", "aeon", 1_040).map(drop),
+    ];
+
+    // Assert
+    for refused in refusals {
+        assert!(refused.is_err_and(|error| error.to_string().contains("`[spec] approval` is `operator`")));
+    }
+    assert_eq!(latest(&factory)?.revision, 1);
+    assert_eq!(review(&factory)?, SpecReview::WithAeon);
     Ok(())
 }

@@ -842,10 +842,12 @@ mod tests {
             ..NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Refuse, 300)
         };
         let silent = store.submit_verdict(&NewVerdict { note: String::new(), ..denial.clone() });
+        let aeon_verdict = store.submit_verdict(&NewVerdict { actor_role: AuthorRole::Aeon, ..denial.clone() });
         store.submit_verdict(&denial).expect("verdict");
 
         // Assert
         assert!(by_aeon.is_err_and(|err| err.to_string().contains("operator")));
+        assert!(aeon_verdict.is_err_and(|err| err.to_string().contains("only the operator")));
         assert!(twice.is_err());
         assert_eq!(waiting, SpecReview::WithOperator);
         assert!(silent.is_err_and(|err| err.to_string().contains("reason")));
