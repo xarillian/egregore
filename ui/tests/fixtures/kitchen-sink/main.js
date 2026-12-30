@@ -137,7 +137,7 @@ import {
   watchFolder,
 } from "herdr";
 import {
-  resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
+  resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages, setPageCount,
   setFloatClearance, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
   configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts,
 } from "egregore";
@@ -451,6 +451,7 @@ export default class KitchenSink extends View {
     void workItem("acme/app#4");
     void graph("acme/app");
     void mergedPullRequests(1);
+    void mentionNames();
     void usage();
     void terminalRows("t1", 0, 5);
     void focused();

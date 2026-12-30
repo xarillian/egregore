@@ -1906,6 +1906,7 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
         .function("graph", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Graph))
         .function("mergedPullRequests", merged_reader(reads.clone(), machine.clone()))
+        .function("mentionNames", daemon_reader(reads.clone(), machine.clone(), daemon::Key::MentionNames))
         .function("usage", daemon_reader(reads, machine.clone(), daemon::Key::Usage))
         .async_function(
             "reply",

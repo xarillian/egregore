@@ -3,8 +3,8 @@
 import { View, div } from "gpui-kit";
 import { h_flex, InputState, ScrollHandle, v_flex } from "gpui-base";
 import {
-  answer, inbox, mergedPullRequests, react, recordEngagement, removeReaction, reply, setFloatClearance, setPageCount,
-  thread, undo, waitingAnswers, work,
+  answer, inbox, mentionNames, mergedPullRequests, react, recordEngagement, removeReaction, reply, setFloatClearance,
+  setPageCount, thread, undo, waitingAnswers, work,
 } from "egregore";
 import { checking, focused, nextCommand, notify, panes, props, settings, theme, window } from "herdr";
 import { Engagement } from "./engagement.js";
@@ -15,6 +15,8 @@ import {
   replacementOf, subjectOf,
 } from "./items.js";
 import { listRows } from "./list.js";
+import { projectOf } from "./mentions.js";
+import { Picker } from "./picker.js";
 
 // A clone's path has the clone's name.
 const MOD = "mods/inbox/".split("/")[1];
@@ -68,6 +70,8 @@ class InboxPage {
     this.held = new Map();
     this.locked = new Set();
     this.fields = new Map();
+    this.picker = new Picker();
+    this.names = [];
     this.order = [];
     // The first open attachment of each listed thread.
     this.asking = new Map();
@@ -83,6 +87,7 @@ class InboxPage {
     // The top of the mark that a scroll reveals, in the item's content.
     this.markTop = 0;
     if (checking()) return;
+    this.picker.listen(cx);
     cx.timer.every(TICK, (cx) => {
       this.afterDraw(cx);
       this.readMoreMerged(cx);
@@ -125,6 +130,9 @@ class InboxPage {
     this.pages = issuePages(work().issues);
     this.items = threads.map((listed) => this.itemOf(listed));
     this.followQuestions(now);
+    this.names = mentionNames().names;
+    const item = this.item;
+    this.picker.list(this.names, item && projectOf(item.thread, item.subject, this.names));
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
   }
 
@@ -176,6 +184,7 @@ class InboxPage {
   // ---------- Stepping and scrolling ----------
 
   reveal(top) {
+    this.picker.close();
     this.markTop = Math.max(0, top);
     this.itemScroll.scroll_to_item(0);
   }
@@ -210,6 +219,10 @@ class InboxPage {
 
   // Steps once in a gesture, and only when the item stood at that end as the gesture began.
   wheel(event, cx) {
+    if (this.picker.field) {
+      this.picker.close();
+      cx.notify();
+    }
     const now = Date.now();
     if (now - this.wheelAt >= GESTURE_ENDS) this.gesture = { ...this.scrollState(), stepped: false };
     this.wheelAt = now;
@@ -327,14 +340,22 @@ class InboxPage {
   fieldOf(id, cx) {
     if (!this.fields.has(id)) {
       const field = {
-        reply: InputState.new({ placeholder: "Reply" }),
+        reply: InputState.new({ placeholder: "Reply, or type @ for an agent" }),
         reason: InputState.new({ placeholder: "Why is it refused?" }),
       };
       for (const input of [field.reply, field.reason]) {
         input.on("submit", (_event, cx) => this.send(id, cx));
         input.on("focus", () => this.startTyping(id));
-        input.on("blur", () => { this.typing = null; });
+        input.on("blur", (_event, cx) => {
+          this.typing = null;
+          this.picker.close();
+          cx.notify();
+        });
       }
+      field.reply.on("change", (_event, cx) => {
+        this.picker.open(field.reply);
+        cx.notify();
+      });
       this.fields.set(id, field);
       cx.notify();
     }
@@ -373,6 +394,8 @@ class InboxPage {
     const listed = this.threads.find((thread) => thread.id === id);
     if (!field || !listed || this.state === "disabled") return;
     if (this.refusing?.thread === id) return this.sendReason(listed, field, cx);
+    // The field gives Enter as a submit, which picks a name while the list is open.
+    if (this.picker.choose()) return cx.notify();
     const text = field.reply.value().trim();
     if (!text) return;
     field.reply.set_value("");
@@ -384,6 +407,7 @@ class InboxPage {
 
   pressSend(id, cx) {
     this.handle.focus();
+    this.picker.close();
     this.send(id, cx);
   }
 
@@ -407,6 +431,10 @@ class InboxPage {
 
   key(event, cx) {
     if (this.isTyping) {
+      if (this.picker.key(event.key)) {
+        cx.stop_propagation();
+        return cx.notify();
+      }
       if (event.key !== "escape") return;
       cx.stop_propagation();
       return this.leaveField(cx);
