@@ -553,8 +553,7 @@ fn a_harness_that_fails_to_resume_one_session_is_not_tried_with_another_until_th
     stalling.stall()?;
     stalling.factory.herdr.refuse_resumes(NotResumedCause::SessionLost, "the harness ended at once");
     let resumes = |stalling: &Stalling| {
-        let launches = stalling.factory.herdr.launches();
-        launches.into_iter().filter_map(|launch| launch.resume).map(|session| session.session_id).collect::<Vec<_>>()
+        stalling.sessions().into_iter().flatten().map(|session| session.session_id).collect::<Vec<_>>()
     };
 
     // Execute

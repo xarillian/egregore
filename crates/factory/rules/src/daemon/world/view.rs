@@ -615,9 +615,6 @@ impl<'a> WorldView<'a> {
     /// Returns the wait of `stalled` on the operator, who has yet to answer about it, keeps its pull request, or sent its
     /// issue back.
     pub(crate) fn stall_with_operator(&self, stalled: &'a StalledRun) -> Option<Condition> {
-        if stalled.is_sent_back {
-            return Some(Condition::LeftToOperator { until: KeptUntil::IssueReady });
-        }
         let thread = self.stall_thread(stalled)?;
         match self.stall_answer(stalled)? {
             StallAnswer::Unanswered => Some(Condition::StalledWithOperator { thread: thread.to_owned() }),
