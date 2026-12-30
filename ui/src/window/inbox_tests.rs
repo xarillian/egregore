@@ -94,6 +94,17 @@ fn once_drawn(cx: &mut gpui::VisualTestContext, id: &str) -> gpui::Bounds<gpui::
     once(cx, &format!("{id} to be drawn"), |cx| drawn(cx, id))
 }
 
+/// Waits until the undo bar is drawn with one row, and returns where.
+fn once_undo_bar(
+    view: &gpui::Entity<super::AppWindow>,
+    cx: &mut gpui::VisualTestContext,
+) -> gpui::Bounds<gpui::Pixels> {
+    let bounds = view.update(cx, |this, _| this.bounds.clone());
+    once(cx, "the undo bar", |_| {
+        bounds.borrow().get("float:undo").copied().filter(|bar| bar.size.height == gpui::px(62.))
+    })
+}
+
 fn once_gone(cx: &mut gpui::VisualTestContext, id: &str) {
     once(cx, &format!("{id} to go"), |cx| drawn(cx, id).is_none().then_some(()));
 }
@@ -924,10 +935,7 @@ fn inbox_undo_bar(cx: &mut gpui::TestAppContext) {
 
     // Execute
     click(cx, "bar-att-thr-1-0");
-    let bounds = view.update(cx, |this, _| this.bounds.clone());
-    let bar = once(cx, "the undo bar", |_| {
-        bounds.borrow().get("float:undo").copied().filter(|bar| bar.size.height == gpui::px(62.))
-    });
+    let bar = once_undo_bar(&view, cx);
     tick(cx);
     let [feed, answer] = ["inbox-item", "inbox-answer"].map(|id| once_drawn(cx, id));
 
@@ -1151,10 +1159,7 @@ fn inbox_remind_undo(cx: &mut gpui::TestAppContext) {
     open_remind_menu(cx, "thr-1");
     click(cx, "remind-in_an_hour");
     once_current(cx, "thr-2");
-    let bounds = view.update(cx, |this, _| this.bounds.clone());
-    let bar = once(cx, "the undo bar", |_| {
-        bounds.borrow().get("float:undo").copied().filter(|bar| bar.size.height == gpui::px(62.))
-    });
+    let bar = once_undo_bar(&view, cx);
     let undo = gpui::point(bar.right() - gpui::px(34.), bar.top() + gpui::px(24.));
     cx.simulate_click(undo, gpui::Modifiers::default());
     once_current(cx, "thr-1");

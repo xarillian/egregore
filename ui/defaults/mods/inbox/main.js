@@ -191,7 +191,8 @@ class InboxPage {
   show(id) {
     if (this.menu && this.menu.thread !== id) {
       this.closeMenu();
-      this.keyboardIsLost = true;
+      // The next draw gives the page the keyboard of the closed menu.
+      this.hasPane = false;
     }
     // The button of the item before goes without a hover event.
     if (this.current !== id) this.overRemindButton = false;
@@ -315,12 +316,17 @@ class InboxPage {
   }
 
   dismiss(listed, cx) {
+    this.takeOut(listed, () => react({ thread: listed.id }, "dismiss"), "Could not dismiss", "thread_dismissed", cx);
+  }
+
+  // Sends a change that takes the item out of the list, one at a time. A rejected one shows its reason under `title`.
+  takeOut(listed, change, title, engagement, cx) {
     this.press(cx, () => {
       if (this.locked.has(listed.id)) return;
       this.locked.add(listed.id);
       const unlock = () => this.locked.delete(listed.id);
-      this.track(react({ thread: listed.id }, "dismiss"), "Could not dismiss", cx, {
-        done: () => { unlock(); this.engagement.did(listed.id, "thread_dismissed"); },
+      this.track(change(), title, cx, {
+        done: () => { unlock(); this.engagement.did(listed.id, engagement); },
         failed: unlock,
       });
     });
@@ -369,15 +375,7 @@ class InboxPage {
     this.closeMenu();
     // Take the keyboard from the closed menu, even when the press changes nothing.
     this.handle.focus();
-    this.press(cx, () => {
-      if (this.locked.has(listed.id)) return;
-      this.locked.add(listed.id);
-      const unlock = () => this.locked.delete(listed.id);
-      this.track(remind(listed.id, when), "Could not set the reminder", cx, {
-        done: () => { unlock(); this.engagement.did(listed.id, "reminder_set"); },
-        failed: unlock,
-      });
-    });
+    this.takeOut(listed, () => remind(listed.id, when), "Could not set the reminder", "reminder_set", cx);
   }
 
   showNow(listed, cx) {
@@ -552,10 +550,6 @@ class InboxPage {
     const now = Date.now();
     const pane = this.shownPane();
     this.takeKeyboard(pane);
-    if (this.keyboardIsLost) {
-      this.keyboardIsLost = false;
-      if (pane?.focused) this.handle.focus();
-    }
     if (this.item) this.fieldOf(this.item.thread.id, cx);
     this.releaseFields();
     this.clearFloats();
