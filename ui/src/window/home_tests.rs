@@ -418,6 +418,39 @@ fn home_graph(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn the_graph_fades_what_is_not_on_the_path_of_the_issue_under_the_pointer() {
+    with_a_runtime_dir("home_traces_path");
+}
+
+#[gpui::test]
+fn home_traces_path(cx: &mut gpui::TestAppContext) {
+    if !running_alone("home_traces_path") {
+        return;
+    }
+    // Setup: #520 blocks #528, which blocks #530, and #540 blocks #550.
+    let items = [528, 530, 550].map(|number| queued(number, Step::Queued)).to_vec();
+    let (view, daemon, cx) = open_home(cx, items, Vec::new());
+    let mut graph = blocking_graph();
+    for number in [540, 550] {
+        let key = format!("#{number}");
+        graph.nodes.push(GraphNode { label: key.clone(), key, url: None, ..graph.nodes[0].clone() });
+    }
+    graph.edges.push(GraphEdge { from_index: 3, to_index: 4, course: EdgeCourse::Forward });
+    daemon.answers().graphs = vec![graph];
+    click(cx, "queue-graph");
+    let blocked = once_drawn(cx, "graph-box-acme/egregore#530");
+    let faded = |cx: &mut gpui::VisualTestContext| text_of_the_mods(&view, cx).matches(".opacity[Number(0.22)]").count();
+    assert_eq!(faded(cx), 0);
+
+    // Execute
+    cx.simulate_mouse_move(blocked.center(), None, gpui::Modifiers::default());
+    tick(cx);
+
+    // Assert: the boxes of #540 and #550, and the arrow between them.
+    assert_eq!(faded(cx), 3);
+}
+
+#[test]
 fn keys_typed_on_home_reach_the_aeon_that_started_after_it() {
     with_a_runtime_dir("home_aeon_keys");
 }
