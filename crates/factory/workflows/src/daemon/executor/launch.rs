@@ -288,7 +288,7 @@ impl Executor<'_> {
         }
         self.record_hand_over(purpose, overlay, summary)?;
         match purpose {
-            MessagePurpose::CiRepair(candidate) => {
+            MessagePurpose::CiRepair { candidate, .. } => {
                 let CiRepairCandidate { repo, pr_number, cause, .. } = candidate.as_ref();
                 let pr_number = *pr_number;
                 self.log(&match cause {
@@ -423,7 +423,7 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<()> {
         match purpose {
-            MessagePurpose::CiRepair(candidate) => {
+            MessagePurpose::CiRepair { candidate, .. } => {
                 self.record_repair_attempt(candidate)?;
                 summary.repaired_prs.push(candidate.pr_number);
                 Ok(())
