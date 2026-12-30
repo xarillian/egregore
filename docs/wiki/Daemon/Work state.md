@@ -37,12 +37,13 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 
 | Name | Waits on | The issue has this condition when |
 |---|---|---|
+| `start_with_operator` | Operator | [[triage issue#Ask the operator\|Issue triage]] asked on the board whether to start it, and the operator has not answered |
 | `spec_with_operator` | Operator | The operator must rule on its spec |
 | `question` | Operator or aeon | An agent on it asked a question that has no answer |
 | `file_request` | Operator | An agent on it asked for a file change that has no ruling |
-| `held_by_review_triage` | Operator | Review triage holds its pull request |
+| `held_by_review_triage` | Operator | Review triage holds its pull request, or sent back a head that an agent already got |
 | `held_by_lints` | Operator | The [[Decision-model lints\|lints]] hold its pull request, or could not judge it |
-| `repair_attempts_used_up` | Operator | Its head is red, failed a lint, or conflicts, and no repair attempts are left |
+| `repair_attempts_used_up` | Operator | Its head is red, failed a lint, conflicts, or was sent back by review triage, and no attempts are left |
 | `no_fingerprint` | Operator | Work needs an agent, and egregore knows no fingerprint for it, or its pull request's marker is refused |
 | `outside_filter` | Operator | Its pull request needs a repair, and the issue does not pass the [[Pickup filter]] |
 | `from_fork` | Operator | Its pull request needs a repair and comes from a fork |
@@ -62,7 +63,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `writing_spec` | Agent | An agent writes its spec |
 | `implementing` | Agent | An agent implements it |
 | `fixing_ci` | Agent | An agent repairs its CI or a failed lint, or a repair is due |
-| `answering_review` | Agent | It has an unresolved thread, a new comment, or a busy agent on a held pull request |
+| `answering_review` | Agent | It has an unresolved thread, a new comment, a busy agent on a held pull request, or a change that review triage sent back |
 | `resolving_conflict` | Agent | An agent resolves its pull request's conflict with the default branch, or that repair is due |
 | `fingerprint_live` | Agent | An agent that has not errored already carries its fingerprint |
 | `open_blockers` | egregore | It has an open blocker |

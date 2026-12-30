@@ -793,6 +793,36 @@ fn config_page_edits_thresholds(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn each_triage_gets_its_own_thresholds_and_a_new_one_has_the_result_between_the_others() {
+    with_a_config_page("config_page_edits_triage_thresholds");
+}
+
+#[gpui::test]
+fn config_page_edits_triage_thresholds(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_edits_triage_thresholds") {
+        return;
+    }
+    // Setup
+    let mut page = ConfigPage::open(cx, "app");
+
+    // Execute
+    page.go("acme/app", "issues");
+    page.press("set-acme/app-triage.thresholds-add");
+    page.shows("1 change");
+    page.go("acme/app", "review");
+    page.press("set-acme/app-review.thresholds-add");
+    page.shows("2 changes");
+    page.save();
+
+    // Assert
+    let manifest = page_file("app/.agents/egregore.toml");
+    let results: Vec<&str> = manifest.split("result = \"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    let of_triage = ["pass", "ask", "fail"];
+    let of_review = ["pass", "fix", "hold"];
+    assert!(results == [of_triage, of_review].concat() || results == [of_review, of_triage].concat(), "{manifest}");
+}
+
+#[test]
 fn a_search_finds_settings_pages_and_placeholders() {
     with_a_config_page("config_page_searches");
 }

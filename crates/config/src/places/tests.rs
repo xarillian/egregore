@@ -181,6 +181,26 @@ fn instruction_files_are_the_ones_git_lists_without_links_to_another() {
 }
 
 #[test]
+fn each_triage_has_its_own_list_of_thresholds_in_every_place() {
+    // Setup
+    let dir = scratch("triage-thresholds");
+    let asks = "[triage]\nthresholds = [{ at_least = 0.9, result = \"pass\" }, { at_least = 0, result = \"ask\" }]";
+    let machine = machine_with_a_project(&dir, "", asks);
+
+    // Execute
+    let places = read(&machine);
+
+    // Assert
+    let list = |below: &str| json!([{ "at_least": 0.8, "result": "pass" }, { "at_least": 0.0, "result": below }]);
+    let own_list = json!([{ "at_least": 0.9, "result": "pass" }, { "at_least": 0, "result": "ask" }]);
+    assert_eq!(places[0].settings["defaults.triage.thresholds"].value, list("fail"));
+    assert_eq!(places[0].settings["defaults.review.thresholds"].value, list("hold"));
+    let [issues, review] = ["triage.thresholds", "review.thresholds"].map(|key| &places[1].settings[key]);
+    assert_eq!((&issues.value, issues.source), (&own_list, ValueSource::File));
+    assert_eq!((&review.value, review.source), (&list("hold"), ValueSource::Egregore));
+}
+
+#[test]
 fn lint_thresholds_are_one_list_in_every_place() {
     // Setup
     let dir = scratch("thresholds");

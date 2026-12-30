@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use crate::support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, github_status_moves,
+    self, ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, github_status_moves,
     github_status_reply, write_standard_classifiers,
 };
 use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
@@ -15,6 +15,7 @@ use egregore_factory_rules::config::{LinearStates, ProjectConfig};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::ports::{IssueId, RepoId};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
+use egregore_factory_workflows::triage::operator_questions::TriageStores;
 
 fn github_issue_graphql(
     number: u64,
@@ -134,7 +135,7 @@ fn ready_github_issue_passes_jev_and_stays_in_todo_without_under_specified() {
         &RepoId::parse("xarillian/egregore").expect("repo"),
         &IssueId::GitHub(12),
         TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
-        Some(&ledger),
+        Some(TriageStores { ledger: &ledger, board: support::spec_store::empty_specs(), now_epoch_secs: 1_000 }),
     )
     .expect("triage succeeds");
 
@@ -262,7 +263,7 @@ fi\n",
     repo.write(
         ".agents/egregore.toml",
         &format!(
-            "default_branch = \"main\"\n\n[classifier]\nbackend = \"harness\"\nmodel = \"claude\"\ncommand = [\"{script_path}\"]\nsamples = 3\n\n[review]\nmin_probability = 0.8\n"
+            "default_branch = \"main\"\n\n[classifier]\nbackend = \"harness\"\nmodel = \"claude\"\ncommand = [\"{script_path}\"]\nsamples = 3\n"
         ),
     )
     .expect("write config");
@@ -316,7 +317,9 @@ fi\n",
             assert!(reasons[0].contains("Harness put 0.67"));
             assert!(reasons[0].contains("unbounded"));
         }
-        IssueTriageOutcome::Ready => panic!("expected 2/3 votes (0.67) to fall below 0.80 floor"),
+        outcome @ (IssueTriageOutcome::Ready | IssueTriageOutcome::Asked { .. }) => {
+            panic!("expected 2/3 votes (0.67) to fall below 0.80 floor, not {outcome:?}")
+        }
     }
 }
 
