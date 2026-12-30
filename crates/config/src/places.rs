@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use egregore_contracts::git::git_in;
 use serde::Serialize;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item};
@@ -19,7 +19,7 @@ use crate::migration::ConfigFile;
 use crate::pickup::MISSING_PICKUP;
 use crate::roles::Role;
 use crate::rules::{RULE_EXTENSION, RuleKind, RuleText};
-use crate::schema::{Field, Source, checkout_fields, fields, keys, layered_fields};
+use crate::schema::{Field, Source, checkout_fields, fields, layered_fields, leaves};
 use crate::templates::{FoundTemplate, TEMPLATES, Template, TemplateScope, TemplateSource};
 
 /// The files that hold instructions for agents, in any folder of a repository.
@@ -104,8 +104,6 @@ pub struct PlacedValue {
     /// `null` for a setting that no file sets and that has no default.
     pub value: Value,
     pub source: ValueSource,
-    /// The values to pick from, or nothing for a setting that takes any value of its type.
-    pub allowed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -116,6 +114,17 @@ pub enum ValueSource {
     /// The `[defaults]` of the machine config.
     Defaults,
     Egregore,
+}
+
+impl From<Source> for ValueSource {
+    fn from(source: Source) -> Self {
+        match source {
+            Source::Line(_) => Self::File,
+            Source::Defaults(_) => Self::Defaults,
+            // The review workflow is in the checkout, and no config file sets it.
+            Source::ReviewWorkflow | Source::Default => Self::Egregore,
+        }
+    }
 }
 
 /// A rule file of a project.
@@ -254,18 +263,10 @@ fn project_place(
     let defaults = config.map(|config| config.defaults).unwrap_or_default();
     let loaded = ProjectConfig::layered(&text, &defaults);
     let warning = loaded.as_ref().is_ok_and(|config| config.pickup.is_none()).then(|| MISSING_PICKUP.to_owned());
-    let mut settings =
-        placed(&checkout_fields(&path, &text, layer).unwrap_or_else(|_| Vec::new()), ConfigFile::Manifest);
-    hide_server_definitions(&mut settings);
-    join_lint_thresholds(&mut settings, LINT_THRESHOLDS);
+    let settings = manifest_settings(&checkout_fields(&path, &text, layer).unwrap_or_else(|_| Vec::new()));
     let runs_in_ci = settings.get("review.runs").is_some_and(|runs| runs.value == "ci");
     let ci = runs_in_ci.then(|| checkout_fields(&path, &text, None)).transpose().unwrap_or(None);
-    let ci = ci.map(|fields| {
-        let mut settings = placed(&fields, ConfigFile::Manifest);
-        hide_server_definitions(&mut settings);
-        join_lint_thresholds(&mut settings, LINT_THRESHOLDS);
-        settings.into_iter().map(|(key, placed)| (key, placed.value)).collect()
-    });
+    let ci = ci.map(|fields| manifest_settings(&fields).into_iter().map(|(key, placed)| (key, placed.value)).collect());
     // A manifest that does not load names no forge, so its templates are looked for as on GitHub.
     let forge = loaded.as_ref().map_or(ForgeKind::GitHub, |config| config.forge.kind);
     let scope = TemplateScope {
@@ -363,6 +364,13 @@ impl Place {
     }
 }
 
+fn manifest_settings(fields: &[Field]) -> BTreeMap<String, PlacedValue> {
+    let mut settings = placed(fields, ConfigFile::Manifest);
+    hide_server_definitions(&mut settings);
+    join_lint_thresholds(&mut settings, "lint.thresholds");
+    settings
+}
+
 /// Returns the paths that every role's `list` names.
 fn declared(settings: &BTreeMap<String, PlacedValue>, list: &str) -> Vec<String> {
     Role::ALL
@@ -375,21 +383,15 @@ fn declared(settings: &BTreeMap<String, PlacedValue>, list: &str) -> Vec<String>
 
 /// Returns `fields` by key, with every setting that a file could set and does not.
 fn placed(fields: &[Field], file: ConfigFile) -> BTreeMap<String, PlacedValue> {
-    let docs = keys(file);
-    let unset = docs.iter().filter(|doc| doc.is_leaf(&docs) && !doc.key.contains(['<', '['])).map(|doc| {
-        let allowed = doc.choices();
-        (doc.key.clone(), PlacedValue { value: Value::Null, source: ValueSource::Egregore, allowed })
-    });
+    let unset = leaves(file)
+        .iter()
+        .filter(|doc| !doc.key.contains(['<', '[']))
+        .map(|doc| (doc.key.clone(), PlacedValue { value: Value::Null, source: ValueSource::Egregore }));
     unset.chain(fields.iter().map(|field| (field.setting.key.clone(), placed_value(field)))).collect()
 }
 
 fn placed_value(field: &Field) -> PlacedValue {
-    let source = match field.setting.source {
-        Source::Line(_) => ValueSource::File,
-        Source::Defaults(_) => ValueSource::Defaults,
-        Source::ReviewWorkflow | Source::Default => ValueSource::Egregore,
-    };
-    PlacedValue { value: field.json(), source, allowed: field.choices() }
+    PlacedValue { value: field.json(), source: field.setting.source.into() }
 }
 
 /// Puts the names of a role's MCP servers in place of their definitions, whose `env`, `headers`, `command`, and `url`
@@ -406,12 +408,12 @@ fn hide_server_definitions(settings: &mut BTreeMap<String, PlacedValue>) {
         }
         false
     });
-    settings.extend(names.into_iter().map(|(key, names)| {
-        (key, PlacedValue { value: Value::Array(names), source: ValueSource::File, allowed: Vec::new() })
-    }));
+    settings.extend(
+        names
+            .into_iter()
+            .map(|(key, names)| (key, PlacedValue { value: Value::Array(names), source: ValueSource::File })),
+    );
 }
-
-const LINT_THRESHOLDS: &str = "lint.thresholds";
 
 /// Puts the thresholds at `key` in place of their entries as one list, or the default list when no file sets one.
 fn join_lint_thresholds(settings: &mut BTreeMap<String, PlacedValue>, key: &str) {
@@ -426,7 +428,7 @@ fn join_lint_thresholds(settings: &mut BTreeMap<String, PlacedValue>, key: &str)
     }
     let value =
         if thresholds.is_empty() { json!(Vec::from(LintThresholds::default())) } else { Value::Array(thresholds) };
-    settings.insert(key.to_owned(), PlacedValue { value, source, allowed: Vec::new() });
+    settings.insert(key.to_owned(), PlacedValue { value, source });
 }
 
 /// Returns the name at the start of `definition`, a dotted key below `mcp_servers`.
@@ -483,9 +485,7 @@ fn documents(repo: &str, root: &Path, texts: &Texts, listing: Listing<'_>) -> Re
 /// of them. A folder that is no repository has none.
 fn listed_documents(root: &Path) -> Vec<PathBuf> {
     let patterns = DOCUMENTS.map(|name| format!(":(glob)**/{name}"));
-    let listed = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let listed = git_in(root)
         .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"])
         .args(patterns)
         .output();

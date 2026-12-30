@@ -5,9 +5,8 @@ use proptest::prelude::*;
 use super::ManifestDefaults;
 use crate::config::{ClassifierBackendKind, ProjectConfig};
 use crate::decision::{DecisionChoice, choose_decision_model};
-use crate::edit::{Step, with_value};
+use crate::edit::Step;
 use crate::machine::DaemonConfig;
-use crate::migration::ConfigFile;
 use crate::schema::{Source, layered_fields};
 
 fn defaults(machine: &str) -> ManifestDefaults {
@@ -122,15 +121,12 @@ fn a_value_a_manifest_refuses_is_refused_as_a_default() {
 }
 
 #[test]
-fn a_refused_default_is_not_written() {
-    // Setup
-    let steps = ["defaults", "review", "min_probability"].map(|key| Step::Key(key.to_owned()));
-
+fn a_default_out_of_range_is_refused() {
     // Execute
-    let written = with_value(ConfigFile::Machine, "", &steps, Some(2.0.into()));
+    let refused = DaemonConfig::parse("[defaults.review]\nmin_probability = 2.0\n");
 
     // Assert
-    assert!(written.expect_err("out of range").to_string().contains("min_probability"));
+    assert!(refused.expect_err("out of range").to_string().contains("min_probability"));
 }
 
 #[test]

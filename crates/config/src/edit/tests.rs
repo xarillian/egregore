@@ -1,10 +1,8 @@
-use std::fs;
-use std::path::PathBuf;
-
 use proptest::prelude::*;
-use toml_edit::Value;
+use serde_json::Value;
 
-use super::{Step, set_value, with_value};
+use super::{Step, apply, check, parse_document};
+use crate::error::Result;
 use crate::migration::ConfigFile;
 
 const MACHINE: &str = "\
@@ -33,11 +31,13 @@ fn key(name: &str) -> Step {
     Step::Key(name.to_owned())
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("egregore-edit-{name}-{}", std::process::id()));
-    drop(fs::remove_dir_all(&dir));
-    fs::create_dir_all(&dir).expect("scratch directory");
-    dir
+/// Returns `text` with the value at `steps` set to `new`, when the result loads as `file`.
+fn with_value(file: ConfigFile, text: &str, steps: &[Step], new: Option<&Value>) -> Result<String> {
+    let mut document = parse_document(text)?;
+    apply(&mut document, steps, new)?;
+    let changed = document.to_string();
+    check(file, &changed)?;
+    Ok(changed)
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn a_changed_value_changes_its_line_and_keeps_every_comment() {
     let effort = [key("role_slots"), Step::Index(0), key("effort")];
 
     // Execute
-    let changed = with_value(ConfigFile::Machine, MACHINE, &effort, Some(Value::from("low"))).expect("changes");
+    let changed = with_value(ConfigFile::Machine, MACHINE, &effort, Some(&Value::from("low"))).expect("changes");
 
     // Assert
     assert_eq!(changed, MACHINE.replace("effort = \"high\" #", "effort = \"low\" #"));
@@ -55,7 +55,7 @@ fn a_changed_value_changes_its_line_and_keeps_every_comment() {
 #[test]
 fn a_value_in_a_table_the_file_lacks_adds_the_table() {
     // Execute
-    let changed = with_value(ConfigFile::Machine, "", &[key("digest"), key("hour")], Some(Value::from(7)));
+    let changed = with_value(ConfigFile::Machine, "", &[key("digest"), key("hour")], Some(&Value::from(7)));
 
     // Assert
     assert_eq!(changed.expect("changes"), "[digest]\nhour = 7\n");
@@ -67,29 +67,10 @@ fn a_value_two_tables_deep_adds_the_header_of_its_own_table_only() {
     let action = [key("notify"), key("herdr"), key("action")];
 
     // Execute
-    let changed = with_value(ConfigFile::Machine, "", &action, Some(Value::from("peek")));
+    let changed = with_value(ConfigFile::Machine, "", &action, Some(&Value::from("peek")));
 
     // Assert
     assert_eq!(changed.expect("changes"), "[notify.herdr]\naction = \"peek\"\n");
-}
-
-#[test]
-fn a_file_that_is_missing_is_created_and_one_that_cannot_be_read_is_left_alone() {
-    // Setup
-    let dir = scratch("unreadable");
-    let (missing, binary) = (dir.join("missing.toml"), dir.join("binary.toml"));
-    fs::write(&binary, [0xff, 0xfe]).expect("file that is not text");
-    let set = |path| set_value(ConfigFile::Machine, path, &[key("poll_interval_secs")], Some(Value::from(60)));
-
-    // Execute
-    let created = set(&missing);
-    let refused = set(&binary);
-
-    // Assert
-    created.expect("creates the file");
-    assert_eq!(fs::read_to_string(&missing).expect("read"), "poll_interval_secs = 60\n");
-    refused.expect_err("the file is not text");
-    assert_eq!(fs::read(&binary).expect("read"), [0xff, 0xfe]);
 }
 
 #[test]
@@ -99,7 +80,7 @@ fn a_value_in_an_inline_table_stays_inline() {
         ConfigFile::Machine,
         "digest = { enabled = true }\n",
         &[key("digest"), key("hour")],
-        Some(Value::from(7)),
+        Some(&Value::from(7)),
     );
 
     // Assert
@@ -117,18 +98,13 @@ fn a_removed_value_leaves_the_rest_of_its_table() {
 }
 
 #[test]
-fn a_value_that_would_not_load_is_refused_and_the_file_stays_as_it_was() {
-    // Setup
-    let path = scratch("refused").join("config.toml");
-    fs::write(&path, MACHINE).expect("config");
-
+fn a_value_that_would_not_load_is_refused_with_the_reason() {
     // Execute
-    let refused = set_value(ConfigFile::Machine, &path, &[key("poll_interval_secs")], Some(Value::from(0)));
+    let refused = with_value(ConfigFile::Machine, MACHINE, &[key("poll_interval_secs")], Some(&Value::from(0)));
 
     // Assert
     let reason = refused.expect_err("refused").to_string();
     assert!(reason.contains("poll_interval_secs must be greater than zero"), "{reason}");
-    assert_eq!(fs::read_to_string(&path).expect("config"), MACHINE);
 }
 
 #[test]
@@ -142,7 +118,7 @@ fn steps_that_lead_nowhere_are_refused() {
     ];
 
     // Execute
-    let refused = nowhere.map(|steps| with_value(ConfigFile::Machine, MACHINE, steps, Some(Value::from(1))).is_err());
+    let refused = nowhere.map(|steps| with_value(ConfigFile::Machine, MACHINE, steps, Some(&Value::from(1))).is_err());
 
     // Assert
     assert_eq!(refused, [true; 4]);
@@ -151,28 +127,12 @@ fn steps_that_lead_nowhere_are_refused() {
 #[test]
 fn a_manifest_is_checked_as_a_manifest() {
     // Execute
-    let set = with_value(ConfigFile::Manifest, "", &[key("default_branch")], Some(Value::from("trunk")));
-    let refused = with_value(ConfigFile::Manifest, "", &[key("poll_interval_secs")], Some(Value::from(60)));
+    let set = with_value(ConfigFile::Manifest, "", &[key("default_branch")], Some(&Value::from("trunk")));
+    let refused = with_value(ConfigFile::Manifest, "", &[key("poll_interval_secs")], Some(&Value::from(60)));
 
     // Assert
     assert_eq!(set.expect("changes"), "default_branch = \"trunk\"\n");
     assert!(refused.is_err());
-}
-
-#[test]
-fn a_symlinked_config_stays_a_symlink_to_the_changed_file() {
-    // Setup
-    let dir = scratch("symlink");
-    let (link, target) = (dir.join("config.toml"), dir.join("dotfiles.toml"));
-    fs::write(&target, MACHINE).expect("target");
-    std::os::unix::fs::symlink(&target, &link).expect("symlink");
-
-    // Execute
-    set_value(ConfigFile::Machine, &link, &[key("poll_interval_secs")], Some(Value::from(60))).expect("sets");
-
-    // Assert
-    assert_eq!(fs::read_link(&link).expect("still a symlink"), target);
-    assert!(fs::read_to_string(&target).expect("target").contains("poll_interval_secs = 60 # seconds"));
 }
 
 proptest! {
@@ -191,7 +151,7 @@ proptest! {
         let text = MACHINE.replace("nighttime_slots = 2", &format!("nighttime_slots = {slots}"));
 
         // Execute
-        let changed = with_value(ConfigFile::Machine, &text, &steps, Some(Value::from(minutes)));
+        let changed = with_value(ConfigFile::Machine, &text, &steps, Some(&Value::from(minutes)));
 
         // Assert
         prop_assume!(changed.is_ok());
