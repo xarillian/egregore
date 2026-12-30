@@ -336,24 +336,32 @@ fn a_question_about_a_pull_request_ends_once_its_head_moves_and_an_answer_keeps_
 }
 
 #[test]
-fn a_push_to_the_pull_request_of_a_stalled_implementing_agent_ends_the_question_about_its_issue() {
+fn a_push_to_the_pull_request_of_a_stalled_implementing_agent_ends_the_question_about_its_issue_but_no_answer() {
     // Setup
-    let asked_at = |head: &str| {
-        let mut scene = Scene::new().answered(StallAnswer::Unanswered);
+    let note = "Split it.".to_owned();
+    let stopped_at = |head: &str, answer: StallAnswer| {
+        let mut scene = Scene::new().answered(answer);
         scene.stalled.stall.head_sha = Some(head.to_owned());
         let mut own = passed_pr(7, "egregore/issue-21");
         own.body = fingerprint().marker();
         scene.project.open_prs = Observed::Fresh(vec![own]);
         scene
     };
-    let mut unread_pull_requests = asked_at("sha-6");
+    let mut unread_pull_requests = stopped_at("sha-6", StallAnswer::Unanswered);
     unread_pull_requests.project.open_prs = unread();
+    let scenes = [
+        stopped_at("sha-7", StallAnswer::Unanswered),
+        stopped_at("sha-6", StallAnswer::Unanswered),
+        unread_pull_requests,
+        stopped_at("sha-6", StallAnswer::StartAgent { note: note.clone() }),
+        stopped_at("sha-6", StallAnswer::HandBack { note, at: 600 }),
+    ];
 
     // Execute
-    let next = [asked_at("sha-7"), asked_at("sha-6"), unread_pull_requests].map(|scene| scene.follow_up());
+    let next = scenes.map(|scene| scene.follow_up());
 
     // Assert
-    assert_eq!(next, [Some("wait"), Some("end"), None]);
+    assert_eq!(next, [Some("wait"), Some("end"), None, Some("replace"), Some("send back")]);
 }
 
 #[test]
