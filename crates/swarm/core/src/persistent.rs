@@ -486,9 +486,15 @@ impl ArchonSpec {
     }
 }
 
-/// Composes a standing prompt from a base template, sorted domain sections, and optional CLI help text.
+/// Composes a standing prompt from a base template, sorted domain sections, optional CLI help text, and `closing`. Leaves
+/// out each part that is blank.
 #[must_use]
-pub fn compose_standing_prompt(base: &str, sections: &[PromptSection], cli_reference: Option<&str>) -> String {
+pub fn compose_standing_prompt(
+    base: &str,
+    sections: &[PromptSection],
+    cli_reference: Option<&str>,
+    closing: &str,
+) -> String {
     let mut ordered: Vec<&PromptSection> = sections.iter().filter(|s| !s.body.trim().is_empty()).collect();
     ordered.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
 
@@ -502,6 +508,10 @@ pub fn compose_standing_prompt(base: &str, sections: &[PromptSection], cli_refer
     }
     if let Some(cli) = cli_reference.map(str::trim).filter(|text| !text.is_empty()) {
         parts.push(format!("## CLI reference\n\n```\n{cli}\n```"));
+    }
+    let closing = closing.trim();
+    if !closing.is_empty() {
+        parts.push(closing.to_owned());
     }
     parts.join("\n\n")
 }
@@ -695,12 +705,24 @@ mod tests {
         ];
 
         // Execute
-        let prompt = compose_standing_prompt("# Base\nCore", &sections, Some("egregore [COMMAND]"));
+        let prompt = compose_standing_prompt("# Base\nCore", &sections, Some("egregore [COMMAND]"), " \n");
 
         // Assert
         assert_eq!(
             prompt,
             "# Base\nCore\n\n## Factory\nDuties\n\n## Extra\nDetails\n\n## CLI reference\n\n```\negregore [COMMAND]\n```"
         );
+    }
+
+    #[test]
+    fn the_instructions_of_the_aeon_come_after_the_cli_reference() {
+        // Setup
+        let instructions = "\nBe brief.\n";
+
+        // Execute
+        let prompt = compose_standing_prompt("# Base", &[], Some("egregore [COMMAND]"), instructions);
+
+        // Assert
+        assert_eq!(prompt, "# Base\n\n## CLI reference\n\n```\negregore [COMMAND]\n```\n\nBe brief.");
     }
 }

@@ -1,7 +1,7 @@
 //! The clock that undo times end by, and RFC 3339 timestamps, the form the ledger, the board, and memory store times in.
 
 use std::fmt::Display;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
@@ -12,7 +12,13 @@ use crate::error::{Error, Result};
 /// Returns the time now, in milliseconds since the Unix epoch, or 0 on a clock before 1970.
 #[must_use]
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, as_ms)
+}
+
+/// Returns `length` in whole milliseconds, or `u64::MAX` when it is longer than that.
+#[must_use]
+pub fn as_ms(length: Duration) -> u64 {
+    u64::try_from(length.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Formats `epoch_secs` (Unix epoch seconds) as an RFC 3339 UTC timestamp, `YYYY-MM-DDTHH:MM:SSZ`.

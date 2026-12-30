@@ -23,8 +23,11 @@ pub use persistent::{
     AgentLifecycle, ArchonSpec, ArchonState, NetworkPolicy, ScheduleSpec, SlotMode, SwarmCapability, SwarmGrants,
     WakePolicy, WakeUsage, compose_standing_prompt, validate_archon_name,
 };
-pub use rpc::{ArchonSummary, AttachPreparation, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest};
-pub use state::{InMemorySwarmState, PollingMark, ReportedSession};
+pub use rpc::{
+    ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonSession, ArchonSummary, ArchonWake,
+    AttachPreparation, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
+};
+pub use state::{ArchonAct, InMemorySwarmState, PollingMark, ReportedSession, too_late_to_undo};
 pub use wake::{
     ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AgentWakeContext, AlarmStatus,
     ArchonRecord, BatchOutcome, CooldownState, HoldReason, ItemClosure, LedgerCheckHint, MailboxItem, MailboxPriority,

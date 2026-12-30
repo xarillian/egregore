@@ -2,19 +2,19 @@
 //! repository can change them, so each one stays within its project unless the machine config approves more.
 
 use std::fs;
-use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use egregore_contracts::ids::RepoId;
 use egregore_contracts::xdg::agent_socket_path;
 
-use crate::archon_files::{archon_paths, archon_stem, read_file};
+use crate::archon_files::{archon_paths_with, archon_stem, read_file};
 use crate::error::{Error, Result};
 use crate::machine::{ArchonApproval, ProjectEntry, expand_home};
 use crate::persistent::{
     ArchonConfig, ArchonSource, MAX_PROJECT_ARCHON_NAME, is_archon_name_character, is_host_path,
     validate_custom_archon_name,
 };
+use crate::places::Texts;
 
 /// Longest path that Linux binds a Unix socket to.
 const MAX_SOCKET_PATH: usize = 107;
@@ -28,7 +28,7 @@ pub const PROJECT_ARCHONS_DIR: &str = ".agents/archons";
 /// # Errors
 ///
 /// Returns [`Error::Config`] when `stem` is no archon name, or the whole name is over 64 characters.
-fn project_archon_name(repo: &str, stem: &str) -> Result<String> {
+pub(crate) fn project_archon_name(repo: &str, stem: &str) -> Result<String> {
     validate_custom_archon_name(stem)?;
     let name = format!("{}{stem}", archon_name_prefix(repo)?);
     if name.len() > MAX_PROJECT_ARCHON_NAME {
@@ -68,9 +68,14 @@ pub fn project_archons_dir(project: &ProjectEntry) -> PathBuf {
 ///
 /// Returns [`Error::Config`] when the folder cannot be read, or a link leads it out of its place in the checkout.
 pub fn project_archon_paths(project: &ProjectEntry) -> Result<Vec<PathBuf>> {
+    project_archon_paths_with(project, &Texts::default())
+}
+
+/// Returns the archon files as [`project_archon_paths`] does, from `texts`.
+pub(crate) fn project_archon_paths_with(project: &ProjectEntry, texts: &Texts) -> Result<Vec<PathBuf>> {
     let dir = project_archons_dir(project);
-    let paths = archon_paths(&dir)?;
-    if !paths.is_empty() && canonical(&dir)? != canonical_archons_dir(project)? {
+    let paths = archon_paths_with(&dir, texts)?;
+    if !paths.is_empty() && canonical(&dir, texts)? != canonical_archons_dir(project)? {
         return Err(Error::Config(format!(
             "{} is a link or under one. Keep the folder in the checkout, where the guardrails cover it",
             dir.display()
@@ -85,13 +90,13 @@ pub fn project_archon_paths(project: &ProjectEntry) -> Result<Vec<PathBuf>> {
 ///
 /// Returns [`Error::Config`] starting with `path` when the file does not parse, gives no valid name, or is a link out of
 /// `.agents/archons/`.
-pub(crate) fn read_project_file(project: &ProjectEntry, path: &Path) -> Result<ArchonConfig> {
-    if !canonical(path)?.starts_with(canonical_archons_dir(project)?) {
+pub(crate) fn read_project_file(project: &ProjectEntry, path: &Path, texts: &Texts) -> Result<ArchonConfig> {
+    if !canonical(path, texts)?.starts_with(canonical_archons_dir(project)?) {
         return Err(Error::Config(format!("{} is a link out of {PROJECT_ARCHONS_DIR}", path.display())));
     }
     let name = project_archon_name(&project.repo, &archon_stem(path)?)
         .map_err(|err| Error::Config(format!("{}: {}", path.display(), err.into_reason())))?;
-    read_file(path, name, ArchonSource::ProjectFile { repo: project.repo.clone(), path: path.to_path_buf() })
+    read_file(path, name, ArchonSource::ProjectFile { repo: project.repo.clone(), path: path.to_path_buf() }, texts)
 }
 
 /// The archons of one checkout as its files define them, before any default or approval. A reload can settle them again
@@ -108,7 +113,8 @@ impl ProjectArchons {
     /// `.agents/archons/`, or when the folder cannot be read.
     pub fn read(project: &ProjectEntry) -> Result<Self> {
         let paths = project_archon_paths(project)?;
-        paths.iter().map(|path| read_project_file(project, path)).collect::<Result<_>>().map(Self)
+        let on_disk = Texts::default();
+        paths.iter().map(|path| read_project_file(project, path, &on_disk)).collect::<Result<_>>().map(Self)
     }
 
     /// Returns the archons with the project's defaults applied and each path canonical.
@@ -118,7 +124,8 @@ impl ProjectArchons {
     /// Returns [`Error::Config`] naming the file and the key of the first archon that reaches beyond the project without an
     /// approval in the machine config, or fails [`ArchonConfig::validate`].
     pub fn settle(&self, project: &ProjectEntry) -> Result<Vec<ArchonConfig>> {
-        self.0.iter().map(|archon| settle_project_archon(archon, project)).collect()
+        let on_disk = Texts::default();
+        self.0.iter().map(|archon| settle_project_archon(archon, project, &on_disk)).collect()
     }
 }
 
@@ -128,8 +135,12 @@ impl ProjectArchons {
 ///
 /// Returns [`Error::Config`] naming the file and the key when the archon reaches beyond the project without an approval in
 /// the machine config, or fails [`ArchonConfig::validate`].
-pub(crate) fn settle_project_archon(archon: &ArchonConfig, project: &ProjectEntry) -> Result<ArchonConfig> {
-    let request = Request::of(archon, project)?;
+pub(crate) fn settle_project_archon(
+    archon: &ArchonConfig,
+    project: &ProjectEntry,
+    texts: &Texts,
+) -> Result<ArchonConfig> {
+    let request = Request::of(archon, project, texts)?;
     request.require_approved_grants()?;
     let mut settled = archon.clone();
     settled.read_only_paths = request.read_only_paths()?;
@@ -183,6 +194,7 @@ pub fn require_settled_paths(archon: &ArchonConfig) -> Result<()> {
 struct Request<'a> {
     archon: &'a ArchonConfig,
     project: &'a ProjectEntry,
+    texts: &'a Texts,
     checkout: PathBuf,
     /// The file's name without `.toml`, which keys the approval.
     stem: String,
@@ -190,10 +202,10 @@ struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    fn of(archon: &'a ArchonConfig, project: &'a ProjectEntry) -> Result<Self> {
+    fn of(archon: &'a ArchonConfig, project: &'a ProjectEntry, texts: &'a Texts) -> Result<Self> {
         let stem = archon.path().map(archon_stem).transpose()?.unwrap_or_default();
         let approval = project.archons.iter().find(|approval| approval.name == stem);
-        Ok(Self { archon, project, checkout: canonical(&project.path)?, stem, approval })
+        Ok(Self { archon, project, texts, checkout: canonical(&project.path, texts)?, stem, approval })
     }
 
     fn refusal(&self, reason: &str) -> Error {
@@ -283,17 +295,18 @@ impl<'a> Request<'a> {
     }
 
     fn resolve(&self, key: &str, written: &Path, path: &Path) -> Result<PathBuf> {
-        fs::canonicalize(path)
+        self.texts
+            .canonicalize(path)
             .map_err(|err| self.refusal(&format!("{key} names `{}`, which cannot be read: {err}", written.display())))
     }
 }
 
 fn canonical_archons_dir(project: &ProjectEntry) -> Result<PathBuf> {
-    Ok(canonical(&project.path)?.join(PROJECT_ARCHONS_DIR))
+    Ok(canonical(&project.path, &Texts::default())?.join(PROJECT_ARCHONS_DIR))
 }
 
-fn canonical(path: &Path) -> Result<PathBuf> {
-    fs::canonicalize(path).map_err(|err: io::Error| Error::Config(format!("{}: cannot be read: {err}", path.display())))
+fn canonical(path: &Path, texts: &Texts) -> Result<PathBuf> {
+    texts.canonicalize(path).map_err(|err| Error::Config(format!("{}: cannot be read: {err}", path.display())))
 }
 
 #[cfg(test)]

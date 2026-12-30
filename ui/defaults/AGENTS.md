@@ -1548,7 +1548,7 @@ Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch
 
 What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore.d.ts` declares all of it. A mod
 draws again when a value changes. Only `setPageCount`, `setFloatClearance`, `setDaemon`, `saveConfig`, and the
-functions that change the board write anything.
+functions that change the board or an archon write anything.
 
 - `apiVersion()`: the version of the mod API that this window supports.
 - `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of
@@ -1561,14 +1561,15 @@ functions that change the board write anything.
   key, from the project's manifest and this computer's config, and in `sources` whether each comes from that file,
   from the `[defaults]` of this computer's config, or from egregore.
 - `configPlaces()` (`places`: this computer, then each project of the machine config, each with every setting that
-  egregore reads, its triage rules, lints, instruction files, templates, skills and commands). It is a lot to take on
+  egregore reads, its triage rules, lints, instruction files, templates, skills, commands and `archons`). It is a lot to take on
   each render, so compare `configRevision()` first, which counts the changes. `previewConfig(changes)` resolves with what
   changes would do: the places and files after them, the lines each file gains and loses, and why egregore would refuse
   them. It writes nothing. `saveConfig(changes, seen)` writes them to all of their files or to none, and keeps comments.
   `seen` is the `before` text of each file in the preview, and the save rejects when a file has changed since. Undo a save
-  with `{path, text: before}` for each of its files. `projectAt(folder)` resolves with the main checkout of a folder's
+  with `{path, text: before}` for each of its files. An archon's `path` and `key` say where a change to one of its settings
+  goes. `projectAt(folder)` resolves with the main checkout of a folder's
   repository and the name that `[projects]` gives it. These functions concern this computer alone. The shipped `config`
-  mod is the page that uses them.
+  and `archons` mods are the pages that use them.
 - `needsKey()`: whether a project needs a key that is missing or locked. It is false while no
   daemon runs. `keys_page()` from the module `egregore-ui` keeps the place where the window draws the keys itself. It
   takes nothing and tells nothing, and only the last one drawn shows the keys. Never ask for a key or a password in a mod.
@@ -1612,6 +1613,11 @@ functions that change the board write anything.
   The shipped `undo` mod draws the bar with the Undo button.
 - `recordEngagement([{ thread, kind }])` records what the operator opened, passed over, and answered, which the order of
   the Inbox learns from. A page that lists threads records it, and a copy that only counts does not.
+- `archons()` (`archons`: what each archon that the daemon runs does, with its next wake, its mail and its last 8 wakes;
+  `changes`: what you did to one, while `undo` can take it back). `wakeArchon(name)`, `messageArchon(name, text)` and
+  `dismissMail(name, item)` resolve with the id that `undo(id)` takes. A wake and a message reach the archon when the undo
+  time ends, and a dismissal applies at once. They reject as the board functions do. `name` is the `full_name` that
+  `configPlaces()` gives the archon.
 - To replace the Inbox page, clone it with `mod.clone {"name": "inbox"}` or write a mod with its own `page` in
   `mod.json`. It needs only the functions above. egregore restores the shipped `inbox` folder on every start, so both
   pages are in the sidebar.
