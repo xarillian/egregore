@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 
-use super::{RecordedPause, Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess};
+use super::{
+    EndedCooldown, RecordedPause, Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess,
+};
 use crate::daemon::effect::{Effect, EffectKey, EffectKind, Intent, MessagePurpose, SpecDenial, SpecReturn};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr};
@@ -212,6 +214,24 @@ impl Scene {
         let pause = RecordedPause { resets_at, rested_at };
         self.ledger.usage_limit_pauses.entry(subject.to_owned()).or_default().push(pause);
         self
+    }
+
+    /// Records that the operator ended claude's cooldown at `ended_at`, which had run until `until`.
+    fn with_ended_cooldown(mut self, ended_at: u64, until: u64) -> Self {
+        let end = EndedCooldown { ended_at, until };
+        self.ledger.ended_cooldowns.entry("claude".to_owned()).or_default().push(end);
+        self
+    }
+
+    /// Sets when the agent's terminal started and when the agent last went to rest.
+    fn started_and_rested_at(mut self, started_at: Option<u64>, rested_at: u64) -> Self {
+        self.terminal.activity.started_at_epoch_secs = started_at;
+        self.terminal.activity.status_since_epoch_secs = Some(rested_at);
+        self
+    }
+
+    fn records_a_pause(&self) -> bool {
+        self.intents().iter().any(|intent| recorded_pause(intent).is_some())
     }
 
     fn with_open_prs(mut self, prs: Vec<OpenPullRequest>) -> Self {
@@ -688,6 +708,141 @@ fn a_recorded_pause_reads_back_its_own_event_and_no_other_form() {
 
     assert_eq!(read_back, Some(pause));
     assert_eq!(unread, [None; 4]);
+}
+
+const RESETS_AT: u64 = NOW + 3_600;
+
+/// An agent whose terminal started 300 minutes ago, which rests since `rested_at` and shows a limit until `resets_at`,
+/// after the operator ended a cooldown until [`RESETS_AT`] 20 minutes ago.
+fn paused_after_an_end(rested_at: u64, resets_at: Option<u64>) -> Scene {
+    Scene::implementing_agent("done")
+        .paused_until(resets_at)
+        .started_and_rested_at(Some(minutes_ago(300)), rested_at)
+        .with_ended_cooldown(minutes_ago(20), RESETS_AT)
+}
+
+#[test]
+fn a_notice_from_a_rest_before_the_operator_ended_the_cooldown_records_no_pause() {
+    // Setup
+    let scenes = [Some(RESETS_AT), Some(RESETS_AT + 60), None]
+        .map(|resets_at| [minutes_ago(30), minutes_ago(20)].map(|rested_at| paused_after_an_end(rested_at, resets_at)));
+
+    // Execute
+    let recorded = scenes.map(|scenes| scenes.map(|scene| scene.records_a_pause()));
+
+    // Assert
+    assert_eq!(recorded, [[false; 2]; 3]);
+}
+
+#[test]
+fn a_notice_after_a_later_rest_is_old_only_when_its_reset_time_is_that_of_the_ended_cooldown() {
+    // Setup
+    let resets = [Some(RESETS_AT), Some(RESETS_AT + 60), None];
+
+    // Execute
+    let recorded = resets.map(|resets_at| paused_after_an_end(minutes_ago(5), resets_at).records_a_pause());
+
+    // Assert
+    assert_eq!(recorded, [false, true, true]);
+}
+
+#[test]
+fn a_notice_on_a_terminal_that_started_after_the_end_records_a_pause() {
+    // Setup
+    let starts = [None, Some(minutes_ago(20)), Some(minutes_ago(19))];
+    let scenes = starts.map(|started_at| {
+        paused_after_an_end(minutes_ago(5), Some(RESETS_AT)).started_and_rested_at(started_at, minutes_ago(5))
+    });
+
+    // Execute
+    let recorded = scenes.map(|scene| scene.records_a_pause());
+
+    // Assert
+    assert_eq!(recorded, [false, false, true]);
+}
+
+#[test]
+fn a_notice_after_a_later_rest_is_old_when_it_repeats_a_pause_from_before_the_end() {
+    // Setup
+    let (before, after) = (minutes_ago(40), minutes_ago(5));
+    let countdown = 7_000;
+    let shows = |resets_at, paused_until, paused_at| {
+        paused_after_an_end(after, Some(resets_at)).with_recorded_pause(paused_until, paused_at)
+    };
+    let scenes = [
+        shows(RESETS_AT + 60, RESETS_AT + 60, before),
+        shows(after + countdown, before + countdown, before),
+        shows(after + countdown + 1, before + countdown, before),
+        shows(after + countdown, after - 60 + countdown, after - 60),
+    ];
+
+    // Execute
+    let recorded = scenes.map(|scene| scene.records_a_pause());
+
+    // Assert
+    assert_eq!(
+        recorded,
+        [false, false, true, true],
+        "the same clock time, the same countdown, another countdown, and a pause from after the end"
+    );
+}
+
+#[test]
+fn an_ended_cooldown_of_another_harness_covers_no_notice() {
+    // Setup
+    let mut scene = paused_after_an_end(minutes_ago(30), Some(RESETS_AT));
+    let ends = scene.ledger.ended_cooldowns.remove("claude").expect("claude's end");
+    scene.ledger.ended_cooldowns.insert("pi".to_owned(), ends);
+
+    // Execute
+    let recorded = scene.records_a_pause();
+
+    // Assert
+    assert!(recorded);
+}
+
+#[test]
+fn an_ended_cooldown_reads_back_no_other_form() {
+    // Setup
+    let others = ["ended at 5", "until 9", "ended at noon, until 9", "ended at 5, until late"];
+
+    // Execute
+    let read = others.map(EndedCooldown::parse);
+
+    // Assert
+    assert_eq!(read, [None; 4]);
+}
+
+proptest! {
+    #[test]
+    fn an_ended_cooldown_reads_back_its_own_event(ended_at in any::<u64>(), until in any::<u64>()) {
+        // Setup
+        let end = EndedCooldown { ended_at, until };
+
+        // Execute
+        let read_back = EndedCooldown::parse(&end.event());
+
+        // Assert
+        prop_assert_eq!(read_back, Some(end));
+    }
+
+    #[test]
+    fn every_notice_of_a_rest_at_or_before_the_end_is_old(
+        (ended_at, rested_at) in any::<u64>().prop_flat_map(|ended_at| (Just(ended_at), 0..=ended_at)),
+        until in any::<u64>(),
+        resets_at in any::<Option<u64>>(),
+        started_at in any::<Option<u64>>(),
+    ) {
+        // Setup
+        let scene = Scene::implementing_agent("done").started_and_rested_at(started_at, rested_at);
+        let limit = UsageLimit { notice: "Usage limit reached".to_owned(), resets_at };
+
+        // Execute
+        let is_old = EndedCooldown { ended_at, until }.covers(&scene.terminal, &limit, rested_at, &[]);
+
+        // Assert
+        prop_assert!(is_old);
+    }
 }
 
 #[test]
