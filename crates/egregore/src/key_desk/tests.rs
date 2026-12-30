@@ -2,8 +2,11 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use egregore_contracts::keys::{KeyChangeKind, KeyLoss, KeyNeed, KeyRow, KeySource, KeyState, PasswordManager};
+use egregore_contracts::keys::{
+    KeyChangeKind, KeyLoss, KeyNeed, KeyRow, KeySource, KeyState, Password, PasswordManager, Unlocking,
+};
 use egregore_contracts::wire::keys::write_page;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::ports::RepoId;
@@ -29,7 +32,7 @@ cd 'DIR'
 for name; do :; done
 case "$1" in
   store) cat > "entry-$name" ;;
-  lookup) cat "entry-$name" ;;
+  lookup) [ ! -e hanging ] || sleep 30; [ -e "entry-$name" ] && cat "entry-$name" ;;
   clear) rm -f "entry-$name" ;;
 esac
 "#;
@@ -65,7 +68,7 @@ esac
     }
 
     /// Opens a desk over this home, where the environment sets `set` and `needs` need their secrets.
-    fn desk(&self, set: Vec<Secret>, needs: Vec<SecretNeed>) -> KeyDesk {
+    fn desk(&self, set: Vec<Secret>, needs: Vec<SecretNeed>) -> Arc<KeyDesk> {
         let tools = SecretTools {
             op: self.0.join("op"),
             bw: self.0.join("bw"),
@@ -77,7 +80,7 @@ esac
         let environment = move |secret: Secret| set.contains(&secret).then(|| value_in("environment", secret));
         let secrets = HeldSecrets::open(self.file(), tools, Box::new(environment)).expect("readable");
         let config = DaemonConfig::parse("").expect("machine config");
-        KeyDesk::new(Arc::new(secrets), Live::new(config), Live::new(needs), Box::new(|| false))
+        Arc::new(KeyDesk::new(Arc::new(secrets), Live::new(config), Live::new(needs), Box::new(|| false)))
     }
 }
 
@@ -102,7 +105,7 @@ fn forgejo_need() -> SecretNeed {
     }
 }
 
-fn row(desk: &KeyDesk, secret: Secret) -> KeyRow {
+fn row(desk: &Arc<KeyDesk>, secret: Secret) -> KeyRow {
     desk.page().rows.into_iter().find(|row| row.name == secret.name()).expect("listed")
 }
 
@@ -146,7 +149,58 @@ fn a_saved_reference_goes_to_the_file_through_its_symlink_and_keeps_it_private()
     assert_eq!(fs::metadata(&dotfiles).expect("file").permissions().mode() & 0o777, 0o600);
     assert_eq!(home.kept(Secret::ForgejoToken), None);
     let reference = KeySource::Reference { manager: PasswordManager::Bitwarden, text: "bw://forgejo".to_owned() };
-    assert_eq!((row.state, row.source), (KeyState::Locked, Some(reference)));
+    assert_eq!((row.state, row.source, row.unread), (KeyState::Locked, None, Some(reference)));
+}
+
+#[test]
+fn a_reference_in_quotes_is_a_reference() {
+    // Setup
+    let home = Home::new();
+    let desk = home.desk(Vec::new(), Vec::new());
+
+    // Execute
+    desk.save("FORGEJO_TOKEN", "\"bw://forgejo\"").expect("saved");
+
+    // Assert
+    assert_eq!(home.text().as_deref(), Some("FORGEJO_TOKEN=bw://forgejo\n"));
+    assert_eq!(home.kept(Secret::ForgejoToken), None);
+}
+
+#[test]
+fn saving_the_same_reference_again_forgets_the_value_that_was_read_for_it() {
+    // Setup
+    let home = Home::new();
+    home.write("FORGEJO_TOKEN=bw://forgejo\n");
+    let bw = "#!/bin/sh\ncase \"$1\" in unlock) echo s3 ;; get) echo earlier ;; esac\n";
+    write_executable(&home.0.join("bw"), bw).expect("bw");
+    let desk = home.desk(Vec::new(), vec![forgejo_need()]);
+    let unlocking = desk.unlock(PasswordManager::Bitwarden, &Password::new("typed".to_owned()));
+    let read = desk.secrets.value(Secret::ForgejoToken);
+
+    // Execute
+    desk.save("FORGEJO_TOKEN", "bw://forgejo").expect("saved");
+
+    // Assert
+    assert_eq!((unlocking, read.as_deref()), (Unlocking::Unlocked, Some("earlier")));
+    assert_eq!(desk.secrets.value(Secret::ForgejoToken), None);
+    assert_eq!(row(&desk, Secret::ForgejoToken).state, KeyState::Locked);
+}
+
+#[test]
+fn a_request_reaches_the_window_while_the_keyring_does_not_answer() {
+    // Setup
+    let home = Home::new();
+    fs::write(home.0.join("hanging"), "").expect("hanging keyring");
+    let desk = home.desk(Vec::new(), vec![forgejo_need()]);
+    *desk.requested() = Some(PasswordManager::Bitwarden);
+
+    // Execute
+    let started = Instant::now();
+    let page = desk.page();
+
+    // Assert
+    assert!(started.elapsed() < Duration::from_secs(5), "the window waits 5 seconds for a page");
+    assert_eq!((page.request, page.rows), (Some(PasswordManager::Bitwarden), Vec::new()));
 }
 
 #[test]
@@ -288,6 +342,7 @@ proptest! {
         holding.extend(in_keyring.then_some((KeySource::Keyring, Some("keyring"))));
         let in_force = holding.iter().position(|(_, value)| value.is_some());
         let expected_value = in_force.and_then(|at| holding[at].1).map(|source| value_in(source, secret));
+        let unread = (!in_environment && written == Written::Reference).then_some(reference);
         let (source, overrides, state) = match in_force {
             Some(at) => {
                 let mut sources = holding.into_iter().skip(at).map(|(source, _)| source);
@@ -299,11 +354,11 @@ proptest! {
                     (true, _) => KeyState::Missing,
                     (false, _) => KeyState::Unneeded,
                 };
-                ((written == Written::Reference).then_some(reference), Vec::new(), state)
+                (None, Vec::new(), state)
             }
         };
         prop_assert_eq!(used, expected_value);
-        prop_assert_eq!((row.source, row.overrides, row.state), (source, overrides, state));
+        prop_assert_eq!((row.source, row.unread, row.overrides, row.state), (source, unread, overrides, state));
         let mut message = capnp::message::Builder::new_default();
         write_page(message.init_root(), &page);
         let sent = String::from_utf8_lossy(&capnp::serialize::write_message_to_words(&message)).into_owned();

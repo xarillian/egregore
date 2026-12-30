@@ -126,8 +126,13 @@ impl HeldSecrets {
         let Some(file) = held.file.clone() else {
             return Vec::new();
         };
+        let wanted = self.to_read(&held, &file, needs);
+        if wanted.is_empty() {
+            return held.unread.iter().filter_map(Unread::failure).collect();
+        }
         let tools = SecretTools { terminal, ..self.tools.clone() };
-        let resolved = resolve_file(&file, &self.to_read(&held, &file, needs), &tools, question);
+        let resolved = resolve_file(&file, &wanted, &tools, question);
+        held.revision += 1;
         held.values.absorb(resolved.values);
         held.unread.extend(resolved.unread);
         let failures = held.unread.iter().filter_map(Unread::failure).collect();
@@ -199,10 +204,15 @@ impl Changing<'_> {
         Ok(())
     }
 
-    /// Counts a change that the secrets file does not show, such as one to the keyring.
-    pub(crate) fn count(&self) {
+    /// Counts a change to `secret`, which the secrets file does not always show. Forgets what was read for it from a
+    /// password manager, whose entry can hold another value by now.
+    pub(crate) fn count(&self, secret: Secret) {
         let mut next = (*self.secrets.held.current()).clone();
         next.revision += 1;
+        if next.is_in_manager(secret) {
+            next.values = next.values.only(|held| held != secret);
+            next.forget_unread(&[secret]);
+        }
         self.secrets.held.replace(next);
     }
 
@@ -288,6 +298,10 @@ impl Held {
             None => KeySource::SecretsFile,
         };
         Some(Kept { source, value: self.values.get(secret).map(str::to_owned) })
+    }
+
+    fn is_in_manager(&self, secret: Secret) -> bool {
+        self.file.as_ref().and_then(|file| file.source(secret)).is_some_and(|source| source.manager().is_some())
     }
 
     fn forget_unread(&mut self, secrets: &[Secret]) {

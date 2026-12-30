@@ -87,6 +87,9 @@ A looping daemon reads `secrets.env` again before each pass, and at once after a
 
 - **A key** that you paste goes to the OS keyring. A reference that starts with `op://` or `bw://` goes to `secrets.env`. Saving to one place removes the key from the other, because `secrets.env` would hide the keyring.
 - **An earlier source** that hides a stored key is named in the row, such as `GH_TOKEN in the environment overrides this key.` The page changes neither the environment nor the `gh` login.
+- **A key that stands in** for a password manager reference that was not read is named too, such as `egregore has not read bw://github, so it uses this key.` The row has no red mark, and **Unlock** reads the reference.
+- **The same reference** saved again makes Egregore read the entry again, which picks up a key that changed in the password manager.
+- **A keyring that asks** to be unlocked and gets no answer within 2 seconds does not hold up the page. The page shows the rows of the last lookup, and Egregore looks in the keyring for the page again after 5 minutes, or after a key changes.
 - **Undo** puts back both places for `undo_secs` ([[Machine config]]). It refuses when `secrets.env` changed in the meantime.
 - **The App's rows** appear with `identity = "servitor"`: the App ID, the installation ID, and the path of the private key file. They are settings of `[github_app]`, so they are saved with the other changes of the Config page.
 
@@ -98,6 +101,8 @@ When a daemon in the window needs a locked password manager at startup, a reques
 
 - **Bitwarden:** you type the master password. Egregore passes it to `bw unlock --raw` on standard input, and never puts it in an argument, a file, or a log. The daemon keeps neither the password nor the Bitwarden session.
 - **1Password:** it asks for its own approval, and Egregore gets no password.
+
+A password manager gets 60 seconds for each command that Egregore starts without a terminal. Egregore then stops the command and says so in the request.
 
 ### What the window protects
 

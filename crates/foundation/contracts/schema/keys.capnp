@@ -52,12 +52,15 @@ struct KeyRow {
   needs @1 :List(KeyNeed);
   state @2 :KeyState;
   hasSource @3 :Bool;
-  # The source in force, or the reference of a locked key.
+  # The source in force.
   source @4 :KeySource;
   # The sources that also hold the key and that `source` overrides, first to last.
   overrides @5 :List(KeySource);
-  # Why a locked key's password manager could not be read. Empty when it was not tried.
+  # Why the password manager of `unread` could not be read. Empty when it was not tried.
   failure @6 :Text;
+  hasUnread @7 :Bool;
+  # The password manager reference that comes before `source`, while the daemon has not read it.
+  unread @8 :KeySource;
 }
 
 enum KeyChangeKind {

@@ -48,6 +48,7 @@ A `themes/egregore-light.json` or `themes/egregore-dark.json` in the window's ho
 The window sets `EGREGORE_WINDOW` to the path of its socket in the terminals it starts on this machine. The daemon passes it on to the aeon, because `hc run` does not.
 
 - **Lifetime.** A looping daemon in a terminal of the window keeps a connection to that socket. When the connection ends, the daemon ends as `egregore daemon quit` asks it to, after the step in progress. Closing the window quits it on every platform, so closing, quitting, a crash, and `kill -9` all end the daemon. Minimizing or hiding the window does not. Agents, the aeon included, keep their terminals.
+- **Unlocking.** The window answers the connection with `{"ok":true,"unlocks":true}`. An earlier version leaves out `unlocks`, and the daemon then asks about a password manager in the terminal ([[Secrets#Unlocking in the window]]).
 - **Images.** The window draws no Kitty images, so the interface paints its composition in cell backgrounds there.
 - **Commands.** `egregore-ui do` and `egregore-ui ls` in such a terminal go to the window that started it, unless `EGREGORE_UI_HOME` names another.
 

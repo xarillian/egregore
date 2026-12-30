@@ -268,7 +268,9 @@ fn unknown_secret(name: &str) -> String {
     format!("`{name}` is not a secret Egregore reads; it reads {}", known.join(", "))
 }
 
-fn unquote(value: &str) -> &str {
+/// Returns `value` without the pair of quotes around it, if it has one.
+#[must_use]
+pub fn unquote(value: &str) -> &str {
     for quote in ['"', '\''] {
         if let Some(inner) = value.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote)) {
             return inner;

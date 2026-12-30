@@ -7,7 +7,7 @@ use egregore_config::secrets::Secret;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::keys::Password;
 
-use super::{Asked, UnlockFailure, launch_error, output_within, run_for_output};
+use super::{UnlockFailure, launch_error, output_within, run_for_output};
 
 /// What `bw` is needed for, as errors say it.
 const NEEDED_FOR: &str = "the secrets file names Bitwarden items";
@@ -53,7 +53,7 @@ fn read_items(bw: &Path, session: &str, items: &[(Secret, &str)]) -> Result<Vec<
         .iter()
         .map(|(secret, item)| {
             let mut command = Command::new(bw);
-            command.args(["get", "password", item]).env("BW_SESSION", session).stdin(Stdio::null());
+            command.args(["get", "password", item]).env("BW_SESSION", session);
             let value = run_for_output(&mut command, bw, NEEDED_FOR)?;
             let value = value.trim().to_owned();
             if value.is_empty() {
@@ -84,10 +84,7 @@ fn unlock_with(bw: &Path, typed: &Password) -> std::result::Result<String, Unloc
     let failed = |reason: &str| UnlockFailure::Failed(reason.to_owned());
     let mut command = Command::new(bw);
     command.args(["unlock", "--raw"]);
-    let asked = output_within(&mut command, bw, NEEDED_FOR, &format!("{}\n", typed.expose()))?;
-    let Asked::Ended(output) = asked else {
-        return Err(failed("Bitwarden did not answer in a minute"));
-    };
+    let output = output_within(&mut command, bw, NEEDED_FOR, &format!("{}\n", typed.expose()))?;
     let session = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if output.status.success() && !session.is_empty() {
         return Ok(session);
@@ -104,6 +101,6 @@ fn unlock_with(bw: &Path, typed: &Password) -> std::result::Result<String, Unloc
 
 fn lock(bw: &Path, session: &str) -> Result<()> {
     let mut command = Command::new(bw);
-    command.arg("lock").env("BW_SESSION", session).stdin(Stdio::null());
+    command.arg("lock").env("BW_SESSION", session);
     run_for_output(&mut command, bw, NEEDED_FOR).map(drop)
 }

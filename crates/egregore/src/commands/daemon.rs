@@ -361,7 +361,7 @@ fn run_foreground(
 ) -> Result<ExitCode> {
     let build = BuildStamp::current()?;
     let shutdown = ShutdownSignal::install()?;
-    let runs_in_window = link.is_some();
+    let asks_in_window = link.as_ref().is_some_and(WindowLink::can_unlock);
     if let Some(link) = link {
         link.stop_with_window(shutdown.clone())?;
     }
@@ -384,7 +384,7 @@ fn run_foreground(
     let key_desk =
         Arc::new(KeyDesk::new(Arc::clone(&secrets), issue_config.clone(), live_needs.clone(), uses_gh_login));
     let _key_desk_host = KeyDeskHost::start(Arc::clone(&key_desk), &runtime_socket_path("keys")?)?;
-    let unlocker = if runs_in_window { Unlocker::Window(&key_desk) } else { Unlocker::Terminal };
+    let unlocker = if asks_in_window { Unlocker::Window(&key_desk) } else { Unlocker::Terminal };
     let mut warnings = startup.read_secrets(&secrets, &needs, &unlocker, &shutdown)?;
     // `shutdown` catches Ctrl-C, so the question about a password manager ends in a skip. End the start here.
     if shutdown.requested() {

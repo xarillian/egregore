@@ -77,14 +77,14 @@ struct KeyDeskServer(Arc<KeyDesk>);
 
 impl KeyDeskServer {
     /// Runs `op`, which waits for programs, away from the thread that serves.
-    async fn run<T: Send + 'static>(&self, op: impl FnOnce(&KeyDesk) -> T + Send + 'static) -> capnp::Result<T> {
+    async fn run<T: Send + 'static>(&self, op: impl FnOnce(&Arc<KeyDesk>) -> T + Send + 'static) -> capnp::Result<T> {
         let desk = Arc::clone(&self.0);
         spawn_blocking(move || op(&desk)).await.map_err(|err| capnp::Error::failed(err.to_string()))
     }
 
     /// Runs `change` as [`Self::run`] does, answering with the reason when it fails, and forgets the value it replaced
     /// once nothing can undo it.
-    async fn change(&self, change: impl FnOnce(&KeyDesk) -> Result<()> + Send + 'static) -> capnp::Result<()> {
+    async fn change(&self, change: impl FnOnce(&Arc<KeyDesk>) -> Result<()> + Send + 'static) -> capnp::Result<()> {
         self.run(change).await?.map_err(|err| capnp::Error::from(Error::Validation(err.into_reason())))?;
         let desk = Arc::clone(&self.0);
         spawn_local(async move {

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use egregore_contracts::files::{write_if_changed, write_through_links};
 use egregore_contracts::keys::{KeyChange, KeyChangeKind};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::secrets::{Secret, SecretSource, with_reference, without_secret};
+use egregore_factory_rules::secrets::{Secret, SecretSource, unquote, with_reference, without_secret};
 
 use super::{KeyDesk, named};
 
@@ -36,7 +36,8 @@ impl KeyDesk {
     /// Keeps `text` as the key `name`, and clears the place it does not go to.
     pub(super) fn save(&self, name: &str, text: &str) -> Result<()> {
         let secret = named(name)?;
-        let text = text.trim();
+        // A reference copied from secrets.env can come with its quotes.
+        let text = unquote(text.trim()).trim();
         if text.is_empty() || text.contains(['\n', '\r']) {
             return Err(Error::Validation("a key is one line of text".to_owned()));
         }
@@ -75,7 +76,7 @@ impl KeyDesk {
         let before = self.stored(secret)?;
         let after = change(&before)?;
         self.put(secret, &before, &after)?;
-        changing.count();
+        changing.count(secret);
         changing.reread(&needs)?;
         self.keep_undoable(secret, kind, before, after.file);
         drop(changing);
@@ -96,10 +97,11 @@ impl KeyDesk {
         if now.file != *file_after {
             return Err(Error::Validation("secrets.env changed since, so egregore cannot undo this".to_owned()));
         }
-        self.put(*secret, &now, before)?;
+        let secret = *secret;
+        self.put(secret, &now, before)?;
         *undoable = None;
         drop(undoable);
-        changing.count();
+        changing.count(secret);
         changing.reread(&self.needs.current())?;
         drop(changing);
         self.use_changed_keys();
@@ -136,7 +138,7 @@ impl KeyDesk {
             Err(err) if err.kind() == ErrorKind::NotFound => None,
             Err(err) => return Err(err.into()),
         };
-        Ok(Stored { keyring: self.secrets.tools().keyring.lookup(secret.name()), file })
+        Ok(Stored { keyring: self.secrets.tools().keyring.entry(secret.name())?, file })
     }
 
     /// Moves `secret` from what is stored `now` to `next`. Writes the place that gains the key first, and restores it

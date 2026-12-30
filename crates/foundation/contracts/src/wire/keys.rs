@@ -41,6 +41,10 @@ fn write_row(mut builder: kc::key_row::Builder<'_>, row: &KeyRow) {
         builder.set_has_source(true);
         write_source(builder.reborrow().init_source(), source);
     }
+    if let Some(unread) = &row.unread {
+        builder.set_has_unread(true);
+        write_source(builder.reborrow().init_unread(), unread);
+    }
     write_list(builder.reborrow().init_overrides(list_len(row.overrides.len())), &row.overrides, write_source);
     builder.set_failure(row.failure.as_deref().unwrap_or_default());
 }
@@ -126,6 +130,7 @@ fn read_row(reader: kc::key_row::Reader<'_>) -> Result<KeyRow> {
             kc::KeyState::Unneeded => KeyState::Unneeded,
         },
         source: if reader.get_has_source() { Some(read_source(reader.get_source()?)?) } else { None },
+        unread: if reader.get_has_unread() { Some(read_source(reader.get_unread()?)?) } else { None },
         overrides: reader.get_overrides()?.iter().map(read_source).collect::<Result<_>>()?,
         failure: Some(read_text(reader.get_failure())?).filter(|failure| !failure.is_empty()),
     })
@@ -213,15 +218,17 @@ mod properties {
             prop::collection::vec(need(), 0..3),
             prop::sample::select(states),
             option::of(source()),
+            option::of(source()),
             prop::collection::vec(source(), 0..3),
             // The wire spells no failure as an empty text.
             option::of(".+"),
         )
-            .prop_map(|(name, needs, state, source, overrides, failure)| KeyRow {
+            .prop_map(|(name, needs, state, source, unread, overrides, failure)| KeyRow {
                 name,
                 needs,
                 state,
                 source,
+                unread,
                 overrides,
                 failure,
             })
