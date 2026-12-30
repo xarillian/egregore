@@ -256,7 +256,7 @@ mod tests {
     use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
     use egregore_factory_rules::error::Result;
     use egregore_swarm_daemon::AeonEvent;
-    use egregore_test_support::temp_database;
+    use egregore_test_support::TempDatabase;
 
     use super::record_aeon_event;
 
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn an_aeon_model_refused_at_its_usage_limit_stores_the_limit_without_a_reset_time() {
         // Setup
-        let (_dir, path) = temp_database("aeon-limit").expect("database");
+        let path = TempDatabase::new("aeon-limit").expect("database");
         let ledger = SqliteLedger::open(&path).expect("ledger");
         let refused = AeonEvent::ModelRateLimited {
             harness: "claude",
