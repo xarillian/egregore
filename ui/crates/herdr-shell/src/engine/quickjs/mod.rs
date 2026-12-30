@@ -3098,10 +3098,13 @@ impl ShellRuntime {
                 }
                 element_id(ctx, &produced).map(Some)
             });
-            let arena = std::mem::replace(&mut *self.arena.borrow_mut(), outer);
+            let mut arena = std::mem::replace(&mut *self.arena.borrow_mut(), outer);
 
             match described {
-                Ok(root) => Some((arena, root)),
+                Ok(root) => {
+                    arena.identify(root.as_slice());
+                    Some((arena, root))
+                }
                 Err(error) => {
                     tracing::error!("error in a dock chrome handler: {error}");
                     None
@@ -4247,9 +4250,12 @@ impl ShellRuntime {
                 let value: Value = handler.call_arg(args)?;
                 if value.is_null() || value.is_undefined() { Ok(None) } else { element_id(ctx, &value).map(Some) }
             });
-            let arena = temporary.finish();
+            let mut arena = temporary.finish();
             match described {
-                Ok(Some(root)) => crate::materialize::try_materialize_subtree(self, &arena, root, window, cx).map(Some),
+                Ok(Some(root)) => {
+                    arena.identify(&[root]);
+                    crate::materialize::try_materialize_subtree(self, &arena, root, window, cx).map(Some)
+                }
                 Ok(None) => Ok(None),
                 Err(error) => Err(error.into()),
             }
@@ -4333,7 +4339,7 @@ impl ShellRuntime {
                 let value: Value = handler.call_arg(args)?;
                 if value.is_null() || value.is_undefined() { Ok(None) } else { element_id(ctx, &value).map(Some) }
             });
-            let arena = temporary.finish();
+            let mut arena = temporary.finish();
             match described {
                 Ok(Some(root)) => {
                     if let Some(generation) = callback_generation {
@@ -4360,6 +4366,7 @@ impl ShellRuntime {
                                 .into_any_element(),
                         ))
                     } else {
+                        arena.identify(&[root]);
                         crate::materialize::try_materialize_subtree(self, &arena, root, window, cx).map(Some)
                     }
                 }

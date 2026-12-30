@@ -21,6 +21,8 @@ use smallvec::SmallVec;
 use crate::HostValue;
 use crate::value::Bridged;
 
+mod identity;
+
 /// Index of a node inside a [`SpecArena`].
 pub type SpecId = u32;
 
@@ -831,7 +833,8 @@ pub struct ItemSpecs {
 }
 
 impl ItemSpecs {
-    pub(crate) fn new(arena: SpecArena, roots: SmallVec<[SpecId; 16]>, keys: Vec<String>) -> Self {
+    pub(crate) fn new(mut arena: SpecArena, roots: SmallVec<[SpecId; 16]>, keys: Vec<String>) -> Self {
+        arena.identify(&roots);
         Self { arena, roots, keys }
     }
 
@@ -984,6 +987,8 @@ pub struct SpecArena {
     mounted_views: HashSet<crate::entities::EntityHandle>,
     /// The shape of everything recorded so far. See [`StructureFingerprint`].
     structure: u64,
+    /// What tells the nodes apart, by [`SpecId`]. Empty until [`Self::identify`].
+    identities: Vec<u64>,
 }
 
 impl SpecArena {
@@ -1000,6 +1005,7 @@ impl SpecArena {
         self.mounted_views.clear();
         self.virtual_items = 0;
         self.structure = 0;
+        self.identities.clear();
     }
 
     /// The shape of what has been recorded, values excluded.
