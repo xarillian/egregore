@@ -1,4 +1,4 @@
-//! Runs `egregore report` as a subprocess to check where each project's snags are filed.
+//! Runs `egregore snag` as a subprocess to check where each project's snags are filed.
 
 use crate::isolated;
 use crate::support;
@@ -61,7 +61,7 @@ impl ScratchProject {
         self.path.join("egregore.db")
     }
 
-    /// Runs `egregore report` from `project` with only the credentials in `credentials` set and no `gh` login.
+    /// Runs `egregore snag` from `project` with only the credentials in `credentials` set and no `gh` login.
     fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
         self.snag_command()?
             .arg("--repo-path")
@@ -72,7 +72,7 @@ impl ScratchProject {
             .output()
     }
 
-    /// Runs `egregore report` in this project without `--repo-path`, with a GitLab token.
+    /// Runs `egregore snag` in this project without `--repo-path`, with a GitLab token.
     fn report_from_inside(&self, extra: &[&str]) -> io::Result<Output> {
         self.snag_command()?.args(extra).arg(SUMMARY).current_dir(&self.path).env("GITLAB_TOKEN", "token").output()
     }
