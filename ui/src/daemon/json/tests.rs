@@ -2,9 +2,9 @@ use super::{graph, inbox, thread, work_item};
 use egregore_client::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, EdgeCourse,
     FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, Message, MessageId,
-    NodeMembership, NodePlacement, RankedThread, Reminder, RequestedFile, Seq, Step, ThreadDetail, ThreadId,
-    ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition,
-    WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec,
+    NodeMembership, NodePlacement, RankedThread, Reminder, RequestedFile, Seq, SpecRuling, SpecVerdict, Step,
+    ThreadDetail, ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer,
+    WorkChange, WorkCondition, WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -81,6 +81,7 @@ fn attached(payload: &AttachmentPayload, verdict: Option<AttachmentVerdict>, spe
 fn file_request(change: Option<FileChange>) -> AttachmentPayload {
     AttachmentPayload::FileRequest {
         files: vec![RequestedFile { path: "AGENTS.md".into(), reason: "a rule".into(), change }],
+        fingerprint: None,
     }
 }
 
@@ -289,7 +290,18 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
             harness: "claude".into(),
             model: None,
         }],
-        spec: Some(WorkSpec { revision: 2, author: "scribe".into(), text: "# Spec".into(), created_at: 3 }),
+        spec: Some(WorkSpec {
+            revision: 2,
+            author: "scribe".into(),
+            text: "# Spec".into(),
+            created_at: 3,
+            ruling: Some(SpecRuling {
+                verdict: SpecVerdict::Denied,
+                by: "operator".into(),
+                reason: "No tests".into(),
+                at: 4,
+            }),
+        }),
         questions: vec![WorkQuestion {
             id: "q-1".into(),
             agent: "scribe".into(),
@@ -308,6 +320,10 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
             new: Some("CI".into()),
             reason: None,
         }],
+        steps: vec![
+            WorkStepChange { step: Step::Spec, at: 7, waited_on: None },
+            WorkStepChange { step: Step::SpecReview, at: 8, waited_on: Some(WaitsOn::Agent) },
+        ],
     };
 
     // Execute
@@ -322,11 +338,14 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
             "conditions": [{ "name": "ci", "reason": "CI", "waits_on": "egregore", "until": 2000 }],
             "pull_request": { "number": 7, "url": "https://example.com/pull/7" },
             "agents": [{ "name": "scribe", "terminal": "t5", "stage": "spec", "harness": "claude", "model": null }],
-            "spec": { "revision": 2, "author": "scribe", "text": "# Spec", "created_at": 3000 },
+            "spec": { "revision": 2, "author": "scribe", "text": "# Spec", "created_at": 3000,
+                "ruling": { "verdict": "denied", "by": "operator", "reason": "No tests", "at": 4000 } },
             "questions": [{ "id": "q-1", "agent": "scribe", "question": "Forks?", "why": "Both fit.", "thread": null,
                 "asked_at": 4000, "answer": { "by": "operator", "text": "Forks.", "at": 5000 } }],
             "history": [{ "id": 9, "at": 6000, "subject": "#4", "field": "wait", "old": null, "new": "CI",
                 "reason": null }],
+            "steps": [{ "step": "spec", "at": 7000, "waited_on": null },
+                { "step": "spec_review", "at": 8000, "waited_on": "agent" }],
         })
     );
 }

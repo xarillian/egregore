@@ -155,6 +155,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         Ok(act(&config, &projects, &deps)?)
@@ -263,6 +264,7 @@ fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std:
                 "data": {
                     "repository": {
                         "pullRequests": {
+                            "pageInfo": { "hasNextPage": false },
                             "nodes": [{
                                 "number": 22,
                                 "title": "Fix #22",
@@ -296,7 +298,7 @@ fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std:
             .to_string(),
         ),
         ("POST", "/graphql") => {
-            (200, serde_json::json!({ "data": { "search": { "nodes": issues } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": issues } } }).to_string())
         }
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),

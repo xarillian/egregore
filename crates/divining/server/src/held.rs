@@ -223,7 +223,7 @@ mod tests {
 
     fn file_request() -> AttachmentPayload {
         let file = RequestedFile { path: "Cargo.toml".to_owned(), reason: "add dep".to_owned(), change: None };
-        AttachmentPayload::FileRequest { files: vec![file] }
+        AttachmentPayload::FileRequest { files: vec![file], fingerprint: None }
     }
 
     fn poll() -> AttachmentPayload {

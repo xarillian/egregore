@@ -69,10 +69,13 @@ fn green_ci() -> (u16, String) {
 fn minimal_github_server() -> std::io::Result<MockServer> {
     MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", p) if p.contains("/actions/runs") => green_ci(),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
+        ("POST", "/graphql") => {
+            (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/pulls") || p.contains("/issues?state=closed") || p.contains("/comments") => {
             (200, "[]".to_owned())
         }
@@ -188,6 +191,7 @@ fn launch_aeon_with_config(
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let daemon_cfg = DaemonConfig::parse(&format!("{daemon_preamble}\n[projects.\"acme/app\"]\npath = \"{dir}\"\n"))?;
@@ -351,6 +355,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -441,6 +446,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -491,6 +497,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let pre_store = SwarmStore::open_in_memory().expect("pre store");
@@ -528,6 +535,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let claude_cfg = DaemonConfig::parse(CLAUDE_AEON).expect("claude cfg");
@@ -575,6 +583,7 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let swarm_store = SwarmStore::open_in_memory().expect("swarm store");
@@ -649,13 +658,14 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
             }
             (200, "{}".to_owned())
         }
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
-        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
-                "data": { "search": { "nodes": [{
+                "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                     "number": 5, "title": "Spec gated", "createdAt": "2026-12-01T00:00:00Z",
                     "issueType": { "name": "Feature" },
                     "status": { "name": "In progress" },
@@ -708,6 +718,7 @@ fn a_spec_goes_back_when_denied_and_on_to_an_implementing_agent_when_revised() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
@@ -820,6 +831,7 @@ fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let cfg = DaemonConfig::parse(&CLAUDE_AEON.replace("[aeon]\n", "[aeon]\nwatch_minutes = 15\n")).expect("cfg");
@@ -863,6 +875,7 @@ fn a_aeon_first_seen_live_counts_as_launched_then() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
@@ -909,6 +922,7 @@ fn a_question_reaches_each_aeon_once_and_the_board_never() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 600\n").expect("cfg");
@@ -952,6 +966,7 @@ fn without_an_aeon_table_no_watch_prompt_is_sent() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let cfg = DaemonConfig::parse("").expect("cfg");
@@ -999,6 +1014,7 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");

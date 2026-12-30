@@ -101,6 +101,10 @@ impl RequestedFile {
 pub enum AttachmentPayload {
     FileRequest {
         files: Vec<RequestedFile>,
+        /// The fingerprint of the worktree the files are in, absent on requests from before it was asked for. It picks
+        /// one of the several worktrees an archon has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fingerprint: Option<String>,
     },
     SpecDraft {
         repo: String,
@@ -149,7 +153,7 @@ impl AttachmentPayload {
     /// Returns [`Error::Validation`] when required fields are empty or a poll has fewer than two options.
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::FileRequest { files } => {
+            Self::FileRequest { files, .. } => {
                 if files.is_empty() {
                     return Err(Error::Validation("file_request must name at least one file".to_owned()));
                 }
@@ -321,6 +325,7 @@ mod tests {
         };
         let file_req = AttachmentPayload::FileRequest {
             files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "add crate".to_owned(), change: None }],
+            fingerprint: None,
         };
         let bad_poll = AttachmentPayload::Poll {
             question: "Only one?".to_owned(),
@@ -366,6 +371,7 @@ mod tests {
         let change = Some(FileChange { before: None, after });
         AttachmentPayload::FileRequest {
             files: vec![RequestedFile { path: path.to_owned(), reason: "lint".to_owned(), change }],
+            fingerprint: None,
         }
     }
 

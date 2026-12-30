@@ -100,7 +100,7 @@ pub(super) fn print_thread(detail: &ThreadDetail, format: OutputFormat) -> Resul
 }
 
 fn write_attachment(out: &mut impl io::Write, att: &Attachment) -> Result<()> {
-    if let Ok(AttachmentPayload::FileRequest { files }) = att.decode_payload() {
+    if let Ok(AttachmentPayload::FileRequest { files, .. }) = att.decode_payload() {
         writeln!(out, "Attachment {} ({}):", att.id, att.kind.as_str())?;
         for file in files {
             writeln!(out, "  {}: {}", file.path, file.reason)?;

@@ -19,6 +19,8 @@ use std::time::{Duration, SystemTime};
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
 include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
 
+mod embedded_terminals;
+pub(crate) use embedded_terminals::{embedded_terminals, set_embedded_view};
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
@@ -533,6 +535,18 @@ pub struct Page {
     /// Whether the window runs a copy of the mod that counts what waits for the person.
     #[serde(default)]
     pub count: bool,
+    #[serde(default)]
+    pub sidebar: SidebarListing,
+}
+
+/// Whether the sidebar and the search list a page. `page.open` shows it either way.
+#[derive(Deserialize, Debug, Clone, Copy, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarListing {
+    #[default]
+    Listed,
+    /// For a page that needs props to show anything.
+    Unlisted,
 }
 
 fn default_page_order() -> f64 {
@@ -647,6 +661,8 @@ pub enum Request {
     },
     /// Draws the window again and leaves the mods as they are.
     Redraw,
+    /// Attaches and detaches terminals as the mods now draw them.
+    Sync,
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
@@ -848,7 +864,7 @@ pub struct Snapshot {
     pub spaces: Value,
     pub machines: Value,
     pub agents: Value,
-    /// The pages mods add: { mod, name, icon, count }.
+    /// The pages mods add: { mod, name, icon, count, listed }.
     pub pages: Value,
     /// What each page's mod last counted.
     page_counts: BTreeMap<String, u64>,
@@ -933,9 +949,15 @@ pub fn publish_pages(found: &BTreeMap<String, Found>) -> bool {
         s.page_counts.retain(|id, _| found.contains_key(id));
         let rows: Vec<Value> = pages(found)
             .into_iter()
-            .map(
-                |(id, page)| json!({ "mod": id, "name": page.name, "icon": page.icon, "count": s.page_counts.get(id) }),
-            )
+            .map(|(id, page)| {
+                json!({
+                    "mod": id,
+                    "name": page.name,
+                    "icon": page.icon,
+                    "count": s.page_counts.get(id),
+                    "listed": page.sidebar == SidebarListing::Listed,
+                })
+            })
             .collect();
         (std::mem::replace(&mut s.pages, rows.into()), s.pages.clone())
     })
@@ -1270,8 +1292,9 @@ fn want_what_copies_read() {
     daemon::want(keys);
 }
 
-/// Drops what an unloaded copy read and the clearance it set.
+/// Drops what an unloaded copy read, the clearance it set, and the terminals it drew.
 pub(crate) fn forget_copy(copy: u64) {
+    embedded_terminals::forget_embedded(copy);
     FLOAT_CLEARANCES.with_borrow_mut(|clearances| clearances.remove(&copy));
     if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
         stop_unread_places();
@@ -1958,6 +1981,7 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             "setDaemon",
             daemon_action(machine, |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
         )
+        .component("Terminal", embedded_terminals::terminal_component(copy))
         .declarations(EGREGORE_DECLARATIONS)
 }
 
@@ -3618,7 +3642,7 @@ mod tests {
         ) {
             let found = |folders: Vec<String>| {
                 let pages = wanted.iter().zip(folders).map(|((order, name), folder)| {
-                    let page = Page { name: name.clone(), icon: "i.svg".into(), order: f64::from(*order), count: false };
+                    let page = Page { name: name.clone(), icon: "i.svg".into(), order: f64::from(*order), count: false, sidebar: SidebarListing::Listed };
                     let found = Found {
                         dir: PathBuf::new(), hint: Hint::default(), page: Some(page), has_view: true,
                         link_rules: Rc::default(), stamp: std::time::SystemTime::UNIX_EPOCH, manifest_error: None,

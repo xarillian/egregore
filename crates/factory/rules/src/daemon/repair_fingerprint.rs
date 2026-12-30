@@ -86,6 +86,9 @@ fn pickup_check(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequ
     if pr.origin == PullRequestOrigin::Fork {
         return Err(Condition::FromFork);
     }
+    if let Some(owned) = world.archon_worktree_of(&project.repo, pr) {
+        return Ok(PickupCheck::Passed(RepairFingerprint::Stored(owned.fingerprint.clone())));
+    }
     let of_issue = unmarked_issue_fingerprint(world, project, pr);
     if let Some(own) = world.own_fingerprint(&project.repo, pr.number) {
         let own = RepairFingerprint::Stored(own.clone());

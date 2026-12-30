@@ -462,7 +462,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
             ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"bad\"") => (
                 200,
                 serde_json::json!({
-                    "data": { "repository": { "pullRequests": { "nodes": [{
+                    "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                         "number": 106, "title": "Bad PR", "body": bad_body, "headRefOid": "sha-bad", "isCrossRepository": false,
                         "headRefName": "egregore/106",
                         "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
@@ -473,7 +473,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
             ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"good\"") => (
                 200,
                 serde_json::json!({
-                    "data": { "repository": { "pullRequests": { "nodes": [{
+                    "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                         "number": 200, "title": "Good PR", "body": good_body, "headRefOid": "sha-good", "isCrossRepository": false,
                         "headRefName": "egregore/200",
                         "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
@@ -497,7 +497,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
             ("POST", "/graphql") if req.body.contains("repo:acme/good ") => (
                 200,
                 serde_json::json!({
-                    "data": { "search": { "nodes": [{
+                    "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [{
                         "number": 5, "title": "Ready good", "createdAt": "2026-12-02T00:00:00Z",
                         "issueType": { "name": "Feature" },
                         "status": { "name": "Todo" },
@@ -507,7 +507,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
                 })
                 .to_string(),
             ),
-            ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+            ("POST", "/graphql") => (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned()),
             ("GET", p)
                 if p.contains("/pulls?state=closed")
                     || p.contains("/issues?state=closed")
@@ -567,6 +567,7 @@ fn loop_mode_isolates_mirror_and_triage_status_read_failures_per_project() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let mut inhibitor = FakeInhibitor::idle();
@@ -598,10 +599,13 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     let server = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=100") => green_ci(),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#.to_owned(),
+        ),
+        ("POST", "/graphql") => {
+            (200, r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.to_owned())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p)
             if p.contains("/pulls?state=closed")
                 || p.contains("/issues?state=closed")
@@ -645,6 +649,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         log: &log_release,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let mut inhibitor_release = FakeInhibitor::held();
@@ -673,6 +678,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         log: &log_hold,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let mut inhibitor_hold = FakeInhibitor::idle();
@@ -695,6 +701,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         log: &log_flaky,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let mut inhibitor_unchanged = FakeInhibitor::held();
@@ -737,6 +744,7 @@ fn an_unknown_herdr_state_is_warned_once_per_terminal_and_counts_as_not_busy() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let mut inhibitor = FakeInhibitor::held();
@@ -779,6 +787,7 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -902,6 +911,7 @@ fn loop_logs_failed_wait_step_and_keeps_waiting() {
         log: &log_1,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let mut inhibitor_1 = FakeInhibitor::idle();
@@ -927,6 +937,7 @@ fn loop_logs_failed_wait_step_and_keeps_waiting() {
         log: &log_2,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let mut inhibitor_2 = FakeInhibitor::idle();
@@ -1048,6 +1059,7 @@ fn loop_reports_daemon_log_failure_to_stderr_and_keeps_running() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let mut inhibitor = FakeInhibitor::idle();
@@ -1091,6 +1103,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         log: &once_log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -1120,6 +1133,7 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         log: &loop_log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -1151,6 +1165,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let mut inhibitor = FakeInhibitor::idle();
@@ -1176,6 +1191,7 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
         log: &log_digest,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let fail_send = Arc::new(AtomicBool::new(true));
@@ -1221,6 +1237,7 @@ fn lines_logged_over(passes: usize, terminals: Vec<Result<Vec<TerminalInfo>>>) -
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let stderr = run_passes(&config, &[], &deps, &mut FakeInhibitor::idle(), passes, |_| {}, || None);
@@ -1315,6 +1332,7 @@ impl ClockedLoop {
             log: &*log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         let clock = Cell::new(start);

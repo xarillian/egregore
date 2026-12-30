@@ -104,6 +104,7 @@ impl Project {
             log: &log,
             decision_model: &judge,
             review: Some(ReviewTools { clones: &clones, git: &git, rules: &rules }),
+            archons: None,
             machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, NOW, &PassContext::default())?;
@@ -169,7 +170,9 @@ fn github(base: String, head: String) -> std::io::Result<MockServer> {
                     "comments": { "nodes": [] }
                 } } } }))
             }
-            ("POST", "/graphql") => ok(json!({ "data": { "search": { "nodes": [] } } })),
+            ("POST", "/graphql") => {
+                ok(json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }))
+            }
             ("GET", _) => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
@@ -188,7 +191,7 @@ fn open_pull_requests(head: &str, statuses: &[Value]) -> Value {
             })
         })
         .collect();
-    json!({ "data": { "repository": { "pullRequests": { "nodes": [{
+    json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
         "number": 7,
         "title": "Change it",
         "body": "Closes #12",

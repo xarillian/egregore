@@ -75,10 +75,6 @@ fn claude_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment) -> V
     ]);
     push_flag_if_set(&mut cmd, "--model", &spec.model);
     push_flag_if_set(&mut cmd, "--effort", &spec.effort);
-    if spec.confinement.is_read_only() {
-        // Keep Bash available so the agent can run `egregore` CLI commands; `bwrap` enforces read-only mounts.
-        cmd.extend(["--disallowedTools".to_owned(), "Edit,Write,NotebookEdit".to_owned()]);
-    }
     if let Some(session_id) = spec.resume_session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         cmd.extend(["--resume".to_owned(), session_id.to_owned()]);
     }
@@ -128,10 +124,6 @@ fn pi_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment) -> Vec<S
     }
     if spec.confinement.is_offline() {
         cmd.push("--offline".to_owned());
-    }
-    if spec.confinement.is_read_only() {
-        // Keep `bash` so the agent can run `egregore` CLI commands while omitting file-editing tools.
-        cmd.extend(["--tools".to_owned(), "read,grep,find,ls,bash".to_owned()]);
     }
     cmd
 }
@@ -620,7 +612,7 @@ mod tests {
             },
             resume_session_id: Some("sess-42".to_owned()),
             session_dir: Some(PathBuf::from("/state/egregore/archons/herald/sessions")),
-            confinement: StdioConfinement::ReadOnlyOffline,
+            confinement: StdioConfinement::Offline,
         }
     }
 
@@ -649,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_stdio_command_includes_stream_json_snapshot_resume_budget_and_restricted() {
+    fn claude_stdio_command_includes_stream_json_snapshot_and_resume() {
         // Setup
         let spec = sample_spec(HarnessKind::Claude);
 
@@ -663,7 +655,6 @@ mod tests {
         assert!(cmd.iter().any(|w| w == "--verbose"));
         assert!(cmd.windows(2).any(|w| w == ["--permission-prompts", "none"]));
         assert!(cmd.windows(2).any(|w| w == ["--system-prompt-snapshot", "on"]));
-        assert!(cmd.windows(2).any(|w| w == ["--disallowedTools", "Edit,Write,NotebookEdit"]));
         assert!(!cmd.iter().any(|w| w == "--restricted"));
         assert!(!cmd.iter().any(|w| w == "--max-budget-usd"));
         assert!(cmd.windows(2).any(|w| w == ["--resume", "sess-42"]));
@@ -690,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn pi_stdio_command_sets_rpc_mode_session_dir_offline_and_readonly_tools() {
+    fn pi_stdio_command_sets_rpc_mode_session_dir_and_offline() {
         // Setup
         let spec = sample_spec(HarnessKind::Pi);
 
@@ -703,7 +694,6 @@ mod tests {
         assert!(cmd.windows(2).any(|w| w == ["--session-dir", "/state/egregore/archons/herald/sessions"]));
         assert!(cmd.windows(2).any(|w| w == ["--session", "sess-42"]));
         assert!(cmd.iter().any(|w| w == "--offline"));
-        assert!(cmd.windows(2).any(|w| w == ["--tools", "read,grep,find,ls,bash"]));
     }
 
     #[test]

@@ -101,8 +101,12 @@ fn hand_over(
         ImplementingAgent::Ready(terminal) => {
             Some(slots.deliver(world, terminal, MessagePurpose::StackSettled(Box::new(settlement))))
         }
+        ImplementingAgent::Archon(owned) => {
+            Some(Intent::mail_archon(MessagePurpose::StackSettled(Box::new(settlement)), owned))
+        }
         ImplementingAgent::Absent => Some(Intent::conclude_stack_handover(&settlement)),
-        // An agent stopped on an error still owns the pull request, so it hears once the maintainer resumes it.
-        ImplementingAgent::Busy | ImplementingAgent::Errored(_) => None,
+        // An agent stopped on an error still owns the pull request, so it hears once the maintainer resumes it, and an
+        // archon once it may change the project again.
+        ImplementingAgent::Busy | ImplementingAgent::Errored(_) | ImplementingAgent::BarredArchon(_) => None,
     }
 }

@@ -185,6 +185,7 @@ mod tests {
                             reason: "add dep".to_owned(),
                             change: None,
                         }],
+                        fingerprint: None,
                     },
                 }],
                 created_at: 1_000,

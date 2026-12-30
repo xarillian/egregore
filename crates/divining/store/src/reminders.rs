@@ -140,7 +140,7 @@ pub(crate) fn end_reminders_on_older_versions(
         AttachmentPayload::SpecDraft { repo, issue, .. } => {
             end_reminders_on_change(conn, &format!("thread_id IN ({THREADS_WITH_SPEC})"), [repo, issue])
         }
-        AttachmentPayload::FileRequest { files } => files.iter().try_for_each(|file| {
+        AttachmentPayload::FileRequest { files, .. } => files.iter().try_for_each(|file| {
             end_reminders_on_change(
                 conn,
                 "thread_id IN (SELECT a.thread_id FROM attachments a JOIN threads t ON t.id = a.thread_id,
@@ -187,7 +187,7 @@ mod tests {
 
     fn files(paths: &[&str]) -> Option<AttachmentPayload> {
         let file = |path: &&str| RequestedFile { path: (*path).to_owned(), reason: "add dep".to_owned(), change: None };
-        Some(AttachmentPayload::FileRequest { files: paths.iter().map(file).collect() })
+        Some(AttachmentPayload::FileRequest { files: paths.iter().map(file).collect(), fingerprint: None })
     }
 
     fn spec(store: &DiviningStore, repo: &str, issue: &str) -> Option<AttachmentPayload> {

@@ -115,7 +115,7 @@ pub(crate) fn rest_of_github(req: &RecordedRequest) -> (u16, String) {
             (200, json!({ "data": { "repository": { "issue": issue } } }).to_string())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+            (200, json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }
@@ -134,7 +134,7 @@ const SEARCH_PAGE: usize = 2;
 
 /// Returns whether `req` asks GitHub which issues pass the filter, whatever their stage.
 pub(crate) fn is_filter_query(req: &RecordedRequest) -> bool {
-    graphql_variables(req)["search"].is_string() && req.body.contains("pageInfo")
+    graphql_variables(req)["search"].is_string() && !req.body.contains("status { name }")
 }
 
 /// Answers `req` when it is an issue search, a search that follows a cursor one page at a time.
@@ -145,7 +145,10 @@ pub(crate) fn github_search_reply(issues: &[FakeIssue], req: &RecordedRequest) -
         Err(unknown) => return Some((400, json!({ "message": unknown }).to_string())),
     };
     if !is_filter_query(req) {
-        return Some((200, json!({ "data": { "search": { "nodes": nodes } } }).to_string()));
+        return Some((
+            200,
+            json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } }).to_string(),
+        ));
     }
     let start = variables["after"].as_str().and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
     let end = start + SEARCH_PAGE;

@@ -282,6 +282,8 @@ impl<'p, 'w> Pass<'p, 'w> {
                 vec![self.work_wait(issue_agents(world, &issues.project.repo, issue), working)]
             }
             ImplementingAgent::Errored(agent) => vec![Wait::Now(Condition::agent_errored(world, agent))],
+            ImplementingAgent::Archon(_) => vec![Wait::Now(working)],
+            ImplementingAgent::BarredArchon(owned) => vec![Wait::Now(Condition::barred_archon(owned))],
             ImplementingAgent::Absent => {
                 let launch = self.comment_launch(issues, issue, working);
                 vec![launch.unwrap_or_else(|| Wait::Now(Condition::no_agent(world)))]
@@ -448,13 +450,21 @@ impl<'p, 'w> Pass<'p, 'w> {
                 waits.push(Wait::Now(hold));
             }
         }
-        let agents = issue_agents(world, repo, issue);
-        let stuck = match classify_agents(agents, |terminal| world.is_terminal_busy(terminal)) {
+        // An archon hears of its pull request in its mailbox, so no terminal that matches the issue can be stuck on it.
+        let agent = world
+            .archon_worktree_of(repo, pr)
+            .is_none()
+            .then(|| classify_agents(issue_agents(world, repo, issue), |terminal| world.is_terminal_busy(terminal)));
+        let stuck = agent.and_then(|agent| match agent {
             ImplementingAgent::Errored(agent) => Some(Condition::agent_errored(world, agent)),
             // Comment hand-over starts an agent for a new comment. Nothing starts one for a thread it already handled.
             ImplementingAgent::Absent if batch.is_none() && pr.unresolved_threads => Some(Condition::no_agent(world)),
-            ImplementingAgent::Absent | ImplementingAgent::Ready(_) | ImplementingAgent::Busy => None,
-        };
+            ImplementingAgent::Absent
+            | ImplementingAgent::Ready(_)
+            | ImplementingAgent::Archon(_)
+            | ImplementingAgent::BarredArchon(_)
+            | ImplementingAgent::Busy => None,
+        });
         if let Some(stuck) = stuck {
             if batch.is_none() {
                 waits.retain(|wait| *wait != Wait::Now(Condition::AnsweringReview));
@@ -488,14 +498,22 @@ impl<'p, 'w> Pass<'p, 'w> {
     /// Returns the wait of a verdict, a branch update, or an answer that the resting agent on `pr` has yet to hear.
     fn due_message_wait(&self, project: &ProjectWorld, pr: &OpenPullRequest) -> Option<Wait> {
         let world = self.world;
-        let ImplementingAgent::Ready(agent) = world.pr_agent(&project.repo, pr) else {
-            return None;
-        };
         let updates = world.pending_branch_updates(&project.repo);
-        let due = !world.letters_for(agent).is_empty()
-            || unheard_verdict(world, project, pr).is_some()
-            || updates.iter().any(|update| update.has_landed_on(pr));
-        due.then(|| Wait::unless_held(self.slots.delivery_hold(world, agent), None))
+        let news =
+            unheard_verdict(world, project, pr).is_some() || updates.iter().any(|update| update.has_landed_on(pr));
+        match world.pr_agent(&project.repo, pr) {
+            ImplementingAgent::Ready(agent) if news || !world.letters_for(agent).is_empty() => {
+                Some(Wait::unless_held(self.slots.delivery_hold(world, agent), None))
+            }
+            ImplementingAgent::Archon(_) if news => Some(Wait::Due(None)),
+            ImplementingAgent::BarredArchon(owned) if news => Some(Wait::Now(Condition::barred_archon(owned))),
+            ImplementingAgent::Ready(_)
+            | ImplementingAgent::Archon(_)
+            | ImplementingAgent::BarredArchon(_)
+            | ImplementingAgent::Busy
+            | ImplementingAgent::Errored(_)
+            | ImplementingAgent::Absent => None,
+        }
     }
 }
 
