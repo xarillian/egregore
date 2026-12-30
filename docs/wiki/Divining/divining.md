@@ -51,7 +51,7 @@ The board sets `approval` itself on every thread that carries a `file_request`, 
 Structured attachments replace separate legacy queues:
 
 - `file_request`: requested file paths and reasons. Accepted verdicts are `approve` and `refuse`.
-- `spec_draft`: repository, issue, episode, `spec_id`, revision, and commit SHA pointing into `specs`. `approve` approves the revision, `refuse` denies it and needs a note, and `revise` records that the operator saved and approved an edited revision. Only the operator resolves it. See [[Spec review gate]].
+- `spec_draft`: repository, issue, episode, `spec_id`, revision, and commit SHA pointing into `specs`. `approve` approves the revision, `refuse` denies it and needs a note, and `revise` records that the operator saved and approved an edited revision. Only the operator gives it a verdict. The daemon resolves the thread without one when the spec's claim ended. See [[Spec review gate]].
 - `poll`: question, `why_now`, options, and recommendation. Accepted verdict is `choice` with the chosen option.
 - `note`: status update, snag context, or recorded conversational outcome. Accepted verdict is `ack`.
 

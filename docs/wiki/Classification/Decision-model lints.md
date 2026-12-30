@@ -82,7 +82,7 @@ The command checks these in order:
 | success | `Lints pass`, `No lint applies to this change`, or `Approved by the maintainer` | May merge |
 | success | `Lints pass with warnings: <names>` | May merge |
 | failure | `Lints failed: <names>` | Repairs |
-| pending | `Held for the operator: <names>` | Puts one item on the board |
+| pending | `Held for the operator: <names>` | Tells the operator on the board |
 | failure | `The decision model could not answer: <cause>` | Waits for the next push |
 | pending | `Too large for the decision model: <size>` | Waits for approval |
 
@@ -100,7 +100,7 @@ A project whose [[triage review#Where it runs|review triage runs in the daemon]]
 
 - **Repair:** a failed status goes to [[CI repair]] after `[ci] repair_delay_minutes`, unless the head awaits reapproval after a branch update. Lint repairs and CI repairs share `[ci] max_repair_attempts`. The agent's message carries the report, or the status description and a pointer to `egregore lint` when no usable report exists.
 - **Merge:** when the project has a lint that runs in CI, and a workflow that runs it, the [[Merge queue|merge queue]] waits for a passing `Lints` status. A posted status that did not pass blocks the merge in any project. The daemon checks this itself, not as a forge required check.
-- **Holds:** a held head gets one board thread that quotes the report. A later head adds none while that thread is open.
+- **Holds:** a pull request that the lints hold gets one board thread that quotes the report. While the thread is open, each later held head adds a reply with its own report. The reply brings back a thread that the operator dismissed.
 - **Approval:** a maintainer approval of the head on the forge clears a failed, held, unanswered, or oversized result.
 
 ## Guardrails

@@ -27,6 +27,7 @@ use crate::ports::{
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
+use crate::triage::review_rules::SENT_BACK_TO_AGENT;
 
 const ISSUE: IssueId = IssueId::GitHub(11);
 
@@ -669,6 +670,37 @@ fn a_spec_review_reads_as_its_outcome_and_the_reason_given() {
             "#11 spec review: approved [app]",
             "#11 spec review: revised [app]",
             "#11 spec review: denied (No tests.) [app]",
+        ]
+    );
+}
+
+#[test]
+fn a_change_that_review_triage_sends_back_to_its_agent_does_not_read_as_held() {
+    // Setup
+    let app = app();
+    let judged = |state: &str, description: &str| {
+        let verdict = StatusVerdict {
+            state: state.to_owned(),
+            description: description.to_owned(),
+            source: StatusSource::Ledger,
+        };
+        line(&DaemonEvent::ReviewJudged { repo: &app, pr_number: 9, verdict: &verdict })
+    };
+
+    // Execute
+    let lines = [
+        judged("success", "May merge"),
+        judged("failure", &format!("{SENT_BACK_TO_AGENT}: comments")),
+        judged("failure", "Requires maintainer review: Classifier held diff"),
+    ];
+
+    // Assert
+    assert_eq!(
+        lines,
+        [
+            "PR 9 review triage: passed (May merge) [app]",
+            "PR 9 review triage: sent back (Sent back to the agent: comments) [app]",
+            "PR 9 review triage: held (Requires maintainer review: Classifier held diff) [app]",
         ]
     );
 }
