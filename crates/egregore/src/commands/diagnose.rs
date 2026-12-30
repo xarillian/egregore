@@ -31,8 +31,9 @@ use egregore_harness_env::environment::Machine;
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_core::launch::to_environment_spec;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe, runs_inside};
-use egregore_swarm_runtime::agy_hooks::{agy_is_installed, agy_listing, agy_version};
+use egregore_swarm_runtime::agy_hooks::{agy_listing, agy_version};
 use egregore_swarm_runtime::docker::compose_projects;
+use egregore_swarm_runtime::sandbox::on_path;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
 
@@ -220,10 +221,10 @@ fn diagnose_agent_limits(machine: Option<&DaemonConfig>) -> DoctorFinding {
 
 /// Asks the installed `agy` which hooks it loads when it starts as an implementation agent does.
 fn diagnose_agy_hooks() -> DoctorFinding {
-    if !agy_is_installed() {
+    let Some(agy) = on_path("agy") else {
         return check_agy_hooks(None, AgyHooks::NotInstalled);
-    }
-    let version = agy_version();
+    };
+    let version = agy_version(&agy);
     let listing = list_agy_hooks().unwrap_or_else(|err| HookListing::Refused(err.into_reason()));
     let hooks = match &listing {
         HookListing::Loaded => AgyHooks::Loaded,
