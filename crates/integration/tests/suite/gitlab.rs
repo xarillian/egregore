@@ -37,7 +37,6 @@ team_key = "ENG"
 
 [review]
 max_diff_lines = 500
-min_probability = 0.8
 auto_merge = "squash"
 "#,
     )

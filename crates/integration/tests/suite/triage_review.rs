@@ -62,7 +62,7 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nmax_diff_lines = 500\nmin_probability = 0.8\nauto_merge = \"squash\"\n",
+        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[review]\nmax_diff_lines = 500\nauto_merge = \"squash\"\n",
     )
     .expect("write config");
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n").expect("write base");
@@ -427,7 +427,7 @@ fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_j
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\nreview_rules_cmd = [\"./check_rules.sh\"]\n\n[review]\nmax_diff_lines = 10\nmin_probability = 0.8\nauto_merge = \"off\"\n",
+        "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\nreview_rules_cmd = [\"./check_rules.sh\"]\n\n[review]\nmax_diff_lines = 10\nauto_merge = \"off\"\n",
     )
     .expect("write config");
     create_executable_script(
