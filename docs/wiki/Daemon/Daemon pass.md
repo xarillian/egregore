@@ -18,7 +18,7 @@ After each pass, the daemon computes the [[Work state]] of each issue and record
 
 ## When no agent can start
 
-When every harness that has slots in the current schedule window is cooling down, the daemon stops polling until one can start an agent. A harness with no slots in the window does not count, and neither does a cooldown on one model. The daemon checks after each pass and after each wait between passes. The stop ends at the earliest time at which a harness is out of cooldown and has slots, which can be when another harness's window opens. That end is fixed when the stop starts.
+When every harness that has slots in the current schedule window is cooling down, the daemon stops polling until one can start an agent. A harness with no slots in the window does not count, and neither does a cooldown on one model. The daemon checks after each pass and after each wait between passes. The stop ends at the earliest time at which a harness is out of cooldown and has slots, which can be when another harness's window opens. That end is fixed when the stop starts, but the stop ends at once when the operator [[run#Ending a cooldown|ends a harness's cooldown]].
 
 The daemon logs one line when it stops and one when it starts again, and the first pass follows at once. Until then it runs no pass, so merges, branch updates, worktree cleanup, and aeon watch prompts wait too. During the stop the daemon still lists the terminals at every poll step. It holds the sleep inhibitor, as `keep_awake` decides, while any agent works, including one that resumes by itself, and it keeps the activity marks current, so the [[Stall watch|stall watch]] does not count the stop as quiet time for an agent that worked through it. A slot that frees does not end the stop.
 
