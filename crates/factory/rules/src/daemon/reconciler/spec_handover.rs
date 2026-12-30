@@ -61,11 +61,7 @@ fn withdraw_ended_specs(world: &WorldView<'_>) -> impl Iterator<Item = Intent> {
 fn withdrawal_cause(world: &WorldView<'_>, project: &ProjectWorld, spec: &SpecOnBoard) -> Option<WithdrawalCause> {
     let listed = project.issues.as_ref()?;
     let Some(issue) = listed.iter().find(|issue| spec.is_about(&project.repo, &issue.issue_id)) else {
-        let issue_id = IssueId::parse_for_tracker(&spec.issue, project.tracker).ok()?;
-        let revision = (spec.episode, spec.revision);
-        let request = |aeon: &TerminalInfo| spec_review_request_key(&project.repo, &issue_id, revision, &aeon.address);
-        let asked = world.active_aeon().map(request);
-        return Some(WithdrawalCause::Unlisted { issue_id, asked });
+        return IssueId::parse_for_tracker(&spec.issue, project.tracker).ok().map(WithdrawalCause::Unlisted);
     };
     let latest = world.latest_claim_episode(&project.repo, &issue.issue_id)?;
     (latest > spec.episode).then_some(WithdrawalCause::ClaimedAgain)

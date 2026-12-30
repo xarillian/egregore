@@ -122,7 +122,6 @@ pub struct SpecOnBoard {
     pub issue: String,
     /// The claim episode the spec was submitted in.
     pub episode: u64,
-    pub revision: u32,
 }
 
 impl SpecOnBoard {

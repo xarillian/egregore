@@ -174,7 +174,6 @@ impl SpecStore for MemorySpecStore {
             repo: spec.repo.to_string(),
             issue: spec.issue.to_string(),
             episode: spec.episode,
-            revision: spec.revision,
         };
         self.spec_threads.lock().map_err(|e| Error::Database(e.to_string()))?.push((posted, why.to_owned()));
         Ok(())

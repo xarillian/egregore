@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentSignature};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
-use egregore_factory_rules::daemon::effect::{LaunchIntent, MessagePurpose, SpecDenial, StackOutcome, WithdrawalCause};
+use egregore_factory_rules::daemon::effect::{
+    EffectKey, EffectKind, LaunchIntent, MessagePurpose, SpecDenial, StackOutcome, WithdrawalCause, issue_subject,
+};
 use egregore_factory_rules::daemon::reconciler::{BoardMail, letter_key};
 use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
 use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
@@ -228,20 +230,28 @@ impl Executor<'_> {
             WithdrawalCause::ClaimedAgain => {
                 "The issue was claimed again after this spec, so its new claim gets a spec of its own."
             }
-            WithdrawalCause::Unlisted { issue_id, asked } => {
+            WithdrawalCause::Unlisted(issue_id) => {
                 let open = self.project(repo)?.tracker.issues_passing_pickup(&BTreeSet::from([issue_id.clone()]));
                 if !attempt("read issue", open)?.is_empty() {
                     return Ok(Applied::Done);
                 }
-                // The issue can reopen under the same claim, and the aeon then has to rule on the spec again.
-                if let Some(request) = asked {
-                    attempt("forget spec review request", self.deps.ledger.forget_effect(request))?;
-                }
+                self.forget_review_requests(repo, issue_id)?;
                 "The issue closed or no longer passes `[pickup]`, so no agent will build this spec."
             }
         };
         attempt("withdraw spec", self.deps.board.withdraw_spec(thread, why, self.now_epoch_secs))?;
         Ok(Applied::Done)
+    }
+
+    /// Forgets that an aeon was asked about the specs of `issue_id`, so the live one is asked again if the issue reopens
+    /// under the same claim.
+    fn forget_review_requests(&self, repo: &RepoId, issue_id: &IssueId) -> Outcome<()> {
+        let (kind, subject) = (EffectKind::SpecReviewRequest, issue_subject(repo, issue_id));
+        for asked in attempt("read spec review requests", self.deps.ledger.applied_effects(kind, &subject))? {
+            let request = EffectKey { kind, subject: subject.clone(), event: asked.event };
+            attempt("forget spec review request", self.deps.ledger.forget_effect(&request))?;
+        }
+        Ok(())
     }
 
     /// Records the run of a launched issue agent and counts its issue as launched in this pass.

@@ -180,11 +180,10 @@ fn open_issue_question(thread: &ThreadDetail) -> Option<OpenIssueQuestion> {
 /// Returns the spec that `thread` puts before the operator, or `None` when it carries none or the spec has a verdict.
 fn spec_on_board(thread: &ThreadDetail) -> Option<SpecOnBoard> {
     thread.attachments.iter().filter(|attachment| attachment.verdict.is_none()).find_map(|attachment| {
-        let AttachmentPayload::SpecDraft { repo, issue, episode, revision, .. } = attachment.decode_payload().ok()?
-        else {
+        let AttachmentPayload::SpecDraft { repo, issue, episode, .. } = attachment.decode_payload().ok()? else {
             return None;
         };
-        Some(SpecOnBoard { thread: thread.summary.id.to_string(), repo, issue, episode, revision })
+        Some(SpecOnBoard { thread: thread.summary.id.to_string(), repo, issue, episode })
     })
 }
 
