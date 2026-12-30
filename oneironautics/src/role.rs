@@ -22,10 +22,12 @@ const AEON_HEADING: &str = "# Egregore Aeon";
 const LEGACY_DEMIURGE_HEADING: &str = "# Egregore Demiurge";
 
 /// First-line prefixes of the daemon's launch prompts (`crates/factory/workflows/src/prompts/`) and their roles.
-const KICKOFF_ROLES: [(&str, &str); 5] = [
+const KICKOFF_ROLES: [(&str, &str); 7] = [
     ("# Spec ", "spec"),
     ("# Implement ", IMPLEMENT),
     ("# Repair Failed CI", "ci-repair"),
+    ("# Answer Review Triage", "ci-repair"),
+    ("# Continue the Repair", "ci-repair"),
     ("# Resolve Conflicts", "conflict-repair"),
     ("# Answer comments on", "comment-handover"),
 ];
@@ -71,6 +73,8 @@ mod tests {
             "# Spec 415 (x/y)\n\nbody",
             "# Implement #415 (x/y)\n",
             "# Repair Failed CI on PR #1 (x/y)",
+            "# Answer Review Triage on PR #1 (x/y)",
+            "# Continue the Repair of PR #1 (x/y)",
             "# Resolve Conflicts on PR #2 (x/y)",
             "# Answer comments on PR #3 (x/y)",
         ];
@@ -79,7 +83,10 @@ mod tests {
         let roles: Vec<&str> = prompts.iter().map(|p| role_of(p)).collect();
 
         // Assert
-        assert_eq!(roles, ["spec", "implement", "ci-repair", "conflict-repair", "comment-handover"]);
+        assert_eq!(
+            roles,
+            ["spec", "implement", "ci-repair", "ci-repair", "ci-repair", "conflict-repair", "comment-handover"]
+        );
     }
 
     #[test]
