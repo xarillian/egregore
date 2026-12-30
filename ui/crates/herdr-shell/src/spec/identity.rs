@@ -15,11 +15,9 @@ use gpui::ElementId;
 
 use super::{Component, SpecArena, SpecId, SpecNode, SpecOp, hashed, mix};
 
-/// The methods for which `flex_element` gives an element an identity, except `id` and `role`.
-const IDENTIFYING_METHODS: [&str; 14] = [
-    "aria_active_descendant",
-    "aria_selected",
-    "drag_paths",
+/// The methods for which `flex_element` gives an element an identity, except `id` and `role`, and that a script calls on
+/// every draw of the element or on none. They tell its kind.
+const LASTING_METHODS: [&str; 8] = [
     "key_context",
     "overflow_scroll",
     "overflow_scrollbar",
@@ -27,11 +25,12 @@ const IDENTIFYING_METHODS: [&str; 14] = [
     "overflow_x_scrollbar",
     "overflow_y_scroll",
     "overflow_y_scrollbar",
-    "tab_index",
-    "tab_stop",
-    "tooltip",
     "track_focus",
 ];
+
+/// The other methods for which `flex_element` gives an element an identity. They can come and go during a press.
+const PASSING_METHODS: [&str; 6] =
+    ["aria_active_descendant", "aria_selected", "drag_paths", "tab_index", "tab_stop", "tooltip"];
 
 impl SpecArena {
     /// Identifies every element that `roots` reach. Call it once the description is complete, before it is drawn.
@@ -58,8 +57,8 @@ impl SpecArena {
 
 impl SpecNode {
     /// Returns what this element has in common with others of its kind, and whether it is a landmark: an element that GPUI
-    /// identifies. The name decides the kind, or else the role. What else is called on the element can change during a
-    /// press, so it only tells a landmark from an element that GPUI does not identify.
+    /// identifies, or any component but a box. The name decides the kind, or else the role, or else the lasting methods.
+    /// Whatever can change during a press only tells a landmark from a box that GPUI does not identify.
     fn kind(&self) -> (u64, bool) {
         if let Some(id) = self.component().and_then(Component::own_id) {
             return (hashed(&id), true);
@@ -71,9 +70,15 @@ impl SpecNode {
         if let Some(role) = self.text_of("role") {
             return (mix(component, hashed(&role)), true);
         }
-        let is_landmark = matches!(self.component(), Some(Component::Registered(_) | Component::Image(_)))
-            || self.ops.iter().any(SpecOp::needs_identity);
-        (mix(component, u64::from(is_landmark)), is_landmark)
+        let is_box = matches!(self.component(), None | Some(Component::Div | Component::HFlex | Component::VFlex));
+        let is_landmark = !is_box || self.ops.iter().any(SpecOp::needs_identity);
+        let lasting = LASTING_METHODS.iter().filter(|method| self.calls(method));
+        let kind = lasting.fold(component, |kind, method| mix(kind, hashed(method)));
+        (mix(kind, u64::from(is_landmark)), is_landmark)
+    }
+
+    fn calls(&self, method: &str) -> bool {
+        self.ops.iter().any(|op| matches!(op, SpecOp::Method(name, _) if *name == method))
     }
 
     /// Returns the text that the last call of `method` took.
@@ -98,7 +103,7 @@ impl SpecOp {
         match self {
             SpecOp::Callback(..) | SpecOp::ActionCallback(..) => true,
             SpecOp::StateStyle(state, _) => *state != "hover",
-            SpecOp::Method(name, _) => IDENTIFYING_METHODS.contains(name),
+            SpecOp::Method(name, _) => LASTING_METHODS.contains(name) || PASSING_METHODS.contains(name),
             SpecOp::NullaryStyle(_) | SpecOp::ParamStyle(..) | SpecOp::RegisteredMethod(_) | SpecOp::Slot(..) => false,
         }
     }
@@ -188,11 +193,13 @@ mod tests {
     use super::*;
     use crate::value::Bridged;
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Copy, Debug)]
     enum Mark {
         Plain,
         Named(u8),
         Role(&'static str),
+        ScrollArea,
+        AccordionItem,
         Handler(&'static str),
     }
 
@@ -200,8 +207,8 @@ mod tests {
     #[derive(Clone, Copy, Debug)]
     enum Change {
         None,
-        /// A plain element with a text, in front of the children of an element.
-        Banner(usize),
+        /// An element with a text, in front of the children of an element.
+        Banner(usize, Mark),
         /// A call on an element.
         Call(usize, Call),
     }
@@ -213,23 +220,35 @@ mod tests {
         Animation,
     }
 
-    fn marks() -> impl Strategy<Value = Mark> {
+    fn marks_without_handlers() -> impl Strategy<Value = Mark> {
         prop_oneof![
             Just(Mark::Plain),
             (0_u8..3).prop_map(Mark::Named),
             prop_oneof![Just("list"), Just("group")].prop_map(Mark::Role),
-            prop_oneof![Just("on_click"), Just("on_hover")].prop_map(Mark::Handler),
+            Just(Mark::ScrollArea),
+            Just(Mark::AccordionItem),
+        ]
+    }
+
+    fn marks() -> impl Strategy<Value = Mark> {
+        prop_oneof![
+            4 => marks_without_handlers(),
+            1 => prop_oneof![Just("on_click"), Just("on_hover")].prop_map(Mark::Handler),
         ]
     }
 
     /// Adds an element to `arena` and returns it.
-    fn element(arena: &mut SpecArena, mark: &Mark) -> SpecId {
+    fn element(arena: &mut SpecArena, mark: Mark) -> SpecId {
+        if matches!(mark, Mark::AccordionItem) {
+            return arena.push(Component::AccordionItem);
+        }
         let id = arena.push(Component::Div);
         let text = |text: String| [Bridged::Str(text)].into_iter().collect();
         let op = match mark {
-            Mark::Plain => return id,
+            Mark::Plain | Mark::AccordionItem => return id,
+            Mark::ScrollArea => SpecOp::Method("overflow_y_scroll", [].into_iter().collect()),
             Mark::Named(name) => SpecOp::Method("id", text(format!("name-{name}"))),
-            Mark::Role(role) => SpecOp::Method("role", text((*role).to_owned())),
+            Mark::Role(role) => SpecOp::Method("role", text(role.to_owned())),
             Mark::Handler(event) => SpecOp::Callback(event, 0),
         };
         arena.push_op(id, op).expect("a new element takes ops");
@@ -250,15 +269,17 @@ mod tests {
     fn tree(elements: &[(Mark, Index)], change: Change) -> (SpecArena, Vec<SpecId>) {
         let mut arena = SpecArena::new();
         let banner = match change {
-            Change::Banner(at) => Some((at, arena.push(Component::Div), arena.push(Component::Text("Saved".into())))),
+            Change::Banner(at, mark) => {
+                Some((at, element(&mut arena, mark), arena.push(Component::Text("Saved".into()))))
+            }
             Change::None | Change::Call(..) => None,
         };
-        let root = element(&mut arena, &Mark::Plain);
+        let root = element(&mut arena, Mark::Plain);
         let mut ids = vec![root];
         let mut inside = vec![Vec::new()];
         for (mark, parent) in elements {
             inside[parent.index(ids.len())].push(ids.len());
-            ids.push(element(&mut arena, mark));
+            ids.push(element(&mut arena, *mark));
             inside.push(Vec::new());
         }
         if let Change::Call(at, made) = change {
@@ -266,9 +287,9 @@ mod tests {
         }
         // Attach from the last element to the first, because an element takes no children once it has a parent.
         for (at, children) in inside.iter().enumerate().rev() {
-            if let Some((_, plain, text)) = banner.filter(|(inside, ..)| *inside == at) {
-                arena.attach(plain, text).expect("a new element takes children");
-                arena.attach(ids[at], plain).expect("an element without a parent takes children");
+            if let Some((_, banner, text)) = banner.filter(|(inside, ..)| *inside == at) {
+                arena.attach(banner, text).expect("a new element takes children");
+                arena.attach(ids[at], banner).expect("an element without a parent takes children");
             }
             for child in children {
                 arena.attach(ids[at], ids[*child]).expect("an element has one parent");
@@ -306,7 +327,22 @@ mod tests {
             at in any::<Index>(),
         ) {
             // Setup
-            let banner = Change::Banner(at.index(elements.len() + 1));
+            let banner = Change::Banner(at.index(elements.len() + 1), Mark::Plain);
+
+            // Execute
+            let (before, after) = (landmarks(&elements, Change::None), landmarks(&elements, banner));
+
+            // Assert
+            prop_assert_eq!(before, after);
+        }
+
+        #[test]
+        fn a_banner_with_a_handler_changes_the_identity_of_no_landmark_without_one(
+            elements in prop::collection::vec((marks_without_handlers(), any::<Index>()), 1..40),
+            at in any::<Index>(),
+        ) {
+            // Setup
+            let banner = Change::Banner(at.index(elements.len() + 1), Mark::Handler("on_click"));
 
             // Execute
             let (before, after) = (landmarks(&elements, Change::None), landmarks(&elements, banner));
@@ -333,5 +369,32 @@ mod tests {
             // Assert
             prop_assert_eq!(before, after);
         }
+    }
+
+    #[test]
+    fn a_row_that_one_accordion_item_gains_changes_no_identity_in_the_item_after_it() {
+        // Setup
+        let row_of_the_second_item = |rows_of_the_first: usize| {
+            let mut arena = SpecArena::new();
+            let root = arena.push(Component::Div);
+            let [first, second] = [(), ()].map(|()| arena.push(Component::AccordionItem));
+            for _ in 0..rows_of_the_first {
+                let row = element(&mut arena, Mark::Handler("on_click"));
+                arena.attach(first, row).expect("a new element takes children");
+            }
+            let row = element(&mut arena, Mark::Handler("on_click"));
+            arena.attach(second, row).expect("a new element takes children");
+            for item in [first, second] {
+                arena.attach(root, item).expect("a new element takes children");
+            }
+            arena.identify(&[root]);
+            arena.identity(row)
+        };
+
+        // Execute
+        let (before, after) = (row_of_the_second_item(1), row_of_the_second_item(2));
+
+        // Assert
+        assert_eq!(before, after);
     }
 }
