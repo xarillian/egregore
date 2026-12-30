@@ -81,7 +81,7 @@ The page is the mod `ui/defaults/mods/config/`, and it uses only what every mod 
 | `projectAt(folder)` | The main checkout of a folder's repository, and its name in `[projects]` |
 | `previewConfig(changes)` | What the changes would do, and why egregore would refuse them. Writes nothing. |
 | `saveConfig(changes, seen)` | Writes the changes, unless a file differs from its text in `seen` |
-| `needsKey()` | Whether a project or the digest needs a key that is missing or locked. False while no daemon runs |
+| `needsKey()` | Whether a project needs a key that is missing or locked. False while no daemon runs |
 | `prompts()` | The prompts, skills, and templates that egregore ships, and what each placeholder means |
 
 These functions concern this computer. In a space on another machine, `needsKey()` still speaks of this computer. `crates/config` reads the places (`places.rs`), and it plans, checks, and writes the changes (`changes.rs`).
@@ -131,7 +131,7 @@ The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that wait
 
 An issue number that `work()` lists opens [[#The page of one issue]]. Any other number opens the forge.
 
-Held pull requests and issues that need detail are not threads, so the page does not list them. A mod of the operator with a `page` of its own can take the page's place, and `mod.clone` copies the shipped one to start from.
+A pull request that review triage holds and an issue that failed triage are not threads, so the page does not list them. A pull request that the lints hold and an issue that triage asks about are threads. A mod of the operator with a `page` of its own can take the page's place, and `mod.clone` copies the shipped one to start from.
 
 ## The page of one issue
 
@@ -147,6 +147,22 @@ The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step,
 A mod can only import from its own folder, so `ui/build.rs` embeds the files that draw and answer threads in both `inbox/` and `item/`. Their source is in `inbox/`.
 
 `Terminal` only registers what it draws, in `ui/src/mods/embedded_terminals.rs`. The window attaches and detaches the terminals after the draw. The same terminal can be in a tab and on the page at once.
+
+## Mod API version
+
+The functions that mods import from `herdr`, `egregore`, and `gpui-kit` share one version, a whole number that starts at 1. A mod reads it with `apiVersion()`, and `api_version` in its `mod.json` names the version that it needs. The window supports one version at a time.
+
+| `api_version` of the mod | What the window does |
+|---|---|
+| The supported version, or none | Loads the mod |
+| Any other version | Does not load the mod. Its place and `egregore-ui status` show both versions. Every other mod runs |
+
+- A running mod whose `mod.json` changes to an unsupported version keeps its old code and reports the error.
+- A page that needs an unsupported version does not replace the shipped page of the same name.
+- `@deprecated` in the declarations marks a function and names its replacement. The function works until the next version, and `egregore-ui check` prints each use.
+- `mod-api-changelog.md`, in the window's home, says what to change for each version.
+
+`ui/scripts/api-version.ts` fails when a declaration is removed or changed without the next version. `ui/AGENTS.md` has the steps to deprecate a function and to raise the version.
 
 ## Installing
 

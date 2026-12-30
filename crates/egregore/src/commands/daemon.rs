@@ -628,16 +628,8 @@ fn run_foreground(
             let now = now_epoch_secs();
             supervise_aeon(&daemon_cfg, &aeon_store, &deps, &start_dir, &cli_help, now, AeonLaunchPolicy::Strict)?;
             drop(persistent_runner.tick(&daemon_cfg, &aeon_store, &specs, &ledger, &runtime_state, now)?);
-            let once_result = run_once(
-                &daemon_cfg,
-                &projects.handles(),
-                &deps,
-                &mut inhibitor,
-                now_epoch_secs,
-                || live.digest_delivery(),
-                &context,
-            )
-            .map(drop);
+            let once_result =
+                run_once(&daemon_cfg, &projects.handles(), &deps, &mut inhibitor, now_epoch_secs, &context).map(drop);
             let services = SettleServices {
                 config: &daemon_cfg,
                 store: &aeon_store,
@@ -707,13 +699,8 @@ fn run_foreground(
             } else {
                 LoopErrors::Console(io::stderr())
             };
-            let options = ControllerOptions {
-                interval_override,
-                poll_step: Duration::from_secs(30),
-                now_epoch_secs,
-                connect_digest: || live.digest_delivery(),
-                stderr,
-            };
+            let options =
+                ControllerOptions { interval_override, poll_step: Duration::from_secs(30), now_epoch_secs, stderr };
             let factory = FactoryController::new(&mut projects, &deps, &context, options);
             let mut controller = SwarmAeonController {
                 factory,

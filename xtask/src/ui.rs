@@ -15,7 +15,7 @@ pub(crate) enum Task {
     Docs,
     /// Regenerate the mod API declarations in `ui/api/`
     Api {
-        /// Also accept a change that breaks existing mods
+        /// Also record them as released, unless they break mods without a new version (needs Bun)
         #[arg(long)]
         bless: bool,
     },
@@ -35,20 +35,27 @@ impl Task {
                 cargo("fmt").args(["-p", "egregore-ui", "-p", "herdr-shell", "-p", "terminal", "--", "--check"]),
                 cargo("test").args(["--workspace", "--locked"]),
             ],
-            Self::Mods => vec![
-                Invocation::new("bun", ["install", "--cwd=ui", "--frozen-lockfile"]),
-                bun("test:scripts"),
-                build(),
-                bun("scripts/docs.ts").arg("check"),
-            ],
+            Self::Mods => vec![bun_install(), bun("test:scripts"), build(), bun("scripts/docs.ts").arg("check")],
             Self::Docs => vec![build(), bun("scripts/docs.ts").arg("generate")],
-            Self::Api { bless } => {
-                let writer = if *bless { "bless_api_baseline" } else { "update_api_baseline" };
-                vec![cargo("test").args(["--locked", "--test", "api_lock", writer, "--", "--ignored"])]
-            }
+            Self::Api { bless: false } => vec![write_api("update_api_baseline")],
+            Self::Api { bless: true } => vec![
+                write_api("update_api_baseline"),
+                bun_install(),
+                bun("scripts/api-version.ts"),
+                write_api("bless_api_baseline"),
+            ],
             Self::Notices => vec![bun("scripts/notices.ts")],
         }
     }
+}
+
+/// Returns the command for one of the ignored tests in `ui/tests/api_lock.rs` that write declarations.
+fn write_api(writer: &str) -> Invocation {
+    cargo("test").args(["--locked", "--test", "api_lock", writer, "--", "--ignored"])
+}
+
+fn bun_install() -> Invocation {
+    Invocation::new("bun", ["install", "--cwd=ui", "--frozen-lockfile"])
 }
 
 fn build() -> Invocation {

@@ -311,25 +311,35 @@ proptest! {
     }
 
     #[test]
-    fn a_list_that_changes_its_length_keeps_the_lines_and_comments_of_the_items_that_stay(
+    fn a_changed_list_keeps_the_comments_of_the_items_that_stay_or_change_in_place_and_those_below_the_last_item(
         items in prop::collection::btree_set(any_awkward_text(), 1..5),
         kept in prop::collection::vec(any::<bool>(), 5),
         added in 0_usize..3,
+        below in prop::option::of(Just("  # below".to_owned())),
     ) {
         // Setup
-        let line = |item: &String| [format!("  # above {item:?}"), format!("  - {} # after", QUOTES[0](item))];
-        let mut text = "files:\n".to_owned();
-        items.iter().flat_map(line).for_each(|line| text.push_str(&(line + "\n")));
+        let items: Vec<String> = items.into_iter().collect();
+        let with_comments = |of: &String, written: &str| {
+            vec![format!("  # above {of:?}"), format!("  - {written} # after {of:?}")]
+        };
+        let unchanged = |item: &String| with_comments(item, &QUOTES[0](item));
+        let list = |lines: Vec<String>| [vec!["files:".to_owned()], lines].concat().join("\n") + "\n";
+        let text = list(items.iter().flat_map(unchanged).chain(below.clone()).collect());
         let stay: Vec<&String> = items.iter().zip(&kept).filter_map(|(item, stays)| stays.then_some(item)).collect();
-        prop_assume!(!stay.is_empty() && stay.len() + added != items.len());
         let new: Vec<String> = stay.iter().copied().cloned().chain((0..added).map(|n| format!("new/{n}"))).collect();
+        // `rewritten` drops the comments of a list that it empties.
+        prop_assume!(!new.is_empty());
 
         // Execute
         let changed = with_rule_value(&text, &key(&["files"]), Some(&json!(new))).expect("changes");
 
         // Assert
-        let expected = stay.into_iter().flat_map(line).chain((0..added).map(|n| format!("  - new/{n}")));
-        prop_assert_eq!(changed, ["files:".to_owned()].into_iter().chain(expected).collect::<Vec<_>>().join("\n") + "\n");
+        let added = (stay.len()..new.len()).flat_map(|index| {
+            let replaced = items.get(index).filter(|_| new.len() == items.len() && !kept[index]);
+            replaced.map_or_else(|| vec![format!("  - {}", new[index])], |old| with_comments(old, &new[index]))
+        });
+        let expected = stay.iter().copied().flat_map(unchanged).chain(added).chain(below);
+        prop_assert_eq!(changed, list(expected.collect()));
     }
 
     #[test]
@@ -384,6 +394,38 @@ fn a_value_over_several_lines_is_replaced_unless_a_comment_inside_it_would_go() 
     assert_eq!(plain.expect("changes"), "files: [c]\n");
     assert!(commented.is_err());
     assert_eq!(text.expect("changes"), "instructions: >-\n  Is it?\n");
+}
+
+#[test]
+fn an_item_over_several_lines_is_replaced_unless_a_comment_inside_it_would_go() {
+    // Setup
+    let thresholds = |inside: &str| {
+        format!("thresholds:\n  - at_least: 0.9\n    result: pass{inside}\n  - {{at_least: 0, result: hold}} # rest\n")
+    };
+    let lower = json!([{"at_least": 0.85, "result": "pass"}, {"at_least": 0, "result": "hold"}]);
+
+    // Execute
+    let plain = with_rule_value(&thresholds(""), &key(&["thresholds"]), Some(&lower));
+    let commented = with_rule_value(&thresholds(" # agreed in May"), &key(&["thresholds"]), Some(&lower));
+
+    // Assert
+    assert_eq!(
+        plain.expect("changes"),
+        "thresholds:\n  - {at_least: 0.85, result: pass}\n  - {at_least: 0, result: hold} # rest\n"
+    );
+    assert!(commented.is_err());
+}
+
+#[test]
+fn an_item_of_block_text_with_number_signs_is_replaced_whole_and_the_comment_below_it_stays() {
+    // Setup
+    let text = "files:\n  - >-\n    docs/note #3\n    # 4.md\n  # why b\n  - b\n";
+
+    // Execute
+    let changed = changed(text, &["files"], &json!(["docs/note.md", "b"]));
+
+    // Assert
+    assert_eq!(changed, "files:\n  - docs/note.md\n  # why b\n  - b\n");
 }
 
 #[test]

@@ -115,7 +115,7 @@ pub(crate) fn unmarked_issue_fingerprint<'a>(
     if pr.origin == PullRequestOrigin::Fork || Fingerprint::in_body(&pr.body).is_some() {
         return None;
     }
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
+    let issues = project.issues.as_slice();
     world.issue_fingerprint(&project.repo, &branch_issue(&pr.head_ref, issues, project.tracker)?)
 }
 

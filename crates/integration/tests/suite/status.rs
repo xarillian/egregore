@@ -11,6 +11,7 @@ use egregore_factory_rules::ports::{HeldMessage, MirrorStore, ProjectMirrorState
 use egregore_factory_workflows::daemon::{DaemonDeps, ProjectHandle};
 use egregore_factory_workflows::status::collect_status;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use egregore_test_support::git::git_as_author;
 
 const NOW: u64 = 1_796_601_600;
 
@@ -47,32 +48,14 @@ fn collect_status_reports_agents_stalled_unpushed_queue_and_factory_prs_without_
     let wt_stalled = worktrees.open_or_reuse(&work.path, "main", "issue-7", "egregore/issue-7").expect("wt 7");
 
     std::fs::write(wt_stalled.join("one.txt"), "1\n").expect("write one");
-    let git_in_wt7 = |args: &[&str]| {
-        std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=Egregore Test",
-                "-c",
-                "user.email=test@egregore.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .current_dir(&wt_stalled)
-            .output()
-            .expect("git output")
-    };
-    assert!(git_in_wt7(&["add", "-A"]).status.success());
-    assert!(git_in_wt7(&["commit", "--quiet", "-m", "feat: first half"]).status.success());
+    let git_in_wt7 = |args: &[&str]| git_as_author(&wt_stalled, args).expect("git in wt 7");
+    git_in_wt7(&["add", "-A"]);
+    git_in_wt7(&["commit", "--quiet", "-m", "feat: first half"]);
     std::fs::write(wt_stalled.join("two.txt"), "2\n").expect("write two");
-    assert!(git_in_wt7(&["add", "-A"]).status.success());
-    assert!(git_in_wt7(&["commit", "--quiet", "-m", "feat: second half"]).status.success());
-    let log_raw = git_in_wt7(&["log", "--format=%h", "origin/main..HEAD"]);
-    assert!(log_raw.status.success());
-    let log_out = String::from_utf8_lossy(&log_raw.stdout);
-    let shas: Vec<&str> = log_out.lines().collect();
+    git_in_wt7(&["add", "-A"]);
+    git_in_wt7(&["commit", "--quiet", "-m", "feat: second half"]);
+    let log = git_in_wt7(&["log", "--format=%h", "origin/main..HEAD"]);
+    let shas: Vec<&str> = log.lines().collect();
     assert_eq!(shas.len(), 2);
 
     let hc_bin = work.path.join("fake_hc.sh");

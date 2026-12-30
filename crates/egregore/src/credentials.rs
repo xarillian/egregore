@@ -368,6 +368,7 @@ fn no_github_app() -> Error {
 mod tests {
     use egregore_factory_rules::daemon::DaemonConfig;
     use egregore_factory_rules::error::Error;
+    use egregore_factory_rules::ports::RepoId;
     use egregore_factory_rules::secrets::{PasswordManager, Secret};
     use egregore_swarm_runtime::secrets::{LockedManager, WhyUnread};
 
@@ -392,14 +393,18 @@ mod tests {
     #[test]
     fn the_question_names_what_needs_the_secrets_what_fails_without_them_and_that_enter_skips() {
         // Setup
-        let need =
-            |secret, reason: &str, without| SecretNeed { secret, project: None, reason: reason.to_owned(), without };
+        let need = |secret, repo, why, without| SecretNeed {
+            secret,
+            project: RepoId::parse(repo).expect("repo"),
+            reason: format!("{repo} {why}"),
+            without,
+        };
         let needs = [
-            need(Secret::ForgejoToken, "xarillian/island-survival is on Forgejo", Without::NoAgents),
-            need(Secret::ResendApiKey, "[digest] has a recipient", Without::NoDigest),
-            need(Secret::TypesafeApiKey, "acme/widgets triages with Jev", Without::NoTriage),
+            need(Secret::ForgejoToken, "xarillian/island-survival", "is on Forgejo", Without::NoAgents),
+            need(Secret::LinearApiKey, "acme/widgets", "files snags in Linear", Without::NoSnags),
+            need(Secret::TypesafeApiKey, "acme/widgets", "triages with Jev", Without::NoTriage),
         ];
-        let secrets = vec![Secret::ForgejoToken, Secret::ResendApiKey];
+        let secrets = vec![Secret::ForgejoToken, Secret::LinearApiKey];
 
         // Execute
         let asked = unlock_question(&LockedManager { manager: PasswordManager::Bitwarden, secrets }, &needs);
@@ -408,8 +413,9 @@ mod tests {
         assert_eq!(
             asked,
             "Bitwarden holds secrets that egregore needs now:\n  FORGEJO_TOKEN: xarillian/island-survival is on \
-             Forgejo. Without it, agents cannot work on it.\n  RESEND_API_KEY: [digest] has a recipient. Without it, \
-             no digest is emailed.\nType y and press Enter to unlock Bitwarden, or press Enter to skip it:"
+             Forgejo. Without it, agents cannot work on it.\n  LINEAR_API_KEY: acme/widgets files snags in Linear. \
+             Without it, its agents' snags are not filed.\nType y and press Enter to unlock Bitwarden, or press Enter \
+             to skip it:"
         );
     }
 

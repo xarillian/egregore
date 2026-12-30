@@ -117,18 +117,18 @@ fn every_1password_reference_is_read_in_one_op_run() {
 fn bitwarden_items_are_read_in_one_session_that_is_locked_afterwards() {
     // Setup
     let dir = scratch("bw");
-    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
+    let file = SecretsFile::parse("LINEAR_API_KEY=bw://linear\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
 
     // Execute
     let resolved = resolve_all(&file, &tools(&dir));
     let values = &resolved.values;
 
     // Assert
-    assert_eq!(values.get(Secret::ResendApiKey), Some("pw-resend"));
+    assert_eq!(values.get(Secret::LinearApiKey), Some("pw-linear"));
     assert_eq!(values.get(Secret::TypesafeApiKey), Some("pw-typesafe"));
     assert_eq!(
         bw_calls(&dir).as_deref(),
-        Some("unlock --raw\nget password resend\nget password typesafe\nlock\n"),
+        Some("unlock --raw\nget password linear\nget password typesafe\nlock\n"),
         "the session egregore opened is locked again"
     );
 }
@@ -138,7 +138,7 @@ fn a_missing_password_manager_leaves_only_its_own_secrets_unset_and_says_so() {
     // Setup
     let dir = scratch("no-op");
     let file = SecretsFile::parse(
-        "TYPESAFE_API_KEY=op://Private/Typesafe/credential\nRESEND_API_KEY=op://Private/Resend/key\nGITLAB_TOKEN=glpat-x",
+        "TYPESAFE_API_KEY=op://Private/Typesafe/credential\nLINEAR_API_KEY=op://Private/Linear/key\nGITLAB_TOKEN=glpat-x",
     )
     .expect("parses");
     let tools = SecretTools { op: dir.join("op-not-installed"), ..tools(&dir) };
@@ -152,7 +152,7 @@ fn a_missing_password_manager_leaves_only_its_own_secrets_unset_and_says_so() {
     let [unread] = resolved.unread.as_slice() else { panic!("one manager failed: {:?}", resolved.unread) };
     let unread = unread.failure().expect("a missing manager is a failure");
     assert!(unread.contains("op-not-installed` is not installed"), "{unread}");
-    assert!(unread.ends_with("so TYPESAFE_API_KEY, RESEND_API_KEY are not set"), "{unread}");
+    assert!(unread.ends_with("so TYPESAFE_API_KEY, LINEAR_API_KEY are not set"), "{unread}");
 }
 
 #[test]
@@ -160,14 +160,14 @@ fn any_answer_but_y_skips_bitwarden_without_starting_it() {
     for answer in ["\n", "n\n", "yes please\n", ""] {
         // Setup
         let dir = scratch("skip-bw");
-        let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nGITLAB_TOKEN=glpat-x").expect("parses");
+        let file = SecretsFile::parse("LINEAR_API_KEY=bw://linear\nGITLAB_TOKEN=glpat-x").expect("parses");
         let tools = SecretTools { terminal: Terminal::Scripted(answer), ..tools(&dir) };
 
         // Execute
         let resolved = resolve_all(&file, &tools);
 
         // Assert
-        let skipped = Unread { secrets: vec![Secret::ResendApiKey], why: WhyUnread::Skipped };
+        let skipped = Unread { secrets: vec![Secret::LinearApiKey], why: WhyUnread::Skipped };
         assert_eq!(resolved.unread, [skipped], "{answer:?}");
         assert_eq!(resolved.unread[0].failure(), None, "{answer:?}");
         assert_eq!(resolved.values.get(Secret::GitLabToken), Some("glpat-x"), "{answer:?}");
@@ -179,7 +179,7 @@ fn any_answer_but_y_skips_bitwarden_without_starting_it() {
 fn skipping_1password_never_starts_op_and_leaves_only_its_secrets_unset() {
     // Setup
     let dir = scratch("skip-op");
-    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
+    let file = SecretsFile::parse("LINEAR_API_KEY=bw://linear\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
         .expect("parses");
     // An open session reads Bitwarden without a question, so the answer reaches 1Password alone.
     let tools = SecretTools { terminal: Terminal::Scripted("\n"), session: Some("s3".to_owned()), ..tools(&dir) };
@@ -190,7 +190,7 @@ fn skipping_1password_never_starts_op_and_leaves_only_its_secrets_unset() {
     // Assert
     let skipped = Unread { secrets: vec![Secret::TypesafeApiKey], why: WhyUnread::Skipped };
     assert_eq!(resolved.unread, [skipped]);
-    assert_eq!(resolved.values.get(Secret::ResendApiKey), Some("pw-resend"));
+    assert_eq!(resolved.values.get(Secret::LinearApiKey), Some("pw-linear"));
     assert!(!dir.join("op-runs").exists(), "op never started");
 }
 
@@ -199,10 +199,10 @@ fn a_manager_is_locked_only_for_wanted_secrets_and_bitwarden_only_without_an_ope
     // Setup
     let dir = scratch("locked");
     let file = SecretsFile::parse(
-        "RESEND_API_KEY=bw://resend\nFORGEJO_TOKEN=bw://forgejo\nTYPESAFE_API_KEY=op://Private/Typesafe/credential",
+        "LINEAR_API_KEY=bw://linear\nFORGEJO_TOKEN=bw://forgejo\nTYPESAFE_API_KEY=op://Private/Typesafe/credential",
     )
     .expect("parses");
-    let wanted = [Secret::ResendApiKey, Secret::TypesafeApiKey];
+    let wanted = [Secret::LinearApiKey, Secret::TypesafeApiKey];
     let closed = tools(&dir);
     let open = SecretTools { session: Some("s3".to_owned()), ..tools(&dir) };
 
@@ -211,7 +211,7 @@ fn a_manager_is_locked_only_for_wanted_secrets_and_bitwarden_only_without_an_ope
 
     // Assert
     let one_password = LockedManager { manager: PasswordManager::OnePassword, secrets: vec![Secret::TypesafeApiKey] };
-    let bitwarden = LockedManager { manager: PasswordManager::Bitwarden, secrets: vec![Secret::ResendApiKey] };
+    let bitwarden = LockedManager { manager: PasswordManager::Bitwarden, secrets: vec![Secret::LinearApiKey] };
     assert_eq!(without_session, [one_password.clone(), bitwarden]);
     assert_eq!(with_session, [one_password]);
 }
@@ -255,7 +255,7 @@ fn a_1password_service_account_is_read_without_a_terminal() {
 fn a_failed_unlock_gives_its_reason_and_leaves_only_bitwardens_secrets_unset() {
     // Setup
     let dir = scratch("wrong-password");
-    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
+    let file = SecretsFile::parse("LINEAR_API_KEY=bw://linear\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
         .expect("parses");
     let tools = SecretTools { bw: script(&dir, "bw-refusing", "exit 1\n"), ..tools(&dir) };
 
@@ -264,7 +264,7 @@ fn a_failed_unlock_gives_its_reason_and_leaves_only_bitwardens_secrets_unset() {
 
     // Assert
     let failures: Vec<String> = resolved.unread.iter().filter_map(Unread::failure).collect();
-    assert_eq!(failures, ["Bitwarden did not unlock (`bw unlock` failed), so RESEND_API_KEY is not set"]);
+    assert_eq!(failures, ["Bitwarden did not unlock (`bw unlock` failed), so LINEAR_API_KEY is not set"]);
     assert_eq!(resolved.values.get(Secret::TypesafeApiKey), Some("value-credential"));
 }
 
@@ -272,7 +272,7 @@ fn a_failed_unlock_gives_its_reason_and_leaves_only_bitwardens_secrets_unset() {
 fn without_a_terminal_no_password_manager_starts_and_each_is_a_failure() {
     // Setup
     let dir = scratch("no-terminal");
-    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
+    let file = SecretsFile::parse("LINEAR_API_KEY=bw://linear\nTYPESAFE_API_KEY=op://Private/Typesafe/credential")
         .expect("parses");
     let tools = SecretTools { terminal: Terminal::Absent, ..tools(&dir) };
 
@@ -285,7 +285,7 @@ fn without_a_terminal_no_password_manager_starts_and_each_is_a_failure() {
         failures,
         [
             "there is no terminal to ask on whether to unlock 1Password, so TYPESAFE_API_KEY is not set",
-            "there is no terminal to ask on whether to unlock Bitwarden, so RESEND_API_KEY is not set",
+            "there is no terminal to ask on whether to unlock Bitwarden, so LINEAR_API_KEY is not set",
         ]
     );
     assert_eq!(bw_calls(&dir), None);
@@ -311,7 +311,7 @@ esac
 }
 
 fn forgejo_in_bitwarden() -> SecretsFile {
-    SecretsFile::parse("FORGEJO_TOKEN=bw://forgejo\nRESEND_API_KEY=bw://resend").expect("parses")
+    SecretsFile::parse("FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=bw://gitlab").expect("parses")
 }
 
 /// Unlocks Bitwarden with `typed` and reads the Forgejo token from it.
@@ -545,10 +545,10 @@ fn looking_one_secret_up_reads_only_that_secret() {
     // Setup
     let dir = scratch("one");
     let file =
-        SecretsFile::parse("RESEND_API_KEY=op://Private/Resend/key\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
+        SecretsFile::parse("LINEAR_API_KEY=op://Private/Linear/key\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
 
     // Execute
-    let found = look_up(Secret::ResendApiKey, Some(&file), &tools(&dir)).expect("looks up");
+    let found = look_up(Secret::LinearApiKey, Some(&file), &tools(&dir)).expect("looks up");
 
     // Assert
     assert_eq!(found, Some(("value-key".to_owned(), Found::SecretsFile("1Password"))));
@@ -559,14 +559,14 @@ fn looking_one_secret_up_reads_only_that_secret() {
 fn looking_two_bitwarden_secrets_up_together_unlocks_the_vault_once() {
     // Setup
     let dir = scratch("pair");
-    let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
+    let file = SecretsFile::parse("LINEAR_API_KEY=bw://linear\nTYPESAFE_API_KEY=bw://typesafe").expect("parses");
 
     // Execute
     let found =
-        look_up_together(&[Secret::ResendApiKey, Secret::TypesafeApiKey], Some(&file), &tools(&dir)).expect("looks up");
+        look_up_together(&[Secret::LinearApiKey, Secret::TypesafeApiKey], Some(&file), &tools(&dir)).expect("looks up");
 
     // Assert
-    assert_eq!(found.into_keys().collect::<Vec<_>>(), [Secret::TypesafeApiKey, Secret::ResendApiKey]);
+    assert_eq!(found.into_keys().collect::<Vec<_>>(), [Secret::LinearApiKey, Secret::TypesafeApiKey]);
     let calls = bw_calls(&dir).expect("bw ran");
     assert_eq!(calls.matches("unlock --raw").count(), 1, "{calls}");
 }

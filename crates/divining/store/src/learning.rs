@@ -182,7 +182,6 @@ mod tests {
         }
         let second = a_day_later.expect("new weights");
         assert_eq!(second.weights.urgency_urgent, (first.weights.urgency_urgent * 110.0).round() / 100.0);
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]

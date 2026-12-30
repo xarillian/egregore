@@ -215,7 +215,6 @@ impl Daemon {
             interval_override: None,
             poll_step: Duration::ZERO,
             now_epoch_secs: || NOON,
-            connect_digest: || None,
             stderr: &mut stderr,
         };
         let mut factory = FactoryController::new(&mut roster, &deps, &context, options);

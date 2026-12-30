@@ -93,12 +93,6 @@ CREATE TABLE IF NOT EXISTS snags (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
-CREATE TABLE IF NOT EXISTS digests (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    sent_at TEXT NOT NULL,
-    cursor_at TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS daemon_actions (
     kind TEXT NOT NULL,
     subject TEXT NOT NULL,

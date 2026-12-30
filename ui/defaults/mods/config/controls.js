@@ -344,7 +344,7 @@ export class Controls {
           ...row.of.map(([choice, name]) => this.choice(`${id}-${choice}`, name, on.includes(choice), () => set(toggled(choice)), own))]);
       }
       case "menu": return this.select(id, row.of, shown, picked => set(picked || null), { width: row.width, label: row.name });
-      case "hour": return this.select(id, [...(row.def === null ? [[null, "Not set"]] : []), ...Array.from({ length: 24 }, (_, h) => [h, hour(h)])], shown, set, { width: 110, label: row.name });
+      case "hour": return this.select(id, Array.from({ length: 24 }, (_, h) => [h, hour(h)]), shown, set, { width: 110, label: row.name });
       case "model": return this.model(id, row, shown, set, row.width);
       case "list": return this.list(id, row, shown ?? [], items => set(items.length ? items : row.def?.length === 0 && own ? null : items), held);
       case "lines": return this.ordered(id, row, shown ?? [], set, false);
