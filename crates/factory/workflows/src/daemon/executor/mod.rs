@@ -31,8 +31,7 @@ enum Round {
     Settled,
     /// A launch hit a rate limit, so its harness cools down and the reconciler plans again without it.
     Replan,
-    /// Issue triage sent an issue back, asked the operator about it, or found it outside the triage stage, so the
-    /// reconciler plans again to offer its slot to the next one.
+    /// An issue left the queue in issue triage, so the reconciler plans again to offer its slot to the next one.
     SlotFreed,
     /// The maintainer paused or stopped the daemon, so the pass applies nothing more.
     Paused,
@@ -85,8 +84,7 @@ impl Executor<'_> {
                     Round::Settled => break,
                     Round::Replan if replans_left == 0 => break,
                     Round::Replan => replans_left -= 1,
-                    // Each issue sent back, asked about, or found outside the triage stage leaves the forecast and
-                    // counts toward the triage cap, so this ends.
+                    // Each issue that leaves the queue leaves the forecast and counts toward the triage cap, so this ends.
                     Round::SlotFreed => {}
                     Round::Paused => break 'reconcilers,
                 }
