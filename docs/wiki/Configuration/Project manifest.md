@@ -4,7 +4,7 @@ tags: [egregore/configuration]
 ---
 # Project manifest
 
-Each managed repository provides `.agents/egregore.toml` alongside `.agents/guardrails`, `.agents/protected`, and `.agents/classifiers/{issues,review}/*.yml`, and optionally `.agents/lints/*.yml`.
+Each managed repository provides `.agents/egregore.toml` alongside `.agents/guardrails`, `.agents/protected`, and `.agents/classifiers/{issues,review}/*.yml`, and optionally `.agents/lints/*.yml` and `.agents/archons/*.toml`. Each file in `.agents/archons/` defines an [[Archons#Where an archon is defined|archon]], and `.agents/guardrails` must cover the folder.
 
 A key the manifest leaves out comes from [[Machine config#Defaults for every project|the machine config's `[defaults]`]], and then from Egregore. Review triage in CI reads the manifest alone.
 

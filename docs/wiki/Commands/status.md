@@ -10,6 +10,8 @@ Usage: `egregore status [--all] [--config <path>] [--ledger <path>]`
 
 When a daemon serves the credential socket, `status` asks it which executable it started from (see [[Secrets]]). If that file has a different modification time now, for example because a new build was installed over it, `status` prints `Daemon build: older than <path>. Restart the daemon to run it.` under the `Daemon` line. A daemon that does not answer the `build` request runs a build older than the one asking, so `status` prints the same line with the path of its own executable. Without a daemon, `status` prints no such line. When the question fails, `status` prints a warning to stderr and goes on.
 
+The last lines list the [[Archons|archons]] that the daemon supervises, from the machine config and from archon files. A retired archon is not listed.
+
 While agents are at their [[Usage optimization#At the shared memory limit|shared memory limit]], `status` prints `Agent memory: at the shared limit for 3m, so no agent starts` under the `Daemon` lines, with the time since the limit was reached. It reads that time from the running daemon, so without one it prints no such line.
 
 ## See also
