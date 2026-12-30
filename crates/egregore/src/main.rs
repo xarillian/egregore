@@ -219,7 +219,32 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
+    use egregore_harness_env::secret_guard::{ShellVerdict, check_shell_command};
+
     use super::*;
+
+    #[test]
+    fn the_secret_guard_reads_every_command_that_posts_to_a_forge() {
+        // Setup
+        let commands = [
+            "egregore issue create o/r --title t --body-file b.md",
+            "egregore issue resolve 3 --file c.md",
+            "egregore pr open o/r --title t --body-file b.md --head fix",
+            "egregore snag --kind repair summary",
+            "egregore spec submit 3 --blocked reason",
+            "egregore spec review 3 --deny reason",
+        ];
+
+        for command in commands {
+            // Execute
+            let parsed = Cli::try_parse_from(command.split(' '));
+            let verdict = check_shell_command(command, None);
+
+            // Assert
+            assert!(parsed.is_ok(), "{command} is not a command");
+            assert!(matches!(verdict, ShellVerdict::Scan { writes_to_forge: true, .. }), "{command} is not guarded");
+        }
+    }
 
     #[test]
     fn bare_egregore_parses_workspace_invocation() {
