@@ -39,10 +39,15 @@ impl BoardStore for DiviningSpecStore {
         self.with_store(|store| {
             let thread = lint_hold_thread(hold, at)?;
             let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
-            if open.iter().any(|earlier| earlier.author_role == thread.author_role && earlier.title == thread.title) {
+            let is_same_hold =
+                |earlier: &&ThreadSummary| earlier.author_role == thread.author_role && earlier.title == thread.title;
+            let Some(earlier) = open.iter().find(is_same_hold) else {
+                return store.post_thread(&thread).map(|_| HoldPost::Posted);
+            };
+            if names_head(store, earlier, &hold.head_sha)? {
                 return Ok(HoldPost::ThreadAlreadyOpen);
             }
-            store.post_thread(&thread).map(|_| HoldPost::Posted)
+            store.add_reply(&factory_reply(earlier.id.clone(), thread.body, at)).map(|_| HoldPost::Posted)
         })
     }
 
@@ -210,6 +215,15 @@ fn answer_on(thread: &ThreadDetail) -> IssueAnswer {
         },
         Some(_) | None => IssueAnswer::Withdrawn,
     }
+}
+
+/// Returns whether the factory already told the operator of the hold on `head_sha`, in `thread` or a reply on it.
+fn names_head(store: &DiviningStore, thread: &ThreadSummary, head_sha: &str) -> Result<bool> {
+    let replied = store.get_thread(&thread.id)?.is_some_and(|thread| {
+        let mut told = thread.messages.iter().filter(|reply| reply.author_role == AuthorRole::Factory);
+        told.any(|reply| reply.body.contains(head_sha))
+    });
+    Ok(replied || thread.body.contains(head_sha))
 }
 
 /// Builds the board thread that tells the operator lints hold `hold`'s pull request.
@@ -531,6 +545,33 @@ mod tests {
         for pr in ["#7", "#8"] {
             assert!(titles.iter().any(|title| title.ends_with(pr)), "{titles:?}");
         }
+    }
+
+    #[test]
+    fn a_hold_on_a_later_head_is_news_on_a_dismissed_thread_and_names_the_head_it_is_about() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        specs.post_lint_hold(&hold(7, "abc1234"), 100).expect("first head");
+        let feed = |specs: &DiviningSpecStore| {
+            specs
+                .with_store(|store| store.load_rank_snapshots(None, ThreadFilter::OpenOnly, 0))
+                .expect("feed")
+                .remove(0)
+        };
+        let held = ReactionTarget::Thread(feed(&specs).summary.id);
+        specs.with_store(|store| store.add_reaction(&held, "austin", ReactionKind::Dismiss, 150)).expect("dismiss");
+
+        // Execute
+        let later = LintHold { report: Some("Judge the names.".to_owned()), ..hold(7, "def5678") };
+        specs.post_lint_hold(&later, 200).expect("later head");
+        specs.post_lint_hold(&later, 300).expect("the same head after a crash");
+
+        // Assert
+        let thread = feed(&specs);
+        assert_eq!((thread.dismissed_at, thread.summary.last_activity_at), (Some(150), 200));
+        let detail = specs.with_store(|store| store.get_thread(&thread.summary.id)).expect("read").expect("thread");
+        let [news] = detail.messages.as_slice() else { panic!("expected one reply: {:?}", detail.messages) };
+        assert!(news.body.contains("def5678") && news.body.contains("Judge the names."), "{}", news.body);
     }
 
     #[test]
