@@ -122,13 +122,19 @@ pub struct RelatedIssue {
     pub blocked_by: Vec<String>,
 }
 
-/// What the comment that sent an issue back says.
+/// The last verdict on an issue that a comment on it states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriageFeedback {
-    pub by: SentBackBy,
-    pub reasons: Vec<String>,
+    pub verdict: FeedbackVerdict,
     /// When the comment was last written (Unix epoch seconds).
-    pub sent_back_at: u64,
+    pub at: u64,
+}
+
+/// What a comment says that triage decided about an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedbackVerdict {
+    Passed,
+    SentBack { by: SentBackBy, reasons: Vec<String> },
 }
 
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
@@ -224,7 +230,7 @@ pub trait IssueTracker: Sync {
     /// without regard to case.
     fn under_specified_status(&self) -> &str;
 
-    /// Reads the comment that last sent `id` back, or `None` when it has none.
+    /// Reads the last verdict that a comment on `id` states, or `None` when none does.
     ///
     /// Returns `None` on a tracker whose issues the daemon triages at pickup, since the ledger has those verdicts.
     ///

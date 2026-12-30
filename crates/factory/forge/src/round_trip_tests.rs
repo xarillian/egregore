@@ -7,9 +7,9 @@ use egregore_contracts::work::LinesChanged;
 use egregore_factory_rules::config::{LinearStates, TrackerKind, TriageOnFail};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    Approval, CiRun, CodeForge, CommitStatus, CommitStatusRequest, FinishedIssues, HeadCi, IssueId, IssueTracker,
-    Membership, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, ReportComment, SentBackBy, StageStore,
-    StatusSource, StatusState, StatusVerdict, TriageFeedback,
+    Approval, CiRun, CodeForge, CommitStatus, CommitStatusRequest, FeedbackVerdict, FinishedIssues, HeadCi, IssueId,
+    IssueTracker, Membership, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, ReportComment, SentBackBy,
+    StageStore, StatusSource, StatusState, StatusVerdict, TriageFeedback,
 };
 use egregore_factory_rules::stage::Stage;
 use egregore_test_support::http::{MockHttpServer, MockResponse, RecordedRequest};
@@ -700,7 +700,10 @@ fn gitlab_reads_the_marked_note_back_as_what_issue_triage_said_when_it_last_edit
 
     // Assert
     let reasons = vec!["No criteria".to_owned()];
-    let expected = TriageFeedback { by: SentBackBy::IssueTriage, reasons, sent_back_at: 1_797_123_600 };
+    let expected = TriageFeedback {
+        verdict: FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons },
+        at: 1_797_123_600,
+    };
     assert_eq!(feedback, Some(expected));
 }
 
@@ -806,8 +809,27 @@ fn linear_reads_the_newest_comment_that_sent_the_issue_back() {
 
     // Assert
     let reasons = vec!["Two features".to_owned()];
-    let expected = TriageFeedback { by: SentBackBy::IssueTriage, reasons, sent_back_at: 1_797_123_600 };
+    let expected = TriageFeedback {
+        verdict: FeedbackVerdict::SentBack { by: SentBackBy::IssueTriage, reasons },
+        at: 1_797_123_600,
+    };
     assert_eq!(feedback, Some(expected));
+}
+
+#[test]
+fn linear_reads_a_pass_as_the_last_verdict_on_an_issue_that_was_sent_back_before() {
+    // Setup
+    let comment = |body: &str, created_at: &str| serde_json::json!({ "body": body, "createdAt": created_at });
+    let server = linear_with(&serde_json::json!([
+        comment("Issue triage passed this issue.", "2026-12-13T01:00:00Z"),
+        comment("Issue triage moved this issue back to Backlog:\n\n* No criteria", "2026-12-12T01:00:00Z"),
+    ]));
+
+    // Execute
+    let feedback = linear(&server).triage_feedback(&IssueId::Linear("OPS-7".to_owned())).expect("feedback");
+
+    // Assert
+    assert_eq!(feedback, Some(TriageFeedback { verdict: FeedbackVerdict::Passed, at: 1_797_123_600 }));
 }
 
 #[test]

@@ -106,15 +106,16 @@ impl IssueTracker for LinearAdapter {
     }
 
     fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>> {
+        // Linear keeps each verdict as a comment of its own.
         let raw = self.fetch_raw_issue(Self::require_identifier(id)?)?;
         let mut newest: Option<TriageFeedback> = None;
         for comment in raw.comments.nodes {
-            let Some((by, reasons)) = crate::feedback::read_sent_back(&comment.body) else {
+            let Some(verdict) = crate::feedback::read_verdict(&comment.body) else {
                 continue;
             };
-            let sent_back_at = crate::http::forge_epoch_secs(&format_args!("a comment on {id}"), &comment.created_at)?;
-            if newest.as_ref().is_none_or(|newest| newest.sent_back_at < sent_back_at) {
-                newest = Some(TriageFeedback { by, reasons, sent_back_at });
+            let at = crate::http::forge_epoch_secs(&format_args!("a comment on {id}"), &comment.created_at)?;
+            if newest.as_ref().is_none_or(|newest| newest.at < at) {
+                newest = Some(TriageFeedback { verdict, at });
             }
         }
         Ok(newest)

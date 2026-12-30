@@ -11,7 +11,6 @@ use egregore_contracts::Result;
 use egregore_contracts::error::Error;
 use egregore_contracts::metrics::{
     ColumnKind, MAX_ROWS, MetricsAnswer, MetricsValue, PUBLISHED_TABLES, PublishedTable, QUERY_TIME_LIMIT,
-    STEPS_PER_CLOCK_CHECK,
 };
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
@@ -21,7 +20,12 @@ use rusqlite::{Connection, ErrorCode, Row, Statement, ToSql, params_from_iter};
 /// How many bytes of values one answer holds at most.
 const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 /// How many bytes one value holds at most.
-const MAX_VALUE_BYTES: i32 = 1024 * 1024;
+const MAX_VALUE_BYTES: i32 = 64 * 1024;
+/// How many bytes the pattern of a `LIKE` or `GLOB` holds at most.
+const MAX_PATTERN_BYTES: i32 = 1024;
+/// How many SQLite virtual machine steps pass between two looks at the clock. A call of `instr` or `LIKE` is one step,
+/// however long its values are, so the limits on a value and a pattern bound what each step costs.
+const QUERY_STEPS_PER_CLOCK_CHECK: i32 = 100;
 
 const SINCE: &str = ":since";
 const PROJECT: &str = ":project";
@@ -50,7 +54,8 @@ impl PublishedDatabase {
         let mut conn = Connection::open_in_memory().db()?;
         conn.execute_batch(&schema()).db()?;
         conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES).db()?;
-        conn.progress_handler(STEPS_PER_CLOCK_CHECK, Some(move || Instant::now() >= deadline)).db()?;
+        conn.set_limit(Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, MAX_PATTERN_BYTES).db()?;
+        conn.progress_handler(QUERY_STEPS_PER_CLOCK_CHECK, Some(move || Instant::now() >= deadline)).db()?;
         Ok(Self { conn, deadline })
     }
 
@@ -267,4 +272,57 @@ fn published_names() -> String {
         names.push_str(&format!("\n{}({})", table.name, columns.join(", ")));
         names
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use egregore_contracts::metrics::QUERY_TIME_LIMIT;
+
+    use super::{Parameters, PublishedDatabase};
+
+    /// Runs `sql` with a deadline 200 ms ahead, and returns why it was refused and how long that took.
+    fn refusal(sql: &str) -> (String, Duration) {
+        let started = Instant::now();
+        let database = PublishedDatabase::new(started + Duration::from_millis(200)).expect("database");
+        let parameters = Parameters { since: String::new(), project: None };
+        let refused = database.run(sql, &parameters).expect_err("the query costs too much");
+        (refused.to_string(), started.elapsed())
+    }
+
+    #[test]
+    fn a_query_whose_every_step_searches_a_long_text_stops_at_the_limit() {
+        // Setup
+        let searches = [
+            "instr(printf('%.*c', 65000, 'a') || i, printf('%.*c', 30000, 'a') || 'b')",
+            "printf('%.*c', 65000, 'a') || i LIKE printf('%.*c', 1000, '%a') || 'b'",
+        ];
+
+        // Execute
+        let refusals = searches.map(|search| {
+            refusal(&format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT sum({search}) FROM n"
+            ))
+        });
+
+        // Assert
+        for (reason, took) in refusals {
+            assert!(reason.contains("the query ran longer than 5 seconds and was stopped"), "{reason}");
+            assert!(took < QUERY_TIME_LIMIT, "it stopped after {took:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_or_a_pattern_over_its_limit_is_refused() {
+        // Setup
+        let queries = ["SELECT printf('%.*c', 70000, 'a')", "SELECT 'a' LIKE printf('%.*c', 2000, 'a')"];
+
+        // Execute
+        let reasons = queries.map(|sql| refusal(sql).0);
+
+        // Assert
+        assert!(reasons[0].contains("too big"), "{}", reasons[0]);
+        assert!(reasons[1].contains("pattern too complex"), "{}", reasons[1]);
+    }
 }
