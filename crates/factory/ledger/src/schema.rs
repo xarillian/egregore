@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS triage_verdicts (
     reasons_json TEXT NOT NULL,
     classifiers_json TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
+    sent_back_by TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
@@ -347,6 +348,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
     ensure_column(conn, "verdict_handovers", "source", "TEXT NOT NULL DEFAULT 'forge'")?;
     ensure_column(conn, "triage_verdicts", "description", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "triage_verdicts", "sent_back_by", "TEXT")?;
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "daemon_state", "stopped", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "daemon_actions", "detail", "TEXT")?;

@@ -62,7 +62,7 @@ Each pass and each observation asks the tracker for the issues updated since the
 
 | Table | Holds |
 |---|---|
-| `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, fixed-rule hold reasons, and the status description of a review verdict. Where [[triage review#Where it runs\|review triage runs in the daemon]], the latest row of a head is the verdict that merges and hand-overs read. Lint results are not recorded. |
+| `triage_verdicts` | Issue and review triage results, whether the operator sent the issue back (`sent_back_by`), held classifier names, `merges_on` and `starts_on` probabilities, fixed-rule hold reasons, and the status description of a review verdict. Where [[triage review#Where it runs\|review triage runs in the daemon]], the latest row of a head is the verdict that merges and hand-overs read. Lint results are not recorded. |
 | `overrides` | Head SHAs where `Review triage` posted `action_required` and the maintainer approved the same SHA without new commits. |
 | `ci_failures` | Failing PR head SHAs, workflow names, timestamps, and repair attempt counts. |
 | `verdict_handovers` | Last `Review triage` verdict handed over to an agent per repository, pull request, and head SHA, and whether it came from the forge or from this ledger. |
