@@ -2,7 +2,7 @@
 //! that never answers, and none.
 
 use crate::board_agent_socket::serve_agent_with_desks;
-use crate::secret_guard::{MARKER, Scratch};
+use crate::support::betterleaks::{MARKER, Scratch};
 use crate::support::{stderr, stdout};
 
 use std::fs;
@@ -48,13 +48,9 @@ fn payload(harness: &str, command: &str) -> Value {
             "conversationId": "s1", "rootConversationId": "root", "transcriptPath": "/logs/s1.jsonl", "cwd": "/tmp",
             "toolCall": { "name": "run_command", "args": { "CommandLine": command } }
         }),
-        "pi" => json!({
-            "session_id": "s1", "transcript_path": "/logs/s1.jsonl", "cwd": "/tmp",
-            "tool_name": "bash", "tool_input": { "command": command }
-        }),
         _ => json!({
             "session_id": "s1", "transcript_path": "/logs/s1.jsonl", "cwd": "/tmp",
-            "tool_name": "Bash", "tool_input": { "command": command }
+            "tool_name": if harness == "pi" { "bash" } else { "Bash" }, "tool_input": { "command": command }
         }),
     }
 }
