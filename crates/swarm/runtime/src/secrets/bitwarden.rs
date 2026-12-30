@@ -24,7 +24,7 @@ pub(super) fn read_all(bw: &Path, session: Option<&str>, items: &[(Secret, &str)
         return Ok(Vec::new());
     }
     if let Some(session) = session {
-        return read_items(bw, session, items);
+        return Ok(read_items(bw, session, items));
     }
     read_and_lock(bw, &unlock(bw)?, items)
 }
@@ -43,12 +43,25 @@ pub(super) fn read_all_with(
 fn read_and_lock(bw: &Path, session: &str, items: &[(Secret, &str)]) -> Result<ReadEntries> {
     let read = read_items(bw, session, items);
     lock(bw, session)?;
-    read
+    Ok(read)
 }
 
-/// Reads each `(secret, item)` until `bw` itself fails, so that a `bw` that hangs is waited for only once.
-fn read_items(bw: &Path, session: &str, items: &[(Secret, &str)]) -> Result<ReadEntries> {
-    items.iter().map(|&(secret, item)| Ok((secret, read_item(bw, session, secret, item)?))).collect()
+/// Reads each `(secret, item)` until `bw` itself fails, and gives the items from there on that reason. A `bw` that hangs
+/// is therefore waited for only once.
+fn read_items(bw: &Path, session: &str, items: &[(Secret, &str)]) -> ReadEntries {
+    let mut entries = ReadEntries::new();
+    for (at, &(secret, item)) in items.iter().enumerate() {
+        match read_item(bw, session, secret, item) {
+            Ok(read) => entries.push((secret, read)),
+            Err(err) => {
+                let reason = err.into_reason();
+                let unread = items.iter().skip(at);
+                entries.extend(unread.map(|&(secret, _)| (secret, Err(Error::Config(reason.clone())))));
+                break;
+            }
+        }
+    }
+    entries
 }
 
 /// Returns the password of `item`, or why `bw` did not give it.
