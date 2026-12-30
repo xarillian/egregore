@@ -875,7 +875,7 @@ The main ones:
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
   address, then its model pane. Clicking a terminal block focuses it too.
   With `select: false`, `pane.focus` only makes the model pane the focused one of its tab: the shown space
-  and tab stay, and so does the keyboard.
+  and tab stay. The keyboard stays too, unless that tab is the shown one.
   While a layout terminal block is focused, implicit split/close/zoom/go/swap and
   `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down and no `beside`.
   They never act on the terminal's source pane. An explicit `pane` still targets that
