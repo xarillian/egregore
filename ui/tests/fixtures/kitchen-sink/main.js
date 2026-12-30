@@ -139,7 +139,7 @@ import {
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
   setFloatClearance, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
-  configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts,
+  configPlaces, configRevision, needsKey, projectAt, previewConfig, saveConfig, prompts,
 } from "egregore";
 
 class ChildCard extends View {
@@ -442,6 +442,7 @@ export default class KitchenSink extends View {
     void resolvedConfig("s1");
     void configPlaces();
     void configRevision();
+    void needsKey();
     void prompts();
     void daemon();
     void inbox();

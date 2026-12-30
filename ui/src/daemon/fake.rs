@@ -1,13 +1,15 @@
-//! A daemon that answers `swarm.sock`, `divining.sock`, and `factory.sock` with what a test sets. It writes the Cap'n
-//! Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
+//! A daemon that answers `swarm.sock`, `divining.sock`, `factory.sock`, and `keys.sock` with what a test sets. It writes
+//! the Cap'n Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
 use egregore_client::{
-    AttachmentPayload, DaemonPollingState, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState,
-    MergedPullRequest, PollingUndo, ReactionKind, ReactionTarget, ThreadId, WorkIssue, WorkItem, divining_capnp as dc,
-    factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
+    AttachmentPayload, DaemonPollingState, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState, KeyChange,
+    KeyChangeKind, KeyPage, KeyRow, KeySource, KeyState, MergedPullRequest, PasswordManager, PollingUndo, ReactionKind,
+    ReactionTarget, ThreadId, Unlocking, WorkIssue, WorkItem, divining_capnp as dc, factory_capnp as fc,
+    keys_capnp as kc, rpc_set_polling_state, swarm_capnp as sc,
 };
 use egregore_contracts::wire::{
     graph::write_snapshot,
+    keys::{write_page, write_unlocking},
     list_len, text_str,
     usage::write_usage,
     work::{write_issue, write_item, write_merged},
@@ -116,6 +118,55 @@ impl FakeHeld {
     }
 }
 
+/// The keys the fake holds. It keeps what it is handed, as the real daemon never does, so that a test can compare.
+pub(crate) struct FakeKeys {
+    pub(crate) page: KeyPage,
+    /// The text that opens the vault.
+    pub(crate) opens_for: String,
+    /// The text of each key saved so far.
+    pub(crate) saved: Vec<String>,
+    /// What each unlock was handed.
+    pub(crate) typed: Vec<String>,
+    /// Why the fake refuses to save anything, when set.
+    pub(crate) refusal: Option<String>,
+    /// The row before the last change.
+    before: Option<KeyRow>,
+}
+
+impl FakeKeys {
+    pub(crate) fn new(rows: Vec<KeyRow>) -> Self {
+        Self {
+            page: KeyPage { rows, ..KeyPage::default() },
+            opens_for: "sesame".into(),
+            saved: Vec::new(),
+            typed: Vec::new(),
+            refusal: None,
+            before: None,
+        }
+    }
+
+    pub(crate) fn row(&mut self, name: &str) -> &mut KeyRow {
+        self.page.rows.iter_mut().find(|row| row.name == name).unwrap()
+    }
+
+    /// Has the key kept at `source`, or nowhere, and lets the window undo it.
+    fn change(&mut self, name: &str, kind: KeyChangeKind, source: Option<KeySource>) {
+        let row = self.row(name);
+        let before = row.clone();
+        row.state = match (&source, row.needs.is_empty()) {
+            (Some(KeySource::Reference { .. }), false) => KeyState::Locked,
+            (None, false) => KeyState::Missing,
+            (Some(KeySource::Reference { .. }) | None, true) => KeyState::Unneeded,
+            (Some(_), _) => KeyState::Set,
+        };
+        row.source = source;
+        self.before = Some(before);
+        let id = self.page.change.as_ref().map_or(1, |change| change.id + 1);
+        let undo_until_ms = crate::model::now_ms() + 60_000;
+        self.page.change = Some(KeyChange { id, name: name.into(), kind, undo_until_ms });
+    }
+}
+
 /// Whether the fake answers a call.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum Answering {
@@ -153,6 +204,8 @@ pub(crate) struct Answers {
     /// When each engagement took place, in seconds since the epoch.
     pub(crate) engaged_at: Vec<u64>,
     pub(crate) held: Vec<FakeHeld>,
+    /// The keys, or `None` for a daemon that does not serve them.
+    pub(crate) keys: Option<FakeKeys>,
     /// Why the fake refuses to hold anything, when set.
     pub(crate) refusal: Option<String>,
 }
@@ -214,6 +267,13 @@ impl FakeDaemon {
         let server = Server(self.answers.clone());
         let thread = std::thread::spawn(move || {
             block_on(async {
+                let keys = server.clone();
+                let has_keys = server.0.lock().unwrap().keys.is_some();
+                let _keys = has_keys.then(|| {
+                    spawn_uds_server(listener("keys"), move |_| {
+                        capnp_rpc::new_client::<kc::key_desk::Client, _>(keys.clone()).client
+                    })
+                });
                 let swarm = server.clone();
                 let _swarm = spawn_uds_server(listener("swarm"), move |_| {
                     capnp_rpc::new_client::<sc::swarm_service::Client, _>(swarm.clone()).client
@@ -305,6 +365,99 @@ impl sc::swarm_observer::Server for Server {
         let mut agents = results.get().init_snapshot().init_agents();
         agents.set_stopping(answers.stopping);
         agents.set_stopped(answers.stopped);
+        Ok(())
+    }
+}
+
+impl Server {
+    fn with_keys<T>(&self, op: impl FnOnce(&mut FakeKeys) -> T) -> T {
+        op(self.0.lock().unwrap().keys.as_mut().unwrap())
+    }
+}
+
+impl kc::key_desk::Server for Server {
+    async fn page(
+        self: Rc<Self>,
+        _params: kc::key_desk::PageParams,
+        mut results: kc::key_desk::PageResults,
+    ) -> capnp::Result<()> {
+        self.with_keys(|keys| write_page(results.get().init_page(), &keys.page));
+        Ok(())
+    }
+
+    async fn save(
+        self: Rc<Self>,
+        params: kc::key_desk::SaveParams,
+        _results: kc::key_desk::SaveResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let (name, text) = (params.get_name()?.to_string()?, params.get_text()?.to_string()?);
+        self.with_keys(|keys| {
+            if let Some(reason) = &keys.refusal {
+                return Err(refused(reason));
+            }
+            let source = match text.strip_prefix("bw://") {
+                Some(_) => KeySource::Reference { manager: PasswordManager::Bitwarden, text: text.clone() },
+                None => KeySource::Keyring,
+            };
+            keys.change(&name, KeyChangeKind::Saved, Some(source));
+            keys.saved.push(text);
+            Ok(())
+        })
+    }
+
+    async fn remove(
+        self: Rc<Self>,
+        params: kc::key_desk::RemoveParams,
+        _results: kc::key_desk::RemoveResults,
+    ) -> capnp::Result<()> {
+        let name = params.get()?.get_name()?.to_string()?;
+        self.with_keys(|keys| keys.change(&name, KeyChangeKind::Removed, None));
+        Ok(())
+    }
+
+    async fn undo(
+        self: Rc<Self>,
+        _params: kc::key_desk::UndoParams,
+        _results: kc::key_desk::UndoResults,
+    ) -> capnp::Result<()> {
+        self.with_keys(|keys| {
+            let before = keys.before.take().unwrap();
+            let name = before.name.clone();
+            *keys.row(&name) = before;
+            keys.page.change = None;
+        });
+        Ok(())
+    }
+
+    async fn unlock(
+        self: Rc<Self>,
+        params: kc::key_desk::UnlockParams,
+        mut results: kc::key_desk::UnlockResults,
+    ) -> capnp::Result<()> {
+        let typed = params.get()?.get_password()?.to_string()?;
+        let unlocking = self.with_keys(|keys| {
+            let opens = typed == keys.opens_for;
+            keys.typed.push(typed);
+            if !opens {
+                return Unlocking::Refused;
+            }
+            keys.page.request = None;
+            for row in keys.page.rows.iter_mut().filter(|row| row.state == KeyState::Locked) {
+                row.state = KeyState::Set;
+            }
+            Unlocking::Unlocked
+        });
+        write_unlocking(results.get(), &unlocking);
+        Ok(())
+    }
+
+    async fn skip(
+        self: Rc<Self>,
+        _params: kc::key_desk::SkipParams,
+        _results: kc::key_desk::SkipResults,
+    ) -> capnp::Result<()> {
+        self.with_keys(|keys| keys.page.request = None);
         Ok(())
     }
 }

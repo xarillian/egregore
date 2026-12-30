@@ -301,26 +301,35 @@ impl Sent {
 }
 
 /// One of the daemon's sockets, connected at the first call and again after the connection closes.
-pub(super) struct Socket<C> {
+pub(crate) struct Socket<C> {
     service: &'static str,
     connection: Option<(C, RpcTask)>,
 }
 
 impl<C: FromClientHook + Clone> Socket<C> {
-    pub(super) fn new(service: &'static str) -> Self {
+    pub(crate) fn new(service: &'static str) -> Self {
         Self { service, connection: None }
     }
 
     /// Runs `call` on the socket's client, waiting at most [`ANSWER_WITHIN`].
     pub(super) async fn call<T>(&mut self, call: impl AsyncFnOnce(C) -> Result<T>) -> std::result::Result<T, Failure> {
-        let answered = tokio::time::timeout(ANSWER_WITHIN, async {
+        self.call_within(ANSWER_WITHIN, call).await
+    }
+
+    /// Runs `call` on the socket's client, waiting at most `time`.
+    pub(crate) async fn call_within<T>(
+        &mut self,
+        time: Duration,
+        call: impl AsyncFnOnce(C) -> Result<T>,
+    ) -> std::result::Result<T, Failure> {
+        let answered = tokio::time::timeout(time, async {
             let client = self.client().await?;
             call(client).await.map_err(|error| self.failure(error))
         })
         .await;
         answered.unwrap_or_else(|_elapsed| {
             self.disconnect();
-            let seconds = ANSWER_WITHIN.as_secs();
+            let seconds = time.as_secs();
             Err(Failure::Unanswered(format!("The daemon did not answer within {seconds} seconds.")))
         })
     }
@@ -354,7 +363,7 @@ impl<C: FromClientHook + Clone> Socket<C> {
     }
 }
 
-const NOT_RUNNING: &str = "The daemon is not running.";
+pub(crate) const NOT_RUNNING: &str = "The daemon is not running.";
 
 fn unreached(error: &Error) -> String {
     match error {

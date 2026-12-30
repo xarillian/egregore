@@ -231,6 +231,13 @@ const DAEMON = v => [
   s("Terminal colors", "interface.interface_mode", "pick", "auto", { of: [["day", "Day"], ["night", "Night"], ["auto", "Like the terminal"]] }),
 ];
 
+// The page draws the keys above these rows.
+const KEYS = v => actsAsApp(v) ? [
+  s("GitHub App ID", "github_app.app_id", "id"),
+  s("GitHub installation ID", "github_app.installation_id", "id"),
+  s("GitHub private key file", "github_app.private_key_path", "text"),
+] : [];
+
 function DECISION(v) {
   const names = v.names(null, ["decision", "models"]);
   return [
@@ -342,6 +349,7 @@ const GLOBAL_GROUPS = [
   ["System", [
     page("daemon", "Daemon", { set: DAEMON }),
     page("hours", "Day and night", { set: () => [s("Day starts", "schedule.daytime_start_hour", "hour", 8), s("Night starts", "schedule.daytime_end_hour", "hour", 22)] }),
+    page("keys", "Keys", { set: KEYS }),
     page("sandbox", "Sandbox", { set: () => [s("Read-only for every agent", "sandbox.read_only", "lines", [])] }),
   ]],
 ];

@@ -206,7 +206,8 @@ those files or the generated guide. The app rewrites them on start.
   A page of your own replaces egregore's page of the same name.
 - The Config page is the mod `config`. `app.config {space}` opens it at the
   project of a space. Its functions are in `egregore.d.ts`: `configPlaces`,
-  `previewConfig` and `saveConfig`. No command saves settings.
+  `previewConfig` and `saveConfig`. No command saves settings. Its Keys page is
+  native, and no command or mod reads or types a key there.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.
 - Shipped mods belong to egregore: duplicate with `mod.clone` before editing.

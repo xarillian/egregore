@@ -1838,8 +1838,8 @@ impl ShellRuntime {
     /// host replacing one whose copies are still closing. [`Self::new`] refuses
     /// while the previous runtime is alive. Its copies keep it until they finish
     /// closing, and it is freed when the last of them drops it.
-    pub fn replace_default(cx: &mut App) -> Result<Rc<Self>> {
-        let runtime = Self::new_isolated_with_components(FrozenComponentRegistry::default())?;
+    pub fn replace_default(cx: &mut App, components: FrozenComponentRegistry) -> Result<Rc<Self>> {
+        let runtime = Self::new_isolated_with_components(components)?;
         runtime.set_global(cx);
         Ok(runtime)
     }
