@@ -41,6 +41,8 @@ pub struct LaunchEnvironment {
     pub prefix: Vec<String>,
     /// Flags right after the harness program.
     pub flags: Vec<String>,
+    /// The environment directory.
+    pub dir: PathBuf,
 }
 
 /// Where this machine's harnesses keep their own configuration, and where Egregore writes environments.
@@ -70,6 +72,13 @@ impl Machine {
             pi_agent_dir: home.join(".pi/agent"),
             pi_heading_extension: state_home.join("egregore/pi/heading.ts"),
         }
+    }
+
+    /// Returns this machine with environments written under `state_home`, as [`Machine::new`] places them.
+    #[must_use]
+    pub fn with_state_home(self, state_home: &Path) -> Self {
+        let Self { environments, pi_heading_extension, .. } = Self::new(&self.home, state_home);
+        Self { environments, pi_heading_extension, ..self }
     }
 
     /// Reads the machine's directories from `HOME` and the variables that Claude Code and pi honour. `agy` honours none,
@@ -147,7 +156,7 @@ struct LaunchPlan {
 impl LaunchPlan {
     fn resolve(self, dir: &Path) -> LaunchEnvironment {
         let resolve = |words: Vec<Word>| words.into_iter().map(|word| word.resolve(dir)).collect();
-        LaunchEnvironment { prefix: resolve(self.prefix), flags: resolve(self.flags) }
+        LaunchEnvironment { prefix: resolve(self.prefix), flags: resolve(self.flags), dir: dir.to_path_buf() }
     }
 }
 

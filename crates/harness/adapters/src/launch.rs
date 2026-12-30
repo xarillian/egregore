@@ -344,8 +344,7 @@ mod tests {
     #[test]
     fn claude_takes_its_environment_flags_right_after_the_program() {
         // Setup
-        let launch =
-            LaunchEnvironment { prefix: Vec::new(), flags: vec!["--plugin-dir".to_owned(), "/env/plugin".to_owned()] };
+        let launch = LaunchEnvironment { flags: vec!["--plugin-dir".to_owned(), "/env/plugin".to_owned()], ..bare() };
 
         // Execute
         let cmd = claude_command(&agent_spec(HarnessKind::Claude, "opus"), &launch);
@@ -381,7 +380,7 @@ mod tests {
     #[test]
     fn pi_takes_its_environment_flags_before_the_heading_extension() {
         // Setup
-        let launch = LaunchEnvironment { prefix: Vec::new(), flags: vec!["--agent-dir".to_owned(), "/env".to_owned()] };
+        let launch = LaunchEnvironment { flags: vec!["--agent-dir".to_owned(), "/env".to_owned()], ..bare() };
 
         // Execute
         let cmd = pi_command(&system_spec(HarnessKind::Pi, "", None, ""), Path::new("/state/heading.ts"), &launch);

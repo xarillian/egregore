@@ -11,6 +11,7 @@ pub mod loaded_hooks;
 pub mod stdio;
 pub mod transcript;
 
+#[cfg(test)]
 pub(crate) fn flag_value<'a>(flags: &'a [String], flag: &str) -> Option<&'a str> {
     flags.iter().position(|word| word == flag).and_then(|at| flags.get(at + 1)).map(String::as_str)
 }
