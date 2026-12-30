@@ -97,6 +97,7 @@ fn gitlab_lists_an_issue_closed_after_the_time_and_every_issue_without_one() {
 fn forgejo_lists_an_issue_closed_after_the_time_and_leaves_out_a_pull_request() {
     // Setup
     let mut pull_request = numbered("number", "closed");
+    pull_request["number"] = json!(8);
     pull_request["pull_request"] = json!({ "merged": true });
     let server = answering(&json!([numbered("number", "closed"), pull_request]));
     let adapter = ForgejoAdapter::new(repo(), server.base_url(), "tok");

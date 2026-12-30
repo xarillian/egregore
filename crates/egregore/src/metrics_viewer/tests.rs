@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use egregore_contracts::metrics::{
     MAX_ROWS, MetricsAnswer, MetricsQuery, MetricsValue, PUBLISHED_TABLES, QUERY_TIME_LIMIT,
 };
+use egregore_contracts::wire::metrics::{read_answer, write_query};
 use egregore_divining_server::StoreHandle;
 use egregore_divining_store::DiviningStore;
 use egregore_factory_ledger::SqliteLedger;
@@ -14,8 +15,8 @@ use jiff::tz::{TimeZone, offset};
 use oneironautics::log::open_log;
 use rusqlite::Connection;
 
-use super::MetricsSources;
 use super::published::PublishedDatabase;
+use super::{MetricsSources, metrics_viewer_client};
 use crate::live_machine::Live;
 
 /// Text that a person or an agent wrote, which no answer may hold.
@@ -128,15 +129,18 @@ impl Machine {
         machine
     }
 
-    async fn answer(&self, query: MetricsQuery, time_limit: Duration) -> egregore_contracts::Result<MetricsAnswer> {
-        let sources = MetricsSources {
+    fn sources(&self) -> MetricsSources {
+        MetricsSources {
             divining: StoreHandle::spawn(DiviningStore::open(&self.db_path).expect("board")),
             db_path: self.db_path.clone(),
             memory_path: self.memory_path.clone(),
             config: Live::new(DaemonConfig::parse(CONFIG).expect("machine config")),
             zone: TimeZone::fixed(offset(-5)),
-        };
-        sources.answer(query, time_limit).await
+        }
+    }
+
+    async fn answer(&self, query: MetricsQuery, time_limit: Duration) -> egregore_contracts::Result<MetricsAnswer> {
+        self.sources().answer(query, time_limit).await
     }
 
     async fn query(&self, sql: &str) -> Vec<Vec<String>> {
@@ -236,6 +240,23 @@ async fn every_statement_but_a_select_is_refused() {
 }
 
 #[tokio::test]
+async fn a_caller_of_the_viewer_gets_the_rows_of_its_query() {
+    // Setup
+    let viewer = metrics_viewer_client(Machine::new("metrics-viewer").sources());
+    let mut request = viewer.query_request();
+    write_query(request.get().init_query(), &query("SELECT project, snags FROM snags ORDER BY project LIMIT 1"));
+
+    // Execute
+    let response = request.send().promise.await.expect("response");
+    let answer = read_answer(response.get().and_then(|results| results.get_answer()).expect("answer"));
+
+    // Assert
+    let answer = answer.expect("readable");
+    assert_eq!(answer.columns, ["project", "snags"]);
+    assert_eq!(answer.rows.len(), 1);
+}
+
+#[tokio::test]
 async fn internal_tables_are_refused() {
     // Setup
     let machine = Machine::new("metrics-internal");
@@ -302,6 +323,7 @@ async fn an_unknown_name_is_answered_with_the_published_tables() {
     // Execute
     let table = machine.refusal(query("SELECT * FROM token")).await;
     let column = machine.refusal(query("SELECT tokens.outputs FROM tokens")).await;
+    let function = machine.refusal(query("SELECT sum(output, 1) FROM tokens")).await;
 
     // Assert
     assert!(table.contains("no such table: token"), "{table}");
@@ -309,6 +331,7 @@ async fn an_unknown_name_is_answered_with_the_published_tables() {
     for refusal in [table, column] {
         assert!(refusal.contains("\nusage_limits(time, harness, resets)"), "{refusal}");
     }
+    assert!(!function.contains("The published tables are:"), "an error about no name lists none: {function}");
 }
 
 #[test]
@@ -499,10 +522,13 @@ async fn an_event_counts_for_its_calendar_day_in_the_zone_of_the_machine() {
     // Execute
     let skills = machine.query("SELECT day, skill, agent, uses FROM skill_uses").await;
     let limits = machine.query("SELECT time, resets FROM usage_limits").await;
+    let reviews = machine.query("SELECT day FROM reviews WHERE issue = 'app#7' ORDER BY review").await;
 
     // Assert
     assert_eq!(skills, [["2026-12-22", "mending", "spec", "1"]]);
     assert_eq!(limits, [["2026-12-23 10:00:00", "2026-12-23 15:00:00"]]);
+    assert_eq!(reviews[0], ["2026-12-21"]);
+    assert_eq!(reviews[2], ["2026-08-17"]);
 }
 
 #[tokio::test]
