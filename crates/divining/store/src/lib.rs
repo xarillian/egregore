@@ -827,6 +827,27 @@ mod tests {
     }
 
     #[test]
+    fn a_spec_on_the_board_takes_no_new_revision_until_the_operator_rules_on_it() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "First");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let denial = NewVerdict {
+            note: "Keep the old flag.".to_owned(),
+            ..NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Refuse, 300)
+        };
+
+        // Execute
+        let while_waiting = store.save_spec(&new_spec("Second"));
+        store.submit_verdict(&denial).expect("verdict");
+        let once_denied = store.save_spec(&new_spec("Second")).expect("save");
+
+        // Assert
+        assert!(while_waiting.is_err_and(|err| err.to_string().contains("waits for the operator")));
+        assert_eq!(once_denied.revision, 2);
+    }
+
+    #[test]
     fn only_the_operators_verdict_settles_a_spec_on_the_board() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
