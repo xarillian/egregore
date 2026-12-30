@@ -18,6 +18,8 @@ mod board_store;
 mod commands;
 mod credentials;
 mod divining_adapter;
+#[cfg(test)]
+mod fake_terminals;
 mod github_token;
 mod interface;
 mod issue_command;
@@ -26,6 +28,7 @@ mod live_machine;
 #[cfg(test)]
 mod logged_lines;
 mod memory_limit;
+mod memory_pressure;
 mod memory_stops;
 mod needed_secrets;
 mod off_thread;
@@ -38,6 +41,8 @@ mod rpc;
 mod setup_agent;
 mod snag_desk;
 mod snag_filing;
+mod transcript_desk;
+mod transcript_watcher;
 mod usage_desk;
 mod usage_viewer;
 mod usage_watcher;

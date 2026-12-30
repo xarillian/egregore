@@ -107,6 +107,10 @@ The daemon log has one line when the limit is reached and one when it ends (see 
 
 `egregore daemon run --once` reads the slice once, before it starts an agent.
 
+### Memory pressure on one agent
+
+The shared memory limit holds back new agents. It says nothing about whether a running agent can act: agents can work while the slice is at the limit, and resting agents can keep it there without end. The [[Stall watch#Time under memory pressure|stall watch]] therefore uses another reading, the `full` line of `memory.pressure` in the scope of each servitor. That line counts the time in which every process of the scope that had work waited for memory.
+
 ### What an agent hears about its limits
 
 - **At the start:** the context of every servitor, archon, and aeon has a section headed `# From Egregore's limits`. The section states the CPU cores and the GiB of memory that all agents share. For an archon, the section also lists its own `cpu_share` and `memory_share`, its `agent_wakes_per_day` limit, and the `context_limit` of the model that runs it. On claude and pi, it adds that the handoff comes at 80% of the model's context window when that is lower (see [[Harnesses#Context limit]]). An archon on a machine without limits gets only that list.

@@ -41,13 +41,14 @@ pub use session::{ARCHON_ENV, ISSUE_ENV, SHARED_TARGET_ENV, SessionOrigin};
 pub use spec_review::{SpecReview, SpecRuling, SpecVerdict};
 pub use swarm::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, ActivityMark, AeonLaunchSpec,
-    AgentCounts, AgentLaunchSpec, Checkout, Controller, Cooldown, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME,
-    DaemonPollingState, EnvironmentBundle, FINGERPRINT_LABEL, GuardedFiles, HARNESS_LABEL, HarnessCommandBuilder,
-    HarnessLauncher, HeldMessage, HookProfile, KeepAwake, LEGACY_AEON_TERMINAL_NAME, LEGACY_DEMIURGE_ROLE_VALUE,
-    LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, NamedTab, PaneManager, PollingUndo, PromptSection,
-    REPO_LABEL, RefusalCause, Rested, STAGE_LABEL, SleepInhibitor, Slept, StopProgress, StopRequest, SubagentAccess,
-    SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo, WORKTREE_LABEL, WorkRef, WorktreeManager,
-    advance_activity, board_name, is_aeon_name, is_aeon_terminal, is_busy_status, is_daemon_terminal, is_known_status,
+    AgentCounts, AgentLaunchSpec, AgentReadings, Checkout, Controller, Cooldown, DAEMON_ROLE_VALUE,
+    DAEMON_TERMINAL_NAME, DaemonPollingState, EnvironmentBundle, FINGERPRINT_LABEL, GuardedFiles, HARNESS_LABEL,
+    HarnessCommandBuilder, HarnessLauncher, HeldMessage, HookProfile, KeepAwake, LEGACY_AEON_TERMINAL_NAME,
+    LEGACY_DEMIURGE_ROLE_VALUE, LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, NamedTab, PaneManager,
+    PollingUndo, PressureSpan, PromptSection, REPO_LABEL, RefusalCause, Rested, STAGE_LABEL, SleepInhibitor, Slept,
+    StopProgress, StopRequest, SubagentAccess, SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo,
+    WORKTREE_LABEL, WorkRef, WorktreeManager, advance_activity, board_name, is_aeon_name, is_aeon_terminal,
+    is_busy_status, is_daemon_terminal, is_known_status,
 };
 pub use usage_limit::UsageLimit;
 pub use xdg::xdg_path;

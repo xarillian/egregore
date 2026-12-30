@@ -1,12 +1,15 @@
 //! Pure-RAM runtime state for `swarm` (zero SQLite tables).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use egregore_contracts::usage::AllowanceLimit;
 use egregore_contracts::{
-    ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo, RepoId, Result, SwarmRuntimeState,
+    ActivityMark, AgentReadings, Cooldown, DaemonPollingState, Error, HeldMessage, PollingUndo, PressureSpan, RepoId,
+    Result, SwarmRuntimeState,
 };
+use egregore_harness_core::HarnessKind;
 
 use crate::mailbox::Mailbox;
 
@@ -15,6 +18,18 @@ use crate::mailbox::Mailbox;
 pub struct PollingMark {
     pub state: DaemonPollingState,
     pub resumes: u64,
+}
+
+/// Most sessions that the daemon keeps for one agent. Without a limit, an agent could fill the daemon's memory.
+const MAX_SESSIONS: usize = 64;
+
+/// A session that an agent runs, as its hooks report it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedSession {
+    pub harness: HarnessKind,
+    pub session_id: String,
+    /// The absolute path of the session's transcript, which may not exist yet.
+    pub transcript: PathBuf,
 }
 
 /// The aeon's usage limit as a pass last saw it.
@@ -34,6 +49,9 @@ struct Inner {
     /// Whether something asked for a pass that has not started yet.
     pass_requested: bool,
     activity: Vec<ActivityMark>,
+    /// The sessions of each agent, by board name, with the one reported last at the back.
+    sessions: BTreeMap<String, VecDeque<ReportedSession>>,
+    readings: AgentReadings,
     mailbox: Mailbox,
     /// When each harness leaves cooldown, in epoch seconds.
     harness_cooldowns: BTreeMap<String, u64>,
@@ -269,6 +287,73 @@ impl InMemorySwarmState {
         Ok(limits.filter(|limit| !limit.has_reset(now_epoch_secs)).cloned().collect())
     }
 
+    /// Keeps `session` as the newest one of `agent`. Beyond 64 sessions, the oldest one drops out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn report_session(&self, agent: &str, session: ReportedSession) -> Result<()> {
+        let mut inner = self.lock()?;
+        let sessions = inner.sessions.entry(agent.to_owned()).or_default();
+        sessions.retain(|kept| *kept != session);
+        sessions.push_back(session);
+        if sessions.len() > MAX_SESSIONS {
+            sessions.pop_front();
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Returns each reported session with the board name of its agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn reported_sessions(&self) -> Result<Vec<(String, ReportedSession)>> {
+        let inner = self.lock()?;
+        let sessions = inner.sessions.iter();
+        Ok(sessions.flat_map(|(agent, kept)| kept.iter().map(|session| (agent.clone(), session.clone()))).collect())
+    }
+
+    /// Forgets the sessions of `agent` and its last entry, so that a new agent with the name starts without them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn forget_sessions(&self, agent: &str) -> Result<()> {
+        let mut inner = self.lock()?;
+        inner.sessions.remove(agent);
+        inner.readings.last_entries.remove(agent);
+        drop(inner);
+        Ok(())
+    }
+
+    /// Records that `session` of `agent` got an entry at `at` (Unix epoch seconds). An entry older than the agent's last
+    /// one changes nothing, and neither does one of a session that was forgotten while its transcript was read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn record_entry(&self, agent: &str, session: &ReportedSession, at: u64) -> Result<()> {
+        let mut inner = self.lock()?;
+        if inner.sessions.get(agent).is_some_and(|sessions| sessions.contains(session)) {
+            let last = inner.readings.last_entries.entry(agent.to_owned()).or_default();
+            *last = at.max(*last);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Replaces the memory pressure of every agent with `pressure`, by terminal name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn set_memory_pressure(&self, pressure: BTreeMap<String, Vec<PressureSpan>>) -> Result<()> {
+        self.lock()?.readings.pressure = pressure;
+        Ok(())
+    }
+
     /// Records since when agents are at their shared memory limit, or that they are below it.
     ///
     /// # Errors
@@ -319,6 +404,10 @@ impl SwarmRuntimeState for InMemorySwarmState {
     fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()> {
         self.lock()?.activity = marks.to_vec();
         Ok(())
+    }
+
+    fn agent_readings(&self) -> Result<AgentReadings> {
+        Ok(self.lock()?.readings.clone())
     }
 
     fn replace_held_messages(&self, repo: &RepoId, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
@@ -411,10 +500,11 @@ pub(crate) mod tests {
         ActivityMark, Cooldown, DaemonPollingState, Error, HeldMessage, RepoId, SwarmRuntimeState,
     };
 
+    use egregore_harness_core::HarnessKind;
     use proptest::prelude::*;
     use proptest::sample::select;
 
-    use super::{InMemorySwarmState, PollingMark};
+    use super::{InMemorySwarmState, MAX_SESSIONS, PollingMark, ReportedSession};
 
     pub(crate) const POLLING_STATES: [DaemonPollingState; 3] =
         [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
@@ -744,6 +834,7 @@ pub(crate) mod tests {
             status_message: Some("Running".to_owned()),
             foreground: None,
             since: 10,
+            pressure: Vec::new(),
         };
         let held = HeldMessage { terminal: "t2".to_owned(), about: "CI".to_owned(), reason: "full".to_owned() };
         let repo = RepoId::parse("acme/app").expect("repo");
@@ -762,5 +853,50 @@ pub(crate) mod tests {
         assert!(state.is_model_in_cooldown("pi", "local", 250).expect("cooling"));
         assert_eq!(state.held_messages(&repo).expect("held"), [(held, 50)]);
         assert_eq!(state.polling_state().expect("polling"), DaemonPollingState::Paused);
+    }
+
+    fn session(session_id: &str) -> ReportedSession {
+        let transcript = format!("/transcripts/{session_id}.jsonl").into();
+        ReportedSession { harness: HarnessKind::Claude, session_id: session_id.to_owned(), transcript }
+    }
+
+    #[test]
+    fn an_agent_keeps_its_newest_sessions_once_each() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let ids: Vec<String> = (0..=MAX_SESSIONS).map(|id| id.to_string()).collect();
+        let report = |id: &str| state.report_session("ldthmrgp", session(id)).expect("report");
+
+        // Execute
+        ids[..MAX_SESSIONS].iter().for_each(|id| report(id));
+        report("0");
+        report(&ids[MAX_SESSIONS]);
+
+        // Assert
+        let kept: Vec<String> =
+            state.reported_sessions().expect("sessions").into_iter().map(|(_, kept)| kept.session_id).collect();
+        let newest = [&ids[2..MAX_SESSIONS], &["0".to_owned(), ids[MAX_SESSIONS].clone()]].concat();
+        assert_eq!(kept, newest);
+    }
+
+    #[test]
+    fn the_last_entry_only_moves_forward_and_a_forgotten_session_sets_none() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let last_entry = || state.agent_readings().expect("readings").last_entries.get("ldthmrgp").copied();
+        state.report_session("ldthmrgp", session("s1")).expect("report");
+
+        // Execute
+        let entries = [50, 40].map(|at| {
+            state.record_entry("ldthmrgp", &session("s1"), at).expect("record");
+            last_entry()
+        });
+        state.forget_sessions("ldthmrgp").expect("forget");
+        let forgotten = last_entry();
+        state.record_entry("ldthmrgp", &session("s1"), 60).expect("record");
+
+        // Assert
+        assert_eq!(entries, [Some(50), Some(50)]);
+        assert_eq!((forgotten, last_entry()), (None, None));
     }
 }

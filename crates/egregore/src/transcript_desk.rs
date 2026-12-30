@@ -1,0 +1,125 @@
+//! Takes the sessions that agents run, so that the daemon can read when each agent last acted. Every agent's socket
+//! grants a `TranscriptDesk`, and the `start` and `secrets` hooks report to it.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use capnp::capability::Rc;
+use egregore_contracts::error::{Error, Result};
+use egregore_contracts::{divining_capnp as dc, factory_capnp::transcript_desk};
+use egregore_harness_core::HarnessKind;
+use egregore_swarm_core::{InMemorySwarmState, ReportedSession};
+
+use crate::rpc::call_if_live_within;
+
+/// How long a report waits for the daemon. The harness runs the tool call only once the hook ends.
+const TAKEN_WITHIN: Duration = Duration::from_secs(1);
+
+/// Longest transcript path in bytes, which is the longest that Linux opens.
+const MAX_PATH_BYTES: usize = 4096;
+
+/// Longest session ID in bytes. Claude Code names a directory after it, and Linux allows no longer name.
+const MAX_ID_BYTES: usize = 255;
+
+/// Returns the `TranscriptDesk` of `agent`, which keeps each session in `state`.
+pub(crate) fn transcript_desk_client(state: InMemorySwarmState, agent: &str) -> transcript_desk::Client {
+    capnp_rpc::new_client(TranscriptDeskServer { state, agent: agent.to_owned() })
+}
+
+struct TranscriptDeskServer {
+    state: InMemorySwarmState,
+    agent: String,
+}
+
+impl TranscriptDeskServer {
+    fn take(&self, harness: &str, session_id: &str, transcript: &str) -> Result<()> {
+        self.state.report_session(&self.agent, checked_session(harness, session_id, transcript)?)
+    }
+}
+
+impl transcript_desk::Server for TranscriptDeskServer {
+    async fn report(
+        self: Rc<Self>,
+        params: transcript_desk::ReportParams,
+        _results: transcript_desk::ReportResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let harness = params.get_harness()?.to_str()?;
+        let session_id = params.get_session_id()?.to_str()?;
+        Ok(self.take(harness, session_id, params.get_transcript()?.to_str()?)?)
+    }
+}
+
+/// Returns the reported session, or refuses one whose files the daemon could not find.
+fn checked_session(harness: &str, session_id: &str, transcript: &str) -> Result<ReportedSession> {
+    let refused = |why: String| Err(Error::Validation(why));
+    let Some(harness) = HarnessKind::named(harness) else {
+        return refused(format!("`{harness}` is no harness that Egregore knows"));
+    };
+    if session_id.is_empty() || session_id.contains('/') || session_id.len() > MAX_ID_BYTES {
+        return refused(format!("a session ID has 1 to {MAX_ID_BYTES} bytes and no `/`"));
+    }
+    if transcript.len() > MAX_PATH_BYTES || !Path::new(transcript).is_absolute() {
+        return refused(format!("a transcript path is absolute and has at most {MAX_PATH_BYTES} bytes"));
+    }
+    Ok(ReportedSession { harness, session_id: session_id.to_owned(), transcript: PathBuf::from(transcript) })
+}
+
+/// Reports `session` to the daemon at `socket`. Without a daemon, it does nothing.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when the daemon does not take the report within a second, and the daemon's own error when it
+/// refuses it.
+pub(crate) fn report_session(socket: &Path, session: &ReportedSession) -> Result<()> {
+    call_if_live_within(socket, TAKEN_WITHIN, async |service: dc::divining_service::Client| {
+        Ok(send(&service, session).await?)
+    })?;
+    Ok(())
+}
+
+async fn send(service: &dc::divining_service::Client, session: &ReportedSession) -> capnp::Result<()> {
+    let desk = service.transcript_desk_request().send().promise.await?.get()?.get_desk()?;
+    let mut report = desk.report_request();
+    let mut params = report.get();
+    params.set_harness(session.harness.as_str());
+    params.set_session_id(&session.session_id);
+    params.set_transcript(session.transcript.to_string_lossy());
+    report.send().promise.await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_swarm_core::InMemorySwarmState;
+
+    use super::{MAX_ID_BYTES, MAX_PATH_BYTES, TranscriptDeskServer};
+
+    #[test]
+    fn a_session_whose_files_the_daemon_could_not_find_is_refused_and_the_longest_names_are_not() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let desk = TranscriptDeskServer { state: state.clone(), agent: "ldthmrgp".to_owned() };
+        let long_path = |bytes: usize| format!("/{}", "a".repeat(bytes - 1));
+        let long_id = |bytes: usize| "a".repeat(bytes);
+
+        // Execute
+        let refused = [
+            desk.take("cursor", "s1", "/t.jsonl"),
+            desk.take("claude", "s1", "t.jsonl"),
+            desk.take("claude", "s1", ""),
+            desk.take("claude", "s1", &long_path(MAX_PATH_BYTES + 1)),
+            desk.take("claude", "", "/t.jsonl"),
+            desk.take("claude", "../s1", "/t.jsonl"),
+            desk.take("claude", &long_id(MAX_ID_BYTES + 1), "/t.jsonl"),
+        ];
+        let kept_after_refusals = state.reported_sessions().expect("sessions").len();
+        let taken = desk.take("claude", &long_id(MAX_ID_BYTES), &long_path(MAX_PATH_BYTES));
+
+        // Assert
+        assert!(refused.iter().all(Result::is_err), "{refused:?}");
+        assert_eq!(kept_after_refusals, 0);
+        assert!(taken.is_ok(), "{taken:?}");
+        assert_eq!(state.reported_sessions().expect("sessions").len(), 1);
+    }
+}
