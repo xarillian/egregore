@@ -26,6 +26,7 @@ const KICKOFF_SPEC_SECTION: &str = include_str!("prompts/kickoff_spec_section.md
 const KICKOFF_REVIEW_PASSES_SECTION: &str = include_str!("prompts/kickoff_review_passes_section.md").trim_ascii_end();
 /// Tells a spec agent where `egregore spec submit` stores its spec.
 const SPEC_LANDING: &str = include_str!("prompts/spec_landing.md").trim_ascii_end();
+const SETUP_PROMPT_TEMPLATE: &str = include_str!("prompts/setup_prompt.md");
 const PULL_REQUEST_MARKERS: &str = include_str!("prompts/pull_request_markers.md").trim_ascii_end();
 
 /// Inputs for rendering an implementing or spec agent kickoff prompt.
@@ -43,6 +44,31 @@ pub(crate) struct KickoffContext<'a> {
     pub denial: Option<&'a SpecDenial>,
     /// What the agent ends each forge comment with.
     pub signature: &'a CommentSignature,
+}
+
+/// What the setup agent gets to know about a project before it reads the files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupContext<'a> {
+    pub project: &'a Path,
+    /// The questions as a list, each with its ID and its answers.
+    pub questions: &'a str,
+    pub remotes: &'a str,
+    pub files: &'a str,
+    pub recent_commits: &'a str,
+}
+
+/// Renders the prompt of the agent that proposes answers to the questions of Setup.
+#[must_use]
+pub fn setup_prompt(ctx: &SetupContext<'_>) -> String {
+    let project = ctx.project.display().to_string();
+    let values = [
+        ("project", project.as_str()),
+        ("setup_questions", ctx.questions),
+        ("remotes", ctx.remotes),
+        ("files", ctx.files),
+        ("recent_commits", ctx.recent_commits),
+    ];
+    fill(SETUP_PROMPT_TEMPLATE, &values)
 }
 
 /// Renders the `## Spec` section for a spec stored in `egregore.db`.
