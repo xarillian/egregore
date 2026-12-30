@@ -865,6 +865,35 @@
       "additionalProperties": false,
       "description": "The spec stage that runs before an implementing agent starts.",
       "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "description": "Who approves each spec before an implementing agent starts, from `[spec] approval`.",
+              "oneOf": [
+                {
+                  "const": "aeon",
+                  "description": "The aeon approves each spec, or sends it to the operator.",
+                  "type": "string"
+                },
+                {
+                  "const": "operator",
+                  "description": "The operator approves each spec on the board, and the aeon is not asked.",
+                  "type": "string"
+                },
+                {
+                  "const": "both",
+                  "description": "The aeon approves each spec first, and the operator then approves it on the board.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "aeon",
+          "description": "Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec."
+        },
         "dir": {
           "default": ".agents/specs",
           "description": "Relative directory in the issue's worktree that holds the spec file. Git ignores it.",

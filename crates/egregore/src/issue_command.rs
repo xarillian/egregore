@@ -93,7 +93,13 @@ impl IssueCommand {
     ) -> Result<T> {
         let specs = DiviningSpecStore::open(&self.db_path)?;
         let log = LedgerLog::new(&self.ledger, log, now_epoch_secs());
-        work(&SpecDesk { tracker: self.tracker.as_ref(), ledger: &self.ledger, specs: &specs, log: &log })
+        work(&SpecDesk {
+            tracker: self.tracker.as_ref(),
+            ledger: &self.ledger,
+            specs: &specs,
+            log: &log,
+            approval: self.checkout.config.spec.approval,
+        })
     }
 
     /// Returns the commit a spec is written against: the default branch as the checkout last fetched it.

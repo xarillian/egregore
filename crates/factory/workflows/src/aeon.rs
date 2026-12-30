@@ -284,6 +284,22 @@ watch_minutes = 15
     }
 
     #[test]
+    fn the_spec_review_duty_describes_each_value_of_the_approval_setting() {
+        // Setup & Execute
+        let section = rendered_section();
+
+        // Assert
+        for expected in [
+            "egregore config show manifest.spec",
+            "- `aeon` (the default):",
+            "- `operator`: the daemon puts each spec on the board",
+            "- `both`: you review each spec first.",
+        ] {
+            assert!(section.contains(expected), "missing {expected:?} in:\n{section}");
+        }
+    }
+
+    #[test]
     fn the_spec_review_duty_accepts_justified_additions_and_sends_only_the_operators_choices_to_them() {
         // Setup & Execute
         let section = rendered_section();

@@ -380,12 +380,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_aeon_cannot_approve_a_file_request_by_claiming_the_operator_role() {
+    async fn the_aeon_cannot_approve_a_file_request_or_a_spec_by_claiming_the_operator_role() {
         // Setup
         let dir = temp_socket_dir("div-aeon-verdict");
         let sock = dir.join("aeon.sock");
         let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
-        let asked = handle.post_thread(sample_new_thread("acme", "May I edit CI?")).await.expect("request");
+        let mut asked = sample_new_thread("acme", "May I edit CI?");
+        let draft = AttachmentPayload::SpecDraft {
+            repo: "acme/app".to_owned(),
+            issue: "#7".to_owned(),
+            episode: 1,
+            spec_id: "spec-1".to_owned(),
+            revision: 1,
+            spec_path: String::new(),
+            commit_sha: String::new(),
+        };
+        asked.attachments.push(NewAttachment { id: None, payload: draft });
+        let asked = handle.post_thread(asked).await.expect("request");
         let local = LocalSet::new();
 
         // Execute
@@ -399,17 +410,11 @@ mod tests {
                 )
                 .expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
-                let verdict = NewVerdict {
-                    attachment_id: asked.attachments[0].id.clone(),
-                    actor_id: "xarillian".to_owned(),
-                    actor_role: AuthorRole::Operator,
-                    verdict: VerdictKind::Approve,
-                    choice: None,
-                    note: String::new(),
-                    message_id: None,
-                    resolved_at: 10_050,
-                };
-                let refused = rpc_submit_verdict(&service, &verdict).await;
+                let mut refused = Vec::new();
+                for attachment in &asked.attachments {
+                    let verdict = NewVerdict::by_operator(attachment.id.clone(), VerdictKind::Approve, 10_050);
+                    refused.push(rpc_submit_verdict(&service, &verdict).await);
+                }
                 drop(service);
                 task.abort();
                 drop(task.await);
@@ -419,7 +424,10 @@ mod tests {
             .await;
 
         // Assert
-        assert!(refused.is_err_and(|err| err.to_string().contains("only the operator")));
+        assert_eq!(refused.len(), 2);
+        for refused in refused {
+            assert!(refused.is_err_and(|err| err.to_string().contains("only the operator")));
+        }
         drop(fs::remove_dir_all(&dir));
     }
 
