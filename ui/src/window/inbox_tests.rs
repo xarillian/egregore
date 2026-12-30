@@ -1559,6 +1559,7 @@ fn serve_the_items_of_the_prototype() {
             merged.merged_at = now - (41 - merged.number) * 5400;
         }
         answers.items = items_of_the_prototype(now);
+        answers.mention_names = mention_names();
         answers.issues = Some(answers.items.iter().map(|item| item.issue.clone()).collect());
     }
     loop {

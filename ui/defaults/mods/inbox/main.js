@@ -243,7 +243,10 @@ class InboxPage extends AnsweringPage {
       this.closeMenu();
       return cx.notify();
     }
-    this.press(cx, () => { this.menu = new RemindMenu(listed.id, cx); });
+    this.press(cx, () => {
+      this.picker.close();
+      this.menu = new RemindMenu(listed.id, cx);
+    });
   }
 
   closeMenu() {
