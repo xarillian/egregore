@@ -9,6 +9,8 @@ mod factory_status;
 mod issue_questions;
 mod lints;
 mod mentions;
+mod operator_work;
+mod published;
 mod review_triage;
 mod spec_reviews_pending;
 mod spec_stage;

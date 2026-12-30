@@ -18,6 +18,7 @@ pub mod spec;
 pub mod tags;
 pub mod weights;
 pub mod wire;
+mod work_reaction;
 
 pub use attachment::{
     Attachment, AttachmentKind, AttachmentPayload, AttachmentVerdict, FileChange, MAX_REQUESTED_FILE_BYTES,
@@ -39,3 +40,4 @@ pub use reminder::{RemindWhen, Reminder};
 pub use spec::{NewSpec, SpecRecord};
 pub use tags::{APPROVAL_TAG, MAX_AUTHOR_TAGS, board_tags, validate_author_tags};
 pub use weights::{ActiveRankWeights, RankWeights};
+pub use work_reaction::{WorkReaction, WorkReactionKind};

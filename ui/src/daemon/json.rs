@@ -1,10 +1,11 @@
 //! The daemon's answers in the shapes `egregore.d.ts` declares. Times become milliseconds since the epoch.
 use egregore_client::{
     AgentCounts, AllowanceLimit, Attachment, AttachmentPayload, AttachmentVerdict, Cooldown, DaemonPollingState,
-    EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState, MentionName,
-    MergedPullRequest, Message, NodeMembership, NodePlacement, ParentRef, PollingUndo, RankedThread, RequestedFile,
-    Result, RoleTokens, Step, ThreadDetail, ThreadSummary, WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkIssue,
-    WorkItem, WorkQuestion, WorkSpec, WorkStepChange,
+    Dismissal, EdgeCourse, GraphHold, GraphNode, GraphProgress, GraphSnapshot, HarnessUsage, HeldAnswer, HeldState,
+    LinesChanged, MentionName, MergedPullRequest, Message, NodeMembership, NodePlacement, OperatorAsk, ParentRef,
+    PollingUndo, PullRequestHold, RankedThread, RequestedFile, Result, RoleTokens, Step, ThreadDetail, ThreadSummary,
+    WaitsOn, WorkAgent, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkQuestion,
+    WorkReactionUndo, WorkSpec, WorkStepChange,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -39,6 +40,18 @@ pub(super) fn daemon_change_id(id: u64) -> String {
 /// Returns the number in an id from [`daemon_change_id`], or `None` for any other id.
 pub(super) fn read_daemon_change_id(id: &str) -> Option<u64> {
     id.strip_prefix(DAEMON_CHANGE)?.parse().ok()
+}
+
+const WORK_REACTION: &str = "work-";
+
+/// Returns the id by which mods undo the reaction `id` to work. It never equals the id of a held answer.
+pub(super) fn work_reaction_id(id: u64) -> String {
+    format!("{WORK_REACTION}{id}")
+}
+
+/// Returns the number in an id from [`work_reaction_id`], or `None` for any other id.
+pub(super) fn read_work_reaction_id(id: &str) -> Option<u64> {
+    id.strip_prefix(WORK_REACTION)?.parse().ok()
 }
 
 fn polling(state: DaemonPollingState) -> Value {
@@ -285,6 +298,49 @@ pub(super) fn merged<'a>(pull_requests: impl Iterator<Item = &'a MergedPullReque
             })
         })
         .collect()
+}
+
+/// Returns what waits for the operator, in the daemon's order. `undo_until` is already in milliseconds.
+pub(super) fn for_operator(work: &[WorkForOperator]) -> Value {
+    work.iter().map(work_for_operator).collect()
+}
+
+fn work_for_operator(work: &WorkForOperator) -> Value {
+    let (kind, hold, size) = match work.ask {
+        OperatorAsk::HeldPullRequest { hold, size } => ("held_pull_request", Some(hold_name(hold)), size),
+        OperatorAsk::UnderSpecifiedIssue => ("under_specified_issue", None, None),
+    };
+    json!({
+        "id": work.id,
+        "kind": kind,
+        "project": work.project,
+        "key": work.key,
+        "title": work.title,
+        "url": work.url,
+        "hold": hold,
+        "reasons": work.reasons,
+        "size": size.map(|LinesChanged { added, removed }| json!({ "added": added, "removed": removed })),
+        "revision": work.revision,
+        "pinned": work.reactions.pinned,
+        "dismissed": work.reactions.dismissal == Dismissal::Standing,
+        "undo": work.reactions.undo.map(work_reaction_undo),
+    })
+}
+
+fn hold_name(hold: PullRequestHold) -> &'static str {
+    match hold {
+        PullRequestHold::ReviewTriage => "review_triage",
+        PullRequestHold::AwaitsReapproval => "awaits_reapproval",
+    }
+}
+
+fn work_reaction_undo(undo: WorkReactionUndo) -> Value {
+    json!({
+        "id": work_reaction_id(undo.id),
+        "action": undo.kind.as_str(),
+        "undo_until": undo.undo_until_ms,
+        "undo_ms": undo.undo_ms,
+    })
 }
 
 /// Returns one project's graph, with each edge naming its issues by key.
