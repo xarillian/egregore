@@ -9,7 +9,7 @@ use egregore_contracts::keys::{KeySource, Password, PasswordManager, Unlocking};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::secrets::{Secret, SecretsFile};
 use egregore_swarm_runtime::secrets::{
-    LockedManager, SecretTools, SecretValues, Terminal, UnlockFailure, Unread, WhyUnread, locked_managers,
+    LockedManager, Resolved, SecretTools, SecretValues, Terminal, UnlockFailure, Unread, WhyUnread, locked_managers,
     read_secrets_file, resolve_file, unlock,
 };
 
@@ -224,9 +224,10 @@ impl Changing<'_> {
         };
         let wanted = self.secrets.needed_from(&file, needs, |kept_in| kept_in == manager);
         let unlocking = match unlock(&file, manager, &wanted, typed, &self.secrets.tools) {
-            Ok(read) => {
-                next.values.absorb(read);
+            Ok(Resolved { values, unread }) => {
+                next.values.absorb(values);
                 next.forget_unread(&wanted);
+                next.unread.extend(unread);
                 next.revision += 1;
                 Unlocking::Unlocked
             }
@@ -485,6 +486,27 @@ mod tests {
         assert_eq!((refused, accepted), (Unlocking::Refused, Unlocking::Unlocked));
         assert_eq!(secrets.value(Secret::ForgejoToken).as_deref(), Some("pw-forgejo"));
         assert_eq!(secrets.why_unread(Secret::ForgejoToken), None);
+    }
+
+    #[test]
+    fn an_item_that_an_unlocked_bitwarden_does_not_give_says_why_and_withholds_no_other_key() {
+        // Setup
+        let home = Home::with("FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=bw://gone");
+        let bw = "#!/bin/sh\ncase \"$1\" in unlock) echo s3 ;; get) [ \"$3\" = forgejo ] || { echo 'Not found.' >&2; \
+                  exit 1; }; echo pw ;; esac\n";
+        write_executable(&home.0.join("bw"), bw).expect("bw");
+        let secrets = home.hold(None, &[]);
+        let needs = [need(Secret::ForgejoToken), need(Secret::GitLabToken)];
+
+        // Execute
+        let unlocked = secrets.change().unlock(PasswordManager::Bitwarden, &typed("sesame"), &needs);
+
+        // Assert
+        assert_eq!(unlocked, Unlocking::Unlocked);
+        assert_eq!(secrets.value(Secret::ForgejoToken).as_deref(), Some("pw"));
+        assert_eq!(secrets.why_unread(Secret::ForgejoToken), None);
+        let why = secrets.why_unread(Secret::GitLabToken);
+        assert!(matches!(&why, Some(WhyUnread::Failed(reason)) if reason.contains("Not found.")), "{why:?}");
     }
 
     #[test]

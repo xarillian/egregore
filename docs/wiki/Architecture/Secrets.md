@@ -139,7 +139,7 @@ A client sends one line and reads one line back. The request is `github`, `linea
 - After 300 seconds, `egregore` fails and names the daemon's tab.
 
 A secret that is missing never stops the daemon. The daemon prints a warning in its own tab, and `egregore` prints the same warnings before it shows the aeon, in these cases:
-- A password manager fails, or there is no terminal to ask on. The warning names the secrets left unset, and the other secrets still load. A password manager that the operator skips gives no warning of its own.
+- A password manager fails or does not have one of the entries, or there is no terminal to ask on. The warning names the secrets left unset, and the other secrets still load. A password manager that the operator skips gives no warning of its own.
 - A project's `[snags]` names a Linear team, and the identity's Linear secrets are not set.
 - A project triages with Jev in the daemon, and `TYPESAFE_API_KEY` is not set.
 - A project waits for a key that it cannot run without, also when the operator skipped its password manager.
