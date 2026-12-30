@@ -4,7 +4,7 @@ import {
   ageOf, bodyOf, choicesOf, countOf, diffNote, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
   openAttachments, openCount, pagesFor, replacementOf, subjectOf,
 } from "../defaults/mods/inbox/items.js";
-import { markMentions, matching, projectOf, typedAt, withName } from "../defaults/mods/inbox/mentions.js";
+import { firstPick, markMentions, matching, projectOf, typedAt, withName } from "../defaults/mods/inbox/mentions.js";
 
 const thread = (id: string, more = {}) => ({
   id, unresolved_attachments: 1, dismissed_at: null, updated_at: 5, last_activity_at: 5, parent_ref: null, ...more,
@@ -236,6 +236,16 @@ test("the list finds a name by what it is about, and shows the agent of the thre
   expect(listed("nobody", null)).toEqual([]);
 });
 
+test("a whole name is picked before a longer one, and none is picked for work that is not listed", () => {
+  const agents = ["issue-52", "issue-5", "pr-12"].map((name) => ({ name, kind: "agent", about: "On issue-5", project: null }));
+  const picked = (typed: string) => {
+    const rows = matching(agents, typed, null);
+    return rows[firstPick(rows, typed)]?.name;
+  };
+
+  expect(["issue-5", "issue-52", "issue-", "pr-1", "5"].map(picked)).toEqual(["issue-5", "issue-52", "issue-52", undefined, "issue-52"]);
+});
+
 test("a thread's project is that of its issue, or else the one whose board holds it", () => {
   const on = (board: string) => ({ ...thread("one"), board });
 
@@ -247,6 +257,7 @@ test("a thread's project is that of its issue, or else the one whose board holds
 test("a chosen name replaces what is typed and leaves one space before the rest", () => {
   expect(withName("ask @oneir", 10, "issue-12")).toEqual({ text: "ask @issue-12 ", caret: 14 });
   expect(withName("ask @on  about it", 7, "aeon")).toEqual({ text: "ask @aeon about it", caret: 10 });
+  expect(withName("@issue-528 go on", 8, "issue-528")).toEqual({ text: "@issue-528 go on", caret: 11 });
 });
 
 test("a mention of an agent is marked where the drawn Markdown has it, and other names, code, and links are not", () => {
