@@ -12,6 +12,7 @@ use egregore_contracts::{
 use egregore_harness_core::HarnessKind;
 
 use crate::mailbox::Mailbox;
+use crate::rpc::{ArchonChange, ArchonChangeKind};
 
 /// The polling state and how often polling was resumed, so a resume while already polling still reads as a change.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,12 +54,39 @@ struct AeonLimit {
     until: u64,
 }
 
+/// Returns the error of an undo after the undo time.
+#[must_use]
+pub fn too_late_to_undo() -> Error {
+    Error::Validation("This can no longer be undone.".to_owned())
+}
+
+/// What the operator did to an archon, with what an undo needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchonAct {
+    Wake,
+    Message { item: String },
+    Dismiss { item: String },
+}
+
+impl ArchonAct {
+    const fn kind(&self) -> ArchonChangeKind {
+        match self {
+            Self::Wake => ArchonChangeKind::Wake,
+            Self::Message { .. } => ArchonChangeKind::Message,
+            Self::Dismiss { .. } => ArchonChangeKind::Dismiss,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     polling: PollingMark,
     /// The one change that can be undone.
     polling_undo: Option<PollingUndo>,
     last_polling_undo_id: u64,
+    /// The changes of archons that can be undone, in the order the operator made them.
+    archon_changes: Vec<(ArchonChange, ArchonAct)>,
+    last_archon_change_id: u64,
     /// Whether something asked for a pass that has not started yet.
     pass_requested: bool,
     activity: Vec<ActivityMark>,
@@ -226,8 +254,7 @@ impl InMemorySwarmState {
     /// poisoned.
     pub fn undo_polling(&self, id: u64) -> Result<PollingUndo> {
         let mut inner = self.lock()?;
-        let undo =
-            inner.take_polling_undo(id).ok_or_else(|| Error::Validation("This can no longer be undone.".to_owned()))?;
+        let undo = inner.take_polling_undo(id).ok_or_else(too_late_to_undo)?;
         inner.poll(undo.from);
         drop(inner);
         Ok(undo)
@@ -246,6 +273,66 @@ impl InMemorySwarmState {
         }
         drop(inner);
         Ok(())
+    }
+
+    /// Keeps what the operator did to `agent` so that it can be undone, and returns its id. Returns `None` for a wake
+    /// while another wake of `agent` waits, whose undo time goes on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn add_archon_change(
+        &self,
+        agent: &str,
+        act: ArchonAct,
+        undo_until_ms: u64,
+        undo_ms: u64,
+    ) -> Result<Option<u64>> {
+        let mut inner = self.lock()?;
+        let waits = |(change, held): &(ArchonChange, ArchonAct)| change.agent == agent && *held == ArchonAct::Wake;
+        if act == ArchonAct::Wake && inner.archon_changes.iter().any(waits) {
+            return Ok(None);
+        }
+        inner.last_archon_change_id += 1;
+        let id = inner.last_archon_change_id;
+        let change = ArchonChange { id, kind: act.kind(), agent: agent.to_owned(), undo_until_ms, undo_ms };
+        inner.archon_changes.push((change, act));
+        drop(inner);
+        Ok(Some(id))
+    }
+
+    /// Drops the dismissal of `item`, which can no longer be undone from then on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn drop_archon_dismissal(&self, item: &str) -> Result<()> {
+        let dismisses = |act: &ArchonAct| matches!(act, ArchonAct::Dismiss { item: dismissed } if dismissed == item);
+        self.lock()?.archon_changes.retain(|(_, act)| !dismisses(act));
+        Ok(())
+    }
+
+    /// Returns the changes of archons that can still be undone, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn archon_changes(&self) -> Result<Vec<ArchonChange>> {
+        Ok(self.lock()?.archon_changes.iter().map(|(change, _)| change.clone()).collect())
+    }
+
+    /// Takes the change `id` of an archon, which can no longer be undone from then on. Returns `None` when it was
+    /// already taken.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn take_archon_change(&self, id: u64) -> Result<Option<(ArchonChange, ArchonAct)>> {
+        let mut inner = self.lock()?;
+        let at = inner.archon_changes.iter().position(|(change, _)| change.id == id);
+        let taken = at.map(|at| inner.archon_changes.remove(at));
+        drop(inner);
+        Ok(taken)
     }
 
     /// Returns when the usage limit of the aeon in `terminal` ends, or `None` when it shows none at `now_epoch_secs`.
@@ -522,7 +609,7 @@ pub(crate) mod tests {
     use proptest::prelude::*;
     use proptest::sample::select;
 
-    use super::{InMemorySwarmState, MAX_SESSIONS, PollingMark, ReportedSession};
+    use super::{ArchonAct, InMemorySwarmState, MAX_SESSIONS, PollingMark, ReportedSession};
 
     pub(crate) const POLLING_STATES: [DaemonPollingState; 3] =
         [DaemonPollingState::Polling, DaemonPollingState::Paused, DaemonPollingState::Stopped];
@@ -945,5 +1032,67 @@ pub(crate) mod tests {
         // Assert
         assert_eq!(entries, [Some(50), Some(50)]);
         assert_eq!((forgotten, last_entry()), (None, None));
+    }
+
+    fn dismissal(item: &str) -> ArchonAct {
+        ArchonAct::Dismiss { item: item.to_owned() }
+    }
+
+    #[test]
+    fn an_archon_has_one_wake_that_waits_and_any_number_of_other_changes() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let add = |agent: &str, act| state.add_archon_change(agent, act, 9_000, 5_000).expect("state");
+
+        // Execute
+        let ids = [
+            add("herald", dismissal("item-1")),
+            add("herald", ArchonAct::Wake),
+            add("herald", ArchonAct::Wake),
+            add("scribe", ArchonAct::Wake),
+            add("herald", dismissal("item-2")),
+        ];
+
+        // Assert
+        assert_eq!(ids, [Some(1), Some(2), None, Some(3), Some(4)]);
+        let kept = state.archon_changes().expect("state");
+        assert_eq!(
+            kept.iter().map(|change| (change.id, change.agent.as_str())).collect::<Vec<_>>(),
+            [(1, "herald"), (2, "herald"), (3, "scribe"), (4, "herald")]
+        );
+    }
+
+    #[test]
+    fn a_change_of_an_archon_is_taken_once_and_by_its_own_id() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        for item in ["item-1", "item-2"] {
+            state.add_archon_change("herald", dismissal(item), 9_000, 5_000).expect("state");
+        }
+
+        // Execute
+        let taken =
+            [2, 2, 7].map(|id| state.take_archon_change(id).expect("state").map(|(change, act)| (change.id, act)));
+
+        // Assert
+        assert_eq!(taken, [Some((2, dismissal("item-2"))), None, None]);
+        assert_eq!(state.archon_changes().expect("state").len(), 1);
+    }
+
+    #[test]
+    fn a_dropped_dismissal_leaves_every_other_change() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        let acts = [ArchonAct::Message { item: "item-1".to_owned() }, dismissal("item-1"), dismissal("item-2")];
+        for act in acts {
+            state.add_archon_change("herald", act, 9_000, 5_000).expect("state");
+        }
+
+        // Execute
+        state.drop_archon_dismissal("item-1").expect("state");
+
+        // Assert
+        let kept = state.archon_changes().expect("state");
+        assert_eq!(kept.iter().map(|change| change.id).collect::<Vec<_>>(), [1, 3]);
     }
 }
