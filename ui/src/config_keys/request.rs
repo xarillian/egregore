@@ -118,6 +118,16 @@ impl UnlockRequest {
         typed.chain([self.unlock.clone(), self.skip.clone()]).collect()
     }
 
+    /// Gives the first control the keyboard unless one of them has it.
+    fn hold_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let controls = self.controls(cx);
+        if let Some(first) = controls.first()
+            && !controls.iter().any(|control| control.is_focused(window))
+        {
+            first.focus(window, cx);
+        }
+    }
+
     /// Takes the keyboard back from what got it behind the request, and keeps Tab inside.
     fn keep_keyboard(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let controls = self.controls(cx);
@@ -174,6 +184,8 @@ impl UnlockRequest {
 
 impl Render for UnlockRequest {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // An input method writes to what has the keyboard when the frame is painted.
+        self.hold_keyboard(window, cx);
         let viewport = window.viewport_size();
         let title = words(format!("Unlock {}", self.manager)).text_size(z(30.0)).font_weight(FontWeight::BOLD);
         let ask = if self.typed.is_some() { FIELD_LABEL } else { APPROVAL };

@@ -109,7 +109,7 @@ impl IssueTracker for LinearAdapter {
         // Linear keeps each verdict as a comment of its own.
         let raw = self.fetch_raw_issue(Self::require_identifier(id)?)?;
         let mut newest: Option<TriageFeedback> = None;
-        for comment in raw.comments.nodes {
+        for comment in raw.comments.nodes.into_iter().filter(RawLinearComment::is_own) {
             let Some(verdict) = crate::feedback::read_verdict(&comment.body) else {
                 continue;
             };

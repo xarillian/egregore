@@ -280,7 +280,7 @@ impl LinearAdapter {
                 state { name }
                 assignee { id }
                 labels { nodes { name } }
-                comments { nodes { body createdAt user { name app } } }
+                comments { nodes { body createdAt user { name app isMe } } }
                 inverseRelations { nodes { type issue { identifier state { type } } } }
                 team { id key states { nodes { id name type } } }
               }
