@@ -12,40 +12,57 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  diff:
-    name: Diff (${{ matrix.workspace }} ${{ matrix.shard }})
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { workspace: egregore, shard: 0, shards: 1 }
-          - { workspace: ui, shard: 0, shards: 4 }
-          - { workspace: ui, shard: 1, shards: 4 }
-          - { workspace: ui, shard: 2, shards: 4 }
-          - { workspace: ui, shard: 3, shards: 4 }
+    timeout-minutes: 10
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      workspaces: ${{ steps.plan.outputs.workspaces }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Cache Rust build
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: List the shards that the diff needs
+        id: plan
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: cargo xtask mutants-plan --base "origin/$BASE_REF"
+
+  diff:
+    name: Diff (${{ matrix.workspace }} ${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Restore the dependencies that the tests of this workspace built
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: |
-            .
-            ui
-          key: ${{ matrix.workspace }}
-          # cargo-mutants builds in temporary copies, which reuse compiled crates only through sccache.
-          cache-targets: false
-          cache-directories: ~/.cache/sccache
+          workspaces: ${{ matrix.workspace == 'ui' && 'ui' || '.' }}
+          shared-key: ${{ matrix.workspace }}-tests
+          save-if: false
 
       - name: Install mutation tools
         uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
-          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151,sccache@0.19.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
 
       - name: Install Cap'n Proto and bubblewrap
         run: |
@@ -62,14 +79,8 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           WORKSPACE: ${{ matrix.workspace }}
           SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
-          RUSTC_WRAPPER: sccache
-          SCCACHE_CACHE_SIZE: 2G
         # rust-cache turns incremental compilation off, and then every mutant recompiles its whole crate.
         run: env -u CARGO_INCREMENTAL cargo xtask mutants --base "origin/$BASE_REF" --workspace "$WORKSPACE" --shard "$SHARD"
-
-      - name: Show how much sccache reused
-        if: always()
-        run: sccache --show-stats
 
       - name: Upload mutation results
         if: always()
@@ -83,13 +94,13 @@ jobs:
 
   score:
     name: Score (${{ matrix.workspace }})
-    needs: diff
+    needs: [plan, diff]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        workspace: [egregore, ui]
+        workspace: ${{ fromJSON(needs.plan.outputs.workspaces) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
