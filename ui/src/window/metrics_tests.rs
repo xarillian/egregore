@@ -227,6 +227,8 @@ fn metrics_filters(cx: &mut gpui::TestAppContext) {
     let from = page.asked(0, 10).len();
     page.press("metrics-project");
     page.press("metrics-project-option-1");
+    // The page drops the queries that it has not asked yet when a filter changes again.
+    page.asked(from, 5);
     page.press("range-7");
     let asked = page.asked(from, 10);
 
