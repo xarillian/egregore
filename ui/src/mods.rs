@@ -185,6 +185,11 @@ pub(crate) fn available_name(parent: &Path, base: &str, suffix: &str, reserved: 
         .unwrap()
 }
 
+/// Returns whether egregore installs the mod `name`, rather than the person.
+fn is_installed_by_egregore(name: &str) -> bool {
+    DEFAULT_MODS.iter().any(|(path, _)| path.split('/').next() == Some(name))
+}
+
 fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8])]) -> std::io::Result<()> {
     let text = std::fs::read_to_string(installed_path).unwrap_or_default();
     let mut installed: Installed = serde_json::from_str(&text).unwrap_or_default();
@@ -548,10 +553,14 @@ fn parse_page(source: &std::io::Result<String>, has_view: bool) -> Result<Option
     Ok(Some(page))
 }
 
-/// Returns each mod's page: by order, then name, then mod.
+/// Returns each mod's page: by order, then name, then mod. A page that the person made replaces the ones of the same
+/// name that egregore installs.
 pub fn pages(found: &BTreeMap<String, Found>) -> Vec<(&str, &Page)> {
     let mut pages: Vec<(&str, &Page)> =
         found.iter().filter_map(|(id, found)| Some((id.as_str(), found.page.as_ref()?))).collect();
+    let own: BTreeSet<&str> =
+        pages.iter().filter(|(id, _)| !is_installed_by_egregore(id)).map(|(_, page)| page.name.as_str()).collect();
+    pages.retain(|(id, page)| !is_installed_by_egregore(id) || !own.contains(page.name.as_str()));
     pages.sort_by(|(a_mod, a), (b_mod, b)| {
         a.order.total_cmp(&b.order).then_with(|| (&a.name, a_mod).cmp(&(&b.name, b_mod)))
     });
@@ -648,6 +657,8 @@ pub enum Request {
         folder: PathBuf,
         files: crate::configs::Files,
     },
+    /// Every place that holds settings, after a change to one of their files.
+    PlacesChanged(egregore_config::subscription::CurrentPlaces),
     /// What a read of the daemon found, when it differs from the one before.
     #[cfg(unix)]
     DaemonRead(daemon::Update),
@@ -956,6 +967,13 @@ pub fn config_changed() {
     REVISIONS.with_borrow_mut(|r| *r.entry("resolvedConfig").or_default() += 1);
 }
 
+/// The revision key of `configPlaces()`.
+const PLACES: &str = "configPlaces";
+
+pub fn places_changed() {
+    REVISIONS.with_borrow_mut(|r| *r.entry(PLACES).or_default() += 1);
+}
+
 /// Keeps what a read of the daemon found, which differs from the read before.
 #[cfg(unix)]
 pub(crate) fn store_daemon_read(update: daemon::Update) {
@@ -1153,6 +1171,42 @@ fn resolved_config(reads: &RefCell<LiveReads>, space: &str) -> HostValue {
     })
 }
 
+fn config_places(reads: &RefCell<LiveReads>) -> HostValue {
+    // A check reads none of the person's files.
+    if checking() {
+        return to_host(&crate::configs::no_places());
+    }
+    REVISIONS.with_borrow(|r| reads.borrow_mut().record(PLACES, r));
+    to_host(&crate::configs::places())
+}
+
+/// Returns how many times the config places changed. A mod compares it before it takes all of them.
+fn config_revision(reads: &RefCell<LiveReads>) -> HostValue {
+    let revision = REVISIONS.with_borrow(|r| {
+        reads.borrow_mut().record(PLACES, r);
+        r.get(PLACES).copied().unwrap_or_default()
+    });
+    to_host(&json!(revision))
+}
+
+/// Stops reading the config places once no loaded copy asks for them.
+fn stop_unread_places() {
+    let is_read = LIVE_READS.with_borrow(|copies| {
+        copies.values().filter_map(Weak::upgrade).any(|reads| reads.borrow().seen.contains_key(PLACES))
+    });
+    if !is_read {
+        crate::configs::stop_places();
+    }
+}
+
+/// Resolves to what a thread answers, or rejects with its reason.
+fn answered(answer: async_channel::Receiver<Result<Value, String>>) -> Performed {
+    Box::pin(async move {
+        let done = answer.recv().await.map_err(|_| HostError::new("The config was not read."))?;
+        done.map(|value| to_host(&value)).map_err(HostError::new)
+    })
+}
+
 /// Returns what a daemon function gives a copy in a space on `machine`, or outside every space.
 fn read_daemon(reads: &RefCell<LiveReads>, machine: Option<&str>, key: daemon::Key) -> HostValue {
     match machine {
@@ -1220,6 +1274,7 @@ fn want_what_copies_read() {
 pub(crate) fn forget_copy(copy: u64) {
     FLOAT_CLEARANCES.with_borrow_mut(|clearances| clearances.remove(&copy));
     if LIVE_READS.with_borrow_mut(|copies| copies.remove(&copy)).is_some() {
+        stop_unread_places();
         want_what_copies_read();
     }
 }
@@ -1817,6 +1872,23 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         .function("resolvedConfig", {
             let reads = reads.clone();
             move |a| Ok(resolved_config(&reads, a.string(0)?))
+        })
+        .function("configPlaces", {
+            let reads = reads.clone();
+            move |_| Ok(config_places(&reads))
+        })
+        .function("configRevision", {
+            let reads = reads.clone();
+            move |_| Ok(config_revision(&reads))
+        })
+        .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
+        .async_function("projectAt", |a| Ok(answered(crate::configs::project_at(a.string(0)?.into()))))
+        .async_function("previewConfig", |a| Ok(answered(crate::configs::preview(from_host(a.value(0)?)))))
+        .async_function("saveConfig", |a| {
+            if checking() {
+                return Err(HostError::new("A check changes no config."));
+            }
+            Ok(answered(crate::configs::save(from_host(a.value(0)?), from_host(a.value(1)?))))
         })
         .function("pages", reader(reads.clone(), "pages", |s| &s.pages))
         .function("setPageCount", move |a| {
@@ -2614,6 +2686,33 @@ mod tests {
     }
 
     #[test]
+    fn the_config_places_are_held_until_the_last_copy_that_reads_them_goes() {
+        std::thread::spawn(|| {
+            // Setup
+            let copies = [PLACES, PLACES, "panes"].map(|key| {
+                let reads = Rc::new(RefCell::new(LiveReads::default()));
+                reads.borrow_mut().record(key, &HashMap::new());
+                reads
+            });
+            LIVE_READS.with_borrow_mut(|live| {
+                live.extend((1..).zip(copies.iter().map(Rc::downgrade)));
+            });
+            crate::configs::tests::hold_a_place();
+
+            // Execute
+            let held = [1, 2].map(|copy| {
+                forget_copy(copy);
+                crate::configs::tests::holds_places()
+            });
+
+            // Assert
+            assert_eq!(held, [true, false]);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn a_copied_layout_takes_its_clicks_along_or_starts_without_any() {
         // Setup
         let home = crate::test_tmp().join(format!("egregore-ui-layout-state-{}", std::process::id()));
@@ -3306,6 +3405,24 @@ mod tests {
         std::fs::remove_dir_all(root.join("inbox")).unwrap();
         let left = scan_dir(&root, "", &found);
         assert_eq!(pages(&left).iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["metrics"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_page_of_the_person_replaces_the_shipped_page_of_the_same_name_everywhere() {
+        let root = std::env::temp_dir().join(format!("egregore-ui-own-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (id, name) in [("config", "Config"), ("my-config", "Config"), ("inbox", "Inbox")] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join("main.js"), "export default class {}").unwrap();
+            let manifest = format!(r#"{{"page":{{"name":"{name}","icon":"mods/{id}/{id}.svg"}}}}"#);
+            std::fs::write(root.join(id).join("mod.json"), manifest).unwrap();
+        }
+
+        let found = scan_dir(&root, "", &BTreeMap::new());
+        let shown: Vec<_> = pages(&found).iter().map(|(id, _)| *id).collect();
+
+        assert_eq!(shown, ["my-config", "inbox"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

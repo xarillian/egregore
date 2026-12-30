@@ -996,11 +996,7 @@ fn git_repository(fixture: &Fixture, files: &[&str]) {
     for file in files {
         fixture.write(&format!("repo/{file}"), "");
     }
-    let mut git = std::process::Command::new("git");
-    for var in super::code_intelligence::GIT_LOCATION_VARS {
-        git.env_remove(var);
-    }
-    let status = git.arg("-C").arg(fixture.repo()).args(["init", "-q"]).status().expect("git runs");
+    let status = egregore_contracts::git::git_in(&fixture.repo()).args(["init", "-q"]).status().expect("git runs");
     assert!(status.success());
 }
 

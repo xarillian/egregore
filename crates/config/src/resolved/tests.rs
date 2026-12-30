@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{ResolvedConfig, main_checkout};
+use super::{ResolvedConfig, main_checkout, repository_at};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("egregore-resolved-{name}-{}", std::process::id()));
@@ -152,4 +152,35 @@ fn a_worktree_of_a_bare_repository_is_its_own_main_checkout() {
 
     // Assert
     assert_eq!(root, Some(dir.join("wt")));
+}
+
+#[test]
+fn a_folder_of_a_worktree_names_the_main_checkout_and_the_whole_path_of_its_remote() {
+    // Setup
+    let dir = scratch("repository");
+    repository(&dir.join("app"));
+    git(&dir.join("app"), &["remote", "add", "origin", "git@gitlab.com:group/sub/app.git"]);
+    git(&dir.join("app"), &["worktree", "add", "--quiet", "../elsewhere"]);
+    fs::create_dir_all(dir.join("elsewhere/src")).expect("folder in the worktree");
+
+    // Execute
+    let (root, repo) = repository_at(&dir.join("elsewhere/src")).expect("a repository");
+
+    // Assert
+    assert_eq!((root, repo.to_string()), (dir.join("app"), "group/sub/app".to_owned()));
+}
+
+#[test]
+fn a_folder_without_a_repository_or_a_remote_names_no_project() {
+    // Setup
+    let dir = scratch("no-repository");
+    repository(&dir.join("app"));
+    fs::create_dir_all(dir.join("plain")).expect("plain folder");
+
+    // Execute
+    let reasons = ["plain", "app"].map(|folder| repository_at(&dir.join(folder)).expect_err("no project").to_string());
+
+    // Assert
+    assert!(reasons[0].contains("is not in a git repository"), "{}", reasons[0]);
+    assert!(reasons[1].contains("has no remote named origin"), "{}", reasons[1]);
 }
