@@ -21,9 +21,11 @@ use serde::de::DeserializeOwned;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::PickupFilter;
-use egregore_factory_rules::ports::{IssueId, RepoId};
+use egregore_factory_rules::ports::{IssueId, RepoId, TrackedIssue};
 
-use crate::http::TransportResult as _;
+use crate::http::{TransportResult as _, encode_path_segment};
+use crate::updated_issue::UpdatedIssue;
+use egregore_contracts::time::rfc3339_utc;
 
 pub use staged::StagedForgejoTracker;
 
@@ -273,6 +275,16 @@ impl ForgejoAdapter {
             path.push_str(raw);
         }
         Ok(self.rest_pages::<ForgejoIssue>(&path)?.into_iter().filter(|issue| issue.pull_request.is_none()).collect())
+    }
+
+    /// Lists the issues updated at or after `since` (Unix epoch seconds), or every issue when it is `None`.
+    fn issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        let since = since.map(rfc3339_utc).transpose()?;
+        let updated = since.map_or_else(String::new, |since| format!("&since={}", encode_path_segment(&since)));
+        let path = format!("{}/issues?state=all&type=issues{updated}", self.encoded_repo());
+        let listed: Vec<UpdatedIssue> = self.rest_pages(&path)?;
+        let issues = listed.into_iter().filter(|issue| !issue.is_pull_request());
+        issues.map(|issue| issue.tracked(IssueId::Forgejo)).collect()
     }
 
     fn closed_issues(&self) -> Result<Vec<ForgejoIssue>> {

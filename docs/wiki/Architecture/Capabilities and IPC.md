@@ -15,7 +15,7 @@ Stateful subsystems do not import each other's implementation crates. Instead, t
 | `common.capnp` | Shared identifiers (`BoardId`, `ThreadId`, `MessageId`), `Seq`, `Cursor`, and `StreamAck` |
 | `divining.capnp` | `DiviningService`, `BoardPoster`, `BoardReader`, `QuestionDesk`, `ThreadSubscription`, `ThreadEventSink`, and `FeedViewer` |
 | `swarm.capnp` | `SwarmService`, `SwarmObserver`, `LogStream`, `LogSink`, `DaemonControl`, `SwarmControl`, `MailboxIngress`, and `ArchonControl` |
-| `factory.capnp` | `FactoryService`, `GraphViewer`, `WorkViewer`, `UsageViewer`, `IssueDesk`, `UsageDesk`, `TranscriptDesk`, `SnagDesk`, and `WorktreeDesk` |
+| `factory.capnp` | `FactoryService`, `GraphViewer`, `WorkViewer`, `UsageViewer`, `MetricsViewer`, `IssueDesk`, `UsageDesk`, `TranscriptDesk`, `SnagDesk`, and `WorktreeDesk` |
 | `keys.capnp` | `KeyDesk` |
 | `ipc.capnp` | Shared transport framing definitions |
 
@@ -34,7 +34,7 @@ Each caller receives only the capability its role requires. Operations outside t
 | `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events |
 | `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
 | `interface` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
-| The window (`egregore-ui`) | `DaemonControl` (the polling state and its undo) and `SwarmObserver` (the counts of stopping agents) on `swarm.sock`, `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text, held answers, reactions to work, and engagement) on `divining.sock`, `GraphViewer`, `WorkViewer`, and `UsageViewer` on `factory.sock`, and `KeyDesk` on `keys.sock` | Reading a key's value, which no answer of `KeyDesk` holds. It writes to the board only through `FeedViewer.hold`, `undo`, `sendAgain`, `removeReaction`, `removeReminder`, `reactToWork`, `undoWorkReaction`, `removeWorkReaction`, and `recordEngagement`, changes the polling state only through `DaemonControl.changePolling` and `undoPolling`, and changes keys only through `KeyDesk`. The sockets are the operator's, so nothing attenuates them |
+| The window (`egregore-ui`) | `DaemonControl` (the polling state and its undo) and `SwarmObserver` (the counts of stopping agents) on `swarm.sock`, `BoardReader` (the ranked feed and threads) and `FeedViewer` (spec text, held answers, reactions to work, and engagement) on `divining.sock`, `GraphViewer`, `WorkViewer`, `UsageViewer`, and `MetricsViewer` (one `select` on the [[Published tables]]) on `factory.sock`, and `KeyDesk` on `keys.sock` | Reading a key's value, which no answer of `KeyDesk` holds. It writes to the board only through `FeedViewer.hold`, `undo`, `sendAgain`, `removeReaction`, `removeReminder`, `reactToWork`, `undoWorkReaction`, `removeWorkReaction`, and `recordEngagement`, changes the polling state only through `DaemonControl.changePolling` and `undoPolling`, and changes keys only through `KeyDesk`. The sockets are the operator's, so nothing attenuates them |
 | `egregore` CLI | Requests attenuated capabilities over UDS for the active subcommand | Holding an ambient super-capability inside agent subprocesses |
 
 ## Transport and threading
@@ -44,7 +44,7 @@ Each caller receives only the capability its role requires. Operations outside t
 - `divining.sock` (`DiviningService`, pinning unpinned caller writes to `(operator_name(), AuthorRole::Operator)`)
 - `swarm.sock` (`SwarmService`)
 - `agents/aeon/swarm.sock` and per-agent `agents/<name>/swarm.sock` (attenuated `SwarmService` sockets enforcing `SwarmGrants`)
-- `factory.sock` (`FactoryService`, which hands out `GraphViewer`, `WorkViewer`, and `UsageViewer`)
+- `factory.sock` (`FactoryService`, which hands out `GraphViewer`, `WorkViewer`, `UsageViewer`, and `MetricsViewer`)
 
 `keys.sock` (`KeyDesk`) is served by a thread of its own, `egregore-keys` (`crates/egregore/src/key_desk/server.rs`). The daemon opens it before it reads its secrets, because the window answers for the operator during that step (see [[Secrets#Unlocking in the window]]). It is a socket of its own because a password passes through it: servitors' sandboxes mount `broker.sock`, and the aeon's `swarm.sock` hands out every `SwarmService` capability.
 

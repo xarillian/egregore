@@ -14,7 +14,7 @@ use egregore_divining_domain::{
     WorkReactionKind,
 };
 use egregore_divining_rank::{RankedThread, rank};
-use egregore_divining_store::{Application, BoardWrite, DiviningStore, UndoPeriod};
+use egregore_divining_store::{Application, BoardWrite, DiviningStore, GivenAnswer, SpecVerdictGiven, UndoPeriod};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 
 use crate::held::now_ms;
@@ -94,6 +94,24 @@ impl StoreHandle {
     /// Returns [`Error::Database`] on SQLite failure.
     pub async fn questions_about(&self, repo: String, issue: String) -> Result<Vec<Question>> {
         self.run(move |store| store.questions_about(&repo, &issue)).await
+    }
+
+    /// Returns every spec revision that has a verdict.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn spec_verdicts(&self) -> Result<Vec<SpecVerdictGiven>> {
+        self.run(DiviningStore::spec_verdicts).await
+    }
+
+    /// Returns every verdict on an attachment, and every answer to a question that no thread put before the operator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn given_answers(&self) -> Result<Vec<GivenAnswer>> {
+        self.run(DiviningStore::given_answers).await
     }
 
     /// Subscribes to live [`ThreadEvent`] notifications before replaying missed rows.

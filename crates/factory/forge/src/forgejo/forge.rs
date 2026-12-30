@@ -19,6 +19,7 @@ use egregore_factory_rules::triage::lints::LINTS;
 use egregore_factory_rules::triage::review_rules::REVIEW_TRIAGE;
 
 use crate::http::TransportResult as _;
+use crate::http::opened_at;
 
 const CI_WORKFLOW: &str = "CI";
 const AUTO_MERGE_UNSUPPORTED: &str = "Forgejo exposes no auto-merge field, so it cannot be disabled";
@@ -270,6 +271,7 @@ impl CodeForge for ForgejoAdapter {
                     Approval::None
                 },
                 title: pull.title,
+                opened_at: opened_at(pull.number, pull.created_at.as_deref())?,
                 head_sha,
                 head_ref,
                 base_ref: pull.base.branch,

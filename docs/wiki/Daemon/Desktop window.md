@@ -107,7 +107,7 @@ A space made in a project's folder has the kind `egregore-project`, which mods r
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, eleven functions that read egregore's daemon, ten that change the board, `recordEngagement`, and `setDaemon`, which plays, pauses, or stops the daemon. These eleven read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, eleven functions that read egregore's daemon, ten that change the board, `recordEngagement`, `queryMetrics`, and `setDaemon`, which plays, pauses, or stops the daemon. These eleven read the daemon:
 
 | Function | Value |
 |---|---|
@@ -130,6 +130,8 @@ A copy of a mod in a pane reads for its space, so in a space on another machine 
 `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `reactToWork`, `removeWorkReaction`, `undo`, and `sendAgain` change the board as the operator. The daemon holds what `reply`, `answer`, `react`, and `remind` send, so that the operator can undo it. See [[divining#Held answers]]. `reactToWork` pins or dismisses an item of `workForOperator()`. See [[divining#Reactions to work]]. Each returns a promise that rejects with the reason, such as when no daemon runs, in a space on another machine, or in `egregore-ui check`.
 
 `setDaemon(state)` rejects for the same reasons. Pause and Stop apply at once, and Play waits for the undo time. `undo` takes each of them back. See [[run#Play, Pause, and Stop from the window]].
+
+`queryMetrics(sql, { since, project })` runs one `select` on the [[Published tables]] and resolves once with `columns`, `rows`, and `cut_short`. It rejects for the same reasons, when the daemon refuses the SQL, and after 5 seconds. It draws no mod again.
 
 The shipped `undo` mod draws a bar for each reply, answer, reminder, or dismissal, that of a pull request or an issue included, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
 
