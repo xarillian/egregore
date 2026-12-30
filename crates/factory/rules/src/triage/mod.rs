@@ -20,4 +20,7 @@ pub enum IssueTriageOutcome {
         /// What the rules found, or none when an earlier triage already asked.
         reasons: Vec<String>,
     },
+    /// Triage judged nothing and left the issue as it was, because the tracker reports it outside the triage stage, as
+    /// this describes (such as "is closed").
+    OutsideTriageStage(String),
 }

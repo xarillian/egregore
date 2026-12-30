@@ -419,7 +419,7 @@ impl IssueTracker for Tracker {
             readiness_state: match issue.stage {
                 Stage::Triage => IssueReadinessState::ReadyForTriage,
                 Stage::UnderSpecified | Stage::Ready | Stage::InProgress | Stage::InReview | Stage::Closed => {
-                    IssueReadinessState::Other(format!("is at {}", issue.stage.as_str()))
+                    IssueReadinessState::OutsideTriageStage(format!("is at {}", issue.stage.as_str()))
                 }
             },
             labels: issue.labels.clone(),
@@ -1239,6 +1239,8 @@ pub(crate) struct Runtime {
     cooldowns: Mutex<Vec<u64>>,
     /// The cooldowns already running when a pass starts.
     cooling: Mutex<Vec<Cooldown>>,
+    /// When the operator ended every cooldown, in a moment that a pass can have read the ledger before.
+    cooldowns_ended_at: Mutex<Option<u64>>,
     /// What each coming read of the memory limit answers. The last one stays.
     memory_limit: Mutex<VecDeque<Option<u64>>>,
     down: Mutex<Option<String>>,
@@ -1258,6 +1260,11 @@ impl Runtime {
     /// Cools `harness` down until `until`.
     pub(crate) fn cool(&self, harness: &str, until: u64) {
         lock(&self.cooling).push(Cooldown { harness: harness.to_owned(), model: None, until });
+    }
+
+    /// Refuses the cooldowns of limits that showed at or before `at`.
+    pub(crate) fn end_cooldowns_at(&self, at: u64) {
+        *lock(&self.cooldowns_ended_at) = Some(at);
     }
 
     /// Answers the coming reads of the memory limit with `readings`, and every read after them with the last one.
@@ -1302,7 +1309,17 @@ impl SwarmRuntimeState for Runtime {
     fn cooldowns(&self, _: u64) -> Result<Vec<Cooldown>> {
         Ok(lock(&self.cooling).clone())
     }
-    fn set_aeon_limit(&self, _: &str, _: u64) -> Result<()> {
+    fn end_cooldowns(&self, _: &str, _: u64) -> Result<Vec<Cooldown>> {
+        unused()
+    }
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, limited_at: u64) -> Result<bool> {
+        if lock(&self.cooldowns_ended_at).is_some_and(|ended_at| limited_at <= ended_at) {
+            return Ok(false);
+        }
+        self.set_harness_cooldown(&cooldown.harness, cooldown.until)?;
+        Ok(true)
+    }
+    fn set_aeon_limit(&self, _: &str, _: Option<&str>, _: u64) -> Result<()> {
         unused()
     }
     fn launch_stop(&self, _: u64) -> Result<Option<u64>> {

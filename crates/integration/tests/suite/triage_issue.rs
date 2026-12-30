@@ -2,20 +2,22 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use crate::support::{
-    self, ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, github_status_moves,
-    github_status_reply, write_standard_classifiers,
+    self, ClassifierSet, MockServer, RecordedRequest, TempRepo, TestResult, create_executable_script,
+    github_status_moves, github_status_reply, write_standard_classifiers,
 };
 use egregore_factory_classify::harness_vote::HarnessClassifierAdapter;
 use egregore_factory_classify::jev::JevAdapter;
+use egregore_factory_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
-use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::{LinearStates, ProjectConfig};
-use egregore_factory_rules::error::Error;
-use egregore_factory_rules::ports::{IssueId, RepoId};
+use egregore_factory_ledger::{SqliteLedger, SqliteStageStore};
+use egregore_factory_rules::config::{LinearStates, ProjectConfig, TrackerKind};
+use egregore_factory_rules::daemon::Stage;
+use egregore_factory_rules::ports::{IssueId, IssueTracker, RepoId, StageStore as _};
 use egregore_factory_workflows::triage::issue::{IssueTriageOutcome, TriagedProject, run_issue_triage};
 use egregore_factory_workflows::triage::operator_questions::TriageStores;
+use rusqlite::Connection;
 
 fn github_issue_graphql(
     number: u64,
@@ -317,7 +319,9 @@ fi\n",
             assert!(reasons[0].contains("Harness put 0.67"));
             assert!(reasons[0].contains("unbounded"));
         }
-        outcome @ (IssueTriageOutcome::Ready | IssueTriageOutcome::Asked { .. }) => {
+        outcome @ (IssueTriageOutcome::Ready
+        | IssueTriageOutcome::Asked { .. }
+        | IssueTriageOutcome::OutsideTriageStage(_)) => {
             panic!("expected 2/3 votes (0.67) to fall below 0.80 floor, not {outcome:?}")
         }
     }
@@ -576,81 +580,145 @@ fn classifier_handed_to_triage_runs_with_its_own_model_even_when_the_manifest_sa
     assert_eq!(sent["model"], "jev-2.0.0");
 }
 
-#[test]
-fn linear_issue_outside_the_triage_stage_is_refused_with_a_comment_and_no_state_move() {
-    let repo = TempRepo::new("linear-outside-triage").expect("temp repo");
+/// Triages `issue_id` with fixed rules in a project whose tracker is `kind`. Returns the outcome and how many verdicts
+/// the ledger recorded.
+fn triage_on(
+    kind: TrackerKind,
+    tracker: &dyn IssueTracker,
+    issue_id: &IssueId,
+) -> TestResult<(IssueTriageOutcome, i64)> {
+    let kind_name = kind.as_str();
+    let repo = TempRepo::new(&format!("outside-triage-{kind_name}"))?;
+    let required = match kind {
+        TrackerKind::GitHub | TrackerKind::GitLab => "",
+        TrackerKind::Linear => "team_key = \"CHR\"\n",
+        TrackerKind::Forgejo => "host = \"http://forge.example\"\n",
+    };
     repo.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"CHR\"\n",
-    )
-    .expect("config");
+        &format!("default_branch = \"main\"\n\n[tracker]\nkind = \"{kind_name}\"\n{required}"),
+    )?;
+    let database = repo.path.join("egregore.db");
+    let ledger = SqliteLedger::open(&database)?;
+    let outcome = run_issue_triage(
+        tracker,
+        None,
+        &RepoId::parse("acme/app")?,
+        issue_id,
+        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path)?, path: &repo.path },
+        Some(TriageStores { ledger: &ledger, board: support::spec_store::empty_specs(), now_epoch_secs: 1_000 }),
+    )?;
+    let verdicts =
+        Connection::open(&database)?.query_row("SELECT COUNT(*) FROM triage_verdicts", [], |row| row.get(0))?;
+    Ok((outcome, verdicts))
+}
+
+/// A body that the fixed rules fail, so an issue that triage judges is sent back.
+const UNSETTLED_BODY: &str = "# Description\n\nAdd the flag.\n\n## Open\n\n- Which name?";
+
+#[test]
+fn a_github_issue_in_progress_is_not_judged_and_nothing_is_written() {
+    // Setup
     let server = MockServer::start(|req| {
-        if req.body.contains("commentCreate") {
-            return (200, serde_json::json!({ "data": { "commentCreate": { "success": true } } }).to_string());
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
         }
-        (200, linear_issue_graphql("CHR-197", "Ready Linear task", "## Description\n\nBounded work.", "Todo"))
+        let todo = github_issue_graphql(5, "Add the flag", UNSETTLED_BODY, &[], "Feature", &serde_json::json!([]));
+        (200, todo.replace(r#"{"name":"Todo"}"#, r#"{"name":"In progress"}"#))
     })
-    .expect("linear mock");
-    let tracker = LinearAdapter::with_graphql_url(
-        LinearAuth::ApiKey("lin_api_key".to_owned()),
-        &server.base_url,
-        LinearStates::default(),
-    );
+    .expect("github mock");
+    let graphql = format!("{}/graphql", server.base_url);
+    let tracker = GitHubAdapter::with_urls(RepoId::parse("acme/app").expect("repo"), &server.base_url, graphql, "tok");
 
-    let refused = run_issue_triage(
-        &tracker,
-        None,
-        &RepoId::parse("acme/app").expect("repo"),
-        &IssueId::Linear("CHR-197".to_owned()),
-        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
-        None,
-    );
+    // Execute
+    let triaged = triage_on(TrackerKind::GitHub, &tracker, &IssueId::GitHub(5)).expect("triage runs");
 
-    let Err(Error::Validation(message)) = refused else { panic!("expected a refusal, got {refused:?}") };
-    assert!(message.contains("is in Todo, not Queued"), "{message}");
-    let requests = server.requests();
-    let comments: Vec<_> = requests.iter().filter(|r| r.body.contains("commentCreate")).collect();
-    assert_eq!(comments.len(), 1, "{requests:?}");
-    assert!(comments[0].body.contains("is in Todo, not Queued"), "{:?}", comments[0]);
-    assert!(requests.iter().all(|r| !r.body.contains("issueUpdate")), "{requests:?}");
+    // Assert
+    let description = "has status `In progress`, not `Todo`".to_owned();
+    assert_eq!(triaged, (IssueTriageOutcome::OutsideTriageStage(description), 0));
+    assert_eq!(server.writes(), Vec::<String>::new());
 }
 
 #[test]
-fn gitlab_issue_without_the_triage_label_is_refused_with_a_note_and_no_label_change() {
-    let repo = TempRepo::new("gitlab-outside-triage").expect("temp repo");
-    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[tracker]\nkind = \"gitlab\"\n").expect("config");
-    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/projects/acme%2Fapp/issues/5") => (
+fn a_linear_issue_outside_the_triage_state_is_not_judged_and_nothing_is_written() {
+    // Setup
+    let server =
+        MockServer::start(|_req| (200, linear_issue_graphql("CHR-197", "Ready Linear task", UNSETTLED_BODY, "Todo")))
+            .expect("linear mock");
+    let auth = LinearAuth::ApiKey("lin_api_key".to_owned());
+    let tracker = LinearAdapter::with_graphql_url(auth, &server.base_url, LinearStates::default());
+
+    // Execute
+    let triaged =
+        triage_on(TrackerKind::Linear, &tracker, &IssueId::Linear("CHR-197".to_owned())).expect("triage runs");
+
+    // Assert
+    assert_eq!(triaged, (IssueTriageOutcome::OutsideTriageStage("is in Todo, not Queued".to_owned()), 0));
+    assert_eq!(server.writes(), Vec::<String>::new());
+}
+
+#[test]
+fn a_gitlab_issue_without_the_triage_label_is_not_judged_and_nothing_is_written() {
+    // Setup
+    let server = MockServer::start(|req| match req.path.as_str() {
+        "/projects/acme%2Fapp/issues/5" => (
             200,
             serde_json::json!({
                 "iid": 5,
-                "title": "Add GitLab sync",
-                "description": "# Description\n\nSync labels.",
+                "title": "Add the flag",
+                "description": UNSETTLED_BODY,
                 "labels": ["Enhancement"],
                 "issue_type": "issue",
+                "state": "opened",
                 "created_at": "2026-12-04T00:00:00Z"
             })
             .to_string(),
         ),
-        ("GET", _) => (200, "[]".to_owned()),
-        ("POST", "/projects/acme%2Fapp/issues/5/notes") => (201, "{}".to_owned()),
-        _ => (500, "{}".to_owned()),
+        _ => (200, "[]".to_owned()),
     })
     .expect("gitlab mock");
     let tracker = GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), &server.base_url, "gl-tok");
 
-    let refused = run_issue_triage(
-        &tracker,
-        None,
-        &RepoId::parse("acme/app").expect("repo"),
-        &IssueId::GitLab(5),
-        TriagedProject { config: &ProjectConfig::load_from_repo(&repo.path).expect("manifest"), path: &repo.path },
-        None,
-    );
+    // Execute
+    let triaged = triage_on(TrackerKind::GitLab, &tracker, &IssueId::GitLab(5)).expect("triage runs");
 
-    assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
-    let requests = server.requests();
-    let writes: Vec<_> = requests.iter().filter(|r| r.method != "GET").collect();
-    assert_eq!(writes.len(), 1, "{requests:?}");
-    assert!(writes[0].path.ends_with("/notes") && writes[0].body.contains("does not carry"), "{writes:?}");
+    // Assert
+    let description = "does not carry the `egregore:triage` label".to_owned();
+    assert_eq!(triaged, (IssueTriageOutcome::OutsideTriageStage(description), 0));
+    assert_eq!(server.writes(), Vec::<String>::new());
+}
+
+#[test]
+fn a_forgejo_issue_in_progress_is_not_judged_and_nothing_is_written() {
+    // Setup
+    let server = MockServer::start(|req| match req.path.as_str() {
+        "/api/v1/repos/acme/app/issues/5" => (
+            200,
+            serde_json::json!({
+                "number": 5,
+                "title": "Add the flag",
+                "body": UNSETTLED_BODY,
+                "state": "open",
+                "created_at": "2026-12-04T00:00:00Z"
+            })
+            .to_string(),
+        ),
+        _ => (200, "[]".to_owned()),
+    })
+    .expect("forgejo mock");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let stages = Arc::new(SqliteStageStore::open_in_memory().expect("stage store"));
+    stages.set_stage(&repo, &IssueId::Forgejo(5), Stage::InProgress).expect("record stage");
+    let adapter = ForgejoAdapter::new(repo.clone(), format!("{}/api/v1", server.base_url), "token");
+    let tracker = StagedForgejoTracker::new(adapter, Arc::<SqliteStageStore>::clone(&stages));
+
+    // Execute
+    let triaged = triage_on(TrackerKind::Forgejo, &tracker, &IssueId::Forgejo(5)).expect("triage runs");
+
+    // Assert
+    let description = "is in the `in-progress` stage, not the triage stage".to_owned();
+    assert_eq!(triaged, (IssueTriageOutcome::OutsideTriageStage(description), 0));
+    assert_eq!(server.writes(), Vec::<String>::new());
+    let recorded = stages.stages(&repo, TrackerKind::Forgejo).expect("stages");
+    assert_eq!(recorded.get(&IssueId::Forgejo(5)), Some(&Stage::InProgress));
 }

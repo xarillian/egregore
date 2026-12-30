@@ -21,6 +21,7 @@ pub struct PollingMark {
 #[derive(Debug)]
 struct AeonLimit {
     terminal: String,
+    harness: Option<String>,
     until: u64,
 }
 
@@ -38,6 +39,8 @@ struct Inner {
     harness_cooldowns: BTreeMap<String, u64>,
     /// When each `(harness, model)` leaves cooldown, in epoch seconds.
     model_cooldowns: BTreeMap<(String, String), u64>,
+    /// When a cooldown of each harness last ended early, in epoch seconds.
+    cooldowns_ended_at: BTreeMap<String, u64>,
     /// The limits that each harness last reported.
     allowances: BTreeMap<String, Vec<AllowanceLimit>>,
     aeon_limit: Option<AeonLimit>,
@@ -54,6 +57,35 @@ impl Inner {
         if state == DaemonPollingState::Polling {
             self.polling.resumes += 1;
         }
+    }
+
+    /// Starts `cooldown`. A harness keeps the later end, and a model takes the new one.
+    fn cool_down(&mut self, cooldown: &Cooldown) {
+        let Cooldown { harness, model, until } = cooldown;
+        match model {
+            Some(model) => {
+                self.model_cooldowns.insert((harness.clone(), model.clone()), *until);
+            }
+            None => {
+                let end = self.harness_cooldowns.entry(harness.clone()).or_default();
+                *end = (*until).max(*end);
+            }
+        }
+    }
+
+    /// Returns the cooldowns still running at `now`: whole harnesses first, then models, each in name order.
+    fn running_cooldowns(&self, now: u64) -> impl Iterator<Item = Cooldown> {
+        let harnesses = self.harness_cooldowns.iter().map(|(harness, until)| Cooldown {
+            harness: harness.clone(),
+            model: None,
+            until: *until,
+        });
+        let models = self.model_cooldowns.iter().map(|((harness, model), until)| Cooldown {
+            harness: harness.clone(),
+            model: Some(model.clone()),
+            until: *until,
+        });
+        harnesses.chain(models).filter(move |cooldown| cooldown.until > now)
     }
 
     fn take_polling_undo(&mut self, id: u64) -> Option<PollingUndo> {
@@ -303,9 +335,7 @@ impl SwarmRuntimeState for InMemorySwarmState {
     }
 
     fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64) -> Result<()> {
-        let mut inner = self.lock()?;
-        let end = inner.harness_cooldowns.entry(harness.to_owned()).or_default();
-        *end = until_epoch_secs.max(*end);
+        self.lock()?.cool_down(&Cooldown { harness: harness.to_owned(), model: None, until: until_epoch_secs });
         Ok(())
     }
 
@@ -318,27 +348,45 @@ impl SwarmRuntimeState for InMemorySwarmState {
     }
 
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64) -> Result<()> {
-        self.lock()?.model_cooldowns.insert((harness.to_owned(), model.to_owned()), until_epoch_secs);
+        let model = Some(model.to_owned());
+        self.lock()?.cool_down(&Cooldown { harness: harness.to_owned(), model, until: until_epoch_secs });
         Ok(())
     }
 
     fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>> {
-        let inner = self.lock()?;
-        let harnesses = inner.harness_cooldowns.iter().map(|(harness, until)| Cooldown {
-            harness: harness.clone(),
-            model: None,
-            until: *until,
-        });
-        let models = inner.model_cooldowns.iter().map(|((harness, model), until)| Cooldown {
-            harness: harness.clone(),
-            model: Some(model.clone()),
-            until: *until,
-        });
-        Ok(harnesses.chain(models).filter(|cooldown| cooldown.until > now_epoch_secs).collect())
+        Ok(self.lock()?.running_cooldowns(now_epoch_secs).collect())
     }
 
-    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()> {
-        self.lock()?.aeon_limit = Some(AeonLimit { terminal: terminal.to_owned(), until: until_epoch_secs });
+    fn end_cooldowns(&self, harness: &str, ended_at_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        let mut inner = self.lock()?;
+        let ended: Vec<_> =
+            inner.running_cooldowns(ended_at_epoch_secs).filter(|cooldown| cooldown.harness == harness).collect();
+        if ended.is_empty() {
+            return Ok(ended);
+        }
+        inner.harness_cooldowns.remove(harness);
+        inner.model_cooldowns.retain(|(cooling, _), _| cooling != harness);
+        inner.cooldowns_ended_at.insert(harness.to_owned(), ended_at_epoch_secs);
+        inner.launch_stop = None;
+        inner.aeon_limit.take_if(|limit| limit.harness.as_deref() == Some(harness));
+        drop(inner);
+        Ok(ended)
+    }
+
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, limited_at_epoch_secs: u64) -> Result<bool> {
+        let mut inner = self.lock()?;
+        let ended = inner.cooldowns_ended_at.get(&cooldown.harness).is_some_and(|at| *at >= limited_at_epoch_secs);
+        if !ended {
+            inner.cool_down(cooldown);
+        }
+        drop(inner);
+        Ok(!ended)
+    }
+
+    fn set_aeon_limit(&self, terminal: &str, harness: Option<&str>, until_epoch_secs: u64) -> Result<()> {
+        let limit =
+            AeonLimit { terminal: terminal.to_owned(), harness: harness.map(str::to_owned), until: until_epoch_secs };
+        self.lock()?.aeon_limit = Some(limit);
         Ok(())
     }
 
@@ -497,11 +545,6 @@ pub(crate) mod tests {
         state.set_harness_cooldown("pi", 300).expect("pi");
         state.set_harness_cooldown("claude", 200).expect("claude");
         state.set_model_cooldown("claude", "fable", 250).expect("fable");
-        let cooldown = |harness: &str, model: Option<&str>, until| Cooldown {
-            harness: harness.to_owned(),
-            model: model.map(str::to_owned),
-            until,
-        };
 
         // Execute
         let before = state.cooldowns(199).expect("before");
@@ -570,7 +613,7 @@ pub(crate) mod tests {
     fn the_aeons_limit_holds_for_its_own_terminal_until_it_ends() {
         // Setup
         let state = InMemorySwarmState::new();
-        state.set_aeon_limit("t-aeon", 200).expect("limit");
+        state.set_aeon_limit("t-aeon", Some("claude"), 200).expect("limit");
 
         // Execute
         let limits = [("t-aeon", 199), ("t-aeon", 200), ("t-other", 199)]
@@ -578,6 +621,86 @@ pub(crate) mod tests {
 
         // Assert
         assert_eq!(limits, [Some(200), None, None]);
+    }
+
+    fn cooldown(harness: &str, model: Option<&str>, until: u64) -> Cooldown {
+        Cooldown { harness: harness.to_owned(), model: model.map(str::to_owned), until }
+    }
+
+    #[test]
+    fn ending_a_harnesss_cooldown_also_ends_its_models_the_polling_stop_and_the_limit_of_an_aeon_on_it() {
+        // Setup
+        let aeon_harnesses = [Some("claude"), Some("pi"), None];
+        let states = aeon_harnesses.map(|aeon_harness| {
+            let state = InMemorySwarmState::new();
+            state.set_harness_cooldown("claude", 200).expect("claude");
+            state.set_model_cooldown("claude", "fable", 250).expect("fable");
+            state.set_model_cooldown("claude", "opus", 100).expect("opus");
+            state.set_harness_cooldown("pi", 300).expect("pi");
+            state.set_model_cooldown("pi", "qwen", 350).expect("qwen");
+            state.set_launch_stop(Some(200)).expect("stop");
+            state.set_aeon_limit("t-aeon", aeon_harness, 200).expect("aeon limit");
+            state
+        });
+
+        // Execute
+        let ended = states.each_ref().map(|state| state.end_cooldowns("claude", 100).expect("end"));
+
+        // Assert
+        let claudes = [cooldown("claude", None, 200), cooldown("claude", Some("fable"), 250)];
+        assert_eq!(ended, [claudes.clone(), claudes.clone(), claudes], "opus had cooled down already");
+        for state in &states {
+            assert_eq!(
+                state.cooldowns(0).expect("left"),
+                [cooldown("pi", None, 300), cooldown("pi", Some("qwen"), 350)]
+            );
+            assert_eq!(state.launch_stop(100).expect("stop"), None);
+        }
+        let limits = states.each_ref().map(|state| state.aeon_limit("t-aeon", 100).expect("aeon limit"));
+        assert_eq!(limits, [None, Some(200), Some(200)]);
+    }
+
+    #[test]
+    fn ending_the_cooldown_of_a_harness_that_is_not_cooling_down_changes_nothing() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_harness_cooldown("claude", 100).expect("claude");
+        state.set_harness_cooldown("pi", 300).expect("pi");
+        state.set_launch_stop(Some(200)).expect("stop");
+        state.set_aeon_limit("t-aeon", Some("claude"), 200).expect("aeon limit");
+
+        // Execute
+        let ended = ["claude", "codex"].map(|harness| state.end_cooldowns(harness, 100).expect("end"));
+        let cools_again = state.set_cooldown_unless_ended(&cooldown("claude", None, 400), 50).expect("cool");
+
+        // Assert
+        assert_eq!(ended, [[], []]);
+        assert!(cools_again, "no end was kept");
+        assert_eq!(state.launch_stop(100).expect("stop"), Some(200));
+        assert_eq!(state.aeon_limit("t-aeon", 100).expect("aeon limit"), Some(200));
+    }
+
+    #[test]
+    fn only_a_limit_that_showed_after_the_end_starts_a_cooldown_again() {
+        // Setup
+        let state = InMemorySwarmState::new();
+        state.set_harness_cooldown("claude", 200).expect("claude");
+        state.end_cooldowns("claude", 100).expect("end");
+        let (harness, model) = (cooldown("claude", None, 400), cooldown("claude", Some("fable"), 500));
+        let other = cooldown("pi", None, 300);
+
+        // Execute
+        let old = [99, 100].map(|at| {
+            [&harness, &model].map(|cooldown| state.set_cooldown_unless_ended(cooldown, at).expect("old limit"))
+        });
+        let after_old = state.cooldowns(0).expect("cooldowns");
+        let elsewhere = state.set_cooldown_unless_ended(&other, 99).expect("another harness");
+        let new = [&harness, &model].map(|cooldown| state.set_cooldown_unless_ended(cooldown, 101).expect("new limit"));
+
+        // Assert
+        assert_eq!((old, after_old), ([[false; 2]; 2], Vec::new()));
+        assert_eq!((elsewhere, new), (true, [true; 2]));
+        assert_eq!(state.cooldowns(0).expect("cooldowns"), [harness, other, model]);
     }
 
     #[test]

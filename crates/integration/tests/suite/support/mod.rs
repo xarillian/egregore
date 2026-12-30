@@ -153,6 +153,12 @@ pub(crate) fn written_field(req: &RecordedRequest, pointer: &str) -> Option<Stri
 /// Login of the user a [`MockServer::github`] fake's credentials belong to.
 pub(crate) const GITHUB_LOGIN: &str = "egregore-operator";
 
+/// Reads the body and not the path, since the Linear fake answers GraphQL at its base URL.
+fn is_graphql_query(req: &RecordedRequest) -> bool {
+    let body = serde_json::from_str::<serde_json::Value>(&req.body);
+    body.is_ok_and(|body| body["query"].as_str().is_some_and(|query| !query.contains("mutation")))
+}
+
 pub(crate) struct MockServer {
     pub(crate) base_url: String,
     requests: Arc<Mutex<Vec<RecordedRequest>>>,
@@ -220,6 +226,12 @@ impl MockServer {
             Ok(guard) => guard.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         }
+    }
+
+    /// Lists the requests that change something: anything but a read or a GraphQL query.
+    pub(crate) fn writes(&self) -> Vec<String> {
+        let requests = self.requests().into_iter().filter(|req| req.method != "GET" && !is_graphql_query(req));
+        requests.map(|req| format!("{} {} {}", req.method, req.path, req.body)).collect()
     }
 }
 

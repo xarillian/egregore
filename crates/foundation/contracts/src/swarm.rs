@@ -795,7 +795,8 @@ pub trait SwarmRuntimeState: Sync {
     /// Returns an error if the backing store or RPC fails.
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool>;
 
-    /// Places `harness` into cooldown until `until_epoch_secs`.
+    /// Places `harness` into cooldown until `until_epoch_secs`, for a limit that a launch met just now. For a limit seen
+    /// earlier, use [`Self::set_cooldown_unless_ended`].
     ///
     /// # Errors
     ///
@@ -809,7 +810,8 @@ pub trait SwarmRuntimeState: Sync {
     /// Returns an error if the backing store or RPC fails.
     fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool>;
 
-    /// Places `(harness, model)` into cooldown until `until_epoch_secs`.
+    /// Places `(harness, model)` into cooldown until `until_epoch_secs`, for a limit that a launch met just now. For a
+    /// limit seen earlier, use [`Self::set_cooldown_unless_ended`].
     ///
     /// # Errors
     ///
@@ -823,12 +825,32 @@ pub trait SwarmRuntimeState: Sync {
     /// Returns an error if the backing store or RPC fails.
     fn cooldowns(&self, now_epoch_secs: u64) -> Result<Vec<Cooldown>>;
 
-    /// Records that the aeon in `terminal` rests at its usage limit until `until_epoch_secs`.
+    /// Ends the cooldowns of `harness` and of every model on it, and returns those still running at
+    /// `ended_at_epoch_secs`.
+    ///
+    /// When it ends any, it also clears the recorded polling stop, and the aeon's limit if the aeon runs on `harness`.
     ///
     /// # Errors
     ///
     /// Returns an error if the backing store or RPC fails.
-    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()>;
+    fn end_cooldowns(&self, harness: &str, ended_at_epoch_secs: u64) -> Result<Vec<Cooldown>>;
+
+    /// Starts `cooldown` for a limit that showed at `limited_at_epoch_secs`, and returns whether it did.
+    ///
+    /// It starts nothing when [`Self::end_cooldowns`] ended a cooldown of the harness at or after that time.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, limited_at_epoch_secs: u64) -> Result<bool>;
+
+    /// Records that the aeon in `terminal` rests at its usage limit until `until_epoch_secs`. `harness` is the one it
+    /// runs on, or `None` when that is unknown.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn set_aeon_limit(&self, terminal: &str, harness: Option<&str>, until_epoch_secs: u64) -> Result<()>;
 
     /// Returns when the recorded polling stop ends, or `None` when none is recorded or it has ended by
     /// `now_epoch_secs`.
