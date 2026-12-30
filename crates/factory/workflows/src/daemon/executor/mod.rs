@@ -110,8 +110,8 @@ impl Executor<'_> {
                 continue;
             }
             // The issue's agent has started, and it cannot submit its work until the ledger has the claim.
-            let follows_launch = matches!(intent.effect, Effect::ClaimIssue { .. });
-            if !follows_launch && self.paused()? {
+            let is_claim = matches!(intent.effect, Effect::ClaimIssue { .. });
+            if !is_claim && self.paused()? {
                 return Ok(Round::Paused);
             }
             if reaches_an_agent(&intent.effect) && self.reached_memory_limit(overlay)? {
