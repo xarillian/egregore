@@ -7,8 +7,8 @@ use egregore_contracts::usage::HarnessUsage;
 use egregore_contracts::wire::graph::read_snapshot;
 use egregore_contracts::wire::read_texts;
 use egregore_contracts::wire::usage::read_usage;
-use egregore_contracts::wire::work::{read_issue, read_item};
-use egregore_contracts::work::{WorkIssue, WorkItem};
+use egregore_contracts::wire::work::{read_issue, read_item, read_merged};
+use egregore_contracts::work::{MergedPullRequest, WorkIssue, WorkItem};
 
 /// Lists project keys available from `GraphViewer`.
 ///
@@ -77,6 +77,22 @@ pub async fn rpc_work_item(service: &fc::factory_service::Client, id: &str) -> R
         return Ok(None);
     }
     Ok(Some(read_item(body.get_item()?)?))
+}
+
+/// Returns at most `limit` pull requests that merged, the newest merge first, from `WorkViewer`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure.
+pub async fn rpc_merged_pull_requests(
+    service: &fc::factory_service::Client,
+    limit: u32,
+) -> Result<Vec<MergedPullRequest>> {
+    let viewer = service.work_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.merged_request();
+    req.get().set_limit(limit);
+    let resp = req.send().promise.await?;
+    resp.get()?.get_pull_requests()?.iter().map(read_merged).collect()
 }
 
 /// Returns how much of each harness's allowance is used, from `UsageViewer`.

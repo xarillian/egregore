@@ -62,7 +62,7 @@ A run ends when Herdr says its terminal finished. It ends at the time of the pas
 | `overrides` | Head SHAs where `Review triage` posted `action_required` and the maintainer approved the same SHA without new commits. |
 | `ci_failures` | Failing PR head SHAs, workflow names, timestamps, and repair attempt counts. |
 | `verdict_handovers` | Last `Review triage` verdict handed over to an agent per repository, pull request, and head SHA, and whether it came from the forge or from this ledger. |
-| `snags` | Fingerprinted repair and improvement events and linked issue numbers. A snag fingerprint is a hash of the event, unrelated to work fingerprints. |
+| `snags` | Fingerprinted repair and improvement events, the project each is about, and linked issue numbers. `reporter` names the agent whose socket the snag came through, and is empty for a snag recorded without the daemon. A snag fingerprint is a hash of the event, unrelated to work fingerprints. |
 | `digests` | Timestamp and cursor of sent morning digests. |
 | `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, logged CI repair waits, and comment hand-overs, the failed status posts it logged, and when and why it last failed to judge a pull request's head, until that head gets a verdict, so no effect runs twice across restarts. |
 | `fingerprints` | The [[Fingerprints|fingerprint]] of each issue the daemon launched work for, one row per repository, tracker kind, and issue. |

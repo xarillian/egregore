@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use capnp::capability::Rc;
-use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{MODEL_LABEL, TerminalInfo, WORKTREE_LABEL, divining_capnp as dc, factory_capnp::issue_desk};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
@@ -23,10 +22,8 @@ use egregore_swarm_server::TerminalLister;
 use crate::board_follow::{list_terminals, terminal_of};
 use crate::issue_command::{IssueCheckout, IssueCommand, IssueRequest};
 use crate::live_machine::Live;
-use crate::rpc::{call_if_live, call_if_live_within};
+use crate::rpc::{ANSWER_WITHIN, ask_desk, call_if_live_within, refused_flag};
 
-/// How long a command waits for the daemon, which calls git and the tracker before it answers.
-const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 /// How long the `stop` hook waits to hear whether its servitor was asked to stop.
 const STOP_ASKED_WITHIN: Duration = Duration::from_secs(5);
 
@@ -109,17 +106,17 @@ impl AskedIssue {
 /// What the daemon launched a servitor for, from the labels it set on the servitor's terminal. A servitor has no Herdr,
 /// so it cannot change them.
 #[derive(Debug, PartialEq, Eq)]
-struct Assignment {
-    repo: RepoId,
+pub(crate) struct Assignment {
+    pub(crate) repo: RepoId,
     work: Work,
-    worktree: PathBuf,
+    pub(crate) worktree: PathBuf,
     /// `None` for a terminal without the label.
     model: Option<String>,
 }
 
 impl Assignment {
     /// Finds the assignment of the servitor in terminal `agent`.
-    fn find(agent: &str, terminals: &[TerminalInfo]) -> Result<Self> {
+    pub(crate) fn find(agent: &str, terminals: &[TerminalInfo]) -> Result<Self> {
         let terminal = terminal_of(terminals, agent)?;
         let labelled = LabelledAgent::read(terminal);
         let (Some(LabelledAgent { repo, work, .. }), Some(worktree)) = (labelled, terminal.labels.get(WORKTREE_LABEL))
@@ -254,9 +251,7 @@ pub(crate) fn ask_daemon(
     request: &IssueRequest,
 ) -> Result<String> {
     if ledger.is_some() {
-        return Err(Error::Validation(format!(
-            "--ledger does not work with {BOARD_SOCKET_ENV} set, because the daemon chooses the database"
-        )));
+        return Err(refused_flag("--ledger", "the database"));
     }
     let repo = RepoId::from_remote_url(&origin_url(repo_path)?)?;
     let asked = AskedIssue { repo: repo.to_string(), issue: issue.to_owned() };
@@ -264,28 +259,8 @@ pub(crate) fn ask_daemon(
 }
 
 fn ask_within(limit: Duration, socket: &Path, asked: &AskedIssue, request: &IssueRequest) -> Result<String> {
-    let answered = call_if_live(socket, async |service: dc::divining_service::Client| {
-        match tokio::time::timeout(limit, send(&service, asked, request)).await {
-            Ok(Err(err)) if err.kind == capnp::ErrorKind::Disconnected => Err(unanswered(socket)),
-            Ok(answer) => Ok(answer?),
-            Err(_elapsed) => Err(unanswered(socket)),
-        }
-    })?;
-    answered.ok_or_else(|| {
-        Error::Config(format!(
-            "no daemon answers at {} ({BOARD_SOCKET_ENV}), so nothing was recorded",
-            socket.display()
-        ))
-    })
-}
-
-/// Reports a call the daemon took but did not answer. It may have finished the tracker write by then.
-fn unanswered(socket: &Path) -> Error {
-    Error::Config(format!(
-        "the daemon at {} ({BOARD_SOCKET_ENV}) gave no answer. The command may still have taken effect, so check the \
-         issue before running it again",
-        socket.display()
-    ))
+    let unanswered = "The command may still have taken effect, so check the issue before running it again";
+    ask_desk(socket, limit, unanswered, async |service| send(&service, asked, request).await)
 }
 
 async fn send(

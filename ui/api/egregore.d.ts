@@ -41,6 +41,12 @@ export function pages(): PageInfo[];
  *  A whole number, 0 or more; null clears it. */
 export function setPageCount(count: number | null): null;
 
+/** Tells the window how much of this copy's pane the frameless blocks that float on the window's bottom edge, such as
+ *  the `undo` bar, must keep free, in logical pixels: `right` from the pane's right edge and `bottom` from its bottom
+ *  edge. While the pane is on screen, they are centered over the rest of it. null, or the end of the copy, puts them
+ *  back. A copy outside every pane changes nothing with it. */
+export function setFloatClearance(clearance: { right: number; bottom: number } | null): null;
+
 /** What the last read of the daemon found. `running`: whether the daemon answered. `error`: why the value is not
  *  current, or null. A value that is not current is the last one the daemon gave. Before the first answer
  *  `running` is false and `error` is null. In a space on another machine, `error` says that the daemon can only be
@@ -112,6 +118,10 @@ export interface InboxThread extends ThreadHeader {
   replies: number;
   /** When the operator last opened, answered, or posted on it, or null if never. */
   read_at: number | null;
+  /** Whether the operator pinned it. `react` pins it and `removeReaction` unpins it. */
+  pinned: boolean;
+  /** When the operator last dismissed it, or null. New activity after that time needs the operator again. */
+  dismissed_at: number | null;
 }
 
 /** The open threads of egregore's Inbox, the one that matters most first. Mods re-render when the list changes. */
@@ -177,7 +187,8 @@ export type BoardAnswer = { note?: string } & (
 /** Replies to a thread as the operator, or to one of its messages with `parent`. The daemon holds the reply for the
  *  undo time, `undo_secs` in the machine config, and resolves with its id in `waitingAnswers()`. It rejects with the
  *  reason when the daemon does not take it, such as when no daemon runs, in a space on another machine, or in
- *  `egregore-ui check`. `answer`, `react`, `undo`, and `sendAgain` reject for the same reasons. */
+ *  `egregore-ui check`. `answer`, `react`, `removeReaction`, `undo`, `sendAgain`, and `recordEngagement` reject for the
+ *  same reasons. */
 export function reply(thread: string, body: string, options?: { parent?: string }): Promise<{ id: string }>;
 
 /** Answers an attachment. The daemon holds the answer as it holds a reply, and takes no second one while it waits. */
@@ -185,6 +196,19 @@ export function answer(attachment: string, answer: BoardAnswer): Promise<{ id: s
 
 /** Adds a reaction, which the board gets at once. `undo` takes it back during the undo time. */
 export function react(target: { thread: string } | { message: string }, reaction: ReactionKind): Promise<{ id: string }>;
+
+/** Removes the operator's reaction from a thread at once, whenever it was added. It removes nothing when there is none. */
+export function removeReaction(thread: string, reaction: ReactionKind): Promise<null>;
+
+/** What the operator did with a thread: it came on screen, was passed over, was looked at for a while, was opened, got
+ *  a reply or a reaction, or was dismissed or snoozed. */
+export type EngagementKind =
+  | "feed_impression" | "scroll_skip" | "dwell_sample" | "thread_opened"
+  | "reply_sent" | "reaction_set" | "thread_dismissed" | "thread_snoozed";
+
+/** Records what the operator did, all at the time of the call. egregore learns the order of the Inbox from it, and
+ *  `thread_opened` sets the thread's `read_at`. It adds no reaction, reply, or dismissal. */
+export function recordEngagement(events: { thread: string; kind: EngagementKind }[]): Promise<null>;
 
 /** Takes back a held answer or reaction, or a change of the daemon, or drops an answer that was not applied. */
 export function undo(id: string): Promise<null>;
@@ -339,6 +363,21 @@ export function usage(): DaemonRead & { harnesses: HarnessUsage[] };
 /** The issues in the queue or in progress of every project egregore polls, in the order egregore takes them. Mods
  *  re-render when the list changes. */
 export function work(): DaemonRead & { issues: WorkIssue[] };
+
+export interface MergedPullRequest {
+  /** The project's owner/repo. */
+  project: string;
+  number: number;
+  title: string;
+  /** The pull request's web page. */
+  url: string;
+  merged_at: number;
+}
+
+/** The pull requests that merged in the projects egregore polls, the newest first, at most `count` of them. It lists
+ *  those that egregore saw open and that merged since it began to keep their titles. Each `count` is a read of its own,
+ *  empty until the daemon has answered it. Mods re-render when the list changes. */
+export function mergedPullRequests(count: number): DaemonRead & { pull_requests: MergedPullRequest[] };
 
 /** One issue by its `id`. null until the daemon has answered, and for an id that `work` does not list. Mods re-render
  *  when it changes. */

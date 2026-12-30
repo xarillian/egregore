@@ -1,7 +1,7 @@
 //! The `divining` socket each servitor posts through. A socket is bound to one agent's attenuated capabilities: a
 //! `BoardPoster` pinned to its name, a `ThreadSubscription`, the `UsageDesk` that takes the limits its harness shows,
-//! and, for a servitor, the `IssueDesk` that runs its issue commands. The launcher mints one before `hc run`, and the
-//! daemon retires it once the agent's terminal is gone.
+//! the `SnagDesk` that records its snags, and, for a servitor, the `IssueDesk` that runs its issue commands. The
+//! launcher mints one before `hc run`, and the daemon retires it once the agent's terminal is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -27,6 +27,7 @@ use crate::board_follow::list_terminals;
 use crate::interface::FaceLog;
 use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
+use crate::snag_desk::SnagDesks;
 use crate::usage_desk::usage_desk_client;
 
 /// How often the daemon matches agent sockets to live agent terminals.
@@ -62,6 +63,7 @@ pub(crate) fn channel() -> (BoardSockets, tokio_mpsc::UnboundedReceiver<MintRequ
 pub(crate) struct AgentServices {
     pub(crate) store: StoreHandle,
     pub(crate) desks: Arc<IssueDesks>,
+    pub(crate) snags: Arc<SnagDesks>,
     pub(crate) config: Live<DaemonConfig>,
     /// Keeps the limits that agents report.
     pub(crate) state: InMemorySwarmState,
@@ -208,11 +210,15 @@ fn mint(
     let path = socket_path(agent_id)?;
     if !served.contains_key(agent_id) {
         let cfg = services.config.current();
-        let is_persistent = is_configured_persistent(agent_id, &cfg);
+        let identity = board_identity(agent_id, &cfg);
         // The aeon and configured persistent agents were not launched for a single issue, so they get no `IssueDesk`.
-        let issue = (!is_aeon_name(agent_id) && !is_persistent).then(|| services.desks.desk_for(agent_id));
-        let desks = AgentDesks { issue, usage: Some(usage_desk_client(services.state.clone())) };
-        let server = spawn_agent_uds_server(&path, services.store.clone(), board_identity(agent_id, &cfg), desks)?;
+        let issue = identity.is_servitor().then(|| services.desks.desk_for(agent_id));
+        let desks = AgentDesks {
+            issue,
+            usage: Some(usage_desk_client(services.state.clone())),
+            snag: Some(services.snags.desk_for(identity.clone())),
+        };
+        let server = spawn_agent_uds_server(&path, services.store.clone(), identity, desks)?;
         served.insert(agent_id.to_owned(), Served { server, minted_at: Instant::now() });
     }
     Ok(path)
@@ -309,6 +315,7 @@ mod tests {
     use crate::interface::FaceLog;
     use crate::issue_desk::IssueDesks;
     use crate::live_machine::Live;
+    use crate::snag_desk::SnagDesks;
     use crate::usage_desk::report_limits;
     use egregore_factory_ledger::SqliteLedger;
     use egregore_factory_rules::ports::{LedgerStore as _, StopRequest};
@@ -331,11 +338,22 @@ mod tests {
 
     /// Returns services as [`services`] does, whose desks read the database at `database`.
     fn services_on(database: PathBuf) -> AgentServices {
-        let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
-        let machine = Live::new(DaemonConfig::parse("").expect("machine config"));
+        services_under("", database)
+    }
+
+    /// Returns services as [`services_on`] does, under the machine config `config`.
+    fn services_under(config: &str, database: PathBuf) -> AgentServices {
+        let log = Arc::new(FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink())));
+        let machine = Live::new(DaemonConfig::parse(config).expect("machine config"));
         AgentServices {
             store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
-            desks: Arc::new(IssueDesks::new(database, machine.clone(), Arc::new(|| Ok(Vec::new())), Arc::new(log))),
+            snags: Arc::new(SnagDesks::new(
+                database.clone(),
+                machine.clone(),
+                Arc::new(|| Ok(Vec::new())),
+                Arc::<FaceLog>::clone(&log),
+            )),
+            desks: Arc::new(IssueDesks::new(database, machine.clone(), Arc::new(|| Ok(Vec::new())), log)),
             config: machine,
             state: InMemorySwarmState::new(),
         }
@@ -556,21 +574,8 @@ mod tests {
         let dir = temp_socket_dir("persistent-sync");
         let board_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.sock"))) };
         let swarm_path = |id: &str| -> Result<PathBuf> { Ok(dir.join(format!("{id}.swarm.sock"))) };
-        let cfg =
-            DaemonConfig::parse("[archons.herald]\nswarm_grants = [\"observe\"]\n[archons.silent]\n").expect("cfg");
-        let log = FaceLog::Interface(StructuredLogWriter::console_only(std::io::sink()));
-        let machine = Live::new(cfg);
-        let services = AgentServices {
-            store: StoreHandle::spawn(DiviningStore::open_in_memory().expect("store")),
-            desks: Arc::new(IssueDesks::new(
-                PathBuf::from("egregore.db"),
-                machine.clone(),
-                Arc::new(|| Ok(Vec::new())),
-                Arc::new(log),
-            )),
-            config: machine,
-            state: InMemorySwarmState::new(),
-        };
+        let config = "[archons.herald]\nswarm_grants = [\"observe\"]\n[archons.silent]\n";
+        let services = services_under(config, PathBuf::from("egregore.db"));
         let swarm = egregore_swarm_server::SwarmHandle::idle();
 
         // Execute

@@ -536,6 +536,9 @@ impl BranchUpdate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedPullRequest {
     pub number: u64,
+    pub title: String,
+    /// The address of its web page.
+    pub url: String,
     pub head_ref: String,
     pub base_ref: String,
     pub labels: Vec<String>,

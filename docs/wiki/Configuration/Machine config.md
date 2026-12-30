@@ -160,7 +160,7 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults.review.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"hold"}]` | What a review rule does with a change at each confidence, from the highest `at_least` down to 0. A rule file's `thresholds` replaces them, and the strictest result of all rules applies. |
 | `defaults.review.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
 | `defaults.review.thresholds[].result` | string |  | What review triage does with a change. Later variants are stricter. Allowed: `pass`, `fix`, `hold`. |
-| `defaults.snags` | table |  | Where `egregore snag` files issues met in this repository, and at which priorities. |
+| `defaults.snags` | table |  | Where `egregore snag` files snags about this project, and at which priorities. |
 | `defaults.snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
 | `defaults.snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
 | `defaults.snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |

@@ -2,14 +2,15 @@
 //! Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
 use egregore_client::{
-    DaemonPollingState, GraphSnapshot, HarnessUsage, HeldAction, HeldState, PollingUndo, WorkIssue, WorkItem,
-    divining_capnp as dc, factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
+    AttachmentPayload, DaemonPollingState, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState,
+    MergedPullRequest, PollingUndo, ReactionKind, ReactionTarget, ThreadId, WorkIssue, WorkItem, divining_capnp as dc,
+    factory_capnp as fc, rpc_set_polling_state, swarm_capnp as sc,
 };
 use egregore_contracts::wire::{
     graph::write_snapshot,
     list_len, text_str,
     usage::write_usage,
-    work::{write_issue, write_item},
+    work::{write_issue, write_item, write_merged},
     write_list,
 };
 use egregore_contracts::xdg::runtime_socket_path;
@@ -17,21 +18,84 @@ use egregore_ipc::{
     rpc::{connect_uds, spawn_uds_server},
     uds::PrivateUnixListener,
 };
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
 use tokio::{sync::oneshot, task::LocalSet};
 
 #[derive(Clone)]
 pub(crate) struct FakeThread {
     pub(crate) id: String,
     pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) author_role: dc::AuthorRole,
+    pub(crate) parent_ref: String,
     pub(crate) replies: Vec<String>,
-    /// The note of the verdict on its spec draft, which also resolves the thread.
-    pub(crate) answer: Option<String>,
+    pub(crate) attachments: Vec<FakeAttachment>,
+    pub(crate) pinned: FlagState,
+    /// In seconds since the epoch, or 0.
+    pub(crate) dismissed_at: u64,
+    /// In seconds since the epoch, or 0.
+    pub(crate) last_activity_at: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct FakeAttachment {
+    pub(crate) id: String,
+    pub(crate) payload: AttachmentPayload,
+    /// The note of its verdict.
+    pub(crate) verdict: Option<String>,
 }
 
 impl FakeThread {
+    /// Returns an open thread of a servitor with one spec draft, `att-1`.
     pub(crate) fn new(id: &str, title: &str) -> Self {
-        Self { id: id.into(), title: title.into(), replies: Vec::new(), answer: None }
+        let draft = AttachmentPayload::SpecDraft {
+            repo: "acme/app".into(),
+            issue: "#7".into(),
+            episode: 1,
+            commit_sha: String::new(),
+            spec_path: String::new(),
+            spec_id: "spec-1".into(),
+            revision: 2,
+        };
+        Self::attaching(id, title, vec![("att-1", draft)])
+    }
+
+    /// Returns an open thread of a servitor with `attachments`, each an id and what it asks.
+    pub(crate) fn attaching(id: &str, title: &str, attachments: Vec<(&str, AttachmentPayload)>) -> Self {
+        let attachments = attachments
+            .into_iter()
+            .map(|(id, payload)| FakeAttachment { id: id.into(), payload, verdict: None })
+            .collect();
+        Self {
+            id: id.into(),
+            title: title.into(),
+            body: String::new(),
+            author_role: dc::AuthorRole::Servitor,
+            parent_ref: String::new(),
+            replies: Vec::new(),
+            attachments,
+            pinned: FlagState::Absent,
+            dismissed_at: 0,
+            last_activity_at: 0,
+        }
+    }
+
+    /// Answers every attachment with `note`, which resolves the thread.
+    pub(crate) fn answer(&mut self, note: &str) {
+        for attachment in &mut self.attachments {
+            attachment.verdict = Some(note.to_owned());
+        }
+    }
+
+    fn unresolved(&self) -> usize {
+        self.attachments.iter().filter(|attachment| attachment.verdict.is_none()).count()
+    }
+
+    fn is_open(&self) -> bool {
+        self.attachments.is_empty() || self.unresolved() > 0
     }
 }
 
@@ -42,6 +106,14 @@ pub(crate) struct FakeHeld {
     pub(crate) action: HeldAction,
     pub(crate) state: HeldState,
     pub(crate) reason: String,
+    /// In milliseconds since the epoch, or 0 for an hour after each read.
+    pub(crate) undo_until_ms: u64,
+}
+
+impl FakeHeld {
+    pub(crate) fn waiting(id: u64, action: HeldAction) -> Self {
+        Self { id, action, state: HeldState::Waiting, reason: String::new(), undo_until_ms: 0 }
+    }
 }
 
 /// Whether the fake answers a call.
@@ -69,16 +141,52 @@ pub(crate) struct Answers {
     pub(crate) issues: Option<Vec<WorkIssue>>,
     pub(crate) graphs: Vec<GraphSnapshot>,
     pub(crate) usage: Vec<HarnessUsage>,
+    /// Newest first.
+    pub(crate) merged: Vec<MergedPullRequest>,
+    /// The text of each spec by id. Any other spec reads `# Spec`.
+    pub(crate) specs: HashMap<String, String>,
     /// Each change of the daemon and each call on the board and the factory so far, such as `ranked_feed`,
     /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `swarm_snapshot`, `undo 1`,
-    /// `work`, `item acme/app#4`, `graph acme/app`, or `usage`. A `hold` shows its action as JSON.
+    /// `remove_reaction thr-1 Pin`, `engage thr-1 ThreadOpened`, `work`, `item acme/app#4`, `graph acme/app`,
+    /// `merged 14`, or `usage`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
+    /// When each engagement took place, in seconds since the epoch.
+    pub(crate) engaged_at: Vec<u64>,
     pub(crate) held: Vec<FakeHeld>,
     /// Why the fake refuses to hold anything, when set.
     pub(crate) refusal: Option<String>,
 }
 
 impl Answers {
+    pub(crate) fn thread(&mut self, id: &str) -> &mut FakeThread {
+        self.threads.iter_mut().find(|thread| thread.id == id).unwrap()
+    }
+
+    /// Applies the held reply or verdict `id`, as the daemon does when its undo time ends.
+    pub(crate) fn apply(&mut self, id: u64) {
+        let index = self.held.iter().position(|held| held.id == id).unwrap();
+        match self.held.remove(index).action {
+            HeldAction::Reply { thread_id, body, .. } => self.thread(thread_id.as_str()).replies.push(body),
+            HeldAction::Verdict { attachment_id, note, .. } | HeldAction::Revision { attachment_id, note, .. } => {
+                let mut attachments = self.threads.iter_mut().flat_map(|thread| &mut thread.attachments);
+                attachments.find(|attachment| attachment.id == attachment_id.as_str()).unwrap().verdict = Some(note);
+            }
+            HeldAction::Reaction { .. } => {}
+        }
+    }
+
+    /// Adds or takes back the pin or dismissal that `action` sets.
+    fn react(&mut self, action: &HeldAction, set: FlagState) {
+        let HeldAction::Reaction { target: ReactionTarget::Thread(id), reaction } = action else { return };
+        let Some(thread) = self.threads.iter_mut().find(|thread| thread.id == id.as_str()) else { return };
+        match reaction {
+            ReactionKind::Pin => thread.pinned = set,
+            ReactionKind::Dismiss if set.is_present() => thread.dismissed_at = crate::model::now_ms() / 1000,
+            ReactionKind::Dismiss => thread.dismissed_at = 0,
+            _ => {}
+        }
+    }
+
     /// Ends the undo time of a change of the daemon that is past it, as the real daemon's timer does.
     fn end_undo_time(&mut self) {
         let ended = self.polling_undo.take_if(|undo| undo.undo_until_ms <= crate::model::now_ms());
@@ -162,7 +270,7 @@ impl Server {
     }
 
     fn open_threads(&self) -> Vec<FakeThread> {
-        self.0.lock().unwrap().threads.iter().filter(|thread| thread.answer.is_none()).cloned().collect()
+        self.0.lock().unwrap().threads.iter().filter(|thread| thread.is_open()).cloned().collect()
     }
 }
 
@@ -341,6 +449,8 @@ impl dc::board_reader::Server for Server {
             let mut ranked = list.reborrow().get(index);
             write_summary(ranked.reborrow().init_summary(), thread);
             ranked.set_score(score);
+            ranked.set_pinned(thread.pinned.is_present());
+            ranked.set_dismissed_at(thread.dismissed_at);
         }
         Ok(())
     }
@@ -360,8 +470,7 @@ impl dc::board_reader::Server for Server {
             std::future::pending::<()>().await;
         }
         let thread = found.ok_or_else(|| capnp::Error::failed(format!("no thread {id}")))?;
-        write_detail(results.get().init_thread(), &thread);
-        Ok(())
+        write_detail(results.get().init_thread(), &thread)
     }
 }
 
@@ -390,7 +499,8 @@ impl dc::feed_viewer::Server for Server {
             HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => HeldState::Waiting,
         };
         let id = answers.held.last().map_or(1, |held| held.id + 1);
-        answers.held.push(FakeHeld { id, action, state, reason: String::new() });
+        answers.react(&action, FlagState::Present);
+        answers.held.push(FakeHeld { state, ..FakeHeld::waiting(id, action) });
         results.get().set_id(id);
         Ok(())
     }
@@ -403,11 +513,9 @@ impl dc::feed_viewer::Server for Server {
         let id = params.get()?.get_id();
         let mut answers = self.0.lock().unwrap();
         answers.asked.push(format!("undo {id}"));
-        let before = answers.held.len();
-        answers.held.retain(|held| held.id != id);
-        if answers.held.len() == before {
-            return Err(refused("This can no longer be undone."));
-        }
+        let held = answers.held.iter().position(|held| held.id == id);
+        let undone = answers.held.remove(held.ok_or_else(|| refused("This can no longer be undone."))?);
+        answers.react(&undone.action, FlagState::Absent);
         Ok(())
     }
 
@@ -441,15 +549,53 @@ impl dc::feed_viewer::Server for Server {
 
     async fn get_spec(
         self: Rc<Self>,
-        _params: dc::feed_viewer::GetSpecParams,
+        params: dc::feed_viewer::GetSpecParams,
         mut results: dc::feed_viewer::GetSpecResults,
     ) -> capnp::Result<()> {
-        self.0.lock().unwrap().asked.push("get_spec spec-1".into());
+        let id = text_str(params.get()?.get_spec_id()?)?.to_owned();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("get_spec {id}"));
         let mut found = results.get();
         found.set_found(true);
         let mut spec = found.init_spec();
-        spec.set_id("spec-1");
-        spec.set_body("# Spec");
+        spec.set_body(answers.specs.get(&id).map_or("# Spec", String::as_str));
+        spec.set_id(id);
+        Ok(())
+    }
+
+    async fn remove_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveReactionParams,
+        _results: dc::feed_viewer::RemoveReactionResults,
+    ) -> capnp::Result<()> {
+        let params = params.get()?;
+        let id = text_str(params.get_thread_id()?.get_value()?)?.to_owned();
+        let kind = params.get_kind()?;
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("remove_reaction {id} {kind:?}"));
+        let reaction = match kind {
+            dc::ReactionKind::Pin => ReactionKind::Pin,
+            dc::ReactionKind::Dismiss => ReactionKind::Dismiss,
+            _ => return Err(refused("the fake removes a pin or a dismissal")),
+        };
+        let thread_id = ThreadId::parse(&id).map_err(|error| capnp::Error::failed(error.to_string()))?;
+        let removed = HeldAction::Reaction { target: ReactionTarget::Thread(thread_id), reaction };
+        answers.held.retain(|held| held.action != removed);
+        answers.react(&removed, FlagState::Absent);
+        Ok(())
+    }
+
+    async fn record_engagement(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RecordEngagementParams,
+        _results: dc::feed_viewer::RecordEngagementResults,
+    ) -> capnp::Result<()> {
+        let mut answers = self.0.lock().unwrap();
+        for event in params.get()?.get_events()? {
+            let thread = text_str(event.get_thread_id()?)?;
+            answers.asked.push(format!("engage {thread} {:?}", event.get_kind()?));
+            answers.engaged_at.push(event.get_created_at());
+        }
         Ok(())
     }
 }
@@ -459,9 +605,23 @@ fn refused(reason: &str) -> capnp::Error {
     capnp::Error::failed(egregore_contracts::Error::Validation(reason.to_owned()).to_string())
 }
 
-/// Writes `held` as an answer on the first of `threads`, with an undo time of 8 seconds that ends in an hour.
+/// Returns whether `action` is on `thread`.
+fn is_on(action: &HeldAction, thread: &FakeThread) -> bool {
+    match action {
+        HeldAction::Reply { thread_id, .. } => thread_id.as_str() == thread.id,
+        HeldAction::Reaction { target: ReactionTarget::Thread(id), .. } => id.as_str() == thread.id,
+        HeldAction::Reaction { target: ReactionTarget::Message(_), .. } => false,
+        HeldAction::Verdict { attachment_id, .. } | HeldAction::Revision { attachment_id, .. } => {
+            thread.attachments.iter().any(|attachment| attachment.id == attachment_id.as_str())
+        }
+    }
+}
+
+/// Writes `held` as an answer on its thread, or on the first of `threads` when it is on none, with an undo time of 8
+/// seconds.
 fn write_held(mut answer: dc::held_answer::Builder<'_>, held: &FakeHeld, threads: &[FakeThread]) -> capnp::Result<()> {
-    let thread = threads.first().ok_or_else(|| capnp::Error::failed("no thread".into()))?;
+    let thread = threads.iter().find(|thread| is_on(&held.action, thread)).or(threads.first());
+    let thread = thread.ok_or_else(|| capnp::Error::failed("no thread".into()))?;
     answer.set_id(held.id);
     answer.reborrow().init_thread_id().set_value(thread.id.as_str());
     answer.set_thread_title(thread.title.as_str());
@@ -472,7 +632,10 @@ fn write_held(mut answer: dc::held_answer::Builder<'_>, held: &FakeHeld, threads
         HeldState::NotApplied => dc::HeldState::NotApplied,
     });
     answer.set_reason(held.reason.as_str());
-    answer.set_undo_until_ms(crate::model::now_ms() + 3_600_000);
+    answer.set_undo_until_ms(match held.undo_until_ms {
+        0 => crate::model::now_ms() + 3_600_000,
+        undo_until_ms => undo_until_ms,
+    });
     answer.set_undo_ms(8000);
     Ok(())
 }
@@ -580,45 +743,69 @@ impl fc::work_viewer::Server for Server {
         }
         Ok(())
     }
+
+    async fn merged(
+        self: Rc<Self>,
+        params: fc::work_viewer::MergedParams,
+        mut results: fc::work_viewer::MergedResults,
+    ) -> capnp::Result<()> {
+        let count = params.get()?.get_limit();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("merged {count}"));
+        let merged = &answers.merged[..answers.merged.len().min(usize::try_from(count).unwrap())];
+        write_list(results.get().init_pull_requests(list_len(merged.len())), merged, write_merged);
+        Ok(())
+    }
 }
 
 fn write_summary(mut summary: dc::thread_summary::Builder<'_>, thread: &FakeThread) {
     summary.reborrow().init_id().set_value(thread.id.as_str());
     summary.reborrow().init_board_id().set_value("egregore");
     summary.set_author_id("servitor-1");
+    summary.set_author_role(thread.author_role);
     summary.set_title(thread.title.as_str());
+    summary.set_body(thread.body.as_str());
+    summary.set_parent_ref(thread.parent_ref.as_str());
+    summary.set_last_activity_at(thread.last_activity_at);
+    summary.set_unresolved_attachments(u32::try_from(thread.unresolved()).unwrap());
     summary.set_reply_count(u32::try_from(thread.replies.len()).unwrap());
-    summary.set_status(match thread.answer {
-        None => dc::ThreadStatus::Open,
-        Some(_) => dc::ThreadStatus::Resolved,
-    });
+    summary.set_status(if thread.is_open() { dc::ThreadStatus::Open } else { dc::ThreadStatus::Resolved });
 }
 
-/// Writes `thread` with its replies and one spec draft.
-fn write_detail(mut detail: dc::thread_detail::Builder<'_>, thread: &FakeThread) {
+/// Writes `thread` with its replies and attachments.
+fn write_detail(mut detail: dc::thread_detail::Builder<'_>, thread: &FakeThread) -> capnp::Result<()> {
     write_summary(detail.reborrow().init_summary(), thread);
     let mut messages = detail.reborrow().init_messages(u32::try_from(thread.replies.len()).unwrap());
     for (index, reply) in (0..).zip(&thread.replies) {
         let mut message = messages.reborrow().get(index);
         message.reborrow().init_id().set_value(format!("msg-{index}").as_str());
         message.reborrow().init_thread_id().set_value(thread.id.as_str());
+        message.set_author_role(dc::AuthorRole::Operator);
         message.set_body(reply.as_str());
     }
-    let mut draft = detail.init_attachments(1).get(0);
-    draft.set_id("att-1");
-    draft.reborrow().init_thread_id().set_value(thread.id.as_str());
-    draft.set_kind(dc::AttachmentKind::SpecDraft);
-    draft.set_payload_json(
-        r##"{"kind":"spec_draft","repo":"acme/app","issue":"#7","episode":1,"spec_id":"spec-1","revision":2}"##,
-    );
-    match &thread.answer {
-        None => draft.init_verdict().set_none(()),
-        Some(note) => {
-            let mut verdict = draft.init_verdict().init_resolved();
-            verdict.set_attachment_id("att-1");
-            verdict.set_actor_id("operator");
-            verdict.set_actor_role(dc::AuthorRole::Operator);
-            verdict.set_note(note.as_str());
+    let mut attachments = detail.init_attachments(u32::try_from(thread.attachments.len()).unwrap());
+    for (index, attachment) in (0..).zip(&thread.attachments) {
+        let payload_json = attachment.payload.to_json().map_err(|error| capnp::Error::failed(error.to_string()))?;
+        let mut attached = attachments.reborrow().get(index);
+        attached.set_id(attachment.id.as_str());
+        attached.reborrow().init_thread_id().set_value(thread.id.as_str());
+        attached.set_payload_json(payload_json);
+        attached.set_kind(match attachment.payload {
+            AttachmentPayload::FileRequest { .. } => dc::AttachmentKind::FileRequest,
+            AttachmentPayload::SpecDraft { .. } => dc::AttachmentKind::SpecDraft,
+            AttachmentPayload::Poll { .. } => dc::AttachmentKind::Poll,
+            AttachmentPayload::Note { .. } => dc::AttachmentKind::Note,
+        });
+        match &attachment.verdict {
+            None => attached.init_verdict().set_none(()),
+            Some(note) => {
+                let mut verdict = attached.init_verdict().init_resolved();
+                verdict.set_attachment_id(attachment.id.as_str());
+                verdict.set_actor_id("operator");
+                verdict.set_actor_role(dc::AuthorRole::Operator);
+                verdict.set_note(note.as_str());
+            }
         }
     }
+    Ok(())
 }

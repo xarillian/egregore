@@ -134,7 +134,7 @@ on_fail = "move_and_comment"
 thresholds = [{ at_least = 0.8, result = "pass" }, { at_least = 0, result = "fail" }] # "pass" | "ask" | "fail"
 
 [snags]
-# Where `egregore snag` files issues for snags met in this repository.
+# Where `egregore snag` files snags about this project.
 target = "tracker" # "tracker" (this repository's own tracker, the default) | "ledger" (local only) | "github" | "linear"
 # When target = "github":
 # repo = "owner/repo"
@@ -255,7 +255,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `review.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
 | `review.thresholds[].result` | string |  | What review triage does with a change. Later variants are stricter. Allowed: `pass`, `fix`, `hold`. |
 | `review_rules_cmd` | list of strings |  | Command that review triage runs from the default branch to find diff rules that hold a pull request. It prints one JSON object per line: `{"reason": "...", "findings": ["..."]}`. |
-| `snags` | table |  | Where `egregore snag` files issues met in this repository, and at which priorities. |
+| `snags` | table |  | Where `egregore snag` files snags about this project, and at which priorities. |
 | `snags.improvement_priority` | string |  | Priority of an `improvement` snag, by its name in the list of the place it goes to. Defaults to the third priority, or to the last one of a shorter list. |
 | `snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
 | `snags.repair_priority` | string |  | Priority of a `repair` snag, by its name in the list of the place it goes to. Defaults to the second priority, or to the last one of a shorter list. |

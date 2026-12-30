@@ -494,9 +494,12 @@ fn shared_or_own_github_auth(github: Option<&GitHubAuth>, machine: Option<&Daemo
     github.map_or_else(|| github_auth(machine), |auth| Ok(auth.clone()))
 }
 
-/// Builds the Linear tracker of `config`, acting as this machine's identity.
-pub(crate) fn build_linear_tracker(config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
-    Ok(Box::new(linear_tracker(config, readable_machine_config().as_ref())?))
+/// Builds the Linear tracker of `config`, acting as `machine`'s identity.
+pub(crate) fn build_linear_tracker(
+    config: &ProjectConfig,
+    machine: Option<&DaemonConfig>,
+) -> Result<Box<dyn IssueTracker>> {
+    Ok(Box::new(linear_tracker(config, machine)?))
 }
 
 fn linear_tracker(config: &ProjectConfig, machine: Option<&DaemonConfig>) -> Result<LinearAdapter> {

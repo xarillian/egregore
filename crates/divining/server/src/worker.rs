@@ -329,6 +329,15 @@ impl StoreHandle {
         self.run(move |store| store.add_reaction(&target, &actor_id, kind, created_at)).await
     }
 
+    /// Takes every `kind` reaction off `thread_id`. See [`DiviningStore::remove_reaction`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn remove_reaction(&self, thread_id: ThreadId, kind: ReactionKind) -> Result<()> {
+        self.run(move |store| store.remove_reaction(&thread_id, kind)).await
+    }
+
     /// Appends engagement events and returns the latest sequence number.
     ///
     /// # Errors

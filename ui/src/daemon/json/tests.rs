@@ -1,10 +1,10 @@
 use super::{graph, inbox, thread, work_item};
 use egregore_client::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, EdgeCourse,
-    FileChange, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, Message, MessageId, NodeMembership,
-    NodePlacement, RankedThread, RequestedFile, Seq, Step, ThreadDetail, ThreadId, ThreadStatus, ThreadSummary,
-    Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
-    WorkPullRequest, WorkQuestion, WorkSpec,
+    FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, Message, MessageId,
+    NodeMembership, NodePlacement, RankedThread, RequestedFile, Seq, Step, ThreadDetail, ThreadId, ThreadStatus,
+    ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue,
+    WorkItem, WorkPullRequest, WorkQuestion, WorkSpec,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -31,7 +31,14 @@ fn summary(id: &str) -> ThreadSummary {
 }
 
 fn ranked(id: &str, score: f64, reasons: Vec<String>) -> RankedThread {
-    RankedThread { summary: summary(id), score, reasons, read_at: Some(7) }
+    RankedThread {
+        summary: summary(id),
+        score,
+        reasons,
+        read_at: Some(7),
+        pinned: FlagState::Present,
+        dismissed_at: Some(8),
+    }
 }
 
 fn attachment(payload: &AttachmentPayload, verdict: Option<AttachmentVerdict>) -> Attachment {
@@ -228,7 +235,7 @@ proptest! {
 }
 
 #[test]
-fn a_thread_in_the_inbox_counts_its_replies_and_says_when_it_was_read() {
+fn a_thread_in_the_inbox_counts_its_replies_and_says_when_it_was_read_pinned_and_dismissed() {
     // Setup
     let feed = [ranked("thr-1", 2.5, vec!["urgent".into()])];
 
@@ -237,6 +244,7 @@ fn a_thread_in_the_inbox_counts_its_replies_and_says_when_it_was_read() {
 
     // Assert
     assert_eq!((&shown[0]["replies"], &shown[0]["read_at"]), (&json!(4), &json!(7000)));
+    assert_eq!((&shown[0]["pinned"], &shown[0]["dismissed_at"]), (&json!(true), &json!(8000)));
 }
 
 #[test]

@@ -388,14 +388,17 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("work", json!({ "running": true, "error": null, "issues": [] })),
         ("workItem", json!({ "running": true, "error": null, "item": null })),
         ("graph", json!({ "running": true, "error": null, "graph": null })),
+        ("mergedPullRequests", json!({ "running": true, "error": null, "pull_requests": [] })),
         ("usage", json!({ "running": true, "error": null, "harnesses": [] })),
     ];
     let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));
-    let counts = state.clone();
-    module = module.function("setPageCount", move |_| {
-        counts.borrow_mut().called.insert("setPageCount".into());
-        Ok(HostValue::Null)
-    });
+    for name in ["setPageCount", "setFloatClearance"] {
+        let state = state.clone();
+        module = module.function(name, move |_| {
+            state.borrow_mut().called.insert(name.to_owned());
+            Ok(HostValue::Null)
+        });
+    }
     for (name, value) in answers {
         let state = state.clone();
         module = module.function(name, move |_| {
@@ -403,7 +406,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             Ok(to_host(&value))
         });
     }
-    for name in ["reply", "answer", "react", "undo", "sendAgain", "setDaemon"] {
+    for name in ["reply", "answer", "react", "removeReaction", "undo", "sendAgain", "recordEngagement", "setDaemon"] {
         let state = state.clone();
         module = module.async_function(name, move |_| {
             state.borrow_mut().called.insert(name.to_owned());

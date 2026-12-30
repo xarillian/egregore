@@ -1184,7 +1184,8 @@ fn materialize_button(
     let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     warn_ignored_key(&behavior, "Button");
     warn_unhonoured_a11y(&behavior, "Button", &["track_focus", "tab_index", "tab_stop", "role"]);
-    let mut button = Button::new(SharedString::from(id)).disabled(behavior.disabled).selected(behavior.selected);
+    let id = SharedString::from(id);
+    let mut button = Button::new(id.clone()).disabled(behavior.disabled).selected(behavior.selected);
 
     if let Some(label) = behavior.accessibility_label.clone() {
         button = button.accessibility_label(label);
@@ -1219,6 +1220,7 @@ fn materialize_button(
     let button = with_active_and_focus(button, &states);
     let button = components::tooltip::with_tooltip(button, &behavior, window);
     let button = with_input_handlers(button, &behavior, runtime);
+    let button = button.debug_selector(move || id.to_string());
     finish(button, refinement, children)
 }
 
@@ -1230,7 +1232,8 @@ fn materialize_link(runtime: &Rc<ShellRuntime>, id: String, parts: Box<Materiali
     // has no builder to replace it, so a script's handle would name a
     // focus target the link never focuses.
     warn_unhonoured_a11y(&behavior, "Link", &["tab_index", "tab_stop"]);
-    let mut link = Link::new(SharedString::from(id)).disabled(behavior.disabled);
+    let id = SharedString::from(id);
+    let mut link = Link::new(id.clone()).disabled(behavior.disabled);
     if let Some(label) = behavior.accessibility_label.clone() {
         link = link.accessibility_label(label);
     }
@@ -1252,6 +1255,7 @@ fn materialize_link(runtime: &Rc<ShellRuntime>, id: String, parts: Box<Materiali
     let link = with_hover(link, &states);
     let link = with_active_and_focus(link, &states);
     let link = with_input_handlers(link, &behavior, runtime);
+    let link = link.debug_selector(move || id.to_string());
     finish(link, refinement, children)
 }
 
@@ -2255,6 +2259,10 @@ fn flex_element(
     let focus = tracked_focus(runtime, &behavior, "div");
     let identity = element_id(id, behavior.key.clone());
     let stateful = element.id(identity.clone());
+    let stateful = match behavior.key.clone() {
+        Some(key) => stateful.debug_selector(move || key.to_string()),
+        None => stateful,
+    };
     let stateful = with_gpui_focus(stateful, &behavior, focus.as_ref());
     let stateful = with_input_handlers(stateful, &behavior, runtime);
     let stateful = components::dock::with_commands(stateful, &behavior, runtime, cx);

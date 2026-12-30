@@ -1106,7 +1106,7 @@
         },
         "snags": {
           "additionalProperties": false,
-          "description": "Where `egregore snag` files issues met in this repository, and at which priorities.",
+          "description": "Where `egregore snag` files snags about this project, and at which priorities.",
           "properties": {
             "project": {
               "description": "Linear project, by name, that snags go to when `target` is `linear`.",
