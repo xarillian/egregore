@@ -1393,7 +1393,7 @@ fn daemon_action(
             Some(machine) => {
                 daemon::rejected(format!("This space is on {machine}, and the daemon can only be reached there."))
             }
-            None if checking() => daemon::rejected("A check changes nothing in the daemon or on the board."),
+            None if checking() => daemon::rejected(act.refused_in_check()),
             None => daemon::perform(act),
         };
         Ok(Box::pin(async move {
@@ -1569,6 +1569,15 @@ fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array)
         .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
         .unwrap_or_default()
+}
+
+/// Returns the text option `key`, or an error for a value of another type, which must not read as a missing one.
+fn text_option(options: Option<&HostValue>, key: &str) -> Result<Option<String>, HostError> {
+    match options.and_then(|options| options.get(key)) {
+        None | Some(HostValue::Null) => Ok(None),
+        Some(HostValue::Str(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(HostError::new(format!("`{key}` must be a string"))),
+    }
 }
 
 fn opt_str(v: Option<&HostValue>, key: &str) -> Option<String> {
@@ -2036,7 +2045,14 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         )
         .async_function(
             "setDaemon",
-            daemon_action(machine, |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
+            daemon_action(machine.clone(), |a| Ok(daemon::Act::SetDaemon { state: a.string(0)?.to_owned() })),
+        )
+        .async_function(
+            "queryMetrics",
+            daemon_action(machine, |a| {
+                let (since, project) = (text_option(a.get(1), "since")?, text_option(a.get(1), "project")?);
+                Ok(daemon::Act::QueryMetrics { sql: a.string(0)?.to_owned(), since, project })
+            }),
         )
         .component("Terminal", embedded_terminals::terminal_component(copy))
         .declarations(EGREGORE_DECLARATIONS)

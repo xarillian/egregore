@@ -1,10 +1,12 @@
 //! One read-only SQL statement over the factory's database.
 
 use std::path::Path;
+use std::time::Instant;
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, params};
 
+use egregore_contracts::metrics::STEPS_PER_CLOCK_CHECK;
 use egregore_contracts::work::{MergedPullRequest, Step, WaitsOn, WorkStepChange};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{Change, IssueId, RepoId};
@@ -23,7 +25,7 @@ pub struct Table {
 /// A connection that cannot write to the database it reads.
 #[derive(Debug)]
 pub struct StateReader {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl StateReader {
@@ -35,6 +37,15 @@ impl StateReader {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).db()?;
         Ok(Self { conn })
+    }
+
+    /// Stops every later read with an error at `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] when SQLite does not take the deadline.
+    pub fn stop_at(&mut self, deadline: Instant) -> Result<()> {
+        self.conn.progress_handler(STEPS_PER_CLOCK_CHECK, Some(move || Instant::now() >= deadline)).db()
     }
 
     /// Returns the `newest` changes to `issue` of `repo`, oldest first: those to the issue, to its pull requests, and to
@@ -159,7 +170,10 @@ fn cell(value: ValueRef<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use egregore_contracts::work::{MergedPullRequest, Step, WaitsOn, WorkStepChange};
+    use egregore_factory_rules::error::Error;
     use egregore_factory_rules::ports::{
         Change, ChangeEntry, ClosedObservation, IssueId, PullRequestEnding, PullRequestObservation, RepoId,
         StateStore as _, StepObservation, WaitObservation,
@@ -170,12 +184,36 @@ mod tests {
     use crate::SqliteLedger;
 
     #[test]
+    fn a_read_ends_with_an_error_after_the_deadline_and_with_its_rows_before_it() {
+        // Setup
+        let path = TempDatabase::new("read-deadline").expect("database");
+        drop(SqliteLedger::open(&path).expect("ledger"));
+        let long =
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) SELECT max(i) FROM n";
+        let read_until = |deadline| {
+            let mut reader = StateReader::open(&path).expect("reader");
+            reader.stop_at(deadline).expect("deadline");
+            reader.query(long)
+        };
+
+        // Execute
+        let late = read_until(Instant::now());
+        let in_time = read_until(Instant::now() + Duration::from_secs(3_600));
+
+        // Assert
+        assert!(matches!(late, Err(Error::Database(_))), "{late:?}");
+        assert_eq!(in_time.expect("rows").rows, [["100000"]]);
+    }
+
+    #[test]
     fn the_history_of_an_issue_takes_its_pull_requests_and_agents_and_nothing_of_another_issue_or_project() {
         // Setup
         let path = TempDatabase::new("history").expect("database");
         let ledger = SqliteLedger::open(&path).expect("ledger");
         let repo = |name| RepoId::parse(name).expect("repo");
         let pull_request = |number, issue| PullRequestObservation {
+            opened_at: None,
+            title: "Load the manifest".to_owned(),
             number,
             issue: Some(issue),
             head_sha: "abc".to_owned(),
@@ -229,6 +267,8 @@ mod tests {
         let repo = RepoId::parse("acme/app").expect("repo");
         let issue = IssueId::Linear("OPS-7".to_owned());
         let pull_request = PullRequestObservation {
+            opened_at: None,
+            title: "Load the manifest".to_owned(),
             number: 12,
             issue: Some(issue.clone()),
             head_sha: "abc".to_owned(),
@@ -310,6 +350,8 @@ mod tests {
         let open: Vec<_> = numbers
             .iter()
             .map(|number| PullRequestObservation {
+                opened_at: None,
+                title: "Load the manifest".to_owned(),
                 number: *number,
                 issue: None,
                 head_sha: "abc".to_owned(),

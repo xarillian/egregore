@@ -7,11 +7,14 @@ use egregore_factory_rules::labels::EgregoreLabel;
 
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue, TriageFeedback,
+    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 
 use super::types::*;
 use super::*;
+use crate::http::encode_path_segment;
+use crate::updated_issue::UpdatedIssue;
+use egregore_contracts::time::rfc3339_utc;
 
 impl IssueTracker for GitLabAdapter {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
@@ -57,6 +60,14 @@ impl IssueTracker for GitLabAdapter {
             comments,
             open_blockers,
         })
+    }
+
+    fn list_issues_updated_since(&self, since: Option<u64>) -> Result<Vec<TrackedIssue>> {
+        let since = since.map(rfc3339_utc).transpose()?;
+        let updated = since.map_or_else(String::new, |since| format!("&updated_after={}", encode_path_segment(&since)));
+        let path = format!("/projects/{}/issues?scope=all&state=all{updated}", self.encoded_project());
+        let issues: Vec<UpdatedIssue> = self.rest_pages(&path)?;
+        issues.into_iter().map(|issue| issue.tracked(IssueId::GitLab)).collect()
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {

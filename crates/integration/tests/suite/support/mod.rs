@@ -150,6 +150,10 @@ pub(crate) fn written_field(req: &RecordedRequest, pointer: &str) -> Option<Stri
     body.pointer(pointer)?.as_str().map(str::to_owned)
 }
 
+/// What GitHub answers when the daemon asks for the issues that changed, and none did.
+pub(crate) const NO_UPDATED_ISSUES: &str =
+    r#"{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}"#;
+
 /// Login of the user a [`MockServer::github`] fake's credentials belong to.
 pub(crate) const GITHUB_LOGIN: &str = "egregore-operator";
 
