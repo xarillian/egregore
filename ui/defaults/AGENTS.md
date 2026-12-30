@@ -86,6 +86,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by egregore |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
+| `mod-api-changelog.md` | what each version of the mod API removed, changed, or deprecated | rewritten by egregore on every start |
 | `icons/` | the shipped program icons | written by egregore (put your own elsewhere) |
 | `frame/` | the app's own screens (welcome, ...) | rewritten by egregore on every start: don't edit, it won't stick |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by egregore |
@@ -1125,6 +1126,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   *.js, *.svg   more modules ("./ui.js"), its own icons
 ```
 
+- `"api_version": 1` in `mod.json` names the version of the mod API that the mod
+  needs. Set it in every new mod (see Versions of the mod API).
+
 - `"focusable": true` in `mod.json` lets `pane.go` give a shown copy the keyboard,
   and in a block's `props` that block's copy alone. It gets `"focus"` from `nextCommand()`: focus your own handle then
   (`this.handle.focus()`) and handle keys with `on_key_down`. The copy gets `"focus"`
@@ -1194,6 +1198,25 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
   are egregore's; duplicate with `mod.clone` before editing.
 
+### Versions of the mod API
+
+The mod API has one version, a whole number, which covers `herdr`, `egregore`
+and `gpui-kit`. `apiVersion()` from `"egregore"` returns it. It goes up only when a change
+can break a mod, not when egregore adds or deprecates a function.
+
+- The window supports one version at a time. It does not load a mod whose
+  `api_version` is another one. The mod's place and `egregore-ui status` say
+  which version the mod needs and which one the window supports, and every other
+  mod runs. A mod that is already running keeps its old code, as after any
+  broken save.
+- A mod without `api_version` loads without this check, and fails only where
+  it calls something that is gone.
+- `@deprecated` in a `.d.ts` file marks a function that goes away, and says
+  what to use instead. The function works until the next version.
+  `egregore-ui check` names each one that a mod uses.
+- `mod-api-changelog.md` beside this file says what to change for each version.
+  Change the mod, then its `api_version`.
+
 ### Terminal link handlers
 
 In `mod.json`, declare what the mod can open:
@@ -1237,7 +1260,11 @@ answer. A load or handler error stops the click, shows a toast and appears in
 egregore-ui check ~/.config/egregore-ui/mods/<name>
 ```
 
-Loads and renders the mod's view if it has one. It validates link rules.
+Loads and renders the mod's view if it has one. It validates link rules. It
+fails when the window does not support the mod's `api_version`. It prints a line for each
+deprecated function that the mod's scripts import, with what to use instead, and still
+passes: `main.js:3: oldName of "herdr" is deprecated. Use newName from "egregore". ...`.
+It reads the text of the scripts, so it misses a name that a script builds while it runs.
 For mods with link rules and standalone link mods, it verifies that `link.js`
 exports `handleLink` without running the module or its imports. It exits
 nonzero with the exact error. Run it after every change.
@@ -1522,6 +1549,7 @@ What egregore adds to the window is in `egregore`, not in `herdr`, and `egregore
 draws again when a value changes. Only `setPageCount`, `setFloatClearance`, `setDaemon`, `saveConfig`, and the
 functions that change the board write anything.
 
+- `apiVersion()`: the version of the mod API that this window supports.
 - `pages()` (`{mod, name, icon, count}` for each page mods add) and `setPageCount(n)`, which sets the count of
   the mod's own page.
 - `setFloatClearance({ right, bottom })` keeps that much of this copy's pane free of the frameless blocks that float on
@@ -1544,7 +1572,7 @@ functions that change the board write anything.
   `{placeholder}` stands for; `templates`: the texts a person can edit, as egregore ships them).
 - `daemon()` (`polling`: "polling", "paused" or "stopped"; `stopping` and `stopped`: how many agents that were asked to
   stop are still on their step, and how many rest; `change`: the last `setDaemon`, while it can be undone), `inbox()` (`threads`: the open threads of egregore's Inbox in
-  ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
+  ranked order, each with its `reminder`, or null; leave out those that have one) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
   text).
 - `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step` and
   the `conditions` it waits for), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
@@ -1562,8 +1590,9 @@ functions that change the board write anything.
   copy in a pane of a space on another machine gets an error instead, and so does `handleLink` for a click there.
   A copy outside every tab (a sidebar, header, popup or floating block) reads this computer's daemon.
 - `reply(thread, body)`, `answer(attachment, answer)`, `react(target, reaction)`, `removeReaction(thread, reaction)`,
-  `undo(id)`, and `sendAgain(id)` change the board as the operator. The daemon holds a reply or an answer for the undo time (`undo_secs` in the
-  machine config) before it applies it, and `waitingAnswers()`, which only reads, lists what it holds. Each function
+  `remind(thread, when)`, `removeReminder(thread)`, `undo(id)`, and `sendAgain(id)` change the board as the operator. The daemon holds a reply or an answer for the undo time (`undo_secs` in the
+  machine config) before it applies it, and `waitingAnswers()`, which only reads, lists what it holds. A reminder
+  (`when`: "in_an_hour", "tomorrow_morning", or "when_something_changes") is set at once, and `undo` takes it back. Each function
   that changes the board returns a promise that rejects with the reason, so always handle it. Call them from an event such as a click, never from `render`.
   The shipped `undo` mod draws the bar with the Undo button.
 - `recordEngagement([{ thread, kind }])` records what the operator opened, passed over, and answered, which the order of

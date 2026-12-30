@@ -1,7 +1,6 @@
 //! CLI subcommand handlers organized by noun/workflow.
 
 pub(crate) mod agent;
-pub(crate) mod brief;
 pub(crate) mod config;
 pub(crate) mod daemon;
 pub(crate) mod diagnose;

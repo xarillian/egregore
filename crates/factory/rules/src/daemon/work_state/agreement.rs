@@ -768,7 +768,7 @@ impl Built {
                 }
             }),
             Effect::MessageAgent { purpose, .. } | Effect::MailArchon { purpose, .. } => match purpose {
-                MessagePurpose::CiRepair(candidate) => {
+                MessagePurpose::CiRepair { candidate, .. } => {
                     Some((issue_of(candidate.pr_number), Action::of_repair(candidate)))
                 }
                 MessagePurpose::Conflict(conflict) => Some((issue_of(conflict.pr_number), Action::ResolveConflict)),
@@ -799,6 +799,7 @@ impl Built {
             Effect::RemoveWorktree { .. }
             | Effect::RecheckIssueQuestion { .. }
             | Effect::WithdrawIssueQuestion { .. }
+            | Effect::WithdrawSpec { .. }
             | Effect::PostReviewVerdict { .. }
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
@@ -1224,7 +1225,7 @@ fn sent_back_to_an_archon(effect: &Effect) -> Option<u64> {
         return None;
     };
     let is_told = match purpose {
-        MessagePurpose::CiRepair(candidate) => matches!(candidate.cause, RepairCause::SentBack(_)),
+        MessagePurpose::CiRepair { candidate, .. } => matches!(candidate.cause, RepairCause::SentBack(_)),
         MessagePurpose::Verdict(notice) => is_sent_back(&notice.status.verdict),
         MessagePurpose::Nudge(_)
         | MessagePurpose::Comments { .. }
@@ -1274,6 +1275,7 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
         | Effect::NotifyReapprovalNeeded { .. }
         | Effect::RevertReadyStage { .. }
         | Effect::SendSpecToOperator { .. }
+        | Effect::WithdrawSpec { .. }
         | Effect::HoldMessage(_)
         | Effect::StopAgent(_)
         | Effect::RecordUsageLimit(_) => None,

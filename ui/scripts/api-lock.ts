@@ -2549,20 +2549,19 @@ export function checkKitchenSinkCoverageSource(
   };
 }
 
-export function loadRepoApi(root = resolve(".")): {
-  releasedKit: string;
-  releasedHerdr: string;
-  releasedEgregore: string;
-  currentKit: string;
-  currentHerdr: string;
-  currentEgregore: string;
-} {
-  return {
-    releasedKit: readFileSync(join(root, "api/released/gpui-kit.d.ts"), "utf8"),
-    releasedHerdr: readFileSync(join(root, "api/released/herdr.d.ts"), "utf8"),
-    releasedEgregore: readFileSync(join(root, "api/released/egregore.d.ts"), "utf8"),
-    currentKit: readFileSync(join(root, "api/gpui-kit.d.ts"), "utf8"),
-    currentHerdr: readFileSync(join(root, "api/herdr.d.ts"), "utf8"),
-    currentEgregore: readFileSync(join(root, "api/egregore.d.ts"), "utf8"),
-  };
+/** The declarations of every module that the version of the mod API covers. */
+export interface ModApi {
+  kit: string;
+  herdr: string;
+  egregore: string;
+}
+
+/** Returns the released declarations of this repository and the current ones. */
+export function loadRepoApi(root = resolve(".")): { released: ModApi; current: ModApi } {
+  const read = (dir: string): ModApi => ({
+    kit: readFileSync(join(root, dir, "gpui-kit.d.ts"), "utf8"),
+    herdr: readFileSync(join(root, dir, "herdr.d.ts"), "utf8"),
+    egregore: readFileSync(join(root, dir, "egregore.d.ts"), "utf8"),
+  });
+  return { released: read("api/released"), current: read("api") };
 }

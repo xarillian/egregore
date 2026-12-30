@@ -518,7 +518,6 @@ default_effort = "high"
         &deps,
         &mut inhibitor,
         || clock.next().unwrap_or(1_700_000_004),
-        || None,
         &PassContext::default(),
     )
     .expect("run pass");
