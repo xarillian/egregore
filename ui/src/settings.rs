@@ -9,6 +9,7 @@
 use crate::vt::Rgb;
 use gpui::{Hsla, Pixels, Rgba, px};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -1094,7 +1095,7 @@ pub fn terminal_font() -> String {
 }
 
 /// Fonts egregore ships, so the defaults look the same everywhere.
-pub const BUNDLED_FONTS: &[&[u8]] = &[
+const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/GeistMono-Variable.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Italic-Variable.ttf"),
     include_bytes!("../assets/fonts/Geist.ttf"),
@@ -1103,6 +1104,30 @@ pub const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
     SYMBOLS_FONT_FILE,
 ];
+
+/// The interface and terminal fonts at weights 500, 600, and 700, from `scripts/weight-instances.py`.
+///
+/// The Linux text system draws a variable font at its default weight only. Remove these files when
+/// `gpui-pre-wgpu` sets the `wght` axis.
+#[cfg(target_os = "linux")]
+const WEIGHT_INSTANCES: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Jost-Medium.ttf"),
+    include_bytes!("../assets/fonts/Jost-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Jost-Bold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Italic-Medium.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Italic-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Italic-Bold.ttf"),
+];
+#[cfg(not(target_os = "linux"))]
+const WEIGHT_INSTANCES: &[&[u8]] = &[];
+
+/// Returns the fonts to load at start, before any that a person adds.
+pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
+    BUNDLED_FONTS.iter().chain(WEIGHT_INSTANCES).map(|font| Cow::Borrowed(*font)).collect()
+}
 
 /// The symbols font itself: terminals read icons' glyphs from it directly.
 pub const SYMBOLS_FONT_FILE: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFont-Regular.ttf");
@@ -1118,6 +1143,9 @@ pub const DEFAULT_UI_FONT: &str = "Jost";
 
 #[cfg(test)]
 mod property_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod weight_tests;
 
 #[cfg(test)]
 mod tests {

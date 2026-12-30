@@ -4049,8 +4049,7 @@ mod tests {
         let system = gpui::TextSystem::new(std::sync::Arc::new(platform));
 
         // Execute
-        let added =
-            system.add_fonts(crate::settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect());
+        let added = system.add_fonts(crate::settings::bundled_fonts());
 
         // Assert
         added.unwrap();
