@@ -1512,7 +1512,7 @@ fn ci_repair_skips_when_checkouts_not_fresh_and_prioritizes_messages_over_launch
     assert_eq!(intents.len(), 2, "{intents:?}");
     assert!(matches!(
         &intents[0].effect,
-        Effect::MessageAgent { terminal, purpose: MessagePurpose::CiRepair(c), .. }
+        Effect::MessageAgent { terminal, purpose: MessagePurpose::CiRepair { candidate: c, .. }, .. }
             if terminal == "t-ready" && c.pr_number == 11
     ));
     assert!(matches!(

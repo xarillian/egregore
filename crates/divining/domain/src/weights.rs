@@ -21,7 +21,6 @@ pub struct RankWeights {
     pub skip_penalty: f64,
     pub pin_boost: f64,
     pub dismiss_penalty: f64,
-    pub snooze_penalty: f64,
 }
 
 impl Default for RankWeights {
@@ -40,7 +39,6 @@ impl Default for RankWeights {
             skip_penalty: 1.5,
             pin_boost: 100.0,
             dismiss_penalty: 120.0,
-            snooze_penalty: 60.0,
         }
     }
 }
@@ -66,7 +64,6 @@ impl RankWeights {
             self.skip_penalty,
             self.pin_boost,
             self.dismiss_penalty,
-            self.snooze_penalty,
         ];
         if values.iter().any(|v| !v.is_finite()) {
             return Err(Error::Validation("rank weights must be finite numbers".to_owned()));
@@ -105,5 +102,19 @@ mod tests {
         assert!(defaults.validate().is_ok());
         assert!(zero_half_life.validate().is_err());
         assert!(nan_weight.validate().is_err());
+    }
+
+    #[test]
+    fn stored_weights_that_still_have_the_snooze_penalty_load() {
+        // Setup
+        let current = RankWeights { pin_boost: 7.0, ..RankWeights::default() };
+        let encoded = serde_json::to_string(&current).expect("encode");
+        let stored = encoded.replacen('{', "{\"snooze_penalty\":60.0,", 1);
+
+        // Execute
+        let loaded: RankWeights = serde_json::from_str(&stored).expect("load");
+
+        // Assert
+        assert_eq!(loaded, current);
     }
 }

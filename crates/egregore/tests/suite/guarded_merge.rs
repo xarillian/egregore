@@ -3,11 +3,12 @@
 //! write to them. Needs `bwrap` on `PATH`.
 
 use crate::isolated;
+use crate::support::git;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use egregore_contracts::GuardedFiles;
 use egregore_swarm_runtime::guarded_merge::bring_guarded_files;
@@ -65,7 +66,7 @@ impl Project {
     }
 
     /// Commits `changes` to `main`, pushes it, and returns the new tip.
-    fn advance(&self, changes: &[(&str, Option<&str>)]) -> TestResult<String> {
+    fn advance(&self, changes: &[(&str, Option<&str>)]) -> io::Result<String> {
         apply(&self.checkout, changes)?;
         git(&self.checkout, &["add", "--all", "--", ".", ":!.agents/worktrees"])?;
         git(&self.checkout, &["commit", "--quiet", "-m", "advance"])?;
@@ -82,7 +83,7 @@ impl Project {
 
     /// Advances `main` by changing a standalone guarded file, and changing, adding, and removing one in a guarded
     /// directory.
-    fn advance_guarded(&self) -> TestResult<String> {
+    fn advance_guarded(&self) -> io::Result<String> {
         self.advance(&[
             ("settings.toml", Some("two\n")),
             (".github/workflows/changed.yml", Some("two\n")),
@@ -138,7 +139,7 @@ impl Project {
         fs::read_to_string(self.worktree.join(path)).ok()
     }
 
-    fn status(&self) -> TestResult<String> {
+    fn status(&self) -> io::Result<String> {
         git(&self.worktree, &["status", "--porcelain", "--untracked-files=all"])
     }
 }
@@ -201,19 +202,6 @@ impl Drop for Servitor {
         drop(self.child.kill());
         drop(self.child.wait());
     }
-}
-
-fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let output = Command::new("git")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(args)
-        .current_dir(dir)
-        .output()?;
-    if !output.status.success() {
-        return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&output.stderr)).into());
-    }
-    Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
 }
 
 fn apply(dir: &Path, changes: &[(&str, Option<&str>)]) -> io::Result<()> {

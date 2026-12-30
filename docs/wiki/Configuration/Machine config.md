@@ -125,8 +125,8 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `decision.models.<name>.path` | string |  | Absolute path to the model file, passed to `command` as its last argument. |
 | `default_cooldown_minutes` | integer | `30` | Minutes the daemon avoids a harness after a rate limit that names no reset time. |
 | `defaults` | table |  | Values each project's manifest inherits for the keys it leaves out, one table per manifest table. Review triage in CI never reads them. |
-| `defaults.ci` | table |  | When and how often the daemon repairs failed CI. |
-| `defaults.ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
+| `defaults.ci` | table |  | When and how often the daemon hands a pull request to an agent for repair. |
+| `defaults.ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. Also limits how often review triage sends one pull request back, over all its heads. |
 | `defaults.ci.repair_delay_minutes` | integer | `10` | Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon hands it to an agent to repair. |
 | `defaults.classifier` | table |  | The classifier that triages issues and pull requests. |
 | `defaults.classifier.backend` | string |  | Which classifier runs. Naming one beats the machine's `[decision] default`. Allowed: `jev`, `harness`, `none`, `local`. |
@@ -181,11 +181,6 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults.worktree` | table |  | How agent worktrees share build output, and what the daemon runs before it removes one. |
 | `defaults.worktree.shared_target_dir` | boolean | `true` | Shares compiled dependencies between agent worktrees. Each worktree keeps the workspace's own crates to itself. |
 | `defaults.worktree.teardown_cmd` | list of strings |  | Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the worktree's Docker Compose stack. A failure is logged and the worktree is still removed. |
-| `digest` | table |  | The morning digest email. |
-| `digest.enabled` | boolean | `true` | Sends the morning digest email. |
-| `digest.from` | string |  | Address the digest comes from. |
-| `digest.hour` | integer |  | Local hour (0 to 23) the digest goes out. |
-| `digest.to` | string |  | Address the digest goes to. |
 | `github_app` | table |  | The GitHub App that agents act as when the machine runs as the servitor. |
 | `github_app.app_id` | integer |  | ID of the GitHub App that agents act as when the machine runs as the servitor. |
 | `github_app.installation_id` | integer |  | ID of the App's installation on the repositories egregore manages. |

@@ -97,6 +97,7 @@ mod tests {
         ActionStatus, AgentLifecycle, AgentScheduleState, ArchonState, BatchOutcome, ItemClosure, MailboxPriority,
         MailboxStatus, PacingRecord, PeerRole, TriggerKind, WakeSource,
     };
+    use egregore_test_support::TempDatabase;
 
     use super::{
         EnqueueResult, FinishWakeBatch, NewActionEntry, NewMailboxItem, NewWakeBatch, PendingMailboxCounts,
@@ -183,8 +184,7 @@ mod tests {
     #[test]
     fn an_upgrade_forgets_each_archons_session_once_and_keeps_its_handoff_note() {
         // Setup
-        let path = std::env::temp_dir().join(format!("egregore-swarm-v3-{}.db", std::process::id()));
-        drop(std::fs::remove_file(&path));
+        let path = TempDatabase::new("swarm-v3").expect("database");
         let bind = |store: &SwarmStore, session: &str| {
             let binding = SessionBinding {
                 terminal_address: None,
@@ -217,7 +217,6 @@ mod tests {
         assert_eq!(session(&reopened).as_deref(), Some("sess-new"));
         let row = reopened.get_agent("delvetown").expect("get").expect("present");
         assert_eq!(row.handoff_note.as_deref(), Some("Thread 7 is open."));
-        drop(std::fs::remove_file(&path));
     }
 
     #[test]

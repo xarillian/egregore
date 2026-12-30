@@ -11,7 +11,6 @@ pub mod cooldown;
 pub mod daemon;
 pub mod dependency_graph;
 pub mod diagnose;
-pub mod digest;
 pub mod hooks;
 pub mod lint;
 pub mod merge_rule;

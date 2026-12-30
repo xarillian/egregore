@@ -70,7 +70,7 @@ struct RawProjectConfig {
     snags: Option<RawSnagsConfig>,
     /// The spec stage that runs before an implementing agent starts.
     spec: Option<RawSpecConfig>,
-    /// When and how often the daemon repairs failed CI.
+    /// When and how often the daemon hands a pull request to an agent for repair.
     ci: Option<RawCiConfig>,
     /// What the dependency graph from `egregore graph` shows.
     graph: Option<RawGraphConfig>,
@@ -206,6 +206,7 @@ struct RawCiConfig {
     #[schemars(extend("default" = DEFAULT_CI_REPAIR_DELAY_MINUTES))]
     repair_delay_minutes: Option<u64>,
     /// CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.
+    /// Also limits how often review triage sends one pull request back, over all its heads.
     #[schemars(extend("default" = DEFAULT_MAX_CI_REPAIR_ATTEMPTS))]
     max_repair_attempts: Option<u32>,
 }

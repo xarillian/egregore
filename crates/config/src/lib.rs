@@ -39,7 +39,6 @@ pub mod undo;
 pub use aeon::InterfaceConfig;
 pub use egregore_contracts::error::{self, Error, Result};
 pub use machine::{
-    DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
-    ScheduleConfig,
+    DEFAULT_STALL_MINUTES, DaemonConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry, ScheduleConfig,
 };
 pub use persistent::ArchonConfig;

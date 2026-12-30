@@ -479,11 +479,11 @@ mod tests {
     #[test]
     fn each_question_names_what_needs_the_secrets_what_fails_without_them_and_that_enter_skips() {
         // Setup
-        let text = "FORGEJO_TOKEN=bw://forgejo\nRESEND_API_KEY=bw://resend\n\
+        let text = "FORGEJO_TOKEN=bw://forgejo\nLINEAR_API_KEY=bw://linear\n\
                     TYPESAFE_API_KEY=op://Private/Typesafe/credential";
         let needs = [
             need(Secret::ForgejoToken, "xarillian/island-survival is on Forgejo", Without::NoStart),
-            need(Secret::ResendApiKey, "[digest] has a recipient", Without::NoDigest),
+            need(Secret::LinearApiKey, "acme/widgets files snags in Linear", Without::NoSnags),
             need(Secret::TypesafeApiKey, "acme/widgets triages with Jev", Without::NoTriage),
         ];
 
@@ -498,8 +498,9 @@ mod tests {
                  Without it, its triage will fail.\nType y and press Enter to unlock 1Password, or press Enter to skip \
                  it:",
                 "Bitwarden holds secrets that egregore needs now:\n  FORGEJO_TOKEN: xarillian/island-survival is on \
-                 Forgejo. Without it, egregore does not start.\n  RESEND_API_KEY: [digest] has a recipient. Without \
-                 it, no digest is emailed.\nType y and press Enter to unlock Bitwarden, or press Enter to skip it:",
+                 Forgejo. Without it, egregore does not start.\n  LINEAR_API_KEY: acme/widgets files snags in Linear. \
+                 Without it, its agents' snags are not filed.\nType y and press Enter to unlock Bitwarden, or press \
+                 Enter to skip it:",
             ]
         );
     }
@@ -532,7 +533,7 @@ mod tests {
             explain_unread(Secret::ForgejoToken, &file, &left(failed)),
             explain_unread(Secret::ForgejoToken, &file, &[]),
             explain_unread(Secret::GitLabToken, &file, &[]),
-            explain_unread(Secret::ResendApiKey, &file, &[]),
+            explain_unread(Secret::LinearApiKey, &file, &[]),
         ];
 
         // Assert

@@ -14,7 +14,7 @@ use crate::composition::{Composition, Shown};
 use crate::draft::Draft;
 use crate::geometry::{Areas, Cell, Geometry, MILLI};
 use crate::graph::{GraphViewState, render_graph};
-use crate::keys::{HINTS_WIDTH, hints};
+use crate::keys::{HINTS_WIDTH, REMINDER_CHOICES, hints};
 use crate::log::{LogLine, Tone, clock};
 use crate::model::{LastPass, Model, Phase, Prompt, Screen, StepState, UsageLimit, UsageLimits};
 use egregore_contracts::DaemonPollingState;
@@ -712,6 +712,13 @@ impl Canvas<'_> {
                 self.put(rect.x, rect.y, "quit egregore? press q to quit", self.styles.red, rect.width);
                 return;
             }
+            Prompt::Reminding { .. } => {
+                let mut x = self.put(rect.x, rect.y, "remind", self.styles.ink, rect.width) + 2;
+                for (key, what, _) in REMINDER_CHOICES {
+                    x = self.key_hint(x, rect, &key.to_string(), what);
+                }
+                return;
+            }
             Prompt::None => {}
         }
         if let Some(notice) = &model.notice {
@@ -720,9 +727,14 @@ impl Canvas<'_> {
         }
         let mut x = rect.x;
         for (key, what) in hints(model) {
-            x = self.put(x, rect.y, key, self.styles.bold, rect.right().saturating_sub(x));
-            x = self.put(x + 1, rect.y, what, self.styles.quiet, rect.right().saturating_sub(x + 1)) + 2;
+            x = self.key_hint(x, rect, key, what);
         }
+    }
+
+    /// Draws `key` and `what` it does at `x` on the bottom line, and returns where the next hint starts.
+    fn key_hint(&mut self, x: u16, rect: Rect, key: &str, what: &str) -> u16 {
+        let x = self.put(x, rect.y, key, self.styles.bold, rect.right().saturating_sub(x));
+        self.put(x + 1, rect.y, what, self.styles.quiet, rect.right().saturating_sub(x + 1)) + 2
     }
 }
 
@@ -1305,6 +1317,25 @@ mod tests {
         assert_eq!(compact.main.x, 2);
         assert_eq!(explicit_compact.keys.y, 19);
         assert_eq!(explicit_compact.keys.width, 56);
+    }
+
+    #[test]
+    fn the_reminder_prompt_fits_the_columns_the_key_hints_get() {
+        // Setup
+        let mut model = running_model(2);
+        model.prompt = super::Prompt::Reminding { thread_id: "thr-1".to_owned(), board_id: "acme".to_owned() };
+        let area = Rect::new(0, 0, 100, 30);
+        let look = Look { mode: Mode::Night, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Night, rule: Shown::No, band: Shown::No };
+        let mut buffer = Buffer::empty(area);
+
+        // Execute
+        draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buffer);
+
+        // Assert
+        let prompt = "remind  1 in an hour  2 tomorrow  3 on a change";
+        assert!(text(&buffer).contains(prompt), "{}", text(&buffer));
+        assert!(prompt.len() <= usize::from(super::HINTS_WIDTH));
     }
 
     #[test]
