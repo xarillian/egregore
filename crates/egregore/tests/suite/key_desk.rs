@@ -8,7 +8,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use egregore_client::{
-    KeyPage, KeyState, Password, PasswordManager, Unlocking, rpc_key_page, rpc_save_key, rpc_skip_unlock, rpc_unlock,
+    KeyChangeKind, KeyPage, KeyState, Password, PasswordManager, Unlocking, rpc_key_page, rpc_remove_key, rpc_save_key,
+    rpc_skip_unlock, rpc_undo_key, rpc_unlock,
 };
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::files::write_if_changed;
@@ -294,6 +295,27 @@ fn a_window_that_closes_during_the_request_ends_the_start_cleanly() -> Result<()
     // Assert
     assert!(is_clean);
     assert_eq!(machine.daemon.listings(), 0, "the start ends before the first pass");
+    Ok(())
+}
+
+#[test]
+fn the_window_removes_a_key_and_takes_the_removal_back() -> Result<()> {
+    // Setup
+    let mut machine = Machine::new()?;
+    let entry = machine.daemon.home.join("entry-FORGEJO_TOKEN");
+    fs::write(&entry, "from-keyring")?;
+    machine.start()?;
+
+    // Execute
+    machine.on_desk(async |desk| rpc_remove_key(&desk, "FORGEJO_TOKEN").await)?;
+    let (is_kept, removed) = (entry.exists(), machine.page()?.change);
+    let id = removed.as_ref().map(|change| change.id).ok_or_else(|| Error::Config("no change".to_owned()))?;
+    machine.on_desk(async |desk| rpc_undo_key(&desk, id).await)?;
+
+    // Assert
+    assert_eq!((is_kept, removed.map(|change| change.kind)), (false, Some(KeyChangeKind::Removed)));
+    assert_eq!(fs::read_to_string(&entry)?, "from-keyring");
+    assert_eq!((machine.page()?.change, machine.forgejo_state()?), (None, KeyState::Set));
     Ok(())
 }
 

@@ -697,6 +697,33 @@ mod tests {
     }
 
     #[test]
+    fn a_project_that_waits_through_other_key_changes_is_logged_when_it_starts_and_when_it_stops_waiting() {
+        // Setup
+        let machine = Machine::new();
+        let change = |lacks_key: bool| {
+            *machine.revision.borrow_mut() += 1;
+            *machine.lacks_key.borrow_mut() = lacks_key;
+        };
+
+        // Execute
+        let (logged, _, repos) =
+            machine.reloads(&[&|| change(true), &|| change(true), &|| change(false), &|| change(false)]);
+
+        // Assert
+        let reloaded = || "Reloaded the keys.".to_owned();
+        assert_eq!(
+            logged,
+            [
+                vec![reloaded(), WAITS.to_owned()],
+                vec![reloaded()],
+                vec![reloaded(), CONNECTED.to_owned()],
+                vec![reloaded()],
+            ]
+        );
+        assert_eq!(repos, ["acme/app"]);
+    }
+
+    #[test]
     fn a_running_project_keeps_its_manifest_while_a_changed_one_needs_a_key_that_is_missing() {
         // Setup
         let machine = Machine::new();
