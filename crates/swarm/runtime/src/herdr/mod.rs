@@ -19,9 +19,9 @@ use egregore_contracts::window::{WINDOW_ENV, desktop_program};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, HARNESS_LABEL,
-    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, PaneManager, RefusalCause,
-    SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal,
-    is_busy_status,
+    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, NotResumedCause, PaneManager,
+    RefusalCause, SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL,
+    is_aeon_terminal, is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -242,14 +242,17 @@ impl HerdrAdapter {
                     return Ok(usage_limited(msg));
                 }
                 if spec.resume.is_some() && detail.finished_ms.is_some() {
-                    return Ok(self.not_resumed(&spec.name, "the harness ended at once"));
+                    return Ok(self.not_resumed(&spec.name, NotResumedCause::SessionLost, "the harness ended at once"));
                 }
             }
             thread::sleep(self.poll_interval);
         }
         let timeout = self.start_timeout;
         Ok(match spec.resume {
-            Some(_) => self.not_resumed(&spec.name, &format!("the session did not start working within {timeout:?}")),
+            Some(_) => {
+                let why = format!("the session did not start working within {timeout:?}");
+                self.not_resumed(&spec.name, NotResumedCause::StartTimeout, &why)
+            }
             None => LaunchOutcome::RateLimited {
                 reason: format!("terminal {} did not enter `working` within {timeout:?}", spec.name),
                 cause: RefusalCause::StartTimeout,
@@ -258,11 +261,11 @@ impl HerdrAdapter {
     }
 
     /// Returns that the session in terminal `name` was not resumed because of `why`, with the last line that it shows.
-    fn not_resumed(&self, name: &str, why: &str) -> LaunchOutcome {
+    fn not_resumed(&self, name: &str, cause: NotResumedCause, why: &str) -> LaunchOutcome {
         let screen = self.last_screen(name).unwrap_or_default();
         let shown = screen.lines().map(str::trim).rfind(|line| !line.is_empty());
         let shown = shown.map(|line| format!(", and its terminal shows: {line}"));
-        LaunchOutcome::NotResumed { reason: format!("{why}{}", shown.unwrap_or_default()) }
+        LaunchOutcome::NotResumed { reason: format!("{why}{}", shown.unwrap_or_default()), cause }
     }
 
     /// Appends the agent's command after `--`. On a host that can limit agents, the command starts in a scope of its
@@ -469,7 +472,8 @@ impl HarnessLauncher for HerdrAdapter {
         if let Some(AgentSession { transcript, .. }) =
             spec.resume.as_ref().filter(|session| !session.transcript.is_file())
         {
-            return Ok(LaunchOutcome::NotResumed { reason: format!("no transcript is at {}", transcript.display()) });
+            let reason = format!("no transcript is at {}", transcript.display());
+            return Ok(LaunchOutcome::NotResumed { reason, cause: NotResumedCause::SessionLost });
         }
         let agent_cmd = builder.build_agent_command(spec)?;
         self.start_agent(spec, &agent_cmd)

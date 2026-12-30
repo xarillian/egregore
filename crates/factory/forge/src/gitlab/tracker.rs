@@ -6,14 +6,14 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 
 use egregore_factory_rules::ports::{
-    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
+    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueState,
     IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackedIssue, TrackerIssue, TriageFeedback,
 };
 
 use super::types::*;
 use super::*;
 use crate::http::encode_path_segment;
-use crate::updated_issue::UpdatedIssue;
+use crate::updated_issue::{UpdatedIssue, issue_state};
 use egregore_contracts::time::rfc3339_utc;
 
 impl IssueTracker for GitLabAdapter {
@@ -129,12 +129,12 @@ impl IssueTracker for GitLabAdapter {
         Ok(passing)
     }
 
-    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+    fn issue_states_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeMap<IssueId, IssueState>> {
         if issues.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok(BTreeMap::new());
         }
-        let closed: Vec<GitLabIssueIid> = self.issues_matching("closed", &iids_query(issues)?)?;
-        Ok(closed.into_iter().map(|issue| IssueId::GitLab(issue.iid)).collect())
+        let found: Vec<GitLabIssueState> = self.issues_matching("all", &iids_query(issues)?)?;
+        Ok(found.into_iter().map(|issue| (IssueId::GitLab(issue.iid), issue_state(&issue.state))).collect())
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
@@ -215,13 +215,13 @@ impl IssueTracker for GitLabAdapter {
         let Some(note) = self.feedback_note(Self::require_gitlab_iid(id)?)? else {
             return Ok(None);
         };
-        let Some((by, reasons)) = crate::feedback::read_sent_back(&note.body) else {
+        let Some(verdict) = crate::feedback::read_verdict(&note.body) else {
             return Ok(None);
         };
         // A later verdict edits the note in place.
         let written_at = note.updated_at.as_deref().unwrap_or(&note.created_at);
-        let sent_back_at = crate::http::forge_epoch_secs(&format_args!("note {} on {id}", note.id), written_at)?;
-        Ok(Some(TriageFeedback { by, reasons, sent_back_at }))
+        let at = crate::http::forge_epoch_secs(&format_args!("note {} on {id}", note.id), written_at)?;
+        Ok(Some(TriageFeedback { verdict, at }))
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {

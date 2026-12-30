@@ -549,6 +549,64 @@ fn keys_unheard(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_command_that_focuses_a_pane_behind_the_request_takes_no_key_of_the_password() {
+    with_a_config_page("keys_pane");
+}
+
+#[gpui::test]
+fn keys_pane(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_pane") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock-text");
+    keys.page.cx.simulate_input("ses");
+
+    // Execute
+    keys.page.run("pane.focus", serde_json::json!({ "terminal": "t1" }));
+    keys.page.cx.simulate_keystrokes("a m e enter");
+    keys.sees_no("unlock");
+
+    // Assert
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+}
+
+#[test]
+fn a_dialog_that_opens_behind_the_request_takes_no_key_of_the_password_and_gets_the_keyboard_afterwards() {
+    with_a_config_page("keys_dialog");
+}
+
+#[gpui::test]
+fn keys_dialog(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_dialog") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock-text");
+    keys.page.cx.simulate_input("ses");
+
+    // Execute
+    let dialog = serde_json::json!({ "kind": "dialog", "mod": "blank" });
+    keys.page.view.update_in(keys.page.cx, |this, window, cx| this.open_overlay("dialog".into(), dialog, window, cx));
+    // `simulate_input` starts with an empty key, which would bring the keyboard back before the first letter.
+    keys.page.cx.simulate_keystrokes("a");
+    keys.page.view.update_in(keys.page.cx, |this, window, cx| this.restart_mods(window, cx));
+    keys.page.cx.simulate_keystrokes("m e enter");
+    keys.sees_no("unlock");
+    let dialog_has_keys = keys.page.view.update_in(keys.page.cx, |this, window, cx| {
+        this.overlays.iter().any(|overlay| overlay.id == "dialog" && overlay.focus.contains_focused(window, cx))
+    });
+
+    // Assert
+    assert_eq!(keys.keys(|keys| keys.typed.clone()), ["sesame"]);
+    assert!(dialog_has_keys);
+}
+
+#[test]
 fn paste_from_the_menu_reaches_the_box_of_the_request() {
     with_a_config_page("keys_paste");
 }

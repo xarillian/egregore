@@ -1,12 +1,12 @@
 //! The OS keyring entry `service egregore key <NAME>`: the Secret Service on Linux, the login Keychain on macOS.
 
-use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use egregore_contracts::error::{Error, Result};
 
 use super::output_within;
+use crate::sandbox::on_path;
 
 /// What the keyring program is needed for, as errors say it.
 const NEEDED_FOR: &str = "a key is kept in the system keyring";
@@ -105,7 +105,7 @@ fn is_installed(program: &Path) -> bool {
     if program.components().count() > 1 {
         return program.exists();
     }
-    env::var_os("PATH").is_some_and(|path| env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    program.to_str().is_some_and(|name| on_path(name).is_some())
 }
 
 fn run(program: &Path, command: &mut Command, typed: &str) -> Result<Output> {

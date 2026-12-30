@@ -100,7 +100,7 @@ A project whose [[triage review#Where it runs|review triage runs in the daemon]]
 
 - **Repair:** a failed status goes to [[CI repair]] after `[ci] repair_delay_minutes`, unless the head awaits reapproval after a branch update. Lint repairs and CI repairs share `[ci] max_repair_attempts`. The agent's message carries the report, or the status description and a pointer to `egregore lint` when no usable report exists.
 - **Merge:** when the project has a lint that runs in CI, and a workflow that runs it, the [[Merge queue|merge queue]] waits for a passing `Lints` status. A posted status that did not pass blocks the merge in any project. The daemon checks this itself, not as a forge required check.
-- **Holds:** a pull request that the lints hold gets one board thread that quotes the report. While the thread is open, each later held head adds a reply with its own report. The reply brings back a thread that the operator dismissed.
+- **Holds:** a pull request that the lints hold gets one board thread that quotes the report. While the thread is open, each later held head adds a reply with its own report. The reply brings back a thread that the operator dismissed. The hold stays while CI repeats on the held head, so a rerun does not end a reminder on the thread. See [[divining]].
 - **Approval:** a maintainer approval of the head on the forge clears a failed, held, unanswered, or oversized result.
 
 ## Guardrails

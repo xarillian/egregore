@@ -380,8 +380,8 @@ async fn an_answer_past_a_limit_is_cut_short() {
         ))
     };
     let large = query(
-        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9)
-         SELECT printf('%.*c', 1000000, 'x') FROM n",
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 99)
+         SELECT printf('%.*c', 60000, 'x') FROM n",
     );
     let too_large = query("SELECT printf('%.*c', 2000000, 'x')");
 
@@ -394,7 +394,7 @@ async fn an_answer_past_a_limit_is_cut_short() {
     // Assert
     assert_eq!((all.rows.len(), all.cut_short), (MAX_ROWS, false));
     assert_eq!((more.rows.len(), more.cut_short), (MAX_ROWS, true));
-    assert_eq!((large.rows.len(), large.cut_short), (4, true));
+    assert_eq!((large.rows.len(), large.cut_short), (69, true));
     assert!(too_large.contains("too big"), "{too_large}");
 }
 

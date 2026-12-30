@@ -489,6 +489,7 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
         Resource::LintReports,
         Resource::PickupIssues,
         Resource::FailingSince,
+        Resource::MentionedIssues,
     ];
 
     // Execute
@@ -506,6 +507,7 @@ fn status_refreshes_only_what_it_reports_and_a_daemon_pass_refreshes_everything(
             Resource::FailedRuns,
             Resource::PickupIssues,
             Resource::FailingSince,
+            Resource::MentionedIssues,
         ]
     );
 }
