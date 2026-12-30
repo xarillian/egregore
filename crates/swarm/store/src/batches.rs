@@ -4,7 +4,7 @@ use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{BatchOutcome, TriggerKind, WakeBatchRecord, WakeSource};
 use rusqlite::{OptionalExtension as _, Row, params};
 
-use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
+use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64, write_transaction};
 
 /// Parameters recorded when starting a wake batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,9 +38,10 @@ impl SwarmStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn start_batch(&self, batch: &NewWakeBatch) -> Result<WakeBatchRecord> {
-        let batch_id = self.next_prefixed_id("archon_wake_batches", "batch")?;
         let fired = to_i64(batch.fired_at, "fired_at")?;
         let attempt = i64::from(batch.attempt);
+        let tx = write_transaction(&self.conn)?;
+        let batch_id = self.next_prefixed_id("archon_wake_batches", "batch")?;
         self.conn
             .execute(
                 "INSERT INTO archon_wake_batches (batch_id, agent_name, trigger_kind, wake_source, fired_at, outcome, attempt)
@@ -48,6 +49,7 @@ impl SwarmStore {
                 params![batch_id, batch.agent_name, batch.trigger_kind.as_str(), batch.source.as_str(), fired, attempt],
             )
             .map_err(|err| db_err(&err))?;
+        tx.commit().map_err(|err| db_err(&err))?;
         self.get_batch(&batch_id)?
             .ok_or_else(|| Error::Database(format!("wake batch `{batch_id}` disappeared after insert")))
     }

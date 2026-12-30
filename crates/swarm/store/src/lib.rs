@@ -15,7 +15,7 @@ use std::fs;
 use std::path::Path;
 
 use egregore_contracts::{Error, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 pub use agents::{SessionBinding, TurnCompletionUpdate};
 pub use batches::{FinishWakeBatch, NewWakeBatch};
@@ -79,6 +79,12 @@ pub(crate) fn db_err(err: &rusqlite::Error) -> Error {
     Error::Database(err.to_string())
 }
 
+/// Begins a transaction that holds the write lock from its start, so no other connection writes between what it reads
+/// and what it writes.
+pub(crate) fn write_transaction(conn: &Connection) -> Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|err| db_err(&err))
+}
+
 pub(crate) fn to_i64(value: u64, field: &str) -> Result<i64> {
     i64::try_from(value).map_err(|err| Error::Validation(format!("{field} out of i64 range: {err}")))
 }
@@ -120,6 +126,43 @@ mod tests {
             arrived_at,
             next_eligible_at: arrived_at,
         }
+    }
+
+    #[test]
+    fn two_connections_that_write_at_the_same_moment_each_get_an_id_of_their_own() {
+        // Setup
+        let path = TempDatabase::new("two-writers").expect("database");
+        let stores = ["left", "right"].map(|writer| (writer, SwarmStore::open(&path).expect("open")));
+        let start = std::sync::Barrier::new(stores.len());
+        let write_all = |writer: &str, store: &SwarmStore| {
+            start.wait();
+            for round in 0..100_u64 {
+                let key = format!("{writer}-{round}");
+                let queued = store.enqueue_item(&sample_mailbox_item(&key, MailboxPriority::Waking, round))?;
+                let EnqueueResult::Queued { item_id } = queued else { panic!("{key} is new") };
+                store.close_item("delvetown", &item_id, ItemClosure::Answered, "replied", round)?;
+                store.schedule_alarm("delvetown", round, "look again", SwarmStore::DAEMON, round)?;
+                store.set_briefing("delvetown", &key, "stay concise", None, round)?;
+                store.start_batch(&NewWakeBatch {
+                    agent_name: "delvetown".to_owned(),
+                    trigger_kind: TriggerKind::Mailbox,
+                    source: WakeSource::Exempt,
+                    fired_at: round,
+                    attempt: 1,
+                })?;
+            }
+            egregore_contracts::Result::Ok(())
+        };
+
+        // Execute
+        let written = std::thread::scope(|scope| {
+            stores
+                .map(|(writer, store)| scope.spawn(move || write_all(writer, &store)))
+                .map(|writes| writes.join().expect("the writer ends"))
+        });
+
+        // Assert
+        assert_eq!(written.map(|result| result.map_err(|err| err.to_string())), [Ok(()), Ok(())]);
     }
 
     #[test]

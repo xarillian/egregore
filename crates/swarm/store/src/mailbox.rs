@@ -4,7 +4,7 @@ use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{ActionStatus, ItemClosure, MailboxItem, MailboxPriority, MailboxStatus, PeerRole};
 use rusqlite::{OptionalExtension as _, Row, params};
 
-use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
+use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64, write_transaction};
 
 /// Input payload for inserting a new durable mailbox item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +58,7 @@ impl SwarmStore {
                 "mailbox item `agent_name`, `source`, and `dedupe_key` must not be empty".to_owned(),
             ));
         }
+        let tx = write_transaction(&self.conn)?;
         let existing: Option<String> = self
             .conn
             .query_row(
@@ -99,6 +100,7 @@ impl SwarmStore {
                 ],
             )
             .map_err(|err| db_err(&err))?;
+        tx.commit().map_err(|err| db_err(&err))?;
         Ok(EnqueueResult::Queued { item_id })
     }
 
@@ -243,8 +245,7 @@ impl SwarmStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn claim_items_for_batch(&self, item_ids: &[String], batch_id: &str) -> Result<usize> {
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
-            .map_err(|err| db_err(&err))?;
+        let tx = write_transaction(&self.conn)?;
         let mut claimed = 0_usize;
         for item_id in item_ids {
             let changed = tx
@@ -276,6 +277,7 @@ impl SwarmStore {
         reason: &str,
         closed_at: u64,
     ) -> Result<MailboxItem> {
+        let tx = write_transaction(&self.conn)?;
         let item = self
             .get_mailbox_item(item_id)?
             .ok_or_else(|| Error::Validation(format!("mailbox item `{item_id}` not found")))?;
@@ -294,7 +296,7 @@ impl SwarmStore {
                 params![item_id, closure.as_str(), reason, closed_i64],
             )
             .map_err(|err| db_err(&err))?;
-        self.record_action(&crate::NewActionEntry {
+        self.insert_action(&crate::NewActionEntry {
             agent_name,
             batch_id: item.batch_id.as_deref(),
             action_kind: &format!("mailbox_{}", closure.as_str()),
@@ -303,6 +305,7 @@ impl SwarmStore {
             detail_json: "{}",
             created_at: closed_at,
         })?;
+        tx.commit().map_err(|err| db_err(&err))?;
         self.get_mailbox_item(item_id)?
             .ok_or_else(|| Error::Database(format!("mailbox item `{item_id}` disappeared after close")))
     }

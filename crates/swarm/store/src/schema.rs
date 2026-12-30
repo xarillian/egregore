@@ -3,7 +3,7 @@
 use egregore_contracts::{Error, Result};
 use rusqlite::Connection;
 
-use crate::db_err;
+use crate::{db_err, write_transaction};
 
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
@@ -171,8 +171,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
 /// Clears each archon's stored session once, in version 3. Before it, a session could live in a temporary or host
 /// home, which the sandbox every archon now runs in does not have. The handoff note stays.
 fn forget_sessions_of_old_homes(conn: &Connection) -> Result<()> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-        .map_err(|err| db_err(&err))?;
+    let tx = write_transaction(conn)?;
     let recorded = tx
         .execute("INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('swarm', 3, 0)", [])
         .map_err(|err| db_err(&err))?;

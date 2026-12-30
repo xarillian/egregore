@@ -7,7 +7,7 @@ use egregore_swarm_core::{
 };
 use rusqlite::{OptionalExtension as _, params};
 
-use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64};
+use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64, write_transaction};
 
 /// Input payload for recording an outbound action in `archon_action_ledger`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,9 +276,10 @@ impl SwarmStore {
         if brief_key.trim().is_empty() || body.trim().is_empty() {
             return Err(Error::Validation("briefing `brief_key` and `body` must not be empty".to_owned()));
         }
-        let id = self.next_prefixed_id("archon_briefings", "brf")?;
         let expires = expires_at.map(|v| to_i64(v, "expires_at")).transpose()?;
         let created = to_i64(created_at, "created_at")?;
+        let tx = write_transaction(&self.conn)?;
+        let id = self.next_prefixed_id("archon_briefings", "brf")?;
         self.conn
             .execute(
                 "INSERT INTO archon_briefings (id, agent_name, brief_key, body, expires_at, created_at)
@@ -290,6 +291,7 @@ impl SwarmStore {
                 params![id, agent_name, brief_key, body, expires, created],
             )
             .map_err(|err| db_err(&err))?;
+        tx.commit().map_err(|err| db_err(&err))?;
         let row = self
             .conn
             .query_row(
@@ -384,6 +386,14 @@ impl SwarmStore {
     ///
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn record_action(&self, entry: &NewActionEntry<'_>) -> Result<ActionLedgerEntry> {
+        let tx = write_transaction(&self.conn)?;
+        let recorded = self.insert_action(entry)?;
+        tx.commit().map_err(|err| db_err(&err))?;
+        Ok(recorded)
+    }
+
+    /// Appends `entry` as [`Self::record_action`] does, inside the caller's transaction.
+    pub(crate) fn insert_action(&self, entry: &NewActionEntry<'_>) -> Result<ActionLedgerEntry> {
         let id = self.next_prefixed_id("archon_action_ledger", "act")?;
         let created = to_i64(entry.created_at, "created_at")?;
         let detail = if entry.detail_json.trim().is_empty() { "{}" } else { entry.detail_json };
@@ -489,6 +499,7 @@ impl SwarmStore {
         if trimmed_reason.is_empty() {
             return Err(Error::Validation("alarm `reason` must not be empty".to_owned()));
         }
+        let tx = write_transaction(&self.conn)?;
         let pending_count: i64 = self
             .conn
             .query_row(
@@ -516,6 +527,7 @@ impl SwarmStore {
                 params![id, agent_name, fire_i64, trimmed_reason, created_by, now_i64],
             )
             .map_err(|err| db_err(&err))?;
+        tx.commit().map_err(|err| db_err(&err))?;
         Ok(AgentAlarm {
             id,
             agent_name: agent_name.to_owned(),
