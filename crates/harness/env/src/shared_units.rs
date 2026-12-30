@@ -13,7 +13,7 @@ use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
@@ -43,37 +43,41 @@ const UNITS: &str = "units";
 const PARTIAL_UNITS: &str = "partial";
 /// The file whose age is the age of the store.
 const STARTED: &str = "started";
+/// Holds a store that has expired until [`store_units`] deletes it.
 const EXPIRED_STORE: &str = "expired";
 /// How long a store lasts. Every toolchain and every change to `Cargo.lock` adds units, and nothing in a unit says
 /// whether a build still needs it.
 const STORE_LIFETIME: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
-/// Copies the units in `shared_target` that `worktree` lacks and may share into its `target/` directories. Skips a
-/// `target/` that Cargo is building in. Empties a store that has reached the end of its lifetime first.
+/// Copies the units in `shared_target` that `worktree` lacks and may share into its `target/` directories, until
+/// `limit` has passed. Skips a `target/` that Cargo is building in. Takes nothing from a store that has reached the end
+/// of its lifetime.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Git`], [`Error::Config`], or [`Error::Io`] if a lockfile cannot be read or a copy fails. A unit
 /// whose copy failed is absent to Cargo, which compiles it.
-pub fn take_units(worktree: &Path, shared_target: &Path) -> Result<()> {
+pub fn take_units(worktree: &Path, shared_target: &Path, limit: Duration) -> Result<()> {
+    let taking = Taking { since: SystemTime::now(), limit };
     expire_store(shared_target)?;
     for workspace in cargo_workspaces(worktree)? {
         let store = workspace.store_in(shared_target);
         for profile in profiles_with(&store, UNITS)? {
-            take_profile(&workspace, &store.join(&profile), &workspace.target().join(&profile))?;
+            take_profile(&workspace, &store.join(&profile), &workspace.target().join(&profile), &taking)?;
         }
     }
     Ok(())
 }
 
 /// Copies the units that `worktree` compiled and may share to `shared_target`, unless they are there. Skips a
-/// `target/` that Cargo is building in, whose units the next call copies.
+/// `target/` that Cargo is building in, whose units the next call copies. Deletes a store that has expired.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Git`], [`Error::Config`], or [`Error::Io`] if a lockfile cannot be read or a copy fails. The
 /// store never holds part of a unit.
 pub fn store_units(worktree: &Path, shared_target: &Path) -> Result<()> {
+    remove_if_present(&shared_target.join(EXPIRED_STORE))?;
     for workspace in cargo_workspaces(worktree)? {
         let store = workspace.store_in(shared_target);
         for profile in profiles_with(&workspace.target(), FINGERPRINTS)? {
@@ -82,6 +86,20 @@ pub fn store_units(worktree: &Path, shared_target: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// One call of [`take_units`].
+struct Taking {
+    /// The modification time of every file that the call copies. Cargo compiles a unit again when a dependency is newer,
+    /// and the store holds units from several worktrees, whose times contradict each other.
+    since: SystemTime,
+    limit: Duration,
+}
+
+impl Taking {
+    fn is_over(&self) -> bool {
+        self.since.elapsed().is_ok_and(|elapsed| elapsed >= self.limit)
+    }
 }
 
 /// A directory of a worktree that holds a `Cargo.lock`.
@@ -176,7 +194,7 @@ fn profiles_with(target: &Path, marker: &str) -> Result<Vec<PathBuf>> {
     Ok(profiles)
 }
 
-fn take_profile(workspace: &CargoWorkspace, stored: &Path, profile: &Path) -> Result<()> {
+fn take_profile(workspace: &CargoWorkspace, stored: &Path, profile: &Path, taking: &Taking) -> Result<()> {
     let mut missing = names_in(&stored.join(UNITS))?;
     missing.retain(|unit| !profile.join(FINGERPRINTS).join(unit).exists());
     // Reading the lockfile takes longer than the rest of a call that finds nothing to copy.
@@ -190,23 +208,29 @@ fn take_profile(workspace: &CargoWorkspace, stored: &Path, profile: &Path) -> Re
     };
     let mut settled = SettledUnits::open(profile)?;
     for unit in missing.iter().filter(|unit| is_shareable(unit, &shareable)) {
-        take_unit(&stored.join(UNITS).join(unit), profile, unit)?;
-        settled.add(unit)?;
+        if taking.is_over() {
+            break;
+        }
+        let stored = stored.join(UNITS).join(unit);
+        if !is_outdated(&stored.join(BUILD).join(unit))? {
+            take_unit(&stored, profile, unit, taking.since)?;
+            settled.add(unit)?;
+        }
     }
     Ok(())
 }
 
 /// Copies `unit` into `profile`. Cargo ignores a unit without a fingerprint, so the fingerprint goes in last and whole.
-fn take_unit(stored: &Path, profile: &Path, unit: &str) -> Result<()> {
+fn take_unit(stored: &Path, profile: &Path, unit: &str, modified: SystemTime) -> Result<()> {
     let fingerprint = profile.join(PARTIAL_FINGERPRINT);
     remove_if_present(&fingerprint)?;
     remove_if_present(&profile.join(BUILD).join(unit))?;
     for part in [DEPS, BUILD] {
         if stored.join(part).is_dir() {
-            copy_tree(&stored.join(part), &profile.join(part))?;
+            copy_tree(&stored.join(part), &profile.join(part), Some(modified))?;
         }
     }
-    copy_tree(&stored.join(FINGERPRINTS), &fingerprint)?;
+    copy_tree(&stored.join(FINGERPRINTS), &fingerprint, Some(modified))?;
     Ok(fs::rename(&fingerprint, profile.join(FINGERPRINTS).join(unit))?)
 }
 
@@ -226,6 +250,10 @@ fn store_profile(workspace: &CargoWorkspace, profile: &Path, stored: &Path) -> R
     for unit in fresh {
         if is_shareable(&unit, &shareable) {
             if !is_complete(&profile.join(FINGERPRINTS).join(&unit))? {
+                continue;
+            }
+            if !is_portable(profile, &profile.join(BUILD).join(&unit))? {
+                settled.add(&unit)?;
                 continue;
             }
             let artifacts = hash_of(&unit).and_then(|hash| artifacts.get(hash)).map_or(&[][..], Vec::as_slice);
@@ -257,13 +285,13 @@ fn store_unit(profile: &Path, stored: &Path, unit: &str, artifacts: &[String]) -
 fn gather_unit(profile: &Path, unit: &str, artifacts: &[String], gathered: &Path) -> Result<()> {
     fs::create_dir_all(gathered.join(DEPS))?;
     for artifact in artifacts {
-        copy_tree(&profile.join(DEPS).join(artifact), &gathered.join(DEPS).join(artifact))?;
+        copy_tree(&profile.join(DEPS).join(artifact), &gathered.join(DEPS).join(artifact), None)?;
     }
     let build = profile.join(BUILD).join(unit);
     if build.is_dir() {
-        copy_tree(&build, &gathered.join(BUILD).join(unit))?;
+        copy_tree(&build, &gathered.join(BUILD).join(unit), None)?;
     }
-    Ok(copy_tree(&profile.join(FINGERPRINTS).join(unit), &gathered.join(FINGERPRINTS))?)
+    Ok(copy_tree(&profile.join(FINGERPRINTS).join(unit), &gathered.join(FINGERPRINTS), None)?)
 }
 
 /// Returns whether Cargo finished the unit with this fingerprint. Cargo empties the hash beside the `.json` file before
@@ -274,6 +302,63 @@ fn is_complete(fingerprint: &Path) -> Result<bool> {
         return Ok(false);
     };
     Ok(fs::metadata(fingerprint.join(hash)).is_ok_and(|hash| hash.len() > 0))
+}
+
+/// Returns whether `build`, the directory of a build script's run, works without the `profile` it ran in. Cargo adjusts
+/// only the run's own output directory in what the script printed, so a path to another unit, or a path in a file that
+/// the script wrote for other packages, would point into the worktree that compiled it.
+///
+/// Rust sources may name the profile. They are compiled into the unit's own package, and generators name their input in
+/// comments.
+fn is_portable(profile: &Path, build: &Path) -> Result<bool> {
+    let out = build.join("out");
+    let Some(printed) = read_text(&build.join("output"))? else {
+        return Ok(true);
+    };
+    let (profile, own) = (profile.to_string_lossy(), out.to_string_lossy());
+    Ok(!printed.replace(&*own, "").contains(&*profile) && !names_path(&out, &profile)?)
+}
+
+/// Returns whether a text file below `directory`, Rust sources aside, contains `path`.
+fn names_path(directory: &Path, path: &str) -> Result<bool> {
+    for name in names_in(directory)? {
+        let entry = directory.join(&name);
+        let found = if fs::symlink_metadata(&entry)?.is_dir() {
+            names_path(&entry, path)?
+        } else {
+            !name.ends_with(".rs") && read_text(&entry)?.is_some_and(|text| text.contains(path))
+        };
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Returns the content of `file`, or `None` when there is no such file or it is not text.
+fn read_text(file: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(file) {
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidData | ErrorKind::IsADirectory) => {
+            Ok(None)
+        }
+        text => Ok(Some(text?)),
+    }
+}
+
+/// Returns whether a file that the build script asked Cargo to watch changed after the run in `build`. The copy gets a
+/// later time, which would hide the change from Cargo.
+fn is_outdated(build: &Path) -> Result<bool> {
+    let output = build.join("output");
+    let Some(printed) = read_text(&output)? else {
+        return Ok(false);
+    };
+    let ran = fs::metadata(&output)?.modified()?;
+    let watched = printed.lines().filter_map(|line| {
+        let instruction = line.strip_prefix("cargo::").or_else(|| line.strip_prefix("cargo:"))?;
+        instruction.strip_prefix("rerun-if-changed=")
+    });
+    let mut changed = watched.filter_map(|path| fs::metadata(path).and_then(|file| file.modified()).ok());
+    Ok(changed.any(|changed| changed > ran))
 }
 
 /// Returns the entries of `deps` under the hash of the unit that wrote them.
@@ -344,17 +429,14 @@ fn start_store(shared_target: &Path) -> Result<()> {
     }
 }
 
-/// Deletes a store older than [`STORE_LIFETIME`], and what an interrupted deletion left.
+/// Takes a store older than [`STORE_LIFETIME`] out of use. Deleting it can take longer than an agent's start may.
 fn expire_store(shared_target: &Path) -> Result<()> {
-    let expired = shared_target.join(EXPIRED_STORE);
-    remove_if_present(&expired)?;
     let store = shared_target.join(STORE);
     let Ok(started) = fs::metadata(store.join(STARTED)) else {
         return Ok(());
     };
     if started.modified()?.elapsed().is_ok_and(|age| age > STORE_LIFETIME) {
-        fs::rename(&store, &expired)?;
-        remove_if_present(&expired)?;
+        fs::rename(&store, shared_target.join(EXPIRED_STORE))?;
     }
     Ok(())
 }
@@ -371,21 +453,21 @@ fn names_in(directory: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Copies a file, a symlink, or a directory with everything below it. Keeps the modification time of each file, which
-/// Cargo compares.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+/// Copies a file, a symlink, or a directory with everything below it. Each file gets the time `modified`, or keeps its
+/// own without one.
+fn copy_tree(from: &Path, to: &Path, modified: Option<SystemTime>) -> io::Result<()> {
     let metadata = fs::symlink_metadata(from)?;
     if metadata.is_symlink() {
         return symlink(fs::read_link(from)?, to);
     }
     if metadata.is_file() {
         fs::copy(from, to)?;
-        return File::open(to)?.set_modified(metadata.modified()?);
+        return File::open(to)?.set_modified(modified.map_or_else(|| metadata.modified(), Ok)?);
     }
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let name = entry?.file_name();
-        copy_tree(&from.join(&name), &to.join(&name))?;
+        copy_tree(&from.join(&name), &to.join(&name), modified)?;
     }
     Ok(())
 }

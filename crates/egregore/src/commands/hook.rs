@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 
@@ -417,7 +418,7 @@ fn hook_verdict(
     let verdict = match event {
         HookEvent::Start => {
             let verdict = run_start(project)?;
-            share_units(take_units, root)?;
+            share_units(|worktree, shared| take_units(worktree, shared, TAKE_LIMIT), root)?;
             verdict
         }
         HookEvent::Guard => {
@@ -458,6 +459,10 @@ fn hook_verdict(
     };
     Ok(verdict)
 }
+
+/// How long `start` copies compiled dependencies. A harness stops the hook after 30 seconds, and a file system that cannot
+/// share blocks between files, such as ext4, copies every byte.
+const TAKE_LIMIT: Duration = Duration::from_secs(20);
 
 /// Copies compiled dependencies with `copy` between the worktree at `root` and the shared directory that the launch
 /// named, if any. A failed copy costs the agent only build time, so it goes to stderr and changes no verdict.
