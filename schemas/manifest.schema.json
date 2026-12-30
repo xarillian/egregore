@@ -496,7 +496,7 @@
             "description": "One entry of `thresholds`: the lowest confidence that gets `result`.",
             "properties": {
               "at_least": {
-                "description": "Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1.",
+                "description": "Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1.",
                 "format": "double",
                 "type": "number"
               },
@@ -665,15 +665,6 @@
             "null"
           ]
         },
-        "min_probability": {
-          "default": 0.8,
-          "description": "Lowest classifier probability review triage accepts.",
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
         "passes": {
           "additionalProperties": false,
           "description": "Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness.",
@@ -779,6 +770,60 @@
           "description": "Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority.",
           "items": {
             "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "thresholds": {
+          "default": [
+            {
+              "at_least": 0.8,
+              "result": "pass"
+            },
+            {
+              "at_least": 0.0,
+              "result": "hold"
+            }
+          ],
+          "description": "What a review rule does with a change at each confidence, from the highest `at_least` down to 0. A rule file's `thresholds` replaces them, and the strictest result of all rules applies.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One entry of `thresholds`: the lowest confidence that gets `result`.",
+            "properties": {
+              "at_least": {
+                "description": "Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1.",
+                "format": "double",
+                "type": "number"
+              },
+              "result": {
+                "description": "What review triage does with a change. Later variants are stricter.",
+                "oneOf": [
+                  {
+                    "enum": [
+                      "pass"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "const": "fix",
+                    "description": "Sends the change back to its agent.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "hold",
+                    "description": "Waits for the operator.",
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "at_least",
+              "result"
+            ],
+            "type": "object"
           },
           "type": [
             "array",
@@ -1058,6 +1103,59 @@
           ],
           "default": "move_and_comment",
           "description": "What a failing issue verdict does to the issue."
+        },
+        "thresholds": {
+          "default": [
+            {
+              "at_least": 0.8,
+              "result": "pass"
+            },
+            {
+              "at_least": 0.0,
+              "result": "fail"
+            }
+          ],
+          "description": "What an issue rule does with an issue at each confidence, from the highest `at_least` down to 0. A rule file's `thresholds` replaces them, and the strictest result of all rules applies.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One entry of `thresholds`: the lowest confidence that gets `result`.",
+            "properties": {
+              "at_least": {
+                "description": "Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1.",
+                "format": "double",
+                "type": "number"
+              },
+              "result": {
+                "description": "What issue triage does with an issue. Later variants are stricter.",
+                "oneOf": [
+                  {
+                    "const": "pass",
+                    "description": "Starts the issue.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ask",
+                    "description": "Asks the operator on the board whether the issue starts.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "fail",
+                    "description": "Sends the issue back, as `[triage] on_fail` says.",
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "at_least",
+              "result"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "type": [

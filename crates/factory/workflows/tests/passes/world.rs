@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_factory_ledger::SqliteLedger;
-use egregore_factory_rules::config::{MergeMethod, ProjectConfig, TriageOnFail};
+use egregore_factory_rules::config::{MergeMethod, ProjectConfig, TrackerKind, TriageOnFail};
 use egregore_factory_rules::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL, REPO_LABEL, STAGE_LABEL};
 use egregore_factory_rules::daemon::{DaemonConfig, QueuedIssue};
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
@@ -230,6 +230,17 @@ impl Project {
         }
     }
 
+    /// Makes the daemon triage the project's issues when it picks them up, as it does on GitHub.
+    pub(crate) fn triage_at_pickup(&mut self) {
+        self.config.tracker.kind = TrackerKind::GitHub;
+    }
+
+    /// Files an issue for the daemon to triage.
+    pub(crate) fn offer(&self, number: u64, title: &str) {
+        self.file(number, title);
+        self.tracker.change(number, |issue| issue.stage = Stage::Triage);
+    }
+
     /// Files a ready issue.
     pub(crate) fn file(&self, number: u64, title: &str) {
         lock(&self.tracker.issues).push(QueuedIssue {
@@ -358,7 +369,12 @@ impl IssueTracker for Tracker {
             id: id.clone(),
             title: issue.title.clone(),
             body: Some("# Acceptance Criteria\n\n- The manifest loads.".to_owned()),
-            readiness_state: IssueReadinessState::Other("In progress".to_owned()),
+            readiness_state: match issue.stage {
+                Stage::Triage => IssueReadinessState::ReadyForTriage,
+                Stage::UnderSpecified | Stage::Ready | Stage::InProgress | Stage::InReview | Stage::Closed => {
+                    IssueReadinessState::Other(format!("is at {}", issue.stage.as_str()))
+                }
+            },
             labels: issue.labels.clone(),
             issue_type: None,
             comments: Vec::new(),
@@ -385,8 +401,9 @@ impl IssueTracker for Tracker {
         wrote(&self.writes, "claim_issue");
         self.set_stage(id, Stage::InProgress)
     }
-    fn mark_ready(&self, _: &IssueId, _: Option<&str>) -> Result<()> {
-        unused_write(&self.writes, "mark_ready")
+    fn mark_ready(&self, id: &IssueId, _: Option<&str>) -> Result<()> {
+        wrote(&self.writes, &format!("mark_ready {id}"));
+        Ok(())
     }
     fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
         unused_write(&self.writes, "drop_claim")

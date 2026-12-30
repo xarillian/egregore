@@ -1,0 +1,252 @@
+//! Issues that issue triage leaves to the operator, from the question on the board to its answer.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use egregore_factory_rules::config::ProjectConfig;
+use egregore_factory_rules::error::Result;
+use egregore_factory_rules::ports::*;
+use egregore_factory_rules::triage::IssueTriageOutcome;
+use egregore_factory_workflows::daemon::{DaemonDeps, InMemoryMirrorStore, PassContext, run_pass};
+use egregore_factory_workflows::triage::issue::{TriagedProject, run_issue_triage};
+use egregore_test_support::git::TempRepo;
+
+use crate::world::{Factory, TestResult};
+
+const MANIFEST: &str = "[triage]\nthresholds = [\n  { at_least = 0.8, result = \"pass\" },\n  { at_least = 0.4, \
+                        result = \"ask\" },\n  { at_least = 0, result = \"fail\" },\n]\n";
+const SCOPE: &str =
+    "instructions: Is scope bounded?\ncriteria:\n  bounded: Yes.\n  unbounded: No.\nstarts_on: [bounded]\n";
+/// Thresholds under which a rule fails what the manifest's thresholds would ask about.
+const PASS_OR_FAIL: &str = "thresholds:\n  - {at_least: 0.8, result: pass}\n  - {at_least: 0, result: fail}\n";
+
+/// A decision model that puts 0.6 on the starting answers of an issue whose title starts with `Doubtful`, and 0.95 on
+/// those of any other.
+struct Judge {
+    asked: Arc<AtomicUsize>,
+}
+
+impl ClassifierBackend for Judge {
+    fn label(&self) -> &str {
+        "Judge"
+    }
+
+    fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let doubtful = request.state["issue"]["title"].as_str().is_some_and(|title| title.starts_with("Doubtful"));
+        let bounded = if doubtful { 0.6 } else { 0.95 };
+        let probabilities = BTreeMap::from([("bounded".to_owned(), bounded), ("unbounded".to_owned(), 1.0 - bounded)]);
+        let answer = ClassifierAnswer { choice: "bounded".to_owned(), probabilities };
+        Ok(ClassificationResponse {
+            model: "judge".to_owned(),
+            usage: ClassifierUsage::default(),
+            answers: request.questions.keys().map(|name| (name.clone(), answer.clone())).collect(),
+        })
+    }
+}
+
+/// A factory that triages issues at pickup with one rule and a [`Judge`].
+struct Bench {
+    factory: Factory,
+    checkout: TempRepo,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Bench {
+    fn new(name: &str) -> TestResult<Self> {
+        let mut factory = Factory::new("", MANIFEST)?;
+        let checkout = TempRepo::new(name)?;
+        checkout.write(".agents/classifiers/issues/scope.yml", SCOPE)?;
+        factory.app.path.clone_from(&checkout.path);
+        factory.app.triage_at_pickup();
+        Ok(Self { factory, checkout, asked: Arc::default() })
+    }
+
+    /// Runs a pass of a daemon that just started, which has only the database to remember by.
+    fn pass(&self, now: u64) -> Result<()> {
+        let mirrors = InMemoryMirrorStore::new();
+        let model = |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> {
+            Ok(Some(Box::new(Judge { asked: Arc::clone(&self.asked) })))
+        };
+        let deps = DaemonDeps { mirrors: &mirrors, decision_model: &model, ..self.factory.deps() };
+        run_pass(&self.factory.config, &self.factory.projects(), &deps, 14, now, &PassContext::default()).map(drop)
+    }
+
+    /// Returns how many times the decision model judged an issue.
+    fn judged(&self) -> usize {
+        self.asked.load(Ordering::Relaxed)
+    }
+
+    /// Returns the threads of the questions the operator has yet to answer.
+    fn open_questions(&self) -> Result<Vec<String>> {
+        Ok(self.factory.specs.open_issue_questions()?.into_iter().map(|question| question.thread).collect())
+    }
+
+    fn launched(&self) -> Vec<Option<String>> {
+        self.factory.herdr.launched_issues()
+    }
+
+    fn sent_back(&self) -> Vec<String> {
+        self.factory.writes().into_iter().filter(|write| write.starts_with("mark_not_ready")).collect()
+    }
+}
+
+#[test]
+fn an_issue_waits_for_the_operator_without_a_slot_and_is_asked_about_once_across_restarts() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-once")?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+    bench.factory.app.offer(43, "Load the manifest");
+    bench.factory.app.offer(44, "Save the manifest");
+
+    // Execute
+    bench.pass(1_000)?;
+    let judged_first = bench.judged();
+    bench.pass(1_060)?;
+    bench.pass(1_120)?;
+
+    // Assert
+    assert_eq!(bench.launched(), [Some("#43".to_owned()), Some("#44".to_owned())], "both slots go to other issues");
+    assert_eq!((judged_first, bench.judged()), (3, 3));
+    assert_eq!(bench.open_questions()?, ["thr-1"]);
+    let waits = bench.factory.ledger.waits(&bench.factory.app.repo)?;
+    let waits: Vec<_> = waits.iter().map(|wait| (wait.work.as_str(), wait.condition.as_str())).collect();
+    assert_eq!(waits, [("#42", "start_with_operator")]);
+    assert_eq!(bench.factory.log.with("asked the operator in thr-1").len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_answer_to_start_launches_the_issue_without_judging_it_again() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-start")?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+    bench.pass(1_000)?;
+
+    // Execute
+    bench.factory.specs.answer_issue_question("thr-1", &IssueAnswer::Start)?;
+    bench.pass(1_060)?;
+
+    // Assert
+    assert_eq!(bench.launched(), [Some("#42".to_owned())]);
+    assert_eq!(bench.judged(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_answer_to_send_back_returns_the_issue_with_the_note_and_the_same_text_is_asked_about_when_offered_again()
+-> TestResult {
+    // Setup
+    let bench = Bench::new("ask-send-back")?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+    bench.pass(1_000)?;
+
+    // Execute
+    let note = "Name the file.".to_owned();
+    bench.factory.specs.answer_issue_question("thr-1", &IssueAnswer::SendBack { note })?;
+    bench.pass(1_060)?;
+    let judged = bench.judged();
+    bench.pass(1_120)?;
+
+    // Assert
+    assert_eq!(bench.sent_back(), ["mark_not_ready #42: The operator sent it back: Name the file."]);
+    assert_eq!((judged, bench.judged()), (1, 2));
+    assert_eq!(bench.open_questions()?, ["thr-2"]);
+    assert_eq!(bench.launched(), []);
+    Ok(())
+}
+
+#[test]
+fn a_changed_issue_loses_its_question_and_is_judged_again_in_the_same_pass() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-changed")?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+    bench.pass(1_000)?;
+
+    // Execute
+    bench.factory.app.tracker.change(42, |issue| issue.title = "Load the manifest".to_owned());
+    bench.pass(1_060)?;
+
+    // Assert
+    assert_eq!(bench.open_questions()?, Vec::<String>::new());
+    assert_eq!(bench.factory.specs.issue_answer("thr-1")?, IssueAnswer::Withdrawn);
+    assert_eq!(bench.launched(), [Some("#42".to_owned())]);
+    Ok(())
+}
+
+#[test]
+fn an_answer_that_arrives_after_the_issue_changed_starts_nothing_and_the_operator_is_asked_again() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-late")?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+    bench.pass(1_000)?;
+
+    // Execute
+    bench.factory.app.tracker.change(42, |issue| issue.title = "Doubtful manifest and more".to_owned());
+    bench.factory.specs.answer_issue_question("thr-1", &IssueAnswer::Start)?;
+    bench.pass(1_060)?;
+
+    // Assert
+    assert_eq!(bench.launched(), []);
+    assert_eq!(bench.open_questions()?, ["thr-2"]);
+    Ok(())
+}
+
+#[test]
+fn a_question_goes_when_its_issue_leaves_the_triage_stage_or_the_listing() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-left")?;
+    for number in [42, 43] {
+        bench.factory.app.offer(number, "Doubtful manifest");
+    }
+    bench.pass(1_000)?;
+    let asked = bench.open_questions()?;
+
+    // Execute
+    bench.factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
+    bench.factory.app.tracker.remove(43);
+    bench.pass(1_060)?;
+
+    // Assert
+    assert_eq!(asked, ["thr-1", "thr-2"]);
+    assert_eq!(bench.open_questions()?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn a_rule_that_fails_an_issue_beats_one_that_asks_and_puts_no_question() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-fail")?;
+    bench.checkout.write(".agents/classifiers/issues/strict.yml", &format!("{SCOPE}{PASS_OR_FAIL}"))?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+
+    // Execute
+    bench.pass(1_000)?;
+
+    // Assert
+    assert_eq!(bench.open_questions()?, Vec::<String>::new());
+    let sent_back = bench.sent_back();
+    assert_eq!(sent_back.len(), 1, "{sent_back:?}");
+    assert!(sent_back[0].contains("scope:") && sent_back[0].contains("strict:"), "{sent_back:?}");
+    Ok(())
+}
+
+#[test]
+fn a_triage_with_no_board_sends_the_issue_back_for_the_operator_to_decide() -> TestResult {
+    // Setup
+    let bench = Bench::new("ask-ci")?;
+    bench.factory.app.offer(42, "Doubtful manifest");
+    let [app, _] = bench.factory.projects();
+    let project = TriagedProject { config: &app.config, path: &bench.checkout.path };
+    let judge = Judge { asked: Arc::default() };
+
+    // Execute
+    let outcome = run_issue_triage(app.tracker, Some(&judge), &app.repo, &IssueId::GitLab(42), project, None)?;
+
+    // Assert
+    let IssueTriageOutcome::NotReady(reasons) = outcome else { return Err(format!("{outcome:?}").into()) };
+    assert!(reasons.iter().any(|reason| reason.contains("The operator has to decide")), "{reasons:?}");
+    assert_eq!(bench.sent_back().len(), 1);
+    Ok(())
+}

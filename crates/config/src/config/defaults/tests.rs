@@ -106,7 +106,7 @@ fn a_table_or_key_that_belongs_to_one_project_is_refused_by_name() {
 #[test]
 fn a_value_a_manifest_refuses_is_refused_as_a_default() {
     for (table, key, named) in [
-        ("review", "min_probability = 2.0", "min_probability"),
+        ("review", "thresholds = [{ at_least = 0.5, result = \"pass\" }]", "at_least = 0"),
         ("spec", "dir = \"/tmp/specs\"", "spec.dir"),
         ("snags", "repo = \"a/b\"", "snags.repo"),
         ("forge", "kind = \"forgejo\"", "host is required"),
@@ -124,13 +124,13 @@ fn a_value_a_manifest_refuses_is_refused_as_a_default() {
 #[test]
 fn a_refused_default_is_not_written() {
     // Setup
-    let steps = ["defaults", "review", "min_probability"].map(|key| Step::Key(key.to_owned()));
+    let steps = ["defaults", "spec", "dir"].map(|key| Step::Key(key.to_owned()));
 
     // Execute
-    let written = with_value(ConfigFile::Machine, "", &steps, Some(2.0.into()));
+    let written = with_value(ConfigFile::Machine, "", &steps, Some("/tmp/specs".into()));
 
     // Assert
-    assert!(written.expect_err("out of range").to_string().contains("min_probability"));
+    assert!(written.expect_err("absolute path").to_string().contains("spec.dir"));
 }
 
 #[test]
@@ -244,14 +244,21 @@ fn a_default_backend_beats_the_machines_decision_model_and_the_manifests_beats_b
 type Key = (&'static str, &'static str, &'static [&'static str]);
 
 /// Keys of the accepted tables, each with values that are valid on their own.
-const KEYS: [Key; 24] = [
+const KEYS: [Key; 25] = [
     ("forge", "kind", &["github", "gitlab", "forgejo"]),
     ("forge", "host", &["https://h.example"]),
     ("classifier", "backend", &["jev", "harness", "local", "none"]),
     ("classifier", "model", &["m"]),
     ("classifier", "samples", &["1", "5"]),
     ("review", "max_diff_lines", &["0", "10"]),
-    ("review", "min_probability", &["0.5", "1.0"]),
+    (
+        "review",
+        "thresholds",
+        &[
+            "[{ at_least = 0, result = \"fix\" }]",
+            "[{ at_least = 0.5, result = \"pass\" }, { at_least = 0, result = \"hold\" }]",
+        ],
+    ),
     ("review", "runs", &["daemon", "ci"]),
     ("review", "self", &["true", "false"]),
     ("review.passes", "claude", &["[]", "[\"/a\"]"]),
@@ -261,6 +268,14 @@ const KEYS: [Key; 24] = [
     ("worktree", "shared_target_dir", &["false", "true"]),
     ("triage", "environment", &["Prod"]),
     ("triage", "on_fail", &["move", "none"]),
+    (
+        "triage",
+        "thresholds",
+        &[
+            "[{ at_least = 0, result = \"ask\" }]",
+            "[{ at_least = 0.5, result = \"pass\" }, { at_least = 0, result = \"fail\" }]",
+        ],
+    ),
     ("snags", "target", &["tracker", "ledger", "github", "linear"]),
     ("snags", "repo", &["a/b"]),
     ("snags", "team_key", &["ENG"]),

@@ -66,7 +66,9 @@ runs = "daemon"
 max_diff_lines = 500 # 0 turns the size hold off; generated files and size_exclude paths do not count
 # Optional. Paths whose lines max_diff_lines does not count. A list replaces the default, and [] counts every file.
 # size_exclude = ["**/tests/", "crates/integration/", "**/*_test.rs", "**/tests.rs", "**/*.md"]
-min_probability = 0.8
+# Optional. What a review rule does with a change at each confidence, from the highest at_least down to 0. A rule file may
+# have its own list, and the strictest result of all rules applies. The default is shown.
+thresholds = [{ at_least = 0.8, result = "pass" }, { at_least = 0, result = "hold" }] # "pass" | "fix" | "hold"
 auto_merge = "squash" # how the daemon merges passing pull requests: "off" | "merge" | "squash" | "rebase"
 # Optional. Whether an implementing agent reviews its own change before it opens a pull request.
 self = true
@@ -107,6 +109,7 @@ dir = ".agents/specs"
 # Optional. Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
 repair_delay_minutes = 10
 # Optional. CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.
+# It also limits how often review triage sends one pull request back to an agent, over all its heads.
 max_repair_attempts = 2
 
 [triage]
@@ -123,6 +126,9 @@ environment = "Triage"
 #                       in the daemon log only. Nothing marks the issue as judged, so while it stays where triage found
 #                       it, the daemon triages it again on later passes.
 on_fail = "move_and_comment"
+# Optional. What an issue rule does with an issue at each confidence, from the highest at_least down to 0. A rule file may
+# have its own list, and the strictest result of all rules applies. The default is shown.
+thresholds = [{ at_least = 0.8, result = "pass" }, { at_least = 0, result = "fail" }] # "pass" | "ask" | "fail"
 
 [snags]
 # Where `egregore snag` files issues for snags met in this repository.
@@ -219,7 +225,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `lint.run` | string | `"both"` | Where lints run: `before` a pull request opens, in `ci`, or `both`. Allowed: `both`, `before`, `ci`. |
 | `lint.samples` | integer |  | Votes the lints' `harness` backend takes per question. |
 | `lint.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"fail"}]` | What a lint does at each confidence, from the highest `at_least` down to 0. A lint file's `thresholds` replaces them. |
-| `lint.thresholds[].at_least` | float |  | Lowest summed probability of a lint's `merges_on` choices that gets `result`, from 0 to 1. |
+| `lint.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
 | `lint.thresholds[].result` | string |  | What a lint does with a change. Later variants are worse. Allowed: `pass`, `warn`, `hold`, `fail`. |
 | `pickup` | table |  | Which issues the daemon may pick up. `egregore daemon run` refuses a project without it. |
 | `pickup.assignee` | list of strings | `["@daemon","@maintainer","@none"]` | Assignees an issue may have: `@daemon` (the credentials' user), `@maintainer`, `@none`, or a login. |
@@ -234,7 +240,6 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `review` | table |  | Review triage, merging, and the self-review of implementing agents. |
 | `review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
 | `review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |
-| `review.min_probability` | float | `0.8` | Lowest classifier probability review triage accepts. |
 | `review.passes` | table |  | Self-review steps of each harness, in order. A step is a slash command or an instruction in words, and an empty list turns self-review off for that harness. |
 | `review.passes.antigravity` | list of strings | `["Remove duplicated and unneeded code from the change.","Review the change for bugs."]` | Self-review steps of an agent on Antigravity. |
 | `review.passes.claude` | list of strings | `["/simplify","/code-review medium"]` | Self-review steps of an agent on Claude Code. |
@@ -243,6 +248,9 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
 | `review.thorough_priorities` | list of strings |  | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority. |
+| `review.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"hold"}]` | What a review rule does with a change at each confidence, from the highest `at_least` down to 0. A rule file's `thresholds` replaces them, and the strictest result of all rules applies. |
+| `review.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
+| `review.thresholds[].result` | string |  | What review triage does with a change. Later variants are stricter. Allowed: `pass`, `fix`, `hold`. |
 | `review_rules_cmd` | list of strings |  | Command that review triage runs from the default branch to find diff rules that hold a pull request. It prints one JSON object per line: `{"reason": "...", "findings": ["..."]}`. |
 | `snags` | table |  | Where `egregore snag` files issues met in this repository, and at which priorities. |
 | `snags.improvement_priority` | string |  | Priority of an `improvement` snag, by its name in the list of the place it goes to. Defaults to the third priority, or to the last one of a shorter list. |
@@ -273,6 +281,9 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `triage` | table |  | The triage workflow and what a failed issue verdict does. |
 | `triage.environment` | string | `"Triage"` | GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow. |
 | `triage.on_fail` | string | `"move_and_comment"` | What a failing issue verdict does to the issue. Allowed: `move_and_comment`, `move`, `comment`, `none`. |
+| `triage.thresholds` | list of tables | `[{"at_least":0.8,"result":"pass"},{"at_least":0.0,"result":"fail"}]` | What an issue rule does with an issue at each confidence, from the highest `at_least` down to 0. A rule file's `thresholds` replaces them, and the strictest result of all rules applies. |
+| `triage.thresholds[].at_least` | float |  | Lowest summed probability of a rule's passing choices that gets `result`, from 0 to 1. |
+| `triage.thresholds[].result` | string |  | What issue triage does with an issue. Later variants are stricter. Allowed: `pass`, `ask`, `fail`. |
 | `verify_cmd` | list of strings | `[]` | Command an agent runs to verify its change before it stops. |
 | `worktree` | table |  | How agent worktrees share build output, and what the daemon runs before it removes one. |
 | `worktree.shared_target_dir` | boolean | `true` | Shares one Cargo target directory between agent worktrees. |

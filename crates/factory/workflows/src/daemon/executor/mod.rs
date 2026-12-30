@@ -31,7 +31,7 @@ enum Round {
     Settled,
     /// A launch hit a rate limit, so its harness cools down and the reconciler plans again without it.
     Replan,
-    /// Issue triage sent an issue back, so the reconciler plans again to offer its slot to the next one.
+    /// Issue triage sent an issue back or asked the operator about it, so the reconciler plans again to offer its slot to the next one.
     SlotFreed,
     /// The maintainer paused or stopped the daemon, so the pass applies nothing more.
     Paused,
@@ -42,7 +42,8 @@ enum Applied {
     Done,
     Duplicate,
     RateLimited,
-    SentBack,
+    /// Issue triage sent the issue back or asked the operator about it.
+    LeftQueue,
     /// The effect could not run yet, as when the forge refused a write because the branch moved, so its key stays
     /// unrecorded for a later pass.
     Deferred,
@@ -83,7 +84,7 @@ impl Executor<'_> {
                     Round::Settled => break,
                     Round::Replan if replans_left == 0 => break,
                     Round::Replan => replans_left -= 1,
-                    // Each issue sent back leaves the forecast and counts toward the triage cap, so this ends.
+                    // Each issue sent back or asked about leaves the forecast and counts toward the triage cap, so this ends.
                     Round::SlotFreed => {}
                     Round::Paused => break 'reconcilers,
                 }
@@ -119,7 +120,7 @@ impl Executor<'_> {
                 Ok(Applied::RateLimited) => return Ok(Round::Replan),
                 // Drop the round's remaining intents: triage runs in dispatch order, so planning again here keeps the
                 // slots of issues that already passed.
-                Ok(Applied::SentBack) => return Ok(Round::SlotFreed),
+                Ok(Applied::LeftQueue) => return Ok(Round::SlotFreed),
                 Ok(Applied::Paused) => return Ok(Round::Paused),
                 Ok(Applied::Done | Applied::Duplicate | Applied::Deferred) => {}
                 Err(failure) => {
@@ -190,6 +191,12 @@ impl Executor<'_> {
             Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
             Effect::MoveIssueStage(moved) => self.move_issue_stage(&intent.repo, moved, overlay, summary)?,
             Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
+            Effect::RecheckIssueQuestion { issue_id, thread } => {
+                self.recheck_issue_question(&intent.repo, issue_id, thread, overlay)?
+            }
+            Effect::WithdrawIssueQuestion { thread } => {
+                self.withdraw_issue_question(thread, "The issue no longer waits for issue triage.", overlay)?
+            }
             Effect::DispatchTriage { pr_number, head_sha } => {
                 self.dispatch_triage(&intent.repo, *pr_number, head_sha)?
             }
@@ -265,9 +272,9 @@ const fn reaches_an_agent(effect: &Effect) -> bool {
 mod tests {
     use std::path::Path;
 
-    use egregore_factory_rules::daemon::CiRepairCandidate;
     use egregore_factory_rules::daemon::comment_handover::{AgentMarker, CommentSignature};
     use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
+    use egregore_factory_rules::daemon::{CiRepairCandidate, RepairCause};
     use egregore_factory_rules::fingerprint::Fingerprint;
     use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 
@@ -303,7 +310,7 @@ mod tests {
             attempt: 1,
             fingerprint: RepairFingerprint::Stored(Fingerprint::parse("fx-abc123").expect("fingerprint")),
             issue: None,
-            lints: None,
+            cause: RepairCause::Workflow,
         }
     }
 

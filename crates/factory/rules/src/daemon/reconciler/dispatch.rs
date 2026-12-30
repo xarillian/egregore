@@ -67,7 +67,8 @@ fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &Qu
 }
 
 /// Returns why `issue` in `project` is not ready for pickup: marked ready by an untrusted actor, not at the stage its
-/// tracker picks issues up at, reverted in this pass, or sent back by issue triage.
+/// tracker picks issues up at, reverted in this pass, waiting for the operator to say whether to start it, or sent back
+/// by issue triage.
 pub(crate) fn pickup_hold(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> Option<Condition> {
     if let Some(actor) = issue.untrusted_ready_marker(&project.maintainer) {
         return Some(Condition::UntrustedReady { actor: actor.to_owned() });
@@ -76,6 +77,11 @@ pub(crate) fn pickup_hold(world: &WorldView<'_>, project: &ProjectWorld, issue: 
         || world.is_issue_reverted(&project.repo, &issue.issue_id)
     {
         return Some(Condition::NotReady { stage: issue.stage });
+    }
+    if issue.stage == Stage::Triage
+        && let Some(thread) = world.open_issue_question(&project.repo, &issue.issue_id)
+    {
+        return Some(Condition::StartWithOperator { thread: thread.to_owned() });
     }
     let sent_back = world.was_sent_back(&project.repo, &issue.issue_id) || project.left_judged_in_place(issue);
     sent_back.then_some(Condition::NotReady { stage: Stage::UnderSpecified })

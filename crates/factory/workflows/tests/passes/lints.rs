@@ -6,7 +6,9 @@ use std::sync::Mutex;
 
 use egregore_factory_rules::config::LintResult;
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{BoardStore, HeadCi, HoldPost, Letter, LintHold, OpenRequest};
+use egregore_factory_rules::ports::{
+    BoardStore, HeadCi, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, OpenIssueQuestion, OpenRequest,
+};
 use egregore_factory_rules::triage::lints::{LintVerdict, lint_report};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
 
@@ -83,6 +85,22 @@ impl BoardStore for HoldBoard {
     fn post_lint_hold(&self, hold: &LintHold, _: u64) -> Result<HoldPost> {
         self.0.lock().map_err(|err| Error::Database(err.to_string()))?.push(hold.clone());
         Ok(HoldPost::Posted)
+    }
+
+    fn ask_about_issue(&self, _: &IssueQuestion, _: u64) -> Result<String> {
+        Ok("thr-1".to_owned())
+    }
+
+    fn open_issue_questions(&self) -> Result<Vec<OpenIssueQuestion>> {
+        Ok(Vec::new())
+    }
+
+    fn issue_answer(&self, _: &str) -> Result<IssueAnswer> {
+        Ok(IssueAnswer::Withdrawn)
+    }
+
+    fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
     }
 }
 

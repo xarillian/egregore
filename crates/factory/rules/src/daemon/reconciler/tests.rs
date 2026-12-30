@@ -2423,24 +2423,25 @@ fn todo_issues(repo: &RepoId, numbers: RangeInclusive<u64>) -> Vec<QueuedIssue> 
 }
 
 #[test]
-fn the_pass_triages_at_most_ten_issues_counting_those_that_passed_and_those_sent_back() {
+fn the_pass_triages_at_most_ten_issues_counting_those_that_passed_were_sent_back_or_wait_for_the_operator() {
     // Setup
     let green = repo("acme/green");
     let judged = |passed: RangeInclusive<u64>, sent_back: RangeInclusive<u64>| {
         let mut world = SlotWorld::new(claude_slots(8), github_project(&green, todo_issues(&green, 1..=20)), vec![]);
         passed.for_each(|number| world.overlay.pass_triage(&green, &IssueId::GitHub(number)));
         sent_back.for_each(|number| world.overlay.send_back(&green, &IssueId::GitHub(number)));
+        world.overlay.ask_about_issue(&green, &IssueId::GitHub(20), "thr-1".to_owned());
         world
     };
-    let nine = judged(1..=3, 4..=9);
-    let ten = judged(1..=3, 4..=10);
+    let nine = judged(1..=3, 4..=8);
+    let ten = judged(1..=3, 4..=9);
 
     // Execute
     let after_nine = nine.run(&IssueTriage);
     let after_ten = ten.run(&IssueTriage);
 
     // Assert
-    assert_eq!(triaged(&after_nine), vec![&IssueId::GitHub(10)]);
+    assert_eq!(triaged(&after_nine), vec![&IssueId::GitHub(9)]);
     assert_eq!(after_ten, Vec::new());
 }
 

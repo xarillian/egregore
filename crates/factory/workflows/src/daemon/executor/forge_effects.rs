@@ -1,20 +1,21 @@
 //! Effects written to the forge, the tracker, and the ledger: merges, branch updates, stage moves, comments, and triage.
 
 use egregore_factory_rules::config::MergeMethod;
-use egregore_factory_rules::daemon::CiRepairCandidate;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, SkipReason, comment_key};
 use egregore_factory_rules::daemon::effect::{EffectKey, PullRequestEvent, StageMove};
 use egregore_factory_rules::daemon::reconciler::VerdictNotice;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
 use egregore_factory_rules::daemon::world::PassOverlay;
+use egregore_factory_rules::daemon::{CiRepairCandidate, RepairCause};
 use egregore_factory_rules::daemon_log::{DaemonEvent, QueueStep};
 use egregore_factory_rules::ports::{
     Approval, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, HoldPost, IssueId, LintHold, MergeBasis, RepoId,
     Stage, WaitObservation,
 };
 
-use super::{Applied, Executor, Outcome, PassSummary, attempt};
+use super::{Applied, DaemonDeps, Executor, Outcome, PassSummary, attempt};
 use crate::triage::issue::{IssueTriageOutcome, TriagedProject, judge_issue, publish_judgement};
+use crate::triage::operator_questions::TriageStores;
 
 impl Executor<'_> {
     pub(super) fn merge_pull_request(
@@ -176,7 +177,14 @@ impl Executor<'_> {
         self.log(&DaemonEvent::VerdictHandedOver { repo, pr_number: *pr_number, terminal, verdict: &status.verdict })
     }
 
+    /// Records that an agent has `candidate`: an attempt at failed lints or failed CI, or the verdict of a change that
+    /// review triage sent back, which the effect's key counts.
     pub(super) fn record_repair_attempt(&self, candidate: &CiRepairCandidate) -> Outcome<()> {
+        if let RepairCause::SentBack(verdict) = &candidate.cause {
+            let CiRepairCandidate { repo, pr_number, head_sha, .. } = candidate;
+            let recorded = self.deps.ledger.record_handed_over_verdict(repo, *pr_number, head_sha, verdict);
+            return attempt("record handed-over verdict", recorded);
+        }
         let recorded = self.deps.ledger.record_ci_repair_attempt(
             &candidate.repo,
             candidate.pr_number,
@@ -247,8 +255,8 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
-    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and a failing one leaves the
-    /// queue and frees the slot planned for it.
+    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and one that fails or waits for
+    /// the operator leaves the queue and frees the slot planned for it.
     pub(super) fn triage_issue(
         &self,
         repo: &RepoId,
@@ -258,21 +266,27 @@ impl Executor<'_> {
         let project = self.project(repo)?;
         let backend = attempt("triage issue", (self.deps.decision_model)(&project.config))?;
         let triaged = TriagedProject { config: &project.config, path: &project.path };
-        let judgement = attempt("triage issue", judge_issue(project.tracker, backend.as_deref(), issue_id, triaged))?;
+        let stores = Some(self.triage_stores());
+        let judged = judge_issue(project.tracker, backend.as_deref(), repo, issue_id, triaged, stores);
+        let judgement = attempt("triage issue", judged)?;
         // A pause drops the verdict unposted. The classifier's cost is spent, and the next pass judges the issue again.
         if attempt("read daemon polling state", self.paused())? {
             return Ok(Applied::Paused);
         }
-        let published = publish_judgement(project.tracker, &judgement, repo, Some(self.deps.ledger));
+        let published = publish_judgement(project.tracker, &judgement, repo, &project.config, stores);
         let outcome = attempt("triage issue", published)?;
-        let applied = match outcome {
+        let applied = match &outcome {
             IssueTriageOutcome::Ready => {
                 overlay.pass_triage(repo, issue_id);
                 Applied::Done
             }
             IssueTriageOutcome::NotReady(_) => {
                 overlay.send_back(repo, issue_id);
-                Applied::SentBack
+                Applied::LeftQueue
+            }
+            IssueTriageOutcome::Asked { thread, .. } => {
+                overlay.ask_about_issue(repo, issue_id, thread.clone());
+                Applied::LeftQueue
             }
         };
         self.log(&DaemonEvent::IssueTriaged {
@@ -282,6 +296,39 @@ impl Executor<'_> {
             on_fail: project.config.triage.on_fail,
         })?;
         Ok(applied)
+    }
+
+    fn triage_stores(&self) -> TriageStores<'_> {
+        let DaemonDeps { ledger, board, .. } = *self.deps;
+        TriageStores { ledger, board, now_epoch_secs: self.now_epoch_secs }
+    }
+
+    /// Withdraws the question in `thread` when `issue_id` no longer has the text the question was asked about.
+    pub(super) fn recheck_issue_question(
+        &self,
+        repo: &RepoId,
+        issue_id: &IssueId,
+        thread: &str,
+        overlay: &mut PassOverlay,
+    ) -> Outcome<Applied> {
+        let issue = attempt("read issue", self.project(repo)?.tracker.get_issue(issue_id))?;
+        let asked = attempt("read issue question", self.triage_stores().answer_about(repo, &issue))?;
+        if asked.is_some_and(|(about_this_text, _)| about_this_text == thread) {
+            return Ok(Applied::Done);
+        }
+        self.withdraw_issue_question(thread, "The issue changed after issue triage asked.", overlay)
+    }
+
+    pub(super) fn withdraw_issue_question(
+        &self,
+        thread: &str,
+        why: &str,
+        overlay: &mut PassOverlay,
+    ) -> Outcome<Applied> {
+        let withdrawn = self.deps.board.withdraw_issue_question(thread, why, self.now_epoch_secs);
+        attempt("withdraw issue question", withdrawn)?;
+        overlay.withdraw_question(thread);
+        Ok(Applied::Done)
     }
 }
 

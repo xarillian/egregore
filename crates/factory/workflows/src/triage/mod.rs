@@ -11,6 +11,7 @@ use egregore_factory_rules::triage::review_rules::labelled_after_push;
 
 pub mod issue;
 pub mod lints;
+pub mod operator_questions;
 pub mod review;
 
 use review::{CommitSource, ReviewGrounds};

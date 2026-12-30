@@ -41,7 +41,7 @@ A lint's confidence is the summed probability of its `merges_on` choices. `thres
 | `backend`, `model`, `command`, `samples` | The lints' own judge. Without `backend`, `[classifier]` judges them. |
 | `fallback` | `local` lets the machine's local model judge when the lints' judge cannot, before a pull request only. |
 
-`egregore config migrate` rewrites the earlier `min_probability` key as `thresholds`.
+`egregore config migrate` rewrites the earlier `[lint] min_probability` key as `thresholds`.
 
 ## What the model sees
 

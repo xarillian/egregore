@@ -14,7 +14,7 @@ use crate::daemon::slots::{HoldReason, SlotCount, Slots};
 use crate::daemon::work_state::Condition;
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
-use crate::ports::{IssueId, LabelActor, RepoId};
+use crate::ports::{IssueId, LabelActor, RepoId, StatusVerdict};
 use crate::roles::PoolEntry;
 use crate::roles::Role;
 use crate::triage::issue_rules::IssueType;
@@ -125,8 +125,27 @@ pub struct CiRepairCandidate {
     pub fingerprint: RepairFingerprint,
     /// The issue the pull request belongs to.
     pub issue: Option<IssueId>,
-    /// What the lints found, when the failed check is the `Lints` status.
-    pub lints: Option<FailedLints>,
+    pub cause: RepairCause,
+}
+
+/// Why an agent has to change a pull request's head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepairCause {
+    /// A CI workflow failed.
+    Workflow,
+    Lints(FailedLints),
+    /// Review triage sent the change back with this verdict.
+    SentBack(StatusVerdict),
+}
+
+impl RepairCause {
+    /// Returns the wait of a pull request whose agent works on the repair.
+    pub(crate) const fn working(&self) -> Condition {
+        match self {
+            Self::Workflow | Self::Lints(_) => Condition::FixingCi,
+            Self::SentBack(_) => Condition::AnsweringReview,
+        }
+    }
 }
 
 /// What an agent repairing a failed `Lints` status is told.

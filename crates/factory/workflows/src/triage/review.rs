@@ -7,7 +7,7 @@ use std::iter;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use egregore_factory_rules::config::{ProbabilityFloor, ProjectConfig, ReviewConfig};
+use egregore_factory_rules::config::{ProjectConfig, ReviewConfig, ReviewResult, ReviewThresholds};
 use egregore_factory_rules::daemon::world::HoldRelease;
 use egregore_factory_rules::diff::{ChangeDiff, ChangeSize};
 use egregore_factory_rules::error::{Error, Result};
@@ -23,8 +23,8 @@ use egregore_factory_rules::triage::classifiers::{
     ClassifierScore, choice_questions, load_review_classifiers, score_review_answers,
 };
 use egregore_factory_rules::triage::review_rules::{
-    CheckConclusion, HoldReason, SignOff, extract_issue_id, maintainer_sign_off, marked_attribution,
-    model_attribution_hold,
+    CheckConclusion, HoldReason, SENT_BACK_TO_AGENT, SignOff, extract_issue_id, maintainer_sign_off,
+    marked_attribution, model_attribution_hold,
 };
 use egregore_factory_rules::triage::summary::{ReviewClassifierSummary, render_summary};
 
@@ -166,9 +166,9 @@ impl ReviewVerdict {
             Self::SignedOff(_) => Vec::new(),
             Self::Held(reasons) => reasons.iter().map(hold_line).collect(),
             Self::FixedRulesOnly => vec![rules_pass],
-            Self::Classified(judgement) => iter::once(rules_pass)
-                .chain(judgement.answers.iter().map(|score| score_line(score, judgement.floor)))
-                .collect(),
+            Self::Classified(judgement) => {
+                iter::once(rules_pass).chain(judgement.answers.iter().map(score_line)).collect()
+            }
         };
         lines.push(format!("Verdict: {}", self.headline()));
         lines
@@ -177,6 +177,7 @@ impl ReviewVerdict {
     fn headline(&self) -> &'static str {
         match (self, self.conclusion()) {
             (Self::SignedOff(sign_off), _) => sign_off.verdict(),
+            (Self::Classified(judgement), _) if judgement.result() == ReviewResult::Fix => SENT_BACK_TO_AGENT,
             (Self::FixedRulesOnly, _) => "May merge on its own (fixed rules only)",
             (Self::Held(_) | Self::Classified(_), CheckConclusion::Success) => "May merge on its own",
             (Self::Held(_) | Self::Classified(_), CheckConclusion::ActionRequired) => "Requires maintainer review",
@@ -191,7 +192,7 @@ impl ReviewVerdict {
         }
     }
 
-    /// Returns the classifiers that held the change.
+    /// Returns the classifiers that held the change or sent it back.
     fn held_classifiers(&self) -> Vec<String> {
         self.judgement().map_or_else(Vec::new, |judgement| failing(judgement).map(|score| score.name.clone()).collect())
     }
@@ -204,26 +205,36 @@ impl ReviewVerdict {
     }
 }
 
-/// Names one hold for the classifiers that held the change.
+/// Names one hold for the classifiers that held the change, or each finding that sends it back to the agent.
 fn judgement_holds(judgement: &ReviewClassifierSummary) -> Vec<HoldReason> {
+    if judgement.result() == ReviewResult::Fix {
+        return failing(judgement).map(|score| hold(sent_back_finding(score))).collect();
+    }
     let held: Vec<&str> = failing(judgement).map(|score| score.name.as_str()).collect();
     (!held.is_empty()).then(|| hold(format!("Classifier held {}", held.join(", ")))).into_iter().collect()
 }
 
 fn failing(summary: &ReviewClassifierSummary) -> impl Iterator<Item = &ClassifierScore> {
-    summary.answers.iter().filter(|score| !score.allowed)
+    summary.answers.iter().filter(|score| score.result != ReviewResult::Pass)
+}
+
+/// Names the rule that sent the change back and the answer that the model leaned to instead of a passing one.
+fn sent_back_finding(score: &ClassifierScore) -> String {
+    let doubt = score.doubt.as_ref().map_or_else(String::new, |doubt| format!(" ({})", doubt.choice));
+    format!("{}{doubt}", score.name)
 }
 
 const FIXED_RULES: &str = "fixed rules";
 
 /// Renders a review classifier's score as a doctor-style line showing its top choice and the probability mass on its
 /// passing (`merges_on`) choices.
-fn score_line(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
+fn score_line(score: &ClassifierScore) -> String {
     let detail = format!("{}; passing choices {:.2}", score.choice, score.merging_probability);
-    let (status, detail) = if score.allowed {
-        (CheckStatus::Pass, detail)
-    } else {
-        (CheckStatus::Fail, format!("{detail}, needs {:.2}", floor.get()))
+    let needs = score.unmet_floor().map_or_else(String::new, |floor| format!(", needs {floor:.2}"));
+    let (status, detail) = match score.result {
+        ReviewResult::Pass => (CheckStatus::Pass, detail),
+        ReviewResult::Fix => (CheckStatus::Fail, format!("{detail}{needs}, goes back to the agent")),
+        ReviewResult::Hold => (CheckStatus::Fail, format!("{detail}{needs}")),
     };
     DoctorFinding { check: score.name.clone(), status, detail }.to_string()
 }
@@ -445,7 +456,7 @@ fn classified_verdict(
     proposal: &Proposal<'_>,
     diff: &ChangeDiff,
 ) -> Result<ReviewVerdict> {
-    match classify_change(tracker, model, repo_path, config.review.min_probability, proposal) {
+    match classify_change(tracker, model, repo_path, &config.review.thresholds, proposal) {
         Ok(judgement) => Ok(ReviewVerdict::Classified(judgement)),
         Err(Error::TooLargeForModel(_)) => {
             let size = diff.size(&config.review.size_exclude);
@@ -607,7 +618,7 @@ fn classify_change(
     tracker: &dyn IssueTracker,
     backend: &dyn ClassifierBackend,
     repo_path: &Path,
-    floor: ProbabilityFloor,
+    thresholds: &ReviewThresholds,
     proposal: &Proposal<'_>,
 ) -> Result<ReviewClassifierSummary> {
     let issue = tracker.get_issue(proposal.issue_id)?;
@@ -620,10 +631,10 @@ fn classify_change(
         },
         "diff": proposal.diff,
     });
-    let questions = choice_questions(&classifiers);
+    let questions = choice_questions(classifiers.iter().map(|(name, rule)| (name, &rule.rubric)));
     let response = backend.evaluate(&ClassificationRequest { state, questions })?;
-    let answers = score_review_answers(&classifiers, &response.answers, floor);
-    Ok(ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, floor, answers })
+    let answers = score_review_answers(&classifiers, &response.answers, thresholds);
+    Ok(ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, answers })
 }
 
 fn publish_verdict(

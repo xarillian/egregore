@@ -4,6 +4,7 @@ mod board_mail;
 mod ci_repair;
 mod claim_release;
 mod dispatch;
+mod issue_questions;
 mod issue_return;
 mod lint_holds;
 mod resume_stopped;
@@ -20,10 +21,11 @@ mod tests;
 
 pub use board_mail::{BoardMail, BoardMailDelivery, join_letters, letter_key};
 pub use ci_repair::{CiRepair, WaitingRepair, delayed_ci_failures, waiting_repairs};
-pub(crate) use ci_repair::{ci_repair, has_failed_check};
+pub(crate) use ci_repair::{ci_repair, has_failed_check, sent_back};
 pub use claim_release::ClaimRelease;
 pub(crate) use dispatch::pickup_hold;
 pub use dispatch::{Dispatch, forecast_dispatch};
+pub use issue_questions::IssueQuestions;
 pub use issue_return::IssueReturn;
 pub use lint_holds::LintHolds;
 pub use resume_stopped::ResumeStopped;
@@ -67,8 +69,9 @@ pub trait Reconciler {
 /// pass. Comment handover holds back comments on an issue whose spec awaits handover, so they reach the implementing
 /// agent instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a
 /// reopened pull request gets no new agent in the same pass. Issue triage runs just before dispatch, on the offered
-/// issues dispatch would launch, so dispatch claims those that pass in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 19] = [
+/// issues dispatch would launch, so dispatch claims those that pass in the same pass. Issue questions run before issue
+/// triage, so an issue whose text changed while it waited for the operator is triaged again in the same pass.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 20] = [
     &ClaimRelease,
     &WorktreeCleanup,
     &ResumeStopped,
@@ -86,6 +89,7 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 19] = [
     &CommentHandover,
     &SpecHandover,
     &StageGuard,
+    &IssueQuestions,
     &IssueTriage,
     &Dispatch,
 ];

@@ -108,8 +108,8 @@ pub const PROMPTS: &[Prompt] = &[
     prompt!(
         "crates/factory/workflows/src/prompts/ci_repair_prompt.md",
         Reader::Roles(IMPLEMENTATION),
-        "CI failed and no agent is on the branch, so the daemon launches one",
-        "Asks for a fix pushed to the pull request, with the failed job logs or the failed lints"
+        "CI failed or review triage sent the change back, and no agent is on the branch, so the daemon launches one",
+        "Asks for a fix pushed to the pull request, with the failed job logs, the failed lints, or the rules"
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/ci_repair_workflow_failure.md",
@@ -122,6 +122,12 @@ pub const PROMPTS: &[Prompt] = &[
         Reader::Roles(IMPLEMENTATION),
         "In the CI repair prompt, when the decision-model lints failed",
         "Points the agent at the failed lints"
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/ci_repair_sent_back.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the CI repair prompt, when review triage sent the change back",
+        "Names the rules that sent it back"
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/conflict_repair_prompt.md",
@@ -158,6 +164,12 @@ pub const PROMPTS: &[Prompt] = &[
         Reader::Roles(IMPLEMENTATION),
         "Decision-model lints fail on a running agent's pull request",
         "Hands over each failed lint and asks for a fix and a push"
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/prompts/sent_back_message.md",
+        Reader::Roles(IMPLEMENTATION),
+        "Review triage sends a running agent's pull request back",
+        "Names the rules that sent it back and asks for a fix and a push"
     ),
     prompt!(
         "crates/factory/rules/src/daemon/prompts/conflict_message.md",
