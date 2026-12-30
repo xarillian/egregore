@@ -121,7 +121,7 @@ fn after_hand_back<'a>(
 }
 
 /// Returns the work of `stalled`, or `None` while the listing that decides whether it is open was not freshly read.
-fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &StalledRun) -> Option<Need<'a>> {
+fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &'a StalledRun) -> Option<Need<'a>> {
     let run = &stalled.run;
     let Some(fingerprint) = &run.fingerprint else {
         // No launch can take over work without a fingerprint.
@@ -141,27 +141,25 @@ fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &StalledR
         }
     };
     let Some(work) = open else { return Some(Need::Over) };
-    let is_over = moved_past_question(world, project, stalled, work)?;
-    Some(if is_over { Need::Over } else { Need::Open(work) })
+    let is_about_head = match (work, world.stall_answer(stalled)) {
+        (_, None) => false,
+        (StalledWork::PullRequest(_), Some(_)) => true,
+        // An answer about an issue holds whatever its pull request got since.
+        (StalledWork::Issue(_), Some(answer)) => *answer == StallAnswer::Unanswered,
+    };
+    if is_about_head && has_new_head(stalled, open_pull_request_of(world, project, stalled, work)?) {
+        return Some(Need::Over);
+    }
+    Some(Need::Open(work))
 }
 
-/// Returns whether someone pushed to the pull request of `work` after the daemon asked the operator about `stalled`, or
-/// `None` while the open pull requests were not freshly read. The question is about the head at the stop, so CI and the
-/// comments decide again what the new head needs.
-fn moved_past_question(
-    world: &WorldView<'_>,
-    project: &ProjectWorld,
-    stalled: &StalledRun,
-    work: StalledWork<'_>,
-) -> Option<bool> {
-    let is_asked = stalled.thread.is_some() || world.overlay.asked_stalls.contains_key(&stalled.id);
-    if !is_asked {
-        return Some(false);
-    }
-    Some(match open_pull_request_of(world, project, stalled, work)? {
+/// Returns whether `work` is a pull request that someone pushed to since `stalled` stopped. The daemon asked the
+/// operator about the head at the stop, so CI and the comments decide again what the new head needs.
+fn has_new_head(stalled: &StalledRun, work: StalledWork<'_>) -> bool {
+    match work {
         StalledWork::PullRequest(pr) => stalled.stall.head_sha.as_ref().is_some_and(|head| *head != pr.head_sha),
         StalledWork::Issue(_) => false,
-    })
+    }
 }
 
 /// Returns whether the step of an agent at `stage` on the claimed `issue` is done: its spec waits for a ruling or for the

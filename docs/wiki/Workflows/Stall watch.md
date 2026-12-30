@@ -40,7 +40,7 @@ From the next pass, the stalled runs reconciler follows up each open stall. The 
 | 5 | The session can go on | Resumes it |
 | 6 | Otherwise | Starts a new agent |
 
-Work no longer needs the agent when its issue is no longer claimed, its pull request closed or merged, its spec was submitted, or another live agent carries its [[Fingerprints|fingerprint]]. Once the daemon has asked about a pull request, or about an issue whose implementing agent opened one, a push to the pull request ends the stall too, and [[CI repair]] and the hand-overs decide what the new head needs. The daemon ends no stall while the listing that would say so could not be read.
+Work no longer needs the agent when its issue is no longer claimed, its pull request closed or merged, its spec was submitted, or another live agent carries its [[Fingerprints|fingerprint]]. Once the daemon has asked about a pull request, a push to it ends the stall too, and [[CI repair]] and the hand-overs decide what the new head needs. A push to the pull request of an implementing agent ends the stall in the same way until the operator answers about its issue. After that, the answer applies. The daemon ends no stall while the listing that would say so could not be read.
 
 ### Resuming the session
 
