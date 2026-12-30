@@ -1,5 +1,8 @@
 //! Checks which hooks `agy` loads from an environment, from the reply of its `/hooks` command. `agy` answers that command
 //! without a call to a model.
+//!
+//! `/hooks` reads the file less strictly than a session does, so a listing does not show that a session accepts the file.
+//! [`environment::read_antigravity_hooks`] applies the rules of a session.
 
 use std::fs;
 use std::path::{Path, PathBuf};

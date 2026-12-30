@@ -13,22 +13,25 @@ use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
-use egregore_factory_rules::environment::{AgentEnvironment, AgentsConfig, RoleEnvironment};
+use egregore_factory_rules::environment::{
+    ANTIGRAVITY_HOOKS, AgentEnvironment, AgentsConfig, RoleEnvironment, layered_table,
+};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{CodeForge, RepoId};
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
-    AgentIdentityCheck, AgentLimits, AgyHooks, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
-    check_agent_identity, check_agent_limits, check_agy_hooks, check_app_permissions, check_archons,
-    check_compose_networks, check_decision_models, check_git_version, check_github_token, check_issue_statuses,
-    check_secret_scanner, check_secrets, check_strata, check_templates, check_worktree_stacks, run_doctor,
+    AgentIdentityCheck, AgentLimits, AgyHooks, AntigravityHooksFile, CheckStatus, DoctorFinding, LinearIdentityMode,
+    check_aeon_config, check_agent_identity, check_agent_limits, check_agy_hooks, check_antigravity_hooks_file,
+    check_app_permissions, check_archons, check_compose_networks, check_decision_models, check_git_version,
+    check_github_token, check_issue_statuses, check_secret_scanner, check_secrets, check_strata, check_templates,
+    check_worktree_stacks, run_doctor,
 };
 use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_harness_adapters::loaded_hooks::{AntigravityHooks, HookListing};
-use egregore_harness_core::environment::Compaction;
-use egregore_harness_env::environment::Machine;
+use egregore_harness_core::environment::{Compaction, existing_manifest_path};
+use egregore_harness_env::environment::{Machine, read_antigravity_hooks};
 use egregore_harness_env::secret_guard::BetterleaksScanner;
 use egregore_swarm_core::launch::to_environment_spec;
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, Limits, probe, runs_inside};
@@ -78,8 +81,8 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
         Ok(forge) => Ok(forge.as_ref()),
         Err(reason) => Err(reason.as_str()),
     };
-    let no_machine_agents = AgentsConfig::new();
-    let machine_agents = machine_cfg.map_or(&no_machine_agents, |cfg| &cfg.agents);
+    let no_agents = AgentsConfig::new();
+    let machine_agents = machine_cfg.map_or(&no_agents, |cfg| &cfg.agents);
     let mut findings =
         run_doctor(&args.repo_path, forge_ref, machine_agents, &defaults, StatusPoster::of_machine(machine_cfg));
     findings.extend(unread_defaults);
@@ -107,6 +110,8 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     findings.push(check_git_version(git.as_deref().map_err(String::as_str)));
     findings.push(diagnose_agent_limits(machine_cfg));
     findings.push(diagnose_agy_hooks());
+    let manifest_agents = project_config.as_ref().map_or(&no_agents, |cfg| &cfg.agents);
+    findings.extend(diagnose_antigravity_hooks_files(&args.repo_path, machine_agents, manifest_agents));
     findings.extend(diagnose_compose(&args.repo_path));
     if let Some(cfg) = project_config.as_ref() {
         findings.extend(diagnose_templates(&args.repo_path, cfg));
@@ -252,6 +257,57 @@ fn list_agy_hooks() -> Result<HookListing> {
     let spec = to_environment_spec(&agent.to_environment_bundle(), Compaction::AtModelWindow);
     let hooks = AntigravityHooks::prepare(&spec, &machine)?;
     Ok(agy_listing(&hooks).unwrap_or_else(|err| HookListing::NotLoaded(err.into_reason())))
+}
+
+/// Checks the hooks file of the operator and of each role that sets one, as a launch on Antigravity does before it starts
+/// `agy`. An archon takes its table from the machine config alone and serves no repository.
+fn diagnose_antigravity_hooks_files(
+    repo_path: &Path,
+    machine_agents: &AgentsConfig,
+    manifest_agents: &AgentsConfig,
+) -> Vec<DoctorFinding> {
+    let machine = match Machine::from_env() {
+        Ok(machine) => machine,
+        Err(err) => {
+            let reason = err.into_reason();
+            return vec![check_antigravity_hooks_file(ANTIGRAVITY_HOOKS, AntigravityHooksFile::Missing(&reason))];
+        }
+    };
+    let own = machine.antigravity_hooks_file();
+    let own = own.exists().then(|| diagnose_hooks_file(ANTIGRAVITY_HOOKS, &own));
+    let of_role = |role: &Role, repo_root: Option<&Path>, declared: &RoleEnvironment| {
+        diagnose_role_hooks_file(role, repo_root, declared, machine.home())
+    };
+    let built_in = Role::ALL
+        .into_iter()
+        .filter_map(|role| of_role(&role, Some(repo_path), &layered_table(&role, machine_agents, manifest_agents)));
+    let archons = machine_agents
+        .iter()
+        .filter(|(role, _)| matches!(role, Role::Archon(_)))
+        .filter_map(|(role, declared)| of_role(role, None, declared));
+    own.into_iter().chain(built_in).chain(archons).collect()
+}
+
+/// Checks the hooks file that `declared` names for `role`. Returns `None` when it names none.
+fn diagnose_role_hooks_file(
+    role: &Role,
+    repo_root: Option<&Path>,
+    declared: &RoleEnvironment,
+    home: &Path,
+) -> Option<DoctorFinding> {
+    let hooks = declared.declared_paths().find(|path| path.key == ANTIGRAVITY_HOOKS)?;
+    let check = format!("agents.{role}.{ANTIGRAVITY_HOOKS}");
+    Some(match existing_manifest_path(hooks, role.as_str(), repo_root, home) {
+        Ok(path) => diagnose_hooks_file(&check, &path),
+        Err(err) => check_antigravity_hooks_file(&check, AntigravityHooksFile::Missing(&err.into_reason())),
+    })
+}
+
+fn diagnose_hooks_file(check: &str, path: &Path) -> DoctorFinding {
+    match read_antigravity_hooks(path) {
+        Ok(_) => check_antigravity_hooks_file(check, AntigravityHooksFile::Accepted(path)),
+        Err(err) => check_antigravity_hooks_file(check, AntigravityHooksFile::Refused(&err.into_reason())),
+    }
 }
 
 fn diagnose_compose(repo_path: &Path) -> Vec<DoctorFinding> {

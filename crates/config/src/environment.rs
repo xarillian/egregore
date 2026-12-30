@@ -118,7 +118,7 @@ impl AgentEnvironment {
         machine: &AgentsConfig,
         manifest: &AgentsConfig,
     ) -> Self {
-        let declared = RoleEnvironment::layered(&table(machine, &role), &table(manifest, &role));
+        let declared = layered_table(&role, machine, manifest);
         Self { role, repo: Some(repo.clone()), repo_root: Some(repo_root.to_path_buf()), declared }
     }
 
@@ -182,6 +182,13 @@ impl AgentEnvironment {
             pi_excluded_tools,
         }
     }
+}
+
+/// Returns what `role` declares in a project: its table in the machine config's `machine` under its table in the
+/// manifest's `manifest`.
+#[must_use]
+pub fn layered_table(role: &Role, machine: &AgentsConfig, manifest: &AgentsConfig) -> RoleEnvironment {
+    RoleEnvironment::layered(&table(machine, role), &table(manifest, role))
 }
 
 fn table(agents: &AgentsConfig, role: &Role) -> RoleEnvironment {
