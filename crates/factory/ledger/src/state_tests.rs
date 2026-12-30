@@ -1,7 +1,8 @@
 use egregore_factory_rules::daemon::work_state::{Step, WaitsOn};
 use egregore_factory_rules::ports::{
-    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, PullRequestEnding,
-    PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, UsageLimitObservation, WaitObservation,
+    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, FinishedTerminal, IssueId, IssueState,
+    PullRequestEnding, PullRequestObservation, RepoId, RunWork, StateStore as _, StepObservation, TrackedIssue,
+    UsageLimitObservation, WaitObservation,
 };
 use egregore_test_support::TempDatabase;
 use rusqlite::Connection;
@@ -37,6 +38,8 @@ pub(crate) fn agent(terminal: &str, state: &str) -> AgentObservation {
 
 fn pull_request(head_sha: &str, ci: &str) -> PullRequestObservation {
     PullRequestObservation {
+        opened_at: None,
+        title: "Load the manifest".to_owned(),
         number: 51,
         issue: Some(IssueId::GitHub(42)),
         head_sha: head_sha.to_owned(),
@@ -533,4 +536,58 @@ fn a_pull_request_change_says_which_issue_it_is_for_and_which_run_failed() {
     let reasons = |changes: &[Change]| changes.iter().map(|change| change.entry.reason.clone()).collect::<Vec<_>>();
     assert_eq!(reasons(&opened), [Some("for #42".to_owned())]);
     assert_eq!(reasons(&turned_red), [Some(run)]);
+}
+
+#[test]
+fn an_issue_closed_and_reopened_keeps_one_row_and_the_newest_update_is_read_from() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let open = TrackedIssue {
+        id: IssueId::GitHub(42),
+        title: "Load the manifest".to_owned(),
+        state: IssueState::Open,
+        opened_at: T0,
+        closed_at: None,
+        updated_at: T0,
+    };
+    let closed =
+        TrackedIssue { state: IssueState::Closed, closed_at: Some(T0 + 60), updated_at: T0 + 60, ..open.clone() };
+    let reopened = TrackedIssue { title: "Load it lazily".to_owned(), updated_at: T0 + 120, ..open.clone() };
+    let row = "SELECT issue || ' ' || title || ' ' || state || ' ' || opened_at || ' ' || COALESCE(closed_at, '-')
+               FROM issues";
+
+    // Execute
+    let before = ledger.issues_read_until(&repo(), "linear, OPS").expect("nothing read");
+    ledger.observe_issues(&repo(), "linear, OPS", &[open]).expect("open");
+    ledger.observe_issues(&repo(), "linear, OPS", &[closed]).expect("closed");
+    let while_closed = column(&ledger, row);
+    ledger.observe_issues(&repo(), "linear, OPS", &[reopened]).expect("reopened");
+    let read_until = ledger.issues_read_until(&repo(), "linear, OPS").expect("read until");
+    let of_another =
+        ledger.issues_read_until(&RepoId::parse("acme/other").expect("repo"), "linear, OPS").expect("other");
+    let of_another_team = ledger.issues_read_until(&repo(), "linear, WEB").expect("other team");
+
+    // Assert
+    assert_eq!((before, read_until), (None, Some(T0 + 120)));
+    assert_eq!((of_another, of_another_team), (None, None));
+    let expected = "#42 Load the manifest closed 2026-12-22T20:00:00Z 2026-12-22T20:01:00Z";
+    assert_eq!(while_closed, [Some(expected.to_owned())]);
+    assert_eq!(column(&ledger, row), [Some("#42 Load it lazily open 2026-12-22T20:00:00Z -".to_owned())]);
+}
+
+#[test]
+fn a_new_title_of_an_open_pull_request_is_stored_without_a_change() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let opened = PullRequestObservation { opened_at: Some(T0 - 60), ..pull_request("abc", "unfinished") };
+    let renamed = PullRequestObservation { title: "Load it lazily".to_owned(), ..opened.clone() };
+    ledger.observe_pull_requests(&repo(), &[opened], &[], T0).expect("opened");
+
+    // Execute
+    let changes = ledger.observe_pull_requests(&repo(), &[renamed], &[], T0 + 60).expect("renamed");
+
+    // Assert
+    assert_eq!(changes, []);
+    let stored = column(&ledger, "SELECT title || ' ' || opened_at FROM pull_requests");
+    assert_eq!(stored, [Some("Load it lazily 2026-12-22T19:59:00Z".to_owned())]);
 }

@@ -347,8 +347,44 @@ interface SnagDesk {
   report @0 (report :SnagReport) -> (recorded :Bool, told :Text, hasIssue :Bool);
 }
 
+# One value of an answer to a metrics query.
+struct MetricsValue {
+  union {
+    null @0 :Void;
+    integer @1 :Int64;
+    real @2 :Float64;
+    text @3 :Text;
+  }
+}
+
+struct MetricsRow {
+  values @0 :List(MetricsValue);
+}
+
+struct MetricsAnswer {
+  columns @0 :List(Text);
+  rows @1 :List(MetricsRow);
+  # Whether the row limit or the size limit left rows out.
+  cutShort @2 :Bool;
+}
+
+struct MetricsQuery {
+  sql @0 :Text;
+  hasSince @1 :Bool;
+  # A calendar day, as `YYYY-MM-DD`.
+  since @2 :Text;
+  hasProject @3 :Bool;
+  project @4 :Text;
+}
+
+# Runs one read-only `select` over the published tables.
+interface MetricsViewer {
+  query @0 (query :MetricsQuery) -> (answer :MetricsAnswer);
+}
+
 interface FactoryService {
   graphViewer @0 () -> (viewer :GraphViewer);
   workViewer @1 () -> (viewer :WorkViewer);
   usageViewer @2 () -> (viewer :UsageViewer);
+  metricsViewer @3 () -> (viewer :MetricsViewer);
 }

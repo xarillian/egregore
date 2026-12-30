@@ -287,10 +287,12 @@ mod tests {
     use egregore_ipc::rpc::connect_uds;
     use egregore_swarm_core::InMemorySwarmState;
     use egregore_test_support::temp_socket_dir;
+    use jiff::tz::TimeZone;
     use tokio::task::LocalSet;
 
     use super::{WorkSources, work_viewer_client};
     use crate::live_machine::Live;
+    use crate::metrics_viewer::{MetricsSources, metrics_viewer_client};
     use crate::usage_viewer::{UsageSources, usage_viewer_client};
 
     struct Unlogged;
@@ -340,6 +342,7 @@ mod tests {
             lints: None,
             number: 9,
             title: "Load the plugins".to_owned(),
+            opened_at: None,
             head_sha: head_sha.to_owned(),
             head_ref: "plugins".to_owned(),
             base_ref: "main".to_owned(),
@@ -454,6 +457,8 @@ mod tests {
             ledger.observe_steps(&repo, &[seen], at).expect("step");
         }
         let open = PullRequestObservation {
+            opened_at: None,
+            title: "Load the manifest".to_owned(),
             number: 3,
             issue: None,
             head_sha: "abc".to_owned(),
@@ -474,6 +479,17 @@ mod tests {
 
     fn condition_names(issues: &[WorkIssue]) -> Vec<Vec<&str>> {
         issues.iter().map(|issue| issue.conditions.iter().map(|condition| &*condition.name).collect()).collect()
+    }
+
+    /// Returns a metrics viewer over the stores of `sources`, for tests that call other viewers.
+    fn metrics_beside(sources: &WorkSources) -> fc::metrics_viewer::Client {
+        metrics_viewer_client(MetricsSources {
+            divining: sources.divining.clone(),
+            db_path: sources.db_path.clone(),
+            memory_path: sources.home.join("memory.db"),
+            config: sources.config.clone(),
+            zone: TimeZone::UTC,
+        })
     }
 
     #[tokio::test]
@@ -509,7 +525,8 @@ mod tests {
                     state: state.clone(),
                     output: Live::new(Vec::new()),
                 });
-                let viewers = CallerViewers { work: work_viewer_client(sources), usage };
+                let metrics = metrics_beside(&sources);
+                let viewers = CallerViewers { work: work_viewer_client(sources), usage, metrics };
                 let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
                 let unread = rpc_work(&service).await;
@@ -591,7 +608,8 @@ mod tests {
                     state: state.clone(),
                     output: Live::new(Vec::new()),
                 });
-                let viewers = CallerViewers { work: work_viewer_client(sources), usage };
+                let metrics = metrics_beside(&sources);
+                let viewers = CallerViewers { work: work_viewer_client(sources), usage, metrics };
                 let server = spawn_factory_uds_server(&socket, GraphRegistry::new(), viewers).expect("server");
                 let (service, task) = connect_uds::<fc::factory_service::Client>(&socket).await.expect("connect");
                 let unread = rpc_work_for_operator(&service).await;
