@@ -3,6 +3,7 @@
 use egregore_factory_rules::ports::{DaemonPollingState, LedgerStore as _};
 use egregore_factory_workflows::status::collect_status;
 
+use crate::mentions::{reply_on_thread_about, resting_in_other};
 use crate::world::{Factory, TestResult, project_lines, red};
 
 /// Returns the lines of the section that `heading` opens for `repo`.
@@ -60,6 +61,23 @@ fn status_says_that_a_due_issue_waits_for_the_operator_to_resume_a_paused_daemon
 
     // Assert
     let in_progress = section(&status.lines(), "acme/app", "In progress");
+    let waits = |line: &String| line.contains("waits on the operator: the daemon is not polling");
+    assert!(in_progress.iter().any(waits), "{in_progress:?}");
+    Ok(())
+}
+
+#[test]
+fn status_looks_up_a_mention_that_a_paused_daemon_would_deliver_to_an_agent_in_another_project() -> TestResult {
+    // Setup
+    let (factory, _agent) = resting_in_other()?;
+    reply_on_thread_about(&factory, Some("acme/app#3"), 1, &["issue-42"])?;
+    factory.ledger.set_daemon_polling_state(DaemonPollingState::Paused, 1_030)?;
+
+    // Execute
+    let status = collect_status(&factory.config, &factory.projects(), &factory.deps(), 14, 1_060)?;
+
+    // Assert
+    let in_progress = section(&status.lines(), "acme/other", "In progress");
     let waits = |line: &String| line.contains("waits on the operator: the daemon is not polling");
     assert!(in_progress.iter().any(waits), "{in_progress:?}");
     Ok(())

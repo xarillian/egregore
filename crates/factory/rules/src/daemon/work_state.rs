@@ -471,8 +471,9 @@ impl<'p, 'w> Pass<'p, 'w> {
                 waits.push(Wait::Now(Condition::CiInconclusive { conclusion: conclusion.clone() }));
             }
         }
-        // The lints wait for CI to pass, so CI that did not says nothing of them until they posted a status.
-        if pr.lints.is_some() && matches!(pr.ci, HeadCi::Failed(_) | HeadCi::Other(_)) {
+        // The lints start once CI passes, so a status on any other head comes from an earlier run of its CI. It holds while
+        // CI repeats, and `passed_waits` reads it once CI has passed.
+        if pr.lints.is_some() && pr.ci != HeadCi::Passed {
             waits.extend(lints_condition(world, project, pr).map(Wait::Now));
         }
         waits.extend(repair_due.map(|due| {
