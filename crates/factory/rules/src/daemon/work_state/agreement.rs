@@ -799,6 +799,7 @@ impl Built {
             Effect::RemoveWorktree { .. }
             | Effect::RecheckIssueQuestion { .. }
             | Effect::WithdrawIssueQuestion { .. }
+            | Effect::WithdrawSpec { .. }
             | Effect::PostReviewVerdict { .. }
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
@@ -1274,6 +1275,7 @@ fn handed_to_a_servitor(effect: &Effect) -> Option<u64> {
         | Effect::NotifyReapprovalNeeded { .. }
         | Effect::RevertReadyStage { .. }
         | Effect::SendSpecToOperator { .. }
+        | Effect::WithdrawSpec { .. }
         | Effect::HoldMessage(_)
         | Effect::StopAgent(_)
         | Effect::RecordUsageLimit(_) => None,

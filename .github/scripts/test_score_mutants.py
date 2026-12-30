@@ -82,6 +82,37 @@ class ScoreMutantsTests(unittest.TestCase):
             sizes = [len(shard) for shard in shards]
             self.assertLessEqual(max(sizes) - min(sizes), 1)
 
+    def test_a_pr_starts_more_shards_for_more_mutants_up_to_the_budget_and_none_without_mutants(self) -> None:
+        # Setup
+        policy = dataclasses.replace(self.policy, pr_max_mutants={"ui": 150}, pr_mutants_per_shard={"ui": 10})
+
+        for count, expected in [(0, 0), (1, 1), (10, 1), (11, 2), (150, 15), (7223, 15)]:
+            with self.subTest(count=count):
+                # Execute
+                shards = sm.pr_shards(policy, {"ui": count})
+
+                # Assert
+                self.assertEqual(
+                    shards, [{"workspace": "ui", "shard": shard, "shards": expected} for shard in range(expected)]
+                )
+
+    def test_pr_shards_writes_the_job_matrix_and_the_workspaces_to_score(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Setup
+            output = pathlib.Path(tmp) / "output"
+            arguments = ["pr-shards", "--policy", str(REPO_POLICY), "--mutants", "egregore=0", "--mutants", "ui=1"]
+
+            # Execute
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = sm.main([*arguments, "--github-output", str(output)])
+
+            # Assert
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                output.read_text(encoding="utf-8"),
+                'shards=[{"workspace": "ui", "shard": 0, "shards": 1}]\nworkspaces=["ui"]\n',
+            )
+
     def test_a_pr_shard_without_mutants_does_not_run(self) -> None:
         # Setup / Execute
         runs = [sm.plan_pr_run(self.policy, "ui", 2, f"{index}/4")["run"] for index in range(4)]

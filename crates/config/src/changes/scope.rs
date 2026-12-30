@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::migration::ConfigFile;
 use crate::places::{DOCUMENTS, LISTS, MachineFiles, listed_projects};
 use crate::rules::{RULE_EXTENSION, RuleKind};
-use crate::templates::{TEMPLATES, refuse_link_out_of};
+use crate::templates::{TEMPLATES, refuse_link_to_untracked};
 
 /// What a file is to egregore.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +87,7 @@ fn target_in(root: &Path, path: &Path) -> Option<Target> {
         return Some(Target::Text);
     }
     if TEMPLATES.iter().any(|template| template.is_kept_at(relative)) {
-        let stays = is_in_checkout(root, path) && refuse_link_out_of(root, path).is_ok();
+        let stays = is_in_checkout(root, path) && refuse_link_to_untracked(root, path).is_ok();
         return stays.then_some(Target::Text);
     }
     let name = path.file_name()?.to_str()?;

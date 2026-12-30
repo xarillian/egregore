@@ -17,7 +17,7 @@ persisted_enum! {
         ReplySent = "reply_sent",
         ReactionSet = "reaction_set",
         ThreadDismissed = "thread_dismissed",
-        ThreadSnoozed = "thread_snoozed",
+        ReminderSet = "reminder_set",
     }
 }
 
@@ -65,7 +65,7 @@ mod tests {
             EngagementKind::ReplySent,
             EngagementKind::ReactionSet,
             EngagementKind::ThreadDismissed,
-            EngagementKind::ThreadSnoozed,
+            EngagementKind::ReminderSet,
         ];
 
         // Execute / Assert
