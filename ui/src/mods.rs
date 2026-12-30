@@ -1174,6 +1174,15 @@ fn config_places(reads: &RefCell<LiveReads>) -> HostValue {
     to_host(&crate::configs::places())
 }
 
+/// Returns how many times the config places changed. A mod compares it before it takes all of them.
+fn config_revision(reads: &RefCell<LiveReads>) -> HostValue {
+    let revision = REVISIONS.with_borrow(|r| {
+        reads.borrow_mut().record(PLACES, r);
+        r.get(PLACES).copied().unwrap_or_default()
+    });
+    to_host(&json!(revision))
+}
+
 /// Stops reading the config places once no loaded copy asks for them.
 fn stop_unread_places() {
     let is_read = LIVE_READS.with_borrow(|copies| {
@@ -1816,6 +1825,10 @@ fn egregore_module(page: String, reads: Rc<RefCell<LiveReads>>, machine: Option<
         .function("configPlaces", {
             let reads = reads.clone();
             move |_| Ok(config_places(&reads))
+        })
+        .function("configRevision", {
+            let reads = reads.clone();
+            move |_| Ok(config_revision(&reads))
         })
         .function("prompts", |_| Ok(to_host(&crate::configs::prompts())))
         .async_function("previewConfig", |a| Ok(answered(crate::configs::preview(from_host(a.value(0)?)))))

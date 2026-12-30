@@ -2,7 +2,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { exec, nextCommand, pickFolder, readTextFile, shared, theme } from "herdr";
-import { configPlaces } from "egregore";
+import { configPlaces, configRevision } from "egregore";
 import { Controls, icon, mark } from "./controls.js";
 import { Documents } from "./documents.js";
 import { Fields } from "./fields.js";
@@ -97,11 +97,10 @@ export default class Config extends View {
 
   // Takes the files as they are now, when they are not as they were.
   readPlaces() {
-    const now = configPlaces();
-    const read = JSON.stringify(now);
-    if (read === this.placesRead) return;
-    this.placesRead = read;
-    this.v.load(now);
+    const revision = configRevision();
+    if (revision === this.placesRead) return;
+    this.placesRead = revision;
+    this.v.load(configPlaces());
     this.isStale = this.v.draft.size > 0;
   }
 

@@ -1,7 +1,6 @@
 // The triage rules and lints of a project, each a file of one question and its answers.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { icon } from "./controls.js";
 import { ruleRows } from "./settings.js";
 
 const title = name => name.replace(/_/g, " ").replace(/^./, first => first.toUpperCase());
@@ -28,7 +27,7 @@ export class Rules {
     const isOpen = ui.rule === file.path;
     const isOn = file.rule?.options.enabled !== false;
     const head = controls.press(`rule-${file.name}`, () => { ui.rule = isOpen ? null : file.path; }, { title: file.path, label: title(file.name) }).flex_1().min_w(0).py(11).flex().items_center().gap(12)
-      .text_color(isOn ? t.foreground : t.muted).child(div().flex_1().min_w(0).child(title(file.name))).child(icon(isOpen ? "up" : "down", 14));
+      .text_color(isOn ? t.foreground : t.muted).child(div().flex_1().min_w(0).child(title(file.name)));
     const refusals = [...new Set(v.refusals().filter(({ path }) => path === file.path).map(({ reason }) => reason))];
     return v_flex().relative().w_full().border_b_1().border_color(t.border)
       .when(file.isChanged, el => el.child(div().absolute().top(0).bottom(0).left(-13).w(3).bg(t.ring)))
