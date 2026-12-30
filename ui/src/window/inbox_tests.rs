@@ -1050,7 +1050,7 @@ fn reminder_of(thread: &str, when: &str) -> serde_json::Value {
 }
 
 /// Presses and releases `key`, since a button acts on the release.
-fn press_key(cx: &mut gpui::VisualTestContext, key: &str) {
+fn press_key(cx: &mut gpui::VisualTestContext, key: &'static str) {
     let keystroke = gpui::Keystroke::parse(key).unwrap();
     cx.simulate_keystrokes(key);
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
