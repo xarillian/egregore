@@ -7,7 +7,7 @@ use std::path::Path;
 use egregore_contracts::ContextLimit;
 use toml_edit::{Document, Item, TableLike};
 
-use super::{KeyDoc, NAME, keys};
+use super::{KeyDoc, NAME, keys, leaves};
 use crate::config::{ForgeKind, ManifestDefaults, ReviewRuns};
 use crate::edit::Step;
 use crate::error::{Error, Result};
@@ -38,15 +38,6 @@ pub enum Source {
     Default,
 }
 
-/// What a key holds once its file leaves it out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fallback {
-    /// The value of the machine config's `[defaults]`.
-    Defaults,
-    /// Egregore's default.
-    Egregore,
-}
-
 /// Returns every key `text` sets, and every default it leaves in place, in schema order.
 ///
 /// A key under a table the file leaves out prints its default, except where the table's absence means something of its
@@ -67,7 +58,6 @@ pub struct Field {
     /// Leads from the top of the file to the value.
     pub steps: Vec<Step>,
     pub doc: KeyDoc,
-    pub fallback: Fallback,
 }
 
 /// Returns the settings [`effective`] returns, each with its place in the file and its schema entry.
@@ -126,9 +116,9 @@ fn walk_fields(file: ConfigFile, text: &str, inherited: Option<&Inherited<'_>>) 
     let document = parse_document(text)?;
     let docs = keys(file);
     let mut found = Vec::new();
-    for doc in docs.iter().filter(|doc| doc.is_leaf(&docs)) {
+    for doc in leaves(file) {
         let pattern: Vec<&str> = doc.key.split('.').collect();
-        let walk = Walk { file, text, doc, docs: &docs, pattern: &pattern, inherited };
+        let walk = Walk { file, text, doc, docs, pattern: &pattern, inherited };
         walk.expand(Some(document.as_table()), &pattern, &[], Presence::Present, &mut found);
     }
     Ok(found)
@@ -151,11 +141,6 @@ impl Inherited<'_> {
         let (name, item) = written.get_key_value(key)?;
         let line = line_number(self.machine.raw(), name.span().or_else(|| item.span()))?;
         Some((render(item), Source::Defaults(line)))
-    }
-
-    /// Returns what the key that `steps` leads to holds once the manifest leaves it out.
-    fn fallback(&self, steps: &[Step]) -> Fallback {
-        if self.inherited_path(steps).is_some() { Fallback::Defaults } else { Fallback::Egregore }
     }
 
     /// Returns the keys of `steps` when the manifest inherits what they lead to once it leaves it out. A manifest
@@ -365,8 +350,7 @@ impl Walk<'_> {
             return;
         };
         let setting = Setting { key: dotted(&steps), value, source };
-        let fallback = self.inherited.map_or(Fallback::Egregore, |inherited| inherited.fallback(&steps));
-        found.push(Field { setting, doc: self.doc.clone(), fallback, steps });
+        found.push(Field { setting, doc: self.doc.clone(), steps });
     }
 
     /// Returns egregore's default for the key, unless it has none or is an empty one under a missing table.

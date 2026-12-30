@@ -142,7 +142,7 @@ fn explain_lists_every_key_under_a_table() {
 fn a_key_with_keys_under_it_as_a_table_or_a_list_is_not_a_leaf() {
     // Setup
     let docs = keys(ConfigFile::Machine);
-    let is_leaf = |key: &str| docs.iter().find(|doc| doc.key == key).map(|doc| doc.is_leaf(&docs));
+    let is_leaf = |key: &str| docs.iter().find(|doc| doc.key == key).map(|doc| doc.is_leaf(docs));
 
     // Execute
     let leaves = ["projects", "role_slots", "poll_interval_secs"].map(is_leaf);

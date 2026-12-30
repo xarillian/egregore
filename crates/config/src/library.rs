@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use egregore_contracts::declared_env::{resolve_manifest_path, skills_in};
 use serde::{Deserialize, Serialize};
 
+use crate::places::Texts;
+
 /// Folders under the home directory whose `skills` and `commands` folders are listed.
 const HOME_LIBRARIES: [&str; 2] = [".claude", ".agents"];
 
@@ -53,7 +55,7 @@ impl<'a> Shelf<'a> {
             if path.is_file() {
                 return vec![(None, path.to_path_buf())];
             }
-            let mut files = files_in(path);
+            let mut files = Texts::default().files_in(path);
             files.retain(|file| file.extension().is_some_and(|ext| ext == "md"));
             files.into_iter().map(|file| (file_name(&file), file)).collect()
         })
@@ -109,18 +111,6 @@ pub fn user_servers(home: &Path) -> Vec<String> {
     }
     let setup = fs::read_to_string(home.join(".claude.json")).ok().and_then(|text| serde_json::from_str(&text).ok());
     setup.map(|setup: Setup| setup.servers.into_keys().collect()).unwrap_or_default()
-}
-
-fn files_in(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file())
-        .collect();
-    files.sort();
-    files
 }
 
 fn file_name(path: &Path) -> Option<String> {

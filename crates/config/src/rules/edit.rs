@@ -78,7 +78,7 @@ fn misplaced(key: &[String]) -> Error {
     Error::Classifier(format!("a rule file has no place for `{}`", key.join(".")))
 }
 
-/// Returns `value` as YAML. A whole number has no fraction, since JSON from the window writes `0` as `0.0`.
+/// Returns `value` as YAML.
 pub(super) fn yaml_value(value: &serde_json::Value) -> Value {
     match value {
         serde_json::Value::Null => Value::Null,
@@ -93,9 +93,7 @@ pub(super) fn yaml_value(value: &serde_json::Value) -> Value {
 }
 
 fn yaml_number(number: &serde_json::Number) -> Number {
-    let fraction = number.as_f64().unwrap_or(f64::NAN);
-    let whole = number.as_i64().or_else(|| (fraction.fract() == 0.0).then(|| format!("{fraction:.0}").parse().ok())?);
-    whole.map_or_else(|| Number::from(fraction), Number::from)
+    number.as_i64().map_or_else(|| Number::from(number.as_f64().unwrap_or(f64::NAN)), Number::from)
 }
 
 /// Returns `text` with the change, or `None` when `style` cannot hold the value or the file has no lines to change.

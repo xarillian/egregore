@@ -2,11 +2,6 @@
 
 mod arrays;
 
-use std::fs;
-use std::io;
-use std::path::Path;
-
-use egregore_contracts::files::write_through_links;
 use serde::Deserialize;
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
@@ -23,38 +18,6 @@ pub enum Step {
     Key(String),
     /// A position in an array, such as one entry of `[[role_slots]]`.
     Index(usize),
-}
-
-/// Sets the value at `steps` in the config file at `path`, or removes it when `new` is `None`. Comments, order, and
-/// every other value stay, and so does a symlink at `path`. A missing file counts as an empty one.
-///
-/// # Errors
-///
-/// Returns [`Error::Config`], and leaves the file as it was, when `steps` leads nowhere or the file would not load
-/// with the change. Returns [`Error::Io`] when the file cannot be read or written.
-pub fn set_value(file: ConfigFile, path: &Path, steps: &[Step], new: Option<Value>) -> Result<()> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(err.into()),
-    };
-    write_through_links(path, &with_value(file, &text, steps, new)?)
-}
-
-/// Returns the config file `text` with the value at `steps` set to `new`, or removed when `new` is `None`.
-///
-/// # Errors
-///
-/// Returns [`Error::Config`] when `text` is not TOML, `steps` leads nowhere, or the result would not load.
-pub fn with_value(file: ConfigFile, text: &str, steps: &[Step], new: Option<Value>) -> Result<String> {
-    let mut document = parse_document(text)?;
-    let Some((Step::Key(key), parents)) = steps.split_last() else {
-        return Err(Error::Config("a config value is set by its key in a table".to_owned()));
-    };
-    put(descend_all(document.as_item_mut(), parents, None)?, key, new)?;
-    let changed = document.to_string();
-    check(file, &changed)?;
-    Ok(changed)
 }
 
 /// Parses `text` for editing.
@@ -173,7 +136,7 @@ fn put_json(table: &mut Item, key: &str, new: Option<&serde_json::Value>) -> Res
     put(table, key, new.map(toml_value).transpose()?)
 }
 
-/// Returns `value` as TOML. A whole number has no fraction, since JSON from the window writes `5` as `5.0`.
+/// Returns `value` as TOML.
 fn toml_value(value: &serde_json::Value) -> Result<Value> {
     Ok(match value {
         serde_json::Value::Null => return Err(Error::Config("TOML has no empty value inside a value".to_owned())),
@@ -191,9 +154,7 @@ fn toml_value(value: &serde_json::Value) -> Result<Value> {
 }
 
 fn toml_number(number: &serde_json::Number) -> Value {
-    let fraction = number.as_f64().unwrap_or(f64::NAN);
-    let whole = number.as_i64().or_else(|| (fraction.fract() == 0.0).then(|| format!("{fraction:.0}").parse().ok())?);
-    whole.map_or_else(|| fraction.into(), Value::from)
+    number.as_i64().map_or_else(|| number.as_f64().unwrap_or(f64::NAN).into(), Value::from)
 }
 
 /// Returns a table that prints no header until it holds a value of its own.

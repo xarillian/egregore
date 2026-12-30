@@ -107,11 +107,10 @@ pub fn plan(machine: &MachineFiles, changes: &[Change]) -> Result<Plan> {
     let all: Vec<usize> = (0..changes.len()).collect();
     let attempt = Attempt::of(machine, changes, &all)?;
     let Some(refusal) = attempt.refusal else {
-        return Ok(Plan { files: attempt.files, refusals: Vec::new(), texts: attempt.texts });
+        return Ok(attempt.into_plan(Vec::new()));
     };
     let (accepted, refusals) = sort_out(machine, changes, refusal)?;
-    let kept = Attempt::of(machine, changes, &accepted)?;
-    Ok(Plan { files: kept.files, refusals, texts: kept.texts })
+    Ok(Attempt::of(machine, changes, &accepted)?.into_plan(refusals))
 }
 
 /// Separates the changes that load together from the ones that are refused, given the `joint` refusal of all of them.
@@ -147,7 +146,8 @@ fn sort_out(machine: &MachineFiles, changes: &[Change], joint: Refusal) -> Resul
     }
 }
 
-/// The files with some of the changes applied, and the first reason egregore would refuse them.
+/// The files with some of the changes applied, and the first reason egregore would refuse them. Leaves the `lines` of
+/// each file empty, because comparing two texts is the slow part and only the attempt that becomes a plan needs it.
 struct Attempt {
     files: Vec<FileChange>,
     refusal: Option<Refusal>,
@@ -155,6 +155,16 @@ struct Attempt {
 }
 
 impl Attempt {
+    fn into_plan(mut self, refusals: Vec<Refusal>) -> Plan {
+        for file in &mut self.files {
+            let text = |text: &Option<String>| text.clone().unwrap_or_default();
+            let tables =
+                if file.path.extension().is_some_and(|end| end == "toml") { Tables::Toml } else { Tables::None };
+            file.lines = changed_lines(&text(&file.before), &text(&file.after), tables);
+        }
+        Plan { files: self.files, refusals, texts: self.texts }
+    }
+
     fn of(machine: &MachineFiles, changes: &[Change], chosen: &[usize]) -> Result<Self> {
         let mut by_path: BTreeMap<&Path, Vec<&Change>> = BTreeMap::new();
         for change in chosen.iter().filter_map(|index| changes.get(*index)) {
@@ -181,15 +191,11 @@ impl Attempt {
     /// Applies `changes` to the file at `path`, and leaves the file out when they are refused.
     fn apply(&mut self, scope: &Scope, path: &Path, changes: &[&Change], on_disk: &Texts) -> Result<()> {
         let before = on_disk.read(path)?;
-        let changed = scope.target(path).and_then(|target| Ok((after(&target, before.as_deref(), changes)?, target)));
-        match changed {
-            Ok((after, target)) => {
+        match scope.target(path).and_then(|target| after(&target, before.as_deref(), changes)) {
+            Ok(after) => {
                 self.texts.draft(path.to_path_buf(), after.clone());
                 if before != after {
-                    let text = |text: &Option<String>| text.clone().unwrap_or_default();
-                    let tables = if matches!(target, Target::Config(_)) { Tables::Toml } else { Tables::None };
-                    let lines = changed_lines(&text(&before), &text(&after), tables);
-                    self.files.push(FileChange { path: path.to_path_buf(), before, after, lines });
+                    self.files.push(FileChange { path: path.to_path_buf(), before, after, lines: Vec::new() });
                 }
             }
             Err(err) => {
