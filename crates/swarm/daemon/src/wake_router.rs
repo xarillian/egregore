@@ -1393,7 +1393,7 @@ nighttime_slots = 1
 
         // Assert
         assert!(matches!(outcome, RouteOutcome::Dispatched { outcome: BatchOutcome::RateLimited, .. }));
-        assert!(state.is_harness_in_cooldown("claude", 4_750).expect("cooling"));
+        assert!(state.is_harness_in_cooldown("claude", 8_999).expect("cooling until the reported reset"));
         assert!(!state.is_harness_in_cooldown("claude", 9_001).expect("cleared after reset"));
     }
 
