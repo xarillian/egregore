@@ -72,8 +72,8 @@ export class SaveBar {
     cx.spawn(async cx => {
       try {
         const { places, files } = await saveConfig(changes, seen);
-        done(files);
         v.load({ places, error: null });
+        done(files);
         v.touch();
       } catch (error) {
         this.error = error.message;
@@ -86,9 +86,11 @@ export class SaveBar {
 
   save(cx) {
     const { v } = this.page;
+    // The press can take what was typed last, which nothing has checked yet.
+    if (!v.isPreviewed()) return;
     const [draft, count] = [new Map(v.draft), v.count()];
     this.write(v.changes(), v.seen(), files => {
-      v.discard();
+      v.settle(draft);
       this.isOpen = false;
       this.saved = { files, draft, count, projects: this.projects(files) };
     }, cx);
@@ -101,14 +103,15 @@ export class SaveBar {
     const changes = files.map(({ path, before }) => ({ path, text: before }));
     this.write(changes, Object.fromEntries(files.map(({ path, after }) => [path, after])), () => {
       this.saved = null;
-      v.draft = new Map(draft);
+      v.draft = new Map([...draft, ...v.draft]);
     }, cx);
   }
 
   // The projects whose files a save changed, each of which can commit them.
   projects(files) {
-    return this.page.v.places().filter(place => place.root).map(({ project, root }) => ({ project, root, state: "ready",
-      paths: files.map(({ path }) => path).filter(path => path.startsWith(`${root}/`)) })).filter(({ paths }) => paths.length);
+    const { v } = this.page;
+    return v.known().filter(place => place.root).map(place => ({ project: place.project, root: place.root, state: "ready",
+      files: files.filter(({ path }) => v.ownerOf(path) === place) })).filter(({ files }) => files.length);
   }
 
   // Commits the saved files alone, and leaves what else is staged as it is.
@@ -116,14 +119,23 @@ export class SaveBar {
     const git = async (...args) => {
       const { code, stdout, stderr } = await exec("git", args, { cwd: project.root, timeout: COMMIT_TIMEOUT });
       if (code !== 0) throw Error((stderr || stdout).trim() || `git ended with exit code ${code}`);
+      return stdout;
     };
+    const names = project.files.map(({ path }) => path.slice(project.root.length + 1));
     project.state = "committing";
     this.error = null;
     cx.spawn(async cx => {
       try {
-        await git("add", "--", ...project.paths);
-        await git("commit", "--only", "-m", "chore: change egregore settings", "--", ...project.paths);
+        // Git refuses a commit that names an ignored file, or a deleted one that it never held.
+        const status = await git("status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", ...names);
+        const changed = status.split("\0").filter(Boolean).map(line => line.slice(3));
+        const left = project.files.filter(({ after }, i) => after !== null && !changed.includes(names[i])).map(({ path }) => path);
+        if (changed.length) {
+          await git("add", "--", ...changed);
+          await git("commit", "--only", "-m", "chore: change egregore settings", "--", ...changed);
+        }
         project.state = "committed";
+        if (left.length) this.error = `The commit leaves out ${left.join(", ")}, because git ignores it or already has this text.`;
       } catch (error) {
         project.state = "ready";
         this.error = error.message;

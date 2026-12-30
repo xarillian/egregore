@@ -69,10 +69,10 @@ export class Prompts {
   }
 
   draw() {
-    const { controls } = this.page;
+    const { t, controls } = this.page;
     return READERS.flatMap(([reader, name]) => {
       const names = shipped().prompts.filter(prompt => prompt.reader === reader).map(prompt => prompt.name);
-      return names.length ? [controls.heading(name), ...withParts(names).filter(prompt => prompt.reader === reader).map(prompt => this.row(prompt))] : [];
+      return names.length ? [controls.heading(name).mb(0).pb(4).w_full().max_w(860).border_b_1().border_color(t.border), ...withParts(names).filter(prompt => prompt.reader === reader).map(prompt => this.row(prompt))] : [];
     });
   }
 

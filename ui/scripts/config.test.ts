@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DEFAULT_JEV, HARNESSES, groups, harnessCells, pageWarning, pages, rowsOf, search, slotCells } from "../defaults/mods/config/settings.js";
+import { DEFAULT_JEV, HARNESSES, groups, harnessCells, pageWarning, pages, rowsOf, ruleRows, search, slotCells } from "../defaults/mods/config/settings.js";
 import { STEPS, arrows, counts, nameOf } from "../defaults/mods/config/steps.js";
 import { DEFAULTED, Values, commandText, dotted, moved, steps, withLevel, words } from "../defaults/mods/config/values.js";
 
@@ -103,7 +103,8 @@ test("a new threshold goes below the last one above zero", () => {
 
 test("a command keeps the words that quotes hold together", () => {
   expect(words('sh -c "cargo test"')).toEqual(["sh", "-c", "cargo test"]);
-  expect(words(commandText(["sh", "-c", "cargo test"]))).toEqual(["sh", "-c", "cargo test"]);
+  expect(words("sh -c 'cargo \"test\"'")).toEqual(["sh", "-c", 'cargo "test"']);
+  expect(words('a"b c"d "" e\\ f')).toEqual(["ab cd", "", "e f"]);
 });
 
 test("each issue is counted at one step, by the first rule that matches", () => {
@@ -196,6 +197,143 @@ test("snags for another repository take the priorities that egregore gives every
 
   expect(shown("tracker")).toBe("soon");
   expect(shown("github")).toBe("p1");
+});
+
+test("every command reads back as it was shown", () => {
+  const parts = ["a", " ", '"', "'", "\\", "\n", "\t", "é", "*"];
+  const all = [[], ...parts.map(a => [a]), ...parts.flatMap(a => parts.map(b => [a, b])), ...parts.flatMap(a => parts.flatMap(b => parts.map(c => [a, b, c])))].map(word => word.join(""));
+
+  for (const word of all) expect(words(commandText(["sh", word, "end"]))).toEqual(["sh", word, "end"]);
+});
+
+const RULE = "/app/.agents/lints/names.yml";
+const DOCUMENT = "/app/AGENTS.md";
+function withFiles(text = "Be brief.") {
+  const v = values();
+  const app = { ...v.livePlace(APP), documents: [{ path: DOCUMENT, text }], rules: [{ path: RULE, kind: "lints", name: "names", error: null, rule: { question: "?", answers: [], options: {} } }] };
+  const places = [v.livePlace(null), app];
+  v.load({ places, error: null });
+  return v;
+}
+
+test("deleting a rule that the project has is a change", () => {
+  const v = withFiles();
+
+  v.deleteRule(v.rules(APP, "lints")[0]);
+
+  expect(v.changes()).toEqual([{ path: RULE, text: null }]);
+  expect(v.rules(APP, "lints")).toEqual([]);
+});
+
+test("a drafted text is refused once someone else changes its file", () => {
+  const v = withFiles();
+  v.setText(DOCUMENT, "Be brief and kind.");
+  const before = v.refusals();
+
+  v.load({ places: withFiles("Be brief.\nAnd test.").live, error: null });
+
+  expect(before).toEqual([]);
+  expect(v.refusal(DOCUMENT)).toContain("changed since you began to edit it");
+});
+
+test("what a person changes while a save runs stays in the draft", () => {
+  const v = withFiles();
+  v.setText(DOCUMENT, "First");
+  v.set(null, ["undo_secs"], 9);
+  const sent = new Map(v.draft);
+  v.setText(DOCUMENT, "Second");
+
+  v.load({ places: withFiles("First").live, error: null });
+  v.settle(sent);
+
+  expect(v.changes()).toEqual([{ path: DOCUMENT, text: "Second" }]);
+  expect(v.refusals()).toEqual([]);
+});
+
+test("a file belongs to the nearest project", () => {
+  const v = values();
+  v.load({ places: [...v.live, { ...place("acme/inner", "/app/inner/.agents/egregore.toml", {}), root: "/app/inner" }], error: null });
+
+  expect(v.ownerOf("/app/inner/AGENTS.md").project).toBe("acme/inner");
+  expect(v.ownerOf("/app/AGENTS.md").project).toBe(APP);
+  expect(v.ownerOf(CONFIG)).toBe(null);
+});
+
+test("a project shows what Global sets for a role until its own file sets it", () => {
+  const key = ["agents", "spec", "model_attribution"];
+  const read = (manifest: object) => values(manifest, { "agents.spec.model_attribution": file(true) }).read(APP, key);
+
+  expect(read({})).toMatchObject({ value: true, own: false, fromGlobal: true });
+  expect(read({ "agents.spec.model_attribution": file(false) })).toMatchObject({ value: false, own: true, fromGlobal: false });
+});
+
+const pageRows = (project: string | null, id: string, manifest: object = {}, machine: object = {}) =>
+  rowsOf(values(manifest, machine), project, pages(project).find(page => page.id === id));
+const rowNames = (...args: Parameters<typeof pageRows>) => pageRows(...args).map(row => row.name);
+
+test("snags offer the priorities of the place that they go to, and none when they stay here", () => {
+  const priority = (manifest: object) => {
+    const row = pageRows(APP, "snags", manifest).find(row => row.name === "Priority of an improvement");
+    return row && [row.of.map(([name]) => name), row.def];
+  };
+
+  expect(priority({ "labels.priority": file(["now", "soon", "later"]) })).toEqual([["now", "soon", "later"], "later"]);
+  expect(priority({ "snags.target": file("linear") })).toEqual([["Urgent", "High", "Medium", "Low"], "Medium"]);
+  expect(priority({ "snags.target": file("ledger") })).toBeUndefined();
+  expect(pageRows(APP, "snags", { "snags.target": file("linear") }).every(row => row.help)).toBe(true);
+});
+
+test("each judge brings its own settings, and lints without one have none", () => {
+  expect(rowNames(APP, "issues", { "classifier.backend": file("jev") })).toContain("Jev version");
+  expect(rowNames(APP, "issues", { "classifier.backend": file("harness") })).toEqual(expect.arrayContaining(["Command", "Votes per question"]));
+  expect(rowNames(APP, "issues", { "classifier.backend": file("local") })).not.toContain("Jev version");
+  expect(rowNames(APP, "lints", { "lint.backend": file("none") })).toEqual(["Judge"]);
+  expect(rowNames(APP, "lints", { "lint.backend": file("none"), "classifier.backend": file("jev") })).not.toEqual(rowNames(APP, "issues", { "classifier.backend": file("jev") }));
+});
+
+test("review triage in CI reads the project alone, and on this computer it follows Global", () => {
+  const v = values({ "review.max_diff_lines": { value: 900, source: "defaults" } });
+  const read = () => v.read(APP, ["review", "max_diff_lines"], true);
+
+  expect(read()).toMatchObject({ value: 900, fromGlobal: true });
+  v.livePlace(APP).ci = { "review.max_diff_lines": 500 };
+  expect(read()).toMatchObject({ value: 500, fromGlobal: false });
+});
+
+test("review triage in CI warns of a judge that runs only on this computer", () => {
+  const warns = (runs: string) => pageWarning(values({ "classifier.backend": file("local"), "review.runs": file(runs) }), APP, "review") !== null;
+
+  expect(warns("ci")).toBe(true);
+  expect(warns("daemon")).toBe(false);
+});
+
+test("self-review shows its steps while it is on, and the ones of the harness that is picked", () => {
+  const names = (manifest: object, harness: string) => rowsOf(values(manifest), APP, pages(APP).find(page => page.id === "build"), { harness });
+  const steps = (harness: string) => names({}, harness).find(row => row.name === "Steps").key;
+
+  expect(steps("claude")).toEqual(["review", "passes", "claude"]);
+  expect(steps("pi")).toEqual(["review", "passes", "pi"]);
+  expect(names({ "review.self": file(false) }, "claude").map(row => row.name)).not.toContain("Steps");
+});
+
+test("the backlog of a Linear project has a default, and other trackers have no status for it", () => {
+  expect(pageRows(APP, "project", { "tracker.kind": file("linear") }).find(row => row.name === "Backlog").def).toBe("Todo");
+  expect(rowNames(APP, "project", { "tracker.kind": file("forgejo") })).not.toContain("Backlog");
+});
+
+test("no context limit is above a million tokens, and Claude Code takes none under 100,000", () => {
+  const limits = Object.fromEntries(HARNESSES.map(([harness]) => [harness, harnessCells(harness).find(cell => cell.name === "Context limit")]));
+
+  expect(Object.values(limits).map(cell => cell.most)).toEqual([1000000, 1000000, 1000000]);
+  expect(limits.claude.least).toBe(100000);
+});
+
+test("a rule takes the threshold of its step until its file has one, and a lint can send a change to the operator", () => {
+  const v = values({ "review.min_probability": file(0.7) });
+  const row = (kind: string) => ruleRows(v, APP, { kind }).find(row => row.name === "Confidence");
+
+  expect(row("issues").def).toBe(0.7);
+  expect(row("lints").of.map(([result]) => result)).toContain("hold");
 });
 
 type Schema = Record<string, any>;

@@ -3,7 +3,8 @@
 import { InputState, TextareaState } from "gpui-base";
 
 export class Fields {
-  constructor() {
+  constructor(page) {
+    this.page = page;
     this.boxes = new Map();
     this.asked = new Map();
   }
@@ -80,14 +81,18 @@ export class Fields {
     if (text === box.text) return;
     box.text = text;
     box.isTyping = true;
-    if (box.spec.live) box.spec.commit(text, cx);
+    if (box.spec.live) this.commit(box, cx);
   }
 
   settle(box, cx) {
     if (!box.isTyping) return;
     box.isTyping = false;
-    if (!box.spec.live) box.spec.commit(box.text, cx);
+    if (!box.spec.live) this.commit(box, cx);
     cx.notify();
+  }
+
+  commit(box, cx) {
+    this.page.act(() => box.spec.commit(box.text, cx), cx);
   }
 
   // Commits what is typed and not yet taken, before a press of a button acts on it.

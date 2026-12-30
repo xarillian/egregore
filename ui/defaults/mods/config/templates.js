@@ -22,9 +22,9 @@ export class Templates {
     const text = v.draft.get(path)?.text ?? template.text;
     const isOwn = source === "file";
     // Text that says what the place gets anyway needs no file.
-    const commit = (next, cx) => {
+    const commit = next => {
       v.setText(path, next === inherited ? null : next);
-      this.page.changed(cx);
+     
     };
     const height = name === "comment-signature" ? SHORT : Math.max(300, this.page.height - 250);
     const { placeholders } = shipped().templates.find(template => template.name === name);

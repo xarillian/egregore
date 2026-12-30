@@ -426,13 +426,18 @@ fn config_page_commits(cx: &mut gpui::TestAppContext) {
     let app = config_home().join("app");
     std::fs::write(app.join("notes.txt"), "new\n").unwrap();
     page_git(&app, &["add", "notes.txt"]);
+    std::fs::write(app.join(".git/info/exclude"), ".agents/templates/\n").unwrap();
 
     // Execute
     page.write("set-acme/app-default_branch", "main");
+    page.go("acme/app", "templates");
+    page.press("template-snag");
+    page.write(&format!("template-{}", app.join(".agents/templates/snag.md").display()), "A snag");
     page.save();
     let after_save = page_git(&app, &["rev-list", "--count", "HEAD"]);
     page.press("config-commit-acme/app");
     page.shows("Committed");
+    page.shows("The commit leaves out");
 
     // Assert
     assert_eq!(after_save, "1\n");
@@ -621,6 +626,100 @@ fn config_page_edits_harnesses(cx: &mut gpui::TestAppContext) {
     let entry = "[[role_slots]]\nrole = \"implementation\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
     assert!(machine.contains(entry) && machine.matches("[[role_slots]]").count() == 1, "{machine}");
     assert!(machine.contains("[harnesses.claude]\nnighttime_slots = 1\ndaytime_slots = 0"), "{machine}");
+}
+
+#[test]
+fn a_typed_number_and_a_deleted_rule_are_saved() {
+    with_a_config_page("config_page_types_a_number");
+}
+
+#[gpui::test]
+fn config_page_types_a_number(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_types_a_number") {
+        return;
+    }
+    // Setup
+    let mut page = ConfigPage::open(cx, "app");
+    page.go("acme/app", "lints");
+    page.press("rule-names");
+    page.press("delete-names");
+    page.shows("1 change");
+    page.go("global", "daemon");
+
+    // Execute
+    page.write("set-global-poll_interval_secs", "120");
+    page.cx.simulate_keystrokes("enter");
+    page.shows("2 changes");
+    page.save();
+
+    // Assert
+    assert!(page_file("egregore/config.toml").contains("poll_interval_secs = 120"));
+    assert!(!config_home().join("app/.agents/lints").exists());
+}
+
+#[test]
+fn an_entry_that_changes_harness_drops_its_model_and_gets_it_back_on_the_old_one() {
+    with_a_config_page("config_page_changes_a_harness");
+}
+
+#[gpui::test]
+fn config_page_changes_a_harness(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_changes_a_harness") {
+        return;
+    }
+    // Setup
+    let slot = "\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+        [[role_slots]]\nrole = \"spec\"\nharness = \"claude\"\nmodel = \"opus\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+    let machine = page_file("egregore/config.toml") + slot;
+    std::fs::write(config_home().join("egregore/config.toml"), &machine).unwrap();
+    let mut page = ConfigPage::open(cx, "app");
+    page.go("global", "agents");
+
+    // Execute
+    page.press("set-global-role_slots-0-harness");
+    page.press("config-option-2");
+    page.shows("2 changes");
+    page.press("config-changes");
+    page.shows("+ harness = ");
+    let lines = page.text();
+    page.press("set-global-role_slots-0-harness");
+    page.press("config-option-0");
+
+    // Assert
+    page.until("no draft", |page| page.bounds("savebar").is_none());
+    for line in ["- model = ", "- harness = "] {
+        assert!(lines.contains(line), "{line} in {lines}");
+    }
+    assert_eq!(page_file("egregore/config.toml"), machine);
+}
+
+#[test]
+fn a_heading_opens_and_closes_its_group_and_marks_a_change_inside_it() {
+    with_a_config_page("config_page_folds_groups");
+}
+
+#[gpui::test]
+fn config_page_folds_groups(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_folds_groups") {
+        return;
+    }
+    // Setup
+    let mut page = ConfigPage::open(cx, "app");
+    page.write("set-acme/app-default_branch", "main");
+    page.shows("1 change");
+    let shown = |page: &mut ConfigPage| ["page-project", "page-flow", "dot"].map(|id| page.bounds(id).is_some());
+
+    // Execute
+    let at_first = shown(&mut page);
+    page.press("group-Workflow");
+    let both = shown(&mut page);
+    page.press("group-Project");
+    page.press("group-Workflow");
+    let neither = shown(&mut page);
+
+    // Assert
+    assert_eq!([at_first, both, neither], [[true, false, true], [true, true, true], [false, false, true]]);
+    assert!(page.bounds("set-acme/app-default_branch").is_some(), "the page stays");
 }
 
 #[test]

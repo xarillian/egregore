@@ -23,7 +23,7 @@ const HOME = { global: "agents", project: "project" };
 export default class Config extends View {
   init(_window, cx) {
     this.v = new Values();
-    this.fields = new Fields();
+    this.fields = new Fields(this);
     this.controls = new Controls(this);
     this.models = new Models(this);
     this.prompts = new Prompts(this);
@@ -80,9 +80,14 @@ export default class Config extends View {
 
   // Changes ------------------------------------------------------------------
 
-  // Runs what a press does, after what is typed in a box is taken, and asks what the draft now does.
-  act(change, cx) {
+  // Runs what a press does, after what is typed in a box is taken.
+  press(change, cx) {
     this.fields.settleAll(cx);
+    this.act(change, cx);
+  }
+
+  // Runs what can change the draft, and asks what the draft then does.
+  act(change, cx) {
     const { version } = this.v;
     change(cx);
     if (this.v.version !== version) this.changed(cx);
@@ -152,7 +157,7 @@ export default class Config extends View {
       if (page.id === "commands") return isAt(change, "agents") && change.key[2] === "commands";
       if (page.id === "guard") return change.path === `${root}/.agents/guardrails` || change.path === `${root}/.agents/protected`;
       if (page.id === "templates") return v.livePlace(place)?.templates.some(template => template.path === change.path);
-      if (page.id === "files") return isDocument(change.path) && change.path.startsWith(`${root}/`);
+      if (page.id === "files") return isDocument(change.path) && v.ownerOf(change.path)?.root === root;
       if (page.rules) return change.path.startsWith(`${root}/${RULE_FOLDERS[page.rules]}/`);
       return false;
     });
