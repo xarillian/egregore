@@ -9,7 +9,7 @@ import { historyOf } from "./history.js";
 import { answerBar, authorMark, COPY_WIDTH, forgeLink, itemBody, markdown, monospace, pressable } from "./item.js";
 import { ageOf } from "./items.js";
 import {
-  agentOf, approverOf, capitalized, conditionText, firstCondition, holdOf, lastAgentOf, needsOf, pickMark, placeOf,
+  actorOf, agentOf, capitalized, conditionText, firstCondition, holdOf, lastAgentOf, needsOf, pickMark, placeOf,
   specAndQuestions, STEPS, viewShown, viewsOf,
 } from "./work.js";
 
@@ -37,6 +37,7 @@ class IssuePage extends AnsweringPage {
     this.items = [];
     this.picked = null;
     this.shown = null;
+    this.lastAsked = null;
     this.width = 0;
     this.height = 0;
     this.barHeight = 0;
@@ -62,22 +63,44 @@ class IssuePage extends AnsweringPage {
     const read = workItem(this.id);
     this.threads = listed.threads;
     this.failure = listed.error ?? read.error;
-    if (read.item) this.item = { ...read.item, pull_request: read.item.pull_request ?? this.item?.pull_request ?? null };
+    this.keep(read);
     this.ready = listed.running && read.running;
     this.unlisted = this.ready && !this.item;
     this.readAnswers(this.now);
     if (this.item) this.readNeeds();
   }
 
+  // Keeps the last state of an issue that is no longer listed, without what only a listed one has.
+  keep({ item, running, error }) {
+    if (item) {
+      const merged = item.step === "merged" ? this.item?.pull_request : null;
+      this.item = { ...item, pull_request: item.pull_request ?? merged ?? null };
+    } else if (this.item && running && !error) {
+      this.item = { ...this.item, conditions: [], agents: [] };
+    }
+  }
+
+  // The thread whose field the operator types in. It stays on screen whatever comes first meanwhile.
+  get typedIn() {
+    return this.refusing?.thread ?? (this.isTyping ? this.typing : null);
+  }
+
   readNeeds() {
     const needs = needsOf(this.item, this.threads, this.held, infoOf);
-    if (this.items.some(({ thread }) => !needs.some(({ id }) => id === thread.id))) this.pauseAnswers(this.now);
     this.items = needs.map((listed) => this.itemOf(listed));
     this.followQuestions(this.now);
-    this.needs = specAndQuestions(this.items);
+    this.needs = specAndQuestions(this.items, this.typedIn);
     this.mark = pickMark(this.item, needs);
     this.views = viewsOf(this.item, this.needs);
-    this.shown = viewShown(this.views, this.item.step, this.picked, this.mark);
+    if (!this.typedIn || this.asked?.thread.id !== this.typedIn) this.shown = viewShown(this.views, this.item.step, this.picked, this.mark);
+    this.followAsked();
+  }
+
+  // Pauses the answers when another thread takes the place of the one on screen, unless the operator changed the tab.
+  followAsked() {
+    const asked = this.asked?.thread.id ?? null;
+    if (this.lastAsked && asked !== this.lastAsked) this.pauseAnswers(this.now);
+    this.lastAsked = asked;
   }
 
   // The thread that the shown view answers.
@@ -89,6 +112,7 @@ class IssuePage extends AnsweringPage {
   pick(view, cx) {
     this.picked = { view, mark: this.mark };
     this.refusing = null;
+    this.lastAsked = null;
     this.handle.focus();
     cx.notify();
   }
@@ -202,9 +226,9 @@ class IssuePage extends AnsweringPage {
   }
 
   approval(t) {
-    if (placeOf(this.item.step) <= placeOf("spec_review")) return [];
-    const approver = approverOf(this.item.steps);
-    return [...(approver ? [markOf(t, approver)] : []), APPROVED_BY[approver] ?? "Approved"];
+    const ruling = this.item.spec?.ruling;
+    if (ruling?.verdict === "approved") return [markOf(t, actorOf(ruling.by)), APPROVED_BY[actorOf(ruling.by)]];
+    return placeOf(this.item.step) > placeOf("spec_review") ? ["Approved"] : [];
   }
 
   spec(t) {

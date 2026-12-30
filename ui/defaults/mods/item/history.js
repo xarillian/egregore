@@ -1,7 +1,8 @@
 // What happened to an issue, by step and in sentences. Every function here is pure.
-import { nameIn, placeOf, reviewerOf, STEPS } from "./work.js";
+import { actorOf, nameIn, placeOf, STEPS } from "./work.js";
 
 const STAGES = ["spec", "implement", "repair"];
+const RULINGS = ["approved", "revised", "denied"];
 const LEFT_OUT = ["wait", "label", "stage", "review", "comment", "told"];
 const LEFT_OUT_OF_AGENTS = ["state", "outcome", "told"];
 const PULL_REQUEST_STATES = { open: "Opened the pull request", merged: "Merged", closed: "Closed the pull request" };
@@ -65,32 +66,35 @@ export function sentenceOf(change, reviewer = "aeon") {
   return change.subject.startsWith("PR ") ? sentenceOfPullRequest(change) : sentenceOfIssue(change, reviewer);
 }
 
-const isSentToOperator = ({ field, new: value }) => field === "spec review" && value === "with the operator";
+// The ledger records a ruling a moment after the board stores it.
+const RECORDED_WITHIN = 5000;
+const isRecordOf = (ruling, { field, new: value, at }) =>
+  field === "spec review" && RULINGS.includes(value) && Math.abs(at - ruling.at) <= RECORDED_WITHIN;
 
-// Who judged the spec at `at`. The review that was open then ended on a wait for them, except that where both approve
-// a spec, it goes to the operator only after the aeon approved it.
-function reviewerAt({ history, steps }, at) {
-  const ended = steps.find((change, index) => steps[index - 1]?.step === "spec_review" && change.at >= at);
-  if (!ended || history.some((change) => isSentToOperator(change) && change.at >= at && change.at <= ended.at)) return "aeon";
-  return reviewerOf(ended);
+// Who gave the ruling that `change` records. One that is not the last word came from the aeon.
+const reviewerAt = (ruling, change) => (ruling && isRecordOf(ruling, change) ? actorOf(ruling.by) : "aeon");
+
+// The ruling on the latest spec when the ledger has no record of it, as for one that the operator gave on the board.
+function rulingEntries(ruling, history) {
+  if (!ruling || history.some((change) => isRecordOf(ruling, change))) return [];
+  const { verdict, by, reason, at } = ruling;
+  return [{ at, ...sentenceOfReview({ new: verdict, reason }, actorOf(by)) }];
 }
-
-// Only the aeon and the operator may answer a question, and the operator goes by the name of their account.
-const answererOf = (by) => (by === "aeon" ? "aeon" : "operator");
 
 function questionEntries({ asked_at, answer }) {
   const asked = { at: asked_at, who: "agent", sentence: "Put a question on the board" };
-  return answer ? [asked, { at: answer.at, who: answererOf(answer.by), sentence: `Answered: ${answer.text}` }] : [asked];
+  return answer ? [asked, { at: answer.at, who: actorOf(answer.by), sentence: `Answered: ${answer.text}` }] : [asked];
 }
 
 // Every entry of the issue, oldest first.
-function entriesOf({ history, steps, questions }) {
+function entriesOf({ history, steps, questions, spec }) {
+  const ruling = spec?.ruling;
   const changes = history.flatMap((change) => {
-    const said = sentenceOf(change, reviewerAt({ history, steps }, change.at));
+    const said = sentenceOf(change, reviewerAt(ruling, change));
     return said ? [{ at: change.at, ...said }] : [];
   });
   const entered = steps[0]?.step === "queued" ? [{ at: steps[0].at, ...egregore("Entered the queue") }] : [];
-  return [...entered, ...changes, ...questions.flatMap(questionEntries)].sort((a, b) => a.at - b.at);
+  return [...entered, ...changes, ...rulingEntries(ruling, history), ...questions.flatMap(questionEntries)].sort((a, b) => a.at - b.at);
 }
 
 // The visits of the issue to each step, newest first: its name, how long it took, and what happened in it, newest

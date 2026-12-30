@@ -1,7 +1,7 @@
 // Draws one item of the Inbox: its page, and the bar with its answer buttons and its reply field.
 import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, Link, TextView, v_flex } from "gpui-base";
-import { work } from "egregore";
+import { pages, work } from "egregore";
 import { run, settings } from "herdr";
 import { ageOf, answerName, bodyOf, choicesOf, diffRuns, linkIssues, linkTitle, nameOf } from "./items.js";
 
@@ -59,13 +59,16 @@ function iconButton(t, id, { icon, label, on = false, state }, press) {
     .child(svg(`mods/inbox/${icon}.svg`).size(18).flex_none());
 }
 
+// The issues that have a page: none when the operator removed the mod that shows it.
+export const knownIssues = () => (pages().some(({ mod }) => mod === "item") ? work().issues : []);
+
 function openIssue({ id, issue }) {
   run("page.open", { name: "Issue", mod: "item", title: issue, props: { item: id } });
 }
 
 // Opens the page of an issue that egregore lists, and any other address on the web.
 function openLink(url, cx) {
-  const issue = work().issues.find((issue) => issue.url === url);
+  const issue = knownIssues().find((issue) => issue.url === url);
   if (issue) openIssue(issue);
   else cx.open_url(url);
 }

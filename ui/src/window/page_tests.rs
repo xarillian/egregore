@@ -388,6 +388,44 @@ fn page_open_props(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn page_open_with_other_props_keeps_the_name_of_a_split_tab() {
+    in_own_process("page_open_split_tab");
+}
+
+#[gpui::test]
+fn page_open_split_tab(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("page_open_split_tab") {
+        return;
+    }
+    // Setup
+    let (view, cx) = open_with_session(cx);
+    script(&view, cx, "page.open", json!({ "name": "Session", "title": "#1", "props": { "item": "a#1" } }));
+    settle(cx);
+    view.update(cx, |this, _| {
+        let tab = this.model.active_tab().unwrap().id.clone();
+        let tab = this.model.tab_mut(&tab).unwrap();
+        let page = tab.root.clone();
+        let mut beside = page.clone();
+        beside.id = "beside".into();
+        beside.kind = crate::layout::Kind::Block {
+            content: crate::layout::Content::Mod { name: "notes".into(), props: serde_json::Value::Null },
+        };
+        tab.root = crate::layout::Node { id: "split".into(), kind: crate::layout::Kind::Row { children: vec![page, beside] }, ..tab.root.clone() };
+        tab.name = "release work".into();
+    });
+
+    // Execute
+    script(&view, cx, "page.open", json!({ "name": "Session", "title": "#2", "props": { "item": "a#2" } }));
+    settle(cx);
+
+    // Assert
+    let name = view.update(cx, |this, _| this.model.active_tab().unwrap().name.clone());
+    assert_eq!(name, "release work");
+    assert_eq!(crate::mods::shared("probe.shows"), Some(json!({ "item": "a#2" })));
+}
+
+#[test]
 fn an_unlisted_page_is_in_pages_and_marked_as_unlisted() {
     in_own_process("page_unlisted");
 }

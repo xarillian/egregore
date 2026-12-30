@@ -115,9 +115,10 @@ The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step,
 
 - **Tabs.** **Question** has the threads about the issue, one at a time. **Review** has why review triage or the lints hold the pull request, with a link to the forge and no diff. **Session** is the live terminal of the agent that fits the step. **Spec** has the latest revision, and Approve and Refuse while it waits for the operator.
 - **Which tab shows.** What waits for the operator shows first. A tab that the operator picks stays until the issue moves to another step or another thread waits first.
+- **Typing.** A thread stays on screen while the operator types in its field, even when another one ranks above it. Another thread that takes the place of the shown one ignores answers for 500 ms.
 - **Which threads.** A thread is about the issue when its subject is the issue, or when it puts a question of the issue's agents on the board. A thread by the factory without a spec names a pull request, so it counts for the issue of that pull request.
-- **History.** Each visit to a step has a heading with how long it took. `history.js` turns the changes in the ledger into sentences, and leaves out those that only egregore needs. A change it does not know shows its field and value.
-- **After the merge.** The page keeps the last state it read once `work()` no longer lists the issue.
+- **History.** Each visit to a step has a heading with how long it took. `history.js` turns the changes in the ledger into sentences, and leaves out those that only egregore needs. A change it does not know shows its field and value. The ledger records only the rulings on a spec that `egregore spec review` gives. The operator's verdict on the board comes from the `ruling` of the latest spec, so one on an earlier revision is missing.
+- **After the merge.** Once `work()` no longer lists the issue, the page keeps the last state it read, without the conditions and the live session.
 
 A mod can only import from its own folder, so `ui/build.rs` embeds the files that draw and answer threads in both `inbox/` and `item/`. Their source is in `inbox/`.
 

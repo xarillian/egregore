@@ -3,12 +3,12 @@ import { listedThreads, subjectOf } from "../defaults/mods/inbox/items.js";
 import { load } from "./test-support";
 
 const {
-  agentOf, approverOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, reviewerOf, specAndQuestions, STEPS,
+  actorOf, agentOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS,
   viewShown, viewsOf,
 } = await load("item", "work.js",
-  "({ agentOf, approverOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, reviewerOf, specAndQuestions, STEPS, viewShown, viewsOf })",
+  "({ actorOf, agentOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf })",
   { listedThreads, subjectOf });
-const { historyOf, sentenceOf } = await load("item", "history.js", "({ historyOf, sentenceOf })", { nameIn, placeOf, reviewerOf, STEPS });
+const { historyOf, sentenceOf } = await load("item", "history.js", "({ historyOf, sentenceOf })", { actorOf, nameIn, placeOf, STEPS });
 
 const HOUR = 3_600_000;
 const ORDER = ["queued", "spec", "spec_review", "implementation", "pull_request", "merged"];
@@ -107,6 +107,7 @@ test("the spec that waits is apart from the questions until it has an answer", (
 
   expect(specAndQuestions([question, asked])).toEqual({ spec: asked, questions: [question] });
   expect(specAndQuestions([question, answered])).toEqual({ spec: null, questions: [question, answered] });
+  expect(specAndQuestions([question, answered], "draft").questions).toEqual([answered, question]);
 });
 
 test("only a thread that could be about the issue is read", () => {
@@ -130,16 +131,6 @@ test("the head names what waits for the operator, else the first condition", () 
   expect(conditionText({ name: "question", reason: "question q-1", waits_on: "operator" })).toBe("Waiting for you");
   expect(conditionText({ name: "question", reason: "question q-1", waits_on: "aeon" })).toBe("Waiting for the aeon");
   expect(conditionText({ name: "open_blockers", reason: "blocked by #3", waits_on: "egregore" })).toBe("Blocked by #3");
-});
-
-test("the approver is who the issue waited on as its last spec review ended", () => {
-  const reviewed = [moved("spec_review", 1), moved("spec", 2, "operator"), moved("spec_review", 3)];
-
-  expect(approverOf([...reviewed, moved("implementation", 4, "operator")])).toBe("operator");
-  expect(approverOf([...reviewed, moved("implementation", 4, "aeon")])).toBe("aeon");
-  expect(approverOf([...reviewed, moved("implementation", 4)])).toBe("aeon");
-  expect(approverOf(reviewed)).toBe(null);
-  expect(approverOf([])).toBe(null);
 });
 
 test("each change reads as a sentence and names who did it", () => {
@@ -197,25 +188,23 @@ test("the history has a heading for each visit to a step, newest first, with how
     ["Implementation", 3, "operator: Answered: Yes.", "agent: Put a question on the board", "agent: builder started"],
     ["Spec review", 1, "aeon: Approved the spec"],
     ["Spec", 1],
-    ["Spec review", 3, "operator: Sent the spec back: no tests"],
+    ["Spec review", 3, "aeon: Sent the spec back: no tests"],
     ["Spec", 1],
     ["Queued", 1, "egregore: Entered the queue"],
   ]);
 });
 
-test("where both approve a spec, the first approval is the aeon's and the second the operator's", () => {
-  // Setup
-  const steps = [moved("spec_review", 0), moved("implementation", 5, "operator")];
-  const history = [
-    change("#4", "spec review", "approved", null, 1), change("#4", "spec review", "with the operator", null, 1),
-    change("#4", "spec review", "approved", null, 4),
-  ];
+test("a ruling is credited to who gave it, and shows once whether or not the ledger recorded it", () => {
+  const recorded = change("#4", "spec review", "approved", null, 10_000);
+  const said = (history: any[], ruling: object | null) =>
+    historyOf(item({ history, spec: { revision: 1, ruling } }), 90_000)[0].entries.map(({ who, sentence }: any) => `${who}: ${sentence}`);
+  const approved = { verdict: "approved", by: "someone", reason: "", at: 9_000 };
 
-  // Execute
-  const visits = historyOf(item({ steps, history }), 9);
-
-  // Assert
-  expect(visits[1].entries.map(({ who }: any) => who)).toEqual(["operator", "egregore", "aeon"]);
+  expect(said([recorded], { ...approved, by: "aeon" })).toEqual(["aeon: Approved the spec"]);
+  expect(said([recorded], approved)).toEqual(["operator: Approved the spec"]);
+  expect(said([], { ...approved, verdict: "denied", reason: "No tests" })).toEqual(["operator: Sent the spec back: No tests"]);
+  expect(said([recorded], { ...approved, at: 60_000 })).toEqual(["operator: Approved the spec", "aeon: Approved the spec"]);
+  expect(said([recorded], null)).toEqual(["aeon: Approved the spec"]);
 });
 
 test("an issue without steps lists its entries without a heading", () => {

@@ -830,7 +830,7 @@ The main ones:
   selected space of this computer, or in a new space for the home folder.
   `props` go to the mod, and `title` names the tab (default: the page's name).
   An open page takes both when its props differ, and keeps what it shows without
-  `props`. `page.open {name: "Issue", mod: "item", title: "#12", props: {item}}`
+  `props`. A tab that holds other panes too keeps its name. `page.open {name: "Issue", mod: "item", title: "#12", props: {item}}`
   shows one issue, where `item` is an `id` from `work()`.
   Answers `{space, tab, pane}`.
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
@@ -1148,7 +1148,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 
 - `Terminal` of the `egregore` module draws a live terminal inside a mod's view:
   `Terminal.new("session", { terminal: address })`, as large as its parent. A click
-  gives it the keyboard.
+  gives it the keyboard. The id must be unique in the mod's whole view.
 
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
