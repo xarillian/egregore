@@ -33,7 +33,6 @@ use egregore_factory_rules::ports::{
 use egregore_factory_rules::secrets::Secret;
 use egregore_factory_rules::templates::{PULL_REQUEST, TemplateScope, machine_templates_dir};
 use egregore_factory_workflows::daemon::OwnedProject;
-use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_harness_adapters::launch::build_command;
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::launch::LaunchSpec;
@@ -43,13 +42,12 @@ use egregore_harness_env::identity::{
     egregore_credential_helper,
 };
 use egregore_harness_env::usage_limit::{looks_rate_limited, usage_limit_on_screen};
-use egregore_swarm_runtime::email::ResendEmailAdapter;
 use egregore_swarm_runtime::git::{LocalGit, checkout_root, main_checkout_root};
 use egregore_swarm_runtime::herdr::HerdrAdapter;
 use egregore_swarm_runtime::pi_catalog::require_model_window;
 use jiff::tz::TimeZone;
 
-use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_secret, secret};
+use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_secret};
 use crate::projects::{ProjectScope, chosen_projects};
 
 /// Exit code for a lint or dry run that could not run, so CI can tell a broken setup from a change that failed.
@@ -601,38 +599,6 @@ pub(crate) fn lint_fallback<'a>(
             None => Ok(None),
         }
     }
-}
-
-pub(crate) fn digest_addresses(
-    daemon_cfg: Option<&DaemonConfig>,
-    to: Option<String>,
-    from: Option<String>,
-) -> (Option<String>, String) {
-    let recipient = to
-        .or_else(|| daemon_cfg.and_then(|c| c.digest.to.clone()))
-        .or_else(|| env::var("EGREGORE_DIGEST_TO").ok())
-        .filter(|s| !s.trim().is_empty());
-    let sender = from
-        .or_else(|| daemon_cfg.and_then(|c| c.digest.from.clone()))
-        .or_else(|| env::var("EGREGORE_DIGEST_FROM").ok())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "egregore@resend.dev".to_owned());
-    (recipient, sender)
-}
-
-/// Returns how the digest is sent, or `None` when no Resend key or recipient is set.
-pub(crate) fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDelivery> {
-    let api_key = match secret(Secret::ResendApiKey) {
-        Ok(key) => key?,
-        Err(err) => {
-            drop(writeln!(io::stderr().lock(), "warning: the digest cannot be sent: {err}"));
-            return None;
-        }
-    };
-    let (Some(to), from) = digest_addresses(Some(daemon_cfg), None, None) else {
-        return None;
-    };
-    Some(DigestDelivery { sender: Box::new(ResendEmailAdapter::new(api_key)), to, from, extra_sections: Vec::new() })
 }
 
 /// Returns where to look for the templates of the project on `forge` whose checkout contains `path`, and for this
