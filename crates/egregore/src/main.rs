@@ -28,6 +28,7 @@ mod logged_lines;
 mod memory_limit;
 mod memory_stops;
 mod needed_secrets;
+mod off_thread;
 mod operator_bridge;
 mod persistent_runner;
 mod projects;

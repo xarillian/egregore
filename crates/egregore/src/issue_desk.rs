@@ -22,6 +22,7 @@ use egregore_swarm_server::TerminalLister;
 use crate::board_follow::{list_terminals, terminal_of};
 use crate::issue_command::{IssueCheckout, IssueCommand, IssueRequest};
 use crate::live_machine::Live;
+use crate::off_thread::off_thread;
 use crate::rpc::{ANSWER_WITHIN, ask_desk, call_if_live_within, refused_flag};
 
 /// How long the `stop` hook waits to hear whether its servitor was asked to stop.
@@ -156,12 +157,10 @@ struct IssueDeskServer {
 }
 
 impl IssueDeskServer {
-    /// Runs `request` off the RPC thread, since git, SQLite, and the tracker all block.
     async fn answer(&self, asked: AskedIssue, request: IssueRequest) -> capnp::Result<String> {
         let assignment = Assignment::find(&self.agent, &list_terminals(&self.desks.list_terminals).await?)?;
         let desks = Arc::clone(&self.desks);
-        let ran = tokio::task::spawn_blocking(move || desks.run(&assignment, &asked, &request)).await;
-        Ok(ran.map_err(|err| Error::Config(err.to_string()))??)
+        Ok(off_thread(move || desks.run(&assignment, &asked, &request)).await?)
     }
 }
 
@@ -172,8 +171,7 @@ impl issue_desk::Server for IssueDeskServer {
         mut results: issue_desk::StopAskedResults,
     ) -> capnp::Result<()> {
         let (desks, agent) = (Arc::clone(&self.desks), self.agent.clone());
-        let asked = tokio::task::spawn_blocking(move || desks.stop_asked(&agent)).await;
-        results.get().set_asked(asked.map_err(|err| Error::Config(err.to_string()))??);
+        results.get().set_asked(off_thread(move || desks.stop_asked(&agent)).await?);
         Ok(())
     }
 

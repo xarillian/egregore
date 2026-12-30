@@ -5,7 +5,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use capnp::capability::Rc;
 use egregore_contracts::{divining_capnp as dc, factory_capnp::worktree_desk};
@@ -24,11 +23,9 @@ use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_store::SwarmStore;
 
 use crate::live_machine::Live;
-use crate::rpc::call_if_live_within;
+use crate::off_thread::off_thread;
+use crate::rpc::{ANSWER_WITHIN, call_if_live_within};
 use crate::wiring::{build_forge_with_machine, now_epoch_secs};
-
-/// How long a command waits for the daemon, which fetches from the forge before it answers.
-const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 
 /// Connects the forge of a project, acting as the machine's identity.
 type ConnectForge = dyn Fn(&RepoId, &ProjectConfig, &DaemonConfig) -> Result<Box<dyn CodeForge>> + Send + Sync;
@@ -181,14 +178,12 @@ struct WorktreeDeskServer {
 }
 
 impl WorktreeDeskServer {
-    /// Runs `answer` off the RPC thread, since git, SQLite, and the forge all block.
-    async fn off_thread<T: Send + 'static>(
+    async fn answer<T: Send + 'static>(
         &self,
-        answer: impl FnOnce(&WorktreeDesks, &str) -> Result<T> + Send + 'static,
+        ask: impl FnOnce(&WorktreeDesks, &str) -> Result<T> + Send + 'static,
     ) -> capnp::Result<T> {
         let (desks, archon) = (Arc::clone(&self.desks), self.archon.clone());
-        let ran = tokio::task::spawn_blocking(move || answer(&desks, &archon)).await;
-        Ok(ran.map_err(|err| Error::Config(err.to_string()))??)
+        Ok(off_thread(move || ask(&desks, &archon)).await?)
     }
 }
 
@@ -200,7 +195,7 @@ impl worktree_desk::Server for WorktreeDeskServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let (repo, branch) = (p.get_repo()?.to_string()?, p.get_branch()?.to_string()?);
-        let path = self.off_thread(move |desks, archon| desks.create(archon, &repo, &branch)).await?;
+        let path = self.answer(move |desks, archon| desks.create(archon, &repo, &branch)).await?;
         results.get().set_path(path.display().to_string());
         Ok(())
     }
@@ -210,7 +205,7 @@ impl worktree_desk::Server for WorktreeDeskServer {
         _params: worktree_desk::OpenPullRequestsParams,
         mut results: worktree_desk::OpenPullRequestsResults,
     ) -> capnp::Result<()> {
-        let ArchonPullRequests { archon, limit, open } = self.off_thread(WorktreeDesks::open_pull_requests).await?;
+        let ArchonPullRequests { archon, limit, open } = self.answer(WorktreeDesks::open_pull_requests).await?;
         let mut answer = results.get();
         answer.set_archon(archon);
         answer.set_limit(limit);
