@@ -106,7 +106,7 @@ fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_verdicts_learned_w
         .expect("versions");
     assert_eq!(
         versions,
-        BTreeMap::from([("divining", 10), ("ledger", 7), ("swarm", 3)].map(|(k, v)| (k.to_owned(), v)))
+        BTreeMap::from([("divining", 10), ("ledger", 8), ("swarm", 3)].map(|(k, v)| (k.to_owned(), v)))
     );
     drop(std::fs::remove_dir_all(&dir));
 }
