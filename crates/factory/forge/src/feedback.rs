@@ -16,13 +16,18 @@ pub(crate) fn sent_back(by: SentBackBy, action: &str, reasons: &[String]) -> Str
     format!("{MARKER}\n{}", sent_back_text(by, action, reasons))
 }
 
-/// Returns the text of [`sent_back`] without the marker. A further line of a reason is indented, so that it stays in the
-/// item of its reason.
+/// Returns the text of [`sent_back`] without the marker.
 pub(crate) fn sent_back_text(by: SentBackBy, action: &str, reasons: &[String]) -> String {
+    let further_line = match by {
+        // Indent it, so that it stays in the item of its reason.
+        SentBackBy::IssueTriage => "\n  ",
+        // The reason of a spec agent ends in its signature, which stands below the list.
+        SentBackBy::SpecAgent => "\n",
+    };
     let mut text = format!("{} {action}:\n", by.name());
     for reason in reasons {
         text.push_str("\n- ");
-        text.push_str(&reason.replace('\n', "\n  "));
+        text.push_str(&reason.replace('\n', further_line));
     }
     text
 }
@@ -61,11 +66,13 @@ mod tests {
 
     proptest! {
         #[test]
-        fn a_sent_back_comment_reads_back_as_who_sent_the_issue_back_and_each_reason(
-            by in prop::sample::select(vec![SentBackBy::IssueTriage, SentBackBy::SpecAgent]),
+        fn a_comment_of_issue_triage_that_sends_an_issue_back_reads_back_with_each_reason(
             action in "[a-zA-Z`:.,-]{1,40}",
             reasons in prop::collection::vec("[a-zA-Zé*\\- \n]{0,30}", 0..4),
         ) {
+            // Setup
+            let by = SentBackBy::IssueTriage;
+
             // Execute
             let marked = read_verdict(&sent_back(by, &action, &reasons));
             let unmarked = read_verdict(&sent_back_text(by, &action, &reasons));
@@ -75,6 +82,21 @@ mod tests {
             prop_assert_eq!(&marked, &written);
             prop_assert_eq!(&unmarked, &written);
         }
+    }
+
+    #[test]
+    fn the_signature_of_a_spec_agent_stands_below_the_list_and_is_no_reason() {
+        // Setup
+        let by = SentBackBy::SpecAgent;
+        let signed = "The flag has no name.\n\nWritten by opus.".to_owned();
+
+        // Execute
+        let body = sent_back(by, "moved this issue back", &[signed]);
+
+        // Assert
+        assert!(body.ends_with("\n\n- The flag has no name.\n\nWritten by opus."), "{body}");
+        let reasons = vec!["The flag has no name.".to_owned()];
+        assert_eq!(read_verdict(&body), Some(FeedbackVerdict::SentBack { by, reasons }));
     }
 
     #[test]
