@@ -85,6 +85,7 @@ impl HerdrAdapter {
         // The window learns of a new terminal a moment after herdr-core starts it, and refuses to keep it until then.
         let deadline = Instant::now() + self.start_timeout;
         loop {
+            // Fail at once when no pane shows the anchor, which no retry changes.
             self.app.focus_in_tab(anchor)?;
             match self.app.keep_beside(address, anchor, side.place()) {
                 Ok(()) => return Ok(()),

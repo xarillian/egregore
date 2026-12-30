@@ -42,7 +42,6 @@ class HomePage extends AnsweringPage {
     this.issues = [];
     this.isRead = false;
     this.items = [];
-    this.lastFirst = null;
     this.configured = [];
     this.placesRead = null;
     this.width = 0;
@@ -98,8 +97,7 @@ class HomePage extends AnsweringPage {
     const first = listedThreads(this.threads, this.held).find((listed) => openCount(listed, this.held) > 0);
     this.items = first ? [this.itemOf(first)] : [];
     this.followQuestions(this.now);
-    if (this.lastFirst && first?.id !== this.lastFirst) this.pauseAnswers(this.now);
-    this.lastFirst = first?.id ?? null;
+    this.followAsked(first?.id ?? null);
   }
 
   // The first thread that waits for the operator on this issue.

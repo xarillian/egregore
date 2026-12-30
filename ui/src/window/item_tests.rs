@@ -42,9 +42,7 @@ fn spec_thread() -> FakeThread {
 
 /// Makes the daemon list `item` as its only issue.
 fn serve_item(daemon: &FakeDaemon, item: WorkItem) {
-    let mut answers = daemon.answers();
-    answers.issues = Some(vec![item.issue.clone()]);
-    answers.items = vec![item];
+    serve_queue(daemon, vec![item]);
 }
 
 /// Opens the page of `item` over a daemon that serves it and `threads`.

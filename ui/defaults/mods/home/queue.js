@@ -85,9 +85,9 @@ export const knownScope = (scope, names) => (names.has(scope) ? scope : null);
 
 // Returns how to write the key of an issue: after its project while the queue holds several and shows them all.
 export function keyWriter(issues, scope, names) {
-  const isMixed = scope === null && new Set(issues.map(({ project }) => project)).size > 1;
+  const isSingle = new Set(issues.map(({ project }) => project)).size <= 1;
   return ({ project, issue }) => {
-    if (!isMixed && project === (scope ?? project)) return issue;
+    if (scope === null ? isSingle : project === scope) return issue;
     const name = names.get(project) ?? lastPart(project);
     return issue.startsWith("#") ? `${name}${issue}` : `${name} ${issue}`;
   };

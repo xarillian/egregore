@@ -93,7 +93,7 @@ impl<'a> ConfigPage<'a> {
             this.core = crate::hc::answering(|_, _| json!({ "address": "t1" }));
             this.documents.get_mut("").unwrap().available = true;
             let folder = Some(folder.to_str().unwrap().into());
-            let made = this.new_space("", folder, None, super::Program::Alone(vec!["sh".into()]), None, true, window);
+            let made = this.new_space("", folder, None, super::Program::Alone(vec!["sh".into()]), None, super::TabSelection::Select, window);
             this.publish(cx);
             made.unwrap()["space"].clone()
         });

@@ -3371,7 +3371,7 @@ impl AppWindow {
         ctx_name: Option<&str>,
         program: Program,
         machine: Option<String>,
-        focus: bool,
+        selection: TabSelection,
         window: &Window,
     ) -> Result<Value, String> {
         let follow = folder.is_none();
@@ -3391,7 +3391,7 @@ impl AppWindow {
         let (addr, folder) = self.spawn(program.argv(on), folder, follow, &space, &ctx, on, size, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
-        if focus {
+        if selection == TabSelection::Select {
             self.model.add_space(&space, name.trim(), &folder, tab)
         } else {
             self.model.add_space_unshown(&space, name.trim(), &folder, tab)
@@ -3412,7 +3412,7 @@ impl AppWindow {
         name: &str,
         folder: Option<String>,
         program: Program,
-        focus: bool,
+        selection: TabSelection,
         window: &Window,
     ) -> Result<Value, String> {
         let space = space
@@ -3428,7 +3428,7 @@ impl AppWindow {
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         let (addr, _) =
             self.spawn(program.argv(on.as_deref()), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
+        self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), selection);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
 
@@ -3452,10 +3452,9 @@ impl AppWindow {
         }
         let program = Program::Alone(argv);
         let space = self.model.spaces.iter().find(|s| s.machine.is_none() && s.folder == folder).map(|s| s.id.clone());
-        let focus = selection == TabSelection::Select;
         match space {
-            Some(space) => self.new_tab(Some(space), "egregore", Some(folder), program, focus, window),
-            None => self.new_space("", Some(folder), Some("egregore"), program, None, focus, window),
+            Some(space) => self.new_tab(Some(space), "egregore", Some(folder), program, selection, window),
+            None => self.new_space("", Some(folder), Some("egregore"), program, None, selection, window),
         }
     }
 
@@ -3466,9 +3465,9 @@ impl AppWindow {
         };
     }
 
-    /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
-    fn add_new_tab(&mut self, space: &str, tab: Tab, focus: bool) {
-        if focus {
+    /// Adds a new tab to its space, which shows it as `selection` says.
+    fn add_new_tab(&mut self, space: &str, tab: Tab, selection: TabSelection) {
+        if selection == TabSelection::Select {
             self.model.add_tab(space, tab);
             self.model.active = Some(space.to_owned());
         } else {
@@ -3483,7 +3482,7 @@ impl AppWindow {
         name: &str,
         m: String,
         props: Value,
-        focus: bool,
+        selection: TabSelection,
     ) -> Result<Value, String> {
         let space = space
             .or_else(|| self.model.active_space().map(|p| p.id.clone()))
@@ -3498,7 +3497,7 @@ impl AppWindow {
         self.require_document(machine.as_deref())?;
         let (tab, pane) = self.mod_tab(name, m, props, machine.as_deref());
         let ctx = tab.id.clone();
-        self.add_new_tab(&space, tab, focus);
+        self.add_new_tab(&space, tab, selection);
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
@@ -3536,7 +3535,7 @@ impl AppWindow {
         }
         let space = self.local_spaces().next().map(|space| space.id.clone());
         match space {
-            Some(space) => self.new_mod_tab(Some(space), title, id, props.unwrap_or_default(), true),
+            Some(space) => self.new_mod_tab(Some(space), title, id, props.unwrap_or_default(), TabSelection::Select),
             None => self.new_page_space(title, id, props.unwrap_or_default()),
         }
     }
@@ -3743,10 +3742,8 @@ impl AppWindow {
         if self.changing_terminals.contains(addr) {
             return Err("This terminal already has a pane change in progress.".into());
         }
-        let neighbour = match beside {
-            Some(shown) => Some(self.model.pane_of(shown).ok_or_else(|| format!("no pane shows terminal {shown:?}"))?),
-            None => None,
-        };
+        let pane_of = |shown| self.model.pane_of(shown).ok_or_else(|| format!("no pane shows terminal {shown:?}"));
+        let neighbour = beside.map(pane_of).transpose()?;
         let space = match &neighbour {
             Some(pane) => self.model.space_of(pane),
             None => self.model.active_space(),
@@ -3885,11 +3882,7 @@ impl AppWindow {
                     if let Some(target) = destination {
                         self.model.split(&target, axis, &pane, &address);
                     } else {
-                        let added = Tab::new(&tab, &name, &pane, &address);
-                        match selection {
-                            TabSelection::Select => self.model.add_tab(&space, added),
-                            TabSelection::Unchanged => self.model.add_tab_unselected(&space, added),
-                        };
+                        self.add_new_tab(&space, Tab::new(&tab, &name, &pane, &address), selection);
                     }
                 }
                 if let Some(pane) = self.model.pane_of(&address) {
@@ -3980,11 +3973,6 @@ impl AppWindow {
 
     fn owned(args: &Value, k: &str) -> Option<String> {
         Self::arg(args, k).map(str::to_owned)
-    }
-
-    /// Whether a new space or tab is shown: `focus`, true when omitted; None when it isn't a boolean.
-    fn focus(args: &Value) -> Option<bool> {
-        Self::tab_selection(args, "focus").map(|selection| selection == TabSelection::Select)
     }
 
     /// Reads the argument `name`, which selects the tab unless it is false. Returns `None` when it isn't a boolean.
@@ -4174,7 +4162,9 @@ impl AppWindow {
         match name {
             // ---- spaces
             "space.new" => {
-                let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
+                let Some(selection) = Self::tab_selection(a, "focus") else {
+                    return self.fail("space.new focus is true or false");
+                };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let r = self.new_space(
                     name,
@@ -4182,7 +4172,7 @@ impl AppWindow {
                     Self::arg(a, "tab"),
                     Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
                     Self::owned(a, "machine").filter(|m| !m.is_empty()),
-                    focus,
+                    selection,
                     window,
                 );
                 self.answer(r);
@@ -4265,7 +4255,9 @@ impl AppWindow {
             }
             // ---- tabs
             "tab.new" => {
-                let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
+                let Some(selection) = Self::tab_selection(a, "focus") else {
+                    return self.fail("tab.new focus is true or false");
+                };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let r = match Self::owned(a, "mod") {
                     Some(m) => self.new_mod_tab(
@@ -4273,7 +4265,7 @@ impl AppWindow {
                         name,
                         m,
                         a.get("props").cloned().unwrap_or(Value::Null),
-                        focus,
+                        selection,
                     ),
                     // A person's new tab with no space open starts one, as space.new does.
                     None if person && a.get("space").is_none() && self.model.active_space().is_none() => self
@@ -4283,7 +4275,7 @@ impl AppWindow {
                             Some(name),
                             Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
                             None,
-                            focus,
+                            selection,
                             window,
                         ),
                     None => self.new_tab(
@@ -4291,7 +4283,7 @@ impl AppWindow {
                         name,
                         Self::owned(a, "folder"),
                         Program::InShell { argv: Self::argv(a), task: Self::owned(a, "task") },
-                        focus,
+                        selection,
                         window,
                     ),
                 };
@@ -4523,7 +4515,7 @@ impl AppWindow {
                             &name,
                             Self::owned(a, "folder"),
                             Program::InShell { argv, task: None },
-                            true,
+                            TabSelection::Select,
                             window,
                         )
                     }
