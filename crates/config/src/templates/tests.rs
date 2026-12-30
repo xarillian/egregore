@@ -2,6 +2,8 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use egregore_contracts::git::git_in;
+
 use super::{
     COMMENT_SIGNATURE, PULL_REQUEST, SNAG, TEMPLATES, Template, TemplateScope, TemplateSource, machine_templates_dir,
 };
@@ -45,6 +47,21 @@ impl Places {
         fs::create_dir_all(path.parent().expect("parent")).expect("directory");
         fs::write(&path, text).expect("template");
         path
+    }
+
+    /// Makes the project a git checkout that tracks `file`, and no other file.
+    fn track(&self, file: &str) {
+        for args in [&["init", "--quiet"][..], &["add", "--", file]] {
+            let status = git_in(&self.project()).args(args).status().expect("git");
+            assert!(status.success(), "git {args:?}");
+        }
+    }
+
+    /// Links `path` in the project to `target`.
+    fn link(&self, path: &str, target: &Path) {
+        let path = self.project().join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        symlink(target, path).expect("link");
     }
 
     fn find(&self, template: &Template, forge: ForgeKind) -> (String, TemplateSource) {
@@ -189,19 +206,16 @@ fn a_dangling_symlink_is_an_error_that_names_the_template_and_never_the_next_pla
 }
 
 #[test]
-fn a_projects_template_may_link_inside_its_checkout_only_and_a_machines_anywhere() {
+fn a_projects_template_may_link_to_a_tracked_file_of_its_checkout_only_and_a_machines_anywhere() {
     // Setup
     let places = Places::new("links");
     let outside = places.root.join("secrets.env");
     fs::write(&outside, "TOKEN=1").expect("file outside");
     let inside = places.write("docs/signature.md", "ours");
-    let link = |target: &Path, path: PathBuf| {
-        fs::create_dir_all(path.parent().expect("parent")).expect("directory");
-        symlink(target, path).expect("link");
-    };
-    link(&outside, places.project().join(".agents/templates/snag.md"));
-    link(&inside, places.project().join(".agents/templates/comment-signature.md"));
-    link(&outside, places.machine().join("pull-request.md"));
+    places.track("docs/signature.md");
+    places.link(".agents/templates/snag.md", &outside);
+    places.link(".agents/templates/comment-signature.md", &inside);
+    symlink(&outside, places.machine().join("pull-request.md")).expect("link");
 
     // Execute
     let found = [SNAG, COMMENT_SIGNATURE, PULL_REQUEST]
@@ -215,6 +229,43 @@ fn a_projects_template_may_link_inside_its_checkout_only_and_a_machines_anywhere
         (signature.expect("linked inside"), pull_request.expect("machine's")),
         ("ours".into(), "TOKEN=1".into())
     );
+}
+
+#[test]
+fn a_projects_template_that_links_to_an_untracked_file_of_its_checkout_is_refused_without_the_files_text() {
+    for target in [".env", ".git/config"] {
+        // Setup
+        let places = Places::new("untracked");
+        places.write("README.md", "ours");
+        places.track("README.md");
+        let untracked = places.write(target, "[core]\n\ttoken = TOKEN\n");
+        places.link(".agents/templates/comment-signature.md", &untracked);
+
+        // Execute
+        let failure = COMMENT_SIGNATURE.find(&places.scope(ForgeKind::GitHub));
+
+        // Assert
+        let refused = failure.expect_err(target).to_string();
+        assert!(refused.contains(".agents/templates/comment-signature.md") && !refused.contains("TOKEN"), "{refused}");
+    }
+}
+
+#[test]
+fn a_projects_template_in_a_directory_that_links_out_of_the_checkout_is_refused() {
+    let cases = [(SNAG, ".agents/templates", "snag.md"), (PULL_REQUEST, ".github", "pull_request_template.md")];
+    for (template, directory, file) in cases {
+        // Setup
+        let places = Places::new("linked-directory");
+        fs::write(places.root.join(file), "elsewhere").expect("file outside");
+        places.link(directory, &places.root);
+
+        // Execute
+        let failure = template.find(&places.scope(ForgeKind::GitHub));
+
+        // Assert
+        let refused = failure.expect_err(directory).to_string();
+        assert!(refused.contains("outside the project") && refused.contains(file), "{refused}");
+    }
 }
 
 #[test]

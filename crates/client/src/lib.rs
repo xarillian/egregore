@@ -12,9 +12,9 @@ mod swarm;
 pub use divining::{
     rpc_ack_events, rpc_answer_question, rpc_ask, rpc_get_spec, rpc_get_thread, rpc_hold, rpc_latest_spec,
     rpc_list_threads, rpc_post_thread, rpc_questions, rpc_ranked_feed, rpc_react_to_work, rpc_record_engagement,
-    rpc_remove_reaction, rpc_remove_work_reaction, rpc_reply, rpc_revise_spec, rpc_save_spec, rpc_search_threads,
-    rpc_send_again, rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since, rpc_undo,
-    rpc_undo_work_reaction, rpc_waiting_answers,
+    rpc_remove_reaction, rpc_remove_reminder, rpc_remove_work_reaction, rpc_reply, rpc_revise_spec, rpc_save_spec,
+    rpc_search_threads, rpc_send_again, rpc_set_reaction, rpc_set_tags, rpc_submit_verdict, rpc_subscribe_since,
+    rpc_undo, rpc_undo_work_reaction, rpc_waiting_answers,
 };
 pub use factory::{
     rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_merged_pull_requests, rpc_usage,
@@ -47,8 +47,8 @@ pub use egregore_divining_domain::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId,
     Cursor, EngagementKind, FileChange, HeldAction, HeldAnswer, HeldState, Message, MessageId, NewAttachment,
     NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
-    RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadId, ThreadStatus,
-    ThreadSummary, Urgency, VerdictKind,
+    RemindWhen, Reminder, RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter,
+    ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
 };
 pub use egregore_divining_rank::{FlagState, RankedThread};
 pub use egregore_swarm_core::{

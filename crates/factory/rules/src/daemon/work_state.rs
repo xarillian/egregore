@@ -4,6 +4,7 @@
 //! or nothing. The reconcilers act when it returns nothing, and [`state_of`] reports what it returns. While the daemon
 //! stands by, paused or stopped, work that nothing holds waits for the operator to resume instead.
 
+mod blocking;
 mod condition;
 mod resume;
 mod wait;
@@ -13,6 +14,7 @@ mod agreement;
 #[cfg(test)]
 mod tests;
 
+pub use blocking::blocking_requests;
 pub use condition::{Condition, Repair, WaitsOn};
 pub use egregore_contracts::work::{PullRequestHold, Step};
 

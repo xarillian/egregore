@@ -31,8 +31,23 @@ export function openCount(thread, held) {
 const isDismissed = (thread) => thread.dismissed_at !== null && thread.dismissed_at >= thread.last_activity_at;
 const isAnswered = (thread, held) => thread.unresolved_attachments > 0 && openCount(thread, held) === 0;
 
+const needsOperator = (thread, held) => !isDismissed(thread) && !isAnswered(thread, held);
+
 export function listedThreads(threads, held) {
-  return threads.filter((thread) => !isDismissed(thread) && !isAnswered(thread, held));
+  return threads.filter((thread) => !thread.reminder && needsOperator(thread, held));
+}
+
+// The threads that a reminder keeps out of the list, and that would be in it otherwise.
+export function remindedThreads(threads, held) {
+  return threads.filter((thread) => thread.reminder && needsOperator(thread, held));
+}
+
+// When a reminder brings its thread back, such as "15:40" or "Tomorrow 9:00".
+export function returnTime({ due_at }, now) {
+  if (due_at === null) return "When something changes";
+  const due = new Date(due_at);
+  const time = `${due.getHours()}:${String(due.getMinutes()).padStart(2, "0")}`;
+  return due.toDateString() === new Date(now).toDateString() ? time : `Tomorrow ${time}`;
 }
 
 // The pull requests and issues of `workForOperator()` that the operator has not dismissed.
@@ -59,7 +74,7 @@ export function placeWork(threads, work) {
 
 // How many threads and pieces of work need the operator.
 export function countOf(threads, held, work) {
-  const asking = threads.filter((thread) => !isDismissed(thread) && openCount(thread, held) > 0);
+  const asking = listedThreads(threads, held).filter((thread) => openCount(thread, held) > 0);
   return asking.length + listedWork(work).length;
 }
 

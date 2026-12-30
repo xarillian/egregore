@@ -1544,7 +1544,7 @@ functions that change the board write anything.
   `{placeholder}` stands for; `templates`: the texts a person can edit, as egregore ships them).
 - `daemon()` (`polling`: "polling", "paused" or "stopped"; `stopping` and `stopped`: how many agents that were asked to
   stop are still on their step, and how many rest; `change`: the last `setDaemon`, while it can be undone), `inbox()` (`threads`: the open threads of egregore's Inbox in
-  ranked order) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
+  ranked order, each with its `reminder`, or null; leave out those that have one) and `thread(id)` (`thread`: one thread, open or not, with its `messages`, `attachments` and spec
   text).
 - `work()` (`issues`: the queue and what is in progress in every project egregore polls, each with its `step` and
   the `conditions` it waits for), `workItem(id)` (`item`: one issue with its pull request, agents, latest spec,
@@ -1567,9 +1567,11 @@ functions that change the board write anything.
   copy in a pane of a space on another machine gets an error instead, and so does `handleLink` for a click there.
   A copy outside every tab (a sidebar, header, popup or floating block) reads this computer's daemon.
 - `reply(thread, body)`, `answer(attachment, answer)`, `react(target, reaction)`, `removeReaction(thread, reaction)`,
-  `reactToWork(work, reaction)`, `removeWorkReaction(id, reaction)`, `undo(id)`, and `sendAgain(id)` change the board as
-  the operator. The daemon holds a reply or an answer for the undo time (`undo_secs` in the
-  machine config) before it applies it, and `waitingAnswers()`, which only reads, lists what it holds. Each function
+  `remind(thread, when)`, `removeReminder(thread)`, `reactToWork(work, reaction)`, `removeWorkReaction(id, reaction)`,
+  `undo(id)`, and `sendAgain(id)` change the board as the operator. The daemon holds a reply or an answer for the undo
+  time (`undo_secs` in the machine config) before it applies it, and `waitingAnswers()`, which only reads, lists what it
+  holds. A reminder (`when`: "in_an_hour", "tomorrow_morning", or "when_something_changes") is set at once, and `undo`
+  takes it back. Each function
   that changes the board returns a promise that rejects with the reason, so always handle it. Call them from an event such as a click, never from `render`.
   The shipped `undo` mod draws the bar with the Undo button.
 - `recordEngagement([{ thread, kind }])` records what the operator opened, passed over, and answered, which the order of

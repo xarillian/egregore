@@ -53,8 +53,8 @@ fn changes(daemon: &crate::daemon::fake::FakeDaemon) -> Vec<serde_json::Value> {
         .filter_map(|asked| match asked.split_once(' ')? {
             ("hold", action) => Some(serde_json::from_str(action).unwrap()),
             (
-                "undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "engage" | "react_to_work"
-                | "undo_work_reaction" | "remove_work_reaction",
+                "undo" | "send_again" | "change_polling" | "undo_polling" | "remove_reaction" | "remove_reminder" | "engage"
+                | "react_to_work" | "undo_work_reaction" | "remove_work_reaction",
                 _,
             ) => Some(serde_json::json!(asked)),
             _ => None,
@@ -209,6 +209,52 @@ fn mod_change_refused(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_reminder_is_set_read_back_and_removed_and_an_unknown_time_is_refused() {
+    with_a_runtime_dir("mod_reminds");
+}
+
+#[gpui::test]
+fn mod_reminds(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("mod_reminds") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[("thr-1", "Add a dependency?"), ("thr-2", "Forks?")]);
+
+    // Execute
+    let (_view, cx) = open_action_probe(
+        cx,
+        json!([
+            ["remind", "thr-1", "tomorrow_morning"],
+            ["remind", "thr-2", "when_something_changes"],
+            ["removeReminder", "thr-1"],
+            ["remind", "thr-1", "next_week"],
+        ]),
+    );
+    let acted = acted(cx, 4);
+    let waiting = until(cx, "waiting", "/answers/0/id", json!("2"));
+
+    // Assert
+    assert_eq!(acted[..3], [json!({ "value": { "id": "1" } }), json!({ "value": { "id": "2" } }), json!({ "value": null })]);
+    assert!(acted[3]["error"].as_str().unwrap().contains("next_week"), "{acted:?}");
+    let reminder = |thread: &str, when: &str| json!({ "kind": "reminder", "thread_id": thread, "when": when });
+    assert_eq!(
+        changes(&daemon),
+        [
+            reminder("thr-1", "tomorrow_morning"),
+            reminder("thr-2", "when_something_changes"),
+            json!("remove_reminder thr-1"),
+        ]
+    );
+    let held = &waiting["answers"][0];
+    assert_eq!(
+        [&held["thread"], &held["action"], &held["choice"], &held["state"]],
+        [&json!("thr-2"), &json!("reminder"), &json!("when_something_changes"), &json!("applied")]
+    );
+}
+
+#[test]
 fn each_change_rejects_and_says_why_when_no_daemon_runs() {
     with_a_runtime_dir("mod_changes_no_daemon");
 }
@@ -228,6 +274,8 @@ fn mod_changes_no_daemon(cx: &mut gpui::TestAppContext) {
             ["undo", "1"],
             ["sendAgain", "1"],
             ["removeReaction", "thr-1", "pin"],
+            ["remind", "thr-1", "in_an_hour"],
+            ["removeReminder", "thr-1"],
             ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
             ["setDaemon", "paused"],
             ["undo", "daemon-1"],
@@ -237,7 +285,7 @@ fn mod_changes_no_daemon(cx: &mut gpui::TestAppContext) {
         ]),
     );
 
-    let acted = acted(cx, 12);
+    let acted = acted(cx, 14);
     let waiting = until(cx, "waiting", "/error", json!(NOT_RUNNING));
 
     for acted in &acted {
@@ -264,12 +312,14 @@ fn remote_change_rejected(cx: &mut gpui::TestAppContext) {
     show_a_pane_on_another_machine(&view, cx, "action-probe", json!({ "calls": [
         ["reply", "thr-1", "Yes"],
         ["removeReaction", "thr-1", "pin"],
+        ["remind", "thr-1", "in_an_hour"],
+        ["removeReminder", "thr-1"],
         ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
         ["setDaemon", "stopped"],
         ["reactToWork", { "id": "issue:acme/app#4", "revision": "1" }, "pin"],
         ["removeWorkReaction", "issue:acme/app#4", "pin"],
     ] }));
-    let acted = acted(cx, 6);
+    let acted = acted(cx, 8);
 
     let away = "This space is on far, and the daemon can only be reached there.";
     assert!(acted.iter().all(|acted| acted["error"].as_str().unwrap().ends_with(away)), "{acted:?}");
@@ -592,6 +642,8 @@ fn check_change_rejected(cx: &mut gpui::TestAppContext) {
             ["undo", "1"],
             ["sendAgain", "1"],
             ["removeReaction", "thr-1", "pin"],
+            ["remind", "thr-1", "in_an_hour"],
+            ["removeReminder", "thr-1"],
             ["recordEngagement", [{ "thread": "thr-1", "kind": "thread_opened" }]],
             ["setDaemon", "paused"],
             ["undo", "daemon-1"],
@@ -600,7 +652,7 @@ fn check_change_rejected(cx: &mut gpui::TestAppContext) {
             ["undo", "work-1"],
         ]),
     );
-    let acted = acted(cx, 12);
+    let acted = acted(cx, 14);
 
     // Assert
     for acted in &acted {
