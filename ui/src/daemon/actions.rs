@@ -3,15 +3,16 @@
 //! that Pause does not wait behind a slow board.
 use super::{
     Act, Failure,
-    json::{daemon_change_id, read_daemon_change_id},
+    json::{daemon_change_id, read_daemon_change_id, read_work_reaction_id, work_reaction_id},
     reader::Socket,
 };
 use crate::model::now_ms;
 use capnp::capability::FromClientHook;
 use egregore_client::{
     AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, NewEngagementEvent, ReactionKind, Result,
-    ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_hold, rpc_record_engagement,
-    rpc_remove_reaction, rpc_send_again, rpc_undo, rpc_undo_polling, swarm_capnp as sc,
+    ThreadId, VerdictKind, WorkReactionKind, divining_capnp as dc, rpc_change_polling, rpc_hold, rpc_react_to_work,
+    rpc_record_engagement, rpc_remove_reaction, rpc_remove_work_reaction, rpc_send_again, rpc_undo, rpc_undo_polling,
+    rpc_undo_work_reaction, swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,7 +30,17 @@ pub(super) enum BoardAction {
     Undo(u64),
     SendAgain(u64),
     RemoveReaction(ThreadId, ReactionKind),
+    ReactToWork(ReactedWork, WorkReactionKind),
+    UndoWorkReaction(u64),
+    RemoveWorkReaction(String, WorkReactionKind),
     RecordEngagement(Vec<Engagement>),
+}
+
+/// The `work` argument of the `reactToWork` function, which can be a whole item of `workForOperator()`.
+#[derive(Deserialize)]
+pub(super) struct ReactedWork {
+    id: String,
+    revision: String,
 }
 
 /// What the operator did with one thread.
@@ -86,9 +97,17 @@ impl TryFrom<Act> for Action {
                 ReactionKind::parse(&reaction).map_err(reason_of)?,
             )),
             Act::RecordEngagement { events } => Self::Board(BoardAction::RecordEngagement(engagements(events)?)),
-            Act::Undo { id } => match read_daemon_change_id(&id) {
-                Some(change) => Self::Daemon(DaemonAction::Undo(change)),
-                None => Self::Board(BoardAction::Undo(held_id(&id)?)),
+            Act::ReactToWork { work, reaction } => Self::Board(BoardAction::ReactToWork(
+                serde_json::from_value(work).map_err(|error| format!("work: {error}"))?,
+                work_reaction(&reaction)?,
+            )),
+            Act::RemoveWorkReaction { work, reaction } => {
+                Self::Board(BoardAction::RemoveWorkReaction(work, work_reaction(&reaction)?))
+            }
+            Act::Undo { id } => match (read_daemon_change_id(&id), read_work_reaction_id(&id)) {
+                (Some(change), _) => Self::Daemon(DaemonAction::Undo(change)),
+                (None, Some(reaction)) => Self::Board(BoardAction::UndoWorkReaction(reaction)),
+                (None, None) => Self::Board(BoardAction::Undo(held_id(&id)?)),
             },
             Act::SendAgain { id } => Self::Board(BoardAction::SendAgain(held_id(&id)?)),
             Act::SetDaemon { state } => Self::Daemon(DaemonAction::Set(daemon_state(&state)?)),
@@ -139,22 +158,34 @@ fn engagements(events: Value) -> std::result::Result<Vec<Engagement>, String> {
         .collect()
 }
 
+fn work_reaction(reaction: &str) -> std::result::Result<WorkReactionKind, String> {
+    WorkReactionKind::parse(reaction).ok_or_else(|| format!("reaction: give `pin` or `dismiss`, not `{reaction}`"))
+}
+
 fn held_id(id: &str) -> std::result::Result<u64, String> {
     id.parse().map_err(|_| format!("`{id}` is not the id of a held answer"))
 }
 
-/// Sends each queued action in turn, answers it, and tells `performed`, so that the reader reads what it changed.
+impl BoardAction {
+    /// Returns whether the action changes the reactions that `workForOperator()` gives, which the factory serves.
+    pub(super) fn reacts_to_work(&self) -> bool {
+        matches!(self, Self::ReactToWork(..) | Self::UndoWorkReaction(_) | Self::RemoveWorkReaction(..))
+    }
+}
+
+/// Sends each queued action in turn, answers it, and passes it to `performed`, which tells the readers of what the action
+/// changed to read again.
 pub(super) async fn perform_actions<A, C: FromClientHook + Clone>(
     mut socket: Socket<C>,
     perform: impl AsyncFn(&C, &A) -> Result<Value>,
     mut queued: mpsc::UnboundedReceiver<Queued<A>>,
-    performed: Rc<Notify>,
+    performed: impl Fn(&A),
 ) {
     while let Some((action, answer)) = queued.recv().await {
         let done = socket.call(async |client| perform(&client, &action).await).await.map_err(rejection);
         // The copy that asked may be gone, which closes the channel. The daemon has the action either way.
         drop(answer.try_send(done));
-        performed.notify_one();
+        performed(&action);
     }
 }
 
@@ -166,6 +197,14 @@ pub(super) async fn change_board(client: &dc::divining_service::Client, action: 
         BoardAction::SendAgain(id) => rpc_send_again(client, *id).await.map(|()| with_id(*id)),
         BoardAction::RemoveReaction(thread, reaction) => {
             rpc_remove_reaction(client, thread, *reaction).await.map(|()| Value::Null)
+        }
+        BoardAction::ReactToWork(work, reaction) => {
+            let id = rpc_react_to_work(client, &work.id, &work.revision, *reaction).await?;
+            Ok(json!({ "id": work_reaction_id(id) }))
+        }
+        BoardAction::UndoWorkReaction(id) => rpc_undo_work_reaction(client, *id).await.map(|()| Value::Null),
+        BoardAction::RemoveWorkReaction(work, reaction) => {
+            rpc_remove_work_reaction(client, work, *reaction).await.map(|()| Value::Null)
         }
         BoardAction::RecordEngagement(engagements) => {
             record_engagement(client, engagements).await.map(|()| Value::Null)

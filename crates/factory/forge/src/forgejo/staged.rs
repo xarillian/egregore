@@ -11,7 +11,7 @@ use egregore_factory_rules::labels::LabelNames;
 use egregore_factory_rules::pickup::{AssigneeTerm, PickupFilter};
 use egregore_factory_rules::ports::{
     ClosedIssue, FinishedIssues, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RelatedIssue,
-    SentBackBy, StageStore, TrackerIssue,
+    SentBackBy, StageStore, TrackerIssue, TriageFeedback,
 };
 
 use super::ForgejoAdapter;
@@ -165,6 +165,15 @@ impl IssueTracker for StagedForgejoTracker {
         }
         let body = crate::feedback::sent_back(by, "moved this issue back for refinement", reasons);
         self.inner.upsert_feedback_note(number, &body)
+    }
+
+    fn under_specified_status(&self) -> &str {
+        Stage::UnderSpecified.as_str()
+    }
+
+    /// Returns nothing: the daemon triages Forgejo issues, so the ledger has the verdict.
+    fn triage_feedback(&self, _id: &IssueId) -> Result<Option<TriageFeedback>> {
+        Ok(None)
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {

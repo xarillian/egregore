@@ -6,7 +6,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackerIssue,
+    IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackerIssue, TriageFeedback,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
@@ -91,17 +91,33 @@ impl IssueTracker for LinearAdapter {
             return Ok(());
         }
 
-        let mut body = if on_fail.moves() {
-            format!("{} moved this issue back to {}. It is not ready for an agent:\n", by.name(), self.states.not_ready)
+        let action = if on_fail.moves() {
+            format!("moved this issue back to {}. It is not ready for an agent", self.states.not_ready)
         } else {
-            format!("{} left this issue in {}. It is not ready for an agent:\n", by.name(), raw.state.name)
+            format!("left this issue in {}. It is not ready for an agent", raw.state.name)
         };
-        for reason in reasons {
-            body.push_str("\n- ");
-            body.push_str(reason);
-        }
+        let mut body = crate::feedback::sent_back_text(by, &action, reasons);
         body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.states.triage));
         self.create_comment(&raw, &body)
+    }
+
+    fn under_specified_status(&self) -> &str {
+        &self.states.not_ready
+    }
+
+    fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>> {
+        let raw = self.fetch_raw_issue(Self::require_identifier(id)?)?;
+        let mut newest: Option<TriageFeedback> = None;
+        for comment in raw.comments.nodes {
+            let Some((by, reasons)) = crate::feedback::read_sent_back(&comment.body) else {
+                continue;
+            };
+            let sent_back_at = crate::http::forge_epoch_secs(&format_args!("a comment on {id}"), &comment.created_at)?;
+            if newest.as_ref().is_none_or(|newest| newest.sent_back_at < sent_back_at) {
+                newest = Some(TriageFeedback { by, reasons, sent_back_at });
+            }
+        }
+        Ok(newest)
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {

@@ -7,8 +7,8 @@ use egregore_contracts::usage::HarnessUsage;
 use egregore_contracts::wire::graph::read_snapshot;
 use egregore_contracts::wire::read_texts;
 use egregore_contracts::wire::usage::read_usage;
-use egregore_contracts::wire::work::{read_issue, read_item, read_merged};
-use egregore_contracts::work::{MergedPullRequest, WorkIssue, WorkItem};
+use egregore_contracts::wire::work::{read_issue, read_item, read_merged, read_work_for_operator};
+use egregore_contracts::work::{MergedPullRequest, WorkForOperator, WorkIssue, WorkItem};
 
 /// Lists project keys available from `GraphViewer`.
 ///
@@ -93,6 +93,19 @@ pub async fn rpc_merged_pull_requests(
     req.get().set_limit(limit);
     let resp = req.send().promise.await?;
     resp.get()?.get_pull_requests()?.iter().map(read_merged).collect()
+}
+
+/// Returns what waits for the operator, from `WorkViewer`: held pull requests, then under-specified issues, with those
+/// that the operator dismissed.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](egregore_contracts::Error::Ipc) on RPC or decode failure, and before the daemon has read its
+/// projects.
+pub async fn rpc_work_for_operator(service: &fc::factory_service::Client) -> Result<Vec<WorkForOperator>> {
+    let viewer = service.work_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let resp = viewer.for_operator_request().send().promise.await?;
+    resp.get()?.get_work()?.iter().map(read_work_for_operator).collect()
 }
 
 /// Returns how much of each harness's allowance is used, from `UsageViewer`.

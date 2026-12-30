@@ -1,11 +1,11 @@
-// The undo bar: one for each reply, answer, or dismissal that egregore's daemon holds, and one for the last change of
-// the daemon itself, with the time left to undo it. An answer that was not applied stays until it is sent again or
-// discarded. A layout floats it with "frame": "none".
+// The undo bar: one for each reply, answer, or dismissal that can be undone, and one for the last change of the daemon
+// itself, with the time left to undo it. An answer that was not applied stays until it is sent again or discarded. A
+// layout floats it with "frame": "none".
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { notify, settings, theme } from "herdr";
-import { daemon, sendAgain, undo, waitingAnswers } from "egregore";
+import { daemon, sendAgain, undo, waitingAnswers, workForOperator } from "egregore";
 
 const VERBS = { approve: "Approve", refuse: "Refuse", revise: "Revise", ack: "Acknowledge", dismiss: "Dismiss" };
 
@@ -139,8 +139,12 @@ export default class Undo extends View {
   render(cx) {
     const read = waitingAnswers();
     const state = daemon();
+    const factory = workForOperator();
+    // A pin has no bar, as on a thread.
+    const dismissed = factory.work.filter(({ undo }) => undo?.action === "dismiss" && undo.undo_until > Date.now());
     const bars = [
       ...(read.running ? read.answers.filter(shown).map(answerBar) : []),
+      ...(factory.running ? dismissed.map(({ title, undo }) => answerBar({ ...undo, title })) : []),
       ...(state.running && state.change ? [daemonBar(state)] : []),
     ];
     const drawn = new Set(bars.map(barKey));

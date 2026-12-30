@@ -1,8 +1,8 @@
 /// Reads each daemon function, and writes what each one gave under its own `at` prop. It reads the factory only for the
-/// `work`, `usage`, `items`, `projects`, and `merged` counts its props name.
+/// `work`, `for_operator`, `usage`, `items`, `projects`, and `merged` counts its props name.
 const DAEMON_PROBE: &str = r#"
     import { View, div } from "gpui-kit";
-    import { daemon, graph, inbox, mergedPullRequests, thread, usage, work, workItem } from "egregore";
+    import { daemon, graph, inbox, mergedPullRequests, thread, usage, work, workForOperator, workItem } from "egregore";
     import { props, setShared } from "herdr";
     export default class Probe extends View {
       render() {
@@ -16,6 +16,7 @@ const DAEMON_PROBE: &str = r#"
         setShared(`${at}.inbox`, inbox());
         for (const id of props()?.threads ?? ["thr-1", "thr-2"]) setShared(`${at}.${id}`, thread(id));
         if (props()?.work) setShared(`${at}.work`, work());
+        if (props()?.for_operator) setShared(`${at}.for_operator`, workForOperator());
         if (props()?.usage) setShared(`${at}.usage`, usage());
         for (const id of props()?.items ?? []) setShared(`${at}.item.${id}`, workItem(id));
         for (const project of props()?.projects ?? []) setShared(`${at}.graph.${project}`, graph(project));
@@ -265,10 +266,12 @@ fn mod_reads_no_daemon(cx: &mut gpui::TestAppContext) {
     let inbox = until(cx, "probe.inbox", "/error", json!(NOT_RUNNING));
     let thread = until(cx, "probe.thr-1", "/error", json!(NOT_RUNNING));
     let work = until(cx, "probe.work", "/error", json!(NOT_RUNNING));
+    let for_operator = until(cx, "probe.for_operator", "/error", json!(NOT_RUNNING));
     let usage = until(cx, "probe.usage", "/error", json!(NOT_RUNNING));
     let item = until(cx, "probe.item.acme/app#4", "/error", json!(NOT_RUNNING));
     let graph = until(cx, "probe.graph.acme/app", "/error", json!(NOT_RUNNING));
 
+    assert_eq!(for_operator, json!({ "running": false, "error": NOT_RUNNING, "work": [] }));
     assert_eq!(state, json!({ "running": false, "error": NOT_RUNNING, "polling": null, "stopping": 0, "stopped": 0,
                                  "change": null }));
     assert_eq!(inbox, json!({ "running": false, "error": NOT_RUNNING, "threads": [] }));
@@ -564,7 +567,7 @@ fn spec_fetched_once(cx: &mut gpui::TestAppContext) {
 /// Returns the props that have the probe at `at` read every factory function, beside one thread.
 fn factory_probe(at: &str) -> serde_json::Value {
     serde_json::json!({
-        "at": at, "threads": ["thr-1"], "work": true, "usage": true, "items": ["acme/app#4"], "projects": ["acme/app"],
+        "at": at, "threads": ["thr-1"], "work": true, "for_operator": true, "usage": true, "items": ["acme/app#4"], "projects": ["acme/app"],
     })
 }
 

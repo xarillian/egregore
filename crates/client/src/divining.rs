@@ -5,6 +5,7 @@ use std::rc::Rc;
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::Result;
 use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
+use egregore_contracts::wire::work::work_reaction_to_wire;
 use egregore_contracts::wire::{list_len, read_seq, write_cursor, write_list, write_seq, write_texts, write_thread_id};
 use egregore_divining_domain::wire::{
     read_detail, read_event, read_held_answer, read_message, read_question, read_spec, read_summary, read_verdict,
@@ -14,7 +15,7 @@ use egregore_divining_domain::wire::{
 use egregore_divining_domain::{
     Answer, AttachmentId, AttachmentVerdict, AuthorRole, HeldAction, HeldAnswer, Message, NewEngagementEvent,
     NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget, Seq, SpecRecord,
-    ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary,
+    ThreadDetail, ThreadEvent, ThreadFilter, ThreadSummary, WorkReactionKind,
 };
 use egregore_divining_rank::RankedThread;
 use egregore_divining_rank::wire::read_ranked;
@@ -344,6 +345,59 @@ pub async fn rpc_remove_reaction(
     let mut req = viewer.remove_reaction_request();
     write_thread_id(req.get().init_thread_id(), thread_id);
     req.get().set_kind(to_capnp_reaction_kind(kind));
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Requests a `FeedViewer` capability, records a reaction to the item `work` of [`rpc_work_for_operator`] at `revision`,
+/// and returns its id, which [`rpc_undo_work_reaction`] takes while the undo time lasts.
+///
+/// [`rpc_work_for_operator`]: crate::rpc_work_for_operator
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails, including while the daemon starts or stops.
+pub async fn rpc_react_to_work(
+    service: &dc::divining_service::Client,
+    work: &str,
+    revision: &str,
+    kind: WorkReactionKind,
+) -> Result<u64> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.react_to_work_request();
+    req.get().set_work(work);
+    req.get().set_revision(revision);
+    req.get().set_kind(work_reaction_to_wire(kind));
+    Ok(req.send().promise.await?.get()?.get_id())
+}
+
+/// Requests a `FeedViewer` capability and takes the reaction `id` to work back.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails, including when the undo time has ended.
+pub async fn rpc_undo_work_reaction(service: &dc::divining_service::Client, id: u64) -> Result<()> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.undo_work_reaction_request();
+    req.get().set_id(id);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Requests a `FeedViewer` capability and takes every `kind` reaction off the item `work`. Succeeds when there is none.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails.
+pub async fn rpc_remove_work_reaction(
+    service: &dc::divining_service::Client,
+    work: &str,
+    kind: WorkReactionKind,
+) -> Result<()> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.remove_work_reaction_request();
+    req.get().set_work(work);
+    req.get().set_kind(work_reaction_to_wire(kind));
     req.send().promise.await?;
     Ok(())
 }

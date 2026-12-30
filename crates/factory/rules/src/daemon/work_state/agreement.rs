@@ -7,7 +7,7 @@ use egregore_contracts::is_busy_status;
 use proptest::prelude::*;
 use proptest::sample::select;
 
-use super::{Condition, Repair, Step, WaitsOn, WorkState, state_of};
+use super::{Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, pull_requests_held_for_operator, state_of};
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind};
 use crate::daemon::effect::{Effect, LaunchIntent, MessagePurpose};
@@ -1073,6 +1073,27 @@ proptest! {
             };
             let conditions = state.expect("a claimed issue has a state").conditions;
             prop_assert!(conditions.contains(&ruling), "#{number}: no {ruling:?} in {conditions:?} for {case:?}");
+        }
+    }
+
+    #[test]
+    fn a_pull_request_waits_for_the_operator_exactly_when_the_state_of_its_issue_says_review_triage_holds_it(
+        setting in setting()
+    ) {
+        let built = setting.build();
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = built.view(&diff, &overlay);
+        let held = pull_requests_held_for_operator(&view, view.project(&repo()).expect("project"));
+        for (number, state) in built.states() {
+            let Some((state, pull_request)) = state.and_then(|state| Some((state.clone(), state.pull_request?))) else {
+                continue;
+            };
+            let listed = held
+                .iter()
+                .any(|held| held.pull_request.number == pull_request && held.hold == PullRequestHold::ReviewTriage);
+            let says_held =
+                state.conditions.iter().any(|condition| matches!(condition, Condition::HeldByReviewTriage { .. }));
+            prop_assert_eq!(listed, says_held, "#{}: {:?}", number, state);
         }
     }
 

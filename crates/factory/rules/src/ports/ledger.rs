@@ -71,6 +71,13 @@ impl StoredReviewVerdict {
     }
 }
 
+/// The verdict of issue triage that sent an issue back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentBackIssue {
+    pub reasons: Vec<String>,
+    pub recorded_at_epoch_secs: u64,
+}
+
 /// Whether issue triage found an issue ready for an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueReadiness {
@@ -200,6 +207,14 @@ pub trait LedgerStore: StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query failure or a stored verdict that does not parse.
     fn review_verdicts(&self, repo: &RepoId) -> Result<ReviewVerdicts>;
+
+    /// Returns the issues in `repo` whose newest issue triage verdict sent them back, by
+    /// [`IssueId::telemetry_number`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on query failure or a stored verdict that does not parse.
+    fn issues_sent_back(&self, repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>>;
 
     /// Records a maintainer override on a previously held commit SHA.
     ///

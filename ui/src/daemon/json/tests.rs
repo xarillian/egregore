@@ -1,10 +1,13 @@
-use super::{graph, inbox, thread, work_item};
+use super::{
+    for_operator, graph, inbox, read_daemon_change_id, read_work_reaction_id, thread, work_item, work_reaction_id,
+};
 use egregore_client::{
-    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, EdgeCourse,
-    FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, Message, MessageId,
-    NodeMembership, NodePlacement, RankedThread, RequestedFile, Seq, SpecRuling, SpecVerdict, Step, ThreadDetail,
-    ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange,
-    WorkCondition, WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
+    Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, Dismissal,
+    EdgeCourse, FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, LinesChanged,
+    Message, MessageId, NodeMembership, NodePlacement, OperatorAsk, PullRequestHold, RankedThread, RequestedFile, Seq,
+    SpecRuling, SpecVerdict, Step, ThreadDetail, ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WaitsOn,
+    WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkPullRequest,
+    WorkQuestion, WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec, WorkStepChange,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -376,4 +379,56 @@ fn a_graph_names_the_issues_of_each_edge_and_hold_by_key() {
             "column": 1, "row": 2, "loose": true,
         })
     );
+}
+
+#[test]
+fn work_for_the_operator_names_its_hold_size_and_reactions_and_leaves_out_what_an_issue_has_none_of() {
+    // Setup
+    let undo = WorkReactionUndo { id: 7, kind: WorkReactionKind::Pin, undo_until_ms: 9_000, undo_ms: 8_000 };
+    let size = Some(LinesChanged { added: 1204, removed: 86 });
+    let held = WorkForOperator {
+        id: "pull_request:acme/app#12".into(),
+        project: "acme/app".into(),
+        key: "#12".into(),
+        title: "Split the store".into(),
+        url: Some("https://github.com/acme/app/pull/12".into()),
+        ask: OperatorAsk::HeldPullRequest { hold: PullRequestHold::ReviewTriage, size },
+        reasons: vec!["Too large".into()],
+        revision: "abc".into(),
+        reactions: WorkReactions { pinned: true, dismissal: Dismissal::None, undo: Some(undo) },
+    };
+    let unsized_hold = OperatorAsk::HeldPullRequest { hold: PullRequestHold::AwaitsReapproval, size: None };
+    let reapproval = WorkForOperator { ask: unsized_hold, ..held.clone() };
+    let reactions = WorkReactions { pinned: false, dismissal: Dismissal::Standing, undo: None };
+    let issue = WorkForOperator { ask: OperatorAsk::UnderSpecifiedIssue, url: None, reactions, ..held.clone() };
+
+    // Execute
+    let read = for_operator(&[held, reapproval, issue]);
+
+    // Assert
+    assert_eq!(
+        read[0],
+        json!({
+            "id": "pull_request:acme/app#12", "kind": "held_pull_request", "project": "acme/app", "key": "#12",
+            "title": "Split the store", "url": "https://github.com/acme/app/pull/12", "hold": "review_triage",
+            "reasons": ["Too large"], "size": { "added": 1204, "removed": 86 }, "revision": "abc", "pinned": true,
+            "dismissed": false,
+            "undo": { "id": "work-7", "action": "pin", "undo_until": 9_000, "undo_ms": 8_000 },
+        })
+    );
+    assert_eq!((&read[1]["hold"], &read[1]["size"]), (&json!("awaits_reapproval"), &Value::Null));
+    assert_eq!(read[2]["kind"], "under_specified_issue");
+    assert_eq!(["hold", "size", "url", "undo"].map(|field| &read[2][field]), [&Value::Null; 4]);
+    assert_eq!((&read[2]["pinned"], &read[2]["dismissed"]), (&json!(false), &json!(true)));
+}
+
+proptest! {
+    #[test]
+    fn the_undo_id_of_a_reaction_to_work_reads_back_and_is_no_other_kind_of_id(id: u64) {
+        let written = work_reaction_id(id);
+
+        prop_assert_eq!(read_work_reaction_id(&written), Some(id));
+        prop_assert_eq!(read_daemon_change_id(&written), None);
+        prop_assert_eq!(read_work_reaction_id(&id.to_string()), None);
+    }
 }

@@ -7,7 +7,7 @@ use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::labels::EgregoreLabel;
 use egregore_factory_rules::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue,
+    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue, TriageFeedback,
 };
 use egregore_factory_rules::triage::issue_rules::IssueType;
 
@@ -118,6 +118,15 @@ impl IssueTracker for GitHubAdapter {
              it triaged again"
         };
         self.upsert_feedback_comment(number, &crate::feedback::sent_back(by, action, reasons))
+    }
+
+    fn under_specified_status(&self) -> &str {
+        IssueStatus::Backlog.name()
+    }
+
+    /// Returns nothing: the daemon triages GitHub issues, so the ledger has the verdict.
+    fn triage_feedback(&self, _id: &IssueId) -> Result<Option<TriageFeedback>> {
+        Ok(None)
     }
 
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {

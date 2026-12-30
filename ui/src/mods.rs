@@ -1929,6 +1929,7 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
         .function("workItem", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::WorkItem))
         .function("graph", daemon_lookup(reads.clone(), machine.clone(), daemon::Key::Graph))
         .function("mergedPullRequests", merged_reader(reads.clone(), machine.clone()))
+        .function("workForOperator", daemon_reader(reads.clone(), machine.clone(), daemon::Key::ForOperator))
         .function("usage", daemon_reader(reads, machine.clone(), daemon::Key::Usage))
         .async_function(
             "reply",
@@ -1953,6 +1954,18 @@ fn egregore_module(page: String, copy: u64, reads: Rc<RefCell<LiveReads>>, machi
             "removeReaction",
             daemon_action(machine.clone(), |a| {
                 Ok(daemon::Act::RemoveReaction { thread: a.string(0)?.to_owned(), reaction: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "reactToWork",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::ReactToWork { work: from_host(a.value(0)?), reaction: a.string(1)?.to_owned() })
+            }),
+        )
+        .async_function(
+            "removeWorkReaction",
+            daemon_action(machine.clone(), |a| {
+                Ok(daemon::Act::RemoveWorkReaction { work: a.string(0)?.to_owned(), reaction: a.string(1)?.to_owned() })
             }),
         )
         .async_function(

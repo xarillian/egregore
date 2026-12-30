@@ -248,6 +248,7 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .function("mergedPullRequests", |_| {
             Ok(to_host(&json!({ "running": true, "error": null, "pull_requests": [] })))
         })
+        .function("workForOperator", |_| Ok(to_host(&json!({ "running": true, "error": null, "work": [] }))))
         .function("setPageCount", |_| Ok(HostValue::Null))
         .function("setFloatClearance", |_| Ok(HostValue::Null))
         .function("pages", move |_| Ok(to_host(&pages)))
@@ -279,6 +280,8 @@ fn egregore_module(values: &BTreeMap<String, Value>) -> HostModule {
         .async_function("answer", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("react", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("removeReaction", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("reactToWork", |_| Ok(std::future::ready(Ok(HostValue::Null))))
+        .async_function("removeWorkReaction", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("recordEngagement", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("setDaemon", |_| Ok(std::future::ready(Ok(HostValue::Null))))
         .async_function("undo", |_| Ok(std::future::ready(Ok(HostValue::Null))))

@@ -345,7 +345,7 @@ fn insert_row(conn: &Connection, row: &NewRow<'_>, period: UndoPeriod) -> Result
     to_u64(conn.last_insert_rowid(), "held_answers.id")
 }
 
-fn undo_until(period: UndoPeriod) -> Result<i64> {
+pub(crate) fn undo_until(period: UndoPeriod) -> Result<i64> {
     to_i64(period.now_ms.saturating_add(period.undo_ms), "undo_until_ms")
 }
 
@@ -795,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_from_before_held_answers_gets_the_table() {
+    fn a_database_from_before_held_answers_gets_that_table_and_the_work_reactions() {
         // Setup
         let path = new_database("held-upgrade");
         {
@@ -803,6 +803,7 @@ mod tests {
             let old = Connection::open(&path).expect("raw connection");
             old.execute_batch(
                 "DROP TABLE held_answers;
+                 DROP TABLE work_reactions;
                  DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 8;",
             )
             .expect("make the older database");
@@ -817,7 +818,8 @@ mod tests {
 
         // Assert
         assert_eq!(upgraded.held_answers().expect("held"), []);
-        assert_eq!(version, 8);
+        assert_eq!(upgraded.work_reactions().expect("reactions"), []);
+        assert_eq!(version, 10);
         drop(std::fs::remove_file(&path));
     }
 

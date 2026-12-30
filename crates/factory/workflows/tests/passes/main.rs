@@ -8,6 +8,8 @@ mod daemon_pass;
 mod factory_status;
 mod issue_questions;
 mod lints;
+mod operator_work;
+mod published;
 mod review_triage;
 mod spec_reviews_pending;
 mod spec_stage;

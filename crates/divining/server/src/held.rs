@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::ThreadId;
-use egregore_divining_domain::{HeldAction, HeldAnswer};
+use egregore_divining_domain::{HeldAction, HeldAnswer, WorkReactionKind};
 use egregore_divining_store::Application;
 
 use crate::worker::StoreHandle;
@@ -121,6 +121,13 @@ impl HeldAnswers {
         self.store.held_answers().await
     }
 
+    /// Records a reaction to `work` that can be undone for the undo time, and returns its id. It needs no timer, since the
+    /// store keeps the reaction when that time ends.
+    pub(crate) async fn react_to_work(&self, work: String, revision: String, kind: WorkReactionKind) -> Result<u64> {
+        self.check_open()?;
+        self.store.react_to_work(work, revision, kind, (self.undo_time)()).await
+    }
+
     fn check_open(&self) -> Result<()> {
         match self.taking.get() {
             Taking::Open => Ok(()),
@@ -155,7 +162,8 @@ impl HeldAnswers {
 }
 
 /// Returns the time now, in milliseconds since the epoch.
-pub(crate) fn now_ms() -> u64 {
+#[must_use]
+pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 

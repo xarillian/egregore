@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -18,9 +19,9 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentObservation, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat,
     ClosedObservation, DaemonPollingState, DigestSnapshot, FinishedTerminal, IssueId, LedgerStore, OverrideRecord,
-    PullRequestObservation, PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase,
-    StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord,
-    UsageLimitObservation, WaitObservation,
+    PullRequestObservation, PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SentBackIssue, SnagInput,
+    SnagRecord, StackedBase, StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict,
+    TriageVerdictRecord, UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1120,6 +1121,10 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn review_verdicts(&self, _repo: &RepoId) -> Result<ReviewVerdicts, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn issues_sent_back(&self, _repo: &RepoId) -> Result<BTreeMap<u64, SentBackIssue>, Error> {
         Err(unused_ledger_method())
     }
 
