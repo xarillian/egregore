@@ -1540,3 +1540,54 @@ fn next_comments_cursor(
     let advanced = previous.map_or(now, |cursor| cursor.max(now));
     Some(view.pending_comment_floor(&project.repo).map_or(advanced, |floor| advanced.min(floor)))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use egregore_factory_forge::github::GitHubAdapter;
+    use egregore_factory_rules::ports::{PullRequestObservation, StateStore as _};
+
+    use super::super::fakes::Fakes;
+    use super::*;
+
+    #[test]
+    fn a_project_with_a_closed_pull_request_cursor_does_not_read_the_recorded_pull_requests() {
+        // Setup
+        let fakes = Fakes::default();
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let open = PullRequestObservation {
+            number: 7,
+            issue: None,
+            title: "Load the manifest".to_owned(),
+            opened_at: None,
+            head_sha: "abc".to_owned(),
+            ci: "passed".to_owned(),
+            ci_run: None,
+            review: None,
+        };
+        fakes.ledger.observe_pull_requests(&repo, &[open], &[], 900).expect("record");
+        let github = GitHubAdapter::with_urls(repo.clone(), "http://unused.test", "http://unused.test/graphql", "tok");
+        let project = ProjectHandle {
+            repo: repo.clone(),
+            path: PathBuf::from("/app"),
+            config: ProjectConfig::parse("").expect("config"),
+            tracker: &github,
+            forge: &github,
+        };
+        let read_after = |closed_prs_cursor| {
+            let state = ProjectMirrorState { closed_prs_cursor, ..ProjectMirrorState::default() };
+            let previous = BTreeMap::from([(repo.clone(), state)]);
+            let projects = std::slice::from_ref(&project);
+            let records = load_records(projects, &fakes.deps(), ResourceSet::DAEMON_PASS, &previous).expect("records");
+            records.iter().flat_map(|records| &records.recorded_open_prs).map(|pr| pr.number).collect::<Vec<_>>()
+        };
+
+        // Execute
+        let [without_cursor, with_cursor] = [None, Some(1_000)].map(read_after);
+
+        // Assert
+        assert_eq!(without_cursor, [7]);
+        assert_eq!(with_cursor, Vec::<u64>::new());
+    }
+}
