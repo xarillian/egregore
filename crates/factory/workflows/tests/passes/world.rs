@@ -190,6 +190,11 @@ impl Factory {
         lock(&self.writes).clone()
     }
 
+    /// Returns the blocking requests that each pass and observation told the board, oldest first.
+    pub(crate) fn recorded_blocking(&self) -> Vec<Vec<BlockingRequest>> {
+        lock(&self.specs.blocking).clone()
+    }
+
     pub(crate) fn other(&self) -> &Project {
         &self.other
     }

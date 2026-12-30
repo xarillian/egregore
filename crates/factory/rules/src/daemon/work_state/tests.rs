@@ -1891,12 +1891,17 @@ fn a_review_triage_due_on_a_head_that_failed_ci_waits_for_a_resume_beside_what_h
     assert_eq!(paused, [used_up, Condition::PollingPaused]);
 }
 
+/// Returns the `Lints` status on a head that the lints hold.
+fn held_lints() -> CommitStatus {
+    let verdict = ci_verdict("pending", "Held for the operator: comments");
+    CommitStatus { verdict, target_url: String::new(), created_at_epoch_secs: 900 }
+}
+
 #[test]
 fn a_pull_request_that_lints_hold_waits_for_the_operator_and_not_for_a_resume() {
     // Setup
     let mut scene = Scene::with_pull_request(|pr| {
-        let held = ci_verdict("pending", "Held for the operator: comments");
-        pr.lints = Some(CommitStatus { verdict: held, target_url: String::new(), created_at_epoch_secs: 900 });
+        pr.lints = Some(held_lints());
     });
     scene.project.lints = LintRequirement::Required;
 
@@ -1919,11 +1924,7 @@ fn a_lint_hold_blocks_the_work_in_every_state_of_ci_on_its_head_and_not_on_a_hea
         HeadCi::Failed(CiFailure { has_newer_run: true, ..failure() }),
         HeadCi::Other("cancelled".to_owned()),
     ];
-    let held = CommitStatus {
-        verdict: ci_verdict("pending", "Held for the operator: comments"),
-        target_url: String::new(),
-        created_at_epoch_secs: 900,
-    };
+    let held = held_lints();
     let blocking = |ci: &HeadCi, lints: Option<&CommitStatus>| {
         let mut scene = Scene::with_pull_request(|pr| {
             pr.ci = ci.clone();
@@ -2013,8 +2014,7 @@ fn a_pull_request_that_waits_for_anything_but_an_approval_does_not_wait_for_the_
     let review = HeadReview { release: Some(HoldRelease::Labelled), ..HeadReview::default() };
     judgement_due.project.head_reviews = Observed::Fresh(BTreeMap::from([(50, review)]));
     let mut held_by_lints = Scene::with_pull_request(|pr| {
-        let held = ci_verdict("pending", "Held for the operator: comments");
-        pr.lints = Some(CommitStatus { verdict: held, target_url: String::new(), created_at_epoch_secs: 900 });
+        pr.lints = Some(held_lints());
     });
     held_by_lints.project.lints = LintRequirement::Required;
     let scenes = [

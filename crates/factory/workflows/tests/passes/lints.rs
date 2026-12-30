@@ -232,7 +232,7 @@ fn lint_hold_stays_recorded_as_blocking_while_ci_repeats_on_its_head() -> TestRe
     let (factory, _agent) = open_for_review()?;
     triage_passed(&factory);
     factory.app.forge.post_lints("pending", "Held for the operator: comments", CI_TOKEN, 900);
-    let before = factory.specs.blocking.lock().map_err(|err| err.to_string())?.len();
+    let before = factory.recorded_blocking().len();
 
     // Execute
     for (now, ci) in [(1_060, HeadCi::Passed), (1_120, HeadCi::Unfinished), (1_180, HeadCi::Passed)] {
@@ -241,7 +241,7 @@ fn lint_hold_stays_recorded_as_blocking_while_ci_repeats_on_its_head() -> TestRe
     }
 
     // Assert
-    let recorded = factory.specs.blocking.lock().map_err(|err| err.to_string())?.split_off(before);
+    let recorded = factory.recorded_blocking().split_off(before);
     let hold = [BlockingRequest::LintHold { repo: factory.app.repo.clone(), pull_request: 7 }];
     assert_eq!(recorded, [hold.clone(), hold.clone(), hold]);
     Ok(())
