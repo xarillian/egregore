@@ -150,6 +150,8 @@ pub(crate) struct Answers {
     /// `remove_reaction thr-1 Pin`, `engage thr-1 ThreadOpened`, `work`, `item acme/app#4`, `graph acme/app`,
     /// `merged 14`, or `usage`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
+    /// When each engagement took place, in seconds since the epoch.
+    pub(crate) engaged_at: Vec<u64>,
     pub(crate) held: Vec<FakeHeld>,
     /// Why the fake refuses to hold anything, when set.
     pub(crate) refusal: Option<String>,
@@ -592,6 +594,7 @@ impl dc::feed_viewer::Server for Server {
         for event in params.get()?.get_events()? {
             let thread = text_str(event.get_thread_id()?)?;
             answers.asked.push(format!("engage {thread} {:?}", event.get_kind()?));
+            answers.engaged_at.push(event.get_created_at());
         }
         Ok(())
     }

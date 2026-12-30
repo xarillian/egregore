@@ -9,7 +9,7 @@ const DAEMON_PROBE: &str = r#"
         const at = props()?.at ?? "probe";
         if (props()?.quiet) {
           // Shares nothing: a new shared value redraws every mod.
-          inbox();
+          props().quiet === "work" ? work() : inbox();
           return div();
         }
         setShared(`${at}.daemon`, daemon());
@@ -328,6 +328,31 @@ fn remote_copy_is_not_redrawn(cx: &mut gpui::TestAppContext) {
 
     // The copy in the sidebar, and the one that counts for the Inbox page.
     assert_eq!(renders(&view, cx), settled + 2);
+}
+
+#[test]
+fn a_change_on_the_board_does_not_redraw_a_mod_that_reads_only_the_factory() {
+    with_a_runtime_dir("factory_reader_is_not_redrawn");
+}
+
+#[gpui::test]
+fn factory_reader_is_not_redrawn(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("factory_reader_is_not_redrawn") {
+        return;
+    }
+    // Setup
+    let daemon = daemon_with(&[("thr-1", "Before")]);
+    let (view, cx) = open_probe(cx, probe_block(json!({ "quiet": "work" })));
+    after_reads(cx, &daemon, 2);
+    let settled = renders(&view, cx);
+
+    // Execute
+    daemon.answers().threads[0].title = "After".into();
+    after_reads(cx, &daemon, 2);
+
+    // Assert: only the copy that counts for the Inbox page.
+    assert_eq!(renders(&view, cx), settled + 1);
 }
 
 #[test]
