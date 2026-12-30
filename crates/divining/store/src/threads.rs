@@ -15,6 +15,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row, params, params_from_iter
 
 use crate::questions::{answer_from_verdict, raise_question};
 use crate::reads::mark_read;
+use crate::reminders::{end_reminder_on_change, end_reminders_on_older_versions};
 use crate::specs::{check_postable, settle_from_verdict};
 use crate::tags::{SetBy, insert_tags};
 use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64, write_transaction};
@@ -119,6 +120,7 @@ impl DiviningStore {
 
         for (index, att) in request.attachments.iter().enumerate() {
             insert_attachment(&tx, &thread_id, None, att, index)?;
+            end_reminders_on_older_versions(&tx, author_id, &att.payload)?;
         }
         insert_tags(&tx, &thread_id, &request.tags, SetBy::Author)?;
         insert_tags(&tx, &thread_id, &board_tags(&request.attachments), SetBy::Board)?;
@@ -455,7 +457,8 @@ impl DiviningStore {
         rows.into_iter().map(|(thread, at)| Ok((ThreadId::parse(&thread)?, to_u64(at, "created_at")?))).collect()
     }
 
-    /// Loads [`ThreadSnapshot`] values suitable for passing directly into `egregore_divining_rank::rank`.
+    /// Loads [`ThreadSnapshot`] values suitable for passing directly into `egregore_divining_rank::rank`, each with the
+    /// reminder that stands at `now_epoch_secs`.
     ///
     /// # Errors
     ///
@@ -465,11 +468,12 @@ impl DiviningStore {
         board_id: Option<&BoardId>,
         filter: ThreadFilter,
         recent_since_epoch_secs: u64,
+        now_epoch_secs: u64,
     ) -> Result<Vec<ThreadSnapshot>> {
         let summaries = self.list_threads(board_id, filter)?;
         let pinned = self.thread_ids_with_reaction(ReactionKind::Pin)?;
         let dismissals = self.dismissal_times()?;
-        let snoozed = self.thread_ids_with_reaction(ReactionKind::Snooze)?;
+        let reminders = self.standing_reminders(now_epoch_secs)?;
         let recent_replies = self.recent_reply_counts(recent_since_epoch_secs)?;
         let snapshots = summaries.into_iter().map(|summary| {
             let has_mention = summary.unresolved_attachments > 0
@@ -478,7 +482,7 @@ impl DiviningStore {
             ThreadSnapshot {
                 pinned: FlagState::from(pinned.contains(&summary.id)),
                 dismissed_at: dismissals.get(&summary.id).copied(),
-                snoozed: FlagState::from(snoozed.contains(&summary.id)),
+                reminder: reminders.get(&summary.id).copied(),
                 unresolved_mention: FlagState::from(has_mention),
                 recent_reply_count: recent_replies.get(&summary.id).copied().unwrap_or(0),
                 summary,
@@ -665,6 +669,8 @@ pub(crate) fn insert_reply(conn: &Connection, request: &NewReply) -> Result<(Mes
     .db()?;
     if request.author_role == AuthorRole::Operator {
         mark_read(conn, request.thread_id.as_str(), created_at)?;
+    } else {
+        end_reminder_on_change(conn, &request.thread_id)?;
     }
     conn.execute(
         "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)

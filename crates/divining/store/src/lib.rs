@@ -11,6 +11,7 @@ mod learning;
 mod migrate;
 mod questions;
 mod reads;
+mod reminders;
 mod schema;
 mod search;
 mod specs;
@@ -1102,12 +1103,9 @@ mod tests {
         store
             .add_reaction(&ReactionTarget::Thread(body_mention.summary.id.clone()), "op", ReactionKind::Dismiss, 261)
             .expect("dismiss");
-        store
-            .add_reaction(&ReactionTarget::Thread(title_mention.summary.id.clone()), "op", ReactionKind::Snooze, 262)
-            .expect("snooze");
 
         // Execute
-        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 200).expect("snapshots");
+        let snapshots = store.load_rank_snapshots(None, ThreadFilter::All, 200, 300).expect("snapshots");
         let by_id =
             |id: &egregore_contracts::ids::ThreadId| snapshots.iter().find(|s| &s.summary.id == id).expect("present");
         let s_plain = by_id(&plain.summary.id);
@@ -1119,11 +1117,10 @@ mod tests {
         assert_eq!(s_plain.recent_reply_count, 1);
         assert_eq!(s_plain.pinned, egregore_divining_rank::FlagState::Present);
         assert_eq!(s_plain.dismissed_at, None);
-        assert_eq!(s_plain.snoozed, egregore_divining_rank::FlagState::Absent);
+        assert_eq!(s_plain.reminder, None);
         assert_eq!(s_plain.unresolved_mention, egregore_divining_rank::FlagState::Absent);
         assert_eq!(s_body.dismissed_at, Some(261));
         assert_eq!(s_body.unresolved_mention, egregore_divining_rank::FlagState::Present);
-        assert_eq!(s_title.snoozed, egregore_divining_rank::FlagState::Present);
         assert_eq!(s_title.unresolved_mention, egregore_divining_rank::FlagState::Present);
         assert_eq!(s_att.unresolved_mention, egregore_divining_rank::FlagState::Present);
         assert!(format!("{store:?}").contains("DiviningStore"));

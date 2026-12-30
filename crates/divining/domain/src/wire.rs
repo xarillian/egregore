@@ -47,9 +47,9 @@ capnp_enum!(to_capnp_status, from_capnp_status: ThreadStatus <-> dc::ThreadStatu
 capnp_enum!(to_capnp_urgency, from_capnp_urgency: Urgency <-> dc::Urgency { Normal, Blocking, Urgent });
 capnp_enum!(to_capnp_attachment_kind, from_capnp_attachment_kind: AttachmentKind <-> dc::AttachmentKind { FileRequest, SpecDraft, Poll, Note });
 capnp_enum!(to_capnp_verdict_kind, from_capnp_verdict_kind: VerdictKind <-> dc::VerdictKind { Approve, Refuse, Revise, Choice, Ack });
-capnp_enum!(to_capnp_reaction_kind, from_capnp_reaction_kind: ReactionKind <-> dc::ReactionKind { Upvote, Downvote, Pin, Bookmark, Dismiss, Snooze });
+capnp_enum!(to_capnp_reaction_kind, from_capnp_reaction_kind: ReactionKind <-> dc::ReactionKind { Upvote, Downvote, Pin, Bookmark, Dismiss });
 capnp_enum!(to_capnp_held_state, from_capnp_held_state: HeldState <-> dc::HeldState { Waiting, Applied, NotApplied });
-capnp_enum!(to_capnp_engagement_kind, from_capnp_engagement_kind: EngagementKind <-> dc::EngagementKind { FeedImpression, ScrollSkip, DwellSample, ThreadOpened, ReplySent, ReactionSet, ThreadDismissed, ThreadSnoozed });
+capnp_enum!(to_capnp_engagement_kind, from_capnp_engagement_kind: EngagementKind <-> dc::EngagementKind { FeedImpression, ScrollSkip, DwellSample, ThreadOpened, ReplySent, ReactionSet, ThreadDismissed, ReminderSet });
 
 pub fn write_board(mut b: dc::board::Builder<'_>, board: &Board) {
     if let Ok(id) = BoardId::parse(&board.id) {
@@ -482,7 +482,7 @@ mod properties {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{FileChange, ReactionTarget, RequestedFile, Seq};
+    use crate::{FileChange, ReactionTarget, RemindWhen, RequestedFile, Seq};
 
     /// Writes `$sent` with `$write` into a new message and returns what `$read` reads back.
     macro_rules! over_the_wire {
@@ -771,7 +771,8 @@ mod properties {
     fn held_action() -> impl Strategy<Value = HeldAction> {
         let kinds =
             vec![VerdictKind::Approve, VerdictKind::Refuse, VerdictKind::Revise, VerdictKind::Choice, VerdictKind::Ack];
-        let reactions = vec![ReactionKind::Pin, ReactionKind::Dismiss, ReactionKind::Snooze];
+        let reactions = vec![ReactionKind::Pin, ReactionKind::Dismiss];
+        let whens = vec![RemindWhen::InAnHour, RemindWhen::TomorrowMorning, RemindWhen::WhenSomethingChanges];
         let target =
             prop_oneof![thread_id().prop_map(ReactionTarget::Thread), message_id().prop_map(ReactionTarget::Message),];
         prop_oneof![
@@ -785,6 +786,8 @@ mod properties {
                 .prop_map(|(attachment_id, body, note)| HeldAction::Revision { attachment_id, body, note }),
             (target, prop::sample::select(reactions))
                 .prop_map(|(target, reaction)| HeldAction::Reaction { target, reaction }),
+            (thread_id(), prop::sample::select(whens))
+                .prop_map(|(thread_id, when)| HeldAction::Reminder { thread_id, when }),
         ]
     }
 
@@ -805,8 +808,7 @@ mod properties {
 
     fn engagement() -> impl Strategy<Value = NewEngagementEvent> {
         use EngagementKind::{
-            DwellSample, FeedImpression, ReactionSet, ReplySent, ScrollSkip, ThreadDismissed, ThreadOpened,
-            ThreadSnoozed,
+            DwellSample, FeedImpression, ReactionSet, ReminderSet, ReplySent, ScrollSkip, ThreadDismissed, ThreadOpened,
         };
         let kinds = vec![
             FeedImpression,
@@ -816,7 +818,7 @@ mod properties {
             ReplySent,
             ReactionSet,
             ThreadDismissed,
-            ThreadSnoozed,
+            ReminderSet,
         ];
         (
             prop::sample::select(kinds),
@@ -944,8 +946,8 @@ mod properties {
     #[test]
     fn every_reaction_kind_survives_the_wire() {
         // Setup
-        use ReactionKind::{Bookmark, Dismiss, Downvote, Pin, Snooze, Upvote};
-        let kinds = [Upvote, Downvote, Pin, Bookmark, Dismiss, Snooze];
+        use ReactionKind::{Bookmark, Dismiss, Downvote, Pin, Upvote};
+        let kinds = [Upvote, Downvote, Pin, Bookmark, Dismiss];
 
         // Execute
         let received = kinds.map(|kind| from_capnp_reaction_kind(to_capnp_reaction_kind(kind)));

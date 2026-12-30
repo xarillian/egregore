@@ -7,6 +7,7 @@ use crate::attachment::VerdictKind;
 use crate::ids::{AttachmentId, MessageId, ThreadId};
 use crate::persisted::persisted_enum;
 use crate::reaction::{ReactionKind, ReactionTarget};
+use crate::reminder::RemindWhen;
 
 /// One change the operator asked the board for. It names no author: the daemon writes it as the operator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,10 +34,14 @@ pub enum HeldAction {
         target: ReactionTarget,
         reaction: ReactionKind,
     },
+    Reminder {
+        thread_id: ThreadId,
+        when: RemindWhen,
+    },
 }
 
 impl HeldAction {
-    /// Returns the word for what the action does: `reply`, a verdict, `revise`, or a reaction.
+    /// Returns the word for what the action does: `reply`, a verdict, `revise`, a reaction, or `reminder`.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
@@ -44,6 +49,7 @@ impl HeldAction {
             Self::Verdict { verdict, .. } => verdict.as_str(),
             Self::Revision { .. } => VerdictKind::Revise.as_str(),
             Self::Reaction { reaction, .. } => reaction.as_str(),
+            Self::Reminder { .. } => "reminder",
         }
     }
 
@@ -52,15 +58,16 @@ impl HeldAction {
     pub const fn attachment_id(&self) -> Option<&AttachmentId> {
         match self {
             Self::Verdict { attachment_id, .. } | Self::Revision { attachment_id, .. } => Some(attachment_id),
-            Self::Reply { .. } | Self::Reaction { .. } => None,
+            Self::Reply { .. } | Self::Reaction { .. } | Self::Reminder { .. } => None,
         }
     }
 
-    /// Returns the option a `choice` verdict picked.
+    /// Returns the option a `choice` verdict picked, or when a reminder brings its thread back.
     #[must_use]
     pub fn choice(&self) -> Option<&str> {
         match self {
             Self::Verdict { choice, .. } => choice.as_deref(),
+            Self::Reminder { when, .. } => Some(when.as_str()),
             Self::Reply { .. } | Self::Revision { .. } | Self::Reaction { .. } => None,
         }
     }
@@ -71,7 +78,7 @@ impl HeldAction {
         match self {
             Self::Reply { body, .. } | Self::Revision { body, .. } => body,
             Self::Verdict { note, .. } => note,
-            Self::Reaction { .. } => "",
+            Self::Reaction { .. } | Self::Reminder { .. } => "",
         }
     }
 
@@ -100,7 +107,7 @@ persisted_enum! {
     pub enum HeldState: "held answer state" {
         /// The board does not have it yet.
         Waiting = "waiting",
-        /// A reaction the board already has, which the operator can still undo.
+        /// A reaction or a reminder the board already has, which the operator can still undo.
         Applied = "applied",
         /// The board does not have it, and nothing adds it unless the operator sends it again.
         NotApplied = "not_applied",
@@ -129,9 +136,10 @@ mod tests {
     use crate::attachment::VerdictKind;
     use crate::ids::{AttachmentId, ThreadId};
     use crate::reaction::{ReactionKind, ReactionTarget};
+    use crate::reminder::RemindWhen;
 
     #[test]
-    fn each_kind_of_action_has_a_name_and_only_a_choice_verdict_has_a_choice() {
+    fn each_kind_of_action_has_a_name_and_only_a_choice_verdict_and_a_reminder_have_a_choice() {
         // Setup
         let thread_id = ThreadId::parse("thr-1").expect("thread id");
         let attachment_id = AttachmentId::parse("att-1").expect("attachment id");
@@ -150,7 +158,8 @@ mod tests {
                 body: "# Spec".to_owned(),
                 note: String::new(),
             },
-            HeldAction::Reaction { target: ReactionTarget::Thread(thread_id), reaction: ReactionKind::Pin },
+            HeldAction::Reaction { target: ReactionTarget::Thread(thread_id.clone()), reaction: ReactionKind::Pin },
+            HeldAction::Reminder { thread_id, when: RemindWhen::TomorrowMorning },
         ];
 
         // Execute
@@ -159,7 +168,14 @@ mod tests {
         // Assert
         assert_eq!(
             described,
-            [("reply", None), ("approve", None), ("choice", Some("forks")), ("revise", None), ("pin", None)]
+            [
+                ("reply", None),
+                ("approve", None),
+                ("choice", Some("forks")),
+                ("revise", None),
+                ("pin", None),
+                ("reminder", Some("tomorrow_morning")),
+            ]
         );
     }
 }

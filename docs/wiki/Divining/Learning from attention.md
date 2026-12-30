@@ -31,7 +31,6 @@ A pass reads at most the newest 2,000 events, not counting feed impressions, and
 | Skips in more than 45% of events | `skip_penalty` up |
 | Opens or replies in more than 60% of events | `open_boost` up |
 | Dismisses in more than 25% of events | `dismiss_penalty` up |
-| Snoozes in more than 20% of events | `snooze_penalty` up |
 | Usually answers within 30 minutes | `recency_weight` up and `recency_half_life_secs` down |
 | Usually answers after 4 hours | `recency_half_life_secs` up |
 
@@ -44,7 +43,7 @@ An event scores a board, an author, or an urgency as follows. The operator welco
 | `reaction_set` | `0.75` |
 | `dwell_sample` | A tenth of a point per second, up to `2.0`. It does not count toward an urgency |
 | `scroll_skip` | `-0.5` |
-| `thread_snoozed` | `-0.75` |
+| `reminder_set` | `-0.75` |
 | `thread_dismissed` | `-1.5` |
 
 The ranking follows what the operator does, so learning can lower `urgency_blocking`, although a blocking thread holds up work.

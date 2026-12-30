@@ -32,7 +32,7 @@ enum Taking {
     Stopping,
 }
 
-/// The replies, answers, and reactions the daemon holds so that the operator can undo them. It runs on a `LocalSet`,
+/// The replies, answers, reactions, and reminders the daemon holds so that the operator can undo them. It runs on a `LocalSet`,
 /// and takes none before [`Self::open`].
 #[derive(Clone)]
 pub struct HeldAnswers {

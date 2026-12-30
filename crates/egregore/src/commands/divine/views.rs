@@ -4,8 +4,12 @@ use std::io::{self, Write as _};
 use std::process::ExitCode;
 
 use egregore_contracts::error::{Error, Result};
-use egregore_divining_domain::{Attachment, AttachmentPayload, FileChange, Question, ThreadDetail, ThreadSummary};
+use egregore_divining_domain::{
+    Attachment, AttachmentPayload, FileChange, Question, Reminder, ThreadDetail, ThreadSummary,
+};
 use egregore_divining_rank::RankedThread;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde::Serialize;
 
 use crate::OutputFormat;
@@ -158,6 +162,7 @@ pub(super) fn print_ranked(ranked: &[RankedThread], format: OutputFormat) -> Res
                     thread: SummaryView::from_summary(&r.summary),
                     score: r.score,
                     reasons: r.reasons.clone(),
+                    reminder: r.reminder.map(|Reminder { due_at }| ReminderView { due_at }),
                 })
                 .collect();
             print_json(&views)?;
@@ -168,19 +173,33 @@ pub(super) fn print_ranked(ranked: &[RankedThread], format: OutputFormat) -> Res
                 writeln!(out, "No threads.")?;
             }
             for r in ranked {
+                let reminder =
+                    r.reminder.map(|reminder| describe_reminder(reminder, &TimeZone::system())).transpose()?;
                 writeln!(
                     out,
-                    "{} [{:.1}] [{}|{}] {}",
+                    "{} [{:.1}] [{}|{}] {}{}",
                     r.summary.id,
                     r.score,
                     r.summary.board_id,
                     r.summary.status.as_str(),
-                    r.summary.title
+                    r.summary.title,
+                    reminder.unwrap_or_else(String::new)
                 )?;
             }
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns the words that mark a thread with `reminder`, with the time in `zone`.
+fn describe_reminder(reminder: Reminder, zone: &TimeZone) -> Result<String> {
+    let Some(due_at) = reminder.due_at else {
+        return Ok(" (reminder: when something changes)".to_owned());
+    };
+    let out_of_range = |err: &dyn std::fmt::Display| Error::Validation(format!("reminder time {due_at}: {err}"));
+    let secs = i64::try_from(due_at).map_err(|err| out_of_range(&err))?;
+    let due = zone.to_datetime(Timestamp::from_second(secs).map_err(|err| out_of_range(&err))?);
+    Ok(format!(" (reminder: {})", due.strftime("%Y-%m-%d %H:%M")))
 }
 
 pub(super) fn print_json(value: &impl Serialize) -> Result<()> {
@@ -269,6 +288,14 @@ struct RankedView {
     thread: SummaryView,
     score: f64,
     reasons: Vec<String>,
+    /// The reminder that keeps the thread out of the Inbox.
+    reminder: Option<ReminderView>,
+}
+
+#[derive(Serialize)]
+struct ReminderView {
+    /// When the thread returns (Unix epoch seconds), or `None` when it returns on a change.
+    due_at: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -324,4 +351,25 @@ struct AttachmentView {
     verdict: Option<String>,
     choice: Option<String>,
     note: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_divining_domain::Reminder;
+    use jiff::tz::TimeZone;
+
+    use super::describe_reminder;
+
+    #[test]
+    fn a_reminder_reads_as_its_local_time_or_as_a_change() {
+        // Setup
+        let zone = TimeZone::posix("CST6").expect("zone");
+        let reminders = [Some(1_798_556_400), None].map(|due_at| Reminder { due_at });
+
+        // Execute
+        let described = reminders.map(|reminder| describe_reminder(reminder, &zone).expect("described"));
+
+        // Assert
+        assert_eq!(described, [" (reminder: 2026-12-29 09:00)", " (reminder: when something changes)"]);
+    }
 }
