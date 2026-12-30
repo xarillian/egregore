@@ -1,4 +1,5 @@
 {
+  "api_version": 1,
   "place": "none",
   "focusable": true,
   "page": { "name": "Inbox", "icon": "mods/inbox/inbox.svg", "order": 20, "count": true }

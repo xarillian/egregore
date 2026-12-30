@@ -5,6 +5,7 @@ use egregore_divining_domain::RankWeights;
 use rusqlite::{Connection, params};
 
 use crate::migrate::table_has_column;
+use crate::threads::OPERATOR_MENTIONS;
 use crate::{DbResult, write_transaction};
 
 const SCHEMA_SQL: &str = r"
@@ -68,6 +69,8 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id);
+
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id),
@@ -75,6 +78,8 @@ CREATE TABLE IF NOT EXISTS attachments (
     kind TEXT NOT NULL CHECK(kind IN ('file_request', 'spec_draft', 'poll', 'note')),
     payload_json TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_attachments_thread ON attachments(thread_id);
 
 CREATE TABLE IF NOT EXISTS thread_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -356,6 +361,27 @@ fn replace_snoozes(conn: &Connection) -> Result<()> {
     tx.commit().db()
 }
 
+/// Places the cursor of [`OPERATOR_MENTIONS`] after every event the database holds, so that no agent hears a reply from
+/// before the upgrade. The `divining` version 10 row marks it done.
+fn start_mentions_after_old_replies(conn: &Connection) -> Result<()> {
+    let tx = write_transaction(conn)?;
+    let started = tx
+        .execute(
+            "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 10, 0)",
+            [],
+        )
+        .db()?;
+    if started > 0 {
+        tx.execute(
+            "INSERT OR REPLACE INTO subscription_checkpoints (consumer, last_verdict_seq, updated_at)
+             SELECT ?1, COALESCE(MAX(seq), 0), 0 FROM thread_events",
+            params![OPERATOR_MENTIONS],
+        )
+        .db()?;
+    }
+    tx.commit().db()
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).db()?;
@@ -377,6 +403,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     )
     .db()?;
     replace_snoozes(conn)?;
+    start_mentions_after_old_replies(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0)).db()?;

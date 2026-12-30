@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use egregore_config::machine::{
-    DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
-    ScheduleConfig,
+    DEFAULT_STALL_MINUTES, DaemonConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry, ScheduleConfig,
 };
 pub use egregore_config::roles;
 pub use egregore_config::stage::Stage;
@@ -27,6 +26,7 @@ pub mod failure_streak;
 pub mod implementing_agent;
 pub mod issue_triage;
 pub mod lint_gate;
+pub mod mentions;
 pub mod merge_queue;
 pub mod reconciler;
 pub mod repair_fingerprint;

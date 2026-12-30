@@ -1,4 +1,4 @@
-//! Works out which secrets the polled projects and the enabled features need, and what stops working without each.
+//! Works out which secrets the polled projects need, and what stops working without each.
 
 use std::fmt;
 
@@ -9,13 +9,13 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::secrets::Secret;
 
 use crate::credentials::{github_secrets, linear_secrets, missing_secret};
-use crate::wiring::{LoadedProject, digest_addresses};
+use crate::wiring::LoadedProject;
 
-/// A secret that a polled project or an enabled feature needs.
+/// A secret that a polled project needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SecretNeed {
     pub(crate) secret: Secret,
-    /// The project or feature that needs the secret, as a clause: `acme/widgets is on Forgejo`.
+    /// The project that needs the secret and why, as a clause: `acme/widgets is on Forgejo`.
     pub(crate) reason: String,
     pub(crate) without: Without,
 }
@@ -28,14 +28,13 @@ pub(crate) enum Without {
     GhLoginOrNoSnags,
     NoSnags,
     NoTriage,
-    NoDigest,
 }
 
 impl Without {
     /// Returns whether egregore runs without the secret, and nothing else can stand in for it.
     const fn is_worth_a_warning(self) -> bool {
         match self {
-            Self::NoSnags | Self::NoTriage | Self::NoDigest => true,
+            Self::NoSnags | Self::NoTriage => true,
             Self::NoStart | Self::GhLoginOrNoStart | Self::GhLoginOrNoSnags => false,
         }
     }
@@ -49,29 +48,13 @@ impl fmt::Display for Without {
             Self::GhLoginOrNoSnags => "its agents' snags are not filed unless `gh` is logged in",
             Self::NoSnags => "its agents' snags are not filed",
             Self::NoTriage => "its triage will fail",
-            Self::NoDigest => "no digest is emailed",
         })
     }
 }
 
-/// Returns each secret that `projects` and the features `daemon_cfg` enables need, once per project or feature.
+/// Returns each secret that `projects` need under `daemon_cfg`, once per project.
 pub(crate) fn needed_secrets(daemon_cfg: &DaemonConfig, projects: &[LoadedProject]) -> Vec<SecretNeed> {
-    let mut needs = Vec::new();
-    // A digest goes out only at its hour.
-    if daemon_cfg.digest.enabled
-        && daemon_cfg.digest.hour.is_some()
-        && digest_addresses(Some(daemon_cfg), None, None).0.is_some()
-    {
-        needs.push(SecretNeed {
-            secret: Secret::ResendApiKey,
-            reason: "[digest] has a recipient".to_owned(),
-            without: Without::NoDigest,
-        });
-    }
-    for project in projects {
-        needs.extend(project_needs(daemon_cfg, project));
-    }
-    needs
+    projects.iter().flat_map(|project| project_needs(daemon_cfg, project)).collect()
 }
 
 /// Returns each secret that `project` needs, once.
@@ -177,6 +160,7 @@ mod tests {
     use crate::wiring::LoadedProject;
 
     const SERVITOR: &str = "identity = \"servitor\"\n";
+    const LINEAR_SNAGS: &str = "[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\n";
     const NO_JEV: &str = "\n[classifier]\nbackend = \"harness\"\n";
 
     fn machine(toml: &str) -> DaemonConfig {
@@ -244,7 +228,7 @@ mod tests {
         // Setup
         let forge = "[forge]\nkind = \"gitlab\"\n";
         let tracker = format!("{forge}[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n");
-        let snags = format!("{forge}[tracker]\nkind = \"gitlab\"\n[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\n");
+        let snags = format!("{forge}[tracker]\nkind = \"gitlab\"\n{LINEAR_SNAGS}");
 
         // Execute
         let [tracked, tracked_as_servitor, filed, filed_as_servitor] =
@@ -289,25 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn a_digest_needs_the_resend_key_only_when_enabled_with_a_recipient_and_an_hour() {
-        // Setup
-        let sent = "[digest]\nhour = 7\nto = \"me@example.com\"\n";
-        let unsent = [
-            "[digest]\nto = \"me@example.com\"\n",
-            "[digest]\nhour = 7\n",
-            "[digest]\nenabled = false\nhour = 7\nto = \"me@example.com\"\n",
-        ];
-
-        // Execute
-        let needed = needed_secrets(&machine(sent), &[]);
-        let unneeded = unsent.map(|digest| needed_secrets(&machine(digest), &[]));
-
-        // Assert
-        assert_eq!(needed.iter().map(|need| need.secret).collect::<Vec<_>>(), [Secret::ResendApiKey]);
-        assert!(unneeded.iter().all(Vec::is_empty), "{unneeded:?}");
-    }
-
-    #[test]
     fn a_feature_the_machine_does_not_use_needs_no_secret() {
         // Setup
         let needs = needed_secrets(&machine(""), &[project(NO_JEV)]);
@@ -322,7 +287,7 @@ mod tests {
     #[test]
     fn each_configured_feature_without_its_secret_is_named_in_one_warning() {
         // Setup
-        let needs = needed_secrets(&machine("[digest]\nhour = 7\nto = \"me@example.com\"\n"), &[project("")]);
+        let needs = needed_secrets(&machine(""), &[project(LINEAR_SNAGS)]);
 
         // Execute
         let warnings = unset_optional_secrets(&needs, only(&[]));
@@ -330,7 +295,9 @@ mod tests {
         // Assert
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(
-            warnings[0].starts_with("[digest] has a recipient, but no digest is emailed: RESEND_API_KEY is not set"),
+            warnings[0].starts_with(
+                "acme/widgets files snags in Linear, but its agents' snags are not filed: LINEAR_API_KEY is not set"
+            ),
             "{warnings:?}"
         );
         assert!(
@@ -366,7 +333,7 @@ mod tests {
     #[test]
     fn a_secret_that_cannot_be_read_is_a_warning_too() {
         // Setup
-        let needs = needed_secrets(&machine("[digest]\nhour = 7\nto = \"me@example.com\"\n"), &[]);
+        let needs = needed_secrets(&machine(""), &[project(&format!("{LINEAR_SNAGS}{NO_JEV}"))]);
 
         // Execute
         let warnings = unset_optional_secrets(&needs, |_| Err(Error::Config("the keyring is locked".to_owned())));
@@ -374,7 +341,8 @@ mod tests {
         // Assert
         assert_eq!(
             warnings,
-            ["[digest] has a recipient, but no digest is emailed: Configuration error: the keyring is locked"]
+            ["acme/widgets files snags in Linear, but its agents' snags are not filed: Configuration error: the \
+              keyring is locked"]
         );
     }
 }

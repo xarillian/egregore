@@ -55,10 +55,11 @@ fn a_changed_value_changes_its_line_and_keeps_every_comment() {
 #[test]
 fn a_value_in_a_table_the_file_lacks_adds_the_table() {
     // Execute
-    let changed = with_value(ConfigFile::Machine, "", &[key("digest"), key("hour")], Some(&Value::from(7)));
+    let changed =
+        with_value(ConfigFile::Machine, "", &[key("schedule"), key("daytime_start_hour")], Some(&Value::from(7)));
 
     // Assert
-    assert_eq!(changed.expect("changes"), "[digest]\nhour = 7\n");
+    assert_eq!(changed.expect("changes"), "[schedule]\ndaytime_start_hour = 7\n");
 }
 
 #[test]
@@ -78,13 +79,13 @@ fn a_value_in_an_inline_table_stays_inline() {
     // Execute
     let changed = with_value(
         ConfigFile::Machine,
-        "digest = { enabled = true }\n",
-        &[key("digest"), key("hour")],
+        "schedule = { daytime_end_hour = 20 }\n",
+        &[key("schedule"), key("daytime_start_hour")],
         Some(&Value::from(7)),
     );
 
     // Assert
-    assert_eq!(changed.expect("changes"), "digest = { enabled = true , hour = 7 }\n");
+    assert_eq!(changed.expect("changes"), "schedule = { daytime_end_hour = 20 , daytime_start_hour = 7 }\n");
 }
 
 #[test]

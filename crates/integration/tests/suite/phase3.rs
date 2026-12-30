@@ -10,16 +10,10 @@ use egregore_factory_rules::config::LinearStates;
 use egregore_factory_rules::config::{CiConfig, ProjectConfig, SnagPriorities};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::fingerprint::{Fingerprint, with_marker};
-use egregore_factory_rules::ports::{
-    AgentObservation, AgentStage, IssueId, LedgerStore, OverrideRecord, RepoId, RunWork, SnagInput, SnagKind,
-    StateStore, TriageVerdict, TriageVerdictRecord,
-};
+use egregore_factory_rules::ports::{IssueId, LedgerStore, RepoId, SnagInput, SnagKind};
 use egregore_factory_rules::templates::SNAG;
-use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ProjectHandle, run_pass};
-use egregore_factory_workflows::digest::send_digest;
 use egregore_factory_workflows::snags::{SnagDestination, report_snag};
-use egregore_swarm_runtime::email::ResendEmailAdapter;
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 
 #[test]
@@ -404,82 +398,4 @@ fn snag_filed_on_a_missing_linear_project_creates_no_issue() {
     // Assert
     assert!(err.to_string().contains("Linear project `Tech Debt` was not found"), "{err}");
     assert!(!linear.requests().iter().any(|r| r.body.contains("issueCreate")));
-}
-
-#[test]
-fn digest_renders_tuning_and_snag_sections_sends_via_resend_and_advances_cursor() {
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    ledger
-        .record_run_start(
-            &AgentObservation {
-                repo: RepoId::parse("xarillian/egregore").expect("repo"),
-                work: RunWork::Issue("#5".into()),
-                stage: AgentStage::Implement,
-                agent: "ldthmrgp".into(),
-                terminal: "t1".into(),
-                harness: "claude".into(),
-                model: Some("claude-sonnet".into()),
-                effort: Some("high".into()),
-                worktree: "/tmp/wt".into(),
-                branch: Some("egregore/issue-5".into()),
-                state: "working".into(),
-                status_message: None,
-            },
-            // 2026-12-04T09:00:00Z
-            1_796_374_800,
-        )
-        .expect("run");
-    ledger
-        .record_triage_verdict(&TriageVerdictRecord {
-            repo: RepoId::parse("xarillian/chorus-rust").expect("repo"),
-            verdict: TriageVerdict::Review {
-                number: 290,
-                head_sha: "abc".into(),
-                conclusion: CheckConclusion::ActionRequired,
-                description: "held diff".into(),
-            },
-            reasons: vec!["held diff".into()],
-            classifiers: vec!["diff".into()],
-        })
-        .expect("verdict");
-    ledger
-        .record_override(&OverrideRecord {
-            repo: RepoId::parse("xarillian/chorus-rust").expect("repo"),
-            pr_number: 290,
-            head_sha: "abc".into(),
-            method: "approval".into(),
-            classifiers: vec!["diff".into()],
-        })
-        .expect("override");
-    let _snag = report_snag(
-        &ledger,
-        None,
-        &SnagInput {
-            kind: SnagKind::Improvement,
-            repo: "xarillian/egregore".into(),
-            model: "gemini-4-neon".into(),
-            summary: "Cache xtask build between review runs".into(),
-            hypothesis: None,
-            reporter: None,
-        },
-    )
-    .expect("snag");
-
-    let resend = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/emails") => (200, r#"{"id":"email_123"}"#.to_owned()),
-        _ => (404, "{}".to_owned()),
-    })
-    .expect("resend mock");
-    let sender = ResendEmailAdapter::with_endpoint(format!("{}/emails", resend.base_url), "re_test_key");
-
-    let delivered =
-        send_digest(&ledger, &sender, "xarillian@example.com", "egregore@resend.dev", "2026-12-05T13:00:00Z")
-            .expect("send digest");
-
-    assert!(delivered.text_body.contains("Runs started: 1"));
-    assert!(delivered.text_body.contains("xarillian/chorus-rust / diff: 1 overrides / 1 holds (100.0%)"));
-    assert!(delivered.text_body.contains("Cache xtask build between review runs"));
-    assert!(delivered.html_body.contains("Factory Tuning (Classifier Overrides)"));
-    assert_eq!(ledger.last_digest_cursor().expect("cursor").as_deref(), Some("2026-12-05T13:00:00Z"));
-    assert_eq!(resend.requests().len(), 1);
 }

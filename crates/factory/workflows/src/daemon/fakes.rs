@@ -15,13 +15,12 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BlockingRequest, BoardStore, Checkout, CommitMessage, Cooldown,
     GuardedFiles, HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion, KeepAwake,
-    LaunchOutcome, Letter, LintHold, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion, OpenRequest,
+    LaunchOutcome, Letter, LintHold, Mention, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion, OpenRequest,
     ProjectMirrorState, RepoId, SleepInhibitor, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
     SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
-use crate::digest::DigestDelivery;
 
 /// Locks `value`, failing the test if another thread panicked while holding it.
 pub(crate) fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -67,12 +66,11 @@ impl Fakes {
 }
 
 /// Returns the options of a loop that waits five minutes between passes and checks every 30 seconds.
-pub(crate) fn options<N>(now_epoch_secs: N) -> ControllerOptions<N, fn() -> Option<DigestDelivery>, io::Sink> {
+pub(crate) fn options<N>(now_epoch_secs: N) -> ControllerOptions<N, io::Sink> {
     ControllerOptions {
         interval_override: Some(Duration::from_secs(300)),
         poll_step: Duration::from_secs(30),
         now_epoch_secs,
-        connect_digest: || None,
         stderr: io::sink(),
     }
 }
@@ -289,6 +287,12 @@ impl BoardStore for TestSpecStore {
     }
     fn letters_to(&self, _: &str) -> Result<Vec<Letter>> {
         Ok(Vec::new())
+    }
+    fn mentions(&self) -> Result<Vec<Mention>> {
+        Ok(Vec::new())
+    }
+    fn post_mention_notice(&self, _: &str, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
     }
     fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
         Ok(HoldPost::Posted)

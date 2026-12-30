@@ -12,8 +12,8 @@ use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, IssueId, Letter,
-    OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard, SpecReview, StatusVerdict,
-    StopRequest, TerminalActivity, TerminalInfo,
+    Mention, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecOnBoard, SpecReview,
+    StatusVerdict, StopRequest, TerminalActivity, TerminalInfo,
 };
 
 use super::*;
@@ -97,6 +97,10 @@ pub struct LedgerSnapshot {
     pub stop_requests: Vec<StopRequest>,
     /// News from the board each live agent has not heard, by its board name.
     pub letters: BTreeMap<String, Vec<Letter>>,
+    /// The operator's mentions, each with the names no agent has heard it under.
+    pub mentions: Vec<Mention>,
+    /// Keys of the notices already posted about `mentions`.
+    pub mention_notices: BTreeSet<EffectKey>,
     /// Fingerprint stored for each issue the daemon launched an agent for.
     pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
     /// Fingerprint stored for each pull request that a repair took and no issue's fingerprint covers.
@@ -116,6 +120,16 @@ impl LedgerSnapshot {
     #[must_use]
     pub fn open_request_of(&self, agent: &str) -> Option<&OpenRequest> {
         self.open_requests.iter().find(|request| request.agent == agent)
+    }
+
+    /// Adds `letter` to the news waiting for the agent named `to`. A letter that already waits there gains the addressees
+    /// instead, so the agent reads it once.
+    pub fn address(&mut self, to: String, letter: Letter) {
+        let waiting = self.letters.entry(to).or_default();
+        match waiting.iter_mut().find(|earlier| earlier.id == letter.id) {
+            Some(earlier) => earlier.addressees.extend(letter.addressees),
+            None => waiting.push(letter),
+        }
     }
 }
 
@@ -420,6 +434,12 @@ impl<'a> WorldView<'a> {
         self.ledger.pull_request_fingerprints.get(&(repo.clone(), number))
     }
 
+    /// Returns the number of the pull request in `repo` that `fingerprint` is stored for itself.
+    pub(crate) fn pull_request_of_fingerprint(&self, repo: &RepoId, fingerprint: &Fingerprint) -> Option<u64> {
+        let mut stored = self.ledger.pull_request_fingerprints.iter();
+        stored.find(|((of, _), own)| of == repo && *own == fingerprint).map(|((_, number), _)| *number)
+    }
+
     /// Returns whether an open pull request in `repo` other than `pr` carries `fingerprint` in its body. Unread pull
     /// requests may. One from a fork never counts, or anyone could copy a marker and stop the work on `pr`.
     pub(crate) fn is_marked_elsewhere(&self, repo: &RepoId, pr: &OpenPullRequest, fingerprint: &Fingerprint) -> bool {
@@ -486,14 +506,19 @@ impl<'a> WorldView<'a> {
     }
 
     fn owning_archon(&self, owned: &'a ArchonWorktree) -> ImplementingAgent<'a> {
-        let configured = self.config.archons.iter().find(|archon| archon.name == owned.archon);
-        if !configured.is_some_and(|archon| archon.may_change(&owned.repo.to_string())) {
+        if self.is_barred(owned) {
             ImplementingAgent::BarredArchon(owned)
         } else if self.has_open_mail(owned) {
             ImplementingAgent::Busy
         } else {
             ImplementingAgent::Archon(owned)
         }
+    }
+
+    /// Returns whether the archon of `owned` left the machine config, or may no longer change the project.
+    pub(crate) fn is_barred(&self, owned: &ArchonWorktree) -> bool {
+        let configured = self.config.archons.iter().find(|archon| archon.name == owned.archon);
+        !configured.is_some_and(|archon| archon.may_change(&owned.repo.to_string()))
     }
 
     /// Returns whether the archon that owns the branch of `owned` has mail on its pull request that it has not finished.

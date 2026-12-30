@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use egregore_contracts::{LogRecord, LogTone, StructuredLog};
@@ -544,6 +545,7 @@ fn board_news_names_its_subject_and_who_heard_it() {
         subject: "q-3".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: "Forks.".to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute
@@ -582,7 +584,7 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
     let error = Error::Config("TOML parse error at line 3".to_owned());
     let reloaded = DaemonEvent::MachineConfigReloaded { config };
     let refused = DaemonEvent::MachineConfigRefused { config, error: &error };
-    let warned = DaemonEvent::MachineConfigWarning { warning: "no Resend key" };
+    let warned = DaemonEvent::MachineConfigWarning { warning: "TYPESAFE_API_KEY is not set" };
 
     // Execute
     let sentences = [line(&reloaded), line(&refused), line(&warned)];
@@ -595,7 +597,7 @@ fn a_reloaded_or_refused_machine_config_names_its_file() {
             "Reloaded the machine config from /home/me/.config/egregore/config.toml.",
             "Kept the last valid machine config, because /home/me/.config/egregore/config.toml cannot be applied: \
              Configuration error: TOML parse error at line 3",
-            "The reloaded machine config needs attention: no Resend key"
+            "The reloaded machine config needs attention: TYPESAFE_API_KEY is not set"
         ]
     );
     assert_eq!(looks, [("config", LogTone::Plain), ("config", LogTone::Warning), ("warning", LogTone::Warning)]);
@@ -812,6 +814,7 @@ fn the_log_prints_the_change_the_ledger_committed_under_the_agents_own_name() ->
         subject: "q-3".to_owned(),
         about: "the answer from aeon".to_owned(),
         text: "Forks.".to_owned(),
+        addressees: BTreeSet::new(),
     };
 
     // Execute
