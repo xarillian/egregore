@@ -158,7 +158,7 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults.review.self` | boolean | `true` | Whether an implementing agent reviews its own change before it opens a pull request. |
 | `defaults.review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
 | `defaults.review.thorough_priorities` | list of strings |  | Priorities and labels whose issues get `/code-review xhigh` in Claude Code, in place of the level that `passes.claude` names. Defaults to the project's highest priority. |
-| `defaults.snags` | table |  | Where `egregore snag` files issues met in this repository, and at which priorities. |
+| `defaults.snags` | table |  | Where `egregore snag` files snags about this project, and at which priorities. |
 | `defaults.snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
 | `defaults.snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
 | `defaults.snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |

@@ -110,8 +110,8 @@ impl ScriptedServer {
 
     /// Returns the requests the server saw, or an empty string when nothing called it.
     fn requests(self) -> String {
-        // Connect once more so a server nobody called stops waiting.
-        let _wake: io::Result<TcpStream> = TcpStream::connect(self.base_url.trim_start_matches("http://"));
+        // Connect once more so a server nobody called stops waiting, and hang up so that it does not wait for a request.
+        drop(TcpStream::connect(self.base_url.trim_start_matches("http://")));
         self.handle.join().ok().and_then(Result::ok).unwrap_or_default()
     }
 }
@@ -340,6 +340,7 @@ fn report_of_an_already_filed_snag_stays_quiet_about_the_target() {
         model: "unknown".to_owned(),
         summary: SUMMARY.to_owned(),
         hypothesis: None,
+        reporter: None,
     };
     ledger.upsert_snag(&fingerprint, &input).expect("first report");
     ledger.link_snag_issue(&fingerprint, 17).expect("link issue");
@@ -413,4 +414,140 @@ fn report_in_a_sandbox_follows_the_defaults_the_daemon_handed_over() {
     assert!(output.status.success(), "{output:?}");
     let stdout = stdout(&output);
     assert!(stdout.contains("snags.target = \"ledger\""), "{stdout}");
+}
+
+/// Two projects that one machine config lists. Snags are reported from `current` and are about `named`.
+struct TwoProjects {
+    current: ScratchProject,
+    named: ScratchProject,
+}
+
+impl TwoProjects {
+    fn new(label: &str, current: &str, named: &str) -> io::Result<Self> {
+        let current = ScratchProject::new(&format!("{label}-current"), Some(current))?;
+        let named = ScratchProject::new(&format!("{label}-named"), Some(named))?;
+        named.git(&["remote", "set-url", "origin", "https://github.com/acme/moved.git"])?;
+        let machine = current.path.join(".config/egregore");
+        fs::create_dir_all(&machine)?;
+        let listed = [(SOURCE_REPO, &current), ("acme/tool", &named)]
+            .map(|(name, project)| format!("[projects.\"{name}\"]\npath = {:?}\n", project.path));
+        fs::write(machine.join("config.toml"), listed.concat())?;
+        Ok(Self { current, named })
+    }
+
+    fn report(&self, extra: &[&str]) -> io::Result<Output> {
+        report_from_inside(&self.current, extra)
+    }
+}
+
+/// Runs `egregore snag` in `project` without `--repo-path`.
+fn report_from_inside(project: &ScratchProject, extra: &[&str]) -> io::Result<Output> {
+    isolated::egregore(&project.path)
+        .args(["snag", "--kind", "repair", "--ledger"])
+        .arg(project.ledger())
+        .args(extra)
+        .arg(SUMMARY)
+        .current_dir(&project.path)
+        .env("GITLAB_TOKEN", "token")
+        .output()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn gitlab_manifest(gitlab: &ScriptedServer) -> String {
+    format!("[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n", gitlab.base_url)
+}
+
+const TO_THE_LEDGER: &str = "[snags]\ntarget = \"ledger\"\n";
+
+#[test]
+fn a_snag_about_a_named_project_is_filed_there_with_its_template() {
+    // Setup
+    let gitlab = ScriptedServer::start(&[r#"{"iid": 5}"#]).expect("gitlab");
+    let projects = TwoProjects::new("snag-to-named", TO_THE_LEDGER, &gitlab_manifest(&gitlab)).expect("projects");
+    for (project, text) in [(&projects.current, "current {{summary}}"), (&projects.named, "named {{summary}}")] {
+        let templates = project.path.join(".agents/templates");
+        fs::create_dir_all(&templates).expect("templates");
+        fs::write(templates.join("snag.md"), text).expect("template");
+    }
+
+    // Execute
+    let output = projects.report(&["--project", "Acme/Tool"]).expect("run egregore");
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("filed acme/tool #5"), "{}", stdout(&output));
+    let request = gitlab.requests();
+    assert!(request.starts_with("POST /api/v4/projects/acme%2Ftool/issues "), "{request}");
+    assert!(request.contains(&format!("named {SUMMARY}")), "{request}");
+    let recorded = SqliteLedger::open(&projects.current.ledger()).expect("ledger").list_recent_snags(5).expect("snags");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!((recorded[0].repo.as_str(), recorded[0].reporter.as_deref()), ("acme/tool", None));
+}
+
+#[test]
+fn a_snag_about_a_named_project_that_keeps_its_snags_is_not_filed_on_the_current_ones_tracker() {
+    // Setup
+    let gitlab = ScriptedServer::start(&[r#"{"iid": 5}"#]).expect("gitlab");
+    let projects = TwoProjects::new("snag-kept", &gitlab_manifest(&gitlab), TO_THE_LEDGER).expect("projects");
+
+    // Execute
+    let output = projects.report(&["--project", "acme/tool"]).expect("run egregore");
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("snags.target = \"ledger\" for the checkout of acme/tool"), "{stdout}");
+    assert_eq!(gitlab.requests(), "", "nothing was filed");
+}
+
+#[test]
+fn an_unknown_project_fails_lists_the_known_ones_and_records_nothing() {
+    // Setup
+    let projects = TwoProjects::new("snag-unknown", TO_THE_LEDGER, TO_THE_LEDGER).expect("projects");
+
+    // Execute
+    let outputs = [&["--project", "tool"][..], &["--project", "tool", "--no-issue"]].map(|args| projects.report(args));
+
+    // Assert
+    for output in outputs {
+        let output = output.expect("run egregore");
+        assert!(!output.status.success(), "{output:?}");
+        let said = stderr(&output);
+        assert!(said.contains("unknown project `tool`; known projects: acme/widgets, acme/tool"), "{said}");
+    }
+    assert!(!projects.current.ledger().exists(), "nothing was recorded");
+}
+
+#[test]
+fn a_named_project_without_a_machine_config_fails_and_names_the_file() {
+    // Setup
+    let project = ScratchProject::new("snag-no-config", Some(TO_THE_LEDGER)).expect("project");
+
+    // Execute
+    let output = report_from_inside(&project, &["--project", "acme/tool"]).expect("run egregore");
+
+    // Assert
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stderr(&output).contains(".config/egregore/config.toml"), "{}", stderr(&output));
+    assert!(!project.ledger().exists(), "nothing was recorded");
+}
+
+#[test]
+fn a_named_project_is_refused_beside_another_way_to_name_one() {
+    // Setup
+    let projects = TwoProjects::new("snag-conflict", TO_THE_LEDGER, TO_THE_LEDGER).expect("projects");
+
+    // Execute
+    let outputs = [["--repo", "acme/app"], ["--repo-path", "."]]
+        .map(|other| projects.report(&[&["--project", "acme/tool"][..], &other].concat()));
+
+    // Assert
+    for output in outputs {
+        let output = output.expect("run egregore");
+        assert!(!output.status.success() && stderr(&output).contains("cannot be used with"), "{output:?}");
+    }
+    assert!(!projects.current.ledger().exists(), "nothing was recorded");
 }

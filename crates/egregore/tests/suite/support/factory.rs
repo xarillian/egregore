@@ -24,18 +24,17 @@ pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 pub(crate) const AGENT: &str = "ldthmrgp";
 pub(crate) const BRANCH: &str = "egregore/issue-7";
 
-/// Serves GitLab issue 7, with no notes or links, and accepts every write.
-fn serve_gitlab() -> io::Result<MockHttpServer> {
-    MockHttpServer::with_handler(|request| {
-        let body = match request.method.as_str() {
-            "GET" if request.path.ends_with("/issues/7") => {
-                r##"{"iid":7,"title":"Add a flag","description":"","labels":[],"issue_type":"issue","created_at":"2026-01-01T00:00:00Z"}"##
-            }
-            "GET" => "[]",
-            _ => "{}",
-        };
-        MockResponse::json(200, body)
-    })
+/// Answers as a GitLab with issue 7, which has no notes or links. It accepts every write, and a new issue is number 9.
+pub(crate) fn answer_as_gitlab(request: &RecordedRequest) -> MockResponse {
+    let body = match request.method.as_str() {
+        "POST" if request.path.ends_with("/issues") => r#"{"iid":9}"#,
+        "GET" if request.path.ends_with("/issues/7") => {
+            r##"{"iid":7,"title":"Add a flag","description":"","labels":[],"issue_type":"issue","created_at":"2026-01-01T00:00:00Z"}"##
+        }
+        "GET" => "[]",
+        _ => "{}",
+    };
+    MockResponse::json(200, body)
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
@@ -55,9 +54,18 @@ pub(crate) struct Factory {
 
 impl Factory {
     pub(crate) fn start(label: &str) -> TestResult<Self> {
+        Self::start_with(label, MockHttpServer::with_handler(answer_as_gitlab)?, |_root| String::new())
+    }
+
+    /// Starts the daemon with `gitlab` as the tracker of every checkout, and with the tables that `more_config` returns
+    /// for the root directory added to its config.
+    pub(crate) fn start_with(
+        label: &str,
+        gitlab: MockHttpServer,
+        more_config: impl FnOnce(&Path) -> String,
+    ) -> TestResult<Self> {
         let root = temp_socket_dir(label);
         fs::create_dir_all(root.join("sandbox"))?;
-        let gitlab = serve_gitlab()?;
         for name in ["app", "other"] {
             add_checkout(&root.join(name), name, &gitlab.base_url())?;
         }
@@ -66,7 +74,7 @@ impl Factory {
         write_hc(&root)?;
         fs::write(
             root.join("config.toml"),
-            format!("[aeon]\n\n[projects.\"acme/app\"]\npath = {:?}\n", root.join("app")),
+            format!("[aeon]\n\n[projects.\"acme/app\"]\npath = {:?}\n{}", root.join("app"), more_config(&root)),
         )?;
         fs::write(root.join("sandbox/text.md"), "1. Add `--flag`.\n")?;
         record(&root, EffectKind::Claim)?;
@@ -107,6 +115,10 @@ impl Factory {
         let mut command = outside(&self.root);
         command.args(args).arg("--ledger").arg(self.db()).current_dir(self.root.join("app"));
         Ok(command.output()?)
+    }
+
+    pub(crate) fn gitlab_url(&self) -> String {
+        self.gitlab.base_url()
     }
 
     /// Returns the tracker writes so far.
@@ -177,7 +189,7 @@ fn record(root: &Path, kind: EffectKind) -> TestResult {
 }
 
 /// Returns a command with the daemon's home, tracker token, and fake `hc`.
-fn outside(root: &Path) -> Command {
+pub(crate) fn outside(root: &Path) -> Command {
     let mut command = isolated::egregore(root);
     command
         .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))

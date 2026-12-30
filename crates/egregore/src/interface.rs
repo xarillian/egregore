@@ -60,6 +60,7 @@ use crate::live_machine::Live;
 use crate::needed_secrets::SecretNeed;
 use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::rpc::{call, call_if_live};
+use crate::snag_desk::SnagDesks;
 use crate::usage_viewer::{UsageSources, usage_viewer_client};
 use crate::wiring::{daemon_config_path, now_epoch_secs};
 use crate::work_viewer::{WorkSources, work_viewer_client};
@@ -151,6 +152,8 @@ impl DaemonRpcHost {
             Arc::clone(&swarm.list_terminals),
             Arc::<FaceLog>::clone(log),
         ));
+        let snags =
+            Arc::new(SnagDesks::new(db_path.to_path_buf(), issue_config.clone(), Arc::clone(&swarm.list_terminals)));
         let FactoryReadings { graphs, work, output } = readings;
         let usage = UsageSources { config: issue_config.clone(), state: swarm.state.clone(), output };
         let work = WorkSources {
@@ -163,6 +166,7 @@ impl DaemonRpcHost {
             sockets: sockets.clone(),
             divining,
             desks,
+            snags,
             config: issue_config,
             swarm,
             graphs,
@@ -212,6 +216,7 @@ struct RpcThread {
     sockets: RpcSockets,
     divining: StoreHandle,
     desks: Arc<IssueDesks>,
+    snags: Arc<SnagDesks>,
     config: Live<DaemonConfig>,
     swarm: SwarmHandle,
     graphs: GraphRegistry,
@@ -237,6 +242,7 @@ impl RpcThread {
             let services = AgentServices {
                 store: self.divining.clone(),
                 desks: self.desks,
+                snags: self.snags,
                 config: self.config,
                 state: self.swarm.state.clone(),
             };
