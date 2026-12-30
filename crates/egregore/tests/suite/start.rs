@@ -323,7 +323,7 @@ fn accept_daemon(window: &UnixListener) -> io::Result<UnixStream> {
     let mut daemon = wait_for(|| window.accept().ok()).ok_or(io::ErrorKind::TimedOut)?.0;
     daemon.set_nonblocking(false)?;
     BufReader::new(&daemon).read_line(&mut String::new())?;
-    daemon.write_all(b"{\"ok\":true}\n")?;
+    daemon.write_all(b"{\"ok\":true,\"unlocks\":true}\n")?;
     Ok(daemon)
 }
 

@@ -58,7 +58,7 @@ To onboard a repository:
 4. Verify with `egregore diagnose --repo <owner>/<repo>`.
 5. Add the repository as a `[projects."<owner>/<repo>"]` table with its `path` in `~/.config/egregore/config.toml`.
 
-**Tokens:** Put each secret in `~/.config/egregore/secrets.env` (mode 600) as a value, an `op://` reference, or a `bw://` item, or export it, or store it in the keyring. Set only the ones the machine uses: `GH_TOKEN` for GitHub (else `gh auth token`), `GITLAB_TOKEN` for GitLab, and `LINEAR_API_KEY` for Linear. `identity = "servitor"` in `~/.config/egregore/config.toml` makes agents act as their own GitHub App and Linear app instead. See `docs/wiki/Architecture/Secrets.md`.
+**Tokens:** Add each secret on the window's Config page, under Global > Keys. Or put it in `~/.config/egregore/secrets.env` (mode 600) as a value, an `op://` reference, or a `bw://` item, or export it, or store it in the keyring. Set only the ones the machine uses: `GH_TOKEN` for GitHub (else `gh auth token`), `GITLAB_TOKEN` for GitLab, and `LINEAR_API_KEY` for Linear. `identity = "servitor"` in `~/.config/egregore/config.toml` makes agents act as their own GitHub App and Linear app instead. See `docs/wiki/Architecture/Secrets.md`.
 
 ## Commands
 
