@@ -86,7 +86,9 @@ pub struct StalledRun {
     /// How many stalls in a row on this fingerprint and stage ended in a new agent without the operator's answer,
     /// counting this one.
     pub unanswered_replacements: usize,
-    /// Why the harness could not continue the session, once it refused to.
+    /// How many times the session did not start working in time when the daemon resumed it.
+    pub resume_timeouts: u32,
+    /// Why the daemon gave the session up, once the harness could not continue it.
     pub resume_failure: Option<String>,
     /// The board thread that asks the operator about the stall.
     pub thread: Option<String>,
@@ -282,6 +284,13 @@ pub trait StateStore {
     ///
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn open_stalls(&self) -> Result<Vec<StalledRun>>;
+
+    /// Counts one more time that the session of stalled run `id` did not start working in time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_resume_timeout(&self, id: u64) -> Result<()>;
 
     /// Records why the session of stalled run `id` cannot be resumed.
     ///

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use egregore_factory_rules::daemon::effect::EffectKind;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentSession, AgentWork, BlockingRequest, Checkout, IssueId, LedgerStore as _, StallAnswer, StateStore as _,
+    AgentSession, AgentWork, BlockingRequest, Checkout, IssueId, LedgerStore as _, NotResumedCause, StallAnswer,
+    StateStore as _,
 };
 
 use crate::world::{Factory, TestResult, red};
@@ -68,6 +69,11 @@ impl Stalling {
         self.pass()
     }
 
+    /// Returns the session that each launch was to resume, oldest first.
+    fn sessions(&self) -> Vec<Option<AgentSession>> {
+        self.factory.herdr.launches().into_iter().map(|launch| launch.resume).collect()
+    }
+
     /// Returns the condition of each wait that the ledger holds for #42 or its pull request.
     fn waits(&self) -> TestResult<Vec<String>> {
         Ok(self.factory.ledger.waits(&self.factory.app.repo)?.into_iter().map(|wait| wait.condition).collect())
@@ -112,7 +118,7 @@ fn a_resumed_or_a_replacing_agent_never_counts_as_an_agent_whose_issue_has_no_cl
         // Setup
         let mut stalling = Stalling::new("")?;
         if let Some(reason) = resume_failure {
-            stalling.factory.herdr.refuse_resumes(reason);
+            stalling.factory.herdr.refuse_resumes(NotResumedCause::SessionLost, reason);
         }
         let subject = "acme/app #42";
         let recorded = |stalling: &Stalling, kind| stalling.factory.ledger.applied_effects(kind, subject);
@@ -204,7 +210,7 @@ fn a_restarted_daemon_resumes_a_stopped_agent_once_and_still_asks_at_the_second_
 fn a_session_that_cannot_be_resumed_gets_a_new_agent_on_the_same_branch_without_a_cooldown() -> TestResult {
     // Setup
     let mut stalling = Stalling::new("")?;
-    stalling.factory.herdr.refuse_resumes("the harness did not reach its prompt");
+    stalling.factory.herdr.refuse_resumes(NotResumedCause::SessionLost, "the harness did not reach its prompt");
 
     // Execute
     stalling.stall()?;
@@ -228,10 +234,50 @@ fn a_session_that_cannot_be_resumed_gets_a_new_agent_on_the_same_branch_without_
 }
 
 #[test]
+fn a_session_that_starts_too_slowly_once_goes_on_at_the_next_try() -> TestResult {
+    // Setup
+    let mut stalling = Stalling::new("")?;
+    stalling.factory.herdr.refuse_resumes(NotResumedCause::StartTimeout, "the session did not start working");
+    stalling.stall()?;
+    stalling.pass()?;
+
+    // Execute
+    stalling.factory.herdr.accept_resumes();
+    stalling.pass()?;
+
+    // Assert
+    assert_eq!(stalling.sessions(), [None, Some(session("s1")), Some(session("s1"))]);
+    assert_eq!(stalling.factory.herdr.agent("implement"), Some(stalling.agent.clone()));
+    assert!(stalling.factory.ledger.open_stalls()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_session_that_starts_too_slowly_twice_gets_a_new_agent_even_when_the_daemon_restarts_in_between() -> TestResult {
+    // Setup
+    let mut stalling = Stalling::new("")?;
+    stalling.factory.herdr.refuse_resumes(NotResumedCause::StartTimeout, "the session did not start working");
+
+    // Execute
+    stalling.stall()?;
+    stalling.pass()?;
+    stalling.factory.restart();
+    stalling.pass()?;
+    stalling.pass()?;
+
+    // Assert
+    assert_eq!(stalling.sessions(), [None, Some(session("s1")), Some(session("s1")), None]);
+    let replacing = stalling.factory.herdr.launches().pop().ok_or("no launch")?;
+    let failure = "The session could not be resumed: the session did not start working.";
+    assert!(replacing.prompt.contains(failure), "{}", replacing.prompt);
+    Ok(())
+}
+
+#[test]
 fn new_agents_that_stall_in_a_row_without_a_session_ask_the_operator_at_the_limit() -> TestResult {
     // Setup
     let mut stalling = Stalling::new("")?;
-    stalling.factory.herdr.refuse_resumes("the harness did not reach its prompt");
+    stalling.factory.herdr.refuse_resumes(NotResumedCause::SessionLost, "the harness did not reach its prompt");
     stalling.stall()?;
     stalling.pass()?;
     stalling.pass()?;
@@ -411,7 +457,7 @@ fn a_harness_that_fails_to_resume_one_session_is_not_tried_with_another_until_th
     });
     stalling.factory.runtime.report_session(&second.name, &session("s2"));
     stalling.stall()?;
-    stalling.factory.herdr.refuse_resumes("the session did not start working within 120s");
+    stalling.factory.herdr.refuse_resumes(NotResumedCause::SessionLost, "the harness ended at once");
     let resumes = |stalling: &Stalling| {
         let launches = stalling.factory.herdr.launches();
         launches.into_iter().filter_map(|launch| launch.resume).map(|session| session.session_id).collect::<Vec<_>>()
@@ -453,7 +499,7 @@ fn a_new_agent_for_an_issue_whose_pull_request_is_open_continues_the_pull_reques
     let mut stalling = Stalling::new("")?;
     stalling.factory.app.open_pull_request(7, 42);
     stalling.factory.app.mark_all(&stalling.fingerprint.marker());
-    stalling.factory.herdr.refuse_resumes("the harness did not reach its prompt");
+    stalling.factory.herdr.refuse_resumes(NotResumedCause::SessionLost, "the harness did not reach its prompt");
 
     // Execute
     stalling.stall()?;

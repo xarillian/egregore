@@ -187,8 +187,10 @@ pub struct PassOverlay {
     pub ended_stalls: BTreeMap<u64, StallOutcome>,
     /// Board threads on which this pass asked the operator about a stall, by run.
     pub asked_stalls: BTreeMap<u64, String>,
-    /// Harnesses of the runs whose session this pass could not resume, by run.
-    pub failed_resumes: BTreeMap<u64, String>,
+    /// Harnesses that could not resume a session in this pass.
+    pub harnesses_not_resuming: BTreeSet<String>,
+    /// Runs whose session this pass gave up.
+    pub lost_sessions: BTreeSet<u64>,
 }
 
 /// What holds the work of an agent that the daemon stopped for a stall.
@@ -361,9 +363,14 @@ impl PassOverlay {
         self.asked_stalls.insert(run, thread);
     }
 
-    /// Records that `harness` could not resume the session of `run` in this pass.
-    pub fn fail_resume(&mut self, run: u64, harness: &str) {
-        self.failed_resumes.insert(run, harness.to_owned());
+    /// Records that `harness` could not resume a session in this pass.
+    pub fn fail_resume(&mut self, harness: &str) {
+        self.harnesses_not_resuming.insert(harness.to_owned());
+    }
+
+    /// Records that this pass gave up the session of `run`.
+    pub fn lose_session(&mut self, run: u64) {
+        self.lost_sessions.insert(run);
     }
 
     /// Records comments handed to an agent or skipped in this pass, by key.

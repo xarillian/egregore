@@ -166,7 +166,7 @@ fn upgrading_a_version_8_ledger_adds_the_stalls_and_keeps_its_runs() {
              ALTER TABLE runs DROP COLUMN fingerprint;
              ALTER TABLE runs DROP COLUMN session_id;
              ALTER TABLE runs DROP COLUMN transcript;
-             DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 9;",
+             DELETE FROM schema_migrations WHERE component = 'ledger' AND version >= 9;",
         )
         .expect("version 8");
 
@@ -178,6 +178,26 @@ fn upgrading_a_version_8_ledger_adds_the_stalls_and_keeps_its_runs() {
     assert_eq!(ledger.open_run_terminals().expect("runs"), ["t1"]);
     assert_eq!(ledger.run_session("t1").expect("session"), Some(session("s1")));
     assert_eq!(ledger.open_stalls().expect("stalls"), []);
+}
+
+#[test]
+fn upgrading_a_version_9_ledger_keeps_its_open_stall() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let stopped = stop(&ledger, &agent("t1", Some(session("s1"))), "idle", T0);
+    ledger
+        .conn
+        .execute_batch(
+            "ALTER TABLE stalls DROP COLUMN resume_timeouts;
+             DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 10;",
+        )
+        .expect("version 9");
+
+    // Execute
+    init_schema(&ledger.conn).expect("upgrade");
+
+    // Assert
+    assert_eq!(ledger.open_stalls().expect("stalls"), [stopped]);
 }
 
 fn observation() -> impl Strategy<Value = AgentObservation> {
@@ -219,6 +239,7 @@ proptest! {
         texts in (".*", ".*", ".*"),
         last_message in option::of(".*"),
         head_sha in option::of("[a-f0-9]{40}"),
+        resume_timeouts in 0..3_u32,
         resume_failure in option::of(".*"),
         thread in option::of("thr-[0-9]{1,4}"),
     ) {
@@ -230,6 +251,9 @@ proptest! {
 
         // Execute
         ledger.record_stall("t1", &stall, T0).expect("stall");
+        for _ in 0..resume_timeouts {
+            ledger.record_resume_timeout(1).expect("resume timeout");
+        }
         if let Some(reason) = &resume_failure {
             ledger.record_resume_failure(1, reason).expect("resume failure");
         }
@@ -239,7 +263,16 @@ proptest! {
 
         // Assert
         let session_stalls = vec![SessionStall { at: T0, reason }];
-        let stored = StalledRun { id: 1, run, stall, session_stalls, unanswered_replacements: 1, resume_failure, thread };
+        let stored = StalledRun {
+            id: 1,
+            run,
+            stall,
+            session_stalls,
+            unanswered_replacements: 1,
+            resume_timeouts,
+            resume_failure,
+            thread,
+        };
         prop_assert_eq!(ledger.open_stalls().expect("stalls"), [stored]);
     }
 }

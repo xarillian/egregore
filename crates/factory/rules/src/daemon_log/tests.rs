@@ -780,6 +780,10 @@ impl StateStore for Ledger {
         Ok(Vec::new())
     }
 
+    fn record_resume_timeout(&self, _: u64) -> Result<()> {
+        Ok(())
+    }
+
     fn record_resume_failure(&self, _: u64, _: &str) -> Result<()> {
         Ok(())
     }

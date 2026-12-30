@@ -385,6 +385,7 @@ impl OpenStall {
             },
             session_stalls: vec![stall; stalls],
             unanswered_replacements: 1,
+            resume_timeouts: 0,
             resume_failure: (self.follow_up == FollowUp::NotResumed).then(|| "it never worked".to_owned()),
             thread: self.answer().map(|_| format!("thr-stall-{number}")),
         }

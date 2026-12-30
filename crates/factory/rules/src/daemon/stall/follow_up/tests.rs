@@ -108,6 +108,7 @@ impl Scene {
                 session_stalls: vec![SessionStall { at: 500, reason: stall.reason.clone() }],
                 stall,
                 unanswered_replacements: 1,
+                resume_timeouts: 0,
                 resume_failure: None,
                 thread: None,
             },
@@ -589,12 +590,13 @@ fn what_an_earlier_step_of_the_pass_did_about_a_stall_decides_its_follow_up() {
     // Execute
     let ended = after(|overlay| overlay.end_stall(1, StallOutcome::Withdrawn));
     let asked = after(|overlay| overlay.ask_about_stall(1, "thr-9".to_owned()));
-    let failed = after(|overlay| overlay.fail_resume(1, "claude"));
+    let slow = after(|overlay| overlay.fail_resume("claude"));
+    let lost = after(|overlay| overlay.lose_session(1));
 
     // Assert
     assert_eq!(ended.launch(), None);
     assert_eq!(asked.conditions(), [Condition::StalledWithOperator { thread: "thr-9".to_owned() }]);
-    assert_eq!((asked.follow_up(), failed.follow_up()), (Some("wait"), Some("replace")));
+    assert_eq!([asked, slow, lost].map(|scene| scene.follow_up()), [Some("wait"), Some("resume"), Some("replace")]);
 }
 
 #[test]

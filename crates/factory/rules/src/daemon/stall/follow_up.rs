@@ -80,9 +80,9 @@ fn go_on<'a>(
 ) -> Option<StallFollowUp<'a>> {
     let run = &stalled.run;
     let checkouts = world.active_checkouts(&run.repo)?;
-    let failed = stalled.resume_failure.is_some() || world.overlay.failed_resumes.contains_key(&stalled.id);
+    let lost = stalled.resume_failure.is_some() || world.overlay.lost_sessions.contains(&stalled.id);
     let pool = world.config.role_pool(&Role::of_stage(run.stage));
-    let can_resume = run.session.is_some() && !failed && pool.iter().any(|entry| entry.harness == run.harness);
+    let can_resume = run.session.is_some() && !lost && pool.iter().any(|entry| entry.harness == run.harness);
     let checkout = innermost_checkout(run.worktree.as_ref(), &checkouts)
         .filter(|checkout| checkout.fingerprint == run.fingerprint);
     Some(match checkout {
