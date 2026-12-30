@@ -22,14 +22,14 @@ pub(super) const PI_EXTENSION: &str = include_str!("pi_egregore_hooks.ts");
 pub(super) const PI_EXTENSION_ENTRY: &str = "egregore-hooks.ts";
 
 /// The hooks' name among agy's named hooks.
-const ANTIGRAVITY_HOOK_NAME: &str = "egregore";
+pub const ANTIGRAVITY_HOOK_NAME: &str = "egregore";
 
 /// Claude Code tools that write a file.
 const CLAUDE_EDIT_TOOLS: &str = "Edit|Write|MultiEdit";
 
 /// agy tools that write a file.
 const ANTIGRAVITY_EDIT_TOOLS: &str =
-    "write_to_file|replace_file_content|multi_replace_file_content|create_file|edit_file";
+    "write_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|edit_file";
 
 /// Seconds a harness waits for `start`, `guard`, `secrets`, or `filter`. Claude Code and agy run the call when a hook times
 /// out, so this stays far above a secret scan's twentieth of a second.
@@ -287,7 +287,10 @@ mod tests {
         assert_eq!(hooks["lint"], lint);
         assert_eq!(ours["enabled"], true);
         assert_eq!(ours["SessionStart"][0]["command"], "'/bin/egregore' hook antigravity start");
-        assert_eq!(ours["PreToolUse"][0]["matcher"], super::ANTIGRAVITY_EDIT_TOOLS);
+        assert_eq!(
+            ours["PreToolUse"][0]["matcher"],
+            "write_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|edit_file"
+        );
         assert_eq!(command(&ours["PreToolUse"][0]), "'/bin/egregore' hook antigravity guard");
         assert_eq!(command(&ours["PreToolUse"][1]), "'/bin/egregore' hook antigravity secrets");
         assert_eq!(ours["PostToolUse"][0]["matcher"], "run_command");

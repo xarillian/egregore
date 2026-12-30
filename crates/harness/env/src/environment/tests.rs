@@ -206,11 +206,7 @@ impl Fixture {
 fn environment_dir_of(launch: &LaunchEnvironment, harness: Harness) -> PathBuf {
     let path = match harness {
         Harness::Claude => flag_value(&launch.flags, "--settings").map(|settings| Path::new(settings).parent()),
-        Harness::Antigravity => launch
-            .prefix
-            .iter()
-            .find_map(|word| word.strip_prefix("ANTIGRAVITY_CONFIG_REL_DIR="))
-            .map(|dir| Some(Path::new(dir))),
+        Harness::Antigravity => flag_value(&launch.flags, "--gemini_dir").map(|dir| Some(Path::new(dir))),
         Harness::Pi => flag_value(&launch.flags, "--agent-dir").map(|dir| Some(Path::new(dir))),
     };
     path.flatten().expect("launch names its environment").to_path_buf()
@@ -477,7 +473,7 @@ fn claude_writes_each_mcp_server_in_its_own_shape() {
 }
 
 #[test]
-fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
+fn antigravity_gets_the_baseline_the_role_set_and_egregores_hooks_through_its_gemini_dir() {
     // Setup
     let fixture = Fixture::new();
 
@@ -485,14 +481,11 @@ fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
     let (launch, dir) = fixture.build(&fixture.restricted(), Harness::Antigravity);
 
     // Assert
-    assert_eq!(
-        launch.prefix,
-        [
-            "env".to_owned(),
-            format!("ANTIGRAVITY_CONFIG_REL_DIR={}", dir.display()),
-            "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000".to_owned(),
-        ]
-    );
+    assert_eq!(launch.prefix, ["env", "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000"]);
+    assert_eq!(launch.flags, ["--gemini_dir", dir.to_str().expect("utf8"), "--no-server"]);
+    let hooks = json(&dir.join("config/hooks.json"));
+    let secrets = hooks["egregore"]["PreToolUse"][1]["hooks"][0]["command"].as_str().expect("the secret guard");
+    assert!(secrets.ends_with(" hook antigravity secrets"), "{secrets}");
     assert_eq!(names_in(&dir.join("config/skills")), expected_skills(Role::Spec, &["prompting-models"]));
     let instructions = fs::read_to_string(dir.join("AGENTS.md")).expect("AGENTS.md");
     assert!(instructions.contains("ZEBRAQUILL"), "{instructions}");
@@ -530,6 +523,21 @@ fn antigravity_keeps_the_users_hooks_and_general_settings_but_not_their_plugins(
 
     assert_eq!(json(&dir.join("config/config.json")), serde_json::json!({ "theme": "dark" }));
     assert_eq!(json(&dir.join("config/hooks.json"))["memory"]["Stop"][0]["command"], "memory ingest");
+}
+
+#[test]
+fn an_antigravity_environment_leaves_the_users_own_hooks_file_as_it_was() {
+    // Setup
+    let fixture = Fixture::new();
+    let own = fixture.machine.gemini_dir.join("config/hooks.json");
+    let before = fs::read(&own).expect("the user's hooks");
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.restricted(), Harness::Antigravity);
+
+    // Assert
+    assert_eq!(fs::read(&own).expect("the user's hooks"), before);
+    assert!(!fs::symlink_metadata(dir.join("config/hooks.json")).expect("hooks").file_type().is_symlink());
 }
 
 #[test]
@@ -1097,10 +1105,8 @@ fn antigravity_appends_extra_context_to_agents_md_after_declared_context_files()
     let (launch, dir) = fixture.build_with_context(&fixture.restricted(), Harness::Antigravity, Some("AEON_PROMPT"));
 
     // Assert
-    assert_eq!(launch.flags, ["--add-dir".to_owned(), dir.join("context").display().to_string()]);
-    assert_eq!(names_in(&dir.join("context")), ["AGENTS.md"]);
-    assert_eq!(fs::read_link(dir.join("AGENTS.md")).expect("AGENTS.md symlink"), Path::new("context/AGENTS.md"));
-    let instructions = fs::read_to_string(dir.join("context/AGENTS.md")).expect("context/AGENTS.md");
+    assert_eq!(launch.flags, ["--gemini_dir", dir.to_str().expect("utf8"), "--no-server"]);
+    let instructions = fs::read_to_string(dir.join("AGENTS.md")).expect("AGENTS.md");
     let zebra_at = instructions.find("ZEBRAQUILL").expect("declared context file");
     let heading_at = instructions.find("# From Egregore").expect("extra context heading");
     let prompt_at = instructions.find("AEON_PROMPT").expect("extra context body");
@@ -1135,13 +1141,12 @@ fn blank_extra_context_adds_no_egregore_section() {
 
     // Execute
     let (_, agy_none) = fixture.build_with_context(&environment, Harness::Antigravity, None);
-    let (agy_blank_launch, agy_blank) = fixture.build_with_context(&environment, Harness::Antigravity, Some(" \n\t "));
+    let (_, agy_blank) = fixture.build_with_context(&environment, Harness::Antigravity, Some(" \n\t "));
     let (_, pi_none) = fixture.build_with_context(&environment, Harness::Pi, None);
     let (_, pi_blank) = fixture.build_with_context(&environment, Harness::Pi, Some(" \n\t "));
 
     // Assert
     assert_eq!(agy_none, agy_blank);
-    assert!(agy_blank_launch.flags.is_empty(), "{:?}", agy_blank_launch.flags);
     assert_eq!(pi_none, pi_blank);
     assert!(!fs::read_to_string(agy_blank.join("AGENTS.md")).expect("AGENTS.md").contains("# From Egregore"));
     assert!(!fs::read_to_string(pi_blank.join("context.md")).expect("context.md").contains("# From Egregore"));
@@ -1230,4 +1235,21 @@ fn a_spec_agent_on_pi_starts_without_its_edit_tool() {
     // Assert
     assert_eq!(flag_value(&spec.flags, "--exclude-tools"), Some("edit"));
     assert!(!implementation.flags.iter().any(|word| word == "--exclude-tools"), "{:?}", implementation.flags);
+}
+
+#[test]
+fn a_machine_with_another_state_home_keeps_its_configuration_and_writes_only_there() {
+    // Setup
+    let fixture = Fixture::new();
+    let elsewhere = fixture.root.join("elsewhere");
+
+    // Execute
+    let machine = fixture.machine.clone().with_state_home(&elsewhere);
+    let launch = prepare(&fixture.restricted(), Harness::Antigravity, &machine, None).expect("environment builds");
+
+    // Assert
+    assert!(launch.dir.starts_with(&elsewhere), "{}", launch.dir.display());
+    assert_eq!(launch.dir, environment_dir_of(&launch, Harness::Antigravity));
+    assert_eq!(machine.pi_heading_extension, elsewhere.join("egregore/pi/heading.ts"));
+    assert_eq!(json(&launch.dir.join("config/hooks.json"))["memory"]["Stop"][0]["command"], "memory ingest");
 }
