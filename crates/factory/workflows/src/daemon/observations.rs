@@ -7,12 +7,12 @@ use egregore_contracts::board_name;
 use egregore_factory_rules::daemon::stall::{LabelledAgent, Work};
 use egregore_factory_rules::daemon::work_state::{Condition, Step, WorkState, issue_of_pull_request};
 use egregore_factory_rules::daemon::world::{
-    LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, WorldView, is_busy_status,
+    LedgerSnapshot, MODEL_LABEL, ProjectDiff, ProjectWorld, WorldSnapshot, WorldView, fingerprint_of, is_busy_status,
 };
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AgentObservation, Change, ClosedObservation, FinishedTerminal, HeadCi, IssueId, PullRequestEnding,
+    AgentObservation, AgentSession, Change, ClosedObservation, FinishedTerminal, HeadCi, IssueId, PullRequestEnding,
     PullRequestObservation, RepoId, RunWork, StepObservation, StopProgress, TerminalInfo, WaitObservation,
 };
 
@@ -26,8 +26,9 @@ use super::{DaemonDeps, PassSummary};
 pub(super) fn record_observations(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Result<()> {
     let WorldView { snapshot, diff, ledger, .. } = *view;
     let at = snapshot.now_epoch_secs;
+    let sessions = deps.check(None, "read agent sessions", deps.runtime_state.agent_readings())?.sessions;
     let agents: Vec<AgentObservation> =
-        snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger)).collect();
+        snapshot.terminals.iter().filter_map(|terminal| observed_agent(terminal, ledger, &sessions)).collect();
     let finished = finished_terminals(deps, snapshot)?;
     let changes = deps.check(None, "record agents", deps.ledger.observe_agents(&agents, &finished, at))?;
     log_changes(deps.log, &changes)?;
@@ -177,7 +178,11 @@ fn log_labels(log: &dyn DaemonLog, project: &ProjectDiff) -> Result<()> {
 /// The state of an agent at rest until someone answers what it asked.
 const BLOCKED: &str = "blocked";
 
-fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<AgentObservation> {
+fn observed_agent(
+    terminal: &TerminalInfo,
+    ledger: &LedgerSnapshot,
+    sessions: &BTreeMap<String, AgentSession>,
+) -> Option<AgentObservation> {
     let agent = LabelledAgent::read(terminal)?;
     let waits_on = board_name(terminal)
         .filter(|_| !is_busy_status(&terminal.status_state))
@@ -203,6 +208,8 @@ fn observed_agent(terminal: &TerminalInfo, ledger: &LedgerSnapshot) -> Option<Ag
         branch: None,
         state,
         status_message,
+        fingerprint: fingerprint_of(terminal),
+        session: terminal.name.as_ref().and_then(|name| sessions.get(name)).cloned(),
     })
 }
 

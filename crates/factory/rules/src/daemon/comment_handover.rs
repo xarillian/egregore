@@ -609,6 +609,9 @@ mod tests {
             | Effect::RevertReadyStage { .. }
             | Effect::RecordUsageLimit(_)
             | Effect::HoldMessage(_)
+            | Effect::AskAboutStall { .. }
+            | Effect::EndStall(_)
+            | Effect::SendBackStalled { .. }
             | Effect::StopAgent(_) => None,
         }
     }

@@ -33,8 +33,8 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment,
     HeadCi, IssueId, Letter, Mention, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState,
-    PullRequestBranchState, RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, StatusVerdict, StopRequest,
-    StoredReviewVerdict, TerminalInfo, WorktreeManager,
+    PullRequestBranchState, RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, StallAnswer, StalledRun, StatusVerdict,
+    StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
 };
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
@@ -893,6 +893,7 @@ fn load_ledger_snapshot(
     let issues = IssueLedger::load(deps, snapshot, &specs_on_board)?;
     let cooldowns = CooldownEnds::load(deps, now_epoch_secs)?;
     let MentionLedger { mentions, notices } = MentionLedger::load(deps, snapshot)?;
+    let stalled_runs = deps.check(None, "read open stalls", deps.ledger.open_stalls())?;
     Ok(LedgerSnapshot {
         open_requests: deps.check(None, "read open requests", deps.board.open_requests())?,
         stop_requests: load_stop_requests(deps, &snapshot.terminals)?,
@@ -917,6 +918,8 @@ fn load_ledger_snapshot(
         pending_branch_updates: pull_requests.pending_branch_updates,
         unspecced: issues.spec_stage.unspecced,
         activity: load_activity(deps, snapshot)?,
+        stall_answers: load_stall_answers(deps, &stalled_runs)?,
+        stalled_runs,
         nudges: load_nudges(deps, &snapshot.terminals)?,
         usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
         ended_cooldowns: load_ended_cooldowns(deps, &snapshot.terminals)?,
@@ -930,6 +933,14 @@ fn load_ledger_snapshot(
         handed_over_verdicts: pull_requests.handed_over_verdicts,
         reapproval_heads: pull_requests.reapproval_heads,
     })
+}
+
+/// Reads where the question about each of `stalled_runs` stands, by board thread.
+fn load_stall_answers(deps: &DaemonDeps<'_>, stalled_runs: &[StalledRun]) -> Result<BTreeMap<String, StallAnswer>> {
+    let asked = stalled_runs.iter().filter_map(|stalled| stalled.thread.as_ref());
+    let answer =
+        |thread: &String| Ok((thread.clone(), deps.check(None, "read stall answer", deps.board.stall_answer(thread))?));
+    asked.map(answer).collect()
 }
 
 /// Reads the open stop requests of the agents among `terminals`.

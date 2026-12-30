@@ -18,7 +18,7 @@ use crate::daemon::{CiRepairCandidate, DispatchPlan, FailedCheck, RepairCause};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
     Approval, ArchonWorktree, Checkout, ClosedIssue, ClosedPullRequest, CommitStatus, ForgeComment, HeldMessage,
-    IssueId, Letter, MergeBasis, RepoId, SpecRuling, Stage, StatusVerdict,
+    IssueId, Letter, MergeBasis, OpenPullRequest, RepoId, SpecRuling, Stage, StallQuestion, StalledRun, StatusVerdict,
 };
 use crate::template::fill;
 use crate::triage::review_rules::sent_back_findings;
@@ -240,6 +240,43 @@ pub enum LaunchIntent {
     Comments { batch: CommentBatch, checkout: PathBuf, entry: PoolEntry },
     /// Agent resolving a pull request's conflicts with the default branch.
     ConflictRepair { conflict: ConflictRepair, entry: PoolEntry },
+    /// The session of a stalled agent, continued in the `worktree` where the agent worked, on `branch`.
+    Resume {
+        stalled: Box<StalledRun>,
+        title: String,
+        issue: Option<IssueId>,
+        worktree: PathBuf,
+        branch: String,
+        entry: PoolEntry,
+    },
+    /// New agent at the stage of a stalled one, which continues from the stalled agent's worktree and branch.
+    Replace(Box<Replacement>),
+}
+
+/// New agent that takes over the work of a stalled one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replacement {
+    pub stalled: StalledRun,
+    pub work: ReplacedWork,
+    /// What the operator wrote for the new agent.
+    pub note: Option<String>,
+}
+
+/// The work a [`Replacement`] takes over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplacedWork {
+    Issue {
+        plan: Box<DispatchPlan>,
+        /// The denial of the issue's spec, which a spec agent answers with a new revision.
+        denial: Option<Box<SpecDenial>>,
+    },
+    PullRequest {
+        pr: Box<OpenPullRequest>,
+        issue: Option<IssueId>,
+        /// Existing checkout of the pull request's branch, or `None` when a new worktree must be created.
+        checkout: Option<PathBuf>,
+        entry: Box<PoolEntry>,
+    },
 }
 
 /// What a message to a live agent terminal is about. It carries everything the message text, its key, and its log line
@@ -574,8 +611,21 @@ pub enum Effect {
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
-    /// Stops a stalled agent's terminal and releases its issue, if it has one.
+    /// Stops a stalled agent's terminal and records the stall. Its work stays claimed.
     StopAgent(Box<StallReport>),
+    /// Asks the operator on the board what becomes of a stalled agent's work.
+    AskAboutStall {
+        stalled: Box<StalledRun>,
+        question: Box<StallQuestion>,
+    },
+    /// Ends a stall whose work no longer needs the agent, and withdraws its question.
+    EndStall(Box<StalledRun>),
+    /// Releases the issue of a stalled agent with a report, because the operator sent it back with `note`.
+    SendBackStalled {
+        stalled: Box<StalledRun>,
+        issue_id: IssueId,
+        note: String,
+    },
     /// Cools an agent's harness down until its usage limit resets, and logs the pause.
     RecordUsageLimit(Box<UsageLimitPause>),
 }
@@ -649,6 +699,12 @@ impl Intent {
             key: Some(key),
             effect: Effect::StopAgent(Box::new(report)),
         }
+    }
+
+    /// Constructs an intent that follows the stop of the agent in `stalled`. It carries no key, because the ledger keeps
+    /// how far each stall got.
+    pub(crate) fn follow_stall(stalled: &StalledRun, effect: Effect) -> Self {
+        Self { repo: stalled.run.repo.clone(), key: None, effect }
     }
 
     /// Constructs the intent recording an agent paused at its harness's usage limit, once per pause.

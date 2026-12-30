@@ -260,8 +260,9 @@ interface UsageDesk {
 
 # Takes the sessions that one agent runs, so that the daemon can read when each last got an entry.
 interface TranscriptDesk {
-  # `transcript` is the absolute path of the session's transcript, which may not exist yet.
-  report @0 (harness :Text, sessionId :Text, transcript :Text) -> ();
+  # `transcript` is the absolute path of the session's transcript, which may not exist yet. `rootSessionId` is the session
+  # that started this one as a subagent, or empty when the agent runs it directly.
+  report @0 (harness :Text, sessionId :Text, transcript :Text, rootSessionId :Text) -> ();
 }
 
 # Makes the worktrees of one archon. Its socket names the archon, so no call does.

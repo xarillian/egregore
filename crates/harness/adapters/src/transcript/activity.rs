@@ -1,4 +1,4 @@
-//! Finds when a session last acted, from the end of its transcripts.
+//! Finds when a session last acted and what its agent last wrote, from the end of its transcripts.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -146,17 +146,35 @@ pub(super) fn unless_missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-/// Returns the time of the last entry in the file at `path` that counts. A line that is not JSON is skipped, because the
-/// agent may still be writing it.
+/// Returns the last message that the agent wrote in the session at `transcript`, or `None` when the last 8 MiB hold none.
+/// The messages of Claude Code's subagents are in files of their own, so they never count.
+///
+/// # Errors
+///
+/// Returns an error if `transcript` cannot be read or is not a regular file.
+pub fn last_message(harness: HarnessKind, transcript: &Path) -> io::Result<Option<String>> {
+    last_record(transcript, |record| {
+        let written = events(harness, record).into_iter().rfind(|event| event.kind == "assistant")?;
+        Some(written.content)
+    })
+}
+
+/// Returns the time of the last entry in the file at `path` that counts.
 fn last_entry_at(harness: HarnessKind, path: &Path) -> io::Result<Option<u64>> {
+    last_record(path, |record| acted_at(harness, record))
+}
+
+/// Returns what `read` finds in the last record of the file at `path` that holds it. A line that is not JSON is skipped,
+/// because the agent may still be writing it.
+fn last_record<T>(path: &Path, read: impl Fn(&serde_json::Value) -> Option<T>) -> io::Result<Option<T>> {
     let Some(file) = open(path)? else {
         return Ok(None);
     };
     let mut lines = LinesFromEnd::of(file)?;
     while let Some(line) = lines.previous()? {
-        let entry_at = serde_json::from_slice(&line).ok().and_then(|record| acted_at(harness, &record));
-        if entry_at.is_some() {
-            return Ok(entry_at);
+        let found = serde_json::from_slice(&line).ok().and_then(|record| read(&record));
+        if found.is_some() {
+            return Ok(found);
         }
     }
     Ok(None)
@@ -228,7 +246,7 @@ mod tests {
     use proptest::sample::select;
     use serde_json::{Value, json};
 
-    use super::{BLOCK, NewestEntry, SessionReader, acted_at};
+    use super::{BLOCK, NewestEntry, SessionReader, acted_at, last_message};
     use egregore_contracts::time::rfc3339_utc;
 
     const SESSION: &str = "8ee3ad3c";
@@ -335,6 +353,27 @@ mod tests {
 
             // Assert
             assert_eq!(newest, [Some(200), Some(200), Some(200), Some(100), Some(100)], "{harness:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_message_is_the_newest_text_of_the_agent_itself_even_before_a_later_tool_call() {
+        for harness in HarnessKind::ALL {
+            // Setup
+            let project = Project::new();
+            let transcript = project.0.path.join(TRANSCRIPT);
+            let missing = last_message(harness, &transcript).expect("nothing to read");
+            let later = [Entry::ToolCall, Entry::ToolResult, Entry::UserMessage, Entry::Injected];
+            let later = later.map(|entry| record(harness, entry, 200));
+            project.write(TRANSCRIPT, &later);
+            let none_written = last_message(harness, &transcript).expect("readable");
+            project.write(TRANSCRIPT, &[vec![record(harness, Entry::Message, 100)], later.to_vec()].concat());
+
+            // Execute
+            let written = last_message(harness, &transcript).expect("readable");
+
+            // Assert
+            assert_eq!([missing, none_written, written], [None, None, Some("on it".to_owned())], "{harness:?}");
         }
     }
 

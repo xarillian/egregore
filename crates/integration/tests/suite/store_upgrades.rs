@@ -44,6 +44,10 @@ CREATE TABLE weight_proposals (id TEXT PRIMARY KEY, proposer_id TEXT NOT NULL, w
 
 ALTER TABLE archon_wake_batches DROP COLUMN wake_source;
 
+DROP TABLE stalls;
+ALTER TABLE runs DROP COLUMN fingerprint;
+ALTER TABLE runs DROP COLUMN session_id;
+ALTER TABLE runs DROP COLUMN transcript;
 DELETE FROM schema_migrations WHERE (component = 'ledger' AND version > 3)
     OR (component = 'divining' AND version > 6) OR (component = 'swarm' AND version > 1);
 ";
@@ -93,6 +97,7 @@ fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_verdicts_learned_w
     let handed_over = ledger.handed_over_verdict(&repo, 7, "sha-7").expect("hand-over").expect("kept");
     assert_eq!(handed_over.source, StatusSource::Forge(None));
     assert_eq!(ledger.pull_request_fingerprints(&repo).expect("fingerprints"), []);
+    assert_eq!(ledger.open_stalls().expect("stalls"), []);
     let failed = failed_judgement_key(&repo, 7, "sha-7");
     let kept = AppliedEffect { event: failed.event, applied_at: 100, detail: None };
     assert_eq!(ledger.applied_effects(failed.kind, &failed.subject).expect("effects"), [kept]);
@@ -107,7 +112,7 @@ fn a_database_that_every_store_has_to_upgrade_keeps_its_pause_verdicts_learned_w
         .expect("versions");
     assert_eq!(
         versions,
-        BTreeMap::from([("divining", 11), ("ledger", 7), ("swarm", 3)].map(|(k, v)| (k.to_owned(), v)))
+        BTreeMap::from([("divining", 11), ("ledger", 9), ("swarm", 3)].map(|(k, v)| (k.to_owned(), v)))
     );
     drop(std::fs::remove_dir_all(&dir));
 }

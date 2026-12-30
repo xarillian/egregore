@@ -43,10 +43,10 @@ fn request_to_operator(request: &OpenRequest) -> Option<BlockingRequest> {
     }
 }
 
-/// Returns the request behind `condition` when the issue itself waits on the operator: to start, or for its spec or its
-/// lints.
+/// Returns the request behind `condition` when the issue itself waits on the operator: to start, or for its stalled
+/// agent, its spec, or its lints.
 fn issue_request(repo: &RepoId, issue: &IssueId, state: &WorkState, condition: &Condition) -> Option<BlockingRequest> {
-    if let Condition::StartWithOperator { thread } = condition {
+    if let Condition::StartWithOperator { thread } | Condition::StalledWithOperator { thread } = condition {
         return Some(BlockingRequest::Thread(thread.clone()));
     }
     if matches!(condition, Condition::SpecWithOperator) {

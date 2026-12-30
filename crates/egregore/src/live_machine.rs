@@ -10,7 +10,8 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::decision::choose_decision_model;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, AgentSession, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId,
+    TerminalInfo,
 };
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, OwnedProject};
@@ -206,6 +207,10 @@ impl HarnessLauncher for LiveLauncher {
 
     fn finished_at(&self, address: &str) -> Result<Option<u64>> {
         self.strata.machine.current().herdr.finished_at(address)
+    }
+
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        self.strata.machine.current().herdr.last_message(session)
     }
 
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
@@ -594,6 +599,10 @@ mod tests {
         }
 
         fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+            Ok(None)
+        }
+
+        fn last_message(&self, _: &egregore_factory_rules::ports::AgentSession) -> Result<Option<String>> {
             Ok(None)
         }
 

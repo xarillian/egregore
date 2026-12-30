@@ -563,7 +563,7 @@ fn the_nudge_is_one_line_naming_the_stage_what_the_daemon_saw_and_the_stop() {
     assert!(!message.contains('\n'), "{message}");
     assert!(message.starts_with("Egregore stall watch: you are the spec agent for acme/app#21, and you have been idle 31m with no spec submitted for claim episode 0, last status \"Wrote the spec to /tmp/spec.md\", foreground claude --permission-mode auto word"), "{message}");
     assert!(message.contains("word…. Submit the spec"), "{message}");
-    assert!(message.ends_with("If you are still stalled in 30 minutes, the daemon stops this session."), "{message}");
+    assert!(message.ends_with("If you are still stalled in 30 minutes, the daemon closes this terminal, and then resumes the session or asks the operator."), "{message}");
 }
 
 #[test]
@@ -572,9 +572,8 @@ fn the_report_names_the_stall_its_session_the_nudge_the_branch_and_the_pull_requ
     let intents = scene.intents();
     let report = stop(&intents).expect("one stop");
 
-    let comment = report.issue_comment();
+    let comment = report.report();
 
-    assert!(comment.starts_with("Egregore stopped the implementing agent on this issue"), "{comment}");
     for part in [
         "- **Stage:** implement\n",
         "- **Stall:** working 31m on the same status \"Running tests\" in claude --permission-mode auto\n",
@@ -582,8 +581,7 @@ fn the_report_names_the_stall_its_session_the_nudge_the_branch_and_the_pull_requ
         "- **Foreground command:** `claude --permission-mode auto`\n",
         "- **Nudge:** sent 31m before the stop\n",
         "- **Last commit:** abc1234 on egregore/issue-21\n",
-        "- **Pull request:** none\n",
-        "once the maintainer marks it ready again.",
+        "- **Pull request:** none",
     ] {
         assert!(comment.contains(part), "{part} in {comment}");
     }
@@ -914,7 +912,7 @@ fn a_stop_report_says_how_the_pull_requests_ci_review_triage_and_lints_stand() {
     let intents = scene().nudged(&event, 31).intents();
 
     // Assert
-    let comment = stop(&intents).expect("one stop").issue_comment();
+    let comment = stop(&intents).expect("one stop").report();
     let state =
         format!("#47, CI {}, review triage not posted, Lints failure: Lints failed: comments", failed_ci().describe());
     assert!(comment.contains(&state), "{comment}");
@@ -953,7 +951,7 @@ fn memory_pressure_after_the_nudge_delays_the_stop_by_the_time_it_lasted() {
 
     // Assert
     assert!(early.is_empty(), "{early:?}");
-    let comment = stop(&due).expect("one stop").issue_comment();
+    let comment = stop(&due).expect("one stop").report();
     let stall = "- **Stall:** working 1h0m with no status message in bwrap, not counting 10m of memory pressure\n";
     assert!(comment.contains(stall), "{comment}");
     assert!(comment.contains("- **Nudge:** sent 40m before the stop\n"), "{comment}");

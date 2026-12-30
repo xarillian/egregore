@@ -14,6 +14,7 @@ mod review_judgement;
 mod spec_handover;
 mod stacked_prs;
 mod stage_guard;
+mod stalled_runs;
 mod triage_dispatch;
 mod verdict_handover;
 mod worktree_cleanup;
@@ -39,6 +40,7 @@ pub use spec_handover::SpecHandover;
 pub(crate) use spec_handover::{DenialRoute, aeon_to_ask, denial, denial_route, handover_fingerprint, review_hold};
 pub use stacked_prs::StackedPullRequests;
 pub use stage_guard::StageGuard;
+pub use stalled_runs::StalledRuns;
 pub use triage_dispatch::TriageDispatch;
 pub(crate) use triage_dispatch::is_triage_due;
 pub(crate) use verdict_handover::unheard_verdict;
@@ -63,12 +65,14 @@ pub trait Reconciler {
 }
 
 /// Default daemon reconcilers in execution order, which is also the order free harness slots go in: agents that were
-/// asked to stop come first, then verdict handover, then board mail, then stall nudges to resting agents, then agents
+/// asked to stop come first, then verdict handover, then board mail, then stall nudges to resting agents, then the sessions
+/// and new agents that follow a stall, then agents
 /// with work on an open pull request (stacked pull request messages, branch-update notices, CI repair, conflict
 /// handover, comment handover), then spec handovers, then new issues in queue order. Release and cleanup run first to
 /// free labels and slots, and the stall watch stops stalled agents as well as nudging resting ones. The merge queue's
 /// merges and branch updates, the review judgements, the mention notices, and the lint holds put on the board take no
-/// slot. Review
+/// slot. Stalled runs come right after the stall watch, and before every reconciler that starts an agent, so that an ended
+/// stall frees its work in the same pass. Review
 /// judgement comes before the merge queue, which merges by the verdict on the next pass. Conflict handover follows CI
 /// repair, so an agent whose pull request is both red and conflicting hears of CI first and of the conflict on a later
 /// pass. Comment handover holds back comments on an issue whose spec awaits handover, so they reach the implementing
@@ -77,7 +81,7 @@ pub trait Reconciler {
 /// issues dispatch would launch, so dispatch claims those that pass in the same pass. Issue questions run before issue
 /// triage, so an issue whose text changed while it waited for the operator is triaged again in the same pass. Missing
 /// claims are apart from dispatch, so neither a claim the tracker refuses nor a launch that fails holds back the other.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 22] = [
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 23] = [
     &ClaimRelease,
     &WorktreeCleanup,
     &ResumeStopped,
@@ -85,6 +89,7 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 22] = [
     &BoardMailDelivery,
     &MentionNotices,
     &StallWatch,
+    &StalledRuns,
     &StackedPullRequests,
     &IssueReturn,
     &ReviewJudgement,

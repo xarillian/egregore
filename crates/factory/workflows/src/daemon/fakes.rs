@@ -13,11 +13,11 @@ use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentReadings, BlockingRequest, BoardStore, Checkout, CommitMessage,
-    Cooldown, GuardedFiles, HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion, KeepAwake,
-    LaunchOutcome, Letter, LintHold, Mention, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion, OpenRequest,
-    ProjectMirrorState, RepoId, SleepInhibitor, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
-    SwarmRuntimeState, TerminalInfo, WorktreeManager,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentReadings, AgentSession, BlockingRequest, BoardStore, Checkout,
+    CommitMessage, Cooldown, GuardedFiles, HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion,
+    KeepAwake, LaunchOutcome, Letter, LintHold, Mention, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion,
+    OpenRequest, ProjectMirrorState, RepoId, SleepInhibitor, SpecOnBoard, SpecReview, SpecRuling, SpecStore,
+    StallAnswer, StallQuestion, StoredSpec, SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -228,6 +228,10 @@ impl HarnessLauncher for CountingLauncher {
     fn finished_at(&self, _: &str) -> Result<Option<u64>> {
         Ok(None)
     }
+    fn last_message(&self, _: &AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         Ok(Vec::new())
     }
@@ -322,7 +326,13 @@ impl BoardStore for TestSpecStore {
     fn issue_answer(&self, _: &str) -> Result<IssueAnswer> {
         Ok(IssueAnswer::Withdrawn)
     }
-    fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+    fn ask_about_stall(&self, _: &StallQuestion, _: u64) -> Result<String> {
+        Ok("thr-2".to_owned())
+    }
+    fn stall_answer(&self, _: &str) -> Result<StallAnswer> {
+        Ok(StallAnswer::Unanswered)
+    }
+    fn withdraw_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
     fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>> {

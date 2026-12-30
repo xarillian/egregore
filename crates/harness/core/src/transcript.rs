@@ -8,6 +8,8 @@ use crate::HarnessKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookSession {
     pub session_id: String,
+    /// The session that started this one as a subagent, or `session_id` itself when none did.
+    pub root_session_id: String,
     pub transcript: PathBuf,
     pub cwd: PathBuf,
 }

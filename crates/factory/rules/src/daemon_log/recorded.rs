@@ -13,8 +13,8 @@ use crate::daemon::world::LabelSubject;
 use crate::environment::missing_table_notice;
 use crate::error::Result;
 use crate::ports::{
-    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StateStore,
-    UsageLimitObservation,
+    ChangeEntry, CommentTarget, IssueTransition, LabelChangeKind, MergeBasis, RefusalCause, RepoId, StallOutcome,
+    StateStore, UsageLimitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
@@ -356,6 +356,21 @@ impl DaemonEvent<'_> {
                 let observation = &report.observation;
                 let why = report.stall.describe(observation);
                 agent_change(&observation.agent, agent_in, "watch", "stopped", why)
+            }
+            Self::SessionNotResumed { agent, reason } => {
+                agent_change(agent, agent_in, "stall", "session not resumed", one_line(reason))
+            }
+            Self::StallAsked { agent, thread } => {
+                agent_change(agent, agent_in, "stall", "asked the operator", format!("on {thread}"))
+            }
+            Self::StallEnded { agent, outcome } => {
+                let (event, why) = match outcome {
+                    StallOutcome::Resumed => ("resumed", "the session goes on in a new terminal"),
+                    StallOutcome::Replaced => ("replaced", "a new agent took the work over"),
+                    StallOutcome::SentBack => ("sent back", "the operator sent the issue back"),
+                    StallOutcome::Withdrawn => ("ended", "the work no longer needs the agent"),
+                };
+                agent_change(agent, agent_in, "stall", event, why.to_owned())
             }
             Self::AgentAskedToStop { agent } => agent_change(
                 agent,

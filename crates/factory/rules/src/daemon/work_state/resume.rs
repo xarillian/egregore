@@ -85,6 +85,9 @@ impl ResumeWork {
             | Effect::MailLetter { .. }
             | Effect::HoldMessage(_)
             | Effect::StopAgent(_)
+            | Effect::AskAboutStall { .. }
+            | Effect::EndStall(_)
+            | Effect::SendBackStalled { .. }
             | Effect::RecordUsageLimit(_) => {}
         }
     }

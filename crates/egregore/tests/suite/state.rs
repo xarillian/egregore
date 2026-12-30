@@ -171,6 +171,8 @@ fn agent(repo: &RepoId, issue: u64, stage: AgentStage, sigil: &str) -> AgentObse
         branch: None,
         state: "working".to_owned(),
         status_message: None,
+        fingerprint: None,
+        session: None,
     }
 }
 

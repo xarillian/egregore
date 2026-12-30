@@ -16,11 +16,11 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKin
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentObservation, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ClassifierBackend, ClassifierOverrideStat,
-    ClosedObservation, DaemonPollingState, FinishedTerminal, IssueId, LedgerStore, OverrideRecord,
-    PullRequestObservation, PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SnagInput, SnagRecord, StackedBase,
-    StateStore, StatusVerdict, StepObservation, StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord,
-    UsageLimitObservation, WaitObservation,
+    AgentObservation, AgentSession, ArchonWorktree, BranchUpdate, Change, ChangeEntry, ClassifierBackend,
+    ClassifierOverrideStat, ClosedObservation, DaemonPollingState, FinishedTerminal, IssueId, LedgerStore,
+    OverrideRecord, PullRequestObservation, PullRequestOrigin, RepoId, Resolution, ReviewVerdicts, SnagInput,
+    SnagRecord, StackedBase, StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation,
+    StopRequest, TerminalInfo, TriageVerdict, TriageVerdictRecord, UsageLimitObservation, WaitObservation,
 };
 use egregore_factory_rules::triage::review_rules::CheckConclusion;
 use egregore_factory_workflows::triage::review::{
@@ -1060,6 +1060,24 @@ fn unused_ledger_method() -> Error {
 }
 
 impl StateStore for VerdictLedger {
+    fn run_session(&self, _: &str) -> Result<Option<AgentSession>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn open_stalls(&self) -> Result<Vec<StalledRun>, Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_resume_failure(&self, _: u64, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn record_stall_question(&self, _: u64, _: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+    fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
     fn observe_agents(&self, _: &[AgentObservation], _: &[FinishedTerminal], _: u64) -> Result<Vec<Change>, Error> {
         Err(unused_ledger_method())
     }

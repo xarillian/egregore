@@ -1,5 +1,6 @@
 //! Stall watch: judges each daemon-launched agent by its stage and what its session shows, nudges a stalled agent
-//! once per stall, and stops it when it is still stalled a stall window after the nudge.
+//! once per stall, and stops it when it is still stalled a stall window after the nudge. `StalledRuns` then resumes the
+//! session, starts a new agent, or asks the operator.
 
 use std::fmt;
 
@@ -11,15 +12,20 @@ use crate::daemon::slots::Slots;
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, PULL_REQUEST_LABEL, REPO_LABEL, STAGE_LABEL, WorldView, is_busy_status,
 };
-use crate::ports::{AgentStage, HeadCi, IssueId, OpenPullRequest, PressureSpan, RepoId, TerminalInfo};
+use crate::ports::{
+    AgentObservation, AgentStage, HeadCi, IssueId, OpenPullRequest, PressureSpan, RepoId, RunWork, TerminalInfo,
+};
 
+mod follow_up;
 #[cfg(test)]
 mod tests;
 mod text;
 mod usage_limit;
 
 pub use egregore_contracts::advance_activity;
-pub use text::{format_duration, pull_request_state, shorten};
+pub(crate) use follow_up::{StallFollowUp, StalledWork, follow_up};
+pub(crate) use text::stall_question;
+pub use text::{earlier_agent_report, format_duration, pull_request_state, resume_message, send_back_comment, shorten};
 pub use usage_limit::{EndedCooldown, RecordedPause, UsageLimitPause};
 pub(crate) use usage_limit::{pause_event, running_limit};
 
@@ -290,6 +296,21 @@ impl LabelledAgent {
             stage,
             work,
         })
+    }
+
+    /// Returns the agent of `run`.
+    #[must_use]
+    pub fn of_run(run: &AgentObservation) -> Self {
+        Self {
+            terminal: run.terminal.clone(),
+            repo: run.repo.clone(),
+            harness: run.harness.clone(),
+            stage: run.stage,
+            work: match &run.work {
+                RunWork::Issue(issue) => Work::Issue(issue.clone()),
+                RunWork::PullRequest(number) => Work::PullRequest(*number),
+            },
+        }
     }
 
     /// Returns the ledger subject of this agent's nudges, stops, and usage-limit pauses.

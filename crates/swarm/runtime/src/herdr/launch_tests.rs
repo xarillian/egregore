@@ -9,8 +9,8 @@ use egregore_config::environment::AgentEnvironment;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::fingerprint::Fingerprint;
 use egregore_contracts::{
-    AeonLaunchSpec, AgentLaunchSpec, ContextLimit, HarnessCommandBuilder, HarnessLauncher as _, LaunchOutcome,
-    RefusalCause, RepoId, TabNaming, UsageLimit, WorkRef,
+    AeonLaunchSpec, AgentLaunchSpec, AgentSession, ContextLimit, HarnessCommandBuilder, HarnessLauncher as _,
+    LaunchOutcome, RefusalCause, RepoId, TabNaming, UsageLimit, WorkRef,
 };
 use egregore_test_support::write_executable;
 
@@ -40,13 +40,17 @@ impl HarnessCommandBuilder for Builder {
     fn usage_limit_on_screen(&self, _: &str, _: u64) -> Option<UsageLimit> {
         None
     }
+
+    fn last_message(&self, _: &AgentSession) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// Launches an agent when `hc run` runs the shell commands `run` and `hc get` prints `terminal`. The files of the
 /// launch go in a directory named after `test`.
 fn launch(test: &str, run: &str, terminal: &str) -> Result<LaunchOutcome> {
     let dir = launch_dir(test);
-    let outcome = launch_in(&dir, run, terminal, None);
+    let outcome = launch_in(&dir, run, terminal, |_| {});
     std::fs::remove_dir_all(&dir)?;
     outcome
 }
@@ -55,19 +59,29 @@ fn launch_dir(test: &str) -> PathBuf {
     std::env::temp_dir().join(format!("eg-herdr-launch-{test}-{}", std::process::id()))
 }
 
-/// Launches an agent as [`launch`] does, with its files in `dir` and the shared target directory `shared_target_dir`.
-fn launch_in(dir: &Path, run: &str, terminal: &str, shared_target_dir: Option<PathBuf>) -> Result<LaunchOutcome> {
+/// Launches an agent as [`launch`] does, with its files in `dir` and `change` applied to its launch spec. The file
+/// `closed` in `dir` gets the arguments of each `hc kill` and `hc rm`.
+fn launch_in(
+    dir: &Path,
+    run: &str,
+    terminal: &str,
+    change: impl FnOnce(&mut AgentLaunchSpec),
+) -> Result<LaunchOutcome> {
     let hc = dir.join("hc");
     write_executable(
         &hc,
-        &format!("#!/bin/sh\ncase \"$1\" in\n    run) {run} ;;\n    get) echo '{terminal}' ;;\nesac\n"),
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n    run) {run} ;;\n    get) echo '{terminal}' ;;\n    \
+             kill|rm) echo \"$@\" >> '{}' ;;\nesac\n",
+            dir.join("closed").display()
+        ),
     )?;
     let mut adapter =
         HerdrAdapter::with_bin(hc.to_string_lossy(), Duration::from_millis(100), Duration::from_millis(10))
             .with_command_builder(Arc::new(Builder));
     // A test run inside Herdr would otherwise join the space of its own terminal.
     adapter.own_terminal = None;
-    let spec = AgentLaunchSpec {
+    let mut spec = AgentLaunchSpec {
         name: "fxbg".to_owned(),
         title: "#9: Work".to_owned(),
         heading: "(#9) Work".to_owned(),
@@ -80,18 +94,20 @@ fn launch_in(dir: &Path, run: &str, terminal: &str, shared_target_dir: Option<Pa
         worktree: dir.to_owned(),
         branch: "egregore/issue-9".to_owned(),
         prompt: "go".to_owned(),
-        shared_target_dir,
+        shared_target_dir: None,
         environment: AgentEnvironment::aeon_outside_projects(&BTreeMap::new()).to_environment_bundle(),
         fingerprint: Fingerprint::parse("tst-abc123").ok_or_else(|| Error::Config("fingerprint".to_owned()))?,
         issue: Some("#9".to_owned()),
+        resume: None,
     };
+    change(&mut spec);
     adapter.launch(&spec)
 }
 
 fn refusal_cause(outcome: &Result<LaunchOutcome>) -> Option<RefusalCause> {
     match outcome {
         Ok(LaunchOutcome::RateLimited { cause, .. }) => Some(*cause),
-        Ok(LaunchOutcome::Launched { .. }) | Err(_) => None,
+        Ok(LaunchOutcome::Launched { .. } | LaunchOutcome::NotResumed { .. }) | Err(_) => None,
     }
 }
 
@@ -122,7 +138,9 @@ fn an_agents_own_process_gets_its_issue_and_the_shared_target_directory_that_hc_
         format!(r#"while [ "$1" != -- ]; do shift; done; shift; env -i PATH="{}:$PATH" "$@""#, dir.display());
 
     // Execute
-    let outcome = launch_in(&dir, &bare_terminal, r#"{"address":"t9","status":"working"}"#, Some("/shared dir".into()));
+    let outcome = launch_in(&dir, &bare_terminal, r#"{"address":"t9","status":"working"}"#, |spec| {
+        spec.shared_target_dir = Some("/shared dir".into());
+    });
 
     // Assert
     let seen = std::fs::read_to_string(seen);
@@ -156,4 +174,63 @@ fn a_launch_waits_out_its_start_timeout_unless_the_terminal_both_errs_and_names_
 
     // Assert
     assert_eq!(outcomes.map(|outcome| refusal_cause(&outcome)), [Some(RefusalCause::StartTimeout); 2]);
+}
+
+/// Launches an agent that continues the session in `transcript`, and returns the outcome and what `hc` closed.
+fn resume(test: &str, transcript: Option<&str>, run: &str, terminal: &str) -> Result<(LaunchOutcome, String)> {
+    let dir = launch_dir(test);
+    std::fs::create_dir_all(&dir)?;
+    let session = AgentSession {
+        harness: "claude".to_owned(),
+        session_id: "8ee3ad3c".to_owned(),
+        transcript: dir.join("8ee3ad3c.jsonl"),
+    };
+    if let Some(transcript) = transcript {
+        std::fs::write(&session.transcript, transcript)?;
+    }
+    std::fs::write(dir.join("closed"), "")?;
+    let outcome = launch_in(&dir, run, terminal, |spec| spec.resume = Some(session));
+    let closed = std::fs::read_to_string(dir.join("closed"))?;
+    std::fs::remove_dir_all(&dir)?;
+    Ok((outcome?, closed))
+}
+
+#[test]
+fn a_session_without_a_transcript_or_that_ends_at_once_or_never_works_is_not_resumed_and_leaves_no_terminal()
+-> Result<()> {
+    // Setup
+    let ended = r#"{"address":"t9","status":"done","finished_ms":1700000000000}"#;
+    let resting = r#"{"address":"t9","status":"idle"}"#;
+    let removed = "kill fxbg\nrm fxbg\n";
+
+    // Execute
+    let outcomes = [
+        resume("no-transcript", None, "echo started >&2; exit 1", "{}")?,
+        resume("ended", Some("{}"), ":", ended)?,
+        resume("resting", Some("{}"), ":", resting)?,
+    ];
+
+    // Assert
+    let [(no_transcript, untouched), (ended, ended_closed), (resting, resting_closed)] = outcomes;
+    for (outcome, why) in
+        [(no_transcript, "no transcript"), (ended, "ended at once"), (resting, "did not start working")]
+    {
+        assert!(matches!(&outcome, LaunchOutcome::NotResumed { reason } if reason.contains(why)), "{why}: {outcome:?}");
+    }
+    assert_eq!([untouched.as_str(), &ended_closed, &resting_closed], ["", removed, removed]);
+    Ok(())
+}
+
+#[test]
+fn a_resume_that_meets_a_usage_limit_is_rate_limited_and_leaves_no_terminal() -> Result<()> {
+    // Setup
+    let at_limit = r#"{"address":"t9","status":{"state":"error","msg":"usage limit reached"}}"#;
+
+    // Execute
+    let (outcome, closed) = resume("resume-limit", Some("{}"), ":", at_limit)?;
+
+    // Assert
+    assert_eq!(refusal_cause(&Ok(outcome)), Some(RefusalCause::UsageLimit));
+    assert_eq!(closed, "kill fxbg\nrm fxbg\n");
+    Ok(())
 }
