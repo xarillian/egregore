@@ -2,7 +2,7 @@
 //
 // A row is as `settings.js` describes it. With `archon` its key is one of that archon's own settings, and with `slot` its
 // `field` is one of an entry of `role_slots`. The rows that the prototype does not have come after its own.
-import { CONTEXT_LIMIT, EFFORT, HARNESSES, ROLE, ROLE_MORE, contextLimit, s } from "./settings.js";
+import { CONTEXT_LIMIT, EFFORT, HARNESSES, ROLE, ROLE_MORE, contextLimit, s, slotCells } from "./settings.js";
 
 export const PARTS = [["instructions", "Instructions"], ["harness", "Harness"], ["triggers", "Triggers"], ["limits", "Limits"], ["access", "Access"]];
 export const partsOf = archon => archon.isAeon ? PARTS.slice(0, 3) : PARTS;
@@ -15,7 +15,7 @@ const NOTIFY = ["notify", "herdr"];
 const SLOTS = { daytime_slots: 1, nighttime_slots: 1 };
 
 const of = archon => (name, key, type, def, more) => ({ ...s(name, key, type, def, more), archon });
-const projects = v => v.places().filter(({ project }) => project !== null).map(({ project }) => [project, v.shortName(project)]);
+export const projects = v => v.places().filter(({ project }) => project !== null).map(({ project }) => [project, v.shortName(project)]);
 const valueOf = (v, archon, key) => v.readArchon(archon, key.split(".")).value;
 // An empty list is the default, so it takes the key out of the file.
 const orUnset = put => items => put(items?.length ? items : null);
@@ -29,11 +29,7 @@ const INSTRUCTIONS = (v, { full_name: role }) => [
 // Harness ---------------------------------------------------------------------
 
 const entryRow = (slot, name, field, type, def, more) => ({ ...s(name, ["role_slots", slot.index, field], type, def, more), slot, field });
-const modelRow = (v, harness) => ({ from: harness, falls: v.value(null, ["harnesses", harness, "default_model"]) });
-const fallbackFields = v => slot => [
-  entryRow(slot, "Harness", "harness", "menu", null, { of: HARNESSES }),
-  entryRow(slot, "Model", "model", "model", "", modelRow(v, slot.fields.harness)),
-];
+const fallbackFields = v => slot => slotCells(v, slot).slice(0, 2);
 
 // Where the harness of an archon is written: its first entry of `role_slots`, or its own settings while it has none. The
 // aeon has only entries.
@@ -61,7 +57,7 @@ function HARNESS(v, archon) {
   const isFixed = v.slotsOf(role).length > 1;
   return [
     at("Harness", "harness", "menu", "", { of: first ? HARNESSES : [["", "Any"], ...HARNESSES], isFixed }),
-    harness && at("Model", "model", "model", "", modelRow(v, harness)),
+    harness && at("Model", "model", "model", "", { from: harness, falls: v.value(null, ["harnesses", harness, "default_model"]) }),
     isAeon ? s("Effort", ["aeon", "effort"], "menu", "", { of: EFFORT }) : at("Effort", "effort", "menu", own("effort") ?? "", { of: EFFORT }),
     (first || !isAeon) && at("Context limit", "context_limit", "num", limit, { ...contextLimit(harness), unit: "k tokens", help: isAeon ? CONTEXT.aeon : CONTEXT.archon }),
     (first || !isAeon) && s("Fallbacks", ["role_slots"], "chain", null, {
@@ -180,8 +176,7 @@ const covers = (folder, path) => path === folder || path.startsWith(`${folder.re
 function unapproved(v, archon, key, list) {
   const approved = v.value(null, approvalKey(archon, key)) ?? [];
   if (key === "swarm_grants") return list.filter(grant => !approved.includes(grant));
-  const root = v.livePlace(archon.project)?.root;
-  return list.filter(path => isOnHost(path) && !covers(root, path) && !approved.some(folder => covers(folder, path)));
+  return list.filter(path => isOnHost(path) && !approved.some(folder => covers(folder, path)));
 }
 
 export const needsApproval = (v, archon) => archon.project !== null && APPROVED.some(key => unapproved(v, archon, key, valueOf(v, archon, key) ?? []).length > 0);

@@ -1,7 +1,7 @@
 // The Archons page: the aeon and every archon, with what each does now and all of its settings.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { home, shared } from "herdr";
+import { home } from "herdr";
 import { Activity } from "./activity.js";
 import { mono } from "./controls.js";
 import { Header } from "./header.js";
@@ -48,12 +48,10 @@ export default class Archons extends SettingsPage {
     this.scroll.scroll_to_item(0);
   }
 
-  // Shows the archon that the sidebar asked for, once for each time it asks.
+  // Shows the archon that the sidebar asked for.
   followOpen() {
-    const open = shared("archons.open");
-    if (!open || !this.v.live.length || String(open.at) === localStorage.getItem("opened")) return;
-    localStorage.setItem("opened", String(open.at));
-    this.open(open.name);
+    const open = this.takeOpen("archons.open");
+    if (open) this.open(open.name);
   }
 
   // The archon that the page shows. The aeon takes the place of one that is gone.

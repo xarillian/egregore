@@ -52,8 +52,8 @@ test("the archons are listed by place and by name, with those of the draft among
 
   expect(v.archons(null).map(({ name }: any) => name)).toEqual(["herald", "scribe", "triage"]);
   expect(v.archons(APP).map(({ name }: any) => name)).toEqual(["a-note", "docs"]);
-  expect(v.isNewArchon(called(v, "scribe"))).toBe(true);
-  expect(v.isNewArchon(called(v, "triage"))).toBe(false);
+  expect(called(v, "scribe").isNew).toBe(true);
+  expect(called(v, "triage").isNew).toBeFalsy();
 });
 
 test("a new archon is one change, also after its settings and prompt change", () => {
@@ -229,7 +229,7 @@ test("a permission of a project's archon is written with its approval, and one t
   row(v, called(v, "docs"), "Permissions").put(["logs", "observe"]);
   row(v, called(v, "docs"), "Read-only folders").put(["notes", "~/shared", "/app/inside"]);
   expect(drafted(v)).toEqual([[path, "swarm_grants", ["logs", "observe"]], [CONFIG, `${approval}.swarm_grants`, ["logs", "observe"]],
-    [path, "read_only_paths", ["notes", "~/shared", "/app/inside"]], [CONFIG, `${approval}.read_only_paths`, ["~/shared"]]]);
+    [path, "read_only_paths", ["notes", "~/shared", "/app/inside"]], [CONFIG, `${approval}.read_only_paths`, ["~/shared", "/app/inside"]]]);
   row(v, called(v, "docs"), "Permissions").put(["logs"]);
   row(v, called(v, "docs"), "Read-only folders").put([]);
 
@@ -363,7 +363,7 @@ test("the status of an archon follows its state, the daemon, its next wake, and 
     [triage, read({ next_wake_at: at + 60 * MINUTE }), "polling", "Wakes at 10:05"],
     [watches, read({ state: "error" }), "polling", "Asleep until the next event"],
     [triage, read({}), "polling", "Asleep until you message it"],
-  ] as const) expect(status(v, of, seen, polling, at - 5 * MINUTE)).toBe(shown);
+  ] as const) expect(status(of, seen, polling, at - 5 * MINUTE)).toBe(shown);
 });
 
 test("an archon is not woken while it is awake, and its session is not opened while it works or has none", () => {

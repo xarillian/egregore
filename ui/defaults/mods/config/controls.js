@@ -48,7 +48,8 @@ export class Controls {
 
   button(id, label, act, more = {}) {
     const { t } = this.page;
-    return this.press(id, act, more).px(10).py(5).bg(t.raised).text_color(t.foreground).hover(s => s.bg(t.hover)).child(label);
+    return this.press(id, act, more).px(10).py(5).bg(t.raised).text_color(t.foreground).when(more.isOff, el => el.opacity(0.4))
+      .when(!more.isOff, el => el.hover(s => s.bg(t.hover))).child(label);
   }
 
   iconButton(id, name, title, act, more = {}) {

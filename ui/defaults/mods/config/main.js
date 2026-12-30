@@ -1,7 +1,7 @@
 // The Config page: every setting of this computer and of each project, whichever file holds it.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { pickFolder, readTextFile, shared } from "herdr";
+import { pickFolder, readTextFile } from "herdr";
 import { projectAt } from "egregore";
 import { icon, mark } from "./controls.js";
 import { Documents } from "./documents.js";
@@ -37,12 +37,10 @@ export default class Config extends SettingsPage {
     this.scroll.scroll_to_item(0);
   }
 
-  // Shows the project that `app.config` asked for, or the page of it that another mod asked for, once for each time.
+  // Shows the project that `app.config` asked for.
   followOpen() {
-    const open = shared("config.open");
-    if (!open || !this.v.live.length || String(open.at) === localStorage.getItem("opened")) return;
-    localStorage.setItem("opened", String(open.at));
-    this.go(this.v.live.find(place => place.root !== null && place.root === open.root)?.project ?? null, open.part ?? null);
+    const open = this.takeOpen("config.open");
+    if (open) this.go(this.v.live.find(place => place.root !== null && place.root === open.root)?.project ?? null, null);
   }
 
   // Adds the project of a folder that the person picks.
