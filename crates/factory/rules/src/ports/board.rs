@@ -163,8 +163,9 @@ pub trait BoardStore: Send + Sync {
     /// Returns database errors.
     fn letters_to(&self, agent: &str) -> Result<Vec<Letter>>;
 
-    /// Puts `hold` before the operator on its repository's board, unless the thread of an earlier hold on the same pull
-    /// request is still open.
+    /// Puts `hold` before the operator on its repository's board. While the thread of an earlier hold on the same pull
+    /// request is open, it replies there, which brings back a thread that the operator dismissed. A thread that already
+    /// names the head gets nothing.
     ///
     /// # Errors
     ///
@@ -217,6 +218,8 @@ pub trait BoardStore: Send + Sync {
 /// What posting a lint hold did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldPost {
+    /// The board has a new thread, or a new reply on the open one.
     Posted,
+    /// The open thread already named the head.
     ThreadAlreadyOpen,
 }
