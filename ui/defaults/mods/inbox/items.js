@@ -102,24 +102,20 @@ export function bodyOf(thread, info) {
 
 const specOf = (info) => info?.attachments.find(({ kind }) => kind === "spec_draft");
 
-// The issue or pull request a thread is about: its project, and its key such as "#12".
+// The issue or pull request a thread is about: its project, its key such as "#12", and which of the two it is, or null
+// when that is not known.
 export function subjectOf(thread, info) {
   const spec = specOf(info);
-  if (spec) return { project: spec.repo, issue: spec.issue };
+  if (spec) return { project: spec.repo, issue: spec.issue, kind: "issue" };
   const [, project, issue] = /^([^#\s]+)(#\d+)$/.exec(thread.parent_ref ?? "") ?? [];
-  return issue ? { project, issue } : null;
+  return issue ? { project, issue, kind: thread.parent_kind ?? null } : null;
 }
 
-// Whether a thread names a pull request in the form in which others name an issue: one by the factory that asks about
-// neither the spec of an issue nor whether to start one.
-export const namesPullRequest = (thread, info) =>
-  thread.author_role === "factory" && !info?.attachments.some(({ kind }) => kind === "spec_draft" || kind === "poll");
-
-// The issue pages that a thread links its issue numbers to. One that names a pull request links none, because on GitLab
-// an issue can have the same number.
-export function pagesFor(thread, info, pages) {
-  if (namesPullRequest(thread, info)) return new Map();
-  return pages.get(subjectOf(thread, info)?.project) ?? new Map();
+// The issue pages that a thread links its issue numbers to. Unless it is about an issue, a number in it can be that of a
+// pull request, so it links only the issues in `uniquePages`, whose numbers no pull request has.
+export function pagesFor(thread, info, pages, uniquePages) {
+  const subject = subjectOf(thread, info);
+  return (subject?.kind === "issue" ? pages : uniquePages).get(subject?.project) ?? new Map();
 }
 
 // The web page of each issue that the factory lists, by the issue's key, for each project.

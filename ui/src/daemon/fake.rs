@@ -32,6 +32,7 @@ pub(crate) struct FakeThread {
     pub(crate) body: String,
     pub(crate) author_role: dc::AuthorRole,
     pub(crate) parent_ref: String,
+    pub(crate) parent_kind: dc::ParentKind,
     pub(crate) replies: Vec<String>,
     pub(crate) attachments: Vec<FakeAttachment>,
     pub(crate) pinned: FlagState,
@@ -77,6 +78,7 @@ impl FakeThread {
             body: String::new(),
             author_role: dc::AuthorRole::Servitor,
             parent_ref: String::new(),
+            parent_kind: dc::ParentKind::Unknown,
             replies: Vec::new(),
             attachments,
             pinned: FlagState::Absent,
@@ -820,6 +822,7 @@ fn write_summary(mut summary: dc::thread_summary::Builder<'_>, thread: &FakeThre
     summary.set_title(thread.title.as_str());
     summary.set_body(thread.body.as_str());
     summary.set_parent_ref(thread.parent_ref.as_str());
+    summary.set_parent_kind(thread.parent_kind);
     summary.set_last_activity_at(thread.last_activity_at);
     summary.set_unresolved_attachments(u32::try_from(thread.unresolved()).unwrap());
     summary.set_reply_count(u32::try_from(thread.replies.len()).unwrap());

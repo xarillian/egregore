@@ -1,5 +1,5 @@
 // What the page of one issue shows of its work. Every function here is pure.
-import { listedThreads, namesPullRequest, subjectOf } from "./items.js";
+import { listedThreads, subjectOf } from "./items.js";
 
 // `share` is how wide a step is beside the others.
 export const STEPS = [
@@ -39,16 +39,22 @@ export function conditionText({ name, reason, waits_on }) {
   return SHORT[name] ?? waiting ?? capitalized(reason);
 }
 
+// Whether a subject can be the issue or its pull request. One of unknown kind can be either.
+function canBe(item, { project, issue, kind }) {
+  if (project !== item.project) return false;
+  return (kind !== "pull_request" && issue === item.issue) || (kind !== "issue" && issue === `#${item.pull_request?.number}`);
+}
+
 // Whether the listed thread alone names other work than the issue or its pull request, so that nobody has to read it.
+// A subject of unknown kind with the number of either still needs a read, because an attachment can say what it is.
 function isAboutOther(item, thread) {
   const named = subjectOf(thread, null);
-  return Boolean(named) && (named.project !== item.project || ![item.issue, `#${item.pull_request?.number}`].includes(named.issue));
+  return Boolean(named) && !canBe(item, named);
 }
 
 function isAbout(item, thread, info) {
   const subject = subjectOf(thread, info);
-  if (subject?.project !== item.project) return false;
-  return subject.issue === (namesPullRequest(thread, info) ? `#${item.pull_request?.number}` : item.issue);
+  return Boolean(subject) && canBe(item, subject) && (subject.kind !== null || item.unique_key);
 }
 
 // The listed threads that wait for the operator and concern the issue, in the order of the Inbox: those whose subject

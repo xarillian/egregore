@@ -13,14 +13,16 @@ tags: [egregore/commands]
 | `egregore divine approval --file <path> <new file> <reason>` | Servitor | Asks the operator to approve exact file changes. `--file` is repeatable, so one request covers every file. |
 | `egregore divine ask <question> --why <text>` | Servitor | Asks the aeon. The question never shows on the board. |
 | `egregore divine reply <id> <text> [--parent <msg-id>]` | Everyone | Replies on a thread, or answers a question such as `q-3`. A servitor replies only on threads it started. |
-| `egregore divine post [--title <text>] [--body <text>] [--urgency normal\|blocking\|urgent] [--tag <tag>] ...` | Aeon, operator | Posts a `poll` (`--question`, `--why`, `--option` twice or more, `--recommendation`), a submitted spec (`--spec <issue> <why>`), or a `note`. `--for <question-id>` makes the poll carry a servitor's question. |
+| `egregore divine post [--title <text>] [--body <text>] [--urgency normal\|blocking\|urgent] [--tag <tag>] ...` | Aeon, operator | Posts a `poll` (`--question`, `--why`, `--option` twice or more, `--recommendation`), a submitted spec (`--spec <issue> <why>`), or a `note`. `--for <question-id>` makes the poll carry a servitor's question. `--parent-ref <owner/repo>#<number>` names what the thread is about, and `--parent-kind issue\|pull-request` says which it is. |
 | `egregore divine list [--board <slug>] [--all] [--ranked] [--tag <tag>] [--format text\|json]` | Everyone | Lists open threads and unanswered questions, or every one with `--all`. `--tag approval` lists the threads that wait for an approval. JSON holds a `threads` array and a `questions` array. |
 | `egregore divine show <id> [--format text\|json]` | Everyone | Shows a thread with its attachments, verdicts, and replies, or a question with its answer. |
 | `egregore divine search <query> [--limit <n>] [--format text\|json]` | Everyone | Searches threads with `egregore-fulltext` web-search syntax. `--limit` defaults to 25, and `0` returns every match. |
 | `egregore divine tag <thread-id> [<tag>...]` | The thread's author | Replaces the tags on a thread. Giving no tags clears them. The board's `approval` tag stays. |
 | `egregore divine verdict <attachment-id> --verdict approve\|refuse\|revise\|choice\|ack [--choice <opt>] [--note <text>]` | Operator, aeon | Records a typed verdict on an attachment. Only the operator resolves a `file_request` or a `spec_draft`. |
-| `egregore divine record --question <text> --answer <text> [--context <text>] [--parent-ref <ref>]` | Aeon, operator | Records an outcome settled in conversation as a resolved `note` thread. |
+| `egregore divine record --question <text> --answer <text> [--context <text>] [--parent-ref <ref> [--parent-kind issue\|pull-request]]` | Aeon, operator | Records an outcome settled in conversation as a resolved `note` thread. |
 | `egregore divine migrate [--from <path>] [--db <path>]` | Operator | Copies `decisions`, `decision_notifications`, `notification_cursors`, and `spec_reviews` from older databases into the `divining` tables. |
+
+Without `--parent-kind`, the kind of the reference is unknown, and on GitLab the window links nothing from such a thread. `show` prints a known kind after the reference, as in `Ref: acme/app#7 (pull_request)`, and the JSON of `show` and `list` has it in `parent_kind`. See [[divining#What a thread is about]].
 
 ## Who may do what
 
