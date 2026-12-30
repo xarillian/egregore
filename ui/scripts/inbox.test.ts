@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Engagement } from "../defaults/mods/inbox/engagement.js";
 import {
-  ageOf, bodyOf, choicesOf, countOf, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
+  ageOf, bodyOf, choicesOf, countOf, diffNote, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
   openAttachments, openCount, pagesFor, replacementOf, subjectOf,
 } from "../defaults/mods/inbox/items.js";
 
@@ -153,6 +153,12 @@ test("a diff keeps every line, in runs of one kind", () => {
 
   expect(runs.map(({ kind }) => kind).join("")).toBe("@-+@+");
   expect(runs.flatMap(({ lines }) => lines)).toEqual(lines);
+});
+
+test("a requested file with no changed line says what approving it does", () => {
+  expect(diffNote(null)).toContain("approving writes nothing");
+  expect(diffNote([])).toContain("create an empty file");
+  expect(diffNote(["@@ line 1", "+new"])).toBe(null);
 });
 
 function recorded() {
