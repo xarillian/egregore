@@ -11,8 +11,8 @@ use egregore_contracts::wire::{
 use crate::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board,
     EngagementKind, HeldAction, HeldAnswer, HeldState, Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread,
-    Question, ReactionKind, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary,
-    Urgency, VerdictKind,
+    ParentKind, ParentRef, Question, ReactionKind, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody,
+    ThreadStatus, ThreadSummary, Urgency, VerdictKind,
 };
 
 /// Reads an optional board ID, where blank text means every board.
@@ -155,6 +155,29 @@ pub fn read_message(r: dc::message::Reader<'_>) -> Result<Message> {
     })
 }
 
+fn parent_name(parent: Option<&ParentRef>) -> &str {
+    parent.map_or("", |parent| &parent.name)
+}
+
+fn parent_kind_to_wire(parent: Option<&ParentRef>) -> dc::ParentKind {
+    match parent.and_then(|parent| parent.kind) {
+        None => dc::ParentKind::Unknown,
+        Some(ParentKind::Issue) => dc::ParentKind::Issue,
+        Some(ParentKind::PullRequest) => dc::ParentKind::PullRequest,
+    }
+}
+
+/// Reads a reference, where blank text means none.
+fn read_parent_ref(name: capnp::text::Reader<'_>, kind: dc::ParentKind) -> Result<Option<ParentRef>> {
+    let name = text_str(name)?;
+    let kind = match kind {
+        dc::ParentKind::Unknown => None,
+        dc::ParentKind::Issue => Some(ParentKind::Issue),
+        dc::ParentKind::PullRequest => Some(ParentKind::PullRequest),
+    };
+    Ok((!name.is_empty()).then(|| ParentRef { name: name.to_owned(), kind }))
+}
+
 pub fn write_summary(mut b: dc::thread_summary::Builder<'_>, s: &ThreadSummary) {
     write_thread_id(b.reborrow().init_id(), &s.id);
     write_board_id(b.reborrow().init_board_id(), &s.board_id);
@@ -164,7 +187,8 @@ pub fn write_summary(mut b: dc::thread_summary::Builder<'_>, s: &ThreadSummary) 
     b.set_body(&s.body);
     b.set_status(to_capnp_status(s.status));
     b.set_urgency(to_capnp_urgency(s.urgency));
-    b.set_parent_ref(s.parent_ref.as_deref().unwrap_or(""));
+    b.set_parent_ref(parent_name(s.parent_ref.as_ref()));
+    b.set_parent_kind(parent_kind_to_wire(s.parent_ref.as_ref()));
     b.set_created_at(s.created_at);
     b.set_updated_at(s.updated_at);
     b.set_last_activity_at(s.last_activity_at);
@@ -179,7 +203,6 @@ pub fn write_summary(mut b: dc::thread_summary::Builder<'_>, s: &ThreadSummary) 
 ///
 /// Returns [`Error::Ipc`] if a field is unreadable, or [`Error::Validation`] if an identifier is invalid.
 pub fn read_summary(r: dc::thread_summary::Reader<'_>) -> Result<ThreadSummary> {
-    let parent_raw = text_str(r.get_parent_ref()?)?;
     Ok(ThreadSummary {
         tags: read_texts(r.get_tags()?)?,
         id: read_thread_id(r.get_id()?)?,
@@ -190,7 +213,7 @@ pub fn read_summary(r: dc::thread_summary::Reader<'_>) -> Result<ThreadSummary> 
         body: text_str(r.get_body()?)?.to_owned(),
         status: from_capnp_status(r.get_status().map_err(|e| Error::Ipc(e.to_string()))?),
         urgency: from_capnp_urgency(r.get_urgency().map_err(|e| Error::Ipc(e.to_string()))?),
-        parent_ref: (!parent_raw.is_empty()).then(|| parent_raw.to_owned()),
+        parent_ref: read_parent_ref(r.get_parent_ref()?, r.get_parent_kind()?)?,
         created_at: r.get_created_at(),
         updated_at: r.get_updated_at(),
         last_activity_at: r.get_last_activity_at(),
@@ -277,7 +300,8 @@ pub fn write_new_thread_request(mut b: dc::new_thread_request::Builder<'_>, req:
     b.set_title(&req.title);
     b.set_body(&req.body);
     b.set_urgency(to_capnp_urgency(req.urgency));
-    b.set_parent_ref(req.parent_ref.as_deref().unwrap_or(""));
+    b.set_parent_ref(parent_name(req.parent_ref.as_ref()));
+    b.set_parent_kind(parent_kind_to_wire(req.parent_ref.as_ref()));
     b.set_created_at(req.created_at);
     write_texts(b.reborrow().init_tags(list_len(req.tags.len())), &req.tags);
     let mut atts = b.init_attachments(list_len(req.attachments.len()));
@@ -298,7 +322,6 @@ pub fn write_new_thread_request(mut b: dc::new_thread_request::Builder<'_>, req:
 /// invalid.
 pub fn read_new_thread_request(r: dc::new_thread_request::Reader<'_>) -> Result<NewThread> {
     let raw_id = text_str(r.get_id()?)?;
-    let parent_raw = text_str(r.get_parent_ref()?)?;
     let mut attachments = Vec::new();
     for att in r.get_attachments()? {
         let att_id_raw = text_str(att.get_id()?)?;
@@ -318,7 +341,7 @@ pub fn read_new_thread_request(r: dc::new_thread_request::Reader<'_>) -> Result<
         title: text_str(r.get_title()?)?.to_owned(),
         body: text_str(r.get_body()?)?.to_owned(),
         urgency: from_capnp_urgency(r.get_urgency().map_err(|e| Error::Ipc(e.to_string()))?),
-        parent_ref: (!parent_raw.is_empty()).then(|| parent_raw.to_owned()),
+        parent_ref: read_parent_ref(r.get_parent_ref()?, r.get_parent_kind()?)?,
         attachments,
         created_at: r.get_created_at(),
     })
@@ -596,12 +619,17 @@ mod properties {
             })
     }
 
+    fn parent_ref() -> impl Strategy<Value = Option<ParentRef>> {
+        let kind = prop::option::of(prop::sample::select(vec![ParentKind::Issue, ParentKind::PullRequest]));
+        (optional_text(), kind).prop_map(|(name, kind)| name.map(|name| ParentRef { name, kind }))
+    }
+
     fn summary() -> impl Strategy<Value = ThreadSummary> {
         let statuses = vec![ThreadStatus::Open, ThreadStatus::Resolved, ThreadStatus::Archived];
         (
             (thread_id(), board_id()),
             (any::<String>(), role(), any::<[String; 2]>()),
-            (prop::sample::select(statuses), urgency(), optional_text()),
+            (prop::sample::select(statuses), urgency(), parent_ref()),
             any::<[u64; 3]>(),
             any::<[u32; 2]>(),
             prop::collection::vec(any::<String>(), 0..4),
@@ -738,7 +766,7 @@ mod properties {
         (
             (prop::option::of(thread_id()), board_id()),
             (any::<String>(), role(), any::<[String; 2]>()),
-            (urgency(), optional_text()),
+            (urgency(), parent_ref()),
             prop::collection::vec(attachment, 0..3),
             prop::collection::vec(any::<String>(), 0..3),
             any::<u64>(),

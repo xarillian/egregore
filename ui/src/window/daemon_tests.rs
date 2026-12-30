@@ -577,6 +577,7 @@ fn issue(title: &str) -> egregore_client::WorkIssue {
         id: "acme/app#4".into(),
         project: "acme/app".into(),
         issue: "#4".into(),
+        unique_key: true,
         title: Some(title.into()),
         priority: Some("p1".into()),
         step: egregore_client::Step::PullRequest,

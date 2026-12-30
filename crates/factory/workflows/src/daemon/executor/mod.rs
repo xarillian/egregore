@@ -31,7 +31,7 @@ enum Round {
     Settled,
     /// A launch hit a rate limit, so its harness cools down and the reconciler plans again without it.
     Replan,
-    /// Issue triage sent an issue back or asked the operator about it, so the reconciler plans again to offer its slot to the next one.
+    /// An issue left the queue in issue triage, so the reconciler plans again to offer its slot to the next one.
     SlotFreed,
     /// The maintainer paused or stopped the daemon, so the pass applies nothing more.
     Paused,
@@ -42,7 +42,7 @@ enum Applied {
     Done,
     Duplicate,
     RateLimited,
-    /// Issue triage sent the issue back or asked the operator about it.
+    /// Issue triage sent the issue back, asked the operator about it, or found it outside the triage stage.
     LeftQueue,
     /// The effect could not run yet, as when the forge refused a write because the branch moved, so its key stays
     /// unrecorded for a later pass.
@@ -84,7 +84,7 @@ impl Executor<'_> {
                     Round::Settled => break,
                     Round::Replan if replans_left == 0 => break,
                     Round::Replan => replans_left -= 1,
-                    // Each issue sent back or asked about leaves the forecast and counts toward the triage cap, so this ends.
+                    // Each issue that leaves the queue leaves the forecast and counts toward the triage cap, so this ends.
                     Round::SlotFreed => {}
                     Round::Paused => break 'reconcilers,
                 }
@@ -109,7 +109,9 @@ impl Executor<'_> {
             if skipped_scopes.contains(&scope) {
                 continue;
             }
-            if self.paused()? {
+            // The issue's agent has started, and it cannot submit its work until the ledger has the claim.
+            let is_claim = matches!(intent.effect, Effect::ClaimIssue { .. });
+            if !is_claim && self.paused()? {
                 return Ok(Round::Paused);
             }
             if reaches_an_agent(&intent.effect) && self.reached_memory_limit(overlay)? {
@@ -279,9 +281,9 @@ impl Executor<'_> {
     }
 }
 
-/// Returns whether `effect` starts an agent, messages one, or claims an issue for one about to start.
+/// Returns whether `effect` starts an agent or messages one.
 const fn reaches_an_agent(effect: &Effect) -> bool {
-    matches!(effect, Effect::LaunchAgent(_) | Effect::MessageAgent { .. } | Effect::ClaimIssue { .. })
+    matches!(effect, Effect::LaunchAgent(_) | Effect::MessageAgent { .. })
 }
 
 #[cfg(test)]

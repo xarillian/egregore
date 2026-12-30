@@ -97,7 +97,6 @@ fn antigravity_stdio_command(spec: &StdioLaunchSpec, launch: &LaunchEnvironment)
         "stream-json".to_owned(),
         "--output-format".to_owned(),
         "stream-json".to_owned(),
-        "--no-server".to_owned(),
         "--mode".to_owned(),
         cli_mode,
     ]);
@@ -662,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_stdio_command_places_stream_json_before_print_and_uses_no_server() {
+    fn antigravity_stdio_command_places_stream_json_before_print() {
         // Setup
         let spec = sample_spec(HarnessKind::Antigravity);
 
@@ -675,7 +674,6 @@ mod tests {
         let print_idx = cmd.iter().position(|w| w == "--print").expect("print");
         assert!(input_idx < print_idx && output_idx < print_idx, "flags must precede --print: {cmd:?}");
         assert_eq!(cmd.get(print_idx + 1).map(String::as_str), Some(""));
-        assert!(cmd.iter().any(|w| w == "--no-server"));
         assert!(!cmd.iter().any(|w| w == "--print-timeout"));
         assert!(cmd.windows(2).any(|w| w == ["--resume", "sess-42"]));
     }
@@ -994,7 +992,13 @@ mod tests {
         assert!(claude_cmd.iter().any(|w| w == "claude"));
         assert!(claude_cmd.windows(2).any(|w| w == ["--permission-mode", "auto"]));
         assert!(agy_cmd.iter().any(|w| w == "agy"));
-        assert!(!agy_cmd.iter().any(|w| w == "--add-dir"), "blank system prompt must not add extra context dir");
+        for flag in ["--gemini_dir", "--no-server"] {
+            assert_eq!(agy_cmd.iter().filter(|word| *word == flag).count(), 1, "{agy_cmd:?}");
+            assert!(
+                agy_cmd.iter().position(|w| w == flag) < agy_cmd.iter().position(|w| w == "--print"),
+                "{agy_cmd:?}"
+            );
+        }
         assert!(pi_cmd.iter().any(|w| w == "pi"));
         assert!(matches!(
             claude_rate_err.as_slice(),

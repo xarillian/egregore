@@ -4,10 +4,11 @@ use super::{
 use egregore_client::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId, Dismissal,
     EdgeCourse, FileChange, FlagState, GraphEdge, GraphHold, GraphNode, GraphProgress, GraphSnapshot, LinesChanged,
-    Message, MessageId, NodeMembership, NodePlacement, OperatorAsk, PullRequestHold, RankedThread, Reminder,
-    RequestedFile, Seq, SpecRuling, SpecVerdict, Step, ThreadDetail, ThreadId, ThreadStatus, ThreadSummary, Urgency,
-    VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem,
-    WorkPullRequest, WorkQuestion, WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec, WorkStepChange,
+    Message, MessageId, NodeMembership, NodePlacement, OperatorAsk, ParentKind, ParentRef, PullRequestHold,
+    RankedThread, Reminder, RequestedFile, Seq, SpecRuling, SpecVerdict, Step, ThreadDetail, ThreadId, ThreadStatus,
+    ThreadSummary, Urgency, VerdictKind, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkForOperator,
+    WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec,
+    WorkStepChange,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -23,7 +24,7 @@ fn summary(id: &str) -> ThreadSummary {
         body: "Body".into(),
         status: ThreadStatus::Open,
         urgency: Urgency::Blocking,
-        parent_ref: Some("acme/app#1".into()),
+        parent_ref: Some(ParentRef::issue("acme/app", "#1")),
         created_at: 1,
         updated_at: 2,
         last_activity_at: 3,
@@ -140,12 +141,35 @@ fn a_thread_has_its_fields_and_replies_with_times_in_milliseconds() {
         json!({
             "id": "thr-1", "board": "egregore", "author": "servitor-1", "author_role": "servitor",
             "title": "Title", "body": "Body", "status": "open", "urgency": "blocking", "parent_ref": "acme/app#1",
+            "parent_kind": "issue",
             "tags": ["ui"], "created_at": 1000, "updated_at": 2000, "last_activity_at": 3000,
             "unresolved_attachments": 5, "attachments": [],
             "messages": [{ "id": "msg-1", "parent": null, "author": "operator", "author_role": "operator",
                 "body": "Reply", "created_at": 6000 }],
         })
     );
+}
+
+#[test]
+fn a_thread_says_what_its_reference_names_and_null_when_that_is_unknown() {
+    // Setup
+    let name = String::from("acme/app#7");
+    let kinds = [Some(ParentKind::Issue), Some(ParentKind::PullRequest), None];
+    let references = kinds.map(|kind| Some(ParentRef { name: name.clone(), kind })).into_iter().chain([None]);
+
+    // Execute
+    let shown = references.map(|parent_ref| {
+        let feed = [RankedThread {
+            summary: ThreadSummary { parent_ref, ..summary("thr-1") },
+            ..ranked("thr-1", 1.0, vec![])
+        }];
+        let thread = inbox(&feed)[0].clone();
+        json!([thread["parent_ref"], thread["parent_kind"]])
+    });
+
+    // Assert
+    let expected = [json!([name, "issue"]), json!([name, "pull_request"]), json!([name, null]), json!([null, null])];
+    assert_eq!(shown.collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -274,6 +298,7 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
             id: "acme/app#4".into(),
             project: "acme/app".into(),
             issue: "#4".into(),
+            unique_key: true,
             title: None,
             priority: Some("p1".into()),
             step: Step::SpecReview,
@@ -336,7 +361,7 @@ fn a_work_item_has_its_issue_and_parts_side_by_side_with_times_in_milliseconds()
     assert_eq!(
         shown,
         json!({
-            "id": "acme/app#4", "project": "acme/app", "issue": "#4", "title": null, "priority": "p1",
+            "id": "acme/app#4", "project": "acme/app", "issue": "#4", "unique_key": true, "title": null, "priority": "p1",
             "step": "spec_review", "url": "https://example.com/4",
             "conditions": [{ "name": "ci", "reason": "CI", "waits_on": "egregore", "until": 2000 }],
             "pull_request": { "number": 7, "url": "https://example.com/pull/7" },

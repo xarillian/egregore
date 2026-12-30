@@ -119,8 +119,16 @@ impl SwarmRuntimeState for RpcOrMemorySwarmState {
         self.fallback.cooldowns(now_epoch_secs)
     }
 
-    fn set_aeon_limit(&self, terminal: &str, until_epoch_secs: u64) -> Result<()> {
-        self.fallback.set_aeon_limit(terminal, until_epoch_secs)
+    fn end_cooldowns(&self, harness: &str, ended_at_epoch_secs: u64) -> Result<Vec<Cooldown>> {
+        self.fallback.end_cooldowns(harness, ended_at_epoch_secs)
+    }
+
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, limited_at_epoch_secs: u64) -> Result<bool> {
+        self.fallback.set_cooldown_unless_ended(cooldown, limited_at_epoch_secs)
+    }
+
+    fn set_aeon_limit(&self, terminal: &str, harness: Option<&str>, until_epoch_secs: u64) -> Result<()> {
+        self.fallback.set_aeon_limit(terminal, harness, until_epoch_secs)
     }
 
     fn launch_stop(&self, now_epoch_secs: u64) -> Result<Option<u64>> {

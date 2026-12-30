@@ -108,6 +108,8 @@ pub struct WorkIssue {
     pub project: String,
     /// The issue as its tracker writes it, such as `#12` or `OPS-7`.
     pub issue: String,
+    /// Whether no pull request of the project can have the key `issue`. A daemon from before this field reads as `false`.
+    pub unique_key: bool,
     pub title: Option<String>,
     /// The project's own name for the priority, such as `p0`.
     pub priority: Option<String>,

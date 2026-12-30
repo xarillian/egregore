@@ -15,9 +15,9 @@ use egregore_divining_domain::wire::{
 };
 use egregore_divining_domain::{
     Answer, AttachmentId, AttachmentVerdict, AuthorRole, EngagementKind, HeldAction, HeldAnswer, HeldState, Message,
-    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
-    Reminder, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary,
-    Urgency, VerdictKind,
+    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, ParentRef, Question, ReactionKind,
+    ReactionTarget, Reminder, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus,
+    ThreadSummary, Urgency, VerdictKind,
 };
 use egregore_divining_rank::wire::write_ranked;
 use egregore_divining_rank::{FlagState, RankedThread};
@@ -64,7 +64,7 @@ fn summary() -> ThreadSummary {
         body: "Body".to_owned(),
         status: ThreadStatus::Resolved,
         urgency: Urgency::Blocking,
-        parent_ref: Some("acme/app#1".to_owned()),
+        parent_ref: Some(ParentRef::issue("acme/app", "#1")),
         created_at: 1,
         updated_at: 2,
         last_activity_at: 3,

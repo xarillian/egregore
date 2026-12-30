@@ -71,6 +71,7 @@ Run `egregore <command> --help` for flags.
 | `egregore daemon pause` | Pause a running daemon. The pass in progress stops before its next step. |
 | `egregore daemon stop` | Pause, and ask each working servitor to finish its step and end its turn. |
 | `egregore daemon resume <agent>` | Tell one agent that was asked to stop to continue. |
+| `egregore daemon end-cooldown <harness>` | End a harness's cooldown early, once its usage limit is gone. |
 | `egregore daemon quit` | End the daemon process. Agents keep running. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |
 | `egregore graph` | Draw each project's dependency graph for Herdr, and open it in a Herdr tab with `--herdr`. |

@@ -377,6 +377,26 @@ impl sc::daemon_control::Server for DaemonControlServer {
         off_thread(move || hook(&agent)).await
     }
 
+    async fn end_cooldown(
+        self: Rc<Self>,
+        params: sc::daemon_control::EndCooldownParams,
+        mut results: sc::daemon_control::EndCooldownResults,
+    ) -> capnp::Result<()> {
+        let harness = params.get()?.get_harness()?.to_string()?;
+        let hook = self
+            .handle
+            .end_cooldown
+            .as_ref()
+            .ok_or_else(|| capnp::Error::failed("swarm cooldown control is not enabled".to_owned()))?;
+        let hook = Arc::clone(hook);
+        let ended = off_thread(move || hook(&harness)).await?;
+        if ended {
+            self.handle.request_pass()?;
+        }
+        results.get().set_ended(ended);
+        Ok(())
+    }
+
     async fn request_shutdown(
         self: Rc<Self>,
         _params: sc::daemon_control::RequestShutdownParams,

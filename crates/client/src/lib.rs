@@ -22,7 +22,7 @@ pub use factory::{
 };
 pub use swarm::{
     SwarmSnapshot, decode_log_record, rpc_agent_activity, rpc_cancel_alarm, rpc_change_polling, rpc_clear_briefing,
-    rpc_close_mailbox_item, rpc_complete_attach, rpc_enqueue_mailbox_item, rpc_held_messages,
+    rpc_close_mailbox_item, rpc_complete_attach, rpc_end_cooldown, rpc_enqueue_mailbox_item, rpc_held_messages,
     rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown, rpc_list_alarms, rpc_list_archons, rpc_polling_state,
     rpc_polling_undo, rpc_prepare_attach, rpc_recent_logs, rpc_request_shutdown, rpc_resume_agent, rpc_schedule_alarm,
     rpc_set_briefing, rpc_set_mute, rpc_set_polling_state, rpc_subscribe_logs, rpc_swarm_snapshot, rpc_trigger_wake,
@@ -46,9 +46,9 @@ pub use egregore_contracts::{
 pub use egregore_divining_domain::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId,
     Cursor, EngagementKind, FileChange, HeldAction, HeldAnswer, HeldState, Message, MessageId, NewAttachment,
-    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
-    RemindWhen, Reminder, RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter,
-    ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
+    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, ParentKind, ParentRef, Question,
+    ReactionKind, ReactionTarget, RemindWhen, Reminder, RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent,
+    ThreadEventBody, ThreadFilter, ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
 };
 pub use egregore_divining_rank::{FlagState, RankedThread};
 pub use egregore_swarm_core::{

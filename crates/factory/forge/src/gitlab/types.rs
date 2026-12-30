@@ -4,6 +4,7 @@ use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::labels::EgregoreLabel;
 
+use super::relations::is_closed;
 use crate::http::encode_path_segment;
 use egregore_factory_rules::ports::{
     CodeLocation, CommentKind, CommentTarget, CommitStatus, FinishedRun, Mergeability, PrReview, PullRequestOrigin,
@@ -141,7 +142,14 @@ pub(super) struct GitLabIssue {
     pub(super) description: Option<String>,
     pub(super) labels: Vec<String>,
     pub(super) issue_type: Option<String>,
+    pub(super) state: Option<String>,
     pub(super) created_at: String,
+}
+
+impl GitLabIssue {
+    pub(super) fn is_closed(&self) -> bool {
+        self.state.as_deref().is_some_and(is_closed)
+    }
 }
 
 #[derive(Debug, Deserialize)]

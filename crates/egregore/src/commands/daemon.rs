@@ -1,4 +1,5 @@
-//! `egregore daemon run`, `pause`, `stop`, and `resume`: control and run the dispatch and cleanup daemon.
+//! `egregore daemon run`, `pause`, `stop`, `resume`, and `end-cooldown`: control and run the dispatch and cleanup
+//! daemon.
 
 mod live;
 
@@ -27,6 +28,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, GitInspector, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_factory_rules::templates::machine_templates_dir;
 use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
+use egregore_factory_workflows::cooldown::end_cooldown;
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
     PassContext, ProjectRoster as _, ReviewTools, launch_stop, run_once,
@@ -71,7 +73,7 @@ use crate::memory_limit::MemoryLimitWatcher;
 use crate::memory_stops::MemoryStopWatcher;
 use crate::needed_secrets::{needed_secrets, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
-use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner, SettleServices};
+use crate::persistent_runner::{ArchonServices, ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::usage_watcher::{UsageWatcher, logged_output};
@@ -94,6 +96,8 @@ pub(crate) enum DaemonAction {
     Stop(LedgerArgs),
     /// Tell one agent that was asked to stop to continue.
     Resume(DaemonResumeArgs),
+    /// End the cooldown of a harness and its models early, once its usage limit is gone.
+    EndCooldown(live::EndCooldownArgs),
     /// End the daemon process, as `q` in its interface does.
     Quit,
     /// Print the running daemon's latest log records.
@@ -157,6 +161,7 @@ pub(crate) fn handle_daemon(action: DaemonAction) -> Result<ExitCode> {
         DaemonAction::Pause(args) => handle_pause(args.ledger.as_deref()),
         DaemonAction::Stop(args) => handle_stop(args.ledger.as_deref()),
         DaemonAction::Resume(args) => handle_resume(&args.agent, args.ledger.ledger.as_deref()),
+        DaemonAction::EndCooldown(args) => live::handle_end_cooldown(&args),
         DaemonAction::Quit => live::handle_quit(),
         DaemonAction::Log(args) => live::handle_log(&args),
     }
@@ -422,6 +427,7 @@ fn run_foreground(
     );
     let shown_requests = Mutex::new(open_ledger(Some(&db_path))?);
     let (db_for_resume, resume_log) = (db_path.clone(), Arc::clone(&shared_log));
+    let (db_for_cooldowns, cooldown_log, cooling) = (db_path.clone(), Arc::clone(&shared_log), runtime_state.clone());
     let issue_config = Live::new(daemon_cfg.clone());
     let (undo_config, polling_log) = (issue_config.clone(), Arc::clone(&shared_log));
     let swarm_handle = SwarmHandle {
@@ -450,6 +456,9 @@ fn run_foreground(
             ledger.stop_requests()
         }),
         resume_agent: Some(Arc::new(move |agent| resume_in_terminal(Some(&db_for_resume), &*resume_log, agent))),
+        end_cooldown: Some(Arc::new(move |harness| {
+            end_cooldown(&cooling, &open_ledger(Some(&db_for_cooldowns))?, &*cooldown_log, harness, now_epoch_secs())
+        })),
     };
     let rpc_host = DaemonRpcHost::start(
         &db_path,
@@ -594,22 +603,23 @@ fn run_foreground(
         RunMode::Once => {
             let now = now_epoch_secs();
             supervise_aeon(&daemon_cfg, &aeon_store, &deps, &start_dir, &cli_help, now, AeonLaunchPolicy::Strict)?;
-            drop(persistent_runner.tick(&daemon_cfg, &aeon_store, &specs, &ledger, &runtime_state, now)?);
-            let once_result =
-                run_once(&daemon_cfg, &projects.handles(), &deps, &mut inhibitor, now_epoch_secs, &context).map(drop);
-            let services = SettleServices {
+            let services = ArchonServices {
                 config: &daemon_cfg,
                 store: &aeon_store,
                 divining: &specs,
                 ledger: &ledger,
                 runtime_state: &runtime_state,
+                log: deps.log,
             };
-            drop(persistent_runner.drain_in_flight(services, now_epoch_secs)?);
+            drop(persistent_runner.tick(services, now)?);
+            let once_result =
+                run_once(&daemon_cfg, &projects.handles(), &deps, &mut inhibitor, now_epoch_secs, &context).map(drop);
+            let drained = persistent_runner.drain_in_flight(services, now_epoch_secs).map(drop);
             persistent_runner.shutdown();
             // A `--once` run has no loop to ask working agents to stop. Ask after the drain, since a Stop can arrive
-            // during it, and even when the pass failed.
+            // during it, and even when the pass or the drain failed.
             let asked = ask_agents_to_stop(deps.launcher, deps.ledger, deps.log, now_epoch_secs());
-            once_result.and(asked)
+            once_result.and(drained).and(asked)
         }
         RunMode::Loop(interval_override) => thread::scope(|scope| {
             let memory_stops =
@@ -777,6 +787,22 @@ struct SwarmAeonController<'a, C> {
     cli_help: &'a str,
 }
 
+impl<'a, C> SwarmAeonController<'a, C> {
+    fn archon_services<'s>(&self, config: &'s DaemonConfig) -> ArchonServices<'s>
+    where
+        'a: 's,
+    {
+        ArchonServices {
+            config,
+            store: self.store,
+            divining: self.specs,
+            ledger: self.ledger,
+            runtime_state: self.runtime_state,
+            log: self.deps.log,
+        }
+    }
+}
+
 impl<C: Controller> Controller for SwarmAeonController<'_, C> {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
         let cfg = self.config.current();
@@ -786,7 +812,8 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         {
             drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
         }
-        let routed = self.persistent_runner.tick(&cfg, self.store, self.specs, self.ledger, self.runtime_state, now);
+        let services = self.archon_services(&cfg);
+        let routed = self.persistent_runner.tick(services, now);
         report_routed(self.structured_log, self.deps.log, routed, now);
         self.factory.tick(inhibitor);
     }
@@ -803,13 +830,7 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         // Leave `aeon` and waking persistent agents to `tick`, so a daemon on standby prompts and wakes none.
         let cfg = self.config.current();
         let now = now_epoch_secs();
-        let services = SettleServices {
-            config: &cfg,
-            store: self.store,
-            divining: self.specs,
-            ledger: self.ledger,
-            runtime_state: self.runtime_state,
-        };
+        let services = self.archon_services(&cfg);
         let settled = self.persistent_runner.settle_turns(services, now);
         report_routed(self.structured_log, self.deps.log, settled, now);
         self.factory.stand_by();

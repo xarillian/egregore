@@ -35,6 +35,7 @@ pub(crate) struct FakeThread {
     pub(crate) body: String,
     pub(crate) author_role: dc::AuthorRole,
     pub(crate) parent_ref: String,
+    pub(crate) parent_kind: dc::ParentKind,
     pub(crate) replies: Vec<String>,
     pub(crate) attachments: Vec<FakeAttachment>,
     pub(crate) pinned: FlagState,
@@ -80,6 +81,7 @@ impl FakeThread {
             body: String::new(),
             author_role: dc::AuthorRole::Servitor,
             parent_ref: String::new(),
+            parent_kind: dc::ParentKind::Unknown,
             replies: Vec::new(),
             attachments,
             pinned: FlagState::Absent,
@@ -106,19 +108,24 @@ impl FakeThread {
 }
 
 /// One action the fake holds. It drops none when its undo time ends.
+///
+/// Every read answers with the same `undo_until_ms`, as the daemon does. The undo bar draws a new button for a new one,
+/// and a click that is under way then is lost.
 #[derive(Clone)]
 pub(crate) struct FakeHeld {
     pub(crate) id: u64,
     pub(crate) action: HeldAction,
     pub(crate) state: HeldState,
     pub(crate) reason: String,
-    /// In milliseconds since the epoch, or 0 for an hour after each read.
+    /// In milliseconds since the epoch.
     pub(crate) undo_until_ms: u64,
 }
 
 impl FakeHeld {
+    /// Holds `action` with an hour left to undo it.
     pub(crate) fn waiting(id: u64, action: HeldAction) -> Self {
-        Self { id, action, state: HeldState::Waiting, reason: String::new(), undo_until_ms: 0 }
+        let undo_until_ms = crate::model::now_ms() + 3_600_000;
+        Self { id, action, state: HeldState::Waiting, reason: String::new(), undo_until_ms }
     }
 }
 
@@ -744,10 +751,7 @@ fn write_held(mut answer: dc::held_answer::Builder<'_>, held: &FakeHeld, threads
         HeldState::NotApplied => dc::HeldState::NotApplied,
     });
     answer.set_reason(held.reason.as_str());
-    answer.set_undo_until_ms(match held.undo_until_ms {
-        0 => crate::model::now_ms() + 3_600_000,
-        undo_until_ms => undo_until_ms,
-    });
+    answer.set_undo_until_ms(held.undo_until_ms);
     answer.set_undo_ms(8000);
     Ok(())
 }
@@ -911,6 +915,7 @@ fn write_summary(mut summary: dc::thread_summary::Builder<'_>, thread: &FakeThre
     summary.set_title(thread.title.as_str());
     summary.set_body(thread.body.as_str());
     summary.set_parent_ref(thread.parent_ref.as_str());
+    summary.set_parent_kind(thread.parent_kind);
     summary.set_last_activity_at(thread.last_activity_at);
     summary.set_unresolved_attachments(u32::try_from(thread.unresolved()).unwrap());
     summary.set_reply_count(u32::try_from(thread.replies.len()).unwrap());

@@ -31,8 +31,8 @@ pub use held::{HeldAction, HeldAnswer, HeldState};
 pub use ids::{AttachmentId, BoardId, Cursor, MessageId, Seq, ThreadId};
 pub use mentions::mentions;
 pub use model::{
-    AuthorRole, Board, Message, NewAttachment, NewReply, NewThread, NewVerdict, ThreadDetail, ThreadFilter,
-    ThreadStatus, ThreadSummary, Urgency,
+    AuthorRole, Board, Message, NewAttachment, NewReply, NewThread, NewVerdict, ParentKind, ParentRef, ThreadDetail,
+    ThreadFilter, ThreadStatus, ThreadSummary, Urgency,
 };
 pub use question::{Answer, NewQuestion, QUESTION_ID_PREFIX, Question};
 pub use reaction::{ReactionKind, ReactionTarget};
