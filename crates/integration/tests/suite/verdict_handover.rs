@@ -132,6 +132,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         run_pass(&config, &projects, &deps, 14, 1_796_385_600, &PassContext::default())?;
@@ -211,6 +212,7 @@ fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::
                 "data": {
                     "repository": {
                         "pullRequests": {
+                            "pageInfo": { "hasNextPage": false },
                             "nodes": [{
                                 "number": 106,
                                 "title": "Fix 106",
@@ -228,7 +230,7 @@ fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::
             })
             .to_string(),
         ),
-        ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string()),
+        ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string()),
         _ => (404, "{}".to_owned()),
     }
     })

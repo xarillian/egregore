@@ -31,9 +31,17 @@ impl Reconciler for VerdictHandover {
                 let Some(status) = unheard_verdict(world, project, pr) else {
                     continue;
                 };
-                if let ImplementingAgent::Ready(terminal) = world.pr_agent(&project.repo, pr) {
-                    let notice = VerdictNotice::new(&project.repo, pr, status.clone());
-                    intents.push(slots.deliver(world, terminal, MessagePurpose::Verdict(Box::new(notice))));
+                let verdict =
+                    || MessagePurpose::Verdict(Box::new(VerdictNotice::new(&project.repo, pr, status.clone())));
+                match world.pr_agent(&project.repo, pr) {
+                    ImplementingAgent::Ready(terminal) => intents.push(slots.deliver(world, terminal, verdict())),
+                    ImplementingAgent::Archon(owned) => {
+                        intents.push(Intent::mail_archon(verdict(), owned));
+                    }
+                    ImplementingAgent::Busy
+                    | ImplementingAgent::Errored(_)
+                    | ImplementingAgent::BarredArchon(_)
+                    | ImplementingAgent::Absent => {}
                 }
             }
         }

@@ -82,6 +82,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         run_pass(
@@ -233,7 +234,7 @@ fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (200, pull_request_151().to_string()),
         ("POST", "/graphql") if req.body.contains("search(") => {
-            (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }
@@ -242,7 +243,7 @@ fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
 
 /// Pull request #151, whose head carries a passing `Review triage` status and no CI yet.
 fn pull_request_151() -> serde_json::Value {
-    serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [{
+    serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [{
         "number": 151,
         "title": "Fix 150",
         "headRefOid": PR_HEAD,
@@ -445,6 +446,7 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
+            archons: None,
             machine_templates: None,
         };
         run_pass(

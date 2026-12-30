@@ -10,10 +10,13 @@ Commands: `egregore issue create`, `egregore pr open`, and `egregore pr merge-de
 
 `pr open` reads the session's [[Agent environments#Model attribution|`model_attribution`]] from `EGREGORE_MODEL_ATTRIBUTION`. While it is on, the body checks accept model attribution, and `pr open` adds the [[triage review#Model attribution marker|model attribution marker]] above the fingerprint marker. While it is off, or in a terminal that Egregore did not launch, `pr open` removes any model attribution marker line from the body.
 
-`pr merge-default <commit>` merges that commit of the default branch into the worktree's branch without writing a guarded file. A [[Servitor sandbox|servitor]] runs it when the daemon hands it a conflict. It works on the current directory unless you pass `--repo-path`. It exits with code 0 when the merge is committed or the branch already holds the commit, and with code 1 when it refuses or stops on conflicts.
+In an [[Archons|archon's]] session, `pr open` first asks the daemon how many of the archon's pull requests are open, and refuses at the `open_pull_requests` limit. It adds a line to the body that names the archon.
+
+`pr merge-default <commit>` merges that commit of the default branch into the worktree's branch without writing a guarded file. A [[Servitor sandbox|servitor]] or an archon runs it when the daemon hands it a conflict. It works on the current directory unless you pass `--repo-path`. It exits with code 0 when the merge is committed or the branch already holds the commit, and with code 1 when it refuses or stops on conflicts.
 
 ## See also
 
+- [[Archons]]
 - [[Servitor sandbox#Merging the default branch]]
 - [[hook]]
 - [[Decision-model lints]]

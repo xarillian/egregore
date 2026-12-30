@@ -824,10 +824,14 @@ The main ones:
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": egregore's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
-- Pages: `page.open {name, mod?}` shows the page a mod adds (`page` in its mod.json),
+- Pages: `page.open {name, mod?, props?, title?}` shows the page a mod adds (`page` in its mod.json),
   the one of `mod` when two share a name:
   the pane of this computer that already shows it, else a new tab in the
   selected space of this computer, or in a new space for the home folder.
+  `props` go to the mod, and `title` names the tab (default: the page's name).
+  An open page takes both when its props differ, and keeps what it shows without
+  `props`. A tab that holds other panes too keeps its name. `page.open {name: "Issue", title: "#12", props: {item}}`
+  shows one issue, where `item` is an `id` from `work()`.
   Answers `{space, tab, pane}`.
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive
@@ -935,7 +939,7 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (search: pages, spaces, agents and commands; again: closes it), `app.settings {section?}`, `app.config {space?}` (the Config page, at the project of a space, or at this computer's config without one)
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (search: pages, issues, spaces, agents and commands; again: closes it), `app.settings {section?}`, `app.config {space?}` (the Config page, at the project of a space, or at this computer's config without one)
   (sections: `look`, `machines`, `alerts`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.welcome`, `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1137,8 +1141,14 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   for as long as the window is open, drawn at no size with
   `props().part === "count"`: call `setPageCount(n)` there with how much waits
   for the person. The sidebar shows a count over 0, and the banner's red band
-  shows while any page has one. A broken `page` adds no page and shows in
+  shows while any page has one. With `"sidebar": "unlisted"` (default `"listed"`),
+  the sidebar and the search leave the page out and only `page.open` shows it: for
+  a page that needs props. A broken `page` adds no page and shows in
   `egregore-ui status`.
+
+- `Terminal` of the `egregore` module draws a live terminal inside a mod's view:
+  `Terminal.new("session", { terminal: address })`, as large as its parent. A click
+  gives it the keyboard. The id must be unique in the mod's whole view.
 
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.

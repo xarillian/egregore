@@ -83,6 +83,7 @@ fn work_item() -> WorkItem {
         spec: None,
         questions: Vec::new(),
         history: Vec::new(),
+        steps: Vec::new(),
     }
 }
 

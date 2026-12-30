@@ -339,7 +339,7 @@ fn github_closing_issue_21(closed: Arc<AtomicBool>) -> std::io::Result<MockServe
             }
             ("POST", "/graphql") if req.body.contains("pullRequests(") => (
                 200,
-                serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+                serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string(),
             ),
             ("POST", "/graphql") => {
                 let nodes = if is_closed {
@@ -355,7 +355,7 @@ fn github_closing_issue_21(closed: Arc<AtomicBool>) -> std::io::Result<MockServe
                         "blockedBy": { "nodes": [] }
                     }])
                 };
-                (200, serde_json::json!({ "data": { "search": { "nodes": nodes } } }).to_string())
+                (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": nodes } } }).to_string())
             }
             _ => (404, "{}".to_owned()),
         }
@@ -391,10 +391,10 @@ fn github_with_merged_issue_32() -> std::io::Result<MockServer> {
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
-            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+            serde_json::json!({ "data": { "repository": { "pullRequests": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } } }).to_string(),
         ),
         ("POST", "/graphql") => {
-            (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": false }, "nodes": [] } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }
@@ -445,6 +445,7 @@ fn a_failed_comparison_with_the_default_branch_keeps_the_resolved_worktree_and_s
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
 
@@ -533,6 +534,7 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
         log: &log,
         decision_model: &|_| Ok(None),
         review: None,
+        archons: None,
         machine_templates: None,
     };
     let status_mentions_21 = || {

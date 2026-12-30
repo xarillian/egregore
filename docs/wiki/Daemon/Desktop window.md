@@ -23,8 +23,8 @@ While a daemon runs in the window, bare `egregore` raises the window on that dae
 
 The `egregore` layout's sidebar holds search, the pages, the spaces, the usage of each harness, and the running agents.
 
-- **Pages.** A mod adds one with `page` in its `mod.json`, and it appears only while the mod's folder exists. `page.open` shows it in a tab.
-- **Search.** `ctrl-shift-p` finds pages, spaces, agents and commands.
+- **Pages.** A mod adds one with `page` in its `mod.json`, and it appears only while the mod's folder exists. `page.open` shows it in a tab. A page with `"sidebar": "unlisted"` is left out of the sidebar and the search.
+- **Search.** `ctrl-shift-p` finds pages, issues by number or title, spaces, agents and commands.
 - **Usage.** Each harness that a role runs on, or that was used in the last 7 days, has a row with the limit that is closest to running out. While the whole harness is in cooldown, the row shows when the cooldown ends instead. A harness without a source shows only its name. A click opens a card with every limit and its reset time, the running cooldowns, and the output tokens that each role and archon wrote in 7 days. The folded sidebar shows the percentage or the end of the cooldown, and leaves out a harness with neither. While the daemon is stopped or gives no answer, the rows show the last reading in the quiet color, without the limits and cooldowns that have ended since. [[Harnesses#Where usage limits come from]] names the source for each harness.
 - **Agents.** Each row names an agent's work from its terminal's `egregore.stage` label and `egregore.issue` or `egregore.pull_request`, such as `impl-528`. The aeon comes first. The daemon has no row, and a helper has one only while it is blocked.
 - **Daemon buttons.** Stop, Play, and Pause are at the right end of the tab row, in the `daemon-buttons` mod. The button of the current state is filled, and so is Play while it waits for the undo time. Without a daemon, no button is filled. Stop shows how many agents are still on their step. Another mod can take the place of the `daemon-buttons` block in a layout of the operator's own.
@@ -87,7 +87,7 @@ A space made in a project's folder has the kind `egregore-project`, which mods r
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages in the sidebar, `setFloatClearance` for the blocks that float over a page, nine functions that read egregore's daemon, eight that change the board, `recordEngagement`, and `setDaemon`, which plays, pauses, or stops the daemon. These nine read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, nine functions that read egregore's daemon, eight that change the board, `recordEngagement`, and `setDaemon`, which plays, pauses, or stops the daemon. These nine read the daemon:
 
 | Function | Value |
 |---|---|
@@ -95,7 +95,7 @@ What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/
 | `inbox()` | `threads`: the open threads in ranked order, without scores or reasons. `pinned`, `dismissed_at`, and `reminder` say what the operator did with each. A thread with a reminder is in it too, so a page leaves it out itself |
 | `thread(id)` | `thread`: one thread, open or not, with its replies, attachments, and spec text |
 | `work()` | `issues`: the queue and what is in progress in every polled project, each with its step and [[Work state|conditions]] |
-| `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, and history |
+| `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, history, and the steps it moved to |
 | `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
 | `mergedPullRequests(count)` | `pull_requests`: the last `count` pull requests that the daemon saw merge, the newest first |
 | `usage()` | `harnesses`: each harness that a role runs on or that was used in the last 7 days, with its limits, cooldowns, and output tokens by role |
@@ -126,7 +126,24 @@ The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that wait
 - **Engagement.** The page records the same events as the [[Daemon interface#Engagement batching]], except `dwell_sample`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it.
 - **No daemon.** The page shows the error above the last items and disables the buttons that change the board.
 
+An issue number that `work()` lists opens [[#The page of one issue]]. Any other number opens the forge.
+
 Held pull requests and issues that need detail are not threads, so the page does not list them. A mod of the operator with a `page` of its own can take the page's place, and `mod.clone` copies the shipped one to start from.
+
+## The page of one issue
+
+The `item` mod in `ui/defaults/mods/item` shows one issue of `work()`: its step, its conditions, what waits for the operator, its spec, the session of its agent, and its history. The search and the issue numbers in the Inbox open it with `page.open`. It is unlisted, and it has one tab, which changes to the next issue that is opened.
+
+- **Tabs.** **Question** has the threads about the issue, one at a time. **Review** has why review triage or the lints hold the pull request, with a link to the forge and no diff. **Session** is the live terminal of the agent that fits the step. **Spec** has the latest revision, and Approve and Refuse while it waits for the operator.
+- **Which tab shows.** What waits for the operator shows first. A tab that the operator picks stays until the issue moves to another step or another thread waits first.
+- **Typing.** A thread stays on screen while the operator types in its field, even when another one ranks above it. Another thread that takes the place of the shown one ignores answers for 500 ms.
+- **Which threads.** A thread is about the issue when its subject is the issue, or when it puts a question of the issue's agents on the board. A thread by the factory names an issue when it asks about the spec of that issue or whether to start it. Any other thread by the factory names a pull request, so it counts for the issue of that pull request. A thread that is dismissed or has a reminder is not shown.
+- **History.** Each visit to a step has a heading with how long it took. `history.js` turns the changes in the ledger into sentences, and leaves out those that only egregore needs. A change it does not know shows its field and value. The ledger records only the rulings on a spec that `egregore spec review` gives. The operator's verdict on the board comes from the `ruling` of the latest spec, so one on an earlier revision is missing.
+- **After the merge.** Once `work()` no longer lists the issue, the page keeps the last state it read, without the conditions and the live session.
+
+A mod can only import from its own folder, so `ui/build.rs` embeds the files that draw and answer threads in both `inbox/` and `item/`. Their source is in `inbox/`.
+
+`Terminal` only registers what it draws, in `ui/src/mods/embedded_terminals.rs`. The window attaches and detaches the terminals after the draw. The same terminal can be in a tab and on the page at once.
 
 ## Installing
 

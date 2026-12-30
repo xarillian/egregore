@@ -719,19 +719,19 @@ pub(super) struct RestCreatedPullRequest {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlOpenIssuesData {
-    pub(super) search: Nodes<GraphQlOpenIssue>,
+    pub(super) search: Page<GraphQlOpenIssue>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlIssueNumbersData {
-    pub(super) search: GraphQlIssueNumbers,
+    pub(super) search: Page<GraphQlIssueNumber>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct GraphQlIssueNumbers {
+pub(super) struct Page<T> {
     pub(super) page_info: PageInfo,
-    pub(super) nodes: Vec<GraphQlIssueNumber>,
+    pub(super) nodes: Vec<T>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -820,7 +820,7 @@ pub(super) struct GraphQlOpenPrsData {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GraphQlOpenPrsRepository {
-    pub(super) pull_requests: Nodes<GraphQlOpenPr>,
+    pub(super) pull_requests: Page<GraphQlOpenPr>,
 }
 
 #[derive(Debug, Deserialize)]

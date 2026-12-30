@@ -18,7 +18,7 @@ The graph lists the project's open issues and every issue that blocks one of the
 
 | Tracker | Project |
 |---|---|
-| GitHub | The repository. |
+| GitHub | The repository. A blocker that is closed or in another repository is not among the open issues, so the command reads those blockers by id in a second request. GitHub charges points for each list inside a list, and the blockers of every blocker in one query cost 26 points a page instead of 1. |
 | GitLab | The project. GitLab lists links one issue at a time, so the command reads one page of links for each listed issue and for each blocker. |
 | Linear | The `[pickup]` project, or else the `tracker.team_key` team. |
 

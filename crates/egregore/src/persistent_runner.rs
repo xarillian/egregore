@@ -4,16 +4,15 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use egregore_contracts::ids::{Cursor, ThreadId};
-use egregore_contracts::xdg::{agent_socket_path, agent_swarm_socket_path};
 use egregore_contracts::{
-    ARCHON_ENV, Error, HARNESS_LABEL, MODEL_LABEL, Result, SwarmRuntimeState, TerminalActivity, TerminalInfo,
+    Error, HARNESS_LABEL, MODEL_LABEL, Result, SwarmRuntimeState, TerminalActivity, TerminalInfo,
 };
 use egregore_divining_domain::{AuthorRole, ThreadEvent, ThreadEventBody};
 use egregore_factory_ledger::SqliteLedger;
@@ -22,7 +21,9 @@ use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::persistent::{
     ArchonConfig, FactoryWatchConfig, FactoryWatchEventConfig, FactoryWatchPriorityConfig,
 };
-use egregore_factory_rules::ports::{Change, LedgerStore as _, StateStore as _, UsageLimitObservation};
+use egregore_factory_rules::ports::{
+    ArchonActivity, ArchonWorktree, Change, LedgerStore as _, StateStore as _, UsageLimitObservation,
+};
 use egregore_factory_rules::roles::ArchonModelCandidate;
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::time::regina_hour;
@@ -31,18 +32,17 @@ use egregore_harness_core::HarnessKind;
 use egregore_harness_core::environment::Compaction;
 use egregore_harness_core::stdio::{StdioConfinement, StdioLaunchSpec, TurnOutcome, TurnUsage};
 use egregore_harness_env::environment::Machine;
-use egregore_harness_env::identity::AgentIdentityConfig;
 use egregore_swarm_core::launch::to_environment_spec;
 use egregore_swarm_core::{
     ArchonSpec, ArchonState, CooldownState, InMemorySwarmState, ItemClosure, MailboxPriority, MailboxStatus,
-    ManualWakeRequest, NetworkPolicy, PeerRole, SandboxProfile, SlotAvailability, TriggerKind, WakeSource,
+    ManualWakeRequest, NetworkPolicy, PeerRole, SlotAvailability, TriggerKind, WakeSource,
 };
 use egregore_swarm_daemon::{
     PrepareOutcome, PreparedWake, RouteOutcome, SettleTiming, WakeRouter, WakeTurnDelivery, sync_archon_registry,
 };
 use egregore_swarm_runtime::agent_limits::{ArchonLimits, agent_limits_context};
-use egregore_swarm_runtime::agent_slice::{Agent, Shares};
-use egregore_swarm_runtime::sandbox::{ArchonRoom, Sandbox, SandboxHost};
+use egregore_swarm_runtime::agent_slice::Shares;
+use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::strata::StrataServer;
 use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
@@ -52,7 +52,10 @@ use jiff::tz::TimeZone;
 use tokio::runtime::Handle as RuntimeHandle;
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
+use crate::archon_mailbox::close_pull_request_items;
+use crate::archon_room::{ArchonLaunch, archon_launch};
 use crate::divining_adapter::DiviningSpecStore;
+use crate::wiring::agent_identity;
 
 /// Pending manual wake requests queued via `PersistentAgentControl::triggerWake`.
 #[derive(Clone, Default)]
@@ -169,6 +172,32 @@ impl PersistentPoolHandle {
         (on_prepare, on_complete)
     }
 
+    /// Returns whether `archon` is in a turn or attached, so that its process must keep running.
+    pub(crate) fn is_occupied(&self, archon: &str) -> bool {
+        self.runtime.block_on(async { self.pool.lock().await.is_occupied(archon) })
+    }
+
+    /// Stops the warm process of `archon` unless it is occupied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if updating the archon's state in `store` fails.
+    pub(crate) fn hibernate(&self, store: &SwarmStore, archon: &str, now_secs: u64) -> Result<ArchonActivity> {
+        // Hold the pool from the check to the stop, so no turn or attach starts in between.
+        let left = self.runtime.block_on(async {
+            let mut pool = self.pool.lock().await;
+            if pool.is_occupied(archon) {
+                return ArchonActivity::Occupied;
+            }
+            let _session: Option<String> = pool.hibernate(archon).await;
+            ArchonActivity::Resting
+        });
+        if left == ArchonActivity::Resting {
+            reset_matching_agent_state(store, &[archon.to_owned()], ArchonState::WarmIdle, now_secs)?;
+        }
+        Ok(left)
+    }
+
     /// Shuts down all warm workers and stops the background tokio runtime thread.
     pub(crate) fn shutdown(&self) {
         self.runtime.block_on(async {
@@ -213,6 +242,7 @@ struct InFlightTurn {
 pub(crate) struct PersistentRunner {
     router: WakeRouter,
     pool_handle: PersistentPoolHandle,
+    config_path: Option<PathBuf>,
     sandbox_host: SandboxHost,
     machine_env: Machine,
     manual_wakes: ManualWakeQueue,
@@ -230,6 +260,7 @@ impl PersistentRunner {
     /// Returns an error if host environment paths cannot be read.
     pub(crate) fn new(
         pool_handle: PersistentPoolHandle,
+        config_path: Option<PathBuf>,
         sandbox_host: SandboxHost,
         manual_wakes: ManualWakeQueue,
         strata_server: StrataServer,
@@ -240,6 +271,7 @@ impl PersistentRunner {
         Ok(Self {
             router: WakeRouter::new(tz.clone()),
             pool_handle,
+            config_path,
             sandbox_host,
             machine_env,
             manual_wakes,
@@ -285,7 +317,8 @@ impl PersistentRunner {
             if self.in_flight.contains_key(&spec.name) {
                 continue;
             }
-            let eval = EvalContext { config, agent_cfg: cfg, spec, store, runtime_state, current_hour, now_secs };
+            let eval =
+                EvalContext { config, agent_cfg: cfg, spec, store, ledger, runtime_state, current_hour, now_secs };
             match self.evaluate_and_spawn(eval) {
                 Ok(Some(outcome)) => outcomes.push((spec.name.clone(), outcome)),
                 Ok(None) => {}
@@ -407,6 +440,10 @@ impl PersistentRunner {
             turn.prepared.fired_at,
             now_secs,
         )?;
+        // A turn that failed keeps its items, which go back to the queue.
+        if delivery.outcome == TurnOutcome::Success {
+            close_pull_request_items(services.store, name, &turn.prepared.batch_id, now_secs)?;
+        }
         let outcome = self.router.settle_prepared(
             services.store,
             &turn.spec,
@@ -427,7 +464,7 @@ impl PersistentRunner {
     }
 
     fn evaluate_and_spawn(&mut self, eval: EvalContext<'_>) -> Result<Option<RouteOutcome>> {
-        let EvalContext { config, agent_cfg, spec, store, runtime_state, current_hour, now_secs } = eval;
+        let EvalContext { config, agent_cfg, spec, store, ledger, runtime_state, current_hour, now_secs } = eval;
         let selection = select_persistent_candidate(config, &spec.name, current_hour, runtime_state, now_secs)?;
         let (availability, chosen) = match selection {
             CandidateSelection::Ready(candidate) => ((SlotAvailability::Open, CooldownState::Ready), Some(candidate)),
@@ -456,14 +493,23 @@ impl PersistentRunner {
             let reason = format!("no [[role_slots]] candidate available for `{}`", spec.name);
             return self.settle_prepare_error(&eval, &prepared, reason).map(Some);
         };
+        // Read the worktrees after the wake is claimed, since the daemon records each one before the alarm that wakes for it.
+        let worktrees = match ledger.archon_worktrees() {
+            Ok(worktrees) => worktrees,
+            Err(err) => return self.settle_prepare_error(&eval, &prepared, err.to_string()).map(Some),
+        };
         let spawn = match build_worker_spawn_config(
-            config,
+            WorkerSite {
+                config,
+                config_path: self.config_path.as_deref(),
+                host: &self.sandbox_host,
+                machine_env: &self.machine_env,
+                worktrees: &worktrees,
+            },
             agent_cfg,
             spec,
             &candidate,
             prepared.resumed_session_id.as_deref(),
-            &self.sandbox_host,
-            &self.machine_env,
         ) {
             Ok(spawn) => spawn,
             Err(err) => return self.settle_prepare_error(&eval, &prepared, err.to_string()).map(Some),
@@ -557,6 +603,7 @@ struct EvalContext<'a> {
     spec: &'a ArchonSpec,
     store: &'a SwarmStore,
     runtime_state: &'a dyn SwarmRuntimeState,
+    ledger: &'a SqliteLedger,
     current_hour: u8,
     now_secs: u64,
 }
@@ -716,43 +763,50 @@ fn select_persistent_candidate(
     Ok(CandidateSelection::Blocked((SlotAvailability::Open, first_cooling.unwrap_or(CooldownState::Ready))))
 }
 
+/// What a worker's command is built from beside the turn it runs.
+#[derive(Clone, Copy)]
+struct WorkerSite<'a> {
+    config: &'a DaemonConfig,
+    config_path: Option<&'a Path>,
+    host: &'a SandboxHost,
+    machine_env: &'a Machine,
+    /// The worktrees of every archon.
+    worktrees: &'a [ArchonWorktree],
+}
+
 fn build_worker_spawn_config(
-    config: &DaemonConfig,
+    site: WorkerSite<'_>,
     agent_cfg: &ArchonConfig,
     spec: &ArchonSpec,
     candidate: &ArchonModelCandidate,
     active_session_id: Option<&str>,
-    sandbox_host: &SandboxHost,
-    machine_env: &Machine,
 ) -> Result<WorkerSpawnConfig> {
+    let WorkerSite { config, config_path, host, machine_env, worktrees } = site;
     let harness = HarnessKind::named(&candidate.harness)
         .ok_or_else(|| Error::Config(format!("unsupported harness `{}`", candidate.harness)))?;
-    let cwd = persistent_cwd(sandbox_host, &spec.name, spec.sandbox)?;
+    let identity = agent_identity(config, config_path)?;
+    if !agent_cfg.implement_in.is_empty() {
+        identity.preflight()?;
+    }
+    let ArchonLaunch { scope, sandbox: mut argv, folder } = archon_launch(config, agent_cfg, host, worktrees)?;
     let system_prompt = agent_cfg
         .prompt_file
         .as_ref()
-        .map(|path| fs::read_to_string(expand_tilde_path(path, &sandbox_host.home)))
+        .map(|path| fs::read_to_string(expand_tilde_path(path, &host.home)))
         .transpose()?;
-    let read_only_paths: Vec<PathBuf> =
-        agent_cfg.read_only_paths.iter().map(|path| expand_tilde_path(path, &sandbox_host.home)).collect();
     let agent_env = AgentEnvironment::for_archon(&spec.name, &config.agents);
-    let host = sandbox_host.with_machine_shares(config);
-    let shares = Shares::of_archon(agent_cfg);
     // egregore starts an archon's next session itself, so the harness compacts only at the model's window.
     let mut env_spec = to_environment_spec(&agent_env.to_environment_bundle(), Compaction::AtModelWindow);
-    let context_limit = candidate.context_limit.tokens();
-    env_spec.limits = agent_limits_context(&host, Some(ArchonLimits { shares, spec, harness, context_limit }))?;
-    let confinement = match (spec.sandbox, spec.network) {
-        (SandboxProfile::ReadOnly, NetworkPolicy::None) => StdioConfinement::ReadOnlyOffline,
-        (SandboxProfile::ReadOnly, NetworkPolicy::Host) => StdioConfinement::ReadOnly,
-        (_, NetworkPolicy::None) => StdioConfinement::Offline,
-        (_, NetworkPolicy::Host) => StdioConfinement::Standard,
+    let limits = ArchonLimits {
+        shares: Shares::of_archon(agent_cfg),
+        spec,
+        harness,
+        context_limit: candidate.context_limit.tokens(),
+        projects: &agent_cfg.implement_in,
+        open_pull_requests: agent_cfg.open_pull_requests,
     };
-    let session_dir = (spec.sandbox == SandboxProfile::Workspace)
-        .then(|| sandbox_host.state_dir.join("archons").join(&spec.name).join("sessions"));
-    if let Some(dir) = &session_dir {
-        fs::create_dir_all(dir)?;
-    }
+    env_spec.limits = agent_limits_context(&host.with_machine_config(config), Some(limits))?;
+    let cwd = folder.workspace();
     let stdio_spec = StdioLaunchSpec {
         harness,
         model: candidate.model.clone(),
@@ -762,37 +816,13 @@ fn build_worker_spawn_config(
         system_prompt,
         environment: env_spec,
         resume_session_id: active_session_id.map(str::to_owned),
-        session_dir,
-        confinement,
+        session_dir: Some(folder.sessions()),
+        confinement: match spec.network {
+            NetworkPolicy::None => StdioConfinement::Offline,
+            NetworkPolicy::Host => StdioConfinement::Standard,
+        },
     };
-    let identity = AgentIdentityConfig::operator(Vec::<String>::new());
-    let harness_argv = build_stdio_command(&stdio_spec, &identity, machine_env)?;
-    let board_socket = agent_socket_path(&spec.name)?;
-    // Always bind the agent's own attenuated swarm socket (even when grants are empty) so it can
-    // close its own mailbox items and an unsandboxed agent never falls back to the operator's socket.
-    let swarm_socket = agent_swarm_socket_path(&spec.name)?;
-    let mut scope = host.agent_scope(Agent::Archon(&spec.name), shares)?;
-    scope.env.insert(ARCHON_ENV.to_owned(), spec.name.clone());
-    let room = ArchonRoom {
-        agent_name: &spec.name,
-        profile: spec.sandbox,
-        network: spec.network,
-        cwd: &cwd,
-        overlay_source: None,
-        read_only_paths: &read_only_paths,
-        board_socket: Some(&board_socket),
-        swarm_socket: Some(&swarm_socket),
-        env_allowlist: scope.env.clone(),
-    };
-    let mut argv = Sandbox::new(host).wrap_archon(&room)?;
-    argv.extend(harness_argv);
-
-    let mut env = BTreeMap::new();
-    if spec.sandbox == SandboxProfile::Unsandboxed {
-        env.insert(egregore_contracts::xdg::BOARD_SOCKET_ENV.to_owned(), board_socket.display().to_string());
-        env.insert(egregore_contracts::xdg::SWARM_SOCKET_ENV.to_owned(), swarm_socket.display().to_string());
-        env.extend(scope.env);
-    }
+    argv.extend(build_stdio_command(&stdio_spec, &identity, machine_env)?);
     // Use twice the harness stall window: the window before a nudge plus the window after it.
     let stall_after =
         Duration::from_secs(config.stall_minutes(&candidate.harness).saturating_mul(2).saturating_mul(60));
@@ -800,10 +830,9 @@ fn build_worker_spawn_config(
         agent_name: spec.name.clone(),
         harness,
         model: candidate.model.clone(),
-        scope: scope.command,
+        scope,
         argv,
         cwd,
-        env,
         idle_ttl_secs: spec.idle_ttl_secs,
         stall_after,
         context_limit: candidate.context_limit.clone(),
@@ -1020,20 +1049,8 @@ fn classify_factory_change(change: &Change) -> Option<FactoryWatchEventConfig> {
 }
 
 /// Expands a leading `~/` against `home`, leaving absolute and other paths unchanged.
-pub(crate) fn expand_tilde_path(path: &std::path::Path, home: &std::path::Path) -> PathBuf {
+pub(crate) fn expand_tilde_path(path: &Path, home: &Path) -> PathBuf {
     if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix("~/")) { home.join(rest) } else { path.to_path_buf() }
-}
-
-/// Returns the working directory for persistent agent `name` under `host.state_dir`, creating it if absent.
-pub(crate) fn persistent_cwd(host: &SandboxHost, name: &str, sandbox: SandboxProfile) -> Result<PathBuf> {
-    let dir = match sandbox {
-        SandboxProfile::Workspace => host.state_dir.join("archons").join(name).join("workspace"),
-        SandboxProfile::ReadOnly | SandboxProfile::Unsandboxed | SandboxProfile::Worktree => {
-            host.state_dir.join("archons").join(name)
-        }
-    };
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
 }
 
 #[cfg(test)]
@@ -1058,7 +1075,7 @@ mod tests {
     use egregore_swarm_store::{NewWakeBatch, SwarmStore};
 
     use super::{
-        CandidateSelection, ingest_board_events, ingest_factory_events, reconcile_board_replies,
+        CandidateSelection, WorkerSite, ingest_board_events, ingest_factory_events, reconcile_board_replies,
         select_persistent_candidate,
     };
     use crate::divining_adapter::DiviningSpecStore;
@@ -1344,9 +1361,6 @@ priority = "waking"
 daytime_slots = 1
 nighttime_slots = 1
 [archons.ws]
-sandbox = "workspace"
-[archons.ro]
-sandbox = "read_only"
 "#,
         )
         .expect("cfg");
@@ -1369,13 +1383,9 @@ sandbox = "read_only"
         let ignored_subject = super::classify_factory_change(&make_change("Issue 7", "state", None, Some("open")));
 
         let ws_cfg = cfg.archons.iter().find(|a| a.name == "ws").expect("ws");
-        let ro_cfg = cfg.archons.iter().find(|a| a.name == "ro").expect("ro");
         let ws_spec = egregore_swarm_daemon::spec_from_config(ws_cfg);
-        let ro_spec = egregore_swarm_daemon::spec_from_config(ro_cfg);
-        let ws_spawn =
-            super::build_worker_spawn_config(&cfg, ws_cfg, &ws_spec, &candidate, None, &host, &machine).expect("ws");
-        let ro_spawn =
-            super::build_worker_spawn_config(&cfg, ro_cfg, &ro_spec, &candidate, None, &host, &machine).expect("ro");
+        let site = WorkerSite { config: &cfg, config_path: None, host: &host, machine_env: &machine, worktrees: &[] };
+        let ws_spawn = super::build_worker_spawn_config(site, ws_cfg, &ws_spec, &candidate, None).expect("ws");
 
         // Assert
         assert_eq!(merged, Some(FactoryWatchEventConfig::PrMerged));
@@ -1386,17 +1396,13 @@ sandbox = "read_only"
         assert_eq!(ignored_subject, None);
         assert!(
             ws_spawn.argv.iter().any(|arg| arg == "--session-dir"),
-            "workspace archon configures a persistent session directory"
-        );
-        assert!(
-            !ro_spawn.argv.iter().any(|arg| arg == "--session-dir"),
-            "read_only archon does not configure a persistent session directory"
+            "an archon configures a persistent session directory"
         );
         drop(std::fs::remove_dir_all(&dir));
     }
 
     #[test]
-    fn sandboxed_and_unsandboxed_archons_start_in_scopes_with_their_own_shares_only_on_a_host_that_can_limit() {
+    fn archons_start_in_scopes_with_their_own_shares_only_on_a_host_that_can_limit() {
         use egregore_factory_rules::share::CpuShare;
         use egregore_swarm_runtime::agent_slice::{build_jobs, install_bash_env};
         use egregore_swarm_runtime::worker_pool::WorkerSpawnConfig;
@@ -1409,7 +1415,7 @@ sandbox = "read_only"
         drop(std::fs::remove_dir_all(&dir));
         let cfg = DaemonConfig::parse(
             "cpu_share = 1.0\n[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n[archons.boxed]\n\
-             cpu_share = 0.05\nmemory_share = 0.25\n[archons.free]\nsandbox = \"unsandboxed\"\n",
+             cpu_share = 0.05\nmemory_share = 0.25\n[archons.free]\n",
         )
         .expect("cfg");
         let limited = SandboxHost {
@@ -1429,7 +1435,8 @@ sandbox = "read_only"
         let spawn = |name: &str, host: &SandboxHost| {
             let agent = cfg.archons.iter().find(|agent| agent.name == name).expect("archon");
             let spec = egregore_swarm_daemon::spec_from_config(agent);
-            super::build_worker_spawn_config(&cfg, agent, &spec, &candidate, None, host, &machine).expect("spawn")
+            let site = WorkerSite { config: &cfg, config_path: None, host, machine_env: &machine, worktrees: &[] };
+            super::build_worker_spawn_config(site, agent, &spec, &candidate, None).expect("spawn")
         };
 
         // Execute
@@ -1447,16 +1454,12 @@ sandbox = "read_only"
         assert!(without.iter().all(|spawn| spawn.scope.is_empty()), "{without:?}");
         let bash_env = install_bash_env(&dir.join("state")).expect("script").display().to_string();
         assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "BASH_ENV", &bash_env]), "{:?}", boxed.argv);
-        assert_eq!(free.env.get("BASH_ENV"), Some(&bash_env));
         assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "EGREGORE_ARCHON", "boxed"]), "{:?}", boxed.argv);
-        assert_eq!(free.env.get("EGREGORE_ARCHON").map(String::as_str), Some("free"));
         let jobs = |share| build_jobs(CpuShare::new(share).expect("a share")).expect("jobs").to_string();
         let (own_jobs, shared_jobs) = (jobs(0.05), jobs(1.0));
         assert!(boxed.argv.windows(3).any(|w| w == ["--setenv", "CARGO_BUILD_JOBS", &own_jobs]), "{:?}", boxed.argv);
-        assert_eq!(free.env.get("CARGO_BUILD_JOBS"), Some(&shared_jobs));
-        let unset = |spawn: &WorkerSpawnConfig| {
-            !spawn.env.contains_key("CARGO_BUILD_JOBS") && !spawn.argv.iter().any(|arg| arg == "CARGO_BUILD_JOBS")
-        };
+        assert!(free.argv.windows(3).any(|w| w == ["--setenv", "CARGO_BUILD_JOBS", &shared_jobs]), "{:?}", free.argv);
+        let unset = |spawn: &WorkerSpawnConfig| !spawn.argv.iter().any(|arg| arg == "CARGO_BUILD_JOBS");
         assert!(without.iter().all(unset), "{without:?}");
         let context = |spawn: &WorkerSpawnConfig| {
             let file = spawn.argv.iter().find(|arg| arg.ends_with("context.md")).expect("a context file");
@@ -1482,7 +1485,7 @@ sandbox = "read_only"
     fn sandbox_host(dir: &std::path::Path) -> SandboxHost {
         SandboxHost {
             home: dir.join("home"),
-            bwrap: None,
+            bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
             systemd_run: None,
             slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
@@ -1526,6 +1529,7 @@ sandbox = "read_only"
         };
         let mut runner = super::PersistentRunner::new(
             super::PersistentPoolHandle::new().expect("pool handle"),
+            None,
             sandbox_host(&dir),
             super::ManualWakeQueue::default(),
             StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0)),
@@ -1581,6 +1585,7 @@ sandbox = "read_only"
         let strata = StrataServer::new(dir.clone(), "pi", dir.clone(), std::time::Duration::ZERO, || Ok(0));
         let mut runner = super::PersistentRunner::new(
             super::PersistentPoolHandle::new().expect("pool"),
+            None,
             SandboxHost::for_machine().expect("host"),
             super::ManualWakeQueue::default(),
             strata,
@@ -1619,6 +1624,7 @@ sandbox = "read_only"
         let strata = StrataServer::new(dir.clone(), "pi", dir.clone(), std::time::Duration::ZERO, || Ok(0));
         let mut runner = super::PersistentRunner::new(
             super::PersistentPoolHandle::new().expect("pool"),
+            None,
             SandboxHost::for_machine().expect("host"),
             super::ManualWakeQueue::default(),
             strata,
@@ -1669,6 +1675,63 @@ sandbox = "read_only"
     }
 
     #[test]
+    fn an_archon_with_a_new_worktree_gets_a_new_process_that_resumes_its_session() {
+        // Setup
+        use egregore_factory_rules::fingerprint::Fingerprint;
+        use egregore_factory_rules::ports::ArchonWorktree;
+        use egregore_harness_env::environment::Machine;
+
+        let dir = std::env::temp_dir().join(format!("egregore-runner-resume-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        let worktree = dir.join("state/archons/herald/worktrees/acme__app/fix");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        let app = dir.join("app").display().to_string();
+        let made = std::process::Command::new("git").args(["init", "--quiet", &app]).status().expect("git");
+        assert!(made.success());
+        let config = DaemonConfig::parse(&format!(
+            "[projects.\"acme/app\"]\npath = {:?}\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
+             [projects.\"acme/moved\"]\npath = {:?}\n\
+             [archons.herald]\nimplement_in = [\"acme/app\", \"acme/moved\"]\n",
+            dir.join("app"),
+            // The checkout of the second project is gone, which must not stop work on the first.
+            dir.join("moved")
+        ))
+        .expect("cfg");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let specs = egregore_swarm_daemon::sync_archon_registry(&store, &config, 100, &jiff::tz::TimeZone::UTC);
+        let spec = specs.expect("sync").remove(0);
+        let candidate = config.archon_candidates("herald", 12).remove(0);
+        let (host, machine_env) = (sandbox_host(&dir), Machine::new(&dir.join("home"), &dir.join("state")));
+        let owned = ArchonWorktree {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            branch: "fix".to_owned(),
+            archon: "herald".to_owned(),
+            path: worktree.clone(),
+            fingerprint: Fingerprint::parse("fxldr-aaaaaa").expect("fingerprint"),
+        };
+        let of_another = ArchonWorktree { archon: "gardener".to_owned(), path: dir.join("other"), ..owned.clone() };
+        let spawn = |worktrees: &[ArchonWorktree]| {
+            let site =
+                WorkerSite { config: &config, config_path: None, host: &host, machine_env: &machine_env, worktrees };
+            super::build_worker_spawn_config(site, &config.archons[0], &spec, &candidate, Some("sess-1"))
+                .expect("spawn")
+        };
+
+        // Execute
+        let (before, after) = (spawn(&[]).argv, spawn(&[owned, of_another]).argv);
+
+        // Assert
+        let path = worktree.display().to_string();
+        let mounts = |argv: &[String]| argv.windows(3).any(|w| w == ["--bind", path.as_str(), path.as_str()]);
+        assert!(!mounts(&before) && mounts(&after), "{after:?}");
+        assert!(!after.iter().any(|arg| *arg == dir.join("other").display().to_string()), "{after:?}");
+        for argv in [before, after] {
+            assert!(argv.windows(2).any(|w| w == ["--resume", "sess-1"]), "{argv:?}");
+        }
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn a_wake_that_the_runner_sends_shows_the_context_limit_of_its_candidate() {
         // Setup
         use egregore_harness_env::environment::Machine;
@@ -1695,7 +1758,7 @@ sandbox = "read_only"
         let host = SandboxHost { systemd_run: Some(launcher), ..sandbox_host(&dir) };
         let cfg = DaemonConfig::parse(
             "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ncontext_limit = 250000\n\
-             [archons.herald]\nsandbox = \"unsandboxed\"\n",
+             [archons.herald]\n",
         )
         .expect("cfg");
         let manual = super::ManualWakeQueue::default();
@@ -1704,7 +1767,7 @@ sandbox = "read_only"
         let strata = StrataServer::new(dir.clone(), "pi", dir.clone(), std::time::Duration::ZERO, || Ok(0));
         let pool = super::PersistentPoolHandle::new().expect("pool handle");
         let mut runner =
-            super::PersistentRunner::new(pool, host, manual, strata, ShutdownSignal::detached()).expect("runner");
+            super::PersistentRunner::new(pool, None, host, manual, strata, ShutdownSignal::detached()).expect("runner");
         runner.machine_env = Machine::new(&dir.join("home"), &dir.join("state"));
         let store = SwarmStore::open_in_memory().expect("store");
         let divining = DiviningSpecStore::in_memory();
@@ -1732,7 +1795,6 @@ sandbox = "read_only"
     #[test]
     fn execute_background_turn_and_drain_in_flight_settle_outcomes_and_shutdown_clears_pool() {
         // Setup
-        use std::collections::BTreeMap;
         use std::sync::{Arc, mpsc};
         use std::time::Duration;
 
@@ -1769,7 +1831,6 @@ done
             scope: Vec::new(),
             argv: vec![script.display().to_string()],
             cwd: dir.clone(),
-            env: BTreeMap::new(),
             idle_ttl_secs: 600,
             stall_after: Duration::from_secs(30),
             context_limit: ContextLimit::Default,
@@ -1890,6 +1951,7 @@ done
         let host = sandbox_host(&dir);
         let mut runner = super::PersistentRunner::new(
             pool_handle.clone(),
+            None,
             host,
             super::ManualWakeQueue::default(),
             strata_server,
@@ -1932,6 +1994,7 @@ done
         let hib_strata = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
         let mut hib_runner = super::PersistentRunner::new(
             hib_pool,
+            None,
             hib_host,
             super::ManualWakeQueue::default(),
             hib_strata,
@@ -1996,7 +2059,6 @@ nighttime_slots = 1
 stall_minutes = 17
 
 [archons.herald]
-sandbox = "unsandboxed"
 agent_wakes_per_day = 1
 
 [[role_slots]]
@@ -2045,7 +2107,7 @@ nighttime_slots = 1
         let pool_handle = super::PersistentPoolHandle::new().expect("pool");
         let host = egregore_swarm_runtime::sandbox::SandboxHost {
             home: dir.join("home"),
-            bwrap: None,
+            bwrap: Some(std::path::PathBuf::from("/usr/bin/bwrap")),
             systemd_run: None,
             slice_shares: egregore_swarm_runtime::agent_slice::Shares::default(),
             runtime_dir: Some(dir.join("run")),
@@ -2061,6 +2123,7 @@ nighttime_slots = 1
             egregore_swarm_runtime::strata::StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
         let mut runner = super::PersistentRunner::new(
             pool_handle,
+            None,
             host.clone(),
             queue.clone(),
             strata,
@@ -2068,12 +2131,14 @@ nighttime_slots = 1
         )
         .expect("runner");
         let state = InMemorySwarmState::new();
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
         let eval = super::EvalContext {
             config: &cfg,
             agent_cfg: &cfg.archons[0],
             spec: &specs[0],
             store: &store,
             runtime_state: &state,
+            ledger: &ledger,
             current_hour: 12,
             now_secs: now + 1_000,
         };
@@ -2081,8 +2146,9 @@ nighttime_slots = 1
         let candidate = cfg.archon_candidates("herald", 12).remove(0);
 
         // Execute
-        let spawn =
-            super::build_worker_spawn_config(&cfg, &cfg.archons[0], &specs[0], &candidate, None, &host, &machine_env);
+        let site =
+            WorkerSite { config: &cfg, config_path: None, host: &host, machine_env: &machine_env, worktrees: &[] };
+        let spawn = super::build_worker_spawn_config(site, &cfg.archons[0], &specs[0], &candidate, None);
         let _outcome = runner.evaluate_and_spawn(eval);
         let still_queued = queue.peek("herald").expect("peek after event");
         runner.shutdown();

@@ -181,6 +181,7 @@ mod tests {
                         reason: "bump ureq".to_owned(),
                         change: None,
                     }],
+                    fingerprint: None,
                 },
             }],
             created_at,

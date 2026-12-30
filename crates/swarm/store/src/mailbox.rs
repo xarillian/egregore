@@ -149,6 +149,42 @@ impl SwarmStore {
         Ok(items)
     }
 
+    /// Takes the pending items from `source` out of the batch `batch_id`, whose retries ran out, so that they wake the
+    /// archon as new items do, at `next_eligible_at` or at their own later time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn requeue_items_from(&self, source: &str, batch_id: &str, next_eligible_at: u64) -> Result<()> {
+        let eligible = to_i64(next_eligible_at, "next_eligible_at")?;
+        self.conn
+            .execute(
+                "UPDATE archon_mailbox
+                 SET batch_id = NULL, next_eligible_at = MAX(next_eligible_at, ?3)
+                 WHERE source = ?1 AND batch_id = ?2 AND status = 'pending'",
+                params![source, batch_id, eligible],
+            )
+            .map(drop)
+            .map_err(|err| db_err(&err))
+    }
+
+    /// Lists the threads that the `pending` and `in_flight` items of every agent from `source` are about.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn open_threads_from(&self, source: &str) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT thread_id FROM archon_mailbox
+                 WHERE source = ?1 AND status IN ('pending', 'in_flight') AND thread_id IS NOT NULL",
+            )
+            .map_err(|err| db_err(&err))?;
+        let rows = stmt.query_map(params![source], |row| row.get(0)).map_err(|err| db_err(&err))?;
+        rows.map(|row| row.map_err(|err| db_err(&err))).collect()
+    }
+
     /// Lists mailbox items assigned to `batch_id`.
     ///
     /// # Errors
