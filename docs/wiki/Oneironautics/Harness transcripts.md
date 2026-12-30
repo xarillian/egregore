@@ -91,7 +91,7 @@ Any other first line gives `other`. The role is set once and does not change, ex
 The aeon transcript does not open with its prompt heading:
 
 - Claude Code receives the aeon prompt as a system prompt and has no first message. Its session file holds the record `{"type":"agent-name","agentName":"egregore-aeon"}` (and ingestion also recognizes older `egregore-demiurge` transcripts). When ingestion reads either record, it sets the role `aeon` and replaces `other`, because the first user message of the aeon is the operator's own text.
-- Antigravity and pi receive the prompt in their first message, after a wait instruction. A first user message that holds the line `# Egregore Aeon` (or legacy `# Egregore Demiurge`) anywhere gives `aeon`. This rule stops matching when #421 moves the prompt on those two harnesses to system context.
+- Antigravity and pi receive the prompt in the context file of their [[Agent environments|environment]] and have no first message either. Nothing in their session files names the aeon, so its sessions there get the role `other`. Older sessions hold the prompt in their first message, and a first user message with the line `# Egregore Aeon` (or legacy `# Egregore Demiurge`) anywhere gives `aeon`.
 
 An archon's session opens with a wake envelope, which names no role. The daemon sets `EGREGORE_ARCHON` to the archon's name in its environment. When ingestion runs with that variable, it sets the role `archon:<name>` and replaces `other`. A session that was saved as `other` before this rule changes only when ingestion reads more of it.
 

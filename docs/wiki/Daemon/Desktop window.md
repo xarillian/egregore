@@ -174,7 +174,7 @@ The functions that mods import from `herdr`, `egregore`, and `gpui-kit` share on
 | The supported version, or none | Loads the mod |
 | Any other version | Does not load the mod. Its place and `egregore-ui status` show both versions. Every other mod runs |
 
-- A running mod whose `mod.json` changes to an unsupported version keeps its old code and reports the error.
+- A running mod whose `mod.json` changes to an unsupported version keeps its old code and reports the error. It stops when the window restarts its mods, which it does when their memory is nearly used up.
 - A page that needs an unsupported version does not replace the shipped page of the same name.
 - `@deprecated` in the declarations marks a function and names its replacement. The function works until the next version, and `egregore-ui check` prints each use.
 - `mod-api-changelog.md`, in the window's home, says what to change for each version.
