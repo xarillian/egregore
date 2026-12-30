@@ -23,14 +23,14 @@ const MAX_SOCKET_PATH: usize = 107;
 pub const PROJECT_ARCHONS_DIR: &str = ".agents/archons";
 
 /// Returns the name of the archon that `<stem>.toml` of the project `repo` defines: `acme__app__docs` for `docs.toml` of
-/// `acme/app`.
+/// `acme/app`. No other pair of a project and a file gives the same name.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] when `stem` is no archon name, or the whole name is over 64 characters.
 pub(crate) fn project_archon_name(repo: &str, stem: &str) -> Result<String> {
     validate_custom_archon_name(stem)?;
-    let name = format!("{}{stem}", archon_name_prefix(repo)?);
+    let name = format!("{}{}", archon_name_prefix(repo)?, escaped_part(stem));
     if name.len() > MAX_PROJECT_ARCHON_NAME {
         return Err(Error::Config(format!(
             "the archon's name `{name}` has {} characters, and at most {MAX_PROJECT_ARCHON_NAME} fit. Shorten the \
@@ -41,19 +41,42 @@ pub(crate) fn project_archon_name(repo: &str, stem: &str) -> Result<String> {
     Ok(name)
 }
 
-/// Returns what the name of each archon of the project `repo` starts with. The name becomes part of a socket path, a
-/// systemd unit, and a folder, so every character that an archon name does not take turns into `-`.
+/// Separates the parts of a project archon's name: the segments of the repository, then the file.
+const PART_SEPARATOR: &str = "__";
+
+/// Starts an escaped character in a part, which its code point in hexadecimal and a `-` follow.
+const ESCAPE: &str = "___";
+
+/// Returns what the name of each archon of the project `repo` starts with. The case of `repo` does not count, as on a
+/// forge.
 fn archon_name_prefix(repo: &str) -> Result<String> {
-    let folder = RepoId::parse(repo)?.folder_name().to_lowercase();
-    let safe = |character| if is_archon_name_character(character) { character } else { '-' };
-    Ok(format!("{}__", folder.chars().map(safe).collect::<String>()))
+    let repo = RepoId::parse(repo)?.to_string().to_ascii_lowercase();
+    Ok(repo.split('/').map(|segment| escaped_part(segment) + PART_SEPARATOR).collect())
+}
+
+/// Returns `part` in the characters of an archon name, because the name becomes part of a socket path, a systemd unit, and
+/// a folder. Every other character is escaped, and so is each `_` at an end of `part` or beside another escaped character
+/// or `_`. The number of `_` in a row then tells a literal one, a separator, and an escape apart, so the parts can be read
+/// back from the whole name.
+fn escaped_part(part: &str) -> String {
+    let characters: Vec<char> = part.chars().collect();
+    let is_plain = |character: Option<&char>| character.is_some_and(|&c| c != '_' && is_archon_name_character(c));
+    let is_literal = |at: usize| match characters.get(at) {
+        Some('_') => at > 0 && is_plain(characters.get(at - 1)) && is_plain(characters.get(at + 1)),
+        character => is_plain(character),
+    };
+    let escaped = characters.iter().enumerate().map(|(at, &character)| {
+        if is_literal(at) { character.to_string() } else { format!("{ESCAPE}{:x}-", u32::from(character)) }
+    });
+    escaped.collect()
 }
 
 /// Returns whether `name` can be the name of an archon of `project`, whether or not a file defines it now.
 #[must_use]
 pub fn names_archon_of(project: &ProjectEntry, name: &str) -> bool {
-    archon_name_prefix(&project.repo)
-        .is_ok_and(|prefix| name.strip_prefix(&prefix).is_some_and(|stem| !stem.is_empty()))
+    let is_one_part =
+        |rest: &str| rest.starts_with(|first: char| first != '_') && !rest.replace(ESCAPE, "").contains(PART_SEPARATOR);
+    archon_name_prefix(&project.repo).is_ok_and(|prefix| name.strip_prefix(&prefix).is_some_and(is_one_part))
 }
 
 /// Returns the folder of the archon files in the checkout of `project`.
