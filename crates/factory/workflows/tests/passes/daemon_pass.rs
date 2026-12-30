@@ -5,9 +5,10 @@ use std::iter;
 
 use egregore_factory_ledger::{SqliteLedger, StateReader};
 use egregore_factory_rules::daemon::Stage;
+use egregore_factory_rules::daemon::effect::{EffectKind, episode_key};
 use egregore_factory_rules::daemon::stall::EndedCooldown;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
-use egregore_factory_rules::ports::{LedgerStore as _, Letter, OpenRequest, StateStore as _, WaitObservation};
+use egregore_factory_rules::ports::{IssueId, LedgerStore as _, Letter, OpenRequest, StateStore as _, WaitObservation};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
 use egregore_test_support::TempDatabase;
@@ -443,16 +444,18 @@ fn a_pass_at_the_memory_limit_starts_and_tells_no_agent_and_the_next_one_below_i
 }
 
 #[test]
-fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_at_whichever_point_that_is() -> TestResult {
-    // Setup
-    let pass_with_free_reads = |free_reads: usize| -> TestResult<(usize, usize)> {
+fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_and_claims_each_issue_whose_agent_started()
+-> TestResult {
+    // Setup: the limit is reached at each point of a pass in turn.
+    let pass_with_free_reads = |free_reads: usize| -> TestResult<(usize, usize, usize)> {
         let factory = Factory::new("", MANIFEST)?;
         factory.app.file(42, "Load the manifest");
         factory.app.file(43, "Watch the manifest");
         factory.runtime.read_memory_limit(iter::repeat_n(None, free_reads).chain([Some(1_000)]));
         let launched = factory.pass(1_000)?.launched.len();
+        let claimed = factory.writes().iter().filter(|call| *call == "claim_issue").count();
         let waits = factory.ledger.waits(&factory.app.repo)?;
-        Ok((launched, waits.iter().filter(|wait| wait.condition == "at_memory_limit").count()))
+        Ok((launched, claimed, waits.iter().filter(|wait| wait.condition == "at_memory_limit").count()))
     };
 
     // Execute
@@ -460,7 +463,28 @@ fn once_a_pass_reaches_the_memory_limit_it_starts_no_further_agent_at_whichever_
 
     // Assert
     passes.dedup();
-    assert_eq!(passes, [(0, 2), (1, 1), (2, 0)]);
+    assert_eq!(passes, [(0, 0, 2), (1, 1, 1), (2, 2, 0)]);
+    Ok(())
+}
+
+#[test]
+fn an_issue_whose_agent_launched_and_that_has_no_claim_is_claimed_once_while_that_agent_works() -> TestResult {
+    // Setup
+    let (factory, _agent) = implementing("")?;
+    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0);
+    factory.ledger.forget_effect(&claim)?;
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::Ready);
+    let writes_before = factory.writes().len();
+
+    // Execute
+    factory.pass(1_060)?;
+    factory.pass(1_120)?;
+
+    // Assert
+    let claims = factory.writes()[writes_before..].iter().filter(|call| *call == "claim_issue").count();
+    assert_eq!(claims, 1);
+    assert!(factory.ledger.is_effect_applied(&claim)?);
+    assert_eq!(factory.herdr.launched_issues().len(), 1);
     Ok(())
 }
 
