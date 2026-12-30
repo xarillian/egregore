@@ -23,9 +23,9 @@ use crate::ports::StatusSource;
 use crate::ports::{
     AgentObservation, AgentSession, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget,
     FailedTriageRun, FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
-    OpenPullRequest, PullRequestObservation, RecordedPullRequest, RefusalCause, RepoId, SpecReviewOutcome, Stage,
-    StallOutcome, StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit,
-    UsageLimitObservation, WaitObservation,
+    OpenPullRequest, PullRequestObservation, RecordedPullRequest, RepoId, SpecReviewOutcome, Stage, StallOutcome,
+    StallRecord, StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation,
+    WaitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
@@ -446,13 +446,10 @@ fn each_usage_limit_a_harness_reports_is_stored_with_only_the_reset_time_it_gave
         rested_at: 100,
     };
     let (known, unknown) = (aeon(Some("claude")), aeon(None));
-    let refused =
-        |harness, cause| DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at: 7, reason: "no", cause };
     let events = [
         DaemonEvent::AeonPausedAtUsageLimit { pause: &known, cooldown_ends_at: 1_800 },
         DaemonEvent::AeonPausedAtUsageLimit { pause: &unknown, cooldown_ends_at: 1_800 },
-        refused("pi", RefusalCause::UsageLimit),
-        refused("antigravity", RefusalCause::StartTimeout),
+        DaemonEvent::HarnessRateLimited { harness: "pi", cooldown_ends_at: 7, reason: "no" },
         DaemonEvent::AeonModelRateLimited { harness: "codex", model: "fable", cooldown_ends_at: 7, reason: "429" },
     ];
     let (ledger, records) = (Ledger::default(), Records::default());
@@ -483,12 +480,7 @@ fn a_limit_names_when_it_ends() {
 
     // Execute
     let agent = line(&DaemonEvent::AgentPausedAtUsageLimit { pause: &pause, cooldown_ends_at: 7_000 });
-    let harness = line(&DaemonEvent::HarnessRateLimited {
-        harness: "claude",
-        cooldown_ends_at: 7,
-        reason: "429",
-        cause: RefusalCause::UsageLimit,
-    });
+    let harness = line(&DaemonEvent::HarnessRateLimited { harness: "claude", cooldown_ends_at: 7, reason: "429" });
     let model = line(&DaemonEvent::AeonModelRateLimited {
         harness: "claude",
         model: "fable",

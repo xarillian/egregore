@@ -1153,7 +1153,7 @@ impl HarnessLauncher for Herdr {
         let opened =
             self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect());
         Ok(match lock(&self.launch_refusal).clone() {
-            Some(reason) => LaunchOutcome::RateLimited { reason, cause: RefusalCause::UsageLimit },
+            Some(reason) => LaunchOutcome::RateLimited { reason },
             None => opened,
         })
     }

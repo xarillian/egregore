@@ -19,9 +19,8 @@ use egregore_contracts::window::{WINDOW_ENV, desktop_program};
 use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, HARNESS_LABEL,
-    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, PaneManager, RefusalCause,
-    SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal,
-    is_busy_status,
+    HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, PaneManager, SHARED_TARGET_ENV,
+    TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal, is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -645,7 +644,7 @@ fn start_terminal(cmd: &mut Command, name: &str, builder: &dyn HarnessCommandBui
 
 /// Returns the refusal of a launch that the harness answers with its usage or rate limit.
 fn usage_limited(reason: &str) -> LaunchOutcome {
-    LaunchOutcome::RateLimited { reason: reason.to_owned(), cause: RefusalCause::UsageLimit }
+    LaunchOutcome::RateLimited { reason: reason.to_owned() }
 }
 
 /// Returns what a command wrote to stdout and then stderr.

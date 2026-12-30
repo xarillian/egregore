@@ -28,8 +28,8 @@ use crate::error::Error;
 use crate::ports::Change;
 use crate::ports::MergeBasis;
 use crate::ports::{
-    FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RefusalCause, RepoId,
-    SpecReviewOutcome, Stage, StallOutcome, StatusVerdict,
+    FailedTriageRun, ForgeComment, IssueId, IssueTransition, Letter, OpenPullRequest, RepoId, SpecReviewOutcome, Stage,
+    StallOutcome, StatusVerdict,
 };
 use crate::triage::IssueTriageOutcome;
 
@@ -272,7 +272,6 @@ pub enum DaemonEvent<'a> {
         harness: &'a str,
         cooldown_ends_at: u64,
         reason: &'a str,
-        cause: RefusalCause,
     },
     /// An agent heard news from the board: a servitor of `repo`, or the aeon when `repo` is `None`.
     LetterDelivered {

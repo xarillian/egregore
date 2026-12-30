@@ -10,7 +10,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::fingerprint::Fingerprint;
 use egregore_contracts::{
     AeonLaunchSpec, AgentLaunchSpec, AgentSession, ContextLimit, HarnessCommandBuilder, HarnessLauncher as _,
-    LaunchOutcome, RefusalCause, RepoId, TabNaming, UsageLimit, WorkRef,
+    LaunchOutcome, RepoId, TabNaming, UsageLimit, WorkRef,
 };
 use egregore_test_support::write_executable;
 
@@ -105,13 +105,6 @@ fn launch_in(
     adapter.launch(&spec)
 }
 
-fn refusal_cause(outcome: &Result<LaunchOutcome>) -> Option<RefusalCause> {
-    match outcome {
-        Ok(LaunchOutcome::RateLimited { cause, .. }) => Some(*cause),
-        Ok(LaunchOutcome::Launched { .. } | LaunchOutcome::NotResumed { .. }) | Err(_) => None,
-    }
-}
-
 #[test]
 fn a_launch_succeeds_once_the_terminal_starts_working() {
     // Execute
@@ -161,7 +154,9 @@ fn a_launch_is_refused_for_a_usage_limit_that_hc_or_the_terminal_reports() {
     let outcomes = [launch("hc-limit", refused_by_hc, "{}"), launch("terminal-limit", ":", erred_at_limit)];
 
     // Assert
-    assert_eq!(outcomes.map(|outcome| refusal_cause(&outcome)), [Some(RefusalCause::UsageLimit); 2]);
+    for outcome in outcomes {
+        assert!(matches!(outcome, Ok(LaunchOutcome::RateLimited { .. })), "{outcome:?}");
+    }
 }
 
 #[test]
@@ -242,7 +237,7 @@ fn a_resume_that_meets_a_usage_limit_is_rate_limited_and_leaves_no_terminal() ->
     let (outcome, closed) = resume("resume-limit", Some("{}"), ":", at_limit)?;
 
     // Assert
-    assert_eq!(refusal_cause(&Ok(outcome)), Some(RefusalCause::UsageLimit));
+    assert!(matches!(outcome, LaunchOutcome::RateLimited { .. }), "{outcome:?}");
     assert_eq!(closed, "kill fxbg\nrm fxbg\n");
     Ok(())
 }
