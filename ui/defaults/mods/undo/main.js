@@ -1,20 +1,26 @@
-// The undo bar: one for each reply, answer, or dismissal that egregore's daemon holds, and one for the last change of
+// The undo bar: one for each reply, answer, dismissal, or reminder that egregore's daemon holds, and one for the last change of
 // the daemon itself, with the time left to undo it. An answer that was not applied stays until it is sent again or
 // discarded. A layout floats it with "frame": "none".
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { notify, settings, theme } from "herdr";
+import { notify, setShared, settings, theme } from "herdr";
 import { daemon, sendAgain, undo, waitingAnswers } from "egregore";
 
 const VERBS = { approve: "Approve", refuse: "Refuse", revise: "Revise", ack: "Acknowledge", dismiss: "Dismiss" };
+const REMINDERS = {
+  in_an_hour: "in an hour",
+  tomorrow_morning: "tomorrow morning",
+  when_something_changes: "when something changes",
+};
 
 function shown(row) {
-  return row.action === "reply" || row.action === "choice" || row.action in VERBS;
+  return row.action === "reply" || row.action === "choice" || row.action === "reminder" || row.action in VERBS;
 }
 
 function label(row) {
   if (row.action === "reply") return row.state === "not_applied" ? `Reply: ${row.title}` : "Sending reply";
+  if (row.action === "reminder") return `Reminder: ${REMINDERS[row.choice]}`;
   return `${row.action === "choice" ? row.choice : VERBS[row.action]}: ${row.title}`;
 }
 
@@ -29,7 +35,8 @@ function daemonLabel({ change, stopping, stopped }) {
 function answerBar(row) {
   const lost = row.state === "not_applied";
   const text = lost ? `Not applied. ${label(row)}` : label(row);
-  return { id: row.id, text, reason: lost ? row.reason : null, until: row.undo_until, time: row.undo_ms };
+  const reminded = row.action === "reminder" ? row.thread : null;
+  return { id: row.id, text, reminded, reason: lost ? row.reason : null, until: row.undo_until, time: row.undo_ms };
 }
 
 function daemonBar(read) {
@@ -44,6 +51,16 @@ function barKey({ id, until }) {
 
 function failed(title) {
   return (error) => notify({ title, body: error.message, level: "error" });
+}
+
+// Takes back what a bar offers to. The Inbox page then shows the thread that a reminder was on.
+async function takeBack({ id, reminded }) {
+  try {
+    await undo(id);
+    if (reminded) setShared("inbox.reminder_undone", { thread: reminded, at: Date.now() });
+  } catch (error) {
+    failed("Could not undo")(error);
+  }
 }
 
 function button(id, text) {
@@ -116,7 +133,7 @@ export default class Undo extends View {
       .child(lost ? text.id(`${bar}-text`).tooltip(reason) : text)
       .when(!lost, (el) =>
         el
-          .child(yellow(t, `${bar}-undo`, "Undo").on_click(() => undo(id).catch(failed("Could not undo"))))
+          .child(yellow(t, `${bar}-undo`, "Undo").on_click(() => takeBack(entry)))
           .children(this.drain(t, entry, bar, cx)),
       )
       .when(lost, (el) =>

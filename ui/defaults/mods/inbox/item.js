@@ -50,7 +50,7 @@ export function textButton(t, id, { label, main = false, state, fill = t.raised 
     .child(label);
 }
 
-function iconButton(t, id, { icon, label, on = false, state }, press) {
+export function iconButton(t, id, { icon, label, on = false, state }, press) {
   return pressable(t, id, state, press)
     .p(3)
     .tooltip(label)
@@ -125,6 +125,7 @@ function header(t, item, page) {
     .child(iconButton(t, `pin-${thread.id}`, {
       icon: "pin", label: thread.pinned ? "Unpin" : "Pin", on: thread.pinned, state: page.state,
     }, (cx) => page.pin(thread, cx)))
+    .child(page.remindButton(t, thread))
     .when(item.asks, (el) => el.child(iconButton(t, `dismiss-${thread.id}`, {
       icon: "dismiss", label: "Dismiss", state: page.state,
     }, (cx) => page.dismiss(thread, cx))));
