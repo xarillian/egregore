@@ -624,7 +624,8 @@ impl<'a> WorldView<'a> {
             StallAnswer::HandBack { .. } if stalled.run.stage == AgentStage::Repair => {
                 Some(Condition::LeftToOperator { until: KeptUntil::PullRequestChange })
             }
-            StallAnswer::HandBack { .. } | StallAnswer::StartAgent { .. } => None,
+            StallAnswer::HandBack { .. } => Some(Condition::LeftToOperator { until: KeptUntil::IssueReady }),
+            StallAnswer::StartAgent { .. } => None,
         }
     }
 

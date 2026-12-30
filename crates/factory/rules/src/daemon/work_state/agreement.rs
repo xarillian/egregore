@@ -1162,8 +1162,11 @@ proptest! {
         let states = setting.build().states().into_iter().zip(without_pulls.build().states());
         for (((number, beside), (_, alone)), case) in states.zip(&setting.cases) {
             // Without its pull request, a repair agent's stall is over and holds nothing. The agent that follows a stalled
-            // implementing one works on the pull request where one is open, and on the issue where none is.
-            let follows_pull = case.stall.is_some_and(|stall| stall.stage != AgentStage::Spec);
+            // implementing one works on the pull request where one is open, and on the issue where none is. The stall of an
+            // issue that was sent back holds only an open pull request.
+            let follows_pull = case
+                .stall
+                .is_some_and(|stall| stall.stage != AgentStage::Spec || stall.follow_up == FollowUp::SentBack);
             if !case.has_submitted_spec() || follows_pull {
                 continue;
             }

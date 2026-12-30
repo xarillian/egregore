@@ -9,7 +9,7 @@ use egregore_factory_rules::ports::{
     StateStore as _,
 };
 
-use crate::world::{Factory, TestResult, red};
+use crate::world::{Factory, TestResult, lock, red};
 
 const MINUTE: u64 = 60;
 const LAST_MESSAGE: &str = "Waiting for the build to finish.";
@@ -350,7 +350,13 @@ fn an_issue_that_the_operator_sends_back_is_released_with_the_report_and_their_n
 /// Stalls the implementing agent of #42 to the limit while its pull request #7 is open, and has the operator send the
 /// issue back.
 fn sent_back_with_a_pull_request() -> TestResult<Stalling> {
+    sent_back_with_a_pull_request_by(|_| ())
+}
+
+/// Does what [`sent_back_with_a_pull_request`] does, on a factory that `prepare` changed first.
+fn sent_back_with_a_pull_request_by(prepare: impl FnOnce(&Stalling)) -> TestResult<Stalling> {
     let mut stalling = Stalling::new("")?;
+    prepare(&stalling);
     stalling.factory.app.open_pull_request(7, 42);
     stalling.factory.app.mark_all(&stalling.fingerprint.marker());
     stalling.stall_to_the_limit()?;
@@ -396,6 +402,26 @@ fn no_agent_starts_on_the_open_pull_request_of_an_issue_sent_back_until_the_issu
         let releases = stalling.factory.writes().iter().filter(|write| write.starts_with("drop_claim")).count();
         assert_eq!(releases, 1, "{cause}");
     }
+    Ok(())
+}
+
+#[test]
+fn an_issue_that_moved_before_its_release_failed_still_keeps_agents_off_its_pull_request() -> TestResult {
+    // Setup
+    let mut stalling = sent_back_with_a_pull_request_by(|stalling| {
+        *lock(&stalling.factory.app.tracker.release_comment_down) = Some("502 Bad Gateway".to_owned());
+    })?;
+    let launched = stalling.factory.herdr.launches().len();
+
+    // Execute
+    stalling.factory.app.forge.finish_ci(&red());
+    stalling.now += 10 * MINUTE;
+    stalling.pass()?;
+    stalling.pass()?;
+
+    // Assert
+    assert_eq!(stalling.factory.herdr.launches().len(), launched);
+    assert!(stalling.waits()?.contains(&"left_to_operator".to_owned()), "{:?}", stalling.waits()?);
     Ok(())
 }
 

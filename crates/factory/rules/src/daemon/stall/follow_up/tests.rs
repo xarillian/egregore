@@ -20,8 +20,8 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     AgentObservation, AgentSession, AgentStage, Checkout, ClosedPullRequest, CommentKind, CommentTarget, ForgeComment,
-    IssueId, RepoId, RunWork, SessionStall, SpecReview, SpecRuling, SpecVerdict, StallAnswer, StallOutcome,
-    StallRecord, StalledRun, TerminalActivity, TerminalInfo,
+    IssueId, OpenPullRequest, RepoId, RunWork, SessionStall, SpecReview, SpecRuling, SpecVerdict, StallAnswer,
+    StallOutcome, StallRecord, StalledRun, TerminalActivity, TerminalInfo,
 };
 
 const WORKTREE: &str = "/repo/.agents/worktrees/issue-21";
@@ -541,7 +541,18 @@ fn an_issue_sent_back_keeps_agents_off_its_open_pull_request_until_the_maintaine
 #[test]
 fn an_issue_sent_back_is_held_over_a_push_and_a_comment_and_let_go_once_it_has_no_open_pull_request() {
     // Setup
-    let changes: [fn(&mut Scene); 6] = [
+    let changes: [fn(&mut Scene); 9] = [
+        |release_failed_after_the_move| release_failed_after_the_move.stalled.is_sent_back = false,
+        |without_a_marker| {
+            without_a_marker.project.open_prs = Observed::Fresh(vec![passed_pr(7, "egregore/issue-21")]);
+        },
+        |marked_twice| {
+            let twice = [7, 8].map(|number| OpenPullRequest {
+                body: fingerprint().marker(),
+                ..passed_pr(number, "egregore/issue-21")
+            });
+            marked_twice.project.open_prs = Observed::Fresh(twice.to_vec());
+        },
         |pushed| pushed.stalled.stall.head_sha = Some("sha-6".to_owned()),
         |commented| commented.project.comments = Observed::Fresh(vec![comment_on_pull_request(601)]),
         |closed| closed.project.open_prs = Observed::Fresh(Vec::new()),
@@ -558,7 +569,22 @@ fn an_issue_sent_back_is_held_over_a_push_and_a_comment_and_let_go_once_it_has_n
     });
 
     // Assert
-    assert_eq!(next, [Some("wait"), Some("wait"), Some("end"), Some("end"), None, None]);
+    assert_eq!(next[..5], [Some("wait"); 5]);
+    assert_eq!(next[5..], [Some("end"), Some("end"), None, None]);
+}
+
+#[test]
+fn an_answer_that_sends_back_an_issue_whose_spec_was_submitted_since_ends_the_stall_beside_an_open_pull_request() {
+    // Setup
+    let answer = StallAnswer::HandBack { note: String::new(), at: 600 };
+    let mut submitted = at_spec_stage(SpecReview::WithAeon).answered(answer);
+    submitted.project.open_prs = sent_back(None).project.open_prs;
+
+    // Execute
+    let next = submitted.follow_up();
+
+    // Assert
+    assert_eq!(next, Some("end"));
 }
 
 #[test]
@@ -694,7 +720,8 @@ fn a_stall_waits_for_the_operator_until_an_answer_and_after_it_on_a_kept_pull_re
     let asked = Condition::StalledWithOperator { thread: "thr-1".to_owned() };
     let left = |until| Some(Condition::LeftToOperator { until });
     let kept = left(KeptUntil::PullRequestChange);
-    assert_eq!(waits, [Some(asked), kept, None, None, left(KeptUntil::IssueReady)]);
+    let sent_back = left(KeptUntil::IssueReady);
+    assert_eq!(waits, [Some(asked), kept, sent_back.clone(), None, sent_back]);
 }
 
 #[test]

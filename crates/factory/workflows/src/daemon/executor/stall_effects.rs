@@ -198,7 +198,7 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
     ) -> Outcome<Applied> {
         self.close_stalled(stalled, snapshot, overlay)?;
-        if let Some(thread) = stalled.thread.as_ref().filter(|_| !stalled.is_sent_back) {
+        if let Some(thread) = &stalled.thread {
             let why = "The work moved on without an answer, so egregore no longer asks.";
             let withdrawn = self.deps.board.withdraw_question(thread, why, self.now_epoch_secs);
             attempt("withdraw stall question", withdrawn)?;
