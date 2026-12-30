@@ -92,6 +92,7 @@ test("a thread is about its issue, about a question of its agents, or, by the fa
     thread("start", { author_role: "factory", parent_ref: "acme/app#4" }),
     thread("start-7", { author_role: "factory", parent_ref: "acme/app#7" }),
     thread("dismissed", { dismissed_at: 9 }),
+    thread("reminded", { reminder: { due_at: null } }),
     thread("held"),
   ];
   const questions = [{ thread: "asked", answer: null }, { thread: "answered", answer: { by: "aeon" } }];

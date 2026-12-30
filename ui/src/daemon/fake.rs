@@ -4,8 +4,8 @@ use capnp::capability::Rc;
 use egregore_client::{
     AttachmentPayload, DaemonPollingState, FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState, KeyChange,
     KeyChangeKind, KeyPage, KeyRow, KeySource, KeyState, MergedPullRequest, PasswordManager, PollingUndo, ReactionKind,
-    ReactionTarget, ThreadId, Unlocking, WorkIssue, WorkItem, divining_capnp as dc, factory_capnp as fc,
-    keys_capnp as kc, rpc_set_polling_state, swarm_capnp as sc,
+    ReactionTarget, RemindWhen, Reminder, ThreadId, Unlocking, WorkIssue, WorkItem, divining_capnp as dc,
+    factory_capnp as fc, keys_capnp as kc, rpc_set_polling_state, swarm_capnp as sc,
 };
 use egregore_contracts::wire::{
     graph::write_snapshot,
@@ -20,6 +20,7 @@ use egregore_ipc::{
     rpc::{connect_uds, spawn_uds_server},
     uds::PrivateUnixListener,
 };
+use jiff::tz::TimeZone;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
@@ -38,6 +39,7 @@ pub(crate) struct FakeThread {
     pub(crate) pinned: FlagState,
     /// In seconds since the epoch, or 0.
     pub(crate) dismissed_at: u64,
+    pub(crate) reminder: Option<Reminder>,
     /// In seconds since the epoch, or 0.
     pub(crate) last_activity_at: u64,
 }
@@ -81,6 +83,7 @@ impl FakeThread {
             attachments,
             pinned: FlagState::Absent,
             dismissed_at: 0,
+            reminder: None,
             last_activity_at: 0,
         }
     }
@@ -203,8 +206,8 @@ pub(crate) struct Answers {
     pub(crate) specs: HashMap<String, String>,
     /// Each change of the daemon and each call on the board and the factory so far, such as `ranked_feed`,
     /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `swarm_snapshot`, `undo 1`,
-    /// `remove_reaction thr-1 Pin`, `engage thr-1 ThreadOpened`, `work`, `item acme/app#4`, `graph acme/app`,
-    /// `merged 14`, or `usage`. A `hold` shows its action as JSON.
+    /// `remove_reaction thr-1 Pin`, `remove_reminder thr-1`, `engage thr-1 ThreadOpened`, `work`,
+    /// `item acme/app#4`, `graph acme/app`, `merged 14`, or `usage`. A `hold` shows its action as JSON.
     pub(crate) asked: Vec<String>,
     /// When each engagement took place, in seconds since the epoch.
     pub(crate) engaged_at: Vec<u64>,
@@ -229,12 +232,15 @@ impl Answers {
                 let mut attachments = self.threads.iter_mut().flat_map(|thread| &mut thread.attachments);
                 attachments.find(|attachment| attachment.id == attachment_id.as_str()).unwrap().verdict = Some(note);
             }
-            HeldAction::Reaction { .. } => {}
+            HeldAction::Reaction { .. } | HeldAction::Reminder { .. } => {}
         }
     }
 
-    /// Adds or takes back the pin or dismissal that `action` sets.
+    /// Adds or takes back the pin, dismissal, or reminder that `action` sets.
     fn react(&mut self, action: &HeldAction, set: FlagState) {
+        if let HeldAction::Reminder { thread_id, when } = action {
+            self.thread(thread_id.as_str()).reminder = set.is_present().then(|| reminder(*when));
+        }
         let HeldAction::Reaction { target: ReactionTarget::Thread(id), reaction } = action else { return };
         let Some(thread) = self.threads.iter_mut().find(|thread| thread.id == id.as_str()) else { return };
         match reaction {
@@ -610,6 +616,12 @@ impl dc::board_reader::Server for Server {
             ranked.set_score(score);
             ranked.set_pinned(thread.pinned.is_present());
             ranked.set_dismissed_at(thread.dismissed_at);
+            let mut reminder = ranked.reborrow().init_reminder();
+            match thread.reminder {
+                None => reminder.set_none(()),
+                Some(Reminder { due_at: Some(at) }) => reminder.set_due_at(at),
+                Some(Reminder { due_at: None }) => reminder.set_when_something_changes(()),
+            }
         }
         Ok(())
     }
@@ -654,7 +666,7 @@ impl dc::feed_viewer::Server for Server {
         }
         let action = HeldAction::from_json(&json).map_err(|error| capnp::Error::failed(error.to_string()))?;
         let state = match action {
-            HeldAction::Reaction { .. } => HeldState::Applied,
+            HeldAction::Reaction { .. } | HeldAction::Reminder { .. } => HeldState::Applied,
             HeldAction::Reply { .. } | HeldAction::Verdict { .. } | HeldAction::Revision { .. } => HeldState::Waiting,
         };
         let id = answers.held.last().map_or(1, |held| held.id + 1);
@@ -744,6 +756,21 @@ impl dc::feed_viewer::Server for Server {
         Ok(())
     }
 
+    async fn remove_reminder(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveReminderParams,
+        _results: dc::feed_viewer::RemoveReminderResults,
+    ) -> capnp::Result<()> {
+        let id = text_str(params.get()?.get_thread_id()?.get_value()?)?.to_owned();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("remove_reminder {id}"));
+        answers
+            .held
+            .retain(|held| !matches!(&held.action, HeldAction::Reminder { thread_id, .. } if thread_id.as_str() == id));
+        answers.thread(&id).reminder = None;
+        Ok(())
+    }
+
     async fn record_engagement(
         self: Rc<Self>,
         params: dc::feed_viewer::RecordEngagementParams,
@@ -759,6 +786,12 @@ impl dc::feed_viewer::Server for Server {
     }
 }
 
+/// Returns the reminder that `when` sets now.
+fn reminder(when: RemindWhen) -> Reminder {
+    let now = crate::model::now_ms() / 1000;
+    Reminder { due_at: when.due_at(now, &TimeZone::system()).unwrap() }
+}
+
 /// Returns what a daemon answers when it refuses for `reason`.
 fn refused(reason: &str) -> capnp::Error {
     capnp::Error::failed(egregore_contracts::Error::Validation(reason.to_owned()).to_string())
@@ -767,7 +800,7 @@ fn refused(reason: &str) -> capnp::Error {
 /// Returns whether `action` is on `thread`.
 fn is_on(action: &HeldAction, thread: &FakeThread) -> bool {
     match action {
-        HeldAction::Reply { thread_id, .. } => thread_id.as_str() == thread.id,
+        HeldAction::Reply { thread_id, .. } | HeldAction::Reminder { thread_id, .. } => thread_id.as_str() == thread.id,
         HeldAction::Reaction { target: ReactionTarget::Thread(id), .. } => id.as_str() == thread.id,
         HeldAction::Reaction { target: ReactionTarget::Message(_), .. } => false,
         HeldAction::Verdict { attachment_id, .. } | HeldAction::Revision { attachment_id, .. } => {

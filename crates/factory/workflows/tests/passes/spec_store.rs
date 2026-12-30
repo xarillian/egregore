@@ -5,8 +5,8 @@ use std::sync::Mutex;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, NewStoredSpec, OpenIssueQuestion,
-    OpenRequest, RepoId, SpecReview, SpecRuling, SpecStore, StoredSpec,
+    BlockingRequest, BoardStore, HoldPost, IssueAnswer, IssueId, IssueQuestion, Letter, LintHold, NewStoredSpec,
+    OpenIssueQuestion, OpenRequest, RepoId, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
 };
 
 /// Thread-safe in-memory [`SpecStore`] tracking spec revisions and review verdicts.
@@ -17,7 +17,11 @@ pub(crate) struct MemorySpecStore {
     reviews: Mutex<BTreeMap<String, SpecReview>>,
     open_requests: Mutex<Vec<OpenRequest>>,
     letters: Mutex<BTreeMap<String, Vec<Letter>>>,
+    /// The requests work waited on, one list for each time they were recorded.
+    pub(crate) blocking: Mutex<Vec<Vec<BlockingRequest>>>,
     issue_questions: Mutex<Vec<(OpenIssueQuestion, IssueAnswer)>>,
+    /// Each spec put on the board, on a thread named by its spec id, with what its thread says last.
+    spec_threads: Mutex<Vec<(SpecOnBoard, String)>>,
 }
 
 impl MemorySpecStore {
@@ -38,6 +42,12 @@ impl MemorySpecStore {
         let mut letters = self.letters.lock().map_err(|e| Error::Database(e.to_string()))?;
         letters.entry(to.to_owned()).or_default().push(letter);
         Ok(())
+    }
+
+    /// Returns each spec put on the board, open or not, with what its thread says last: why the operator is asked, or why
+    /// the spec was withdrawn.
+    pub(crate) fn spec_threads(&self) -> Result<Vec<(SpecOnBoard, String)>> {
+        Ok(self.spec_threads.lock().map_err(|e| Error::Database(e.to_string()))?.clone())
     }
 
     /// Answers the issue question in `thread` as the operator does.
@@ -62,6 +72,11 @@ impl BoardStore for MemorySpecStore {
 
     fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
         Ok(HoldPost::Posted)
+    }
+
+    fn record_blocking_requests(&self, requests: &[BlockingRequest], _: u64) -> Result<()> {
+        self.blocking.lock().map_err(|e| Error::Database(e.to_string()))?.push(requests.to_vec());
+        Ok(())
     }
 
     fn ask_about_issue(&self, question: &IssueQuestion, _: u64) -> Result<String> {
@@ -89,6 +104,22 @@ impl BoardStore for MemorySpecStore {
         if self.issue_answer(thread)? == IssueAnswer::Unanswered {
             self.answer_issue_question(thread, &IssueAnswer::Withdrawn)?;
         }
+        Ok(())
+    }
+
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>> {
+        let threads = self.spec_threads()?;
+        let reviews = self.reviews.lock().map_err(|e| Error::Database(e.to_string()))?;
+        let open = threads.into_iter().filter(|(spec, _)| reviews.get(&spec.thread) == Some(&SpecReview::WithOperator));
+        Ok(open.map(|(spec, _)| spec).collect())
+    }
+
+    fn withdraw_spec(&self, thread: &str, why: &str, _: u64) -> Result<()> {
+        let mut threads = self.spec_threads.lock().map_err(|e| Error::Database(e.to_string()))?;
+        for (_, said) in threads.iter_mut().filter(|(spec, _)| spec.thread == thread) {
+            why.clone_into(said);
+        }
+        self.reviews.lock().map_err(|e| Error::Database(e.to_string()))?.remove(thread);
         Ok(())
     }
 }
@@ -142,9 +173,16 @@ impl SpecStore for MemorySpecStore {
         Ok(())
     }
 
-    fn send_spec_to_operator(&self, spec: &StoredSpec, _by: &str, _why: &str, _at: u64) -> Result<()> {
+    fn send_spec_to_operator(&self, spec: &StoredSpec, _by: &str, why: &str, _at: u64) -> Result<()> {
         let mut reviews = self.reviews.lock().map_err(|e| Error::Database(e.to_string()))?;
         reviews.insert(spec.id.clone(), SpecReview::WithOperator);
+        let posted = SpecOnBoard {
+            thread: spec.id.clone(),
+            repo: spec.repo.to_string(),
+            issue: spec.issue.to_string(),
+            episode: spec.episode,
+        };
+        self.spec_threads.lock().map_err(|e| Error::Database(e.to_string()))?.push((posted, why.to_owned()));
         Ok(())
     }
 }

@@ -339,6 +339,15 @@ impl StoreHandle {
         self.run(move |store| store.remove_reaction(&thread_id, kind)).await
     }
 
+    /// Ends the reminder on `thread_id`. See [`DiviningStore::remove_reminder`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn remove_reminder(&self, thread_id: ThreadId) -> Result<()> {
+        self.run(move |store| store.remove_reminder(&thread_id)).await
+    }
+
     /// Appends engagement events and returns the latest sequence number.
     ///
     /// # Errors
@@ -414,7 +423,9 @@ impl StoreHandle {
             match &application {
                 Application::Written(BoardWrite::Reply(message, seq)) => publish_reply(&events, message, *seq),
                 Application::Written(BoardWrite::Verdict(verdict)) => publish_verdict(store, &events, verdict),
-                Application::Written(BoardWrite::Reaction(_)) | Application::Refused { .. } | Application::Gone => {}
+                Application::Written(BoardWrite::Reaction(_) | BoardWrite::Reminder)
+                | Application::Refused { .. }
+                | Application::Gone => {}
             }
             Ok(application)
         })
@@ -537,7 +548,7 @@ pub fn compute_ranked_feed(
     now_epoch_secs: u64,
 ) -> Result<Vec<RankedThread>> {
     let recent_since = now_epoch_secs.saturating_sub(RECENT_VELOCITY_WINDOW_SECS);
-    let snapshots = store.load_rank_snapshots(board_id, filter, recent_since)?;
+    let snapshots = store.load_rank_snapshots(board_id, filter, recent_since, now_epoch_secs)?;
     let signals = store.attention_signals()?;
     let active = store.active_weights()?;
     let reads = store.operator_reads()?;

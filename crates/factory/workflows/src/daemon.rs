@@ -12,7 +12,7 @@ use egregore_factory_rules::aeon_pause::aeon_harness;
 use egregore_factory_rules::config::{ForgeKind, ProjectConfig};
 use egregore_factory_rules::daemon::effect::EffectKey;
 use egregore_factory_rules::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
-use egregore_factory_rules::daemon::work_state::{WorkState, work_states};
+use egregore_factory_rules::daemon::work_state::{WorkState, blocking_requests, work_states};
 use egregore_factory_rules::daemon::world::{
     HARNESS_LABEL, Observed, PassOverlay, ProjectWorld, ResourceSet, WorldView, is_busy_status,
 };
@@ -354,6 +354,7 @@ fn run_recorded_pass(
         .collect();
     observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
     observations::record_steps(deps, &observed.snapshot, &states)?;
+    record_blocking_requests(deps, &view, &states)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
     publish_graphs_and_work(projects, (&view, &states), context, deps.log)?;
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
@@ -395,7 +396,24 @@ fn run_observation(
     let ObservedPass { snapshot, diff, ledger, .. } = &observed;
     let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
     let states = work_states(&view, &forecast_dispatch(&view));
+    record_blocking_requests(deps, &view, &states)?;
     publish_graphs_and_work(projects, (&view, &states), context, deps.log)
+}
+
+/// Tells the board which requests to the operator hold work, so that a reminder can end once its thread starts to. A pass
+/// that could not read a project in full tells it nothing, because a request it missed would look like one that starts
+/// to hold work at the next full read.
+fn record_blocking_requests(
+    deps: &DaemonDeps<'_>,
+    view: &WorldView<'_>,
+    states: &BTreeMap<(RepoId, IssueId), WorkState>,
+) -> Result<()> {
+    if !view.snapshot.projects.iter().all(is_read_in_full) {
+        return Ok(());
+    }
+    let blocking = blocking_requests(states, &view.ledger.open_requests);
+    let recorded = deps.board.record_blocking_requests(&blocking, view.snapshot.now_epoch_secs);
+    deps.check(None, "record blocking requests", recorded)
 }
 
 /// Rebuilds the dependency graphs and then publishes `states`, which take titles and links from them.
