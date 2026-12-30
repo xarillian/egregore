@@ -1,8 +1,9 @@
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egregore_contracts::keys::{
     KeyChangeKind, KeyLoss, KeyNeed, KeyRow, KeySource, KeyState, Password, PasswordManager, Unlocking,
@@ -20,6 +21,13 @@ use crate::held_secrets::HeldSecrets;
 use crate::live_machine::Live;
 use crate::needed_secrets::{SecretNeed, Without};
 
+/// Whether the operator is logged in to `gh`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GhLogin {
+    LoggedIn,
+    LoggedOut,
+}
+
 /// A home with a secrets file and a keyring that keeps each entry in a file.
 struct Home(PathBuf);
 
@@ -32,7 +40,7 @@ cd 'DIR'
 for name; do :; done
 case "$1" in
   store) cat > "entry-$name" ;;
-  lookup) [ ! -e hanging ] || sleep 30; [ -e "entry-$name" ] && cat "entry-$name" ;;
+  lookup) echo "$name" >> lookups; [ ! -e slow ] || { rm slow; sleep 3; }; [ ! -e hanging ] || sleep 30; [ -e "entry-$name" ] && cat "entry-$name" ;;
   clear) rm -f "entry-$name" ;;
 esac
 "#;
@@ -67,8 +75,18 @@ esac
         fs::write(self.0.join("refusing"), "").expect("refusal");
     }
 
+    /// Returns how often the keyring was asked for an entry.
+    fn lookups(&self) -> usize {
+        fs::read_to_string(self.0.join("lookups")).map_or(0, |asked| asked.lines().count())
+    }
+
     /// Opens a desk over this home, where the environment sets `set` and `needs` need their secrets.
     fn desk(&self, set: Vec<Secret>, needs: Vec<SecretNeed>) -> Arc<KeyDesk> {
+        self.desk_with("", GhLogin::LoggedOut, set, needs)
+    }
+
+    /// Opens a desk as [`Self::desk`] does, for a machine `config`, where the operator may be logged in to `gh`.
+    fn desk_with(&self, config: &str, login: GhLogin, set: Vec<Secret>, needs: Vec<SecretNeed>) -> Arc<KeyDesk> {
         let tools = SecretTools {
             op: self.0.join("op"),
             bw: self.0.join("bw"),
@@ -79,8 +97,13 @@ esac
         };
         let environment = move |secret: Secret| set.contains(&secret).then(|| value_in("environment", secret));
         let secrets = HeldSecrets::open(self.file(), tools, Box::new(environment)).expect("readable");
-        let config = DaemonConfig::parse("").expect("machine config");
-        Arc::new(KeyDesk::new(Arc::new(secrets), Live::new(config), Live::new(needs), Box::new(|| false)))
+        let config = DaemonConfig::parse(config).expect("machine config");
+        Arc::new(KeyDesk::new(
+            Arc::new(secrets),
+            Live::new(config),
+            Live::new(needs),
+            Box::new(move || login == GhLogin::LoggedIn),
+        ))
     }
 }
 
@@ -292,6 +315,145 @@ fn a_key_of_several_lines_or_none_or_an_unknown_name_is_refused() {
     // Assert
     assert_eq!(refused, [true; 3]);
     assert_eq!((home.kept(Secret::ForgejoToken), home.text()), (None, None));
+}
+
+#[test]
+fn a_change_can_be_undone_only_by_its_id_and_only_until_the_undo_time_is_over() {
+    // Setup
+    let home = Home::new();
+    let desk = home.desk_with("undo_secs = 5", GhLogin::LoggedOut, Vec::new(), Vec::new());
+    let undo_time = Duration::from_secs(5);
+    let saved_at = SystemTime::now();
+
+    // Execute
+    desk.save("FORGEJO_TOKEN", "pasted").expect("saved");
+    let change = desk.page().change.expect("a change to undo");
+    let left = desk.forget_expired().expect("the change is at hand");
+    let another = desk.undo(change.id + 1);
+    thread::sleep(left + Duration::from_millis(50));
+    let (shown, too_late) = (desk.page().change, desk.undo(change.id));
+    let afterwards = desk.forget_expired();
+
+    // Assert
+    let until = UNIX_EPOCH + Duration::from_millis(change.undo_until_ms);
+    let shown_time = until.duration_since(saved_at).expect("the undo ends after the save");
+    assert!((Duration::from_secs(4)..Duration::from_secs(7)).contains(&shown_time), "{shown_time:?}");
+    assert!(left > Duration::from_secs(1) && left <= undo_time, "{left:?}");
+    assert!(another.is_err() && too_late.is_err());
+    assert_eq!((shown, afterwards), (None, None));
+    assert_eq!(home.kept(Secret::ForgejoToken).as_deref(), Some("pasted"));
+}
+
+#[test]
+fn every_change_asks_the_daemon_for_a_pass_once() {
+    // Setup
+    let home = Home::new();
+    let desk = home.desk(Vec::new(), Vec::new());
+    let (asked, passes) = mpsc::channel();
+    let hook = |asked: mpsc::Sender<()>| Box::new(move || asked.send(()).expect("the test listens"));
+    desk.set_request_pass(hook(asked.clone())).expect("the first hook");
+
+    // Execute
+    let second = desk.set_request_pass(hook(asked));
+    desk.save("FORGEJO_TOKEN", "pasted").expect("saved");
+    let after_save = passes.try_iter().count();
+    desk.remove("FORGEJO_TOKEN").expect("removed");
+    let after_remove = passes.try_iter().count();
+    desk.undo(desk.page().change.expect("a change to undo").id).expect("undone");
+    let after_undo = passes.try_iter().count();
+
+    // Assert
+    assert!(second.is_err());
+    assert_eq!((after_save, after_remove, after_undo), (1, 1, 1));
+}
+
+#[test]
+fn the_gh_login_stands_in_for_the_github_token_and_for_no_other_key() {
+    for (login, expected) in [(GhLogin::LoggedIn, Some(KeySource::GhLogin)), (GhLogin::LoggedOut, None)] {
+        // Setup
+        let home = Home::new();
+        let desk = home.desk_with("", login, Vec::new(), vec![forgejo_need()]);
+
+        // Execute
+        let [github, forgejo] = [Secret::GitHubToken, Secret::ForgejoToken].map(|secret| row(&desk, secret));
+
+        // Assert
+        assert_eq!(github.source, expected, "{login:?}");
+        assert_eq!((forgejo.source, forgejo.state), (None, KeyState::Missing), "{login:?}");
+    }
+}
+
+#[test]
+fn a_row_says_why_its_password_manager_failed_only_while_something_needs_the_key_from_it() {
+    // Setup
+    let home = Home::new();
+    home.write("FORGEJO_TOKEN=bw://forgejo\n");
+    write_executable(&home.0.join("bw"), "#!/bin/sh\necho 'You are not logged in.' >&2\nexit 1\n").expect("bw");
+    let desk = home.desk(Vec::new(), vec![forgejo_need()]);
+
+    // Execute
+    let unlocking = desk.unlock(PasswordManager::Bitwarden, &Password::new("typed".to_owned()));
+    let needed = row(&desk, Secret::ForgejoToken).failure;
+    desk.needs.replace(Vec::new());
+    let unneeded = row(&desk, Secret::ForgejoToken).failure;
+
+    // Assert
+    let reason = "Bitwarden is not logged in; run `bw login` in a terminal".to_owned();
+    assert_eq!(unlocking, Unlocking::Failed(reason.clone()));
+    assert_eq!((needed, unneeded), (Some(reason), None));
+}
+
+#[test]
+fn a_second_page_asks_the_keyring_nothing_and_a_changed_need_or_identity_shows_at_once() {
+    // Setup
+    let home = Home::new();
+    let desk = home.desk(Vec::new(), Vec::new());
+    let first = desk.page();
+    let asked = home.lookups();
+
+    // Execute
+    let started = Instant::now();
+    let second = desk.page();
+    let (took, asked_again) = (started.elapsed(), home.lookups());
+    desk.needs.replace(vec![forgejo_need()]);
+    let needed = row(&desk, Secret::ForgejoToken).state;
+    desk.config.replace(DaemonConfig::parse("identity = \"servitor\"").expect("machine config"));
+    let of_servitor = desk.page().rows;
+
+    // Assert
+    assert!(asked > 0);
+    assert_eq!((second, asked_again), (first, asked));
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert_eq!(needed, KeyState::Missing);
+    assert!(of_servitor.iter().all(|row| row.name != "GH_TOKEN"), "{of_servitor:?}");
+}
+
+#[test]
+fn a_key_from_outside_shows_after_ten_seconds_unless_the_keyring_kept_the_operator_waiting() {
+    // Setup
+    let [quick, slow] = [Home::new(), Home::new()];
+    fs::write(slow.0.join("slow"), "").expect("slow keyring");
+    let desks = [&quick, &slow].map(|home| home.desk(Vec::new(), vec![forgejo_need()]));
+    let looked_up = || desks.iter().all(|desk| !desk.page().rows.is_empty());
+    let is_looked_up = (0..100).any(|_| {
+        looked_up() || {
+            thread::sleep(Duration::from_millis(100));
+            false
+        }
+    });
+
+    // Execute
+    for home in [&quick, &slow] {
+        home.keep(Secret::ForgejoToken, "from-outside");
+    }
+    let soon = desks.each_ref().map(|desk| row(desk, Secret::ForgejoToken).state);
+    thread::sleep(Duration::from_millis(10_100));
+    let later = desks.each_ref().map(|desk| row(desk, Secret::ForgejoToken).state);
+
+    // Assert
+    assert!(is_looked_up);
+    assert_eq!(soon, [KeyState::Missing; 2]);
+    assert_eq!(later, [KeyState::Set, KeyState::Missing], "a keyring that prompted is not asked again so soon");
 }
 
 /// What the secrets file of a generated machine says about the Forgejo token.

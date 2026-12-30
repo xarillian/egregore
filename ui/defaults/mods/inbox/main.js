@@ -3,19 +3,25 @@
 import { View, div } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex } from "gpui-base";
 import {
-  inbox, mergedPullRequests, react, recordEngagement, removeReaction, setFloatClearance, setPageCount, waitingAnswers,
+  inbox, mergedPullRequests, react, recordEngagement, remind, removeReaction, removeReminder, setFloatClearance,
+  setPageCount, waitingAnswers,
 } from "egregore";
 import { checking, focused, nextCommand, panes, props, shared, theme, window } from "herdr";
-import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
+import { AnsweringPage, LISTED_WITHIN, minuteOf, zoomed } from "./answering.js";
 import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, itemPage } from "./item.js";
-import { choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, replacementOf } from "./items.js";
+import {
+  choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, remindedThreads, replacementOf,
+} from "./items.js";
 import { listRows } from "./list.js";
+import { RemindMenu, remindButton, reminderSection } from "./remind.js";
 
 // A clone's path has the clone's name.
 const MOD = "mods/inbox/".split("/")[1];
 const HISTORY = "history";
+// Where the `undo` mod tells which thread it took a reminder off.
+const REMINDER_UNDONE = "inbox.reminder_undone";
 const GESTURE_ENDS = 150;
 const TICK = 250;
 const MERGED_ROWS = 14;
@@ -57,6 +63,13 @@ class InboxPage extends AnsweringPage {
       // Events the daemon does not take are dropped: they only tune the ranking.
       if (!this.failure) recordEngagement(events).catch(() => {});
     });
+    this.menu = null;
+    this.remindFocus = cx.focus_handle();
+    this.overRemindButton = false;
+    // When the undo bar last took back a reminder. It is kept across restarts, so an earlier one counts as seen.
+    this.undoneAt = shared(REMINDER_UNDONE)?.at ?? 0;
+    // The thread that becomes the item once it is listed again.
+    this.returning = null;
     this.order = [];
     // The thread that another page asked for, until the page shows it.
     this.opening = null;
@@ -79,7 +92,10 @@ class InboxPage extends AnsweringPage {
 
   listen(cx) {
     cx.spawn(async () => {
-      for (;;) if (await nextCommand() === "focus") this.handle.focus();
+      for (;;) if (await nextCommand() === "focus") {
+        this.closeMenu();
+        this.handle.focus();
+      }
     });
   }
 
@@ -109,7 +125,9 @@ class InboxPage extends AnsweringPage {
     this.ready = listed.running || listed.threads.length > 0;
     this.readAnswers(now);
     const threads = listedThreads(this.threads, this.held);
+    this.reminded = remindedThreads(this.threads, this.held);
     this.follow(threads.map(({ id }) => id), now);
+    this.followReminders(now);
     this.items = threads.map((listed) => this.itemOf(listed));
     this.followQuestions(now);
     this.followOpen();
@@ -124,6 +142,27 @@ class InboxPage extends AnsweringPage {
       this.show(replacementOf(this.current, this.order, ids) ?? ids[0] ?? HISTORY);
     }
     this.order = ids;
+  }
+
+  // Makes a thread the item when its reminder was undone, here or in the undo bar.
+  followReminders(now) {
+    const undone = shared(REMINDER_UNDONE);
+    if (undone && undone.at !== this.undoneAt) {
+      this.undoneAt = undone.at;
+      this.expect(undone.thread);
+    }
+    if (!this.returning) return;
+    const listed = this.order.includes(this.returning.thread);
+    if (listed) {
+      // An answer pressed now is meant for the item before.
+      this.pauseAnswers(now);
+      this.show(this.returning.thread);
+    }
+    if (listed || now >= this.returning.until) this.returning = null;
+  }
+
+  expect(thread) {
+    this.returning = { thread, until: Date.now() + LISTED_WITHIN };
   }
 
   // Takes the thread that another page asked for, once for each time it asks.
@@ -154,6 +193,13 @@ class InboxPage extends AnsweringPage {
   }
 
   show(id) {
+    if (this.menu && this.menu.thread !== id) {
+      this.closeMenu();
+      // The next draw gives the page the keyboard of the closed menu.
+      this.hasPane = false;
+    }
+    // The button of the item before goes without a hover event.
+    if (this.current !== id) this.overRemindButton = false;
     if (this.refusing?.thread !== id) this.refusing = null;
     this.current = id;
     this.scrollTo(0);
@@ -213,6 +259,58 @@ class InboxPage extends AnsweringPage {
     this.step(direction, cx);
   }
 
+  // ---------- Reminders ----------
+
+  remindButton(t, listed) {
+    return remindButton(t, listed, this);
+  }
+
+  toggleMenu(listed, cx) {
+    if (this.menu) {
+      this.closeMenu();
+      return cx.notify();
+    }
+    this.press(cx, () => { this.menu = new RemindMenu(listed.id, cx); });
+  }
+
+  closeMenu() {
+    this.menu?.release();
+    this.menu = null;
+  }
+
+  // The button closes the menu itself, with the click that this press begins.
+  pressOutsideMenu(cx) {
+    if (this.overRemindButton) return;
+    this.closeMenu();
+    this.handle.focus();
+    cx.notify();
+  }
+
+  menuKey(event, cx) {
+    const act = {
+      down: () => this.menu.move(1),
+      up: () => this.menu.move(-1),
+      escape: () => { this.closeMenu(); this.remindFocus.focus(); },
+    }[event.key];
+    if (!act || !this.menu) return;
+    cx.stop_propagation();
+    act();
+    cx.notify();
+  }
+
+  remind(listed, when, cx) {
+    this.closeMenu();
+    // Take the keyboard from the closed menu, even when the press changes nothing.
+    this.handle.focus();
+    this.takeOut(listed, () => remind(listed.id, when), "Could not set the reminder", "reminder_set", cx);
+  }
+
+  showNow(listed, cx) {
+    this.press(cx, () => {
+      this.track(removeReminder(listed.id), "Could not remove the reminder", cx, { done: () => this.expect(listed.id) });
+    });
+  }
+
   // ---------- Acting on the board ----------
 
   pin(listed, cx) {
@@ -222,6 +320,10 @@ class InboxPage extends AnsweringPage {
         done: () => this.engagement.did(listed.id, "reaction_set"),
       });
     });
+  }
+
+  undone(row) {
+    if (row.action === "reminder") this.expect(row.thread);
   }
 
   undoNewest(cx) {
@@ -241,6 +343,7 @@ class InboxPage extends AnsweringPage {
   // ---------- Keys ----------
 
   key(event, cx) {
+    if (this.menu) return this.menuKey(event, cx);
     if (this.isTyping) {
       if (event.key !== "escape") return;
       cx.stop_propagation();
@@ -310,7 +413,11 @@ class InboxPage extends AnsweringPage {
 
   takeKeyboard(pane) {
     const has = Boolean(pane?.focused);
-    if (has && !this.hasPane && !this.isTyping) this.handle.focus();
+    if (has && !this.hasPane && !this.isTyping) {
+      // The click that opens the menu can also be the one that gives the pane the keyboard.
+      if (this.menu) this.menu.focus();
+      else this.handle.focus();
+    }
     this.hasPane = has;
   }
 
@@ -372,7 +479,7 @@ class InboxPage extends AnsweringPage {
       ? list.w_full().h(LIST_HEIGHT).border_t(2).border_color(t.solid)
       : list.w(this.listWidth).h_full().border_l(1).border_color(t.border))
       .child(v_flex().id("inbox-rows").size_full().overflow_y_scrollbar().mode("hover").track_scroll(this.listScroll)
-        .children(listRows(t, this.items, this)));
+        .children(listRows(t, this.items, this)).children(reminderSection(t, this.reminded, this)));
   }
 
   render(cx) {
