@@ -14,4 +14,10 @@ pub enum IssueTriageOutcome {
     Ready,
     /// The issue goes back to the maintainer, for each of these reasons.
     NotReady(Vec<String>),
+    /// The issue waits for the operator's answer on the board.
+    Asked {
+        thread: String,
+        /// What the rules found, or none when an earlier triage already asked.
+        reasons: Vec<String>,
+    },
 }

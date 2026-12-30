@@ -14,7 +14,7 @@ use crate::daemon::slots::{HoldReason, SlotCount, Slots};
 use crate::daemon::work_state::Condition;
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
-use crate::ports::{IssueId, LabelActor, RepoId};
+use crate::ports::{IssueId, LabelActor, RepoId, StatusVerdict};
 use crate::roles::PoolEntry;
 use crate::roles::Role;
 use crate::triage::issue_rules::IssueType;
@@ -117,15 +117,42 @@ pub struct CiRepairCandidate {
     pub title: String,
     pub head_sha: String,
     pub head_ref: String,
-    pub workflow_name: String,
-    pub run_url: String,
-    pub run_id: Option<u64>,
-    pub failed_at_epoch_secs: u64,
     pub attempt: u32,
     pub fingerprint: RepairFingerprint,
     /// The issue the pull request belongs to.
     pub issue: Option<IssueId>,
-    /// What the lints found, when the failed check is the `Lints` status.
+    pub cause: RepairCause,
+}
+
+/// Why an agent has to change a pull request's head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepairCause {
+    Check(FailedCheck),
+    /// Review triage sent the change back with this verdict.
+    SentBack(StatusVerdict),
+}
+
+impl RepairCause {
+    /// Returns the wait of a pull request whose agent works on the repair.
+    pub(crate) const fn working(&self) -> Condition {
+        match self {
+            Self::Check(_) => Condition::FixingCi,
+            Self::SentBack(_) => Condition::AnsweringReview,
+        }
+    }
+}
+
+/// The CI workflow or `Lints` status that failed on a pull request's head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedCheck {
+    pub workflow_name: String,
+    pub run_url: String,
+    pub run_id: Option<u64>,
+    /// When the check failed on the current head.
+    pub failed_at_epoch_secs: u64,
+    /// When the consecutive failures of the check began, on this head or an earlier one.
+    pub failing_since_epoch_secs: u64,
+    /// What the lints found, or `None` for a workflow.
     pub lints: Option<FailedLints>,
 }
 

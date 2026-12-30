@@ -108,7 +108,7 @@ fn a_table_or_key_that_belongs_to_one_project_is_refused_by_name() {
 #[test]
 fn a_value_a_manifest_refuses_is_refused_as_a_default() {
     for (table, key, named) in [
-        ("review", "min_probability = 2.0", "min_probability"),
+        ("review", "thresholds = [{ at_least = 0.5, result = \"pass\" }]", "at_least = 0"),
         ("spec", "dir = \"/tmp/specs\"", "spec.dir"),
         ("snags", "repo = \"a/b\"", "snags.repo"),
         ("forge", "kind = \"forgejo\"", "host is required"),
@@ -126,10 +126,10 @@ fn a_value_a_manifest_refuses_is_refused_as_a_default() {
 #[test]
 fn a_default_out_of_range_is_refused() {
     // Execute
-    let refused = DaemonConfig::parse("[defaults.review]\nmin_probability = 2.0\n");
+    let refused = DaemonConfig::parse("[defaults.review]\nthresholds = [{ at_least = 2.0, result = \"pass\" }]\n");
 
     // Assert
-    assert!(refused.expect_err("out of range").to_string().contains("min_probability"));
+    assert!(refused.expect_err("out of range").to_string().contains("from 0 to 1"));
 }
 
 #[test]
@@ -243,14 +243,21 @@ fn a_default_backend_beats_the_machines_decision_model_and_the_manifests_beats_b
 type Key = (&'static str, &'static str, &'static [&'static str]);
 
 /// Keys of the accepted tables, each with values that are valid on their own.
-const KEYS: [Key; 25] = [
+const KEYS: [Key; 26] = [
     ("forge", "kind", &["github", "gitlab", "forgejo"]),
     ("forge", "host", &["https://h.example"]),
     ("classifier", "backend", &["jev", "harness", "local", "none"]),
     ("classifier", "model", &["m"]),
     ("classifier", "samples", &["1", "5"]),
     ("review", "max_diff_lines", &["0", "10"]),
-    ("review", "min_probability", &["0.5", "1.0"]),
+    (
+        "review",
+        "thresholds",
+        &[
+            "[{ at_least = 0, result = \"fix\" }]",
+            "[{ at_least = 0.5, result = \"pass\" }, { at_least = 0, result = \"hold\" }]",
+        ],
+    ),
     ("review", "runs", &["daemon", "ci"]),
     ("review", "self", &["true", "false"]),
     ("review.passes", "claude", &["[]", "[\"/a\"]"]),
@@ -260,6 +267,14 @@ const KEYS: [Key; 25] = [
     ("worktree", "shared_target_dir", &["false", "true"]),
     ("triage", "environment", &["Prod"]),
     ("triage", "on_fail", &["move", "none"]),
+    (
+        "triage",
+        "thresholds",
+        &[
+            "[{ at_least = 0, result = \"ask\" }]",
+            "[{ at_least = 0.5, result = \"pass\" }, { at_least = 0, result = \"fail\" }]",
+        ],
+    ),
     ("snags", "target", &["tracker", "ledger", "github", "linear"]),
     ("snags", "repo", &["a/b"]),
     ("snags", "team_key", &["ENG"]),

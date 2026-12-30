@@ -94,12 +94,19 @@ function selfReview(v, p, harness) {
   ].filter(Boolean);
 }
 
-// One threshold with fixed results, which issue triage and review triage share until each has its own.
-const CONFIDENCE = (stage, more = {}) => {
-  const [noun, other, results] = stage === "issues" ? ["an issue", "Review triage", ["Start", "Fail"]] : ["a change", "Issue triage", ["Pass", "Hold"]];
-  return s("Confidence", "review.min_probability", "level", 0.8, { results, inCi: stage === "review", help: `For each rule, the judge gives its confidence that ${noun} passes. If one rule stays below the threshold, ${noun} does not pass. ${other} uses the same threshold.`, ...more });
+// Each stage has its own thresholds, highest first. The last one catches every confidence below the others.
+const STAGES = {
+  issues: { table: "triage", noun: "an issue", of: [["pass", "Start"], ["ask", "Ask you"], ["fail", "Fail"]] },
+  review: { table: "review", inCi: true, noun: "a change", of: [["pass", "Pass"], ["fix", "Send back to the agent"], ["hold", "Hold"]] },
+  lints: { table: "lint", inCi: true, noun: "a change", of: [["pass", "Pass"], ["warn", "Warn"], ["fail", "Fail"], ["hold", "Hold"]] },
 };
-const RESULTS = [["pass", "Pass"], ["warn", "Warn"], ["fail", "Fail"], ["hold", "Hold"]];
+const CONFIDENCE = stage => {
+  const { table, noun, ...more } = STAGES[stage];
+  const [one, outcome] = stage === "lints"
+    ? ["lint", "If a lint fails, CI fails and an agent fixes the change. A warning does not fail CI."]
+    : ["rule", "If the rules lead to different results, the strictest one applies."];
+  return s("Confidence", [table, "thresholds"], "levels", [], { ...more, help: `For each ${one}, the judge gives its confidence that ${noun} passes. The highest threshold that the confidence reaches decides what happens. ${outcome}` });
+};
 
 // The backend of a judge while no file names one: a local model when this computer has a default one, or else Jev.
 function firstBackend(v, p, table) {
@@ -172,7 +179,7 @@ const LINTS = (v, p) => [
   ...JUDGE(v, p, "lint"),
   ...(judge(v, p, "lint") === "none" ? [] : [
     s("If the judge fails", "lint.fallback", "pick", "none", { inCi: true, of: [["none", "Skip the lints"], ["local", "Use the local model"]] }),
-    s("Confidence", "lint.thresholds", "levels", [], { inCi: true, of: RESULTS, help: "For each lint, the judge gives its confidence that a change passes. The highest threshold that the confidence reaches decides what happens. If a lint fails, CI fails and an agent fixes the change. A warning does not fail CI." }),
+    CONFIDENCE("lints"),
     s("Runs", "lint.run", "pick", "both", { inCi: true, of: [["before", `Before ${p === null ? "pull or merge request" : requestName(v, p)}`], ["ci", "In CI"], ["both", "Both"]] }),
     s("Files to skip", "lint.exclude", "list", [], { inCi: true, hint: "**/fixtures/**" }),
   ]),
@@ -310,11 +317,11 @@ const GUARD = [
 // What the Confidence of one rule or lint changes in its file.
 export function ruleRows(v, p, file) {
   const at = (name, key, type, def, more) => s(name, [key], type, def, { ...more, rule: file });
-  if (file.kind !== "lints") return [at("Confidence", "min_probability", "level", v.value(p, ["review", "min_probability"], file.kind === "review") ?? 0.8, { results: CONFIDENCE(file.kind).results })];
+  const { table, inCi, of } = STAGES[file.kind];
   return [
-    at("Confidence", "thresholds", "levels", v.value(p, ["lint", "thresholds"], true) ?? [], { of: RESULTS }),
-    at("Files", "files", "list", [], { hint: "crates/**/*.rs", help: "This lint judges only these files. If the list is empty, it judges every file in the change." }),
-  ];
+    at("Confidence", "thresholds", "levels", v.value(p, [table, "thresholds"], inCi) ?? [], { of }),
+    file.kind === "lints" && at("Files", "files", "list", [], { hint: "crates/**/*.rs", help: "This lint judges only these files. If the list is empty, it judges every file in the change." }),
+  ].filter(Boolean);
 }
 
 const page = (id, name, more = {}) => ({ id, name, ...more });

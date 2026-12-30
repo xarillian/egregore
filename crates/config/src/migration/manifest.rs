@@ -1,5 +1,5 @@
-//! Project manifest removals: `[tracker] project`, `[tracker] assignee`, `[spec] destination`, and
-//! `[lint] min_probability`.
+//! Project manifest removals: `[tracker] project`, `[tracker] assignee`, `[spec] destination`,
+//! `[lint] min_probability`, and `[review] min_probability` with its machine default.
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
@@ -26,6 +26,27 @@ pub(super) const SPEC_DESTINATION: Removal = Removal {
     replacement: "specs live only in a gitignored file in the issue's worktree. Delete [spec] destination, and set \
                   [spec] dir to override .agents/specs",
     rewrite: Rewrite::InPlace(delete_spec_destination),
+};
+
+const TRIAGE_THRESHOLDS: &str = "set [review] thresholds, such as [{ at_least = 0.8, result = \"pass\" }, \
+                                 { at_least = 0, result = \"hold\" }], and [triage] thresholds, such as \
+                                 [{ at_least = 0.8, result = \"pass\" }, { at_least = 0, result = \"fail\" }]";
+
+pub(super) const REVIEW_MIN_PROBABILITY: Removal = Removal {
+    file: ConfigFile::Manifest,
+    found: |table| has_nested(table, "review", "min_probability").then(|| "review.min_probability".to_owned()),
+    replacement: TRIAGE_THRESHOLDS,
+    rewrite: Rewrite::ByHand,
+};
+
+pub(super) const DEFAULT_REVIEW_MIN_PROBABILITY: Removal = Removal {
+    file: ConfigFile::Machine,
+    found: |table| {
+        let defaults = table.get("defaults")?.as_table()?;
+        has_nested(defaults, "review", "min_probability").then(|| "defaults.review.min_probability".to_owned())
+    },
+    replacement: TRIAGE_THRESHOLDS,
+    rewrite: Rewrite::ByHand,
 };
 
 pub(super) const LINT_MIN_PROBABILITY: Removal = Removal {

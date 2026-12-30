@@ -189,17 +189,7 @@ export class Controls {
     })).when(isPercent || unit !== undefined, el => el.child(div().flex_none().text_color(this.page.t.muted).child(isPercent ? "%" : unit)));
   }
 
-  // One threshold, with what happens at it and below it.
-  level(id, row, value, set) {
-    const { t } = this.page;
-    const result = name => div().px(12).py(6).bg(t.selected).text_color(t.foreground).child(name);
-    const put = n => set(Math.min(100, Math.max(1, n)) / 100);
-    const line = (children, name) => h_flex().items_center().gap(12).child(h_flex().w(236).flex_none().items_center().gap(8).children(children)).child(result(name));
-    return v_flex().gap(8)
-      .child(line([div().w(56).child("At least"), this.number(id, { shown: String(percent(value)), label: row.name, step: way => put(percent(value) + way * 5), type: text => { if (Number(text) > 0) put(Math.round(Number(text))); } }), "%"], row.results[0]))
-      .child(line([`Below ${percent(value)}%`], row.results[1]));
-  }
-
+  // Thresholds, each with what happens at it. The last line says what happens below them.
   levels(id, row, value, set) {
     if (!value.length) return div();
     const last = value.length - 1;
@@ -343,7 +333,6 @@ export class Controls {
     const shown = value ?? row.def;
     switch (row.type) {
       case "num": case "pct": return this.num(id, row, shown, set);
-      case "level": return this.level(id, row, shown, set);
       case "levels": return this.levels(id, row, shown ?? [], set);
       case "flag": return this.flag(id, Boolean(shown), row.name, () => set(!shown));
       case "pick": return this.picks(row.of.map(([choice, name]) => this.choice(`${id}-${choice}`, name, same(choice, shown), () => set(choice), own)));
