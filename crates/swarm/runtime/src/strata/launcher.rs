@@ -78,29 +78,71 @@ impl HarnessLauncher for StrataLauncher<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::Duration;
 
-    use egregore_contracts::HarnessLauncher as _;
+    use egregore_contracts::error::Result;
+    use egregore_contracts::{
+        AeonLaunchSpec, AgentLaunchSpec, AgentSession, HarnessCommandBuilder, HarnessLauncher as _, UsageLimit,
+    };
 
     use super::{StrataLauncher, StrataServer};
     use crate::herdr::HerdrAdapter;
 
+    /// Reads the same last message in every session, with the session's ID.
+    #[derive(Debug)]
+    struct LastMessage;
+
+    impl HarnessCommandBuilder for LastMessage {
+        fn preflight(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn build_agent_command(&self, _: &AgentLaunchSpec) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn build_aeon_command(&self, _: &AeonLaunchSpec) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        fn looks_rate_limited(&self, _: &str) -> bool {
+            false
+        }
+
+        fn usage_limit_on_screen(&self, _: &str, _: u64) -> Option<UsageLimit> {
+            None
+        }
+
+        fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+            Ok(Some(format!("on it in {}", session.session_id)))
+        }
+    }
+
+    fn session() -> AgentSession {
+        AgentSession { harness: "pi".to_owned(), session_id: "s1".to_owned(), transcript: PathBuf::from("/s1.jsonl") }
+    }
+
     #[test]
-    fn a_finish_time_comes_from_the_launcher_inside() {
+    fn a_finish_time_and_a_last_message_come_from_the_launcher_inside() {
         // Setup
         let dir = std::env::temp_dir().join(format!("eg-strata-finished-{}", std::process::id()));
         let hc = dir.join("hc");
         let script = "#!/bin/sh\necho '{\"address\":\"t1\",\"finished_ms\":7000}'\n";
         egregore_test_support::write_executable(&hc, script).expect("fake hc");
-        let inner = HerdrAdapter::with_bin(hc.to_string_lossy().into_owned(), Duration::ZERO, Duration::ZERO);
+        let inner = HerdrAdapter::with_bin(hc.to_string_lossy().into_owned(), Duration::ZERO, Duration::ZERO)
+            .with_command_builder(Arc::new(LastMessage));
         let server = StrataServer::new(dir.clone(), "pi", dir.clone(), Duration::ZERO, || Ok(0));
         let launcher = StrataLauncher::new(&inner, Vec::new(), server);
 
         // Execute
         let finished_at = launcher.finished_at("t1");
+        let last_message = launcher.last_message(&session());
 
         // Assert
         assert_eq!(finished_at.expect("finished_at"), Some(7));
+        assert_eq!(last_message.expect("last_message").as_deref(), Some("on it in s1"));
         drop(std::fs::remove_dir_all(&dir));
     }
 }

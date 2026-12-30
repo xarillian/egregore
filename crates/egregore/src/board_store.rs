@@ -654,6 +654,7 @@ mod tests {
             [1, 2, 3, 4, 5].map(|number| ask_about_stall(&specs, AgentWork::Implement(IssueId::GitHub(number))));
         let left = ask_about_stall(&specs, AgentWork::Repair { pr_number: 6 });
         let withdrawn = ask_about_stall(&specs, AgentWork::Spec(IssueId::GitHub(7)));
+        let closed = ask_about_stall(&specs, AgentWork::Spec(IssueId::GitHub(8)));
 
         // Execute
         answer(&specs, &started, AuthorRole::Operator, "Start a new agent", "Skip the slow test.");
@@ -662,7 +663,8 @@ mod tests {
         answer(&specs, &by_agent, AuthorRole::Aeon, "Start a new agent", "Go on.");
         answer(&specs, &left, AuthorRole::Operator, "Leave it to me", "");
         specs.withdraw_question(&withdrawn, "The work moved on.", 200).expect("withdraw");
-        let answers = [&started, &sent_back, &own_words, &by_agent, &left, &withdrawn, &waiting]
+        specs.withdraw_spec(&closed, "Closed by hand.", 200).expect("close");
+        let answers = [&started, &sent_back, &own_words, &by_agent, &left, &withdrawn, &closed, &waiting]
             .map(|thread| specs.stall_answer(thread).expect("answer"));
 
         // Assert
@@ -673,6 +675,7 @@ mod tests {
                 StallAnswer::StartAgent { note: "Skip the slow test.".to_owned() },
                 hand_back("Name the flag."),
                 hand_back("Drop the flag It is not needed."),
+                hand_back(""),
                 hand_back(""),
                 hand_back(""),
                 hand_back(""),

@@ -72,6 +72,7 @@ fn launch_in(
         &hc,
         &format!(
             "#!/bin/sh\ncase \"$1\" in\n    run) {run} ;;\n    get) echo '{terminal}' ;;\n    \
+             read) printf '%s' '{{\"text\":\"No conversation found\\n  \\n\"}}' ;;\n    \
              kill|rm) echo \"$@\" >> '{}' ;;\nesac\n",
             dir.join("closed").display()
         ),
@@ -255,5 +256,37 @@ fn a_failed_resume_whose_terminal_is_already_gone_is_still_not_resumed() -> Resu
     let outcome = gone?;
     assert!(still_open.is_err(), "a terminal that stays open would pass for the agent: {still_open:?}");
     assert!(matches!(&outcome, LaunchOutcome::NotResumed { .. }), "{outcome:?}");
+    Ok(())
+}
+
+#[test]
+fn a_session_that_did_not_resume_names_the_last_line_its_terminal_shows() -> Result<()> {
+    // Execute
+    let (outcome, _) = resume("shown", Some("{}"), ":", r#"{"address":"t9","status":"idle"}"#)?;
+
+    // Assert
+    let LaunchOutcome::NotResumed { reason } = &outcome else { panic!("resumed: {outcome:?}") };
+    assert!(reason.ends_with(", and its terminal shows: No conversation found"), "{reason}");
+    Ok(())
+}
+
+#[test]
+fn only_a_failed_resume_closes_its_terminal() -> Result<()> {
+    // Setup
+    let dir = launch_dir("left-open");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("closed"), "")?;
+    let working = r#"{"address":"t9","status":"working"}"#;
+
+    // Execute
+    let (resumed, after_resume) = resume("resumed", Some("{}"), ":", working)?;
+    let new_agent = launch_in(&dir, ":", r#"{"address":"t9","status":"idle"}"#, |_| {});
+    let after_launch = std::fs::read_to_string(dir.join("closed"))?;
+    std::fs::remove_dir_all(&dir)?;
+
+    // Assert
+    assert!(matches!(&resumed, LaunchOutcome::Launched { .. }), "{resumed:?}");
+    assert_eq!(refusal_cause(&new_agent), Some(RefusalCause::StartTimeout));
+    assert_eq!([after_resume, after_launch], ["", ""]);
     Ok(())
 }
