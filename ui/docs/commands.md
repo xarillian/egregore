@@ -70,12 +70,14 @@ Move a space to a position (1 = first).
 
 ## `page.open`
 
-Show the page a mod adds (`page` in its mod.json) by its name, and by its `mod` when two share one: the pane of this computer that already shows it, else a new tab in the selected space of this computer. With no space of this computer, make one for the home folder. Answers {space, tab, pane}.
+Show the page a mod adds (`page` in its mod.json) by its name, and by its `mod` when two share one: the pane of this computer that already shows it, else a new tab in the selected space of this computer. With no space of this computer, make one for the home folder. `props` go to the mod, and `title` names the tab (default: the page's name). A page that is open takes both when its props differ, and keeps what it shows without `props`. Answers {space, tab, pane}.
 
 | Argument | Required |
 |---|---|
 | `name` | yes |
 | `mod` | no |
+| `props` | no |
+| `title` | no |
 
 ## `tab.new`
 

@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "focusable": true,
+  "page": { "name": "Issue", "icon": "mods/item/item.svg", "sidebar": "unlisted" }
+}

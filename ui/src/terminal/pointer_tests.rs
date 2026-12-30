@@ -1,7 +1,6 @@
 //! Uses the mouse on a drawn terminal, and checks what the program gets and what the window does.
 
 use super::{TerminalEvent, TerminalView};
-use crate::hc::DATA;
 use gpui::{
     ClipboardItem, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px, size,
@@ -22,7 +21,6 @@ fn program<'a>(cx: &'a mut TestAppContext, output: &str) -> Program<'a> {
     let (view, cx) = cx.add_window_view(|_, cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 10), cx));
     cx.simulate_resize(size(px(400.), px(200.)));
     cx.run_until_parked();
-    let (core, frames) = crate::hc::recording();
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     cx.update(|_, cx| {
@@ -37,10 +35,10 @@ fn program<'a>(cx: &'a mut TestAppContext, output: &str) -> Program<'a> {
         })
         .detach();
     });
-    view.update(cx, |view, _| {
-        let mut grid = view.grid.borrow_mut();
-        (grid.core, grid.channel) = (core, Some(7));
-        grid.vt.write(output.as_bytes());
+    let frames = view.update(cx, |view, _| {
+        let frames = view.connect_test_program();
+        view.grid.borrow_mut().vt.write(output.as_bytes());
+        frames
     });
     let mut program = Program { view, cx, frames: Box::new(frames), events };
     program.redraw();
@@ -66,8 +64,7 @@ impl Program<'_> {
 
     /// What the program got since the last call.
     fn input(&mut self) -> String {
-        let sent = self.frames.by_ref().filter(|(channel, kind, _)| (*channel, *kind) == (7, DATA));
-        String::from_utf8(sent.flat_map(|(_, _, bytes)| bytes).collect()).unwrap()
+        TerminalView::typed_input(self.frames.by_ref())
     }
 
     fn drag(&mut self, button: MouseButton, from: Point<Pixels>, to: Point<Pixels>, modifiers: Modifiers) {
