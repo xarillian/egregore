@@ -93,8 +93,7 @@ pub(crate) fn run_diff(
     stdout: &mut dyn Write,
 ) -> Result<()> {
     let &DiffRun { workspace, base, shard } = diff;
-    let diff = DiffFile::write(&diff_against(runner, workspace, base)?)?;
-    let count = count_mutants(runner, workspace, &diff)?;
+    let (diff, count) = mutants_in_diff(runner, workspace, base)?;
     let mut planned =
         scorer("plan-pr").args(["--workspace", workspace.policy_key(), "--mutant-count", &count.to_string()]);
     if let Some(shard) = shard {
@@ -103,7 +102,7 @@ pub(crate) fn run_diff(
     let Some(plan) = Plan::parse(&read(runner, &planned)?)? else {
         return record(NOTHING_TO_MUTATE, summary, stdout);
     };
-    let mut mutants = run_options(workspace).arg("--in-diff").arg(&diff.0);
+    let mut mutants = run_options(workspace, machine).arg("--in-diff").arg(&diff.0);
     if !plan.shard.is_empty() {
         mutants = mutants.args(shard_options(&plan.shard));
     }
@@ -116,12 +115,26 @@ pub(crate) fn run_diff(
     run(runner, &with_summary(score, summary))
 }
 
+/// Lists the jobs that together run the mutants of the diff with `base`, as a GitHub Actions matrix. The list goes to
+/// stdout, and to the `github_output` file when there is one.
+pub(crate) fn plan_shards(runner: &dyn Runner, base: &str, github_output: Option<&Path>) -> Result<()> {
+    let mut plan = scorer("pr-shards");
+    for &workspace in Workspace::value_variants() {
+        let (_, count) = mutants_in_diff(runner, workspace, base)?;
+        plan = plan.arg("--mutants").arg(format!("{}={count}", workspace.policy_key()));
+    }
+    if let Some(file) = github_output {
+        plan = plan.arg("--github-output").arg(file);
+    }
+    run(runner, &plan)
+}
+
 /// Runs the mutants of every tracked package in `subsystem`, or one `shard` of them, such as `0/8`.
 pub(crate) fn run_subsystem(runner: &dyn Runner, machine: Machine, subsystem: &str, shard: Option<&str>) -> Result<()> {
     let workspace = Workspace::holding(subsystem);
     let tracked = ["--subsystem", subsystem, "--manifest-path", workspace.manifest()];
     let packages = read(runner, &scorer("subsystem-packages").args(tracked))?;
-    let mut mutants = run_options(workspace).args(packages.split_whitespace());
+    let mut mutants = run_options(workspace, machine).args(packages.split_whitespace());
     if let Some(shard) = shard {
         mutants = mutants.args(shard_options(shard));
     }
@@ -201,6 +214,13 @@ impl Drop for DiffFile {
     }
 }
 
+/// Returns the diff of `workspace` with `base`, and how many mutants it has.
+fn mutants_in_diff(runner: &dyn Runner, workspace: Workspace, base: &str) -> Result<(DiffFile, usize)> {
+    let diff = DiffFile::write(&diff_against(runner, workspace, base)?)?;
+    let count = count_mutants(runner, workspace, &diff)?;
+    Ok((diff, count))
+}
+
 /// Diffs the merge base against the working tree, since cargo-mutants refuses a diff that differs from the source.
 fn diff_against(runner: &dyn Runner, workspace: Workspace, base: &str) -> Result<String> {
     let merge_base = read(runner, &Invocation::new("git", ["merge-base", base, "HEAD"]))?;
@@ -219,8 +239,19 @@ fn count_mutants(runner: &dyn Runner, workspace: Workspace, diff: &DiffFile) -> 
         .map_err(|err| format!("cannot read the mutants cargo-mutants listed: {err}"))
 }
 
-fn run_options(workspace: Workspace) -> Invocation {
-    workspace.cargo_mutants().args(["--jobs", "2", "--cargo-arg=--locked"])
+fn run_options(workspace: Workspace, machine: Machine) -> Invocation {
+    workspace.cargo_mutants().args(build_options(machine)).arg("--cargo-arg=--locked")
+}
+
+/// Returns the `cargo-mutants` arguments that choose where mutants build.
+const fn build_options(machine: Machine) -> &'static [&'static str] {
+    match machine {
+        // Copies keep mutants out of the checkout that someone works in.
+        Machine::Shared => &["--jobs", "2"],
+        // A copy would leave behind the dependencies that the workflow restored to `target/`. `--in-place` excludes
+        // `--jobs`.
+        Machine::CiRunner => &["--in-place"],
+    }
 }
 
 /// Spreads the mutants of each file over the shards, so that every shard samples the whole diff or subsystem.
@@ -271,13 +302,13 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{DiffFile, DiffRun, Floors, NOTHING_TO_MUTATE, Workspace, run_diff, run_subsystem, score};
+    use super::{DiffFile, DiffRun, Floors, NOTHING_TO_MUTATE, Workspace, plan_shards, run_diff, run_subsystem, score};
     use crate::run_cap::Machine;
     use crate::runner::Result;
     use crate::runner::fake::FakeRunner;
 
     const LIST: &str = "cargo-mutants mutants --list";
-    const RUN: &str = "cargo-mutants mutants --jobs 2 --cargo-arg=--locked";
+    const RUN: &str = "cargo-mutants mutants --in-place --cargo-arg=--locked";
     const PLAN: &str = "python3 .github/scripts/score_mutants.py plan-pr";
     const SCORE: &str = "python3 .github/scripts/score_mutants.py score";
     const SKIP: &str = r#"{"run": false, "mutant_count": 0, "shard_arg": "", "capped_warning": ""}"#;
@@ -388,6 +419,25 @@ mod tests {
     }
 
     #[test]
+    fn the_shards_are_planned_from_the_mutant_count_of_each_workspace() {
+        // Setup
+        let runner = planned(WHOLE)
+            .answer("cargo-mutants mutants --dir ui --output ui --list", 0, "[{}]")
+            .answer(LIST, 0, "[{}, {}]");
+
+        // Execute
+        let outcome = plan_shards(&runner, "origin/main", Some(Path::new("/output")));
+
+        // Assert
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            line_starting(&runner, "python3").expect("a plan"),
+            "python3 .github/scripts/score_mutants.py pr-shards --policy .cargo/mutants-policy.toml \
+             --mutants egregore=2 --mutants ui=1 --github-output /output"
+        );
+    }
+
+    #[test]
     fn missed_and_timed_out_mutants_are_scored_and_a_failed_baseline_is_not() {
         for (code, scored) in [(0, true), (2, true), (3, true), (4, false)] {
             // Setup
@@ -479,7 +529,7 @@ mod tests {
         let [_, diff, _, plan, run, score] = lines.as_slice() else { panic!("six commands, got {lines:?}") };
         assert!(diff.ends_with(" abc123 --relative=ui"), "{diff}");
         assert!(plan.ends_with(" --workspace ui --mutant-count 2"), "{plan}");
-        assert!(run.starts_with("cargo-mutants mutants --dir ui --output ui --jobs 2 "), "{run}");
+        assert!(run.starts_with("cargo-mutants mutants --dir ui --output ui --in-place "), "{run}");
         assert!(score.contains(" --results-dir ui/mutants.out "), "{score}");
     }
 
@@ -524,10 +574,9 @@ mod tests {
                     "systemctl --user set-property --runtime egregore-mutants.slice MemoryMax=25% MemorySwapMax=0 \
                      CPUQuota={half_the_cpus}%"
                 ),
-                format!(
-                    "TMPDIR=\"/var/tmp\" systemd-run --user --scope --quiet --collect --slice egregore-mutants.slice \
-                     --property OOMPolicy=continue -- {RUN}"
-                ),
+                "TMPDIR=\"/var/tmp\" systemd-run --user --scope --quiet --collect --slice egregore-mutants.slice \
+                 --property OOMPolicy=continue -- cargo-mutants mutants --jobs 2 --cargo-arg=--locked"
+                    .to_owned(),
             ]
         );
     }
@@ -542,7 +591,7 @@ mod tests {
 
         // Assert
         assert!(outcome.is_err());
-        assert!(!runner.lines().iter().any(|line| line.contains(RUN)), "{:?}", runner.lines());
+        assert!(!runner.lines().iter().any(|line| line.contains("cargo-mutants")), "{:?}", runner.lines());
     }
 
     #[test]
