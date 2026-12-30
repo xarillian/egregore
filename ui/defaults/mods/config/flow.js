@@ -76,7 +76,7 @@ export class Flow {
   details() {
     const { t, v, place, ui, controls, prompts } = this.page;
     const step = STEPS.find(step => step.id === ui.node) ?? STEPS[0];
-    const kind = place === null ? null : step.rules ?? null;
+    const kind = pages(place).find(page => page.id === step.page)?.rules ?? null;
     const count = kind ? v.rules(place, kind).length : 0;
     const one = kind === "lints" ? "lint" : "rule";
     const warning = pageWarning(v, place, step.page);

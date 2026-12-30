@@ -29,7 +29,6 @@ export function resolvedConfig(spaceId: string): {
 export interface ConfigValue {
   value: unknown;
   source: "file" | "defaults" | "egregore";
-  allowed: string[];
 }
 
 /** A skill or a slash command that a harness finds in a folder. */
@@ -104,6 +103,10 @@ export function configPlaces(): { places: ConfigPlace[]; error: string | null };
 /** How many times `configPlaces` got a new answer. Every setting of every project is a lot to take on each render, so
  * compare this first. A new answer renders the view that reads this too. */
 export function configRevision(): number;
+
+/** The main checkout of the git repository that holds `folder` on this computer, and the name that `[projects]` gives it.
+ *  Rejects when the folder is in no repository, or the repository has no `origin` remote. */
+export function projectAt(folder: string): Promise<{ root: string; project: string }>;
 
 /** One change to a config file. A `value` of null removes the key, and `toml` sets a table from its TOML text. A key that
  *  ends in a number names an entry of a list: one past the last adds an entry. A `text` of null deletes the file. */

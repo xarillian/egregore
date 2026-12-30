@@ -1,5 +1,6 @@
 // The models that each menu offers.
 import { exec } from "herdr";
+import { DEFAULT_JEV } from "./settings.js";
 
 const LATEST = ["fable", "opus", "sonnet", "haiku"];
 // The commands that list a harness's own models, and what each line of their output names.
@@ -33,8 +34,10 @@ export class Models {
   // The models of a harness, or the versions of Jev.
   of(source) {
     const { v } = this.page;
-    const settings = v.known().flatMap(place => Object.entries(place.settings));
-    if (source === "jev") return [...new Set(["jev-1.14.0", ...settings.filter(([key, { value }]) => /(classifier|lint)\.model$/.test(key) && value).map(([, { value }]) => value)])];
+    if (source === "jev") {
+      const written = v.known().flatMap(({ settings }) => Object.entries(settings)).filter(([key, { value }]) => /(classifier|lint)\.model$/.test(key) && value);
+      return [...new Set([DEFAULT_JEV, ...written.map(([, { value }]) => value)])];
+    }
     const inSlots = v.slots().filter(slot => slot.fields.harness === source).map(slot => slot.fields.model);
     const named = [v.value(null, ["harnesses", source, "default_model"]), ...inSlots].filter(Boolean);
     const strata = source === "pi" ? v.names(null, ["strata"]) : [];

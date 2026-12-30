@@ -1,9 +1,9 @@
 // The Config page: every setting of this computer and of each project, whichever file holds it.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { exec, nextCommand, pickFolder, readTextFile, shared, theme } from "herdr";
-import { configPlaces, configRevision } from "egregore";
-import { Controls, icon, mark } from "./controls.js";
+import { nextCommand, pickFolder, readTextFile, shared, theme } from "herdr";
+import { configPlaces, configRevision, projectAt } from "egregore";
+import { Controls, icon, mark, readFont } from "./controls.js";
 import { Documents } from "./documents.js";
 import { Fields } from "./fields.js";
 import { Flow } from "./flow.js";
@@ -15,7 +15,7 @@ import { Rules } from "./rules.js";
 import { SaveBar } from "./savebar.js";
 import { groupOf, groups, pageWarning, pages, rowsOf, search } from "./settings.js";
 import { Templates } from "./templates.js";
-import { Values } from "./values.js";
+import { RULE_FOLDERS, Values, isDocument } from "./values.js";
 
 const NAV = 216;
 const HOME = { global: "agents", project: "project" };
@@ -110,9 +110,9 @@ export default class Config extends View {
       try {
         const folder = await pickFolder({ prompt: "Add project" });
         if (!folder) return;
-        const { root, project } = await repository(folder);
+        const { root, project } = await projectAt(folder);
         this.v.put({ path: this.v.livePlace(null).path, key: ["projects", project, "path"], value: root });
-        if (!await isFile(`${root}/.agents/egregore.toml`)) this.v.put({ path: `${root}/.agents/egregore.toml`, text: "" });
+        if (await readTextFile(`${root}/.agents/egregore.toml`) === null) this.v.put({ path: `${root}/.agents/egregore.toml`, text: "" });
         this.changed(cx);
         this.go(project, HOME.project);
       } catch (error) {
@@ -141,6 +141,8 @@ export default class Config extends View {
   // Whether a page holds a change that is not saved.
   isChanged(page) {
     const { v, place, ui } = this;
+    // Reading the rows of every page is slow, and each redraw asks for each page.
+    if (!v.draft.size) return false;
     const { path, root } = v.livePlace(place) ?? {};
     const isAt = (change, key) => change.path === path && change.key?.[0] === key;
     if (rowsOf(v, place, page, ui).some(row => row.key.length > 0 && row.type !== "tabs" && v.isChanged(row.on === "computer" ? null : place, row.key))) return true;
@@ -150,8 +152,8 @@ export default class Config extends View {
       if (page.id === "commands") return isAt(change, "agents") && change.key[2] === "commands";
       if (page.id === "guard") return change.path === `${root}/.agents/guardrails` || change.path === `${root}/.agents/protected`;
       if (page.id === "templates") return v.livePlace(place)?.templates.some(template => template.path === change.path);
-      if (page.id === "files") return /\/(AGENTS|CLAUDE)\.md$/.test(change.path) && change.path.startsWith(`${root}/`);
-      if (page.rules) return change.path.startsWith(`${root}/.agents/${page.rules === "lints" ? "lints" : `classifiers/${page.rules}`}/`);
+      if (page.id === "files") return isDocument(change.path) && change.path.startsWith(`${root}/`);
+      if (page.rules) return change.path.startsWith(`${root}/${RULE_FOLDERS[page.rules]}/`);
       return false;
     });
   }
@@ -223,6 +225,7 @@ export default class Config extends View {
 
   render() {
     this.t = theme();
+    readFont();
     this.readPlaces();
     if (this.v.live.length && !this.v.place(this.place)) this.place = null;
     this.followOpen();
@@ -244,27 +247,4 @@ export default class Config extends View {
     this.fields.wake?.();
     return drawn;
   }
-}
-
-async function isFile(path) {
-  try {
-    await readTextFile(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// The main checkout of the repository that holds a folder, and its owner/repo.
-async function repository(folder) {
-  const git = async (cwd, ...args) => {
-    const { code, stdout, stderr } = await exec("git", args, { cwd });
-    if (code !== 0) throw Error(stderr.trim() || `git ended with exit code ${code}`);
-    return stdout.trim();
-  };
-  const root = (await git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")).replace(/\/\.git\/?$/, "");
-  const address = await git(root, "remote", "get-url", "origin");
-  const project = address.match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/)?.[1];
-  if (!project) throw Error(`The address ${address} names no owner and repository.`);
-  return { root, project };
 }

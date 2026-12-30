@@ -15,7 +15,7 @@ export const ROLES = [["aeon", "Aeon"], ["spec", "Spec"], ["implementation", "Im
 export const SLOTTED = ROLES.filter(([role]) => role !== "aeon");
 const LINEAR_PRIORITIES = ["Urgent", "High", "Medium", "Low"];
 const PRIORITIES = ["p0", "p1", "p2", "p3"];
-const DEFAULT_JEV = "jev-1.14.0";
+export const DEFAULT_JEV = "jev-1.14.0";
 // What a new harness row gets until the operator changes it.
 const CONTEXT_LIMIT = 400000;
 
@@ -66,18 +66,18 @@ const GENERAL = (v, p) => [
 const agentName = role => role === "aeon" ? "The aeon" : "The agent";
 const ROLE = (v, p, role) => [
   s("Skills", ["agents", role, "skills"], "skills", [], { role, help: `${agentName(role)} can use these skills. ${p === null ? "egregore" : "egregore or Global"} adds the outlined ones.` }),
-  s("Instruction files", ["agents", role, "context_files"], "list", [], { adds: true, hint: p === null ? "~/path/to/file.md" : "path/to/file.md", help: `Paths to files that ${agentName(role).toLowerCase()} reads when it starts, in addition to the project's AGENTS.md or CLAUDE.md. ${p === null ? "Start each path with ~/ or /." : "Start each path from the project's folder."}` }),
-  s("MCP servers", ["agents", role, "user_mcp_servers"], "servers", [], { role, adds: true, help: `${agentName(role)} can use these MCP servers. The list shows the servers that you set up in a harness. To set up another one here, select New server.` }),
+  s("Instruction files", ["agents", role, "context_files"], "list", [], { hint: p === null ? "~/path/to/file.md" : "path/to/file.md", help: `Paths to files that ${agentName(role).toLowerCase()} reads when it starts, in addition to the project's AGENTS.md or CLAUDE.md. ${p === null ? "Start each path with ~/ or /." : "Start each path from the project's folder."}` }),
+  s("MCP servers", ["agents", role, "user_mcp_servers"], "servers", [], { role, help: `${agentName(role)} can use these MCP servers. The list shows the servers that you set up in a harness. To set up another one here, select New server.` }),
 ];
 // Settings for one role that the prototype does not have.
 const ROLE_MORE = role => [
-  s("Skills to leave out", ["agents", role, "exclude_skills"], "list", [], { adds: true, hint: "~/.claude/skills/name", help: "Skills, or folders of skills, that the agent does not get although a list above gives them." }),
+  s("Skills to leave out", ["agents", role, "exclude_skills"], "list", [], { hint: "~/.claude/skills/name", help: "Skills, or folders of skills, that the agent does not get although a list above gives them." }),
   s("Name the model in commits", ["agents", role, "model_attribution"], "flag", false, { help: "Commits and pull requests of the agent can name the model that wrote them." }),
   s("Expect no extra context", ["agents", role, "no_context"], "flag", false, { help: "egregore logs a warning when an agent gets nothing but what egregore gives every agent. This setting turns the warning off." }),
   s("Claude Code settings", ["agents", role, "claude", "settings"], "toml", {}, { help: "Settings for Claude Code as TOML, such as `enabledPlugins`. They go on top of those from egregore." }),
   s("Antigravity settings", ["agents", role, "antigravity", "settings"], "toml", {}, { help: "Settings for Antigravity as TOML, such as `plugins`. They go on top of yours." }),
   s("Antigravity hooks file", ["agents", role, "antigravity", "hooks"], "text", null, { help: "A file of hooks that egregore adds to your Antigravity hooks." }),
-  s("pi extensions", ["agents", role, "pi", "extensions"], "list", [], { adds: true, hint: "npm:package", help: "Extensions that pi loads in addition to your own." }),
+  s("pi extensions", ["agents", role, "pi", "extensions"], "list", [], { hint: "npm:package", help: "Extensions that pi loads in addition to your own." }),
 ];
 
 // Commands differ by harness, so each harness has its own steps.
@@ -169,7 +169,8 @@ const LINTS = (v, p) => [
 function SNAGS(v, p) {
   const to = v.value(p, ["snags", "target"]) ?? "tracker";
   const names = to === "linear" || to === "tracker" && isLinear(v, p) ? LINEAR_PRIORITIES : priorities(v, p);
-  const nth = n => names[Math.min(n, names.length - 1)];
+  // The project's file cannot see the priorities of another repository, so egregore counts in its own list there.
+  const nth = n => (to === "github" ? PRIORITIES : names)[Math.min(n, names.length - 1)];
   const of = names.map(name => [name, name]);
   return [
     s("Send to", "snags.target", "pick", "tracker", {
@@ -342,9 +343,13 @@ export const backlogRow = BACKLOG;
 // Why a page cannot do what it says, or null.
 export function pageWarning(v, p, id) {
   if (p === null) return null;
-  const inCi = v.value(p, ["review", "runs"]) === "ci";
-  if (id === "review" && inCi && judge(v, p, "classifier") === "local") return "Review triage runs in CI, which cannot run a local model, so every review would fail. Set Runs to On this computer.";
-  if (id === "lints" && inCi && judge(v, p, "lint") === "local") return "CI cannot run a local model, so the lints cannot run there.";
+  // CI reads the project's file alone.
+  const own = (table, key) => {
+    const { own, value } = v.read(p, [table, key]);
+    return own ? value : null;
+  };
+  if (id === "review" && v.value(p, ["review", "runs"]) === "ci" && own("classifier", "backend") === "local") return "Review triage runs in CI, which cannot run a local model, so every review would fail. Set Runs to On this computer.";
+  if (id === "lints" && own("lint", "run") !== "before" && (own("lint", "backend") ?? own("classifier", "backend")) === "local") return "CI cannot run a local model, so the lints cannot run there. Choose another judge, or set Runs to Before pull request.";
   return null;
 }
 

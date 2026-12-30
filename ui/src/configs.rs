@@ -8,11 +8,10 @@ use egregore_config::{
     environment::baseline_skills,
     machine::DaemonConfig,
     migration::ConfigFile,
-    places::{Listing, MachineFiles, Place, Texts, places as read_places},
+    places::{Listing, MachineFiles, Place, Texts, ValueSource, places as read_places},
     prompts::{PLACEHOLDERS, PROMPTS, Reader, SKILLS},
-    resolved::{ResolvedConfig, main_checkout},
+    resolved::{ResolvedConfig, main_checkout, repository_at},
     roles::Role,
-    schema::Source,
     settings::SettingsFile,
     subscription::{CurrentPlaces, Subscription, subscribe, subscribe_to_places},
     templates::{TEMPLATES, Template},
@@ -164,7 +163,7 @@ struct Preview {
 
 /// Returns, once a thread of its own has worked it out, what `changes` would do to the config files. Writes nothing.
 pub fn preview(changes: Value) -> async_channel::Receiver<Result<Value, String>> {
-    on_a_thread(changes, |plan| Ok(plan))
+    on_a_thread(changes, Ok)
 }
 
 /// Writes `changes` as [`preview`] shows them, to all of their files or to none. `seen` holds the text of each file as
@@ -213,6 +212,17 @@ fn planned(
 /// Returns the canonical main checkout that holds `folder`, which is the `root` of its place.
 pub fn checkout(folder: &Path) -> Result<Option<PathBuf>, String> {
     main_checkout(folder).map_err(|e| e.to_string())
+}
+
+/// Returns, from a thread of its own, the main checkout that holds `folder` and the name `[projects]` gives it.
+pub fn project_at(folder: PathBuf) -> async_channel::Receiver<Result<Value, String>> {
+    let (answer, answered) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let found = repository_at(&folder).map_err(|e| e.into_reason());
+        // The copy that asked is gone when the send fails.
+        drop(answer.send_blocking(found.map(|(root, repo)| json!({ "root": root, "project": repo.to_string() }))));
+    });
+    answered
 }
 
 /// Returns every prompt that egregore sends, the skills it gives agents, and what each placeholder stands for.
@@ -288,16 +298,6 @@ fn settings(resolved: &ResolvedConfig) -> Files {
     resolved.settings_files().map_err(|e| e.to_string())
 }
 
-/// Returns the `sources` entry of a setting that comes from `source`.
-fn origin(source: Source) -> Value {
-    json!(match source {
-        Source::Line(_) => "file",
-        Source::Defaults(_) => "defaults",
-        // Mods know three sources, and egregore reads the workflow from the checkout itself.
-        Source::ReviewWorkflow | Source::Default => "egregore",
-    })
-}
-
 fn to_json(files: &Files) -> Value {
     let files = match files {
         Ok(files) => files,
@@ -307,8 +307,11 @@ fn to_json(files: &Files) -> Value {
         files.iter().find(|settings| settings.file == file).map(|settings| {
             let values: serde_json::Map<String, Value> =
                 settings.fields.iter().map(|field| (field.setting.key.clone(), field.json())).collect();
-            let sources: serde_json::Map<String, Value> =
-                settings.fields.iter().map(|field| (field.setting.key.clone(), origin(field.setting.source))).collect();
+            let sources: serde_json::Map<String, Value> = settings
+                .fields
+                .iter()
+                .map(|field| (field.setting.key.clone(), json!(ValueSource::from(field.setting.source))))
+                .collect();
             json!({ "path": settings.path, "settings": values, "sources": sources })
         })
     };

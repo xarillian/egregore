@@ -138,7 +138,7 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, usage, pages, setPageCount, waitingAnswers, reply, answer,
-  react, undo, sendAgain, setDaemon, configPlaces, configRevision, previewConfig, saveConfig, prompts,
+  react, undo, sendAgain, setDaemon, configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts,
 } from "egregore";
 
 class ChildCard extends View {
@@ -499,6 +499,7 @@ export default class KitchenSink extends View {
       await react({ thread: "thr-1" }, "dismiss");
       await undo("1");
       await sendAgain("1");
+      await projectAt("/app");
       await previewConfig([{ path: "/tmp/config.toml", key: ["undo_secs"], value: 5 }]);
       await saveConfig([{ path: "/tmp/AGENTS.md", text: null }], { "/tmp/AGENTS.md": "" });
       await setDaemon("paused");

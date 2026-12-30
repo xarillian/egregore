@@ -296,6 +296,36 @@ fn config_page_resets(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn an_item_typed_into_a_list_is_added_and_removed_again() {
+    with_a_config_page("config_page_edits_a_list");
+}
+
+#[gpui::test]
+fn config_page_edits_a_list(cx: &mut gpui::TestAppContext) {
+    if !running_alone("config_page_edits_a_list") {
+        return;
+    }
+    // Setup
+    let mut page = ConfigPage::open(cx, "app");
+    let list = "set-acme/app-agents.implementation.context_files";
+    page.go("acme/app", "build");
+
+    // Execute
+    page.write(&format!("{list}-new"), "docs/style.md");
+    page.press(&format!("{list}-new-add"));
+    page.shows("1 change");
+    page.write(&format!("{list}-new"), "docs/names.md");
+    page.cx.simulate_keystrokes("enter");
+    page.until("the second item", |page| page.bounds(&format!("{list}-1-remove")).is_some());
+    page.press(&format!("{list}-0-remove"));
+    page.save();
+
+    // Assert
+    let manifest = page_file("app/.agents/egregore.toml");
+    assert!(manifest.contains("context_files = [\"docs/names.md\"]"), "{manifest}");
+}
+
+#[test]
 fn rules_lints_and_agent_files_change_only_where_they_are_edited() {
     with_a_config_page("config_page_edits_files");
 }
