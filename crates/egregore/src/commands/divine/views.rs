@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::time::local_datetime;
 use egregore_divining_domain::{
-    Attachment, AttachmentPayload, FileChange, Question, Reminder, ThreadDetail, ThreadSummary,
+    Attachment, AttachmentPayload, FileChange, ParentRef, Question, Reminder, ThreadDetail, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
 use jiff::tz::TimeZone;
@@ -85,7 +85,8 @@ pub(super) fn print_thread(detail: &ThreadDetail, format: OutputFormat) -> Resul
         writeln!(out, "Tags: {}", hashtags(&s.tags))?;
     }
     if let Some(parent) = &s.parent_ref {
-        writeln!(out, "Ref: {parent}")?;
+        let kind = parent.kind_name().map_or_else(String::new, |kind| format!(" ({kind})"));
+        writeln!(out, "Ref: {}{kind}", parent.name)?;
     }
     if !s.body.trim().is_empty() {
         writeln!(out, "Body: {}", s.body.trim())?;
@@ -257,6 +258,8 @@ struct SummaryView {
     status: &'static str,
     urgency: &'static str,
     parent_ref: Option<String>,
+    /// What `parent_ref` names, or `None` when that is not known.
+    parent_kind: Option<&'static str>,
     reply_count: u32,
     unresolved_attachments: u32,
     tags: Vec<String>,
@@ -273,7 +276,8 @@ impl SummaryView {
             body: s.body.clone(),
             status: s.status.as_str(),
             urgency: s.urgency.as_str(),
-            parent_ref: s.parent_ref.clone(),
+            parent_ref: s.parent_ref.as_ref().map(|parent| parent.name.clone()),
+            parent_kind: s.parent_ref.as_ref().and_then(ParentRef::kind_name),
             reply_count: s.reply_count,
             unresolved_attachments: s.unresolved_attachments,
             tags: s.tags.clone(),
