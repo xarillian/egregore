@@ -598,7 +598,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             machine_templates: None,
         };
         let summary =
-            run_once(&config, &projects, &deps, &mut inhibitor, || at, || None, &PassContext::default()).expect("pass");
+            run_once(&config, &projects, &deps, &mut inhibitor, || at, &PassContext::default()).expect("pass");
         assert_eq!(inhibitor.is_active(), summary.active_runs > 0, "the sleep block follows the active agents");
         summary
     };

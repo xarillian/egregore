@@ -17,7 +17,6 @@ use egregore_factory_rules::ports::{
 use egregore_factory_workflows::daemon::{
     ControllerOptions, FactoryController, FixedRoster, PassContext, ReadPolicy, run_once, run_pass,
 };
-use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_factory_workflows::stop::{ask_agents_to_stop, resume_agent};
 use egregore_factory_workflows::work_registry::WorkRegistry;
 use egregore_test_support::temp_socket_dir;
@@ -60,7 +59,6 @@ fn driven_by(
         interval_override: Some(Duration::from_secs(60)),
         poll_step: Duration::from_secs(5),
         now_epoch_secs,
-        connect_digest: || None::<DigestDelivery>,
         stderr: &mut stderr,
     };
     drive(&mut FactoryController::new(&mut projects, &deps, context, options));
@@ -252,7 +250,6 @@ fn a_single_pass_keeps_what_it_did_and_says_when_it_is_over() -> TestResult {
         &factory.deps(),
         &mut inhibitor,
         || 1_000,
-        || None,
         &PassContext::default(),
     )?;
 

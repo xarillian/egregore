@@ -204,6 +204,9 @@ those files or the generated guide. The app rewrites them on start.
   `"page": {"name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": true}` in
   `mod.json` adds a sidebar page, which `page.open {name}` shows in a tab.
   A page of your own replaces egregore's page of the same name.
+  Set `"api_version": 1` in every new mod's `mod.json`. The window does not load
+  a mod that names a version it does not support. `mod-api-changelog.md` in the
+  home says what each version changed.
 - The Config page is the mod `config`. `app.config {space}` opens it at the
   project of a space. Its functions are in `egregore.d.ts`: `configPlaces`,
   `previewConfig` and `saveConfig`. No command saves settings.
@@ -243,6 +246,7 @@ egregore-ui shot /tmp/mod.png   # then look at the picture
 `check` loads and renders the mod's view if it has one. It validates link rules.
 For mods with link rules and standalone link mods, it checks the `handleLink`
 export in `link.js` without running the module.
+It names each deprecated function the mod uses, with its replacement.
 It exits nonzero with the exact error. Its shared state starts empty and stays
 in memory, leaving shared.json untouched. Its `init()` still runs: import
 `checking` from `"herdr"` and guard
