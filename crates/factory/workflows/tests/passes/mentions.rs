@@ -24,7 +24,12 @@ fn reply(factory: &Factory, seq: u64, names: &[&str]) -> TestResult {
 }
 
 /// Posts the operator's reply number `seq`, which names `names`, on a thread about `parent_ref`.
-fn reply_on_thread_about(factory: &Factory, parent_ref: Option<&str>, seq: u64, names: &[&str]) -> TestResult {
+pub(crate) fn reply_on_thread_about(
+    factory: &Factory,
+    parent_ref: Option<&str>,
+    seq: u64,
+    names: &[&str],
+) -> TestResult {
     let mut mentions = factory.specs.mentions.lock().map_err(|e| Error::Database(e.to_string()))?;
     mentions.push(Mention {
         letter: news(seq),
@@ -287,7 +292,7 @@ fn an_issue_the_tracker_lists_neither_as_open_nor_as_closed_is_looked_up_once_an
 }
 
 /// Opens a factory with an implementing agent at rest on #42 of `acme/other`, and returns the agent's name.
-fn resting_in_other() -> TestResult<(Factory, String)> {
+pub(crate) fn resting_in_other() -> TestResult<(Factory, String)> {
     let factory = Factory::new("", "")?;
     let agent = start_on_42(&factory, factory.other(), 1_000)?;
     Ok((factory, agent))
