@@ -125,6 +125,12 @@ impl Factory {
         })
     }
 
+    /// Restarts the daemon, which keeps only its ledger, its board, and the agents' terminals.
+    pub(crate) fn restart(&mut self) {
+        self.runtime = Runtime::default();
+        self.mirrors = InMemoryMirrorStore::new();
+    }
+
     pub(crate) fn projects(&self) -> [ProjectHandle<'_>; 2] {
         [self.app.handle(), self.other.handle()]
     }
@@ -493,8 +499,9 @@ impl IssueTracker for Tracker {
         wrote(&self.writes, &format!("mark_ready {id}"));
         Ok(())
     }
-    fn drop_claim(&self, _: &IssueId, _: &str) -> Result<()> {
-        unused_write(&self.writes, "drop_claim")
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+        wrote(&self.writes, &format!("drop_claim {id}: {note}"));
+        self.set_stage(id, Stage::UnderSpecified).map(drop)
     }
     fn mark_not_ready(&self, id: &IssueId, _: SentBackBy, reasons: &[String], _: TriageOnFail) -> Result<()> {
         wrote(&self.writes, &format!("mark_not_ready {id}: {}", reasons.join("\n")));
@@ -680,8 +687,9 @@ impl Forge {
         comments.push(ReportComment { id, author: author.to_owned(), body: body.to_owned() });
     }
 
-    /// Leaves `body` as the maintainer's comment `id` on pull request `number`, for the agent that opened it.
-    pub(crate) fn give_feedback(&self, id: u64, number: u64, body: &str) {
+    /// Leaves `body` as the comment `id` that the maintainer wrote at `at` on pull request `number`, for the agent that
+    /// opened it.
+    pub(crate) fn give_feedback(&self, id: u64, number: u64, body: &str, at: u64) {
         lock(&self.feedback).push(ForgeComment {
             id,
             kind: CommentKind::Comment,
@@ -690,7 +698,7 @@ impl Forge {
             author_can_write: true,
             body: body.to_owned(),
             url: String::new(),
-            created_at_epoch_secs: 1_000,
+            created_at_epoch_secs: at,
             location: None,
         });
     }
@@ -954,6 +962,13 @@ pub(crate) struct Herdr {
     finished: Mutex<Vec<(String, u64)>>,
     /// The issue each agent was launched for, oldest first.
     issues: Mutex<Vec<Option<String>>>,
+    launches: Mutex<Vec<AgentLaunchSpec>>,
+    /// The last message of every session, while set.
+    last_message: Mutex<Option<String>>,
+    /// Why no session can be resumed, while set.
+    resume_failure: Mutex<Option<String>>,
+    /// Why every launch is refused, if it is.
+    launch_refusal: Mutex<Option<String>>,
     journal: Journal,
 }
 
@@ -1037,6 +1052,26 @@ impl Herdr {
         lock(&self.issues).clone()
     }
 
+    /// Returns every launch asked for, refused ones included, oldest first.
+    pub(crate) fn launches(&self) -> Vec<AgentLaunchSpec> {
+        lock(&self.launches).clone()
+    }
+
+    /// Ends the transcript of every session with `message`.
+    pub(crate) fn say_last(&self, message: &str) {
+        *lock(&self.last_message) = Some(message.to_owned());
+    }
+
+    /// Refuses every new session at a usage limit, because of `reason`, and leaves the terminal that shows it.
+    pub(crate) fn refuse_launches(&self, reason: &str) {
+        *lock(&self.launch_refusal) = Some(reason.to_owned());
+    }
+
+    /// Refuses to resume any session, because of `reason`.
+    pub(crate) fn refuse_resumes(&self, reason: &str) {
+        *lock(&self.resume_failure) = Some(reason.to_owned());
+    }
+
     /// Returns the prompts agents were launched with, oldest first.
     pub(crate) fn prompts(&self) -> Vec<String> {
         lock(&self.prompts).clone()
@@ -1091,6 +1126,10 @@ impl HarnessLauncher for Herdr {
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         lock(&self.journal).push(format!("launch {}", spec.work.kind));
         lock(&self.issues).push(spec.issue.clone());
+        lock(&self.launches).push(spec.clone());
+        if let Some(reason) = lock(&self.resume_failure).clone().filter(|_| spec.resume.is_some()) {
+            return Ok(LaunchOutcome::NotResumed { reason });
+        }
         let labels = [
             (HARNESS_LABEL, spec.harness.clone()),
             (REPO_LABEL, spec.repo.to_string()),
@@ -1098,7 +1137,12 @@ impl HarnessLauncher for Herdr {
             (FINGERPRINT_LABEL, spec.fingerprint.to_string()),
         ];
         let labels = labels.map(|(label, value)| (label.to_owned(), value)).into_iter();
-        Ok(self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect()))
+        let opened =
+            self.open(&spec.name, &spec.worktree, &spec.prompt, labels.chain(spec.work.labels.clone()).collect());
+        Ok(match lock(&self.launch_refusal).clone() {
+            Some(reason) => LaunchOutcome::RateLimited { reason, cause: RefusalCause::UsageLimit },
+            None => opened,
+        })
     }
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         lock(&self.journal).push("launch aeon".to_owned());
@@ -1120,6 +1164,10 @@ impl HarnessLauncher for Herdr {
     fn finished_at(&self, address: &str) -> Result<Option<u64>> {
         Ok(lock(&self.finished).iter().find(|(terminal, _)| terminal == address).map(|(_, at)| *at))
     }
+    fn last_message(&self, _: &AgentSession) -> Result<Option<String>> {
+        Ok(lock(&self.last_message).clone())
+    }
+
     fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         *lock(&self.named) += 1;
         Ok(Vec::new())
@@ -1298,10 +1346,17 @@ pub(crate) struct Runtime {
     cooldowns_ended_at: Mutex<Option<u64>>,
     /// What each coming read of the memory limit answers. The last one stays.
     memory_limit: Mutex<VecDeque<Option<u64>>>,
+    /// The session each agent reported, by terminal name.
+    sessions: Mutex<BTreeMap<String, AgentSession>>,
     down: Mutex<Option<String>>,
 }
 
 impl Runtime {
+    /// Reports that the agent named `agent` runs in `session`.
+    pub(crate) fn report_session(&self, agent: &str, session: &AgentSession) {
+        lock(&self.sessions).insert(agent.to_owned(), session.clone());
+    }
+
     /// Fails every pass with `error` once it has listed the terminals, until given `None`.
     pub(crate) fn fail_with(&self, error: Option<&str>) {
         *lock(&self.down) = error.map(str::to_owned);
@@ -1343,7 +1398,7 @@ impl SwarmRuntimeState for Runtime {
         Ok(())
     }
     fn agent_readings(&self) -> Result<AgentReadings> {
-        Ok(AgentReadings::default())
+        Ok(AgentReadings { sessions: lock(&self.sessions).clone(), ..AgentReadings::default() })
     }
     fn replace_held_messages(&self, _: &RepoId, _: &[HeldMessage], _: u64) -> Result<()> {
         lock(&self.down).clone().map_or(Ok(()), |error| Err(Error::Config(error)))

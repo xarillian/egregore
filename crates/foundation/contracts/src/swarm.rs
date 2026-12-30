@@ -195,12 +195,23 @@ pub struct PressureSpan {
     pub until: u64,
 }
 
+/// A session of a harness, by which the harness can open it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSession {
+    pub harness: String,
+    pub session_id: String,
+    /// The absolute path of the session's transcript.
+    pub transcript: PathBuf,
+}
+
 /// What the daemon last read about each agent outside its terminal, by terminal name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentReadings {
     /// The time of the newest tool call, tool result, or message in the agent's transcripts (Unix epoch seconds).
     pub last_entries: BTreeMap<String, u64>,
     pub pressure: BTreeMap<String, Vec<PressureSpan>>,
+    /// The session that each agent started in. Subagents run in others.
+    pub sessions: BTreeMap<String, AgentSession>,
 }
 
 /// What an agent terminal showed when the daemon last saw the agent act.
@@ -445,6 +456,8 @@ pub struct AgentLaunchSpec {
     pub fingerprint: Fingerprint,
     /// The issue the agent works on, such as `#42`, or `None` for a pull request that belongs to no issue.
     pub issue: Option<String>,
+    /// The session that the agent continues, with `prompt` as the next message in it, or `None` for a new session.
+    pub resume: Option<AgentSession>,
 }
 
 impl AgentLaunchSpec {
@@ -501,13 +514,30 @@ pub trait HarnessCommandBuilder: fmt::Debug + Send + Sync {
 
     /// Returns any usage-limit notice shown at the bottom of a resting agent's `screen`.
     fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit>;
+
+    /// Returns the last message that the agent wrote in `session`, or `None` when its transcript holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the transcript cannot be read.
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>>;
 }
 
 /// Outcome of launching an agent via [`HarnessLauncher`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchOutcome {
-    Launched { terminal_address: String, tab: TabNaming },
-    RateLimited { reason: String, cause: RefusalCause },
+    Launched {
+        terminal_address: String,
+        tab: TabNaming,
+    },
+    RateLimited {
+        reason: String,
+        cause: RefusalCause,
+    },
+    /// The harness could not continue the session that the launch names. No terminal of the launch is left.
+    NotResumed {
+        reason: String,
+    },
 }
 
 /// Why a launch counts as rate-limited, which starts a cooldown either way.
@@ -577,6 +607,13 @@ pub trait HarnessLauncher: Sync {
     ///
     /// Returns an error when the terminal cannot be asked about.
     fn finished_at(&self, address: &str) -> Result<Option<u64>>;
+
+    /// Returns the last message that the agent wrote in `session`, or `None` when its transcript holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the transcript cannot be read.
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>>;
 
     /// Names the Herdr tab of each agent terminal in `terminals` whose tab still has Herdr's positional name.
     ///

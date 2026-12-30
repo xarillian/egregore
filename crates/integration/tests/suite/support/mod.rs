@@ -515,6 +515,13 @@ impl egregore_factory_rules::ports::HarnessCommandBuilder for TestHarnessBuilder
     fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<egregore_factory_rules::ports::UsageLimit> {
         egregore_harness_env::usage_limit::usage_limit_on_screen(screen, rested_at, &self.zone)
     }
+
+    fn last_message(&self, session: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        let harness = egregore_harness_core::HarnessKind::named(&session.harness);
+        let read = harness
+            .map(|harness| egregore_harness_adapters::transcript::activity::last_message(harness, &session.transcript));
+        Ok(read.transpose()?.flatten())
+    }
 }
 
 /// Returns a Herdr adapter that drives the fake `hc` script at `bin` and builds commands for a machine under the
@@ -556,6 +563,10 @@ impl egregore_factory_rules::ports::HarnessCommandBuilder for PlainBuilder {
         _rested_at: u64,
     ) -> Option<egregore_factory_rules::ports::UsageLimit> {
         None
+    }
+
+    fn last_message(&self, _: &egregore_contracts::AgentSession) -> Result<Option<String>> {
+        Ok(None)
     }
 }
 

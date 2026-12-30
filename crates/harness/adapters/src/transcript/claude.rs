@@ -19,12 +19,18 @@ const AEON_AGENT_NAME: &str = "aeon";
 const LEGACY_AEON_AGENT_NAME: &str = "egregore-aeon";
 const LEGACY_DEMIURGE_AGENT_NAME: &str = "egregore-demiurge";
 
+/// Returns the session that a hook's `payload` describes. A subagent's payload names the session that started it.
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
     let session_id = str_at(payload, "session_id").to_owned();
     let transcript = str_at(payload, "transcript_path");
     let cwd = payload.get("cwd").and_then(serde_json::Value::as_str).unwrap_or(".");
-    HookSession { session_id, transcript: PathBuf::from(transcript), cwd: PathBuf::from(cwd) }
+    HookSession {
+        root_session_id: session_id.clone(),
+        session_id,
+        transcript: PathBuf::from(transcript),
+        cwd: PathBuf::from(cwd),
+    }
 }
 
 #[must_use]

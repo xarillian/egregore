@@ -32,8 +32,11 @@ struct TranscriptDeskServer {
 }
 
 impl TranscriptDeskServer {
-    fn take(&self, harness: &str, session_id: &str, transcript: &str) -> Result<()> {
-        self.state.report_session(&self.agent, checked_session(harness, session_id, transcript)?)
+    /// Takes a session that `root_session_id` started, or that the agent runs directly when it is empty, as from an
+    /// `egregore` that sends none.
+    fn take(&self, harness: &str, session_id: &str, root_session_id: &str, transcript: &str) -> Result<()> {
+        let root_session_id = if root_session_id.is_empty() { session_id } else { root_session_id };
+        self.state.report_session(&self.agent, checked_session(harness, session_id, root_session_id, transcript)?)
     }
 }
 
@@ -46,23 +49,35 @@ impl transcript_desk::Server for TranscriptDeskServer {
         let params = params.get()?;
         let harness = params.get_harness()?.to_str()?;
         let session_id = params.get_session_id()?.to_str()?;
-        Ok(self.take(harness, session_id, params.get_transcript()?.to_str()?)?)
+        let root_session_id = params.get_root_session_id()?.to_str()?;
+        Ok(self.take(harness, session_id, root_session_id, params.get_transcript()?.to_str()?)?)
     }
 }
 
 /// Returns the reported session, or refuses one whose files the daemon could not find.
-fn checked_session(harness: &str, session_id: &str, transcript: &str) -> Result<ReportedSession> {
+fn checked_session(
+    harness: &str,
+    session_id: &str,
+    root_session_id: &str,
+    transcript: &str,
+) -> Result<ReportedSession> {
     let refused = |why: String| Err(Error::Validation(why));
     let Some(harness) = HarnessKind::named(harness) else {
         return refused(format!("`{harness}` is no harness that Egregore knows"));
     };
-    if session_id.is_empty() || session_id.contains('/') || session_id.len() > MAX_ID_BYTES {
+    let names_a_session = |id: &str| !id.is_empty() && !id.contains('/') && id.len() <= MAX_ID_BYTES;
+    if !names_a_session(session_id) || !names_a_session(root_session_id) {
         return refused(format!("a session ID has 1 to {MAX_ID_BYTES} bytes and no `/`"));
     }
     if transcript.len() > MAX_PATH_BYTES || !Path::new(transcript).is_absolute() {
         return refused(format!("a transcript path is absolute and has at most {MAX_PATH_BYTES} bytes"));
     }
-    Ok(ReportedSession { harness, session_id: session_id.to_owned(), transcript: PathBuf::from(transcript) })
+    Ok(ReportedSession {
+        harness,
+        session_id: session_id.to_owned(),
+        root_session_id: root_session_id.to_owned(),
+        transcript: PathBuf::from(transcript),
+    })
 }
 
 /// Reports `session` to the daemon at `socket`. Without a daemon, it does nothing.
@@ -84,6 +99,7 @@ async fn send(service: &dc::divining_service::Client, session: &ReportedSession)
     let mut params = report.get();
     params.set_harness(session.harness.as_str());
     params.set_session_id(&session.session_id);
+    params.set_root_session_id(&session.root_session_id);
     params.set_transcript(session.transcript.to_string_lossy());
     report.send().promise.await?;
     Ok(())
@@ -105,16 +121,17 @@ mod tests {
 
         // Execute
         let refused = [
-            desk.take("cursor", "s1", "/t.jsonl"),
-            desk.take("claude", "s1", "t.jsonl"),
-            desk.take("claude", "s1", ""),
-            desk.take("claude", "s1", &long_path(MAX_PATH_BYTES + 1)),
-            desk.take("claude", "", "/t.jsonl"),
-            desk.take("claude", "../s1", "/t.jsonl"),
-            desk.take("claude", &long_id(MAX_ID_BYTES + 1), "/t.jsonl"),
+            desk.take("cursor", "s1", "", "/t.jsonl"),
+            desk.take("claude", "s1", "", "t.jsonl"),
+            desk.take("claude", "s1", "", ""),
+            desk.take("claude", "s1", "", &long_path(MAX_PATH_BYTES + 1)),
+            desk.take("claude", "", "", "/t.jsonl"),
+            desk.take("claude", "../s1", "", "/t.jsonl"),
+            desk.take("claude", &long_id(MAX_ID_BYTES + 1), "", "/t.jsonl"),
+            desk.take("claude", "s1", "../s0", "/t.jsonl"),
         ];
         let kept_after_refusals = state.reported_sessions().expect("sessions").len();
-        let taken = desk.take("claude", &long_id(MAX_ID_BYTES), &long_path(MAX_PATH_BYTES));
+        let taken = desk.take("claude", &long_id(MAX_ID_BYTES), "", &long_path(MAX_PATH_BYTES));
 
         // Assert
         assert!(refused.iter().all(Result::is_err), "{refused:?}");

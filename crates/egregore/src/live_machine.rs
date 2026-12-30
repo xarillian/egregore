@@ -10,7 +10,8 @@ use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::decision::choose_decision_model;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
-    AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TerminalInfo,
+    AeonLaunchSpec, AgentLaunchSpec, AgentSession, ClassifierBackend, HarnessLauncher, LaunchOutcome, NamedTab, RepoId,
+    TerminalInfo,
 };
 use egregore_factory_rules::strata::{StrataModel, strata_model_for};
 use egregore_factory_workflows::daemon::{Applied, OwnedProject};
@@ -208,6 +209,10 @@ impl HarnessLauncher for LiveLauncher {
         self.strata.machine.current().herdr.finished_at(address)
     }
 
+    fn last_message(&self, session: &AgentSession) -> Result<Option<String>> {
+        self.strata.machine.current().herdr.last_message(session)
+    }
+
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
         self.strata.machine.current().herdr.name_pending_tabs(terminals)
     }
@@ -334,6 +339,13 @@ mod tests {
     use crate::credentials::LocalCredentials;
     use crate::operator_bridge::OperatorBridge;
     use crate::projects::ProjectScope;
+
+    /// A Claude Code transcript in which the agent wrote `on it`.
+    const SAID_ON_IT: &str = concat!(
+        r#"{"type":"assistant","uuid":"u1","sessionId":"s1","timestamp":"2026-12-07T00:00:00.000Z","#,
+        r#""message":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}"#,
+        "\n"
+    );
 
     /// A live machine started on a config, whose Strata markers sit in a directory of their own.
     struct Fixture {
@@ -597,6 +609,10 @@ mod tests {
             Ok(None)
         }
 
+        fn last_message(&self, _: &egregore_factory_rules::ports::AgentSession) -> Result<Option<String>> {
+            Ok(None)
+        }
+
         fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
             Ok(Vec::new())
         }
@@ -662,6 +678,28 @@ mod tests {
         // Assert
         assert!(cleared.is_ok(), "{cleared:?}");
         assert_eq!(fixture.tended(), [("local/old".to_owned(), server.base_url())]);
+    }
+
+    #[test]
+    fn the_last_message_of_a_session_is_read_from_its_transcript() {
+        // Setup
+        let fixture = Fixture::started_on("");
+        let launcher = LiveLauncher::new(fixture.live.strata.clone());
+        let transcript = fixture.dir.join("s1.jsonl");
+        fs::write(&transcript, SAID_ON_IT).expect("transcript");
+        let session = |harness: &str| egregore_factory_rules::ports::AgentSession {
+            harness: harness.to_owned(),
+            session_id: "s1".to_owned(),
+            transcript: transcript.clone(),
+        };
+
+        // Execute
+        let written = launcher.last_message(&session("claude"));
+        let unknown = launcher.last_message(&session("abacus"));
+
+        // Assert
+        assert_eq!(written.expect("last_message").as_deref(), Some("on it"));
+        assert!(unknown.is_err_and(|refused| refused.to_string().contains("`abacus` is no harness")));
     }
 
     #[test]
