@@ -1,10 +1,51 @@
 ---
-summary: Where an archon is defined, what a project's archon may reach, how an archon changes projects, and how work on its pull requests reaches it.
+summary: How an archon runs in its terminal, where an archon is defined, what a project's archon may reach, how an archon changes projects, and how work on its pull requests reaches it.
 tags: [egregore/aeon]
 ---
 # Archons
 
-An archon is a long-lived agent that tends a domain. The [[Machine config]], a file of its own beside it, or a file in a project defines it. It works in a folder of its own under `$XDG_STATE_HOME/egregore/archons/<name>/`, inside the [[Servitor sandbox#The archon sandbox|archon sandbox]]. An archon can also change code: it asks the daemon for a worktree, commits there, and opens a pull request that stays its own until the end.
+An archon is a long-lived agent that tends a domain. The [[Machine config]], a file of its own beside it, or a file in a project defines it. Its session runs in a Herdr terminal that stays open between its turns. It works in a folder of its own under `$XDG_STATE_HOME/egregore/archons/<name>/`, inside the [[Servitor sandbox#The archon sandbox|archon sandbox]]. An archon can also change code: it asks the daemon for a worktree, commits there, and opens a pull request that stays its own until the end.
+
+## How an archon runs
+
+The first wake of an archon starts its harness in a Herdr terminal, in the operator's workspace. The archon has no other way to run. The terminal is not a child of the daemon, so it stays open while the archon has nothing to do, and while the daemon is paused, quits, or restarts.
+
+The label `egregore.archon` holds the archon's full name, and the daemon finds the terminal by it. Herdr's own name for the terminal is the archon's name, or its last 25 characters and a hash when the name is over 32 characters. A daemon that does not run inside a Herdr space gives the terminal no tab. The window's sidebar still lists the archon, and a click gives it a tab.
+
+### Wakes
+
+A thread of its own wakes the archons, so a long pass does not hold up a wake. It looks every 10 seconds whether an archon is due, and at once after a wake from the operator or another agent. What wakes an archon, how messages are grouped, and how replies are paced is in [[Usage optimization#Agent wake limit]] and the `wake` keys of the [[Machine config]].
+
+The daemon types each wake into the terminal as one message.
+
+- **While the operator types:** the wake waits until the prompt box is empty. The daemon never changes or submits a draft.
+- **While the terminal is busy:** a turn that the operator started, or a question of the harness, holds the wake back. It stays in the mailbox, and the daemon looks again after 60 seconds.
+- **When the terminal is closed:** the next wake opens a new one that resumes the same session. Closing the terminal of a resting archon loses nothing. Closing it in a turn fails that wake, and the wake is retried.
+- **When the archon changed:** a new prompt, model, harness, limit, or mount needs a new process. The daemon closes the resting terminal at the next wake and resumes the session in a new one.
+- **A wake over 100 KiB** goes to a file in the archon's workspace, and the message names the file.
+
+### Turns
+
+Every 2 seconds, the daemon looks whether the turn of a wake is over. The turn is over when Herdr reports that the harness rests and that a turn ended after the wake. The daemon then stores the outcome, the tokens from the transcript, and on claude the cost from the status line. A turn that ends at a usage limit cools the harness down, and the terminal stays open. [[Stall watch#Archons]] describes a turn that hangs.
+
+A daemon that restarts finds the terminal by its label and settles the turn that ran meanwhile.
+
+### Pause and Stop
+
+A paused daemon goes on waking archons and delivering mail, schedules, and alarms. It reads no changed config, so a new or edited archon takes effect after Play. A stopped daemon wakes none, but settles the turns that end. See [[run#Play, Pause, and Stop]].
+
+### Open and watch an archon
+
+The operator can watch the terminal and type in it like in any other. The archon keeps one session for both, so it knows in its next wake what the operator said.
+
+- In the window, the sidebar lists each archon with a terminal, and **Open session** on [[Desktop window#The Archons page]] shows it.
+- `egregore archon attach <name>` shows the terminal in the open window when it runs in a Herdr terminal, and otherwise in the current one.
+
+Without an open terminal, both ask the daemon to start one that resumes the session and waits.
+
+### Context
+
+The harness compacts the session when it reaches the archon's `context_limit`. See [[Harnesses#Compaction]].
 
 ## Where an archon is defined
 
@@ -67,9 +108,9 @@ These limits cover mounts, events, and grants. The archon still has the network,
 
 A looping daemon reads the archon files again before every pass. [[run#Machine config changes]] describes how it applies them.
 
-An archon that leaves the config is retired. It gets no wakes and no mail, `egregore archon list` leaves it out, and its sockets close within 30 seconds. An idle process stops before the next pass, and a turn in progress finishes first. The ledger keeps the archon's session, handoff note, and history, and its folder stays. When the archon is defined again, it continues from them, and its schedule starts anew.
+An archon that leaves the config is retired. It gets no wakes and no mail, `egregore archon list` leaves it out, and its sockets close at once, with the connections that are open on them. Its terminal closes after a turn in progress, once the operator has no draft in it. The ledger keeps the archon's session and history, and its folder stays. When the archon is defined again, it continues from them, and its schedule starts anew. A daemon that does not run cannot close the terminal, so it stays open until the daemon starts.
 
-A changed schedule moves the next wake. An hour that passed before the change does not wake the archon. A changed prompt, model, or harness takes effect at the next wake, in a new process.
+A changed schedule moves the next wake. An hour that passed before the change does not wake the archon. A changed prompt, model, or harness takes effect at the next wake, in a new terminal. A changed permission applies at once: a grant that the config withdraws ends for connections that are already open.
 
 [[Desktop window#The Archons page]] adds, changes, and removes archons too.
 
@@ -112,7 +153,7 @@ The daemon refuses these requests, and leaves nothing behind:
 
 The worktree goes to `archons/<name>/worktrees/<owner>__<repo>/<branch>`, with each `/` of the branch as `-`. The daemon writes a [[Fingerprints|fingerprint]] into it and records the branch, the archon, the path, and the fingerprint in the ledger's `archon_worktrees` table.
 
-A running sandbox cannot gain a mount, so the new worktree is read-only at first. The archon ends its turn. An alarm from the daemon wakes it at once, without `settle_secs` and outside `agent_wakes_per_day`. The changed mounts make the daemon start a new process, which resumes the same harness session.
+A running sandbox cannot gain a mount, so the new worktree is read-only at first. The archon ends its turn. An alarm from the daemon wakes it at once, without `settle_secs` and outside `agent_wakes_per_day`. The changed mounts make the daemon start a new terminal, which resumes the same harness session.
 
 An archon builds in the `target` directory of its own worktree.
 
@@ -133,17 +174,18 @@ A failed CI run, a review triage verdict, a change that review triage sent back,
 - **Mentions:** a reply in which the operator [[Divining bridges#Mentions|mentions]] the pull request, such as `@pr-12`, becomes an item at once, even while other work is unfinished.
 - **One item at a time:** while the archon has an unfinished item on a pull request, other work on that pull request waits for a later pass.
 - **After a turn:** a completed turn closes its pull request items. If CI still fails on the head, the daemon queues the next repair, up to `[ci] max_repair_attempts`. A change that review triage sent back goes to the archon once per head, up to the same limit over all heads of the pull request. A failed turn keeps its items for the retry. When the retries run out, the items wake the archon again after `reoffer_after_secs`.
-- **A turn that the daemon cannot settle:** when, for example, `egregore.db` refuses a write, the daemon logs a fault that names the archon, and settles the other turns. The archon can stay in its turn until the daemon restarts, which returns its items to the mailbox.
-- **Conflicts:** the daemon first writes the default branch's guarded files into the worktree, as [[Servitor sandbox#Merging the default branch]] describes. It waits while the archon is in a turn or attached. If the sandbox lacks a mount that the merge needs, the daemon stops the archon's idle process, and hands over the conflict on the next pass.
+- **A turn that the daemon cannot settle:** when, for example, `egregore.db` refuses a write, the daemon logs a fault that names the archon, and settles the other turns. It tries the archon's turn again every 2 seconds.
+- **Conflicts:** the daemon first writes the default branch's guarded files into the worktree, as [[Servitor sandbox#Merging the default branch]] describes. It waits while the archon is in a turn, or while the operator has a draft in its terminal. If the sandbox lacks a mount that the merge needs, the daemon closes the archon's terminal, and hands over the conflict on the next pass.
 - **An archon that may not change the project any more:** when the archon leaves the config, or the project leaves its `implement_in`, the work waits with the condition `barred_archon` until the operator restores the setting or finishes the pull request. No servitor takes over.
 
 ## Clean-up
 
-After the pull request is merged or closed, the daemon stops the archon's idle process, removes the worktree and its branch, and forgets the ledger row. It waits while the archon is in a turn or attached, and it keeps a worktree with uncommitted changes.
+After the pull request is merged or closed, the daemon closes the archon's terminal, removes the worktree and its branch, and forgets the ledger row. It waits while the archon is in a turn, or while the operator has a draft in its terminal, and it keeps a worktree with uncommitted changes.
 
 ## Limits
 
 - The limit on open pull requests covers `egregore pr open`. An archon that opens one with the forge's own command line tool gets past it, and so can two `egregore pr open` calls at the same moment. Such a pull request still counts, and work on it still reaches the archon, when its branch is one that the daemon made a worktree for.
+- Each archon with a terminal keeps its harness in memory, also while it rests. Close the terminal to free the memory.
 - A worktree without a pull request stays until the operator removes it.
 - An archon can make a worktree by hand in its own `workspace`, since the `.git` of an allowed project is writable. The sandbox does not protect guarded files there, but review triage holds a change to one. No work on the branch reaches the archon. If the pull request's issue passes `[pickup]`, a failed CI run waits with the condition `checked_out_elsewhere` while that worktree is on the branch, and goes to a servitor after that.
 

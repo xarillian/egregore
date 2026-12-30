@@ -26,7 +26,7 @@ This usage-limit stop is separate from the operator's Pause and Stop. The ledger
 
 ## While polling is paused
 
-A paused or stopped daemon runs no pass. It observes its projects instead: it reads them and records what it sees. The first observation runs at startup, and one follows each `poll_interval_secs` after the last pass or observation. A pause that comes later than that after the last pass, such as one during a long wait, gets an observation at once.
+A paused or stopped daemon runs no pass. It observes its projects instead: it reads them and records what it sees. While paused, it also keeps the aeon running, and delivers what is due to the aeon and the [[Archons#Pause and Stop|archons]]. The first observation runs at startup, and one follows each `poll_interval_secs` after the last pass or observation. A pause that comes later than that after the last pass, such as one during a long wait, gets an observation at once.
 
 An observation reads the same mirrors as a pass, with `ReadPolicy::BestEffort`. It writes only these:
 
@@ -38,11 +38,13 @@ An observation reads the same mirrors as a pass, with `ReadPolicy::BestEffort`. 
 
 It also rebuilds the dependency graphs and publishes the [[Work state|work states]] to `WorkViewer`, so that mods see a paused daemon's issues. A daemon that has not run a pass yet publishes both at its first observation.
 
-It runs no reconciler and no effect, sends no agent a message, wakes no archon, and holds no sleep inhibitor. It also leaves these for the next pass:
+It runs no reconciler and no effect, sends no servitor a message, and holds no sleep inhibitor. Of a paused daemon, it types the board news for the aeon into the aeon's session. A stopped daemon keeps that news for the next pass. It also leaves these for the next pass:
 
 - The `waits` table stays as the last pass wrote it.
 - No fault is cleared, and failed triage runs are not logged.
 - Comment hand-overs and returns of issues whose pull requests closed unmerged happen after a resume. An observation does not advance the comment or closed pull request cursor, so that pass still reads from where the last pass stopped. As at any start, a daemon that has run no pass yet hands over no earlier comment.
+
+Every 30 seconds, a paused daemon looks whether the aeon runs and whether a watch prompt is due. A thread of its own wakes the archons.
 
 A question, reply, or verdict on the board starts neither a pass nor an early observation. Resuming starts a full pass at once.
 
