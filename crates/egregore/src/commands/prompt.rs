@@ -41,7 +41,6 @@ fn describe(prompt: &Prompt) -> String {
         Reader::Roles(roles) => roles.iter().map(|role| role.as_str()).collect::<Vec<_>>().join(", "),
         Reader::SessionsWithHook(hook) => format!("every session with the `{hook}` hook"),
         Reader::DecisionModel => "the model that judges classifiers and lints".to_owned(),
-        Reader::SetupAgent => "the agent that proposes a project's settings on the Config page".to_owned(),
     };
     entry(
         prompt.name(),
