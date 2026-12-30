@@ -112,6 +112,38 @@ fn linear_asks_for_completed_and_canceled_issues_and_leaves_out_another_teams() 
 }
 
 #[test]
+fn a_deleted_github_issue_keeps_no_other_issue_from_its_answer() {
+    // Setup
+    let gone = |request: &RecordedRequest| match request.path.rsplit('/').next() {
+        Some("7") => MockResponse::json(410, json!({ "message": "This issue was deleted" }).to_string()),
+        _ => one_issue(request),
+    };
+    let server = MockHttpServer::with_handler(gone).expect("server");
+    let base = server.base_url();
+    let github = GitHubAdapter::with_urls(repo(), &base, format!("{base}/graphql"), "tok");
+
+    // Execute
+    let closed = closed_among(&github, IssueId::GitHub);
+
+    // Assert
+    assert_eq!(closed, [IssueId::GitHub(CLOSED)]);
+}
+
+#[test]
+fn linear_leaves_out_an_identifier_whose_number_is_too_large_for_an_issue() {
+    // Setup
+    let answer = json!({ "data": { "issues": { "nodes": [{ "identifier": "OPS-8" }] } } }).to_string();
+    let server = MockHttpServer::with_handler(move |_| MockResponse::json(200, answer.clone())).expect("server");
+    let asked = ["OPS-8", "OPS-99999999999999999999999"].map(|id| IssueId::Linear(id.to_owned())).into();
+
+    // Execute
+    let closed = linear(&server).closed_issues_among(&asked).expect("closed issues");
+
+    // Assert
+    assert_eq!(closed, BTreeSet::from([IssueId::Linear("OPS-8".to_owned())]));
+}
+
+#[test]
 fn a_tracker_asked_about_no_issue_sends_no_request() {
     // Setup
     let server = MockHttpServer::with_handler(one_issue).expect("server");
