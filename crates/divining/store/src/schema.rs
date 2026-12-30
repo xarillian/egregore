@@ -383,8 +383,8 @@ fn start_mentions_after_old_replies(conn: &Connection) -> Result<()> {
 }
 
 /// Adds `threads.parent_kind`, which says what `parent_ref` names. The references of older threads keep `NULL`, because
-/// nothing in the database says whether one names an issue or a pull request. The `divining` version 11 row marks it
-/// done.
+/// the author and the attachments of a thread only suggest whether one names an issue or a pull request. The `divining`
+/// version 11 row marks it done.
 fn add_parent_kind(conn: &Connection) -> Result<()> {
     let tx = write_transaction(conn)?;
     if !table_has_column(&tx, "threads", "parent_kind")? {
