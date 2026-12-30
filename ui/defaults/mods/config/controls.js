@@ -423,11 +423,9 @@ export class Controls {
     return text.includes("`") ? TextView.markdown(id, text).text_color(color) : text;
   }
 
-  // A warning above the settings, with a button at its right if there is something to press.
-  alert(text, action = null) {
+  alert(text) {
     const { t } = this.page;
-    return h_flex().w_full().max_w(860).mb(10).py(8).px(14).gap(8).items_center().bg(t.raised).border_l_6().border_color(t.red)
-      .child(div().flex_1().min_w(0).child(text)).when(action !== null, el => el.child(action));
+    return div().w_full().max_w(860).mb(10).py(8).px(14).bg(t.raised).border_l_6().border_color(t.red).child(text);
   }
 
   // A row: the name, the control, the button that puts the default back, and the help below.

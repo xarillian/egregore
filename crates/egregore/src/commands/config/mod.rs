@@ -1,8 +1,7 @@
-//! `egregore config`: rewrites configuration files that still use removed or reshaped keys, prints what the schema says
-//! about them, and has an agent propose a project's settings.
+//! `egregore config`: rewrites configuration files that still use removed or reshaped keys, and prints what the
+//! schema says about them.
 
 mod migrate;
-mod propose;
 mod schema;
 pub(super) mod show;
 
@@ -24,9 +23,6 @@ pub(crate) enum ConfigAction {
     Schema(schema::SchemaArgs),
     /// Print what a key means, its type, its default, and the values it accepts, from whichever file has it.
     Explain(schema::ExplainArgs),
-    /// Ask an agent that reads a project to propose answers to questions about its settings, and print them as JSON.
-    /// Writes no setting.
-    Propose(propose::ProposeArgs),
 }
 
 pub(crate) fn handle_config(action: ConfigAction) -> Result<ExitCode> {
@@ -35,6 +31,5 @@ pub(crate) fn handle_config(action: ConfigAction) -> Result<ExitCode> {
         ConfigAction::Show(args) => show::handle_show(&args),
         ConfigAction::Schema(args) => schema::handle_schema(&args),
         ConfigAction::Explain(args) => schema::handle_explain(&args),
-        ConfigAction::Propose(args) => propose::handle_propose(&args),
     }
 }
