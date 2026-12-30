@@ -138,5 +138,11 @@ export function diffRuns(lines) {
   return runs;
 }
 
+// What a requested file shows when its diff has no line, or null when it has some.
+export function diffNote(diff) {
+  if (!diff) return "No content: approving writes nothing.";
+  return diff.length ? null : "No line changes. Approving can create an empty file or change how its lines end.";
+}
+
 // The rows of a merged list read earlier, until a longer read has answered.
 export const keptMerged = (kept, read) => (read.pull_requests.length ? read.pull_requests : kept);
