@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::error::Result;
-use crate::ports::RepoId;
+use crate::ports::{IssueId, RepoId};
 
 /// Something a servitor asked for and cannot go on without.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +82,19 @@ pub struct LintHold {
     pub report: Option<String>,
 }
 
+/// A request to the operator that work waits on, by what names its board thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockingRequest {
+    /// A question, by its ID, such as `q-3`.
+    Question(String),
+    /// A request to change files, by its thread, such as `thr-7`.
+    FileRequest(String),
+    /// The spec of `issue`.
+    Spec { repo: RepoId, issue: IssueId },
+    /// The lints that hold `pull_request`.
+    LintHold { repo: RepoId, pull_request: u64 },
+}
+
 /// Storage port for the requests servitors wait on and the news agents have yet to hear.
 pub trait BoardStore: Send + Sync {
     /// Lists the approvals and questions no one has answered, oldest first.
@@ -106,6 +119,14 @@ pub trait BoardStore: Send + Sync {
     ///
     /// Returns database errors, or a validation error when the repository gives no valid board name.
     fn post_lint_hold(&self, hold: &LintHold, at: u64) -> Result<HoldPost>;
+
+    /// Records that `requests` are the ones work waits on, as read at `read_at` (Unix epoch seconds). A thread posted
+    /// at `read_at` or later keeps what was recorded of it, and a request without an open thread counts for nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    fn record_blocking_requests(&self, requests: &[BlockingRequest], read_at: u64) -> Result<()>;
 }
 
 /// What posting a lint hold did.

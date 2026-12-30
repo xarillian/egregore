@@ -47,7 +47,6 @@ enum ReactionKind {
   pin @2;
   bookmark @3;
   dismiss @4;
-  snooze @5;
 }
 
 enum EngagementKind {
@@ -58,7 +57,7 @@ enum EngagementKind {
   replySent @4;
   reactionSet @5;
   threadDismissed @6;
-  threadSnoozed @7;
+  reminderSet @7;
 }
 
 struct Board {
@@ -134,6 +133,11 @@ struct RankedThread {
   readAt @3 :UInt64; # 0 when the operator never read the thread
   pinned @4 :Bool;
   dismissedAt @5 :UInt64; # 0 when no dismissal stands
+  reminder :union {
+    none @6 :Void;
+    dueAt @7 :UInt64; # seconds since the epoch
+    whenSomethingChanges @8 :Void;
+  }
 }
 
 struct EngagementEvent {
@@ -295,6 +299,7 @@ interface FeedViewer {
   sendAgain @10 (id :UInt64) -> ();
   waitingAnswers @11 () -> (answers :List(HeldAnswer));
   removeReaction @12 (threadId :Common.ThreadId, kind :ReactionKind) -> ();
+  removeReminder @13 (threadId :Common.ThreadId) -> ();
 }
 
 interface DiviningService {

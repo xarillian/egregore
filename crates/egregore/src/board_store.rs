@@ -1,14 +1,17 @@
 //! Reads from `divining` what servitors wait on and what agents have yet to hear, for the daemon's pass.
 
+use std::collections::BTreeSet;
+
 use egregore_contracts::ids::ThreadId;
 use egregore_divining_domain::{
     Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, NewThread, Question, ThreadEvent, ThreadEventBody,
-    ThreadFilter, Urgency, VerdictKind,
+    ThreadFilter, ThreadSummary, Urgency, VerdictKind,
 };
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::ports::{
-    AnswerFrom, AskedQuestion, BoardStore, HoldPost, Letter, LintHold, OpenRequest, RequestKind,
+    AnswerFrom, AskedQuestion, BlockingRequest, BoardStore, HoldPost, Letter, LintHold, OpenRequest, RepoId,
+    RequestKind,
 };
 
 use crate::divining_adapter::{DiviningSpecStore, spec_board};
@@ -31,7 +34,7 @@ impl BoardStore for DiviningSpecStore {
         self.with_store(|store| {
             let thread = lint_hold_thread(hold, at)?;
             let open = store.list_threads(Some(&thread.board_id), ThreadFilter::OpenOnly)?;
-            if open.iter().any(|earlier| earlier.author_role == thread.author_role && earlier.title == thread.title) {
+            if open.iter().any(|earlier| is_lint_hold(earlier, &thread.title)) {
                 return Ok(HoldPost::ThreadAlreadyOpen);
             }
             store.post_thread(&thread).map(|_| HoldPost::Posted)
@@ -55,6 +58,56 @@ impl BoardStore for DiviningSpecStore {
             Ok(letters)
         })
     }
+
+    fn record_blocking_requests(&self, requests: &[BlockingRequest], read_at: u64) -> Result<()> {
+        self.with_store(|store| {
+            let questions = store.questions()?;
+            let open = store.list_threads(None, ThreadFilter::OpenOnly)?;
+            let mut blocking = BTreeSet::new();
+            for request in requests {
+                match request {
+                    BlockingRequest::Question(id) => {
+                        let asked = questions.iter().find(|question| question.id == *id);
+                        let thread = asked.and_then(|question| question.thread_id.as_deref());
+                        blocking.extend(thread.map(ThreadId::parse).transpose()?);
+                    }
+                    BlockingRequest::FileRequest(thread) => {
+                        blocking.insert(ThreadId::parse(thread)?);
+                    }
+                    BlockingRequest::Spec { repo, issue } => {
+                        blocking.extend(spec_threads(store, &open, &repo.to_string(), &issue.to_string())?);
+                    }
+                    BlockingRequest::LintHold { repo, pull_request } => {
+                        let title = lint_hold_title(repo, *pull_request);
+                        let holds = open.iter().filter(|thread| is_lint_hold(thread, &title));
+                        blocking.extend(holds.map(|thread| thread.id.clone()));
+                    }
+                }
+            }
+            store.record_blocking_threads(&blocking, read_at)
+        })
+    }
+}
+
+/// Returns the threads among `open` that carry a spec for `issue` of `repo`.
+fn spec_threads(store: &DiviningStore, open: &[ThreadSummary], repo: &str, issue: &str) -> Result<Vec<ThreadId>> {
+    let mut threads = Vec::new();
+    for thread in open.iter().filter(|thread| thread.unresolved_attachments > 0) {
+        let on_issue = |payload: &AttachmentPayload| matches!(payload, AttachmentPayload::SpecDraft { repo: of, issue: on, .. } if of == repo && on == issue);
+        if has_attachment(store, &thread.id, on_issue)? {
+            threads.push(thread.id.clone());
+        }
+    }
+    Ok(threads)
+}
+
+fn lint_hold_title(repo: &RepoId, pr_number: u64) -> String {
+    format!("Lints hold {repo} pull request #{pr_number}")
+}
+
+/// Returns whether `thread` tells the operator of the lint hold that `title` names.
+fn is_lint_hold(thread: &ThreadSummary, title: &str) -> bool {
+    thread.author_role == AuthorRole::Factory && thread.title == title
 }
 
 /// Builds the board thread that tells the operator lints hold `hold`'s pull request.
@@ -67,7 +120,7 @@ fn lint_hold_thread(hold: &LintHold, at: u64) -> Result<NewThread> {
         board_id: spec_board(&repo.to_string())?,
         author_id: "factory".to_owned(),
         author_role: AuthorRole::Factory,
-        title: format!("Lints hold {repo} pull request #{pr_number}"),
+        title: lint_hold_title(repo, *pr_number),
         body: format!(
             "{description}\n\n{url} at {head_sha}\n\nApproving the head commit on the forge releases it.{quoted}"
         ),
@@ -94,9 +147,18 @@ fn open_approvals(store: &DiviningStore) -> Result<Vec<OpenRequest>> {
 }
 
 fn asks_for_files(store: &DiviningStore, thread: &ThreadId) -> Result<bool> {
+    has_attachment(store, thread, |payload| matches!(payload, AttachmentPayload::FileRequest { .. }))
+}
+
+/// Returns whether `thread` exists and has an attachment that `matches` picks.
+fn has_attachment(
+    store: &DiviningStore,
+    thread: &ThreadId,
+    matches: impl Fn(&AttachmentPayload) -> bool,
+) -> Result<bool> {
     let Some(thread) = store.get_thread(thread)? else { return Ok(false) };
     for attachment in &thread.attachments {
-        if matches!(attachment.decode_payload()?, AttachmentPayload::FileRequest { .. }) {
+        if matches(&attachment.decode_payload()?) {
             return Ok(true);
         }
     }
@@ -174,10 +236,13 @@ fn verdict_text(thread: &ThreadId, verdict: &AttachmentVerdict) -> String {
 #[cfg(test)]
 mod tests {
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, BoardId, NewAttachment, NewQuestion, NewReply, NewThread, NewVerdict,
-        RequestedFile, ThreadDetail, ThreadFilter, Urgency, VerdictKind,
+        AttachmentPayload, AuthorRole, BoardId, HeldAction, NewAttachment, NewQuestion, NewReply, NewThread,
+        NewVerdict, RemindWhen, RequestedFile, ThreadDetail, ThreadFilter, Urgency, VerdictKind,
     };
-    use egregore_factory_rules::ports::{BoardStore as _, LintHold, RepoId};
+    use egregore_divining_store::UndoPeriod;
+    use egregore_factory_rules::ports::{
+        BlockingRequest, BoardStore as _, IssueId, LintHold, NewStoredSpec, RepoId, SpecStore as _,
+    };
 
     use crate::divining_adapter::DiviningSpecStore;
 
@@ -259,6 +324,79 @@ mod tests {
         for pr in ["#7", "#8"] {
             assert!(titles.iter().any(|title| title.ends_with(pr)), "{titles:?}");
         }
+    }
+
+    /// Returns the open threads that no reminder hides at `now`.
+    fn unhidden(specs: &DiviningSpecStore, now: u64) -> Vec<String> {
+        let snapshots = specs.with_store(|store| store.load_rank_snapshots(None, ThreadFilter::OpenOnly, 0, now));
+        let shown = snapshots.expect("snapshots").into_iter().filter(|snapshot| snapshot.reminder.is_none());
+        shown.map(|snapshot| snapshot.summary.id.to_string()).collect()
+    }
+
+    #[test]
+    fn each_kind_of_request_that_starts_to_hold_work_brings_its_own_thread_back() {
+        // Setup
+        let specs = DiviningSpecStore::in_memory();
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let issue = IssueId::GitHub(42);
+        let note = AttachmentPayload::Note { text: "Forks?".to_owned(), context: String::new() };
+        let asked = specs
+            .with_store(|store| {
+                store.ask(&NewQuestion {
+                    at: 100,
+                    agent: SERVITOR.to_owned(),
+                    repo: repo.to_string(),
+                    issue: issue.to_string(),
+                    question: "Forks?".to_owned(),
+                    why: "Unsaid.".to_owned(),
+                })
+            })
+            .expect("ask");
+        let raised = NewThread { parent_ref: Some(asked.id.clone()), ..thread("aeon", AuthorRole::Aeon, note) };
+        let question = specs.with_store(|store| store.post_thread(&raised)).expect("question").summary.id;
+        let files = specs.with_store(|store| store.post_thread(&approval())).expect("files").summary.id;
+        let stored = specs
+            .save_spec(&NewStoredSpec {
+                repo: repo.clone(),
+                issue: issue.clone(),
+                episode: 0,
+                commit_sha: String::new(),
+                author_id: "aeon".to_owned(),
+                body: "# Spec".to_owned(),
+                created_at: 100,
+            })
+            .expect("save spec");
+        specs.send_spec_to_operator(&stored, "aeon", "It changes the ledger.", 100).expect("send spec");
+        specs.post_lint_hold(&hold(7, "abc1234"), 100).expect("lint hold");
+        let open = specs.with_store(|store| store.list_threads(None, ThreadFilter::OpenOnly)).expect("open");
+        let titled = |start: &str| open.iter().find(|thread| thread.title.starts_with(start)).expect(start).id.clone();
+        let (spec, lints) = (titled("Spec for"), titled("Lints hold"));
+        for thread in [&question, &files, &spec, &lints] {
+            let action = HeldAction::Reminder { thread_id: thread.clone(), when: RemindWhen::WhenSomethingChanges };
+            let period = UndoPeriod { now_ms: 200_000, undo_ms: 1 };
+            specs.with_store(|store| store.hold(&action, period)).expect("remind");
+        }
+        let requests = [
+            (BlockingRequest::Question(asked.id), question),
+            (BlockingRequest::FileRequest(files.to_string()), files),
+            (BlockingRequest::Spec { repo: repo.clone(), issue }, spec),
+            (BlockingRequest::LintHold { repo: repo.clone(), pull_request: 7 }, lints),
+        ];
+        let elsewhere = BlockingRequest::LintHold { repo, pull_request: 8 };
+        specs.record_blocking_requests(&[elsewhere], 300).expect("nothing blocks");
+        let hidden = unhidden(&specs, 300);
+
+        // Execute
+        let mut returned = Vec::new();
+        for (request, _) in &requests {
+            let before = unhidden(&specs, 300);
+            specs.record_blocking_requests(std::slice::from_ref(request), 300).expect("blocks");
+            returned.extend(unhidden(&specs, 300).into_iter().filter(|thread| !before.contains(thread)));
+        }
+
+        // Assert
+        assert_eq!(hidden, Vec::<String>::new());
+        assert_eq!(returned, requests.map(|(_, thread)| thread.to_string()));
     }
 
     #[test]

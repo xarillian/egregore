@@ -591,6 +591,7 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "egregore-contracts",
+ "jiff",
  "proptest",
  "serde",
  "serde_json",
@@ -631,6 +632,7 @@ dependencies = [
  "egregore-divining-domain",
  "egregore-divining-rank",
  "egregore-fulltext",
+ "jiff",
  "proptest",
  "rusqlite",
  "serde_json",
