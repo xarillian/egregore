@@ -582,7 +582,7 @@ test("a dashboard's file has a plain name that is not taken", () => {
 
 const editor = () => page.editor;
 
-test("a chart is added with the menus, and undo takes it out again", async () => {
+test("a chart is added with the menus and saved in a copy", async () => {
   await start();
   await press("dashboard-metrics/issues.json");
   await press("add-chart");
@@ -596,41 +596,15 @@ test("a chart is added with the menus, and undo takes it out again", async () =>
 
   const copy = "dashboards/metrics/issues.json";
   expect((await saved(copy)).charts.at(-1)).toEqual({ title: "Calls by agent", type: "bars", query: { table: "tool_calls", measure: "calls", by: "agent", split: "harness" } });
-  expect(shown()).toContain("Added Calls by agent");
   expect(shown()).toContain("Restore the original");
-  await press("metrics-undo");
-  expect(await exists(join(home, copy))).toBe(false);
-  expect(page.drawn).toHaveLength(3);
+  expect(page.drawn).toHaveLength(4);
 });
 
-test("the undo bar goes after eight seconds, and a newer change takes its place", async () => {
+test("a chart is removed and saved in a copy, and restoring deletes the copy", async () => {
   await start();
-  await press("add-dashboard");
-  page.naming.type("Mine");
-  page.naming.submit();
-  await settled();
-  expect(shown()).toContain("Added Mine");
-  await pass(5000);
-  await press("remove-dashboard");
-  expect(shown()).toContain("Removed Mine");
-  await pass(5000);
-  expect(find(draw(), "metrics-undo")).toBeDefined();
-  await press("metrics-undo");
-  expect(page.dashboard.name).toBe("Mine");
-  await press("remove-dashboard");
-  await pass(8000);
-
-  expect(find(draw(), "metrics-undo")).toBeUndefined();
-});
-
-test("removing and saving a chart can be undone, and restoring deletes the copy", async () => {
-  await start();
-  const first = page.drawn[0];
-  await press(`edit-${first.id}`);
+  await press(`edit-${page.drawn[0].id}`);
   await press("metrics-remove");
   expect(page.drawn).toHaveLength(4);
-  await press("metrics-undo");
-  expect(page.drawn).toHaveLength(5);
 
   await press(`edit-${page.drawn[0].id}`);
   editor().title.type("Written");
@@ -638,6 +612,7 @@ test("removing and saving a chart can be undone, and restoring deletes the copy"
   expect((await saved("dashboards/metrics/usage.json")).charts[0].title).toBe("Written");
   await press("remove-dashboard");
   expect(await exists(join(home, "dashboards/metrics/usage.json"))).toBe(false);
+  expect(page.drawn).toHaveLength(5);
   expect(page.drawn[0].title).toBe("Tokens written");
 });
 
@@ -851,7 +826,6 @@ test("a dashboard can be removed as soon as a save closes its editor", async () 
   slow = { file: "dashboards/mine.json", released: promise };
   await press("metrics-save");
   expect(find(draw(), "metrics-editor")).toBeDefined();
-  expect(find(draw(), "metrics-undo")).toBeUndefined();
   slow = null;
   release();
   await settled();

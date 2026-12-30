@@ -157,7 +157,7 @@ export class Dashboards {
     }
   }
 
-  // Writes `charts` into `dashboard`, and returns the change. A mod's dashboard goes into the person's copy.
+  // Writes `charts` into `dashboard`. A mod's dashboard goes into the person's copy.
   async save(dashboard, charts) {
     if (dashboard.error) throw new Error(`${dashboard.path} can't be read, so it was not changed.`);
     const change = { path: dashboard.target, before: dashboard.isShipped ? null : dashboard.text, after: textFor(dashboard.content, charts) };
@@ -167,25 +167,18 @@ export class Dashboards {
       const listed = this.list.find(({ key }) => key === dashboard.key) ?? dashboard;
       listed.charts = charts;
     });
-    return change;
   }
 
+  // Returns the key of the new dashboard.
   async add(name) {
     const file = fileName(name, await jsonIn(this.root));
     const order = Math.max(0, ...this.list.map(dashboard => dashboard.order)) + 10;
-    const change = { path: `${this.root}/${file}`, before: null, after: textFor({ name, order }, []) };
-    await this.apply(change);
-    return { change, key: file };
+    await this.apply({ path: `${this.root}/${file}`, before: null, after: textFor({ name, order }, []) });
+    return file;
   }
 
-  async remove(dashboard) {
-    const change = { path: dashboard.target, before: dashboard.text, after: null };
-    await this.apply(change);
-    return change;
-  }
-
-  async undo({ path, before, after }) {
-    await this.apply({ path, before: after, after: before });
+  remove(dashboard) {
+    return this.apply({ path: dashboard.target, before: dashboard.text, after: null });
   }
 
   apply(change) {
