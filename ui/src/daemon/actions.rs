@@ -6,10 +6,12 @@ use super::{
     json::{daemon_change_id, read_daemon_change_id},
     reader::Socket,
 };
+use crate::model::now_ms;
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AttachmentId, DaemonPollingState, HeldAction, MessageId, ReactionKind, Result, ThreadId, VerdictKind,
-    divining_capnp as dc, rpc_change_polling, rpc_hold, rpc_send_again, rpc_undo, rpc_undo_polling, swarm_capnp as sc,
+    AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, NewEngagementEvent, ReactionKind, Result,
+    ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_hold, rpc_record_engagement,
+    rpc_remove_reaction, rpc_send_again, rpc_undo, rpc_undo_polling, swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,11 +28,26 @@ pub(super) enum BoardAction {
     Hold(HeldAction),
     Undo(u64),
     SendAgain(u64),
+    RemoveReaction(ThreadId, ReactionKind),
+    RecordEngagement(Vec<Engagement>),
+}
+
+/// What the operator did with one thread.
+pub(super) struct Engagement {
+    thread: ThreadId,
+    kind: EngagementKind,
 }
 
 pub(super) enum DaemonAction {
     Set(DaemonPollingState),
     Undo(u64),
+}
+
+/// One entry of the `events` argument of the `recordEngagement` function.
+#[derive(Deserialize)]
+struct EngagementArgument {
+    thread: String,
+    kind: String,
 }
 
 /// Where the answer to an action goes.
@@ -64,6 +81,11 @@ impl TryFrom<Act> for Action {
                     .map_err(|error| format!("target: give one of `thread` and `message` ({error})"))?,
                 reaction: ReactionKind::parse(&reaction).map_err(reason_of)?,
             }),
+            Act::RemoveReaction { thread, reaction } => Self::Board(BoardAction::RemoveReaction(
+                ThreadId::parse(&thread).map_err(reason_of)?,
+                ReactionKind::parse(&reaction).map_err(reason_of)?,
+            )),
+            Act::RecordEngagement { events } => Self::Board(BoardAction::RecordEngagement(engagements(events)?)),
             Act::Undo { id } => match read_daemon_change_id(&id) {
                 Some(change) => Self::Daemon(DaemonAction::Undo(change)),
                 None => Self::Board(BoardAction::Undo(held_id(&id)?)),
@@ -104,6 +126,19 @@ fn verdict(attachment: &str, answer: Value) -> std::result::Result<HeldAction, S
     Ok(HeldAction::Verdict { attachment_id, verdict, choice, note: note.unwrap_or_else(String::new) })
 }
 
+fn engagements(events: Value) -> std::result::Result<Vec<Engagement>, String> {
+    let events: Vec<EngagementArgument> = serde_json::from_value(events).map_err(|error| format!("events: {error}"))?;
+    events
+        .iter()
+        .map(|event| {
+            Ok(Engagement {
+                thread: ThreadId::parse(&event.thread).map_err(reason_of)?,
+                kind: EngagementKind::parse(&event.kind).map_err(reason_of)?,
+            })
+        })
+        .collect()
+}
+
 fn held_id(id: &str) -> std::result::Result<u64, String> {
     id.parse().map_err(|_| format!("`{id}` is not the id of a held answer"))
 }
@@ -129,7 +164,30 @@ pub(super) async fn change_board(client: &dc::divining_service::Client, action: 
         BoardAction::Hold(held) => rpc_hold(client, held).await.map(with_id),
         BoardAction::Undo(id) => rpc_undo(client, *id).await.map(|()| Value::Null),
         BoardAction::SendAgain(id) => rpc_send_again(client, *id).await.map(|()| with_id(*id)),
+        BoardAction::RemoveReaction(thread, reaction) => {
+            rpc_remove_reaction(client, thread, *reaction).await.map(|()| Value::Null)
+        }
+        BoardAction::RecordEngagement(engagements) => {
+            record_engagement(client, engagements).await.map(|()| Value::Null)
+        }
     }
+}
+
+/// Records each engagement at the current time. The daemon knows the board of its thread.
+async fn record_engagement(client: &dc::divining_service::Client, engagements: &[Engagement]) -> Result<()> {
+    let created_at = now_ms() / 1000;
+    let events: Vec<_> = engagements
+        .iter()
+        .map(|Engagement { thread, kind }| NewEngagementEvent {
+            kind: *kind,
+            thread_id: Some(thread.clone()),
+            board_id: None,
+            dwell_ms: 0,
+            metadata_json: "{}".to_owned(),
+            created_at,
+        })
+        .collect();
+    rpc_record_engagement(client, &events).await.map(drop)
 }
 
 /// Returns what the action's function resolves with.

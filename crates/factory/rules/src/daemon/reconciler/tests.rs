@@ -174,6 +174,8 @@ fn labelled_issue(issue_id: IssueId, labels: &[EgregoreLabel]) -> QueuedIssue {
 fn unmerged_close(number: u64, body: &str, head_ref: &str) -> ClosedPullRequest {
     ClosedPullRequest {
         number,
+        title: "Add the flag".to_owned(),
+        url: String::new(),
         head_ref: head_ref.to_owned(),
         base_ref: "main".to_owned(),
         labels: Vec::new(),

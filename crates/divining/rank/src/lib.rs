@@ -40,7 +40,8 @@ pub struct ThreadSnapshot {
     pub summary: ThreadSummary,
     pub recent_reply_count: u32,
     pub pinned: FlagState,
-    pub dismissed: FlagState,
+    /// When the operator last dismissed the thread, or `None` if no dismissal stands.
+    pub dismissed_at: Option<u64>,
     pub snoozed: FlagState,
     pub unresolved_mention: FlagState,
 }
@@ -122,6 +123,9 @@ pub struct RankedThread {
     pub reasons: Vec<String>,
     /// When the operator last opened, answered, or posted on the thread, or `None` if they never have.
     pub read_at: Option<u64>,
+    pub pinned: FlagState,
+    /// When the operator last dismissed the thread, or `None` if no dismissal stands.
+    pub dismissed_at: Option<u64>,
 }
 
 /// Ranks `threads` deterministically by heuristic score (highest first), breaking ties by newest
@@ -225,7 +229,7 @@ fn score_thread(
         reasons.push(format!("pinned (+{:.1})", weights.pin_boost));
     }
 
-    if snapshot.dismissed.is_present() {
+    if snapshot.dismissed_at.is_some() {
         score -= weights.dismiss_penalty;
         reasons.push(format!("dismissed (-{:.1})", weights.dismiss_penalty));
     }
@@ -235,7 +239,14 @@ fn score_thread(
         reasons.push(format!("snoozed (-{:.1})", weights.snooze_penalty));
     }
 
-    RankedThread { summary: s.clone(), score, reasons, read_at: None }
+    RankedThread {
+        summary: s.clone(),
+        score,
+        reasons,
+        read_at: None,
+        pinned: snapshot.pinned,
+        dismissed_at: snapshot.dismissed_at,
+    }
 }
 
 #[cfg(test)]
@@ -268,7 +279,7 @@ mod tests {
             },
             recent_reply_count: 0,
             pinned: FlagState::Absent,
-            dismissed: FlagState::Absent,
+            dismissed_at: None,
             snoozed: FlagState::Absent,
             unresolved_mention: FlagState::Absent,
         }
@@ -287,7 +298,7 @@ mod tests {
         let fresh = snapshot("t-fresh", "acme", "s2", Urgency::Normal, now - 5);
         let stale = snapshot("t-stale", "acme", "s2", Urgency::Normal, now - 50_000);
         let dismissed = ThreadSnapshot {
-            dismissed: FlagState::Present,
+            dismissed_at: Some(now - 1),
             ..snapshot("t-dismissed", "acme", "s2", Urgency::Normal, now - 5)
         };
         let threads = [dismissed, stale, fresh, urgent, pinned];
@@ -421,7 +432,7 @@ mod tests {
         snap.recent_reply_count = 4;
         snap.unresolved_mention = FlagState::Present;
         snap.pinned = FlagState::Present;
-        snap.dismissed = FlagState::Present;
+        snap.dismissed_at = Some(1);
         snap.snoozed = FlagState::Present;
 
         let mut attention = AttentionSignals::default();
@@ -530,13 +541,14 @@ mod properties {
         let urgency = prop::sample::select(vec![Urgency::Normal, Urgency::Blocking, Urgency::Urgent]);
         let last_activity_at = prop::sample::select(vec![0, NOW - 60, NOW, NOW + 60]);
         let flag = || any::<bool>().prop_map(FlagState::from);
-        (urgency, last_activity_at, 0_u32..4, 0_u32..4, [flag(), flag(), flag(), flag()]).prop_map(
+        (urgency, last_activity_at, 0_u32..4, 0_u32..4, prop::option::of(1..NOW), [flag(), flag(), flag()]).prop_map(
             move |(
                 urgency,
                 last_activity_at,
                 attachments,
                 recent_reply_count,
-                [pinned, dismissed, snoozed, mention],
+                dismissed_at,
+                [pinned, snoozed, mention],
             )| {
                 let summary = ThreadSummary {
                     id: ThreadId::parse(&format!("thread-{index}")).expect("thread ID"),
@@ -555,7 +567,14 @@ mod properties {
                     unresolved_attachments: attachments,
                     tags: Vec::new(),
                 };
-                ThreadSnapshot { summary, recent_reply_count, pinned, dismissed, snoozed, unresolved_mention: mention }
+                ThreadSnapshot {
+                    summary,
+                    recent_reply_count,
+                    pinned,
+                    dismissed_at,
+                    snoozed,
+                    unresolved_mention: mention,
+                }
             },
         )
     }
@@ -594,17 +613,17 @@ mod properties {
         ) {
             // Setup
             let id = threads[chosen].summary.id.clone();
-            let with = |pinned: FlagState, dismissed: FlagState| {
+            let with = |pinned: FlagState, dismissed_at: Option<u64>| {
                 let mut threads = threads.clone();
                 threads[chosen].pinned = pinned;
-                threads[chosen].dismissed = dismissed;
+                threads[chosen].dismissed_at = dismissed_at;
                 position(&feed(&threads), &id)
             };
 
             // Execute
-            let plain = with(FlagState::Absent, FlagState::Absent);
-            let pinned = with(FlagState::Present, FlagState::Absent);
-            let dismissed = with(FlagState::Absent, FlagState::Present);
+            let plain = with(FlagState::Absent, None);
+            let pinned = with(FlagState::Present, None);
+            let dismissed = with(FlagState::Absent, Some(NOW));
 
             // Assert
             prop_assert!(pinned <= plain && plain <= dismissed, "{pinned:?} {plain:?} {dismissed:?}");

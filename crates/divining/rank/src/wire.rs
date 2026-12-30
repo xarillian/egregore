@@ -5,12 +5,14 @@ use egregore_contracts::error::Result;
 use egregore_contracts::wire::{list_len, read_texts, write_texts};
 use egregore_divining_domain::wire::{read_summary, write_summary};
 
-use crate::RankedThread;
+use crate::{FlagState, RankedThread};
 
 pub fn write_ranked(mut b: dc::ranked_thread::Builder<'_>, r: &RankedThread) {
     write_summary(b.reborrow().init_summary(), &r.summary);
     b.set_score(r.score);
     b.set_read_at(r.read_at.unwrap_or(0));
+    b.set_pinned(r.pinned.is_present());
+    b.set_dismissed_at(r.dismissed_at.unwrap_or(0));
     write_texts(b.init_reasons(list_len(r.reasons.len())), &r.reasons);
 }
 
@@ -26,6 +28,8 @@ pub fn read_ranked(r: dc::ranked_thread::Reader<'_>) -> Result<RankedThread> {
         score: r.get_score(),
         reasons: read_texts(r.get_reasons()?)?,
         read_at: Some(r.get_read_at()).filter(|at| *at > 0),
+        pinned: FlagState::from(r.get_pinned()),
+        dismissed_at: Some(r.get_dismissed_at()).filter(|at| *at > 0),
     })
 }
 
@@ -58,15 +62,17 @@ mod properties {
     }
 
     proptest! {
-        // A `read_at` of zero is how the wire says the operator never read the thread.
+        // A time of zero is how the wire says that the operator never read, or did not dismiss, the thread.
         #[test]
         fn a_ranked_thread_survives_the_wire(
             score in -1.0e12..1.0e12,
             reasons in prop::collection::vec(any::<String>(), 0..4),
             read_at in prop::option::of(1..u64::MAX),
+            pinned in any::<bool>().prop_map(FlagState::from),
+            dismissed_at in prop::option::of(1..u64::MAX),
         ) {
             // Setup
-            let sent = RankedThread { summary: summary(), score, reasons, read_at };
+            let sent = RankedThread { summary: summary(), score, reasons, read_at, pinned, dismissed_at };
             let mut message = capnp::message::Builder::new_default();
 
             // Execute

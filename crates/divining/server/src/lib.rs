@@ -33,7 +33,8 @@ mod tests {
     use egregore_divining_domain::wire::{read_event, write_new_thread_request};
     use egregore_divining_domain::{
         Answer, AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewQuestion,
-        NewReply, NewSpec, NewThread, NewVerdict, RequestedFile, ThreadEvent, ThreadFilter, Urgency, VerdictKind,
+        NewReply, NewSpec, NewThread, NewVerdict, ReactionKind, ReactionTarget, RequestedFile, ThreadEvent,
+        ThreadFilter, Urgency, VerdictKind,
     };
     use egregore_divining_store::DiviningStore;
     use egregore_ipc::rpc::{connect_duplex, connect_uds};
@@ -93,7 +94,7 @@ mod tests {
         let (granted, refused) = LocalSet::new()
             .run_until(async {
                 let servitor = BoardIdentity::servitor("ldthmrgp".to_owned());
-                let desks = AgentDesks { issue: Some(capnp_rpc::new_client(FixedDesk)), usage: None };
+                let desks = AgentDesks { issue: Some(capnp_rpc::new_client(FixedDesk)), ..AgentDesks::default() };
                 let desked = spawn_agent_uds_server(&with, handle.clone(), servitor, desks).expect("serve");
                 let aeon = BoardIdentity::aeon("aeon".to_owned());
                 let deskless = spawn_agent_uds_server(&without, handle, aeon, AgentDesks::default()).expect("serve");
@@ -492,6 +493,32 @@ mod tests {
             feed.iter().map(|thread| (thread.summary.title.as_str(), thread.read_at)).collect();
         assert!(reads.contains(&("Read", Some(10_100))), "{reads:?}");
         assert!(reads.contains(&("Unread", None)), "{reads:?}");
+    }
+
+    #[tokio::test]
+    async fn a_ranked_thread_says_whether_it_is_pinned_and_when_it_was_dismissed() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let mut threads = Vec::new();
+        for title in ["Dismissed", "Plain", "Pinned"] {
+            threads.push(handle.post_thread(sample_new_thread("acme", title)).await.expect("thread").summary.id);
+        }
+        for (thread, kind, at) in
+            [(&threads[0], ReactionKind::Dismiss, 10_100), (&threads[2], ReactionKind::Pin, 10_110)]
+        {
+            let target = ReactionTarget::Thread(thread.clone());
+            handle.add_reaction(target, "xarillian".to_owned(), kind, at).await.expect("react");
+        }
+
+        // Execute
+        let feed = handle.ranked_feed(None, ThreadFilter::OpenOnly, 10_200).await.expect("feed");
+
+        // Assert
+        let marks: Vec<(&str, bool, Option<u64>)> = feed
+            .iter()
+            .map(|thread| (thread.summary.title.as_str(), thread.pinned.is_present(), thread.dismissed_at))
+            .collect();
+        assert_eq!(marks, [("Pinned", true, None), ("Plain", false, None), ("Dismissed", false, Some(10_100))]);
     }
 
     #[tokio::test]

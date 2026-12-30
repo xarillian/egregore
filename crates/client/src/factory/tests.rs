@@ -7,12 +7,12 @@ use egregore_contracts::graph::GraphSnapshot;
 use egregore_contracts::usage::{AllowanceLimit, HarnessUsage, LimitWindow, RoleTokens};
 use egregore_contracts::wire::graph::write_snapshot;
 use egregore_contracts::wire::usage::write_usage;
-use egregore_contracts::wire::work::{write_issue, write_item};
+use egregore_contracts::wire::work::{write_issue, write_item, write_merged};
 use egregore_contracts::wire::{list_len, text_str, write_list, write_texts};
-use egregore_contracts::work::{Step, WorkIssue, WorkItem};
+use egregore_contracts::work::{MergedPullRequest, Step, WorkIssue, WorkItem};
 use tokio::task::LocalSet;
 
-use super::{rpc_all_graph_snapshots, rpc_graph_snapshot, rpc_list_graph_projects, rpc_usage, rpc_work, rpc_work_item};
+use super::*;
 
 /// Answers `factory.sock` with two projects and one issue, and records which project each snapshot request names.
 #[derive(Clone, Default)]
@@ -108,6 +108,40 @@ impl fc::work_viewer::Server for FakeFactory {
         }
         Ok(())
     }
+
+    async fn merged(
+        self: Rc<Self>,
+        params: fc::work_viewer::MergedParams,
+        mut results: fc::work_viewer::MergedResults,
+    ) -> capnp::Result<()> {
+        self.asked.borrow_mut().push(format!("merged {}", params.get()?.get_limit()));
+        write_list(results.get().init_pull_requests(1), &[merged_pull_request()], write_merged);
+        Ok(())
+    }
+}
+
+fn merged_pull_request() -> MergedPullRequest {
+    MergedPullRequest {
+        project: "acme/app".to_owned(),
+        number: 7,
+        title: "Load the manifest".to_owned(),
+        url: "https://github.com/acme/app/pull/7".to_owned(),
+        merged_at: 90,
+    }
+}
+
+#[tokio::test]
+async fn the_merged_call_sends_its_limit_and_returns_what_the_daemon_answers() {
+    // Setup
+    let factory = FakeFactory::default();
+    let service: fc::factory_service::Client = capnp_rpc::new_client(factory.clone());
+
+    // Execute
+    let merged = LocalSet::new().run_until(rpc_merged_pull_requests(&service, 14)).await.expect("merged");
+
+    // Assert
+    assert_eq!(merged, [merged_pull_request()]);
+    assert_eq!(*factory.asked.borrow(), ["merged 14"]);
 }
 
 #[tokio::test]

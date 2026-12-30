@@ -1,9 +1,9 @@
 /// A page's mod. Its counting copy counts 3, then records what `pages()` lists.
-const INBOX: &str = r#"
+const NOTES: &str = r#"
 import { View, div } from "gpui-kit";
 import { pages, setPageCount } from "egregore";
 import { props, setShared } from "herdr";
-export default class Inbox extends View {
+export default class Notes extends View {
   init() {
     if (props()?.part !== "count") return;
     setPageCount(3);
@@ -13,13 +13,13 @@ export default class Inbox extends View {
 }
 "#;
 
-/// Adds the Inbox page. The window reads it when it starts.
-fn add_inbox_page() {
-    let folder = crate::mods::app_dir().join("mods/inbox");
+/// Adds the Notes page. The window reads it when it starts.
+fn add_notes_page() {
+    let folder = crate::mods::app_dir().join("mods/notes");
     std::fs::create_dir_all(&folder).unwrap();
-    let page = r#"{"name":"Inbox","icon":"mods/inbox/inbox.svg","count":true}"#;
+    let page = r#"{"name":"Notes","icon":"mods/notes/notes.svg","count":true}"#;
     std::fs::write(folder.join("mod.json"), format!(r#"{{"place":"none","page":{page}}}"#)).unwrap();
-    std::fs::write(folder.join("main.js"), INBOX).unwrap();
+    std::fs::write(folder.join("main.js"), NOTES).unwrap();
 }
 
 /// Draws until the mods have run on what the last draw gave them.
@@ -33,11 +33,11 @@ fn settle(cx: &mut gpui::VisualTestContext) {
     }
 }
 
-fn open_with_inbox(
+fn open_with_notes(
     cx: &mut gpui::TestAppContext,
     layout: serde_json::Value,
 ) -> (gpui::Entity<super::AppWindow>, &mut gpui::VisualTestContext) {
-    add_inbox_page();
+    add_notes_page();
     let (view, cx) = open_window(cx, "viewer", "export default () => null;", layout);
     view.update_in(cx, |this, window, cx| {
         this.documents.entry(String::new()).or_default().available = true;
@@ -61,13 +61,11 @@ fn page_counts_unopened(cx: &mut gpui::TestAppContext) {
     if !running_alone("page_counts_unopened") {
         return;
     }
-    let (_view, _cx) = open_with_inbox(cx, tab_block());
+    let (_view, _cx) = open_with_notes(cx, tab_block());
 
-    let listed = serde_json::json!([
-        { "mod": "config", "name": "Config", "icon": "mods/config/config.svg", "count": null },
-        { "mod": "inbox", "name": "Inbox", "icon": "mods/inbox/inbox.svg", "count": 3 },
-    ]);
-    assert_eq!(crate::mods::shared("probe.pages"), Some(listed));
+    let listed = serde_json::json!({ "mod": "notes", "name": "Notes", "icon": "mods/notes/notes.svg", "count": 3 });
+    let pages = crate::mods::shared("probe.pages").unwrap();
+    assert_eq!(pages.as_array().unwrap().iter().find(|page| page["mod"] == "notes"), Some(&listed));
 }
 
 #[test]
@@ -81,7 +79,7 @@ fn page_open_reuses_its_tab(cx: &mut gpui::TestAppContext) {
     if !running_alone("page_open_reuses_its_tab") {
         return;
     }
-    let (view, cx) = open_with_inbox(cx, tab_block());
+    let (view, cx) = open_with_notes(cx, tab_block());
     view.update_in(cx, |this, window, cx| {
         this.model.add_space("here", "here", "/", super::Tab::new("a", "a", "pa", "t1"));
         this.model.add_space("far", "far", "/", super::Tab::new("b", "b", "pb", "server/t2"));
@@ -89,23 +87,23 @@ fn page_open_reuses_its_tab(cx: &mut gpui::TestAppContext) {
         this.sync(window, cx);
     });
 
-    let opened = script(&view, cx, "page.open", json!({ "name": "Inbox" }));
+    let opened = script(&view, cx, "page.open", json!({ "name": "Notes" }));
     assert_eq!(opened["space"], "here", "{opened}");
     script(&view, cx, "space.select", json!({ "id": "far" }));
-    let again = script(&view, cx, "page.open", json!({ "name": "Inbox" }));
+    let again = script(&view, cx, "page.open", json!({ "name": "Notes" }));
     assert_eq!(again, opened);
-    assert_eq!(script(&view, cx, "page.open", json!({ "name": "Inbox", "mod": "inbox" })), opened);
+    assert_eq!(script(&view, cx, "page.open", json!({ "name": "Notes", "mod": "notes" })), opened);
     assert_eq!(refusal(&view, cx, "page.open", json!({ "name": "x" })), r#"no page "x""#);
-    assert_eq!(refusal(&view, cx, "page.open", json!({ "name": "Inbox", "mod": "other" })), r#"no page "Inbox""#);
+    assert_eq!(refusal(&view, cx, "page.open", json!({ "name": "Notes", "mod": "other" })), r#"no page "Notes""#);
 
     view.update(cx, |this, _| {
         let space = this.model.space("here").unwrap();
         assert_eq!(space.tabs.len(), 2);
         assert_eq!(this.model.active.as_deref(), Some("here"));
-        assert_eq!(space.active_tab().unwrap().name, "Inbox");
+        assert_eq!(space.active_tab().unwrap().name, "Notes");
         // Herdr reads a mod pane as its mod and props alone.
         let shared = serde_json::to_string(&crate::mirror::Document::capture(&this.model, None)).unwrap();
-        assert!(shared.contains(r#""content":{"mod":"inbox"}"#), "{shared}");
+        assert!(shared.contains(r#""content":{"mod":"notes"}"#), "{shared}");
     });
 }
 
@@ -119,15 +117,15 @@ fn page_open_without_a_space(cx: &mut gpui::TestAppContext) {
     if !running_alone("page_open_without_a_space") {
         return;
     }
-    let (view, cx) = open_with_inbox(cx, tab_block());
+    let (view, cx) = open_with_notes(cx, tab_block());
 
-    let opened = script(&view, cx, "page.open", serde_json::json!({ "name": "Inbox" }));
+    let opened = script(&view, cx, "page.open", serde_json::json!({ "name": "Notes" }));
 
     view.update(cx, |this, _| {
         assert_eq!(this.model.spaces.len(), 1, "{opened}");
         let space = &this.model.spaces[0];
         assert_eq!((space.folder.clone(), space.tabs.len()), (super::home(), 1));
-        assert_eq!(space.tabs[0].name, "Inbox");
+        assert_eq!(space.tabs[0].name, "Notes");
     });
 }
 
@@ -253,7 +251,7 @@ export default class Header extends View {
   }
 }
 "#;
-    add_inbox_page();
+    add_notes_page();
     let layout = json!({ "id": "main", "type": "block", "content": { "tab": "active", "pane": {
         "lone": true, "header": { "content": { "mod": "probe" }, "height": 32 }
     } } });
@@ -264,7 +262,7 @@ export default class Header extends View {
     });
 
     // Execute
-    let opened = script(&view, cx, "page.open", json!({ "name": "Inbox" }));
+    let opened = script(&view, cx, "page.open", json!({ "name": "Notes" }));
     settle(cx);
     let pane = opened["pane"].as_str().unwrap().to_owned();
     let alone = crate::mods::shared(&format!("probe.{pane}"));
@@ -294,13 +292,13 @@ fn page_command_delivery(cx: &mut gpui::TestAppContext) {
         return;
     }
     // Setup
-    let (view, cx) = open_with_inbox(cx, tab_block());
+    let (view, cx) = open_with_notes(cx, tab_block());
 
     // Execute
-    let counting_only = crate::mods::send_command("inbox", "archive");
-    script(&view, cx, "page.open", serde_json::json!({ "name": "Inbox" }));
+    let counting_only = crate::mods::send_command("notes", "archive");
+    script(&view, cx, "page.open", serde_json::json!({ "name": "Notes" }));
     cx.run_until_parked();
-    let shown = crate::mods::send_command("inbox", "archive");
+    let shown = crate::mods::send_command("notes", "archive");
 
     // Assert
     assert_eq!((counting_only, shown), (false, true));
