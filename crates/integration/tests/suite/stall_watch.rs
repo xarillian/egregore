@@ -13,7 +13,7 @@ use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
 use egregore_factory_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_factory_ledger::{SqliteLedger, StateReader};
-use egregore_factory_rules::config::{LinearStates, ProjectConfig};
+use egregore_factory_rules::config::{LinearStates, ProjectConfig, SpecApproval};
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind, issue_subject};
 use egregore_factory_rules::daemon::world::FINGERPRINT_LABEL;
@@ -417,7 +417,8 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
     // The nudge works: the agent submits its spec and rests again.
     let cli_logs = TempRepo::new("stall-spec-cli").expect("cli log dir");
     let cli_log = daemon_log_in(&cli_logs.path).expect("cli log");
-    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log };
+    let desk =
+        SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log, approval: SpecApproval::Aeon };
     desk.submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123", 1_700_000_000).expect("submit");
     desk.review_approve(&repo, &IssueId::GitHub(21), "aeon", 1_700_000_000).expect("approve");
     factory.show_agent("t-spec", "spec", "idle", "Submitted the spec", &spec_argv).expect("agent");

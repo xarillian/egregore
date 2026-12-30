@@ -104,6 +104,9 @@ shared_target_dir = true
 enabled = false
 # Optional. Retained for backwards compatibility with older configs; specs now live in egregore.db.
 dir = ".agents/specs"
+# Optional. Who approves each spec: "aeon", "operator", or "both" (the aeon first, then the operator). Without an [aeon]
+# table in the machine config, the operator approves every spec.
+approval = "aeon"
 
 [ci]
 # Optional. Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
@@ -254,6 +257,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
 | `snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
 | `spec` | table |  | The spec stage that runs before an implementing agent starts. |
+| `spec.approval` | string | `"aeon"` | Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec. Allowed: `aeon`, `operator`, `both`. |
 | `spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
 | `spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
 | `tracker` | table |  | Where the repository's issues live, and the Linear states. |

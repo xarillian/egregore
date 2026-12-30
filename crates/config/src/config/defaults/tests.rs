@@ -41,6 +41,7 @@ fn each_manifest_table_that_is_not_one_projects_own_takes_a_default() {
         target = "ledger"
         [defaults.spec]
         enabled = true
+        approval = "both"
         [defaults.ci]
         max_repair_attempts = 7
         [defaults.graph]
@@ -60,6 +61,7 @@ fn each_manifest_table_that_is_not_one_projects_own_takes_a_default() {
         config.triage.on_fail.as_str(),
         config.snags.target,
         config.spec.enabled,
+        config.spec.approval,
         config.ci.max_repair_attempts,
         config.graph.finished,
     );
@@ -74,6 +76,7 @@ fn each_manifest_table_that_is_not_one_projects_own_takes_a_default() {
             "move",
             crate::config::SnagTarget::Ledger,
             true,
+            crate::config::SpecApproval::Both,
             7,
             crate::stage::FinishedIssues::All
         )
@@ -240,7 +243,7 @@ fn a_default_backend_beats_the_machines_decision_model_and_the_manifests_beats_b
 type Key = (&'static str, &'static str, &'static [&'static str]);
 
 /// Keys of the accepted tables, each with values that are valid on their own.
-const KEYS: [Key; 24] = [
+const KEYS: [Key; 25] = [
     ("forge", "kind", &["github", "gitlab", "forgejo"]),
     ("forge", "host", &["https://h.example"]),
     ("classifier", "backend", &["jev", "harness", "local", "none"]),
@@ -263,6 +266,7 @@ const KEYS: [Key; 24] = [
     ("snags", "project", &["p"]),
     ("spec", "enabled", &["true", "false"]),
     ("spec", "dir", &[".specs"]),
+    ("spec", "approval", &["aeon", "operator", "both"]),
     ("ci", "max_repair_attempts", &["1"]),
     ("graph", "finished", &["true", "false"]),
 ];

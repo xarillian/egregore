@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::ReviewRuns;
-use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, SpecApproval, TrackerKind, TriageOnFail};
 use crate::daemon::effect::{
     CONTINUE_MESSAGE, Effect, EffectKey, EffectKind, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove,
 };
@@ -2188,6 +2188,37 @@ fn a_spec_goes_to_the_operator_when_no_aeon_is_configured_and_waits_there() {
     // Assert
     assert_eq!(sent, [Intent::send_spec_to_operator(repo("acme/green"), IssueId::GitHub(5))]);
     assert_eq!((waiting, held.conditions()), (Vec::new(), vec![Condition::SpecWithOperator]));
+}
+
+#[test]
+fn a_spec_goes_to_the_operator_and_not_to_a_live_aeon_when_only_the_operator_approves_specs() {
+    // Setup
+    let mut scene = SpecReviewScene::with(SpecReview::WithAeon);
+    scene.project.spec_approval = SpecApproval::Operator;
+
+    // Execute
+    let sent = scene.pass();
+
+    // Assert
+    assert_eq!(sent, [Intent::send_spec_to_operator(repo("acme/green"), IssueId::GitHub(5))]);
+    assert_eq!(scene.conditions(), [Condition::SpecWithOperator]);
+}
+
+#[test]
+fn a_spec_goes_to_the_operator_whatever_the_approval_setting_when_no_aeon_is_configured() {
+    for approval in [SpecApproval::Aeon, SpecApproval::Operator, SpecApproval::Both] {
+        // Setup
+        let mut scene = SpecReviewScene::with(SpecReview::WithAeon);
+        scene.config.aeon = None;
+        scene.project.spec_approval = approval;
+
+        // Execute
+        let sent = scene.pass();
+
+        // Assert
+        assert_eq!(sent, [Intent::send_spec_to_operator(repo("acme/green"), IssueId::GitHub(5))], "{approval:?}");
+        assert_eq!(scene.conditions(), [Condition::SpecWithOperator], "{approval:?}");
+    }
 }
 
 #[test]

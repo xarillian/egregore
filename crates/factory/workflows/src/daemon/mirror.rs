@@ -517,6 +517,7 @@ fn unread_world(project: &ProjectHandle<'_>) -> ProjectWorld {
         comment_signature: COMMENT_SIGNATURE.shipped().to_owned(),
         maintainer: config.tracker.effective_maintainer(&project.repo).to_owned(),
         spec_enabled: config.spec.enabled,
+        spec_approval: config.spec.approval,
         ci: config.ci,
         triage_on_fail: config.triage.on_fail,
         auto_merge: config.review.auto_merge,

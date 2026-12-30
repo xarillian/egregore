@@ -204,6 +204,7 @@ mod tests {
             comment_signature: String::new(),
             repo: repo.clone(),
             spec_enabled: false,
+            spec_approval: Default::default(),
             ci: Default::default(),
             auto_merge: Default::default(),
             default_branch: "main".to_owned(),
