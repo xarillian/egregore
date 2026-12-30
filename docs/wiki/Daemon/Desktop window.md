@@ -10,12 +10,15 @@ tags: [egregore/daemon]
 
 | Where it runs | What it does |
 |---|---|
-| A plain console, or a terminal in Herdr | Opens or raises the window, which runs the [[Daemon interface]] |
+| A plain console, or a terminal in Herdr, with no window open | Opens the window, which shows [[#Home page\|Home]] and runs the [[Daemon interface]] in a tab behind it |
+| A plain console, or a terminal in Herdr, with the window open | Raises the window and shows the interface in it |
 | A terminal of the window | Runs the interface in that terminal |
 | A machine without `egregore-ui` | Runs the interface in a Herdr terminal, and prints how to install the window |
 | No desktop: an SSH session, or Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` | Runs the interface in a Herdr terminal |
 
 It looks for `egregore-ui` beside its own executable, then on `PATH`. The window's `interface.start` command puts the interface to the left of a running aeon's pane. Without one, the interface gets a tab in the space made for the directory `egregore` started in, or a new space. The pane closes when the interface ends.
+
+Each start of the window shows Home, in the tab that has it or in a new one. The restored tabs stay behind it, and a lost connection to herdr-core does not bring Home back to the front. `egregore` passes `focus: false` to `interface.start` only when it opened the window. The daemon places the aeon with `beside`, and picks the pane that `[interface] show` names with `select: false`, so neither call changes the shown tab. Without a page called Home, the window shows its last tab.
 
 While a daemon runs in the window, bare `egregore` raises the window on that daemon's interface and exits 0. While one runs anywhere else, it starts nothing and exits non-zero.
 

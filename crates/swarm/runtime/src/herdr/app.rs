@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use egregore_contracts::TabNaming;
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::window::is_window_program;
 
 /// Runs the CLI against the window that is open now. It never opens a window itself.
 #[derive(Debug, Clone)]
@@ -45,9 +46,23 @@ impl HerdrApp {
         self.run(&["do", "pane.focus", &args.to_string()]).map(drop).map_err(Error::Config)
     }
 
-    /// Gives terminal `address`, which runs without a pane, a pane `place` ("right" or "down") of the focused pane.
-    pub(super) fn keep_terminal(&self, address: &str, place: &str) -> Result<()> {
-        let args = serde_json::json!({ "terminal": address, "place": place });
+    /// Makes the pane showing terminal `address` the focused one of its tab. egregore's window keeps the tab it
+    /// shows, and `herdr-app` also shows the pane's tab.
+    pub(super) fn focus_in_tab(&self, address: &str) -> Result<()> {
+        if !is_window_program(&self.bin) {
+            return self.focus_terminal(address);
+        }
+        let args = serde_json::json!({ "terminal": address, "select": false });
+        self.run(&["do", "pane.focus", &args.to_string()]).map(drop).map_err(Error::Config)
+    }
+
+    /// Gives terminal `address`, which runs without a pane, a pane `place` ("right" or "down") of the one showing
+    /// terminal `anchor`, which [`Self::focus_in_tab`] focused.
+    pub(super) fn keep_beside(&self, address: &str, anchor: &str, place: &str) -> Result<()> {
+        let mut args = serde_json::json!({ "terminal": address, "place": place });
+        if is_window_program(&self.bin) {
+            args["beside"] = anchor.into();
+        }
         self.run(&["do", "terminal.keep", &args.to_string()]).map(drop).map_err(Error::Config)
     }
 
