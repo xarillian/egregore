@@ -210,6 +210,9 @@ those files or the generated guide. The app rewrites them on start.
 - The Config page is the mod `config`. `app.config {space}` opens it at the
   project of a space. Its functions are in `egregore.d.ts`: `configPlaces`,
   `previewConfig` and `saveConfig`. No command saves settings.
+- The Archons page is the mod `archons`. `page.open {"name": "Archons"}` shows the
+  aeon and every archon, with their settings, mail and wakes. Its functions are
+  `archons`, `wakeArchon`, `messageArchon` and `dismissMail`, beside those of Config.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.
 - Shipped mods belong to egregore: duplicate with `mod.clone` before editing.
