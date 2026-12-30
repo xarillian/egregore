@@ -387,7 +387,8 @@ export default class Metrics extends View {
       return controls.press(`dashboard-${key}`, cx => this.go(cx, () => this.open(key))).role("tab").aria_selected(isOn).px(12).py(6).text_size(16)
         .when(isOn, el => el.bg(t.solid).text_color(t.solid_foreground)).when(!isOn, el => el.hover(s => s.bg(t.selection))).child(name);
     };
-    return h_flex().role("tab_list").flex_wrap().items_center().gap(2).children(this.dashboards.list.map(tab))
+    // An element with a role and no id gets another identity when the charts change, and its buttons then lose a click.
+    return h_flex().id("metrics-dashboards").role("tab_list").flex_wrap().items_center().gap(2).children(this.dashboards.list.map(tab))
       .child(controls.iconButton("add-dashboard", "plus", "Add a dashboard", cx => this.toggleNaming(cx)).track_focus(this.plusFocus));
   }
 
@@ -420,7 +421,7 @@ export default class Metrics extends View {
     const canAdd = Boolean(dashboard) && !dashboard.error;
     return h_flex().id("metrics-header").flex_none().w_full().flex_wrap().items_center().gap(8).px(20).py(12).border_b_2().border_color(t.foreground)
       .child(this.tabs()).children(this.nameForm()).child(div().flex_1())
-      .child(h_flex().role("group").accessibility_label("Time").gap(2).children(RANGES.map(([range, label]) =>
+      .child(h_flex().id("metrics-range").role("group").accessibility_label("Time").gap(2).children(RANGES.map(([range, label]) =>
         controls.choice(`range-${range}`, label, this.range === range, cx => this.go(cx, () => this.setRange(range))))))
       .child(controls.select("metrics-project", "Project", this.projectOptions(), this.project ?? "", (project, cx) => this.go(cx, () => this.setProject(project))))
       .child(controls.button("add-chart", "Add chart", cx => this.go(cx, () => this.edit(newChart(), true)), { isOff: !canAdd }));

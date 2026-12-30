@@ -794,6 +794,20 @@ test("a save closes only the editor that it came from", async () => {
   expect(editor().isLost).toBe(false);
 });
 
+// The shell names an element without an id by its place in the draw. When an answer changes that place between a press
+// and its release, each element inside it loses the click.
+test("each element around a button that needs an identity has an id", async () => {
+  const NEEDS_IDENTITY = ["role", "tooltip", "tab_index", "aria_selected", "track_focus", "focus", "active", "on_click", "on_hover", "on_key_down", "on_key_up", "on_mouse_down", "on_mouse_up", "on_size_change", "overflow_y_scroll", "overflow_x_scroll"];
+  const around = (node: any, above: any[] = []): any[] => typeof node !== "object" || !node ? [] :
+    [...(node.calls.on_click ? above : []), ...node.nodes.flatMap((child: any) => around(child, [...above, node]))];
+  await start();
+  await press("add-dashboard");
+  page.edit(page.drawn[2], false);
+
+  const unnamed = around(draw()).filter(({ calls }) => !calls.id && NEEDS_IDENTITY.some(name => name in calls));
+  expect(unnamed.map(({ calls }) => Object.keys(calls))).toEqual([]);
+});
+
 test("a dashboard is named in the header, and the form closes with Cancel, the plus, and another dashboard", async () => {
   await start();
   for (const close of ["dashboard-name-cancel", "add-dashboard", "dashboard-metrics/skills.json"]) {
