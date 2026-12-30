@@ -1,7 +1,7 @@
 //! Who hears the agents the operator names with `@` in a reply.
 //!
 //! A name is the agent's work, such as `@issue-528` or `@pr-12`, so a reply that waits reaches whichever agent takes the
-//! work next. The ledger records a hearing under the work for the same reason.
+//! work next. The ledger records a hearing under that name for the same reason.
 
 use std::collections::BTreeSet;
 
@@ -41,9 +41,15 @@ impl MentionedWork {
         }
     }
 
-    /// Returns the ledger subject that a hearing and a notice are recorded under.
+    /// Returns the ledger subject that a hearing and a notice are recorded under. It leaves out the project, so that a
+    /// mention stays heard once the daemon no longer polls the project that it went to.
     #[must_use]
     pub fn subject(&self) -> String {
+        format!("@{}", self.name())
+    }
+
+    /// Returns the subject with the project, which older entries of the ledger are recorded under.
+    fn subject_in_project(&self) -> String {
         match self {
             Self::Issue(repo, issue) => issue_subject(repo, issue),
             Self::PullRequest(repo, number) => pr_subject(repo, *number),
@@ -130,14 +136,16 @@ pub fn mention_notice_key(subject: &str, letter: &str) -> EffectKey {
     EffectKey { kind: EffectKind::MentionNotice, subject: subject.to_owned(), event: letter.to_owned() }
 }
 
-/// Returns every ledger subject that a hearing of `name` in `mention` may be recorded under. It has one for each project,
-/// because the project a mention goes to can change between passes. Empty when `name` reaches no agent the daemon runs.
+/// Returns every ledger subject that a hearing of `name` in `mention` may be recorded under. Empty when `name` reaches no
+/// agent the daemon runs.
 #[must_use]
 pub fn subjects_of(snapshot: &WorldSnapshot, mention: &Mention, name: &str) -> Vec<String> {
     if name == AEON_TERMINAL_NAME {
         return vec![AEON_TERMINAL_NAME.to_owned()];
     }
-    candidates(snapshot, mention, name).iter().map(|(_, work)| work.subject()).collect()
+    let works: Vec<MentionedWork> = candidates(snapshot, mention, name).into_iter().map(|(_, work)| work).collect();
+    let subject = works.first().map(MentionedWork::subject);
+    subject.into_iter().chain(works.iter().map(MentionedWork::subject_in_project)).collect()
 }
 
 /// Returns the letter of each mention that a live agent takes, under that agent's board name.
@@ -339,6 +347,7 @@ fn work_of_agent(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Menti
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::iter;
     use std::path::PathBuf;
 
     use proptest::prelude::*;
@@ -476,12 +485,12 @@ mod tests {
         // Assert
         let addressed: Vec<_> = letters.into_iter().map(|(to, letter)| (to, letter.addressees)).collect();
         let under = |subject: &str| BTreeSet::from([subject.to_owned()]);
-        let expected = [("aeon", under("aeon")), ("agent-acme/app", under("acme/app #12"))];
+        let expected = [("aeon", under("aeon")), ("agent-acme/app", under("@issue-12"))];
         assert_eq!(addressed, expected.map(|(to, subjects)| (to.to_owned(), subjects)));
     }
 
     #[test]
-    fn a_hearing_can_be_recorded_under_the_work_of_every_project_and_the_aeon_has_one_subject() {
+    fn a_hearing_is_looked_up_under_the_name_and_the_work_of_every_project_and_the_aeon_has_one_subject() {
         // Setup
         let snapshot = world(Vec::new());
 
@@ -489,7 +498,8 @@ mod tests {
         let subjects = ["aeon", "pr-7", "nobody"].map(|name| subjects_of(&snapshot, &naming(&[name]), name));
 
         // Assert
-        let of_pull_request = PROJECTS.map(|project| format!("{project} pull request 7")).to_vec();
+        let in_projects = PROJECTS.map(|project| format!("{project} pull request 7"));
+        let of_pull_request = iter::once("@pr-7".to_owned()).chain(in_projects).collect();
         assert_eq!(subjects, [vec!["aeon".to_owned()], of_pull_request, Vec::new()]);
     }
 
@@ -502,7 +512,7 @@ mod tests {
             Observed::Fresh(BTreeMap::from([(IssueId::GitHub(13), MentionedIssue::Closed)]));
         let ledger = unheard(&["issue-12", "issue-13", "pr-7"]);
         let recorded = LedgerSnapshot {
-            mention_notices: BTreeSet::from([mention_notice_key("acme/app #12", "event 1")]),
+            mention_notices: BTreeSet::from([mention_notice_key("@issue-12", "event 1")]),
             ..ledger.clone()
         };
 
@@ -591,7 +601,7 @@ mod tests {
             })
             .collect();
         let under = |subject: &str| ("herald".to_owned(), BTreeSet::from([subject.to_owned()]));
-        assert_eq!(mailed, [under("acme/app #12"), under("acme/app pull request 7")]);
+        assert_eq!(mailed, [under("@issue-12"), under("@pr-7")]);
         assert_eq!(barred, []);
         assert_eq!(barred_reception, Some(("acme/app".to_owned(), "waits".to_owned())));
     }
