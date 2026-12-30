@@ -159,7 +159,10 @@ impl FakeKeys {
             (Some(KeySource::Reference { .. }) | None, true) => KeyState::Unneeded,
             (Some(_), _) => KeyState::Set,
         };
-        row.source = source;
+        (row.source, row.unread) = match source {
+            Some(KeySource::Reference { .. }) => (None, source),
+            source => (source, None),
+        };
         self.before = Some(before);
         let id = self.page.change.as_ref().map_or(1, |change| change.id + 1);
         let undo_until_ms = crate::model::now_ms() + 60_000;
@@ -445,6 +448,7 @@ impl kc::key_desk::Server for Server {
             keys.page.request = None;
             for row in keys.page.rows.iter_mut().filter(|row| row.state == KeyState::Locked) {
                 row.state = KeyState::Set;
+                row.source = row.unread.take();
             }
             Unlocking::Unlocked
         });

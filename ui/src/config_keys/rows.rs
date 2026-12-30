@@ -85,7 +85,7 @@ impl ConfigKeys {
     /// Returns where the key is kept, and what can be done with it.
     fn kept(&self, row: &KeyRow, cx: &mut Context<Self>) -> Div {
         let id = |what: &str| format!("key-{}-{what}", row.name);
-        let source = row.source.as_ref().map(|source| match words::kept(source) {
+        let source = row.source.as_ref().or(row.unread.as_ref()).map(|source| match words::kept(source) {
             Kept::Words(place) => text(place),
             Kept::Reference(reference) => code(text(reference)).min_w_0(),
         });
@@ -93,7 +93,7 @@ impl ConfigKeys {
             let unlock = cx.listener(move |this, _, window, cx| this.unlock(manager, window, cx));
             button(id("unlock"), "Unlock", Look::Plain, self.pressable(), unlock)
         });
-        let does = if row.source.is_some() { "Replace" } else { "Add" };
+        let does = if source.is_some() { "Replace" } else { "Add" };
         let name = row.name.clone();
         let open = cx.listener(move |this, _, window, cx| this.open_form(name.clone(), window, cx));
         let change = button(id("change"), does, Look::Plain, self.pressable(), open)
