@@ -141,6 +141,13 @@ struct WorkChange {
   reason @9 :Text;
 }
 
+struct WorkStepChange {
+  step @0 :WorkStep;
+  at @1 :UInt64;
+  hasWaitedOn @2 :Bool;
+  waitedOn @3 :WorkWaiter;
+}
+
 struct WorkItem {
   issue @0 :WorkIssue;
   hasPullRequest @1 :Bool;
@@ -150,6 +157,7 @@ struct WorkItem {
   spec @5 :WorkSpec;
   questions @6 :List(WorkQuestion);
   history @7 :List(WorkChange);
+  steps @8 :List(WorkStepChange);
 }
 
 struct MergedPullRequest {

@@ -5,7 +5,7 @@ use crate::factory_capnp as fc;
 use crate::wire::{list_len, read_optional, read_text, write_list};
 use crate::work::{
     MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
-    WorkPullRequest, WorkQuestion, WorkSpec,
+    WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
 };
 
 /// Writes `issue` into `builder`.
@@ -21,14 +21,7 @@ pub fn write_issue(mut builder: fc::work_issue::Builder<'_>, issue: &WorkIssue) 
         builder.set_has_priority(true);
         builder.set_priority(priority);
     }
-    builder.set_step(match issue.step {
-        Step::Queued => fc::WorkStep::Queued,
-        Step::Spec => fc::WorkStep::Spec,
-        Step::SpecReview => fc::WorkStep::SpecReview,
-        Step::Implementation => fc::WorkStep::Implementation,
-        Step::PullRequest => fc::WorkStep::PullRequest,
-        Step::Merged => fc::WorkStep::Merged,
-    });
+    builder.set_step(step_to_wire(issue.step));
     if let Some(url) = &issue.url {
         builder.set_has_url(true);
         builder.set_url(url);
@@ -37,15 +30,50 @@ pub fn write_issue(mut builder: fc::work_issue::Builder<'_>, issue: &WorkIssue) 
     write_list(conditions, &issue.conditions, write_condition);
 }
 
-fn write_condition(mut builder: fc::work_condition::Builder<'_>, condition: &WorkCondition) {
-    builder.set_name(&condition.name);
-    builder.set_reason(&condition.reason);
-    builder.set_waits_on(match condition.waits_on {
+const fn step_to_wire(step: Step) -> fc::WorkStep {
+    match step {
+        Step::Queued => fc::WorkStep::Queued,
+        Step::Spec => fc::WorkStep::Spec,
+        Step::SpecReview => fc::WorkStep::SpecReview,
+        Step::Implementation => fc::WorkStep::Implementation,
+        Step::PullRequest => fc::WorkStep::PullRequest,
+        Step::Merged => fc::WorkStep::Merged,
+    }
+}
+
+const fn step_from_wire(step: fc::WorkStep) -> Step {
+    match step {
+        fc::WorkStep::Queued => Step::Queued,
+        fc::WorkStep::Spec => Step::Spec,
+        fc::WorkStep::SpecReview => Step::SpecReview,
+        fc::WorkStep::Implementation => Step::Implementation,
+        fc::WorkStep::PullRequest => Step::PullRequest,
+        fc::WorkStep::Merged => Step::Merged,
+    }
+}
+
+const fn waiter_to_wire(waits_on: WaitsOn) -> fc::WorkWaiter {
+    match waits_on {
         WaitsOn::Operator => fc::WorkWaiter::Operator,
         WaitsOn::Aeon => fc::WorkWaiter::Aeon,
         WaitsOn::Agent => fc::WorkWaiter::Agent,
         WaitsOn::Egregore => fc::WorkWaiter::Egregore,
-    });
+    }
+}
+
+const fn waiter_from_wire(waiter: fc::WorkWaiter) -> WaitsOn {
+    match waiter {
+        fc::WorkWaiter::Operator => WaitsOn::Operator,
+        fc::WorkWaiter::Aeon => WaitsOn::Aeon,
+        fc::WorkWaiter::Agent => WaitsOn::Agent,
+        fc::WorkWaiter::Egregore => WaitsOn::Egregore,
+    }
+}
+
+fn write_condition(mut builder: fc::work_condition::Builder<'_>, condition: &WorkCondition) {
+    builder.set_name(&condition.name);
+    builder.set_reason(&condition.reason);
+    builder.set_waits_on(waiter_to_wire(condition.waits_on));
     if let Some(until) = condition.until {
         builder.set_has_until(true);
         builder.set_until(until);
@@ -67,7 +95,17 @@ pub fn write_item(mut builder: fc::work_item::Builder<'_>, item: &WorkItem) {
         write_spec(builder.reborrow().init_spec(), spec);
     }
     write_list(builder.reborrow().init_questions(list_len(item.questions.len())), &item.questions, write_question);
-    write_list(builder.init_history(list_len(item.history.len())), &item.history, write_change);
+    write_list(builder.reborrow().init_history(list_len(item.history.len())), &item.history, write_change);
+    write_list(builder.init_steps(list_len(item.steps.len())), &item.steps, write_step_change);
+}
+
+fn write_step_change(mut builder: fc::work_step_change::Builder<'_>, change: &WorkStepChange) {
+    builder.set_step(step_to_wire(change.step));
+    builder.set_at(change.at);
+    if let Some(waited_on) = change.waited_on {
+        builder.set_has_waited_on(true);
+        builder.set_waited_on(waiter_to_wire(waited_on));
+    }
 }
 
 fn write_agent(mut builder: fc::work_agent::Builder<'_>, agent: &WorkAgent) {
@@ -135,37 +173,23 @@ fn write_change(mut builder: fc::work_change::Builder<'_>, change: &WorkChange) 
 ///
 /// Returns [`Error::Ipc`](crate::Error::Ipc) if a field is unreadable or holds a value outside the schema.
 pub fn read_issue(reader: fc::work_issue::Reader<'_>) -> Result<WorkIssue> {
-    let step = match reader.get_step()? {
-        fc::WorkStep::Queued => Step::Queued,
-        fc::WorkStep::Spec => Step::Spec,
-        fc::WorkStep::SpecReview => Step::SpecReview,
-        fc::WorkStep::Implementation => Step::Implementation,
-        fc::WorkStep::PullRequest => Step::PullRequest,
-        fc::WorkStep::Merged => Step::Merged,
-    };
     Ok(WorkIssue {
         id: read_text(reader.get_id())?,
         project: read_text(reader.get_project())?,
         issue: read_text(reader.get_issue())?,
         title: read_optional(reader.get_has_title().then(|| reader.get_title()))?,
         priority: read_optional(reader.get_has_priority().then(|| reader.get_priority()))?,
-        step,
+        step: step_from_wire(reader.get_step()?),
         conditions: reader.get_conditions()?.iter().map(read_condition).collect::<Result<_>>()?,
         url: read_optional(reader.get_has_url().then(|| reader.get_url()))?,
     })
 }
 
 fn read_condition(reader: fc::work_condition::Reader<'_>) -> Result<WorkCondition> {
-    let waits_on = match reader.get_waits_on()? {
-        fc::WorkWaiter::Operator => WaitsOn::Operator,
-        fc::WorkWaiter::Aeon => WaitsOn::Aeon,
-        fc::WorkWaiter::Agent => WaitsOn::Agent,
-        fc::WorkWaiter::Egregore => WaitsOn::Egregore,
-    };
     Ok(WorkCondition {
         name: read_text(reader.get_name())?,
         reason: read_text(reader.get_reason())?,
-        waits_on,
+        waits_on: waiter_from_wire(reader.get_waits_on()?),
         until: reader.get_has_until().then(|| reader.get_until()),
     })
 }
@@ -190,6 +214,16 @@ pub fn read_item(reader: fc::work_item::Reader<'_>) -> Result<WorkItem> {
         spec: reader.get_has_spec().then(|| read_spec(reader.get_spec()?)).transpose()?,
         questions: reader.get_questions()?.iter().map(read_question).collect::<Result<_>>()?,
         history: reader.get_history()?.iter().map(read_change).collect::<Result<_>>()?,
+        steps: reader.get_steps()?.iter().map(read_step_change).collect::<Result<_>>()?,
+    })
+}
+
+fn read_step_change(reader: fc::work_step_change::Reader<'_>) -> Result<WorkStepChange> {
+    let waited_on = reader.get_has_waited_on().then(|| reader.get_waited_on()).transpose()?;
+    Ok(WorkStepChange {
+        step: step_from_wire(reader.get_step()?),
+        at: reader.get_at(),
+        waited_on: waited_on.map(waiter_from_wire),
     })
 }
 
@@ -281,19 +315,35 @@ mod properties {
         any::<Option<String>>()
     }
 
+    fn waiter() -> impl Strategy<Value = WaitsOn> {
+        prop::sample::select(vec![WaitsOn::Operator, WaitsOn::Aeon, WaitsOn::Agent, WaitsOn::Egregore])
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop::sample::select(vec![
+            Step::Queued,
+            Step::Spec,
+            Step::SpecReview,
+            Step::Implementation,
+            Step::PullRequest,
+            Step::Merged,
+        ])
+    }
+
     fn condition() -> impl Strategy<Value = WorkCondition> {
-        let waits_on = vec![WaitsOn::Operator, WaitsOn::Aeon, WaitsOn::Agent, WaitsOn::Egregore];
-        (text(), text(), prop::sample::select(waits_on), any::<Option<u64>>())
-            .prop_map(|(name, reason, waits_on, until)| WorkCondition { name, reason, waits_on, until })
+        (text(), text(), waiter(), any::<Option<u64>>()).prop_map(|(name, reason, waits_on, until)| WorkCondition {
+            name,
+            reason,
+            waits_on,
+            until,
+        })
     }
 
     fn issue() -> impl Strategy<Value = WorkIssue> {
-        let steps =
-            vec![Step::Queued, Step::Spec, Step::SpecReview, Step::Implementation, Step::PullRequest, Step::Merged];
         (
             (text(), text(), text()),
             (optional(), optional(), optional()),
-            prop::sample::select(steps),
+            step(),
             prop::collection::vec(condition(), 0..3),
         )
             .prop_map(|((id, project, issue), (title, priority, url), step, conditions)| WorkIssue {
@@ -348,6 +398,14 @@ mod properties {
         )
     }
 
+    fn step_change() -> impl Strategy<Value = WorkStepChange> {
+        (step(), any::<u64>(), prop::option::of(waiter())).prop_map(|(step, at, waited_on)| WorkStepChange {
+            step,
+            at,
+            waited_on,
+        })
+    }
+
     fn item() -> impl Strategy<Value = WorkItem> {
         let pull_request = (any::<u64>(), text()).prop_map(|(number, url)| WorkPullRequest { number, url });
         (
@@ -357,14 +415,16 @@ mod properties {
             prop::option::of(spec()),
             prop::collection::vec(question(), 0..3),
             prop::collection::vec(change(), 0..3),
+            prop::collection::vec(step_change(), 0..3),
         )
-            .prop_map(|(issue, pull_request, agents, spec, questions, history)| WorkItem {
+            .prop_map(|(issue, pull_request, agents, spec, questions, history, steps)| WorkItem {
                 issue,
                 pull_request,
                 agents,
                 spec,
                 questions,
                 history,
+                steps,
             })
     }
 

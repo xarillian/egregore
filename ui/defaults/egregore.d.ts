@@ -303,6 +303,13 @@ export interface WorkItem extends WorkIssue {
     new: string | null;
     reason: string | null;
   }[];
+  /** Each step it moved to, oldest first. Empty from a daemon older than the window. */
+  steps: {
+    step: WorkStep;
+    at: number;
+    /** Who it waited on last in the step it left, or null when it waited on no one. */
+    waited_on: WorkCondition["waits_on"] | null;
+  }[];
 }
 
 /** One issue of a dependency graph. */
