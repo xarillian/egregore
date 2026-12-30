@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use egregore_contracts::model_attribution::ModelAttribution;
 use egregore_harness_core::environment::{
-    ClaudeEnvironment, CodeIntelligence, Compaction, DeclaredEnvironment as RoleEnvironment, EmbeddedSkill,
-    EmbeddedSkillFile, EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
+    AntigravityEnvironment, ClaudeEnvironment, CodeIntelligence, Compaction, DeclaredEnvironment as RoleEnvironment,
+    EmbeddedSkill, EmbeddedSkillFile, EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
 };
 use egregore_harness_core::{HarnessKind as Harness, HookEvent};
 
@@ -538,6 +538,84 @@ fn an_antigravity_environment_leaves_the_users_own_hooks_file_as_it_was() {
     // Assert
     assert_eq!(fs::read(&own).expect("the user's hooks"), before);
     assert!(!fs::symlink_metadata(dir.join("config/hooks.json")).expect("hooks").file_type().is_symlink());
+}
+
+/// Writes `hooks` as the role's own hooks file and returns the spec role's environment with it.
+fn with_role_hooks(fixture: &Fixture, hooks: &Value) -> EnvironmentSpec {
+    fixture.write("repo/agy-hooks.json", &hooks.to_string());
+    let antigravity = AntigravityEnvironment { hooks: Some("agy-hooks.json".to_owned()), ..Default::default() };
+    fixture.environment(Role::Spec, RoleEnvironment { antigravity: Some(antigravity), ..RoleEnvironment::default() })
+}
+
+fn grouped_stop() -> Value {
+    serde_json::json!({ "notify": { "Stop": [{ "hooks": [{ "type": "command", "command": "notify.sh" }] }] } })
+}
+
+#[test]
+fn a_role_hooks_file_that_groups_a_stop_handler_fails_the_antigravity_launch_and_leaves_no_environment() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = with_role_hooks(&fixture, &grouped_stop());
+
+    // Execute
+    let err = prepare(&environment, Harness::Antigravity, &fixture.machine, None).expect_err("a group").to_string();
+
+    // Assert
+    let file = fixture.repo().join("agy-hooks.json").display().to_string();
+    assert!(err.contains(&file) && err.contains("`notify` holds a group at Stop[0]"), "{err}");
+    assert_eq!(names_in(&fixture.role_dir(Role::Spec, Harness::Antigravity)), Vec::<String>::new());
+}
+
+#[test]
+fn a_hooks_file_that_agy_refuses_does_not_stop_a_launch_on_another_harness() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = with_role_hooks(&fixture, &grouped_stop());
+
+    // Execute
+    let launches = [Harness::Claude, Harness::Pi].map(|harness| prepare(&environment, harness, &fixture.machine, None));
+
+    // Assert
+    assert!(launches.iter().all(Result::is_ok), "{launches:?}");
+}
+
+#[test]
+fn a_mistake_in_the_users_own_antigravity_hooks_fails_the_launch_and_names_their_file() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = with_role_hooks(&fixture, &serde_json::json!({}));
+    fixture.write("home/.gemini/config/hooks.json", &grouped_stop().to_string());
+
+    // Execute
+    let err = prepare(&environment, Harness::Antigravity, &fixture.machine, None).expect_err("a group").to_string();
+
+    // Assert
+    let own = fixture.machine.antigravity_hooks_file().display().to_string();
+    assert!(err.contains(&own) && !err.contains("agy-hooks.json"), "{err}");
+}
+
+#[test]
+fn a_valid_role_hooks_file_runs_beside_the_users_hooks_and_egregores() {
+    // Setup
+    let fixture = Fixture::new();
+    let stop = serde_json::json!([{ "type": "command", "command": "notify.sh" }]);
+    let pre_tool_use = serde_json::json!([{ "matcher": "*", "hooks": [{ "command": "lint.sh" }] }]);
+    let (_, without) =
+        fixture.build(&fixture.environment(Role::Spec, RoleEnvironment::default()), Harness::Antigravity);
+    let role_hooks = serde_json::json!({ "notify": { "Stop": stop, "PreToolUse": pre_tool_use } });
+
+    // Execute
+    let (_, dir) = fixture.build(&with_role_hooks(&fixture, &role_hooks), Harness::Antigravity);
+
+    // Assert
+    let hooks = json(&dir.join("config/hooks.json"));
+    let expected = json(&without.join("config/hooks.json"));
+    assert_eq!(hooks["notify"], role_hooks["notify"]);
+    assert_eq!(hooks["memory"]["Stop"][0]["command"], "memory ingest");
+    assert_eq!(hooks["egregore"], expected["egregore"]);
+    for event in ["SessionStart", "PreToolUse", "PostToolUse", "Stop"] {
+        assert!(hooks["egregore"][event].is_array(), "{event}: {hooks}");
+    }
 }
 
 #[test]
