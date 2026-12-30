@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_divining_domain::{EngagementKind, RankWeights, Reminder, ThreadSummary, Urgency};
 
-pub use crate::learning::{LearnedWeights, learn_weights};
+pub use crate::learning::{AttendedThread, LearnedWeights, learn_weights};
 
 /// Two-variant flag replacing `bool` fields on [`ThreadSnapshot`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

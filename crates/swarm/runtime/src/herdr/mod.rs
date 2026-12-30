@@ -20,8 +20,8 @@ use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_HARNESS_LABEL, AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, AgentSession, HARNESS_LABEL,
     HarnessCommandBuilder, HarnessLauncher, ISSUE_ENV, LaunchOutcome, NamedTab, NotResumedCause, PaneManager,
-    RefusalCause, SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL,
-    is_aeon_terminal, is_busy_status,
+    SHARED_TARGET_ENV, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WORKTREE_LABEL, is_aeon_terminal,
+    is_busy_status,
 };
 
 use app::{AppTab, HerdrApp};
@@ -230,6 +230,7 @@ impl HerdrAdapter {
     fn await_working(&self, spec: &AgentLaunchSpec, place: Option<&HerdrPlace>) -> Result<LaunchOutcome> {
         let builder = self.command_builder()?;
         let start = Instant::now();
+        let mut last_seen = "unreadable".to_owned();
         while start.elapsed() < self.start_timeout {
             if let Some(detail) = self.get_terminal_detail(&spec.name) {
                 let state = detail.state();
@@ -244,20 +245,23 @@ impl HerdrAdapter {
                 if spec.resume.is_some() && detail.finished_ms.is_some() {
                     return Ok(self.not_resumed(&spec.name, NotResumedCause::SessionLost, "the harness ended at once"));
                 }
+                if state == "error" && spec.resume.is_none() {
+                    drop(self.kill_and_remove(&detail.address));
+                    return Err(Error::Config(format!("terminal {} failed to start: {msg}", spec.name)));
+                }
+                last_seen = format!("{state} {msg}").trim().to_owned();
             }
             thread::sleep(self.poll_interval);
         }
         let timeout = self.start_timeout;
-        Ok(match spec.resume {
-            Some(_) => {
-                let why = format!("the session did not start working within {timeout:?}");
-                self.not_resumed(&spec.name, NotResumedCause::StartTimeout, &why)
-            }
-            None => LaunchOutcome::RateLimited {
-                reason: format!("terminal {} did not enter `working` within {timeout:?}", spec.name),
-                cause: RefusalCause::StartTimeout,
-            },
-        })
+        if spec.resume.is_some() {
+            let why = format!("the session did not start working within {timeout:?}");
+            return Ok(self.not_resumed(&spec.name, NotResumedCause::StartTimeout, &why));
+        }
+        drop(self.kill_and_remove(&spec.name));
+        let reason =
+            format!("terminal {} did not enter `working` within {timeout:?}, and was last `{last_seen}`", spec.name);
+        Ok(LaunchOutcome::NotStarted { reason })
     }
 
     /// Returns that the session in terminal `name` was not resumed because of `why`, with the last line that it shows.
@@ -386,26 +390,33 @@ impl HerdrAdapter {
         None
     }
 
-    /// Reads one `hc ls` entry as a [`TerminalInfo`], filling in what only `hc get` and the screen report.
-    fn terminal_info(&self, entry: HcTerminalEntry) -> TerminalInfo {
+    /// Reads one `hc ls` entry as a [`TerminalInfo`], filling in what only `hc get` and the screen report. Returns
+    /// `None` when the terminal closed after `hc ls` listed it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `hc get` fails, because an agent without its labels reads as no agent.
+    fn terminal_info(&self, entry: HcTerminalEntry) -> Result<Option<TerminalInfo>> {
+        let detail = match self.read_terminal_detail(&entry.address) {
+            Ok(detail) => detail,
+            Err(Error::TerminalGone(_)) => return Ok(None),
+            Err(failure) => return Err(failure),
+        };
         let mut status_state = entry.state().to_owned();
         let mut labels = entry.labels;
-        let mut activity = TerminalActivity::default();
         // `hc ls --json` omits labels and timings, which only `hc get --json` reports.
-        if let Some(detail) = self.get_terminal_detail(&entry.address) {
-            if status_state.is_empty() {
-                detail.state().clone_into(&mut status_state);
-            }
-            activity = TerminalActivity {
-                started_at_epoch_secs: detail.created_ms.map(|ms| ms / 1000),
-                status_since_epoch_secs: detail.status_ms.map(|ms| ms / 1000),
-                status_message: detail.msg().map(str::to_owned),
-                foreground: detail.foreground.as_ref().and_then(HcForeground::command),
-                usage_limit: None,
-            };
-            if labels.is_empty() {
-                labels = detail.labels;
-            }
+        if status_state.is_empty() {
+            detail.state().clone_into(&mut status_state);
+        }
+        let activity = TerminalActivity {
+            started_at_epoch_secs: detail.created_ms.map(|ms| ms / 1000),
+            status_since_epoch_secs: detail.status_ms.map(|ms| ms / 1000),
+            status_message: detail.msg().map(str::to_owned),
+            foreground: detail.foreground.as_ref().and_then(HcForeground::command),
+            usage_limit: None,
+        };
+        if labels.is_empty() {
+            labels = detail.labels;
         }
         let mut terminal = TerminalInfo {
             address: entry.address,
@@ -416,7 +427,7 @@ impl HerdrAdapter {
             activity,
         };
         terminal.activity.usage_limit = self.usage_limit_shown(&terminal);
-        terminal
+        Ok(Some(terminal))
     }
 
     /// Names the agent's tab with its servitor sigil. Only a terminal placed in a Herdr space has a tab.
@@ -463,7 +474,7 @@ impl HarnessLauncher for HerdrAdapter {
         }
         let parsed: HcListResponse = serde_json::from_slice(&output.stdout)
             .map_err(|err| Error::Config(format!("invalid `hc ls --json` output: {err}")))?;
-        Ok(parsed.terminals.into_iter().map(|entry| self.terminal_info(entry)).collect())
+        parsed.terminals.into_iter().filter_map(|entry| self.terminal_info(entry).transpose()).collect()
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
@@ -634,7 +645,7 @@ fn start_terminal(cmd: &mut Command, name: &str, builder: &dyn HarnessCommandBui
 
 /// Returns the refusal of a launch that the harness answers with its usage or rate limit.
 fn usage_limited(reason: &str) -> LaunchOutcome {
-    LaunchOutcome::RateLimited { reason: reason.to_owned(), cause: RefusalCause::UsageLimit }
+    LaunchOutcome::RateLimited { reason: reason.to_owned() }
 }
 
 /// Returns what a command wrote to stdout and then stderr.
@@ -774,6 +785,8 @@ struct HcStatus {
 
 #[cfg(test)]
 mod launch_tests;
+#[cfg(test)]
+mod listing_tests;
 
 #[cfg(test)]
 mod tests {
