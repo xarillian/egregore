@@ -129,7 +129,7 @@ The `home` mod in `ui/defaults/mods/home` shows the session of the aeon, the que
 - **Row.** Each row shows the first [[Work state|condition]] of the issue. It is red only when it waits on the operator. When a thread asks about the issue, the red text opens that thread in the Inbox. A click on the title shows the steps and every condition.
 - **Project.** The menu beside **Queue** limits the queue and the graph to one project. It does not limit the Inbox item.
 - **Graph.** The page draws the issues of the queue and what blocks them, from `graph()` of each project. A dashed box is a blocker that `work()` does not list. An arrow is left out when a longer path implies it. `blockers.js` places the boxes, because each project's graph has places of its own.
-- **Inbox item.** It is the first listed thread with an open attachment, and it is answered here as in the Inbox. Refusing a spec opens the Inbox with the field for the reason.
+- **Inbox item.** It is the first listed thread with an open attachment, and it is answered here as in the Inbox. Refusing a spec opens the Inbox with the field for the reason. The answer buttons do nothing for 500 ms after they appear or change, because they take the place of queue rows.
 - **What stays.** The tab, the order, the project, the text in **Find**, and the **View** panel's choices are kept over a restart.
 
 To replace the page, clone it with `mod.clone` or write a mod whose page is named Home, as for [[#The Config page]].

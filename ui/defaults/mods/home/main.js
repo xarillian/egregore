@@ -9,7 +9,7 @@ import { queueGraph } from "./blockers.js";
 import { graphPage } from "./graph.js";
 import { answerButtons, authorMark, markdown, openThread, pressable, threadTail } from "./item.js";
 import { bodyOf, listedThreads, openCount } from "./items.js";
-import { iconButton, Menu, viewPanel } from "./menus.js";
+import { choice, iconButton, Menu, viewPanel } from "./menus.js";
 import {
   emptyText, firstParagraph, inQueue, inScope, keyWriter, knownScope, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom,
 } from "./queue.js";
@@ -42,6 +42,7 @@ class HomePage extends AnsweringPage {
     this.issues = [];
     this.isRead = false;
     this.items = [];
+    this.lastAsked = null;
     this.configured = [];
     this.placesRead = null;
     this.width = 0;
@@ -96,8 +97,14 @@ class HomePage extends AnsweringPage {
   readFirst() {
     const first = listedThreads(this.threads, this.held).find((listed) => openCount(listed, this.held) > 0);
     this.items = first ? [this.itemOf(first)] : [];
-    this.followQuestions(this.now);
-    this.followAsked(first?.id ?? null);
+    this.followAsked(this.items[0]?.open[0]?.id ?? null);
+  }
+
+  // Pauses the answers when their buttons appear or change. They take the place of queue rows, so a press may be meant
+  // for a row.
+  followAsked(attachment) {
+    if (attachment && attachment !== this.lastAsked) this.pauseAnswers(this.now);
+    this.lastAsked = attachment;
   }
 
   // The first thread that waits for the operator on this issue.
@@ -240,11 +247,11 @@ class HomePage extends AnsweringPage {
   tabs(t) {
     return h_flex().id("queue-tabs").w_full().flex_none().px(14).pb(8).gap(2).overflow_x_scroll().children(TABS.map(({ id, name }) => {
       const isShown = id === this.queue.tab;
-      return pressable(t, `queue-tab-${id}`, "enabled", (cx) => this.pressLook({ tab: id }, cx)).role("tab").aria_selected(isShown)
+      return choice("tab", isShown, pressable(t, `queue-tab-${id}`, "enabled", (cx) => this.pressLook({ tab: id }, cx))
         .px(6).py(2).text_size(14).whitespace_nowrap()
         .when(isShown, (el) => el.bg(t.solid).text_color(t.solid_foreground))
         .when(!isShown, (el) => el.hover((s) => s.bg(t.hover)))
-        .child(name);
+        .child(name));
     }));
   }
 
