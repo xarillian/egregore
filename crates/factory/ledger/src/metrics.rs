@@ -83,7 +83,7 @@ pub struct RecordedStay {
     /// Who the issue waited on last at the step, or waits on now at its current one.
     pub waits_on: Option<String>,
     pub since: u64,
-    /// `None` for the current step.
+    /// `None` for the current step of an issue that is not closed.
     pub until: Option<u64>,
 }
 
@@ -206,6 +206,7 @@ impl StateReader {
     ///
     /// Fails as [`StateReader::triage_verdicts`] does.
     pub fn stays(&self) -> Result<Vec<RecordedStay>> {
+        // A closed issue keeps its last step, so closing it ends the stay there. A pass can see the last step after that.
         // A change of step holds who the issue waited on in the step it left, so a stay takes that from the next one.
         let sql = "WITH stays AS (
                        SELECT id, repo, issue, new AS step, at, LEAD(at) OVER later AS until,
@@ -213,8 +214,9 @@ impl StateReader {
                        FROM step_changes WINDOW later AS (PARTITION BY repo, issue ORDER BY id)
                    )
                    SELECT repo, issue, stays.step, IIF(until IS NULL, issue_steps.waits_on, waited_on),
-                          CAST(strftime('%s', at) AS INTEGER), CAST(strftime('%s', until) AS INTEGER)
-                   FROM stays LEFT JOIN issue_steps USING (repo, issue)
+                          CAST(strftime('%s', at) AS INTEGER),
+                          CAST(strftime('%s', COALESCE(until, MAX(at, closed_at))) AS INTEGER)
+                   FROM stays LEFT JOIN issue_steps USING (repo, issue) LEFT JOIN issues USING (repo, issue)
                    ORDER BY repo, issue, stays.id";
         self.rows(sql, |row| {
             Ok(RecordedStay {
@@ -253,7 +255,9 @@ fn triage_target(kind: &str, number: u64) -> TriageTarget {
 #[cfg(test)]
 mod tests {
     use egregore_contracts::work::{Step, WaitsOn};
-    use egregore_factory_rules::ports::{IssueId, PullRequestObservation, RepoId, StateStore as _, StepObservation};
+    use egregore_factory_rules::ports::{
+        IssueId, IssueState, PullRequestObservation, RepoId, StateStore as _, StepObservation, TrackedIssue,
+    };
     use egregore_test_support::TempDatabase;
 
     use super::RecordedStay;
@@ -299,6 +303,35 @@ mod tests {
                 stay("implementation", "agent", 300, None),
             ]
         );
+    }
+
+    #[test]
+    fn closing_an_issue_ends_its_last_stay_which_never_ends_before_it_began() {
+        // Setup
+        let path = TempDatabase::new("closed-stays").expect("path");
+        let ledger = SqliteLedger::open(&path).expect("ledger");
+        let closed = |number, closed_at| TrackedIssue {
+            id: IssueId::GitHub(number),
+            title: "Load the manifest".to_owned(),
+            state: IssueState::Closed,
+            opened_at: 50,
+            closed_at: Some(closed_at),
+            updated_at: closed_at,
+        };
+        let seen = |issue: &str| StepObservation {
+            issue: issue.to_owned(),
+            step: Step::SpecReview,
+            waits_on: Some(WaitsOn::Operator),
+        };
+        ledger.observe_steps(&repo(), &[seen("#1"), seen("#2"), seen("#3")], 200).expect("steps");
+        ledger.observe_issues(&repo(), "github", &[closed(1, 300), closed(2, 150)]).expect("issues");
+
+        // Execute
+        let stays = StateReader::open(&path).expect("reader").stays().expect("stays");
+
+        // Assert
+        let ends: Vec<_> = stays.iter().map(|stay| (stay.issue.as_str(), stay.until)).collect();
+        assert_eq!(ends, [("#1", Some(300)), ("#2", Some(200)), ("#3", None)]);
     }
 
     #[test]
