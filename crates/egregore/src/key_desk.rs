@@ -8,7 +8,7 @@ mod changes;
 mod rows;
 mod server;
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use egregore_factory_rules::secrets::Secret;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 
 use self::changes::Undoable;
-use self::rows::SeenRows;
+use self::rows::Seen;
 pub(crate) use self::server::KeyDeskHost;
 use crate::held_secrets::HeldSecrets;
 use crate::live_machine::Live;
@@ -40,7 +40,9 @@ pub(crate) struct KeyDesk {
     /// The password manager that the start waits for.
     request: Mutex<Option<PasswordManager>>,
     undoable: Mutex<Option<Undoable>>,
-    seen: Mutex<Option<SeenRows>>,
+    seen: Mutex<Seen>,
+    /// Notified when a lookup of the rows ends.
+    looked: Condvar,
     /// Asks for a pass, so that a changed key takes effect now. Unset during the start.
     request_pass: OnceLock<Hook>,
 }
@@ -60,6 +62,7 @@ impl KeyDesk {
             request: Mutex::default(),
             undoable: Mutex::default(),
             seen: Mutex::default(),
+            looked: Condvar::new(),
             request_pass: OnceLock::new(),
         }
     }
@@ -84,7 +87,7 @@ impl KeyDesk {
         *self.requested() = None;
     }
 
-    fn page(&self) -> KeyPage {
+    fn page(self: &Arc<Self>) -> KeyPage {
         KeyPage { rows: self.rows(), request: *self.requested(), change: self.change_to_undo() }
     }
 

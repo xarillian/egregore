@@ -45,7 +45,7 @@ impl Machine {
 for name; do :; done
 case "$1" in
   store) cat > "DIR/entry-$name" ;;
-  lookup) cat "DIR/entry-$name" ;;
+  lookup) [ -e "DIR/entry-$name" ] && cat "DIR/entry-$name" ;;
   clear) rm -f "DIR/entry-$name" ;;
 esac
 "#;
@@ -143,7 +143,7 @@ impl FakeWindow {
     fn accept(&self) -> io::Result<UnixStream> {
         let (mut stream, _) = self.listener.accept()?;
         BufReader::new(stream.try_clone()?).read_line(&mut String::new())?;
-        stream.write_all(b"{}\n")?;
+        stream.write_all(b"{\"ok\":true,\"unlocks\":true}\n")?;
         Ok(stream)
     }
 }

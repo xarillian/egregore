@@ -29,7 +29,7 @@ use self::terminal::Answer;
 use crate::logged_command::exit_by;
 use crate::xdg_path;
 
-/// How long a program that was handed input may run.
+/// How long a password manager or the keyring may take, unless it asks the operator on this terminal.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 
 /// How often a wait for such a program checks whether it ended.
@@ -406,16 +406,9 @@ pub fn look_up_together(
     Ok(found)
 }
 
-/// How a program that was handed input ended.
-enum Asked {
-    Ended(Output),
-    /// It ran over [`ANSWER_WITHIN`] and was stopped.
-    TookTooLong,
-}
-
-/// Runs `command`, which starts `program`, with `typed` as its whole standard input, and captures what it prints.
-/// `purpose` names what the run is for in any error.
-fn output_within(command: &mut Command, program: &Path, purpose: &str, typed: &str) -> Result<Asked> {
+/// Runs `command`, which starts `program`, with `typed` as its whole standard input, and captures what it prints. Stops
+/// it after [`ANSWER_WITHIN`]. `purpose` names what the run is for in any error.
+fn output_within(command: &mut Command, program: &Path, purpose: &str, typed: &str) -> Result<Output> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|err| launch_error(err, program, purpose))?;
     if let Some(mut stdin) = child.stdin.take()
@@ -430,15 +423,15 @@ fn output_within(command: &mut Command, program: &Path, purpose: &str, typed: &s
     if exit_by(&mut child, Instant::now() + ANSWER_WITHIN, END_CHECK)?.is_none() {
         child.kill()?;
         child.wait()?;
-        return Ok(Asked::TookTooLong);
+        return Err(Error::Config(format!("{purpose}, but `{}` did not answer in a minute", program.display())));
     }
-    Ok(Asked::Ended(child.wait_with_output()?))
+    Ok(child.wait_with_output()?)
 }
 
 /// Runs `command`, which starts `program`, returning its standard output without the final newline. `purpose` names what
 /// the run is for in any error.
 fn run_for_output(command: &mut Command, program: &Path, purpose: &str) -> Result<String> {
-    let output = command.output().map_err(|err| launch_error(err, program, purpose))?;
+    let output = output_within(command, program, purpose, "")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(Error::Config(format!("{purpose} failed: `{}` said: {}", program.display(), stderr.trim())));

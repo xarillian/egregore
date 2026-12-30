@@ -390,7 +390,7 @@ echo "$*" >> keyring-calls
 for name; do :; done
 case "$1" in
   store) cat > "entry-$name" ;;
-  lookup) cat "entry-$name" ;;
+  lookup) [ -e "entry-$name" ] && cat "entry-$name" ;;
   clear) rm -f "entry-$name" ;;
 esac
 "#;
@@ -414,6 +414,23 @@ esac
         let calls = fs::read_to_string(dir.join("keyring-calls")).expect("calls");
         assert!(calls.contains("store --label=egregore ENTRY service egregore key ENTRY\n"), "{calls}");
         assert!(!calls.contains("kept-text"), "{calls}");
+    }
+
+    #[test]
+    fn a_keyring_that_cannot_look_is_an_error_and_not_a_missing_entry() {
+        // Setup
+        let dir = scratch("keyring-locked");
+        let locked = Keyring::Program(script(&dir, "locked", "echo 'the keyring is locked' >&2\nexit 1\n"));
+        let empty = Keyring::Program(script(&dir, "empty", "exit 1\n"));
+
+        // Execute
+        let refused = [locked.entry("ENTRY").map(drop), locked.remove("ENTRY")]
+            .map(|outcome| outcome.expect_err("refused").into_reason());
+        let missing = [&empty, &Keyring::Program(dir.join("not-installed"))].map(|keyring| keyring.entry("ENTRY"));
+
+        // Assert
+        assert_eq!(refused, ["the system keyring cannot look for ENTRY: the keyring is locked"; 2]);
+        assert!(missing.iter().all(|entry| matches!(entry, Ok(None))), "{missing:?}");
     }
 
     #[test]

@@ -366,6 +366,10 @@ impl ProjectRoster for MachineRoster<'_> {
 struct Refusal(Option<String>);
 
 impl Refusal {
+    const fn stands(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Returns what changed in a file just read, or calls `refused` when its error differs from the standing one. A
     /// file that reads as valid ends the standing refusal.
     fn settle<T>(&mut self, reread: Result<Option<T>>, refused: impl FnOnce(&Error)) -> Option<T> {
@@ -449,11 +453,12 @@ impl Watched {
     }
 
     /// Returns the project rebuilt from its manifest over `defaults`, or `None` while the two still read as the running
-    /// config. A waiting project is rebuilt every time, since its key can arrive from outside.
+    /// config. A waiting project is rebuilt every time, since its key can arrive from outside. One whose changed manifest
+    /// was refused is rebuilt once the change is taken back, so that `connect` learns what it needs again.
     fn reread(&self, defaults: &ManifestDefaults, connect: ConnectProject<'_>) -> Result<Option<PolledProject>> {
         let config = ProjectConfig::load_layered(self.project.path(), defaults)?;
         let is_running = self.project.connected().is_some();
-        if is_running && config == *self.project.config() {
+        if is_running && !self.refusal.stands() && config == *self.project.config() {
             return Ok(None);
         }
         match connect(self.project.repo(), self.project.path(), config)? {
@@ -708,6 +713,29 @@ mod tests {
         assert!(logged[0][0].ends_with("FORGEJO_TOKEN is not set"), "{logged:?}");
         assert!(logged[1].is_empty(), "{logged:?}");
         assert!(logged[2][0].starts_with("Reloaded the manifest of acme/app"), "{logged:?}");
+        assert_eq!(repos, ["acme/app"]);
+    }
+
+    #[test]
+    fn a_refused_manifest_that_is_taken_back_connects_the_project_again_once() {
+        // Setup
+        let machine = Machine::new();
+        let moved = || {
+            machine.write_manifest("default_branch = \"trunk\"\n");
+            *machine.lacks_key.borrow_mut() = true;
+        };
+        let taken_back = || {
+            machine.write_manifest("default_branch = \"main\"\n");
+            *machine.lacks_key.borrow_mut() = false;
+        };
+
+        // Execute
+        let (logged, _, repos) = machine.reloads(&[&moved, &taken_back, &|| {}]);
+
+        // Assert
+        assert!(logged[0][0].starts_with("Kept the last valid manifest of acme/app"), "{logged:?}");
+        assert!(logged[1][0].starts_with("Reloaded the manifest of acme/app"), "{logged:?}");
+        assert!(logged[2].is_empty(), "{logged:?}");
         assert_eq!(repos, ["acme/app"]);
     }
 

@@ -92,11 +92,13 @@ pub struct KeyRow {
     pub name: String,
     pub needs: Vec<KeyNeed>,
     pub state: KeyState,
-    /// The source in force, or the reference of a locked key.
+    /// The source in force.
     pub source: Option<KeySource>,
+    /// The password manager reference that comes before `source`, while the daemon has not read it.
+    pub unread: Option<KeySource>,
     /// The sources that also hold the key and that `source` overrides, first to last.
     pub overrides: Vec<KeySource>,
-    /// Why a locked key's password manager could not be read.
+    /// Why the password manager of `unread` could not be read.
     pub failure: Option<String>,
 }
 
