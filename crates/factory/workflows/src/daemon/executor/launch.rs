@@ -19,7 +19,7 @@ use egregore_factory_rules::environment::AgentEnvironment;
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree,
+    AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree, Cooldown,
     GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RefusalCause, RepoId, RunWork,
 };
 use egregore_factory_rules::templates::COMMENT_SIGNATURE;
@@ -538,7 +538,9 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let cooldown_ends_at = self.config.default_cooldown_end(self.now_epoch_secs);
-        self.record_cooldown(harness, cooldown_ends_at, overlay)?;
+        let cooled = self.deps.runtime_state.set_harness_cooldown(harness, cooldown_ends_at);
+        attempt("record harness cooldown", cooled)?;
+        overlay.cool_down(harness, cooldown_ends_at);
         self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason, cause })?;
         summary.note_rate_limited(harness);
         Ok(Applied::RateLimited)
@@ -547,19 +549,21 @@ impl Executor<'_> {
     /// Cools the harness down until the limit resets. It returns `Done` rather than `RateLimited`, so the pause's key is
     /// recorded and its line written once, and the reconcilers are not planned again. The pass counts the harness as
     /// rate-limited from the live terminals, not here.
+    ///
+    /// Does nothing when the operator ended the harness's cooldown after the agent went to rest. The pass can have read
+    /// the ledger before that end.
     pub(super) fn pause_at_usage_limit(&self, pause: &UsageLimitPause, overlay: &mut PassOverlay) -> Outcome<Applied> {
         let harness = &pause.agent.harness;
         let cooldown_ends_at =
             pause.limit.resets_at.unwrap_or_else(|| self.config.default_cooldown_end(self.now_epoch_secs));
-        self.record_cooldown(harness, cooldown_ends_at, overlay)?;
+        let cooldown = Cooldown { harness: harness.clone(), model: None, until: cooldown_ends_at };
+        let cooled = self.deps.runtime_state.set_cooldown_unless_ended(&cooldown, pause.rested_at);
+        if !attempt("record harness cooldown", cooled)? {
+            return Ok(Applied::Done);
+        }
+        overlay.cool_down(harness, cooldown_ends_at);
         self.log(&DaemonEvent::AgentPausedAtUsageLimit { pause, cooldown_ends_at })?;
         Ok(Applied::Done)
-    }
-
-    pub(super) fn record_cooldown(&self, harness: &str, until: u64, overlay: &mut PassOverlay) -> Outcome<()> {
-        attempt("record harness cooldown", self.deps.runtime_state.set_harness_cooldown(harness, until))?;
-        overlay.cool_down(harness, until);
-        Ok(())
     }
 
     /// Reads the failed job log tails for `candidate`, logging a failure as one `daemon.log` line and falling back to

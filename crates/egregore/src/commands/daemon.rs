@@ -1,4 +1,5 @@
-//! `egregore daemon run`, `pause`, `stop`, and `resume`: control and run the dispatch and cleanup daemon.
+//! `egregore daemon run`, `pause`, `stop`, `resume`, and `end-cooldown`: control and run the dispatch and cleanup
+//! daemon.
 
 mod live;
 
@@ -27,6 +28,7 @@ use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{DaemonPollingState, GitInspector, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_factory_rules::templates::machine_templates_dir;
 use egregore_factory_workflows::aeon::{factory_aeon_section, factory_aeon_watch_prompt};
+use egregore_factory_workflows::cooldown::end_cooldown;
 use egregore_factory_workflows::daemon::{
     ControllerOptions, DaemonDeps, FactoryController, InMemoryMirrorStore, MachineRoster, ManifestRoster, OwnedProject,
     PassContext, ProjectRoster as _, ReviewTools, launch_stop, run_once,
@@ -94,6 +96,8 @@ pub(crate) enum DaemonAction {
     Stop(LedgerArgs),
     /// Tell one agent that was asked to stop to continue.
     Resume(DaemonResumeArgs),
+    /// End the cooldown of a harness and its models early, once its usage limit is gone.
+    EndCooldown(live::EndCooldownArgs),
     /// End the daemon process, as `q` in its interface does.
     Quit,
     /// Print the running daemon's latest log records.
@@ -157,6 +161,7 @@ pub(crate) fn handle_daemon(action: DaemonAction) -> Result<ExitCode> {
         DaemonAction::Pause(args) => handle_pause(args.ledger.as_deref()),
         DaemonAction::Stop(args) => handle_stop(args.ledger.as_deref()),
         DaemonAction::Resume(args) => handle_resume(&args.agent, args.ledger.ledger.as_deref()),
+        DaemonAction::EndCooldown(args) => live::handle_end_cooldown(&args),
         DaemonAction::Quit => live::handle_quit(),
         DaemonAction::Log(args) => live::handle_log(&args),
     }
@@ -422,6 +427,7 @@ fn run_foreground(
     );
     let shown_requests = Mutex::new(open_ledger(Some(&db_path))?);
     let (db_for_resume, resume_log) = (db_path.clone(), Arc::clone(&shared_log));
+    let (db_for_cooldowns, cooldown_log, cooling) = (db_path.clone(), Arc::clone(&shared_log), runtime_state.clone());
     let issue_config = Live::new(daemon_cfg.clone());
     let (undo_config, polling_log) = (issue_config.clone(), Arc::clone(&shared_log));
     let swarm_handle = SwarmHandle {
@@ -450,6 +456,9 @@ fn run_foreground(
             ledger.stop_requests()
         }),
         resume_agent: Some(Arc::new(move |agent| resume_in_terminal(Some(&db_for_resume), &*resume_log, agent))),
+        end_cooldown: Some(Arc::new(move |harness| {
+            end_cooldown(&cooling, &open_ledger(Some(&db_for_cooldowns))?, &*cooldown_log, harness, now_epoch_secs())
+        })),
     };
     let rpc_host = DaemonRpcHost::start(
         &db_path,
