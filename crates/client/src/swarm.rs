@@ -179,6 +179,18 @@ pub async fn rpc_resume_agent(service: &sc::swarm_service::Client, agent: &str) 
     Ok(())
 }
 
+/// Ends the cooldowns of `harness` and of every model on it, and returns whether any was running.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`] when the daemon cannot record the end or the RPC fails.
+pub async fn rpc_end_cooldown(service: &sc::swarm_service::Client, harness: &str) -> Result<bool> {
+    let ctrl = service.daemon_control_request().send().promise.await?.get()?.get_control()?;
+    let mut req = ctrl.end_cooldown_request();
+    req.get().set_harness(harness);
+    Ok(req.send().promise.await?.get()?.get_ended())
+}
+
 /// Requests daemon shutdown via `DaemonControl`.
 ///
 /// # Errors

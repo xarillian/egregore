@@ -1,4 +1,4 @@
-//! `egregore daemon quit` and `egregore daemon log`: act on the daemon that serves `swarm.sock`.
+//! `egregore daemon end-cooldown`, `quit`, and `log`: act on the daemon that serves `swarm.sock`.
 
 use std::io::{self, Write as _};
 use std::process::ExitCode;
@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::Args;
 
-use egregore_client::{rpc_recent_logs, rpc_request_shutdown};
+use egregore_client::{rpc_end_cooldown, rpc_recent_logs, rpc_request_shutdown};
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::xdg::resolve_swarm_socket_path;
 use egregore_contracts::{LogBlock, LogRecord};
@@ -25,6 +25,34 @@ pub(crate) struct DaemonLogArgs {
     /// Keep printing new records until the daemon stops.
     #[arg(long)]
     follow: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct EndCooldownArgs {
+    /// The harness, as `[harnesses.<name>]` in the machine configuration names it.
+    harness: String,
+}
+
+/// Asks the running daemon to end the cooldowns of a harness and its models. Without a daemon there are none, because
+/// the daemon holds them in memory.
+///
+/// # Errors
+///
+/// Returns an error when the runtime socket path cannot be resolved or the daemon cannot record the end.
+pub(crate) fn handle_end_cooldown(EndCooldownArgs { harness }: &EndCooldownArgs) -> Result<ExitCode> {
+    let swarm = resolve_swarm_socket_path()?;
+    let ended = call_if_live::<sc::swarm_service::Client, _>(&swarm, |service| async move {
+        rpc_end_cooldown(&service, harness).await
+    })?;
+    let message = match ended {
+        Some(true) => {
+            format!("Ended the cooldown of `{harness}`. The daemon's next pass can start agents on it.")
+        }
+        Some(false) => format!("`{harness}` is not cooling down, so nothing changed."),
+        None => "No daemon is running, so no harness is cooling down.".to_owned(),
+    };
+    writeln!(io::stdout().lock(), "{message}")?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Asks the running daemon to end its process, as `q` in its interface does.
