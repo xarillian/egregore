@@ -144,8 +144,9 @@ export interface PromptInfo {
   name: string;
   /** The file in egregore's repository. */
   source: string;
-  /** Who reads it: the agents of one role or of several, sessions with a hook, or the decision model. */
-  reader: "implementation" | "spec" | "both" | "aeon" | "every" | "hook" | "judge" | "skill";
+  /** Who reads it: the agents of one role or of several, sessions with a hook, the decision model, or the agent
+   *  that proposes a project's settings. */
+  reader: "implementation" | "spec" | "both" | "aeon" | "every" | "hook" | "judge" | "setup" | "skill";
   text: string;
   /** When it is sent, and what for. */
   about: string;

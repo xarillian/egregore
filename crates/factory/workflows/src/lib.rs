@@ -14,7 +14,7 @@ pub mod digest;
 pub mod hooks;
 pub mod lint;
 pub mod merge_rule;
-pub(crate) mod prompts;
+pub mod prompts;
 pub mod resolve;
 pub mod servitor;
 pub mod snags;
