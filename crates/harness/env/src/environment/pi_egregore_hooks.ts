@@ -1,10 +1,10 @@
 // Runs egregore's hooks in a pi agent that egregore launched: `start` when the session starts, `guard` before each
 // edit or write, `secrets` before each tool call, `filter` after each bash command, and `stop` when the agent
 // finishes. With `--egregore-compact-at`, compacts the session after any completed turn whose context reaches that
-// many tokens. `--egregore-hooks` names the hooks the agent's role runs. Each payload goes on stdin, so a secret in a
-// tool call never appears in `ps`.
+// many tokens. `--egregore-hooks` names the hooks the agent's role runs. `start` and `secrets` also report the session's
+// transcript to the daemon. Each payload goes on stdin, so a secret in a tool call never appears in `ps`.
 import { spawn } from "node:child_process";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type HookResult = { status: number | null; stdout: string; stderr: string; error?: Error };
 
@@ -37,6 +37,11 @@ function runHook(bin: string, event: string, payload: string, timeout = 30_000):
 		child.stdin.on("error", () => {});
 		child.stdin.end(payload);
 	});
+}
+
+// Names the session in Claude Code's fields. `JSON.stringify` leaves out the path of a session that pi does not save.
+function sessionFields(ctx: ExtensionContext): { session_id: string; transcript_path: string | undefined } {
+	return { session_id: ctx.sessionManager.getSessionId(), transcript_path: ctx.sessionManager.getSessionFile() };
 }
 
 function failure(hook: string, result: HookResult): string {
@@ -75,7 +80,7 @@ export default function (pi: ExtensionAPI) {
 		if (bin === undefined || !runs("start")) {
 			return;
 		}
-		const start = await runHook(bin, "start", JSON.stringify({ cwd: ctx.cwd }));
+		const start = await runHook(bin, "start", JSON.stringify({ cwd: ctx.cwd, ...sessionFields(ctx) }));
 		if (start.status !== 0) {
 			ctx.ui.notify(failure("start", start), "error");
 		}
@@ -97,7 +102,12 @@ export default function (pi: ExtensionAPI) {
 		if (!runs("secrets")) {
 			return undefined;
 		}
-		const payload = JSON.stringify({ tool_name: event.toolName, tool_input: event.input, cwd: ctx.cwd });
+		const payload = JSON.stringify({
+			tool_name: event.toolName,
+			tool_input: event.input,
+			cwd: ctx.cwd,
+			...sessionFields(ctx),
+		});
 		const secrets = await runHook(bin, "secrets", payload);
 		if (secrets.error !== undefined || secrets.status !== 0) {
 			const why = secrets.error?.message ?? `exit ${secrets.status}`;

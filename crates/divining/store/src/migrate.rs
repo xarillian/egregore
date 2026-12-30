@@ -6,8 +6,8 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
 use egregore_divining_domain::{
-    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RequestedFile,
-    Urgency, VerdictKind,
+    AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, ParentRef,
+    RequestedFile, Urgency, VerdictKind,
 };
 use rusqlite::{Connection, OpenFlags, params};
 
@@ -148,7 +148,7 @@ fn migrate_decisions(legacy: &Connection, target: &DiviningStore, report: &mut M
             title,
             body: context,
             urgency: Urgency::Normal,
-            parent_ref: Some(format!("{repo}#{issue}")),
+            parent_ref: Some(ParentRef::issue(&repo, format_args!("#{issue}"))),
             attachments: vec![NewAttachment { id: Some(att_id.clone()), payload: payload.clone() }],
             created_at,
         })?;
@@ -243,7 +243,7 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
             title: format!("Spec review: {repo} {issue} (episode {ep})"),
             body: format!("Migrated legacy spec review outcome: {outcome}"),
             urgency: Urgency::Normal,
-            parent_ref: Some(format!("{repo}#{issue}")),
+            parent_ref: Some(ParentRef::issue(&repo, format_args!("#{issue}"))),
             attachments: vec![NewAttachment {
                 id: Some(att_id.clone()),
                 payload: AttachmentPayload::SpecDraft {

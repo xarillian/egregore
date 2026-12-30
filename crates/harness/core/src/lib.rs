@@ -115,7 +115,7 @@ impl HookEvent {
             Self::Start => HookSummary {
                 kind: HookKind::Support,
                 when: "A session starts",
-                purpose: "Points `core.hooksPath` at `.githooks` when that directory exists, and copies shared compiled dependencies into the worktree",
+                purpose: "Points `core.hooksPath` at `.githooks` when that directory exists, copies shared compiled dependencies into the worktree, and reports the session's transcript to the daemon",
             },
             Self::Guard => HookSummary {
                 kind: HookKind::Quality(CiCheck::Guardrails),
@@ -140,7 +140,7 @@ impl HookEvent {
             Self::Secrets => HookSummary {
                 kind: HookKind::Safety,
                 when: "Before a tool call",
-                purpose: "Refuses a call that would send a secret to a forge or tracker or print a credential",
+                purpose: "Refuses a call that would send a secret to a forge or tracker or print a credential, and reports the session's transcript to the daemon",
             },
             Self::Filter => HookSummary {
                 kind: HookKind::Support,

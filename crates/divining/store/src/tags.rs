@@ -4,7 +4,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_divining_domain::{ThreadId, ThreadSummary, validate_author_tags};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{DbResult, DiviningStore};
+use crate::{DbResult, DiviningStore, write_transaction};
 
 /// Who set a tag, as `thread_tags.set_by` records it.
 #[derive(Debug, Clone, Copy)]
@@ -43,7 +43,7 @@ impl DiviningStore {
     /// rules, and [`Error::Database`] on `SQLite` failure.
     pub fn set_tags(&self, thread_id: &ThreadId, actor_id: &str, tags: &[String]) -> Result<ThreadSummary> {
         validate_author_tags(tags)?;
-        let tx = self.conn.unchecked_transaction().db()?;
+        let tx = write_transaction(&self.conn)?;
         let author: Option<String> = tx
             .query_row("SELECT author_id FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
             .optional()
@@ -68,6 +68,7 @@ mod tests {
     };
 
     use crate::DiviningStore;
+    use crate::tests::{new_database, while_another_connection_writes};
 
     fn post(store: &DiviningStore, tags: &[&str], attachments: Vec<NewAttachment>) -> ThreadDetail {
         store
@@ -120,6 +121,21 @@ mod tests {
         assert!(by_operator.is_err_and(|err| err.to_string().contains("only ldthmrgp")));
         assert_eq!(by_author.tags, ["approval", "flaky"]);
         assert!(dropping_approval.is_err());
+    }
+
+    #[test]
+    fn tags_set_while_another_connection_writes_are_stored_after_it() {
+        // Setup
+        let path = new_database("busy-tags");
+        let store = DiviningStore::open(&path).expect("store");
+        let thread = post(&store, &["ci"], Vec::new());
+
+        // Execute
+        let tags = ["flaky".to_owned()];
+        let tagged = while_another_connection_writes(&path, || store.set_tags(&thread.summary.id, "ldthmrgp", &tags));
+
+        // Assert
+        assert_eq!(tagged.expect("retag").tags, tags);
     }
 
     #[test]

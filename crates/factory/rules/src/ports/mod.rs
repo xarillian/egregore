@@ -18,10 +18,10 @@ pub use classifier::*;
 pub use egregore_config::stage::{AgentStage, FinishedIssues, Stage};
 pub use egregore_contracts::git::{CommitMessage, GitInspector, RuleRunner};
 pub use egregore_contracts::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, Checkout, Cooldown, DaemonPollingState, GuardedFiles,
-    HarnessCommandBuilder, HarnessLauncher, HeldMessage, KeepAwake, LaunchOutcome, NamedTab, PaneManager, RefusalCause,
-    ScanFailure, SleepInhibitor, SpecReview, SpecRuling, SpecVerdict, StopProgress, StopRequest, SwarmRuntimeState,
-    TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WorkRef, WorktreeManager,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentReadings, Checkout, Cooldown, DaemonPollingState, GuardedFiles,
+    HarnessCommandBuilder, HarnessLauncher, HeldMessage, KeepAwake, LaunchOutcome, NamedTab, PaneManager, PressureSpan,
+    RefusalCause, ScanFailure, SleepInhibitor, SpecReview, SpecRuling, SpecVerdict, StopProgress, StopRequest,
+    SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo, UsageLimit, WorkRef, WorktreeManager,
 };
 pub use forge::*;
 pub use ids::*;

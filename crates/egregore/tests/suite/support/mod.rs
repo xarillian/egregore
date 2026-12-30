@@ -2,6 +2,7 @@
 //! and `systemctl` and `systemd-run`, so that no test touches its systemd user session. [`git`] is the real one, for the
 //! repositories that a test builds.
 
+pub(crate) mod betterleaks;
 pub(crate) mod factory;
 
 use std::env;

@@ -121,8 +121,8 @@ mod tests {
     use egregore_contracts::{SpecReview, SpecRuling, SpecVerdict};
     use egregore_divining_domain::{
         AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply,
-        NewSpec, NewThread, NewVerdict, RankWeights, ReactionKind, ReactionTarget, RequestedFile, ThreadDetail,
-        ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
+        NewSpec, NewThread, NewVerdict, ParentKind, ParentRef, RankWeights, ReactionKind, ReactionTarget,
+        RequestedFile, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
     };
     use egregore_test_support::TempDatabase;
     use rusqlite::Connection;
@@ -173,7 +173,7 @@ mod tests {
                 title: title.to_owned(),
                 body: "Context body".to_owned(),
                 urgency: Urgency::Blocking,
-                parent_ref: Some("acme/app#42".to_owned()),
+                parent_ref: Some(ParentRef::issue("acme/app", "#42")),
                 attachments: vec![NewAttachment {
                     id: None,
                     payload: AttachmentPayload::FileRequest {
@@ -208,6 +208,56 @@ mod tests {
         // Assert
         let thread = reopened.get_thread(&thread_id).expect("read").expect("thread");
         assert_eq!(thread.summary.author_role, AuthorRole::Operator);
+    }
+
+    #[test]
+    fn a_thread_keeps_what_its_reference_names_in_every_read() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let name = "acme/app#7".to_owned();
+        let kinds = [Some(ParentKind::Issue), Some(ParentKind::PullRequest), None];
+        let references = kinds.map(|kind| Some(ParentRef { name: name.clone(), kind })).into_iter().chain([None]);
+
+        for parent_ref in references {
+            // Execute
+            let request =
+                NewThread { title: "Zebra".to_owned(), parent_ref: parent_ref.clone(), ..aeon_thread(Vec::new()) };
+            let id = store.post_thread(&request).expect("post").summary.id;
+            let listed = store.list_threads(Some(&request.board_id), ThreadFilter::All).expect("list");
+            let found = store.search_threads("zebra", 10).expect("search");
+
+            // Assert
+            assert_eq!(store.get_thread(&id).expect("read").expect("thread").summary.parent_ref, parent_ref);
+            for threads in [listed, found] {
+                let read = threads.into_iter().find(|thread| thread.id == id).expect("the posted thread");
+                assert_eq!(read.parent_ref, parent_ref);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reference_from_before_kinds_keeps_its_text_and_has_no_kind_however_often_the_database_opens() {
+        // Setup
+        let path = new_database("parent-kind");
+        let store = DiviningStore::open(&path).expect("open");
+        let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        drop(store);
+        Connection::open(&path)
+            .expect("raw connection")
+            .execute_batch(
+                "ALTER TABLE threads DROP COLUMN parent_kind;
+                 DELETE FROM schema_migrations WHERE component = 'divining' AND version >= 11;",
+            )
+            .expect("make the older database");
+
+        for _ in 0..2 {
+            // Execute
+            let upgraded = DiviningStore::open(&path).expect("open again");
+
+            // Assert
+            let read = upgraded.get_thread(&thread).expect("read").expect("thread").summary.parent_ref;
+            assert_eq!(read, Some(ParentRef::of_unknown_kind("acme/app#42".to_owned())));
+        }
     }
 
     #[test]
@@ -676,7 +726,7 @@ mod tests {
                 title: "Spec draft #42".to_owned(),
                 body: v2.body.clone(),
                 urgency: Urgency::Blocking,
-                parent_ref: Some("acme/app#42".to_owned()),
+                parent_ref: Some(ParentRef::issue("acme/app", "#42")),
                 attachments: vec![NewAttachment {
                     id: None,
                     payload: AttachmentPayload::SpecDraft {
@@ -736,7 +786,7 @@ mod tests {
     }
 
     /// Returns what `write` returns when it starts while another connection holds the write lock of `path`.
-    fn while_another_connection_writes<T>(path: &std::path::Path, write: impl FnOnce() -> T) -> T {
+    pub(crate) fn while_another_connection_writes<T>(path: &std::path::Path, write: impl FnOnce() -> T) -> T {
         while_another_connection_runs(path, "", write)
     }
 

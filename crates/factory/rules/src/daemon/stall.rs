@@ -11,7 +11,7 @@ use crate::daemon::slots::Slots;
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, PULL_REQUEST_LABEL, REPO_LABEL, STAGE_LABEL, WorldView, is_busy_status,
 };
-use crate::ports::{AgentStage, HeadCi, IssueId, OpenPullRequest, RepoId, TerminalInfo};
+use crate::ports::{AgentStage, HeadCi, IssueId, OpenPullRequest, PressureSpan, RepoId, TerminalInfo};
 
 #[cfg(test)]
 mod tests;
@@ -62,8 +62,11 @@ pub struct Observation {
     pub state: String,
     pub status_message: Option<String>,
     pub foreground: Option<String>,
-    /// When the agent last changed its state, status message, or foreground command (Unix epoch seconds).
+    /// When the agent last changed its state, status message, or foreground command, or last got a transcript entry,
+    /// whichever is latest (Unix epoch seconds).
     pub quiet_since: u64,
+    /// When memory pressure held the agent back. The spans may overlap, or lie outside the quiet time.
+    pub pressure: Vec<PressureSpan>,
     pub observed_at: u64,
     /// The issue a spec or implementing agent works on and its stage, when the tracker lists it as open at a stage.
     pub issue: Option<(IssueId, Stage)>,
@@ -110,7 +113,7 @@ pub enum Stall {
     NoPullRequest,
     /// A CI repair agent rests while CI still fails on the head the daemon gave it.
     RedCi { pr_number: u64, head_sha: String },
-    /// A working agent keeps one status message and foreground command.
+    /// A working agent keeps one status message and foreground command, and its transcript gets no entry.
     SameStatus,
 }
 
@@ -154,9 +157,7 @@ fn intervene(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo) 
     let window_minutes = world.config.stall_minutes(&observation.agent.harness);
     match nudged_at(world, &observation, &stall) {
         None => Some(nudge(world, slots, terminal, StallNotice { observation, stall, window_minutes })),
-        Some(nudged_at)
-            if world.snapshot.now_epoch_secs >= nudged_at.saturating_add(window_minutes.saturating_mul(60)) =>
-        {
+        Some(nudged_at) if observation.actionable_secs_since(nudged_at) >= window_minutes.saturating_mul(60) => {
             Some(Intent::stop_agent(StallReport { observation, stall, nudged_at }))
         }
         Some(_) => None,
@@ -202,6 +203,7 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
         status_message: terminal.activity.status_message.clone(),
         foreground: terminal.activity.foreground.clone(),
         quiet_since: mark.since.max(terminal.activity.status_since_epoch_secs.unwrap_or(0)),
+        pressure: mark.pressure.clone(),
         observed_at: world.snapshot.now_epoch_secs,
         issue,
         branch,
@@ -302,10 +304,31 @@ impl LabelledAgent {
 }
 
 impl Observation {
-    /// Returns how long the agent has shown the same state, status message, and foreground command.
+    /// Returns how long the agent has been quiet, without the time in which memory pressure held it back.
     #[must_use]
-    pub const fn quiet_secs(&self) -> u64 {
-        self.observed_at.saturating_sub(self.quiet_since)
+    pub fn quiet_secs(&self) -> u64 {
+        self.actionable_secs_since(self.quiet_since)
+    }
+
+    /// Returns the time since `since` (Unix epoch seconds) in which the agent could act, because memory pressure did not
+    /// hold it back.
+    #[must_use]
+    pub fn actionable_secs_since(&self, since: u64) -> u64 {
+        self.observed_at.saturating_sub(since).saturating_sub(self.held_back_secs_since(since))
+    }
+
+    /// Returns how long memory pressure held the agent back since `since` (Unix epoch seconds). Time in several spans
+    /// counts once.
+    #[must_use]
+    pub fn held_back_secs_since(&self, since: u64) -> u64 {
+        let mut spans = self.pressure.clone();
+        spans.sort_by_key(|span| span.from);
+        let (held_back, _) = spans.iter().fold((0, since), |(held_back, counted_until), span| {
+            let from = span.from.max(counted_until);
+            let until = span.until.min(self.observed_at).max(from);
+            (held_back + (until - from), until)
+        });
+        held_back
     }
 
     /// Returns whether the agent rests at its harness's usage limit and the reset time it shows is still ahead.
