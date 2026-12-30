@@ -5,6 +5,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
+use std::thread;
 
 use egregore_test_support::git::TempRepo;
 use serde_json::{Value, json};
@@ -193,15 +194,40 @@ fn the_prompt_names_the_remote_without_its_user_information() -> TestResult {
 }
 
 #[test]
-fn a_harness_without_slots_does_not_get_the_project() -> TestResult {
+fn a_harness_without_slots_does_not_get_the_project_whatever_slots_a_role_has_on_it() -> TestResult {
+    for models in [&[][..], &["opus"]] {
+        // Setup
+        let config = config_with(models).replacen("daytime_slots = 1", "daytime_slots = 0", 1);
+        let machine = Machine::new(&config, &answers(PROPOSED))?;
+
+        // Execute
+        let output = machine.propose()?;
+
+        // Assert
+        let refused = !output.status.success() && text(&output).contains("No harness is set up");
+        assert!(refused, "{models:?}: {}", text(&output));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_run_waits_until_the_first_one_leaves_the_folder_of_the_agent() -> TestResult {
     // Setup
-    let config = config_with(&[]).replace("daytime_slots = 1", "daytime_slots = 0");
-    let machine = Machine::new(&config, &answers(PROPOSED))?;
+    let script =
+        format!("read -r prompt\nmkdir busy || touch overlapped\nsleep 0.5\nrmdir busy\n{}", answers(PROPOSED));
+    let machine = Machine::new(&config_with(&[]), &script)?;
 
     // Execute
-    let output = machine.propose()?;
+    let outputs = thread::scope(|scope| {
+        [(); 2]
+            .map(|()| scope.spawn(|| machine.propose().map_err(|err| err.to_string())))
+            .map(thread::ScopedJoinHandle::join)
+    });
 
     // Assert
-    assert!(!output.status.success() && text(&output).contains("No harness is set up"), "{}", text(&output));
+    for output in outputs {
+        proposals(&output.map_err(|_panic| "a run panicked")??)?;
+    }
+    assert!(!machine.workspace().join("overlapped").exists());
     Ok(())
 }

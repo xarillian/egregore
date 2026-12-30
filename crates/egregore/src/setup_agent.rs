@@ -1,5 +1,6 @@
 //! Runs the agent that reads a project and proposes answers to the questions of Setup on the Config page.
 
+use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::time::Duration;
@@ -32,7 +33,9 @@ use crate::wiring::now_epoch_secs;
 
 /// The folder that the agent keeps between turns. No archon can share it, because an archon's name holds no `.`.
 const SETUP_FOLDER: &str = "setup.agent";
-/// How long every harness together may take to answer.
+/// The file in egregore's state directory that a run locks while it uses [`SETUP_FOLDER`].
+const SETUP_LOCK: &str = "setup.agent.lock";
+/// How long every harness together may take to answer, with the wait for an earlier run.
 const PROPOSAL_LIMIT: Duration = Duration::from_secs(4 * 60);
 /// How long one model may stay silent before the next one gets the rest of [`PROPOSAL_LIMIT`].
 const SILENCE_LIMIT: Duration = Duration::from_secs(2 * 60);
@@ -127,9 +130,13 @@ pub(crate) fn no_harness() -> Error {
 /// Returns the reason of the last model that failed, and [`Error::Config`] when no harness is set up, when `root` holds
 /// the home directory, or when no model answers within [`PROPOSAL_LIMIT`].
 pub(crate) fn ask_setup_agent(config: &DaemonConfig, root: &Path, questions: &str) -> Result<String> {
-    // A harness without slots by day and by night is turned off.
-    let has_slots = |entry: &PoolEntry| entry.daytime_slots + entry.nighttime_slots > 0;
-    let pool: Vec<PoolEntry> = config.role_pool(&Role::Spec).into_iter().filter(has_slots).collect();
+    // A harness without slots by day and by night is turned off, whatever slots the role has on it.
+    let is_on = |entry: &PoolEntry| {
+        let harness = config.harness(&entry.harness);
+        entry.daytime_slots + entry.nighttime_slots > 0
+            && harness.is_some_and(|harness| harness.daytime_slots + harness.nighttime_slots > 0)
+    };
+    let pool: Vec<PoolEntry> = config.role_pool(&Role::Spec).into_iter().filter(is_on).collect();
     let host = SandboxHost::for_machine()?;
     if host.home.starts_with(root) {
         let reason = "The project holds your home directory, which no agent reads for Setup.";
@@ -138,13 +145,28 @@ pub(crate) fn ask_setup_agent(config: &DaemonConfig, root: &Path, questions: &st
     let prompt = prompt_for(root, questions)?;
     let turn = SetupTurn { config, host: limited(&host, config)?, root, prompt };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let answer = runtime.block_on(async { timeout(PROPOSAL_LIMIT, turn.first_answer(&pool)).await });
-    // Leave a wait for a Strata server behind, which the end of the runtime would otherwise wait for.
+    let answer = runtime.block_on(async {
+        timeout(PROPOSAL_LIMIT, async {
+            let _folder = lock_folder(&turn.host.state_dir).await?;
+            turn.first_answer(&pool).await
+        })
+        .await
+    });
+    // Leave a wait for an earlier run or a Strata server behind, which the end of the runtime would otherwise wait for.
     runtime.shutdown_background();
     answer.unwrap_or_else(|_elapsed| {
         let minutes = PROPOSAL_LIMIT.as_secs() / 60;
         Err(Error::Config(format!("No agent answered within {minutes} minutes.")))
     })
+}
+
+/// Waits until no other run uses the agent's folder, and keeps the others out until the file is dropped. The Config page
+/// can start a run while an earlier one goes on, because closing the page does not end it.
+async fn lock_folder(state_dir: &Path) -> Result<File> {
+    fs::create_dir_all(state_dir)?;
+    let lock = File::create(state_dir.join(SETUP_LOCK))?;
+    let locked = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock));
+    Ok(locked.await.map_err(|err| Error::Config(format!("the wait for an earlier run of Setup failed: {err}")))??)
 }
 
 /// Returns `host` with the limits that all agents share, as the daemon sets them.
