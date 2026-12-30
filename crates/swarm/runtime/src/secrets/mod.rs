@@ -311,9 +311,10 @@ impl From<Error> for WhyUnread {
 /// Resolves `wanted` from `file`, skipping secrets the file does not name.
 fn resolve_from_file(file: &SecretsFile, wanted: &[Secret], tools: &SecretTools) -> Result<SecretValues> {
     let Sorted { mut values, one_password, bitwarden } = Sorted::of(file, wanted);
-    let one_password = onepassword::read_all(&tools.op, &one_password)?;
-    let bitwarden = bitwarden::read_all(&tools.bw, tools.session.as_deref(), &bitwarden)?;
-    for (secret, value) in one_password.into_iter().chain(bitwarden) {
+    for (secret, value) in onepassword::read_all(&tools.op, &one_password)? {
+        values.insert(secret, value?);
+    }
+    for (secret, value) in bitwarden::read_all(&tools.bw, tools.session.as_deref(), &bitwarden)? {
         values.insert(secret, value?);
     }
     Ok(values)
@@ -449,7 +450,11 @@ fn output_within(command: &mut Command, program: &Path, purpose: &str, typed: &s
 /// Runs `command`, which starts `program`, returning its standard output without the final newline. `purpose` names what
 /// the run is for in any error.
 fn run_for_output(command: &mut Command, program: &Path, purpose: &str) -> Result<String> {
-    let output = output_within(command, program, purpose, "")?;
+    printed(&output_within(command, program, purpose, "")?, program, purpose)
+}
+
+/// Returns what `program` printed without the final newline, or what it said on standard error when it failed.
+fn printed(output: &Output, program: &Path, purpose: &str) -> Result<String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(Error::Config(format!("{purpose} failed: `{}` said: {}", program.display(), stderr.trim())));
