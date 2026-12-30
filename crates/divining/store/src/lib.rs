@@ -736,7 +736,7 @@ mod tests {
     }
 
     /// Returns what `write` returns when it starts while another connection holds the write lock of `path`.
-    fn while_another_connection_writes<T>(path: &std::path::Path, write: impl FnOnce() -> T) -> T {
+    pub(crate) fn while_another_connection_writes<T>(path: &std::path::Path, write: impl FnOnce() -> T) -> T {
         while_another_connection_runs(path, "", write)
     }
 
