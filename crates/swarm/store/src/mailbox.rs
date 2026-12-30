@@ -4,7 +4,8 @@ use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{ActionStatus, ItemClosure, MailboxItem, MailboxPriority, MailboxStatus, PeerRole};
 use rusqlite::{OptionalExtension as _, Row, params};
 
-use crate::{SwarmStore, db_err, to_i64, to_u32, to_u64, write_transaction};
+use crate::policy::insert_action;
+use crate::{SwarmStore, db_err, next_prefixed_id, to_i64, to_u32, to_u64, write_transaction};
 
 /// Input payload for inserting a new durable mailbox item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,21 +59,16 @@ impl SwarmStore {
                 "mailbox item `agent_name`, `source`, and `dedupe_key` must not be empty".to_owned(),
             ));
         }
+        // Look before taking the write lock, because every tick offers the replies on the board again.
+        if let Some(item_id) = self.id_of_duplicate(item)? {
+            return Ok(EnqueueResult::Deduplicated { item_id });
+        }
         let tx = write_transaction(&self.conn)?;
-        let existing: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT id FROM archon_mailbox WHERE agent_name = ?1 AND source = ?2 AND dedupe_key = ?3",
-                params![item.agent_name, item.source, item.dedupe_key],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|err| db_err(&err))?;
-        if let Some(item_id) = existing {
+        if let Some(item_id) = self.id_of_duplicate(item)? {
             return Ok(EnqueueResult::Deduplicated { item_id });
         }
 
-        let item_id = self.next_prefixed_id("archon_mailbox", "mbx")?;
+        let item_id = next_prefixed_id(&tx, "archon_mailbox", "mbx")?;
         let arrived = to_i64(item.arrived_at, "arrived_at")?;
         let eligible = to_i64(item.next_eligible_at, "next_eligible_at")?;
         let payload = if item.payload_json.trim().is_empty() { "{}" } else { item.payload_json.as_str() };
@@ -102,6 +98,17 @@ impl SwarmStore {
             .map_err(|err| db_err(&err))?;
         tx.commit().map_err(|err| db_err(&err))?;
         Ok(EnqueueResult::Queued { item_id })
+    }
+
+    fn id_of_duplicate(&self, item: &NewMailboxItem) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT id FROM archon_mailbox WHERE agent_name = ?1 AND source = ?2 AND dedupe_key = ?3",
+                params![item.agent_name, item.source, item.dedupe_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| db_err(&err))
     }
 
     /// Reads one mailbox item by its ID.
@@ -296,15 +303,18 @@ impl SwarmStore {
                 params![item_id, closure.as_str(), reason, closed_i64],
             )
             .map_err(|err| db_err(&err))?;
-        self.insert_action(&crate::NewActionEntry {
-            agent_name,
-            batch_id: item.batch_id.as_deref(),
-            action_kind: &format!("mailbox_{}", closure.as_str()),
-            target_ref: item_id,
-            status: ActionStatus::Recorded,
-            detail_json: "{}",
-            created_at: closed_at,
-        })?;
+        insert_action(
+            &tx,
+            &crate::NewActionEntry {
+                agent_name,
+                batch_id: item.batch_id.as_deref(),
+                action_kind: &format!("mailbox_{}", closure.as_str()),
+                target_ref: item_id,
+                status: ActionStatus::Recorded,
+                detail_json: "{}",
+                created_at: closed_at,
+            },
+        )?;
         tx.commit().map_err(|err| db_err(&err))?;
         self.get_mailbox_item(item_id)?
             .ok_or_else(|| Error::Database(format!("mailbox item `{item_id}` disappeared after close")))

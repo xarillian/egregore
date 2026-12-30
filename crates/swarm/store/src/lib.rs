@@ -60,19 +60,20 @@ impl SwarmStore {
         schema::init_schema(&conn)?;
         Ok(Self { conn })
     }
+}
 
-    pub(crate) fn next_prefixed_id(&self, table: &str, prefix: &str) -> Result<String> {
-        let sql = match table {
-            "archon_mailbox" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_mailbox",
-            "archon_wake_batches" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_wake_batches",
-            "archon_briefings" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_briefings",
-            "archon_action_ledger" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_action_ledger",
-            "archon_alarms" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_alarms",
-            other => return Err(Error::Database(format!("unsupported ID table `{other}`"))),
-        };
-        let next: i64 = self.conn.query_row(sql, [], |r| r.get(0)).map_err(|err| db_err(&err))?;
-        Ok(format!("{prefix}-{next}"))
-    }
+/// Returns the next ID of `table`. Takes the transaction that writes the row, so that no other connection takes the ID.
+pub(crate) fn next_prefixed_id(tx: &Transaction<'_>, table: &str, prefix: &str) -> Result<String> {
+    let sql = match table {
+        "archon_mailbox" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_mailbox",
+        "archon_wake_batches" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_wake_batches",
+        "archon_briefings" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_briefings",
+        "archon_action_ledger" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_action_ledger",
+        "archon_alarms" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_alarms",
+        other => return Err(Error::Database(format!("unsupported ID table `{other}`"))),
+    };
+    let next: i64 = tx.query_row(sql, [], |r| r.get(0)).map_err(|err| db_err(&err))?;
+    Ok(format!("{prefix}-{next}"))
 }
 
 pub(crate) fn db_err(err: &rusqlite::Error) -> Error {
@@ -163,6 +164,24 @@ mod tests {
 
         // Assert
         assert_eq!(written.map(|result| result.map_err(|err| err.to_string())), [Ok(()), Ok(())]);
+    }
+
+    #[test]
+    fn an_item_that_is_already_queued_waits_for_no_other_writer() {
+        // Setup
+        let path = TempDatabase::new("held-writer").expect("database");
+        let [store, other] = [(); 2].map(|()| SwarmStore::open(&path).expect("open"));
+        let item = sample_mailbox_item("msg-1", MailboxPriority::Waking, 1_000);
+        let queued = store.enqueue_item(&item).expect("enqueue");
+        let writing = super::write_transaction(&other.conn).expect("lock");
+
+        // Execute
+        let again = store.enqueue_item(&item);
+        drop(writing);
+
+        // Assert
+        let EnqueueResult::Queued { item_id } = queued else { panic!("the item is new") };
+        assert_eq!(again.expect("a read"), EnqueueResult::Deduplicated { item_id });
     }
 
     #[test]
