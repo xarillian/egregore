@@ -198,9 +198,7 @@ fn named_mentions<'a>(world: &WorldView<'a>) -> impl Iterator<Item = (&'a Mentio
 pub fn issues_to_look_up(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<IssueId> {
     let unread = named_mentions(world).filter_map(|(mention, name)| match resolve(world, mention, name)? {
         (MentionedWork::Issue(repo, issue), Reception::Unread) if repo == project.repo => {
-            let has_taker =
-                || candidates(world.snapshot, mention, name).iter().any(|(of, work)| taker(world, of, work).is_some());
-            (!has_notice(world, mention, name) || has_taker()).then_some(issue)
+            (!has_notice(world, mention, name) || has_taker(world, mention, name)).then_some(issue)
         }
         _ => None,
     });
@@ -210,17 +208,18 @@ pub fn issues_to_look_up(world: &WorldView<'_>, project: &ProjectWorld) -> BTree
 /// Returns the notices for the mentions that no agent took, leaving out those already posted.
 #[must_use]
 pub fn mention_notices(world: &WorldView<'_>) -> Vec<MentionNotice> {
-    let unheard = unanswered_mentions(world).filter_map(|(mention, work, reception)| match reception {
-        Reception::Unheard(unheard) => Some(MentionNotice {
+    let unanswered = named_mentions(world).filter(|(mention, name)| !has_notice(world, mention, name));
+    let notices = unanswered.filter_map(|(mention, name)| match resolve(world, mention, name)? {
+        (work, Reception::Unheard(unheard)) => Some(MentionNotice {
             work,
             thread: mention.letter.subject.clone(),
             letter: mention.letter.id.clone(),
             message: mention.message.clone(),
             unheard,
         }),
-        Reception::Agent(_) | Reception::Archon(_) | Reception::Unread => None,
+        (_, Reception::Agent(_) | Reception::Archon(_) | Reception::Unread) => None,
     });
-    unheard.collect()
+    notices.collect()
 }
 
 /// Returns the work of each live agent that a mention reaches, in the order of the terminals.
@@ -233,15 +232,6 @@ pub fn mentionable_work(world: &WorldView<'_>) -> Vec<MentionedWork> {
         }
     }
     reached
-}
-
-/// Returns each unheard mention that names work and has no notice, with what becomes of it.
-fn unanswered_mentions<'a>(world: &WorldView<'a>) -> impl Iterator<Item = (&'a Mention, MentionedWork, Reception<'a>)> {
-    let unanswered = named_mentions(world).filter(|(mention, name)| !has_notice(world, mention, name));
-    unanswered.filter_map(|(mention, name)| {
-        let (work, reception) = resolve(world, mention, name)?;
-        Some((mention, work, reception))
-    })
 }
 
 /// Returns whether the thread already has the notice that no agent took `name` in `mention`.
@@ -279,6 +269,11 @@ fn resolve<'a>(world: &WorldView<'a>, mention: &Mention, name: &str) -> Option<(
         }
     };
     Some((work, reception))
+}
+
+/// Returns whether an agent or an archon in any project does the work `name` names.
+fn has_taker(world: &WorldView<'_>, mention: &Mention, name: &str) -> bool {
+    candidates(world.snapshot, mention, name).iter().any(|(project, work)| taker(world, project, work).is_some())
 }
 
 /// Returns the agent, or else the archon, that does `work` in `project`.

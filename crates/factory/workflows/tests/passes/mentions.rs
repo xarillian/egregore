@@ -10,7 +10,7 @@ use egregore_factory_workflows::daemon::{PassContext, ReadPolicy, run_pass};
 use egregore_factory_workflows::work_registry::WorkRegistry;
 
 use crate::archon_pull_requests::{HERALD, with_pull_request};
-use crate::world::{Factory, TestResult};
+use crate::world::{Factory, Project, TestResult};
 
 const AEON: &str = "[aeon]\nwatch_minutes = 60000\n";
 const SPECCED: &str = "[spec]\nenabled = true\n";
@@ -60,11 +60,17 @@ fn best_effort<'a>() -> PassContext<'a> {
 /// Opens a factory with an implementing agent at rest on #42, and returns the agent's name.
 fn resting() -> TestResult<(Factory, String)> {
     let factory = Factory::new("", "")?;
-    factory.app.file(42, "Load the manifest");
-    factory.pass(1_000)?;
+    let agent = start_on_42(&factory, &factory.app, 1_000)?;
+    Ok((factory, agent))
+}
+
+/// Files #42 in `project`, runs a pass at `now`, and returns the name of the agent it launched, which rests.
+fn start_on_42(factory: &Factory, project: &Project, now: u64) -> TestResult<String> {
+    project.file(42, "Load the manifest");
+    factory.pass(now)?;
     let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
     factory.herdr.turn(&agent, "idle");
-    Ok((factory, agent))
+    Ok(agent)
 }
 
 #[test]
@@ -287,16 +293,8 @@ fn an_issue_the_tracker_lists_neither_as_open_nor_as_closed_is_looked_up_once_an
 /// Opens a factory with an implementing agent at rest on #42 of `acme/other`, and returns the agent's name.
 fn resting_in_other() -> TestResult<(Factory, String)> {
     let factory = Factory::new("", "")?;
-    let agent = start_in_other(&factory, 1_000)?;
+    let agent = start_on_42(&factory, factory.other(), 1_000)?;
     Ok((factory, agent))
-}
-
-fn start_in_other(factory: &Factory, now: u64) -> TestResult<String> {
-    factory.other().file(42, "Load the manifest");
-    factory.pass(now)?;
-    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
-    factory.herdr.turn(&agent, "idle");
-    Ok(agent)
 }
 
 #[test]
@@ -364,7 +362,7 @@ fn an_agent_elsewhere_that_starts_after_the_notice_hears_a_mention_the_threads_p
     let before = notices(&factory)?;
 
     // Execute
-    let agent = start_in_other(&factory, 1_060)?;
+    let agent = start_on_42(&factory, factory.other(), 1_060)?;
     factory.pass(1_120)?;
     factory.pass(1_180)?;
 
