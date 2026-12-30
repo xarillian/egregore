@@ -1,7 +1,6 @@
 //! The `WorkViewer` capability: the work the daemon last read, with the spec, questions, and history of each issue.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use capnp::capability::Rc;
@@ -128,20 +127,20 @@ impl WorkSources {
         self.read_state(move |state| state.merged_pull_requests(limit)).await
     }
 
-    /// Returns the aeon, then the agents that run, then the archons in config order.
+    /// Returns the aeon when the machine config has one, then the agents that run, then the archons in config order.
     async fn mention_names(&self) -> Result<Vec<MentionName>> {
-        let aeon = MentionName {
+        let (config, home) = (self.config.current(), self.home.clone());
+        let aeon = config.aeon.as_ref().map(|_| MentionName {
             name: AEON_TERMINAL_NAME.to_owned(),
             kind: MentionKind::Aeon,
             about: "Watches every agent".to_owned(),
             project: None,
-        };
-        let (config, home) = (self.config.current(), self.home.clone());
+        });
         let archons = tokio::task::spawn_blocking(move || {
             config.archons.iter().map(|archon| archon_name(archon, &home)).collect::<Vec<_>>()
         });
         let archons = archons.await.map_err(|err| Error::Config(err.to_string()))?;
-        Ok([vec![aeon], self.registry.mentionable_agents(), archons].concat())
+        Ok([Vec::from_iter(aeon), self.registry.mentionable_agents(), archons].concat())
     }
 
     /// Runs `read` on the database, on a thread that may block.
@@ -156,12 +155,8 @@ impl WorkSources {
 }
 
 fn archon_name(archon: &ArchonConfig, home: &Path) -> MentionName {
-    let prompt = archon.prompt_file.as_ref().map(|path| fs::read_to_string(expand_tilde_path(path, home)));
-    let about = match &prompt {
-        Some(Ok(prompt)) => first_sentence_line(prompt).unwrap_or("No prompt yet"),
-        Some(Err(err)) if err.kind() != io::ErrorKind::NotFound => "The prompt file cannot be read",
-        Some(Err(_)) | None => "No prompt yet",
-    };
+    let prompt = archon.prompt_file.as_ref().and_then(|path| fs::read_to_string(expand_tilde_path(path, home)).ok());
+    let about = prompt.as_deref().and_then(first_sentence_line).unwrap_or("No prompt yet");
     MentionName { name: archon.name.clone(), kind: MentionKind::Archon, about: about.to_owned(), project: None }
 }
 
@@ -388,7 +383,7 @@ mod tests {
         let archon = |name: &str, prompt: &str| {
             format!("[archons.{name}]\nlifecycle = \"on_demand\"\nprompt_file = \"~/{prompt}\"\n")
         };
-        let config = [archon("oracle", "oracle.md"), archon("scribe", "gone.md")].concat();
+        let config = ["[aeon]\n".to_owned(), archon("oracle", "oracle.md"), archon("scribe", "gone.md")].concat();
         let config = DaemonConfig::parse(&config).expect("machine config");
 
         // Execute
