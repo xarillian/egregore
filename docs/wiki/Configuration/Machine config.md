@@ -69,6 +69,7 @@ An archon can have a file of its own, `~/.config/egregore/archons/<name>.toml`, 
 |---|---|---|---|
 | `aeon` | table |  | Turns the aeon on and sets its effort and watch interval. |
 | `aeon.effort` | string | `""` | Reasoning effort the aeon runs at. An `aeon` role pool entry takes no effort of its own. |
+| `aeon.instructions` | string | `""` | Text that egregore adds to the end of the prompt that starts the aeon. A running aeon reads a change at its next start. |
 | `aeon.watch_minutes` | integer | `15` | Minutes between the daemon's watch prompts to the aeon. |
 | `agents` | table of tables |  | Paths and servers on this machine that each role receives in every project, under the manifest's tables. |
 | `agents.<name>.antigravity` | table |  | Settings and hooks only Antigravity reads. |

@@ -12,6 +12,11 @@
           "description": "Reasoning effort the aeon runs at. An `aeon` role pool entry takes no effort of its own.",
           "type": "string"
         },
+        "instructions": {
+          "default": "",
+          "description": "Text that egregore adds to the end of the prompt that starts the aeon. A running aeon reads a change at its next\nstart.",
+          "type": "string"
+        },
         "watch_minutes": {
           "default": 15,
           "description": "Minutes between the daemon's watch prompts to the aeon.",
