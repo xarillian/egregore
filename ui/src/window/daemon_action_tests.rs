@@ -22,7 +22,8 @@ const ACTION_PROBE: &str = r#"
       async ask() {
         const acted = [];
         for (const [name, ...args] of props().calls) {
-          const call = egregore[name](...args);
+          // A bad argument throws at once, and this makes a rejection of it.
+          const call = (async () => egregore[name](...args))();
           acted.push(await call.then((value) => ({ value }), (error) => ({ error: error.message })));
           setShared("acted", [...acted]);
         }
@@ -860,14 +861,15 @@ fn mod_queries_metrics(cx: &mut gpui::TestAppContext) {
     daemon.answers().metrics = [Ok(answer), Err("no such table: token".to_owned())].into();
 
     // Execute
-    let calls = json!([["queryMetrics", "SELECT 1", { "since": "2026-12-22", "project": "acme/app" }], ["queryMetrics", "SELECT 2"]]);
+    let calls = json!([["queryMetrics", "SELECT 1", { "since": "2026-12-22", "project": "acme/app" }], ["queryMetrics", "SELECT 2"], ["queryMetrics", "SELECT 3", { "since": 20_261_222 }]]);
     let (_view, cx) = open_action_probe(cx, calls);
-    let acted = acted(cx, 2);
+    let acted = acted(cx, 3);
 
     // Assert
     let answer = json!({ "columns": ["day", "issue", "output", "mean"], "rows": [["2026-12-22", null, 42, 1.5]], "cut_short": true });
     assert_eq!(acted[0], json!({ "value": answer }));
     assert!(acted[1]["error"].as_str().unwrap().ends_with("no such table: token"), "{acted:?}");
+    assert!(acted[2]["error"].as_str().unwrap().contains("`since` must be a string"), "{acted:?}");
     assert_eq!(
         metrics_queries(&daemon),
         [
