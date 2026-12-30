@@ -66,6 +66,13 @@ fn acme_app() -> Result<RepoId> {
     RepoId::parse("acme/app")
 }
 
+/// Returns whether `tracker` lists `key` at the status that it names as under-specified.
+fn lists_as_under_specified(tracker: &dyn IssueTracker, key: &str) -> Result<bool> {
+    let related = tracker.list_blocking_relations(FinishedIssues::Blocking)?;
+    let status = tracker.under_specified_status();
+    Ok(issue(&related, key).is_some_and(|listed| listed.status.eq_ignore_ascii_case(status)))
+}
+
 // GitHub
 
 /// Returns issue `number` of `repository` as GitHub sends it, with the ids of the issues that block it.
@@ -226,6 +233,27 @@ fn github_asks_for_closed_issues_only_when_the_graph_lists_every_finished_issue(
 
 const GITLAB_LISTING: &str = "/projects/acme%2Fapp/issues?";
 
+#[test]
+fn github_lists_an_issue_in_backlog_at_its_under_specified_status() {
+    // Setup
+    let server = MockServer::start(|_: &RecordedRequest| {
+        let nodes = [
+            github_issue("acme/app", 1, ("OPEN", Some("Backlog")), &[]),
+            github_issue("acme/app", 2, ("OPEN", Some("Todo")), &[]),
+        ];
+        let issues = json!({ "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": nodes });
+        (200, json!({ "data": { "repository": { "issues": issues } } }).to_string())
+    })
+    .expect("github mock");
+    let tracker = github(&server).expect("adapter");
+
+    // Execute
+    let listed = ["#1", "#2"].map(|key| lists_as_under_specified(&tracker, key).expect("relations"));
+
+    // Assert
+    assert_eq!(listed, [true, false]);
+}
+
 /// Returns a link from an issue to issue `iid` of `project`.
 fn gitlab_link(project: &str, iid: u64, state: &str, link_type: &str) -> Value {
     let reference = format!("{project}#{iid}");
@@ -325,6 +353,28 @@ fn gitlab_asks_for_closed_issues_only_when_the_graph_lists_every_finished_issue(
             "/projects/acme%2Fapp/issues?state=all&per_page=100&page=1"
         ]
     );
+}
+
+#[test]
+fn gitlab_lists_an_issue_with_the_under_specified_label_at_its_under_specified_status() {
+    // Setup
+    let server = MockServer::start(|request: &RecordedRequest| {
+        if !request.path.starts_with(GITLAB_LISTING) {
+            return (200, "[]".to_owned());
+        }
+        let listed = [(1, json!(["egregore:under-specified"])), (2, json!([]))].map(|(iid, labels)| {
+            json!({ "iid": iid, "title": "Issue", "state": "opened", "labels": labels, "web_url": "https://gitlab.com" })
+        });
+        (200, json!(listed).to_string())
+    })
+    .expect("gitlab mock");
+    let tracker = gitlab(&server).expect("adapter");
+
+    // Execute
+    let listed = ["#1", "#2"].map(|key| lists_as_under_specified(&tracker, key).expect("relations"));
+
+    // Assert
+    assert_eq!(listed, [true, false]);
 }
 
 // Linear
@@ -436,6 +486,20 @@ fn linear_asks_for_finished_issues_only_when_the_graph_lists_every_finished_issu
             json!({ "team": { "key": { "eq": "ENG" } } })
         ]
     );
+}
+
+#[test]
+fn linear_lists_an_issue_in_the_configured_state_at_its_under_specified_status() {
+    // Setup: ENG-2 is in `Todo`, and ENG-1 is in `In Progress`.
+    let server = MockServer::start(linear_reply).expect("linear mock");
+    let manifest = format!("{ENG_TEAM}not_ready_state = \"Todo\"\n");
+    let tracker = linear(&manifest, &server).expect("adapter");
+
+    // Execute
+    let listed = ["ENG-2", "ENG-1"].map(|key| lists_as_under_specified(&tracker, key).expect("relations"));
+
+    // Assert
+    assert_eq!(listed, [true, false]);
 }
 
 // Publishing

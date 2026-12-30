@@ -98,6 +98,16 @@ On GitLab and Linear, a move to `Ready` stands only when the maintainer made it.
 
 `list_open_pull_requests` says whether each pull request comes from a fork: `isCrossRepository` on GitHub, and different source and target projects or repositories on GitLab and Forgejo. A pull request whose head repository the forge does not name counts as one from a fork.
 
+`pull_request_size` gives the lines a pull request adds and removes, for the Inbox:
+
+| Forge | Request |
+|---|---|
+| GitHub | `GET /repos/{owner}/{repo}/pulls/{number}`: `additions` and `deletions` |
+| Forgejo | `GET /repos/{owner}/{repo}/pulls/{number}/files`: the sum of `additions` and `deletions` of each file |
+| GitLab | `GET /projects/{id}/merge_requests/{iid}/diffs`, whose lines the adapter counts. GitLab leaves the lines of a collapsed or too large file out, and then the size is unknown |
+
+`under_specified_status` names the status that the [[graph|dependency graph]] gives an issue that triage sent back. `triage_feedback` reads the newest comment that sent an issue back, with who sent it. The daemon calls it on GitLab and Linear, where issue triage can run in CI and the machine then has no verdict. On GitHub and Forgejo it returns nothing.
+
 GitHub has no ready-move guard, because it has no `Ready` stage. Any issue in Todo can be triaged and picked up, whoever moved it there.
 
 ## See also

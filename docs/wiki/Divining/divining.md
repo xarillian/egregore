@@ -31,6 +31,7 @@ tags: [egregore/divining]
 | `thread_events` | Monotonic log of `thread_posted`, `reply_posted`, and `attachment_resolved` events for cursor replay |
 | `attachment_verdicts` | Resolved verdicts (`approve`, `refuse`, `revise`, `choice`, `ack`) with a unique monotonic `seq` |
 | `held_answers` | Replies, answers, reactions, and reminders from the window that the operator can still undo, each `waiting`, `applied`, or `not_applied`. See [[#Held answers]] |
+| `work_reactions` | The operator's pins and dismissals of pull requests and issues in the Inbox. See [[#Reactions to work]] |
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history, with why each was learned and when the last learning pass ran |
 | `reactions` | `upvote`, `downvote`, `pin`, `bookmark`, and `dismiss` on either a thread or a message, with foreign-key checks |
 | `reminders` | The reminder on each thread that has one: `due_at`, or null when it ends on a change. See [[#Reminders]] |
@@ -118,6 +119,16 @@ A change of rank ends no reminder.
 `FeedViewer.hold` sets a reminder at once, and `undo` takes it back during the undo time. The end time is in `reminders`, so a restart keeps it. Nothing runs when it comes: each read of the ranked feed compares it with the clock. The feed still lists a thread with a reminder and says when it ends. The window lists it under **Reminders**, the terminal interface leaves it out, and `egregore divine list --ranked` marks it.
 
 Version 9 of the `divining` schema replaced the `snooze` reaction, which only lowered a thread's rank. A snooze on an open thread became a reminder that waits for a change. A thread with activity after its snooze returned to the feed. `attention_log` keeps the kind `thread_snoozed`, which reads as `reminder_set`.
+
+## Reactions to work
+
+The Inbox also lists pull requests and issues that wait for the operator and are no threads (see [[Work state#What waits for the operator]]). `work_reactions` holds the operator's `pin` and `dismiss` on them, by the id of the item.
+
+- `FeedViewer.reactToWork` adds one at once, and `undoWorkReaction` takes it back within the undo time.
+- `removeWorkReaction` takes a reaction off at any time.
+- A dismissal applies to one revision: the head of the pull request, or the time of the triage verdict on the issue. The item returns when the revision changes.
+- A pin applies to every revision.
+- The rows stay after the item leaves. No agent sees them, and the ranking does not learn from them.
 
 ## Ranked feed
 

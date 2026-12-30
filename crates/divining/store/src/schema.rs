@@ -201,6 +201,16 @@ CREATE TABLE IF NOT EXISTS held_answers (
 CREATE UNIQUE INDEX IF NOT EXISTS one_waiting_answer_per_attachment
     ON held_answers(attachment_id) WHERE state = 'waiting';
 
+CREATE TABLE IF NOT EXISTS work_reactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    work TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('pin', 'dismiss')),
+    undo_until_ms INTEGER NOT NULL,
+    undo_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_work_reactions_work ON work_reactions(work);
+
 CREATE VIEW IF NOT EXISTS open_approvals AS
 SELECT t.id AS thread_id, t.created_at AS at, t.author_id AS agent, t.title AS title, a.payload_json AS files
 FROM attachments a
@@ -415,9 +425,10 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     drop_attention_checkpoints(conn)?;
     move_spec_verdicts(conn)?;
     drop_weight_proposals(conn)?;
-    // Version 8 added `held_answers`, which `SCHEMA_SQL` creates.
+    // `SCHEMA_SQL` creates the tables that these versions added: `held_answers` in 8 and `work_reactions` in 12.
     conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 8, 0)",
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at)
+         VALUES ('divining', 8, 0), ('divining', 12, 0)",
         [],
     )
     .db()?;

@@ -216,6 +216,105 @@ pub struct MergedPullRequest {
     pub merged_at: u64,
 }
 
+/// What holds a pull request for the operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestHold {
+    ReviewTriage,
+    /// Egregore updated the branch after the operator approved it.
+    AwaitsReapproval,
+}
+
+/// How many lines a pull request adds and removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinesChanged {
+    pub added: u64,
+    pub removed: u64,
+}
+
+/// What a pull request or an issue asks of the operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorAsk {
+    HeldPullRequest {
+        hold: PullRequestHold,
+        /// `None` when the forge did not say.
+        size: Option<LinesChanged>,
+    },
+    /// Issue triage sent the issue back, and no agent has started it.
+    UnderSpecifiedIssue,
+}
+
+/// A pull request or an issue that waits for the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkForOperator {
+    /// Its kind, project, and key, such as `issue:acme/app#12`. Callers treat it as opaque.
+    pub id: String,
+    /// The project's `owner/repo`.
+    pub project: String,
+    /// Such as `#12` or `OPS-7`.
+    pub key: String,
+    pub title: String,
+    pub url: Option<String>,
+    pub ask: OperatorAsk,
+    /// What triage said about it.
+    pub reasons: Vec<String>,
+    /// Changes when the item is news again: the head commit of a pull request, or the time of the verdict on an issue.
+    pub revision: String,
+    pub reactions: WorkReactions,
+}
+
+/// How the operator reacts to an item of [`WorkForOperator`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkReactionKind {
+    /// Stands until the operator removes it.
+    Pin,
+    /// Stands while the item keeps its revision.
+    Dismiss,
+}
+
+impl WorkReactionKind {
+    /// Returns the word the board's store and the window use.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pin => "pin",
+            Self::Dismiss => "dismiss",
+        }
+    }
+
+    /// Returns the kind that `raw` names.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        [Self::Pin, Self::Dismiss].into_iter().find(|kind| kind.as_str() == raw)
+    }
+}
+
+/// Whether the operator dismissed an item at its present revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dismissal {
+    #[default]
+    None,
+    Standing,
+}
+
+/// The operator's reactions to an item of [`WorkForOperator`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorkReactions {
+    pub pinned: bool,
+    pub dismissal: Dismissal,
+    /// The newest reaction whose undo time has not ended.
+    pub undo: Option<WorkReactionUndo>,
+}
+
+/// A reaction that the operator can still undo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkReactionUndo {
+    pub id: u64,
+    pub kind: WorkReactionKind,
+    /// When the undo time ends, in milliseconds since the epoch.
+    pub undo_until_ms: u64,
+    pub undo_ms: u64,
+}
+
 /// Who hears a mention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MentionKind {
@@ -249,7 +348,7 @@ pub struct MentionName {
 
 #[cfg(test)]
 mod tests {
-    use super::{MentionKind, Step, WaitsOn};
+    use super::{MentionKind, Step, WaitsOn, WorkReactionKind};
 
     #[test]
     fn each_kind_of_name_has_the_word_that_a_mod_reads() {
@@ -261,6 +360,20 @@ mod tests {
 
         // Assert
         assert_eq!(words, ["aeon", "agent", "archon"]);
+    }
+
+    #[test]
+    fn the_word_the_board_stores_for_a_reaction_to_work_parses_back_to_it() {
+        // Setup
+        let kinds = [WorkReactionKind::Pin, WorkReactionKind::Dismiss];
+
+        // Execute
+        let read = kinds.map(|kind| (kind.as_str(), WorkReactionKind::parse(kind.as_str())));
+        let unknown = WorkReactionKind::parse("snooze");
+
+        // Assert
+        assert_eq!(read, [("pin", Some(WorkReactionKind::Pin)), ("dismiss", Some(WorkReactionKind::Dismiss))]);
+        assert_eq!(unknown, None);
     }
 
     #[test]

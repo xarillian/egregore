@@ -3,10 +3,11 @@
 use crate::error::Result;
 use crate::factory_capnp as fc;
 use crate::spec_review::{SpecRuling, SpecVerdict};
-use crate::wire::{list_len, read_optional, read_text, write_list};
+use crate::wire::{list_len, read_optional, read_text, read_texts, write_list, write_texts};
 use crate::work::{
-    MentionKind, MentionName, MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition,
-    WorkIssue, WorkItem, WorkPullRequest, WorkQuestion, WorkSpec, WorkStepChange,
+    Dismissal, LinesChanged, MentionKind, MentionName, MergedPullRequest, OperatorAsk, PullRequestHold, Step, WaitsOn,
+    WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkForOperator, WorkIssue, WorkItem, WorkPullRequest,
+    WorkQuestion, WorkReactionKind, WorkReactionUndo, WorkReactions, WorkSpec, WorkStepChange,
 };
 
 /// Writes `issue` into `builder`.
@@ -359,6 +360,124 @@ pub fn read_mention_name(reader: fc::mention_name::Reader<'_>) -> Result<Mention
     })
 }
 
+/// Writes `work` into `builder`.
+pub fn write_work_for_operator(mut builder: fc::work_for_operator::Builder<'_>, work: &WorkForOperator) {
+    builder.set_id(&work.id);
+    builder.set_project(&work.project);
+    builder.set_key(&work.key);
+    builder.set_title(&work.title);
+    if let Some(url) = &work.url {
+        builder.set_has_url(true);
+        builder.set_url(url);
+    }
+    match work.ask {
+        OperatorAsk::HeldPullRequest { hold, size } => {
+            let mut held = builder.reborrow().init_ask().init_held_pull_request();
+            held.set_hold(hold_to_wire(hold));
+            if let Some(size) = size {
+                held.set_has_size(true);
+                let mut written = held.init_size();
+                written.set_added(size.added);
+                written.set_removed(size.removed);
+            }
+        }
+        OperatorAsk::UnderSpecifiedIssue => builder.reborrow().init_ask().set_under_specified_issue(()),
+    }
+    write_texts(builder.reborrow().init_reasons(list_len(work.reasons.len())), &work.reasons);
+    builder.set_revision(&work.revision);
+    builder.set_pinned(work.reactions.pinned);
+    builder.set_dismissed(work.reactions.dismissal == Dismissal::Standing);
+    if let Some(undo) = work.reactions.undo {
+        builder.set_has_undo(true);
+        let mut written = builder.init_undo();
+        written.set_id(undo.id);
+        written.set_kind(work_reaction_to_wire(undo.kind));
+        written.set_undo_until_ms(undo.undo_until_ms);
+        written.set_undo_ms(undo.undo_ms);
+    }
+}
+
+const fn hold_to_wire(hold: PullRequestHold) -> fc::PullRequestHold {
+    match hold {
+        PullRequestHold::ReviewTriage => fc::PullRequestHold::ReviewTriage,
+        PullRequestHold::AwaitsReapproval => fc::PullRequestHold::AwaitsReapproval,
+    }
+}
+
+const fn hold_from_wire(hold: fc::PullRequestHold) -> PullRequestHold {
+    match hold {
+        fc::PullRequestHold::ReviewTriage => PullRequestHold::ReviewTriage,
+        fc::PullRequestHold::AwaitsReapproval => PullRequestHold::AwaitsReapproval,
+    }
+}
+
+/// Returns the wire form of `kind`.
+#[must_use]
+pub const fn work_reaction_to_wire(kind: WorkReactionKind) -> fc::WorkReactionKind {
+    match kind {
+        WorkReactionKind::Pin => fc::WorkReactionKind::Pin,
+        WorkReactionKind::Dismiss => fc::WorkReactionKind::Dismiss,
+    }
+}
+
+/// Returns the reaction that `kind` stands for.
+#[must_use]
+pub const fn work_reaction_from_wire(kind: fc::WorkReactionKind) -> WorkReactionKind {
+    match kind {
+        fc::WorkReactionKind::Pin => WorkReactionKind::Pin,
+        fc::WorkReactionKind::Dismiss => WorkReactionKind::Dismiss,
+    }
+}
+
+/// Reads a [`WorkForOperator`] from `reader`.
+///
+/// # Errors
+///
+/// Returns [`Error::Ipc`](crate::Error::Ipc) if a field is unreadable or holds a value outside the schema.
+pub fn read_work_for_operator(reader: fc::work_for_operator::Reader<'_>) -> Result<WorkForOperator> {
+    Ok(WorkForOperator {
+        id: read_text(reader.get_id())?,
+        project: read_text(reader.get_project())?,
+        key: read_text(reader.get_key())?,
+        title: read_text(reader.get_title())?,
+        url: read_optional(reader.get_has_url().then(|| reader.get_url()))?,
+        ask: read_ask(reader.get_ask())?,
+        reasons: read_texts(reader.get_reasons()?)?,
+        revision: read_text(reader.get_revision())?,
+        reactions: WorkReactions {
+            pinned: reader.get_pinned(),
+            dismissal: if reader.get_dismissed() { Dismissal::Standing } else { Dismissal::None },
+            undo: reader.get_has_undo().then(|| read_undo(reader.get_undo()?)).transpose()?,
+        },
+    })
+}
+
+fn read_ask(reader: fc::work_for_operator::ask::Reader<'_>) -> Result<OperatorAsk> {
+    match reader.which().map_err(capnp::Error::from)? {
+        fc::work_for_operator::ask::HeldPullRequest(held) => {
+            let held = held?;
+            let read_size = || -> Result<LinesChanged> {
+                let size = held.get_size()?;
+                Ok(LinesChanged { added: size.get_added(), removed: size.get_removed() })
+            };
+            Ok(OperatorAsk::HeldPullRequest {
+                hold: hold_from_wire(held.get_hold()?),
+                size: held.get_has_size().then(read_size).transpose()?,
+            })
+        }
+        fc::work_for_operator::ask::UnderSpecifiedIssue(()) => Ok(OperatorAsk::UnderSpecifiedIssue),
+    }
+}
+
+fn read_undo(reader: fc::work_reaction_undo::Reader<'_>) -> Result<WorkReactionUndo> {
+    Ok(WorkReactionUndo {
+        id: reader.get_id(),
+        kind: work_reaction_from_wire(reader.get_kind()?),
+        undo_until_ms: reader.get_undo_until_ms(),
+        undo_ms: reader.get_undo_ms(),
+    })
+}
+
 #[cfg(test)]
 mod properties {
     use proptest::prelude::*;
@@ -502,6 +621,45 @@ mod properties {
         })
     }
 
+    fn ask() -> impl Strategy<Value = OperatorAsk> {
+        let hold = prop::sample::select(vec![PullRequestHold::ReviewTriage, PullRequestHold::AwaitsReapproval]);
+        let size = any::<(u64, u64)>().prop_map(|(added, removed)| LinesChanged { added, removed });
+        let held = (hold, prop::option::of(size)).prop_map(|(hold, size)| OperatorAsk::HeldPullRequest { hold, size });
+        prop_oneof![held, Just(OperatorAsk::UnderSpecifiedIssue)]
+    }
+
+    fn reactions() -> impl Strategy<Value = WorkReactions> {
+        let kind = prop::sample::select(vec![WorkReactionKind::Pin, WorkReactionKind::Dismiss]);
+        let undo = (kind, any::<(u64, u64, u64)>()).prop_map(|(kind, (id, undo_until_ms, undo_ms))| WorkReactionUndo {
+            id,
+            kind,
+            undo_until_ms,
+            undo_ms,
+        });
+        let dismissal = prop::sample::select(vec![Dismissal::None, Dismissal::Standing]);
+        (any::<bool>(), dismissal, prop::option::of(undo)).prop_map(|(pinned, dismissal, undo)| WorkReactions {
+            pinned,
+            dismissal,
+            undo,
+        })
+    }
+
+    fn work_for_operator() -> impl Strategy<Value = WorkForOperator> {
+        (any::<[String; 5]>(), optional(), ask(), prop::collection::vec(text(), 0..3), reactions()).prop_map(
+            |([id, project, key, title, revision], url, ask, reasons, reactions)| WorkForOperator {
+                id,
+                project,
+                key,
+                title,
+                url,
+                ask,
+                reasons,
+                revision,
+                reactions,
+            },
+        )
+    }
+
     proptest! {
         #[test]
         fn a_mention_name_survives_the_wire(sent in mention_name()) {
@@ -511,6 +669,19 @@ mod properties {
             // Execute
             write_mention_name(message.init_root(), &sent);
             let received = read_mention_name(message.get_root_as_reader().expect("root")).expect("mention name");
+
+            // Assert
+            prop_assert_eq!(received, sent);
+        }
+
+        #[test]
+        fn work_for_the_operator_survives_the_wire(sent in work_for_operator()) {
+            // Setup
+            let mut message = capnp::message::Builder::new_default();
+
+            // Execute
+            write_work_for_operator(message.init_root(), &sent);
+            let received = read_work_for_operator(message.get_root_as_reader().expect("root")).expect("work");
 
             // Assert
             prop_assert_eq!(received, sent);

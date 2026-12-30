@@ -18,6 +18,7 @@ mod specs;
 mod tags;
 mod threads;
 mod weights;
+mod work_reactions;
 
 use std::fmt;
 use std::fs;
