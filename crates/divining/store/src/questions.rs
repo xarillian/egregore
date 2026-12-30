@@ -265,7 +265,7 @@ mod tests {
             title: "Which pull requests count as external?".to_owned(),
             body: String::new(),
             urgency: Urgency::Normal,
-            parent_ref: Some(ParentRef::of_unknown_kind(question.id.clone())),
+            parent_ref: Some(ParentRef { name: question.id.clone(), kind: None }),
             attachments: vec![NewAttachment {
                 id: None,
                 payload: AttachmentPayload::Poll {

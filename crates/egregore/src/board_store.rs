@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use egregore_contracts::ids::{MessageId, ThreadId};
+use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_divining_domain::{
     Answer, AttachmentPayload, AttachmentVerdict, AuthorRole, Message, NewAttachment, NewReply, NewThread, NewVerdict,
     ParentRef, Question, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadStatus, ThreadSummary,
@@ -836,7 +836,7 @@ mod tests {
             })
             .expect("ask");
         let raised = NewThread {
-            parent_ref: Some(ParentRef::of_unknown_kind(asked.id.clone())),
+            parent_ref: Some(ParentRef { name: asked.id.clone(), kind: None }),
             ..thread("aeon", AuthorRole::Aeon, note)
         };
         let question = specs.with_store(|store| store.post_thread(&raised)).expect("question").summary.id;

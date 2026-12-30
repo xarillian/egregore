@@ -96,11 +96,6 @@ impl ParentRef {
         Self { name: format!("{repo}#{number}"), kind: Some(ParentKind::PullRequest) }
     }
 
-    #[must_use]
-    pub const fn of_unknown_kind(name: String) -> Self {
-        Self { name, kind: None }
-    }
-
     /// Returns the name that the kind persists as, or `None` when the kind is unknown.
     #[must_use]
     pub fn kind_name(&self) -> Option<&'static str> {
