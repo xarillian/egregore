@@ -219,7 +219,7 @@ impl Slots {
         branch: &str,
     ) -> HandOverState {
         if let ImplementingAgent::Stalled(stalled) = world.fingerprinted_agent(fingerprint)
-            && let Some(hold) = self.stall_hold(world, stalled)
+            && let Some(hold) = self.follow_up_hold(world, stalled)
         {
             return HandOverState::Held(hold);
         }
@@ -282,7 +282,7 @@ impl Slots {
     }
 
     /// Returns why the follow-up of `stalled` waits for a slot or its checkout, taking nothing.
-    pub(crate) fn stall_hold<'a>(&self, world: &WorldView<'a>, stalled: &'a StalledRun) -> Option<Condition> {
+    pub(crate) fn follow_up_hold<'a>(&self, world: &WorldView<'a>, stalled: &'a StalledRun) -> Option<Condition> {
         match follow_up(world, stalled)? {
             StallFollowUp::Resume(..) => self.session_entry(world, stalled).err(),
             StallFollowUp::Replace(work, _) => {

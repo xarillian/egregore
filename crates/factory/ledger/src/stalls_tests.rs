@@ -139,7 +139,7 @@ fn replacements_count_in_a_row_until_a_resume_or_an_answered_question_breaks_the
 }
 
 #[test]
-fn upgrading_a_version_7_ledger_adds_the_stalls_and_keeps_its_runs() {
+fn upgrading_a_version_8_ledger_adds_the_stalls_and_keeps_its_runs() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     drop(ledger.record_run_start(&agent("t1", None), T0).expect("start"));
@@ -152,7 +152,7 @@ fn upgrading_a_version_7_ledger_adds_the_stalls_and_keeps_its_runs() {
              ALTER TABLE runs DROP COLUMN transcript;
              DELETE FROM schema_migrations WHERE component = 'ledger' AND version = 9;",
         )
-        .expect("version 7");
+        .expect("version 8");
 
     // Execute
     init_schema(&ledger.conn).expect("upgrade");
