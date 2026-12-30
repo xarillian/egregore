@@ -268,8 +268,8 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
-    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and one that fails or waits for
-    /// the operator leaves the queue and frees the slot planned for it.
+    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and any other
+    /// leaves the queue and frees the slot planned for it.
     pub(super) fn triage_issue(
         &self,
         repo: &RepoId,
@@ -299,6 +299,10 @@ impl Executor<'_> {
             }
             IssueTriageOutcome::Asked { thread, .. } => {
                 overlay.ask_about_issue(repo, issue_id, thread.clone());
+                Applied::LeftQueue
+            }
+            IssueTriageOutcome::OutsideTriageStage(_) => {
+                overlay.leave_triage_stage(repo, issue_id);
                 Applied::LeftQueue
             }
         };

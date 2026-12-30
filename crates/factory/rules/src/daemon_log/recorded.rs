@@ -317,6 +317,10 @@ impl DaemonEvent<'_> {
                     let why = (!reasons.is_empty()).then(|| reasons.join("; "));
                     change(repo, issue_id.to_string(), "issue triage", format!("asked the operator in {thread}"), why)
                 }
+                IssueTriageOutcome::OutsideTriageStage(description) => {
+                    let why = Some(description.clone());
+                    change(repo, issue_id.to_string(), "issue triage", "not judged".to_owned(), why)
+                }
             },
             Self::ReviewJudged { repo, pr_number, verdict } => {
                 let outcome = if verdict.passed() {

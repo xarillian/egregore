@@ -470,6 +470,20 @@ fn an_offered_issue_with_an_open_question_waits_on_the_operator_and_takes_no_slo
 }
 
 #[test]
+fn a_listed_issue_that_left_the_triage_stage_in_this_pass_has_no_state_and_is_not_launched() {
+    // Setup
+    let mut scene = Scene::queued();
+    scene.overlay.leave_triage_stage(&repo(), &IssueId::GitHub(5));
+
+    // Execute
+    let (state, launches) = (scene.state_at(NOW), scene.launches());
+
+    // Assert
+    assert_eq!(state, None);
+    assert!(!launches);
+}
+
+#[test]
 fn an_issue_marked_ready_by_someone_else_waits_on_the_operator() {
     let ready = QueuedIssue { stage_actor: Some("mallory".to_owned()), ..issue(5, Stage::Ready) };
     let scene = Scene::of(project(vec![ready]));

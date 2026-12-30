@@ -63,7 +63,7 @@ The adapter reads `message` records. The hook payload comes from Egregore's own 
 
 | Item | Value |
 |---|---|
-| Hook payload | `conversationId`, `transcriptPath` (a leading `~` is expanded), and `cwd` or the first of `workspacePaths` |
+| Hook payload | `conversationId`, `transcriptPath` (a leading `~` is expanded, and links are resolved), and `cwd` or the first of `workspacePaths` |
 | Reply to `context` | JSON with `injectSteps`, carrying a system message |
 | Reply to `ingest` | `{}`, or `{"decision":"allow"}` for a `Stop` event |
 | Environment detection | None |
