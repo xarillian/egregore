@@ -58,8 +58,6 @@ impl Reader {
 
 #[cfg(test)]
 pub(crate) mod rounds;
-#[cfg(test)]
-use rounds::rest;
 
 const READ_EVERY: Duration = Duration::from_secs(2);
 /// How long past the end of an undo time the daemon has applied what it held.
@@ -327,10 +325,12 @@ fn reaction_ends(work: &[WorkForOperator]) -> impl Iterator<Item = u64> {
     work.iter().filter_map(|work| work.reactions.undo.map(|undo| undo.undo_until_ms))
 }
 
-/// Waits between two rounds of the reader of `_service`.
-#[cfg(not(test))]
+/// Waits between two rounds of the reader of `_service`. A test can end the wait.
 async fn rest(_service: &'static str, wait: Duration) {
-    tokio::time::sleep(wait).await;
+    let time_up = tokio::time::sleep(wait);
+    #[cfg(test)]
+    let time_up = rounds::or_sooner(_service, time_up);
+    time_up.await;
 }
 
 /// Returns [`READ_EVERY`], or less when an undo time ends sooner. `undo_ends` are milliseconds since the epoch.
