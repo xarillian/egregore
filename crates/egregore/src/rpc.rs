@@ -66,6 +66,15 @@ pub(crate) fn call_if_live_within<C: FromClientHook, T>(
     })
 }
 
+/// How long a command waits for a desk, when the daemon calls git and the tracker before it answers.
+pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(120);
+
+/// Returns the refusal of `flag` in a command that goes through an agent's socket, because the daemon `chooses` what the
+/// flag would set.
+pub(crate) fn refused_flag(flag: &str, chooses: &str) -> Error {
+    Error::Validation(format!("{flag} does not work with {BOARD_SOCKET_ENV} set, because the daemon chooses {chooses}"))
+}
+
 /// Asks a desk of the daemon at `socket` through `ask`. When the daemon takes the call but gives no answer within `limit`,
 /// or its connection drops, the error ends with `unanswered`, because the daemon may have done the work by then.
 ///

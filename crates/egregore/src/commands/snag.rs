@@ -6,12 +6,11 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 
-use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{SnagInput, SnagKind};
 
-use crate::rpc::agent_socket;
-use crate::snag_desk::{SnagReport, ask_desk_to_report};
+use crate::rpc::{agent_socket, refused_flag};
+use crate::snag_desk::{ReportedSnag, SnagReport, ask_desk_to_report};
 use crate::snag_filing::{SnagFiling, SnagProject};
 use crate::wiring::{load_daemon_config, manifest_defaults, readable_machine_config};
 
@@ -53,20 +52,15 @@ impl SnagArgs {
 
     /// Refuses each flag whose value the daemon chooses for an agent.
     fn refuse_the_daemons_choices(&self) -> Result<()> {
-        let refuse = |flag: &str, why: &str| {
-            Err(Error::Validation(format!(
-                "{flag} does not work with {BOARD_SOCKET_ENV} set, because the daemon {why}"
-            )))
-        };
-        let project = "chooses the project. Name another one with --project";
+        let project = "the project. Name another one with --project";
         if self.ledger.is_some() {
-            return refuse("--ledger", "chooses the database");
+            return Err(refused_flag("--ledger", "the database"));
         }
         if self.repo_path.is_some() {
-            return refuse("--repo-path", project);
+            return Err(refused_flag("--repo-path", project));
         }
         if self.repo.is_some() {
-            return refuse("--repo", project);
+            return Err(refused_flag("--repo", project));
         }
         Ok(())
     }
@@ -98,27 +92,19 @@ pub(crate) fn handle_snag(args: SnagArgs) -> Result<ExitCode> {
 /// Records and files the snag from this process, with this machine's own config.
 fn report_directly(mut args: SnagArgs) -> Result<()> {
     let db_path = args.ledger.take();
-    let (project, filing) = match &args.project {
-        Some(name) => {
-            let machine = load_daemon_config(None)?;
-            let project = SnagProject::named(machine.known_project(name)?)?;
-            let filing =
-                unless_unwanted(&args, || project.filing(&machine.defaults, Some(&machine), db_path.as_deref()))?;
-            (project, filing)
-        }
-        None => {
-            let project = SnagProject::at(args.repo_path.as_deref().unwrap_or_else(|| Path::new(".")));
-            let filing = unless_unwanted(&args, || local_filing(&project, db_path.as_deref()))?;
-            (project, filing)
-        }
+    let machine = args.project.is_some().then(|| load_daemon_config(None)).transpose()?;
+    let project = match (&args.project, &machine) {
+        (Some(name), Some(machine)) => SnagProject::named(machine.known_project(name)?)?,
+        _ => SnagProject::at(args.repo_path.as_deref().unwrap_or_else(|| Path::new("."))),
+    };
+    let filing = match &machine {
+        _ if args.no_issue => SnagFiling::NotRequested,
+        Some(machine) => project.filing(&machine.defaults, Some(machine), db_path.as_deref())?,
+        None => local_filing(&project, db_path.as_deref())?,
     };
     let repo = args.repo.take().unwrap_or_else(|| project.name().to_owned());
-    filing.report(db_path.as_deref(), &args.into_input(repo), &mut io::stdout().lock())
-}
-
-/// Returns what `filing` finds, unless `--no-issue` asks for no issue.
-fn unless_unwanted(args: &SnagArgs, filing: impl FnOnce() -> Result<SnagFiling>) -> Result<SnagFiling> {
-    if args.no_issue { Ok(SnagFiling::NotRequested) } else { filing() }
+    filing.report(db_path.as_deref(), &args.into_input(repo), &mut io::stdout().lock())?;
+    Ok(())
 }
 
 /// Returns where a snag about `project` goes by the config that this process can read.
@@ -132,36 +118,32 @@ fn report_through_desk(socket: &Path, args: SnagArgs) -> Result<()> {
     let here = SnagProject::at(Path::new("."));
     let report = SnagReport {
         kind: args.kind.into(),
-        summary: args.summary.clone(),
-        model: args.model.clone(),
-        hypothesis: args.hypothesis.clone(),
-        project: args.project.clone(),
+        summary: args.summary,
+        model: args.model,
+        hypothesis: args.hypothesis,
+        project: args.project,
         here: here.name().to_owned(),
         file_issue: !args.no_issue,
     };
     match ask_desk_to_report(socket, &report)? {
-        Some(told) => Ok(write!(io::stdout(), "{told}")?),
-        None => report_from_an_unlisted_project(socket, args, &here, report),
+        Some(reported) => Ok(write!(io::stdout(), "{}", reported.told)?),
+        None => report_from_an_unlisted_project(socket, &here, report),
     }
 }
 
 /// Reports a snag of the aeon or an archon from `here`, a project that the machine config does not list. The daemon does
 /// not read its manifest, so this process files the issue. A snag without an issue still goes to the daemon's ledger.
-fn report_from_an_unlisted_project(
-    socket: &Path,
-    args: SnagArgs,
-    here: &SnagProject,
-    report: SnagReport,
-) -> Result<()> {
+fn report_from_an_unlisted_project(socket: &Path, here: &SnagProject, report: SnagReport) -> Result<()> {
     let filing = local_filing(here, None)?;
     let mut out = io::stdout().lock();
     if filing.files_an_issue() {
-        return filing.report(None, &args.into_input(here.name().to_owned()), &mut out);
+        filing.report(None, &report.into_input(here.name().to_owned(), None), &mut out)?;
+        return Ok(());
     }
-    let told = ask_desk_to_report(socket, &SnagReport { file_issue: false, ..report })?
+    let ReportedSnag { told, has_issue } = ask_desk_to_report(socket, &SnagReport { file_issue: false, ..report })?
         .ok_or_else(|| Error::Config("the daemon did not record the snag".to_owned()))?;
     write!(out, "{told}")?;
-    if let Some(note) = filing.unfiled_note() {
+    if !has_issue && let Some(note) = filing.unfiled_note() {
         writeln!(out, "{note}")?;
     }
     Ok(())

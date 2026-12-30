@@ -1,7 +1,7 @@
 //! The `divining` socket each servitor posts through. A socket is bound to one agent's attenuated capabilities: a
 //! `BoardPoster` pinned to its name, a `ThreadSubscription`, the `UsageDesk` that takes the limits its harness shows,
-//! the `SnagDesk` that records its snags, and, for a servitor, the `IssueDesk` that runs its issue commands. The launcher mints one before `hc run`, and the
-//! daemon retires it once the agent's terminal is gone.
+//! the `SnagDesk` that records its snags, and, for a servitor, the `IssueDesk` that runs its issue commands. The
+//! launcher mints one before `hc run`, and the daemon retires it once the agent's terminal is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ use crate::board_follow::list_terminals;
 use crate::interface::FaceLog;
 use crate::issue_desk::IssueDesks;
 use crate::live_machine::Live;
-use crate::snag_desk::{Reporter, SnagDesks};
+use crate::snag_desk::SnagDesks;
 use crate::usage_desk::usage_desk_client;
 
 /// How often the daemon matches agent sockets to live agent terminals.
@@ -210,15 +210,15 @@ fn mint(
     let path = socket_path(agent_id)?;
     if !served.contains_key(agent_id) {
         let cfg = services.config.current();
-        let reporter = snag_reporter(agent_id, &cfg);
+        let identity = board_identity(agent_id, &cfg);
         // The aeon and configured persistent agents were not launched for a single issue, so they get no `IssueDesk`.
-        let issue = matches!(reporter, Reporter::Servitor(_)).then(|| services.desks.desk_for(agent_id));
+        let issue = identity.is_servitor().then(|| services.desks.desk_for(agent_id));
         let desks = AgentDesks {
             issue,
             usage: Some(usage_desk_client(services.state.clone())),
-            snag: Some(services.snags.desk_for(reporter)),
+            snag: Some(services.snags.desk_for(identity.clone())),
         };
-        let server = spawn_agent_uds_server(&path, services.store.clone(), board_identity(agent_id, &cfg), desks)?;
+        let server = spawn_agent_uds_server(&path, services.store.clone(), identity, desks)?;
         served.insert(agent_id.to_owned(), Served { server, minted_at: Instant::now() });
     }
     Ok(path)
@@ -274,17 +274,6 @@ pub(crate) fn live_agents(terminals: &[TerminalInfo]) -> BTreeMap<String, String
 /// Returns whether `name` is declared under `[archons.<name>]`.
 fn is_configured_persistent(name: &str, config: &DaemonConfig) -> bool {
     config.archons.iter().any(|agent| agent.name == name)
-}
-
-/// Returns who the snags from the socket for terminal or persistent agent `name` come from.
-fn snag_reporter(name: &str, config: &DaemonConfig) -> Reporter {
-    if is_aeon_name(name) {
-        Reporter::Archon(AEON_TERMINAL_NAME.to_owned())
-    } else if is_configured_persistent(name, config) {
-        Reporter::Archon(name.to_owned())
-    } else {
-        Reporter::Servitor(name.to_owned())
-    }
 }
 
 /// Returns who the socket for terminal or persistent agent `name` speaks for.

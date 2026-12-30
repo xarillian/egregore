@@ -177,12 +177,15 @@ fn an_archons_snag_from_an_unlisted_project_that_files_none_reaches_the_daemons_
     manifest.write_all(b"[snags]\ntarget = \"ledger\"\n")?;
 
     // Execute
-    let output = report_as_herald(&factory, "site")?;
+    let unfiled = text(&report_as_herald(&factory, "site")?);
+    let first = recorded(&factory)?;
+    SqliteLedger::open(&factory.db())?.link_snag_issue(&snags(&factory)?[0].fingerprint, 17)?;
+    let already_filed = text(&report_as_herald(&factory, "site")?);
 
     // Assert
-    let said = text(&output);
-    assert!(output.status.success() && said.contains("snags.target = \"ledger\""), "{said}");
-    assert_eq!(recorded(&factory)?, [by("acme/site", "herald", None)]);
+    assert_eq!(first, [by("acme/site", "herald", None)]);
+    assert!(unfiled.contains("snags.target = \"ledger\""), "{unfiled}");
+    assert!(already_filed.contains("occurrences: 2") && !already_filed.contains("No issue"), "{already_filed}");
     Ok(())
 }
 

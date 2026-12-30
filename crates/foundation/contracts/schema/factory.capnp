@@ -232,9 +232,9 @@ struct SnagReport {
 }
 
 # Records and files the snags of one agent. `recorded` is false when no project was named and the machine config does not
-# list `here`. Nothing has changed then.
+# list `here`. Nothing has changed then. `hasIssue` is true when the snag has an issue, whichever report filed it.
 interface SnagDesk {
-  report @0 (report :SnagReport) -> (recorded :Bool, told :Text);
+  report @0 (report :SnagReport) -> (recorded :Bool, told :Text, hasIssue :Bool);
 }
 
 interface FactoryService {

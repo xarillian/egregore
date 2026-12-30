@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use capnp::capability::Rc;
-use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{MODEL_LABEL, TerminalInfo, WORKTREE_LABEL, divining_capnp as dc, factory_capnp::issue_desk};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
@@ -23,10 +22,8 @@ use egregore_swarm_server::TerminalLister;
 use crate::board_follow::{list_terminals, terminal_of};
 use crate::issue_command::{IssueCheckout, IssueCommand, IssueRequest};
 use crate::live_machine::Live;
-use crate::rpc::{ask_desk, call_if_live_within};
+use crate::rpc::{ANSWER_WITHIN, ask_desk, call_if_live_within, refused_flag};
 
-/// How long a command waits for the daemon, which calls git and the tracker before it answers.
-const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 /// How long the `stop` hook waits to hear whether its servitor was asked to stop.
 const STOP_ASKED_WITHIN: Duration = Duration::from_secs(5);
 
@@ -254,9 +251,7 @@ pub(crate) fn ask_daemon(
     request: &IssueRequest,
 ) -> Result<String> {
     if ledger.is_some() {
-        return Err(Error::Validation(format!(
-            "--ledger does not work with {BOARD_SOCKET_ENV} set, because the daemon chooses the database"
-        )));
+        return Err(refused_flag("--ledger", "the database"));
     }
     let repo = RepoId::from_remote_url(&origin_url(repo_path)?)?;
     let asked = AskedIssue { repo: repo.to_string(), issue: issue.to_owned() };
