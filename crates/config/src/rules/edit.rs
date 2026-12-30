@@ -268,9 +268,19 @@ struct OldItem {
 
 impl OldItem {
     fn has_comment_below_its_first_line(&self) -> bool {
-        let Some((first, rest)) = self.lines.split_first() else { return false };
-        let is_block_text = first.trim_start().strip_prefix('-').is_some_and(opens_block_text);
-        !is_block_text && has_comment(rest)
+        !self.is_block_text() && self.lines.get(1..).is_some_and(has_comment)
+    }
+
+    /// Returns whether `line`, which follows the item's lines, belongs to its block text. Such a line can start with a `#`.
+    fn has_block_text_line(&self, line: &str) -> bool {
+        let first_of_text = self.lines.iter().skip(1).find(|line| !line.trim().is_empty());
+        let dash = self.lines.first().map_or(0, |line| indentation(line));
+        let least = first_of_text.map_or(dash + 1, |line| indentation(line));
+        self.is_block_text() && !line.trim().is_empty() && indentation(line) >= least
+    }
+
+    fn is_block_text(&self) -> bool {
+        self.lines.first().and_then(|line| line.trim_start().strip_prefix('-')).is_some_and(opens_block_text)
     }
 }
 
@@ -279,7 +289,8 @@ fn old_list(lines: &[String]) -> Option<OldList> {
     let mut items: Vec<OldItem> = Vec::new();
     let mut above = Vec::new();
     for line in lines {
-        if is_blank_or_comment(line) {
+        let is_text = items.last().is_some_and(|item| item.has_block_text_line(line));
+        if is_blank_or_comment(line) && !is_text {
             above.push(line.clone());
         } else if indentation(line) == indent && line.trim_start().starts_with('-') {
             let comment = split_comment(line).1.to_owned();
