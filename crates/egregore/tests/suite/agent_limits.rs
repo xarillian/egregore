@@ -2,7 +2,7 @@
 //! user session.
 
 use crate::isolated;
-use crate::support::{user_session_stand_ins, write_stand_in};
+use crate::support::{stderr, stdout, user_session_stand_ins, write_stand_in};
 use egregore_swarm_runtime::agent_slice::{AGENTS_SLICE, runs_inside};
 
 use std::fs;
@@ -67,7 +67,7 @@ impl Machine {
         let ledger = self.0.join("ledger.db").display().to_string();
         let ran = self.egregore(&["daemon", "run", "--once", "--ledger", &ledger])?;
         if !ran.status.success() {
-            return Err(io::Error::other(String::from_utf8_lossy(&ran.stderr).into_owned()));
+            return Err(io::Error::other(stderr(&ran)));
         }
         fs::read_to_string(self.0.join("bin/hc_runs"))
     }
@@ -89,10 +89,6 @@ impl Drop for Machine {
     }
 }
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 /// Returns what follows `before` in `run`, up to the next space, or nothing when `run` lacks it.
 fn word_after<'a>(run: &'a str, before: &str) -> &'a str {
     run.split_once(before).and_then(|(_, rest)| rest.split_whitespace().next()).unwrap_or_default()
@@ -111,7 +107,7 @@ fn the_daemon_starts_the_aeon_in_a_scope_of_the_agents_slice_when_the_user_sessi
 
     // Execute
     let run = machine.launch_aeon()?;
-    let diagnosed = text(&machine.egregore(&["diagnose"])?.stdout);
+    let diagnosed = stdout(&machine.egregore(&["diagnose"])?);
 
     // Assert
     let scope =
@@ -149,7 +145,7 @@ fn without_a_user_session_agents_start_without_limits_and_the_daemon_and_diagnos
     let reason = format!("agents run without CPU and memory limits, because `{}` failed", machine.bin("systemd-run"));
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(logged[0].contains(&reason) && logged[0].contains(NO_BUS), "{logged:?}");
-    let diagnosed = text(&diagnose.stdout);
+    let diagnosed = stdout(&diagnose);
     let failed = diagnosed.lines().find(|line| line.contains("agent-limits")).unwrap_or_default();
     // Diagnose does not fail from inside the slice, where these tests run when an agent runs them.
     if runs_inside(AGENTS_SLICE) {

@@ -68,7 +68,7 @@ For the [[CI repair#When the delay starts|CI repair delay]], `finished_workflow_
 
 ## GitHub's hourly GraphQL allowance
 
-GitHub gives an App installation or user a number of GraphQL points each hour, and the daemon and every agent on that identity share them. While they are used up, a pass reads nothing. GitHub counts a query by the sizes it asks for (`first: 50`), not by what comes back, and a list inside a list multiplies. The adapter therefore asks for small pages and follows the cursor to the end.
+GitHub gives an App installation or user a number of GraphQL points each hour, and the daemon and every agent on that identity share them. While they are used up, a pass reads nothing. GitHub counts a query by the sizes it asks for (`first: 50`), not by what comes back, and a list inside a list multiplies. The adapter therefore asks for small pages of issues and pull requests, and follows their cursor to the end. It reads a list inside one of them, such as the comments of an issue, only up to the size that the query asks for.
 
 To see what a query costs without paying for it, add `rateLimit(dryRun: true) { cost }` to it and send it with `gh api graphql`.
 

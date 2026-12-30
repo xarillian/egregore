@@ -131,7 +131,7 @@ The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that wait
 
 An issue number that `work()` lists opens [[#The page of one issue]]. Any other number opens the forge.
 
-A mod of the operator with a `page` of its own can take the page's place, and `mod.clone` copies the shipped one to start from.
+A pull request that the lints hold and an issue that triage asks about are threads, so they are not among the pull requests and issues of `workForOperator()`. A mod of the operator with a `page` of its own can take the page's place, and `mod.clone` copies the shipped one to start from.
 
 ## The page of one issue
 

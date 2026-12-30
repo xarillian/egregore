@@ -612,7 +612,7 @@ fn owner(
     body: &str,
     head_ref: &str,
 ) -> Option<IssueId> {
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
+    let issues = project.issues.as_slice();
     fingerprint
         .and_then(|fingerprint| world.fingerprint_owner(&project.repo, fingerprint))
         .map(|(issue, _)| issue.clone())
@@ -627,7 +627,7 @@ fn merged_issues(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<Issu
         let fingerprint = Fingerprint::in_body(&pr.body);
         owner(world, project, fingerprint.as_ref(), &pr.body, &pr.head_ref)
     });
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
+    let issues = project.issues.as_slice();
     let worktrees = project.worktrees.as_ref().into_iter().flatten();
     let worktrees = worktrees
         .filter(|state| state.pull_request == PullRequestBranchState::Merged)
@@ -696,8 +696,9 @@ pub fn pull_requests_held_for_operator<'a>(
     project: &'a ProjectWorld,
 ) -> Vec<HeldPullRequest<'a>> {
     let busy_branches = world.busy_branches();
-    let open_prs = project.open_prs.as_ref().into_iter().flatten();
+    let open_prs = project.open_prs.as_slice();
     open_prs
+        .iter()
         .filter(|pr| pr.ci == HeadCi::Passed && due_triage(project, pr).is_none())
         .filter_map(|pr| {
             let waits = passed_waits(world, project, pr);
