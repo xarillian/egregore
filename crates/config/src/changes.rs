@@ -315,7 +315,7 @@ fn reason(err: Error) -> String {
 
 impl Plan {
     /// Returns every place as it is once the plan is written. The instruction files and the library come from `known`,
-    /// so this neither runs git nor reads the library.
+    /// so this runs git and reads the library only for a project that `known` lacks.
     ///
     /// # Errors
     ///

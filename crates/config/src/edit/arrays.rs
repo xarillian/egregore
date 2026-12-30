@@ -20,6 +20,8 @@ struct Item {
 pub(super) fn replace_items(array: &mut Array, new: &Array) {
     let (head, old, foot) = take_apart(array);
     let above_new = old.last().map_or_else(String::new, |item| whitespace_of_last_line(&item.above));
+    let new_line = old.iter().map(|item| whitespace_of_last_line(&item.above)).find(|above| above.contains('\n'));
+    let new_line = new_line.unwrap_or_else(|| "\n".to_owned());
     let first_above = old.first().map_or_else(String::new, |item| item.above.clone());
     let mut kept: Vec<Option<Item>> = old.into_iter().map(Some).collect();
     let mut placed: Vec<Option<Item>> = new.iter().map(|value| take_equal(&mut kept, value)).collect();
@@ -36,6 +38,8 @@ pub(super) fn replace_items(array: &mut Array, new: &Array) {
     for (index, item) in placed.into_iter().flatten().enumerate() {
         let is_inline = !item.above.contains(['\n', '#']);
         let above = match (is_inline, index) {
+            // The rest of the line is a comment.
+            _ if before.contains('#') && !item.above.contains('\n') => new_line.clone(),
             (true, 0) => first_above.clone(),
             (true, _) => " ".to_owned(),
             (false, _) => item.above,
@@ -45,7 +49,8 @@ pub(super) fn replace_items(array: &mut Array, new: &Array) {
         array.push_formatted(value);
         before = item.after;
     }
-    array.set_trailing(format!("{before}{foot}"));
+    let ends_in_comment = before.contains('#') && !foot.contains('\n');
+    array.set_trailing(if ends_in_comment { format!("{before}\n{foot}") } else { format!("{before}{foot}") });
 }
 
 /// Returns the text after the opening bracket on its line, the items, and the text before the closing bracket.
