@@ -43,9 +43,9 @@ const RELOAD_OBSERVATIONS: usize = 5;
 /// How many batches of [`ITERATIONS`] a timing takes before believing the
 /// fastest one.
 const ROUNDS: usize = 7;
-/// How many times a comparison of two timings may fail before it counts. The
-/// two are close enough that one busy moment of the machine reverses them.
-const COMPARISONS: usize = 5;
+/// How many rounds a comparison of two calls takes. The two cost nearly the
+/// same, so each needs more chances at a quiet moment than a printed timing.
+const COMPARED_ROUNDS: usize = 5 * ROUNDS;
 
 /// Panel sizes the scaling test walks, from the typical panel above to one no
 /// single view should hold. The last two exist to show where the description
@@ -864,16 +864,11 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
     // a change that undid it would leave the table saying so while every other
     // test still passed.
     for (label, generic, shipped) in entry_points {
-        let mut timings = Vec::new();
-        let pays = (0..COMPARISONS).any(|_| {
-            let pair = (time_stage(&runtime, &shipped), time_stage(&runtime, &generic));
-            timings.push(pair);
-            pair.0 < pair.1
-        });
+        let [own, through_generic] = time_side_by_side(&runtime, [&shipped, &generic]);
         assert!(
-            pays,
-            "`{label}` was slower through its own entry point than through the generic one in every comparison, \
-             (own, generic) for {calls} calls: {timings:?}; the dedicated path has stopped paying for itself"
+            own < through_generic,
+            "`{label}` took {own:?} for {calls} calls through its own entry point and {through_generic:?} through the \
+             generic one; the dedicated path has stopped paying for itself"
         );
     }
 }
@@ -881,15 +876,29 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
 fn time_stage(runtime: &std::rc::Rc<ShellRuntime>, call: &str) -> std::time::Duration {
     // The first round pays for the arena's first growth and for QuickJS's
     // inline caches, neither of which a steady-state description pays.
-    runtime.eval_for_benchmark(call).expect("stage");
-    runtime.reset_arena_for_benchmark();
+    time_once(runtime, call);
+    (0..ROUNDS).map(|_| time_once(runtime, call)).min().unwrap_or_default()
+}
 
-    let mut best = std::time::Duration::MAX;
-    for _ in 0..ROUNDS {
-        let started = Instant::now();
-        runtime.eval_for_benchmark(call).expect("stage");
-        best = best.min(started.elapsed());
-        runtime.reset_arena_for_benchmark();
+/// Returns the fastest round of each of `calls`. They take turns, so that a busy
+/// spell of the machine slows both down.
+fn time_side_by_side(runtime: &std::rc::Rc<ShellRuntime>, calls: [&str; 2]) -> [std::time::Duration; 2] {
+    for call in calls {
+        time_once(runtime, call);
+    }
+    let mut best = [std::time::Duration::MAX; 2];
+    for _ in 0..COMPARED_ROUNDS {
+        for (best, call) in best.iter_mut().zip(calls) {
+            *best = (*best).min(time_once(runtime, call));
+        }
     }
     best
+}
+
+fn time_once(runtime: &std::rc::Rc<ShellRuntime>, call: &str) -> std::time::Duration {
+    let started = Instant::now();
+    runtime.eval_for_benchmark(call).expect("stage");
+    let elapsed = started.elapsed();
+    runtime.reset_arena_for_benchmark();
+    elapsed
 }
