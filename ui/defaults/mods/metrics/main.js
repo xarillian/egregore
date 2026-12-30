@@ -43,6 +43,8 @@ export default class Metrics extends View {
     this.isRead = false;
     this.width = 1280;
     this.height = 800;
+    // Where the page starts in the window, once a press has told it.
+    this.left = null;
     this.t = theme();
     this.today = dayOf(Date.now());
     this.handle = cx.focus_handle();
@@ -347,7 +349,9 @@ export default class Metrics extends View {
     cx.spawn(async cx => {
       try {
         await this.dashboards.undo(change);
-        if (change.after === null) this.open(key);
+        // Back to the dashboard that was open before the change.
+        if (this.key === key) this.dropEditor();
+        else this.open(key);
       } catch (error) {
         notify({ title: "Could not undo", body: reasonOf(error), level: "error" });
       }
@@ -375,15 +379,23 @@ export default class Metrics extends View {
     return this.width < NARROW;
   }
 
+  // The widest part of the page around the middle of the window, or the whole page when that part is narrower than `least`.
+  middle(least) {
+    const zoom = settings().zoom || 1;
+    const at = this.left === null ? 0 : globalThis.window.viewport_size().width / zoom / 2 - this.left;
+    const half = Math.min(at, this.width - at);
+    return 2 * half < least ? { left: 0, width: this.width } : { left: at - half, width: 2 * half };
+  }
+
   // Keeps the window's own undo bar over the charts, and above the bar of this page.
   clearFloats() {
     const isOpen = this.editor !== null;
     const right = isOpen && !this.isNarrow ? EDITOR_WIDTH : 0;
-    const bottom = (isOpen && this.isNarrow ? EDITOR_SHARE * this.height : 0) + (this.undoBar.last ? this.undoBar.height : 0);
+    const bottom = Math.max(isOpen && this.isNarrow ? EDITOR_SHARE * this.height : 0, this.undoBar.clearance);
     const next = JSON.stringify([right, bottom]);
     if (next === this.cleared) return;
     this.cleared = next;
-    setFloatClearance({ right, bottom });
+    setFloatClearance(right || bottom ? { right, bottom } : null);
   }
 
   tabs() {
@@ -511,21 +523,24 @@ export default class Metrics extends View {
     cx.notify();
   }
 
-  render() {
+  render(cx) {
     this.t = theme();
     const { t, editor } = this;
     this.colors = colorsOn(t.background);
     this.focused = this.byKeyboard ? [...this.handles].find(([, handle]) => handle.is_focused())?.[0] ?? null : null;
     const charts = v_flex().relative().flex_1().min_w(0).min_h(0).h_full()
-      .child(v_flex().id("metrics-charts").size_full().overflow_y_scroll().track_scroll(this.scroll).px(20).pt(4).pb(60).children(this.main()))
-      .children(this.undoBar.draw());
+      .child(v_flex().id("metrics-charts").size_full().overflow_y_scroll().track_scroll(this.scroll).px(20).pt(4).pb(60).children(this.main()));
     const isBeside = !this.isNarrow;
-    return v_flex().id("metrics").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4).track_focus(this.handle)
+    return v_flex().id("metrics").relative().size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4).track_focus(this.handle)
       // The window moves the focus at the press of Tab and does not pass it on, so only its release comes here.
       .on_key_up((event, cx) => { if (event.key === "tab") this.setByKeyboard(true, cx); })
-      .on_mouse_down("left", (_event, cx) => this.setByKeyboard(false, cx))
+      .on_mouse_down("left", ({ bounds }, cx) => {
+        if (bounds) this.left = bounds.x / (settings().zoom || 1);
+        this.setByKeyboard(false, cx);
+      })
       .on_size_change((size, cx) => this.resize(size, cx))
       .child(this.header())
-      .child((isBeside ? h_flex() : v_flex()).flex_1().min_h(0).w_full().items_stretch().child(charts).children(editor ? [editor.draw({ isBeside })] : []));
+      .child((isBeside ? h_flex() : v_flex()).flex_1().min_h(0).w_full().items_stretch().child(charts).children(editor ? [editor.draw({ isBeside })] : []))
+      .children(this.undoBar.draw(cx));
   }
 }

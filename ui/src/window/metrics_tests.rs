@@ -315,6 +315,35 @@ fn metrics_undoes(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn the_undo_bar_of_a_dashboard_stands_in_the_middle_of_the_window_and_its_line_drains() {
+    with_a_runtime_dir("metrics_undo_bar");
+}
+
+#[gpui::test]
+fn metrics_undo_bar(cx: &mut gpui::TestAppContext) {
+    if !running_alone("metrics_undo_bar") {
+        return;
+    }
+    // Setup
+    let mut page = MetricsPage::open(cx);
+    page.press_nth("edit-chart-", 0);
+
+    // Execute
+    page.press("metrics-remove");
+
+    // Assert
+    page.until("a part of the line", |page| {
+        let line = drawn(page.cx, "metrics-undo-drain-1").map(|line| line.size.width);
+        let bar = drawn(page.cx, "metrics-undo-bar").map(|bar| bar.size.width);
+        line.zip(bar).is_some_and(|(line, bar)| line > gpui::px(0.) && line < bar)
+    });
+    let window = page.cx.update(|window, _| window.viewport_size());
+    let bar = drawn(page.cx, "metrics-undo-bar").unwrap();
+    assert!((bar.center().x - window.width / 2.).abs() <= gpui::px(1.), "{bar:?} in {window:?}");
+    assert!((window.height - bar.bottom() - gpui::px(22.)).abs() <= gpui::px(1.), "{bar:?} in {window:?}");
+}
+
+#[test]
 fn an_edited_shipped_dashboard_is_saved_as_a_copy_and_can_be_restored() {
     with_a_runtime_dir("metrics_restores");
 }
