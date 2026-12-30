@@ -2,11 +2,11 @@
 //! the Cap'n Proto answers itself, because `ui/` may not depend on the crates that serve the real ones.
 use capnp::capability::Rc;
 use egregore_client::{
-    ArchonActivity, ArchonChange, ArchonChangeKind, ArchonSession, AttachmentPayload, DaemonPollingState, Dismissal,
-    FlagState, GraphSnapshot, HarnessUsage, HeldAction, HeldState, KeyChange, KeyChangeKind, KeyPage, KeyRow,
-    KeySource, KeyState, MentionName, MergedPullRequest, MetricsAnswer, PasswordManager, PeerRole, PollingUndo,
-    ReactionKind, ReactionTarget, RemindWhen, Reminder, ThreadId, Unlocking, WorkForOperator, WorkIssue, WorkItem,
-    WorkReactionKind, WorkReactionUndo, WorkReactions, divining_capnp as dc, factory_capnp as fc, keys_capnp as kc,
+    ArchonActivity, ArchonChange, ArchonChangeKind, AttachmentPayload, DaemonPollingState, Dismissal, FlagState,
+    GraphSnapshot, HarnessUsage, HeldAction, HeldState, KeyChange, KeyChangeKind, KeyPage, KeyRow, KeySource, KeyState,
+    MentionName, MergedPullRequest, MetricsAnswer, PasswordManager, PeerRole, PollingUndo, ReactionKind,
+    ReactionTarget, RemindWhen, Reminder, ThreadId, Unlocking, WorkForOperator, WorkIssue, WorkItem, WorkReactionKind,
+    WorkReactionUndo, WorkReactions, divining_capnp as dc, factory_capnp as fc, keys_capnp as kc,
     rpc_set_polling_state, swarm_capnp as sc,
 };
 use egregore_contracts::wire::{
@@ -223,11 +223,13 @@ pub(crate) struct Answers {
     pub(crate) merged: Vec<MergedPullRequest>,
     /// What waits for the operator, or `None` while the factory has not read its projects.
     pub(crate) for_operator: Option<Vec<WorkForOperator>>,
+    /// The address of the terminal that opens for each archon.
+    pub(crate) terminals: HashMap<String, String>,
     /// The text of each spec by id. Any other spec reads `# Spec`.
     pub(crate) specs: HashMap<String, String>,
     /// Each change of the daemon and each call on the board and the factory so far, such as `ranked_feed`,
     /// `get_thread thr-1`, `get_spec spec-1`, `change_polling Paused`, `undo_polling 1`, `archon_activity`, `wake_archon triage`,
-    /// `message_archon triage Hello`, `dismiss_mail triage item-1`, `undo_archon_change 1`, `swarm_snapshot`, `undo 1`,
+    /// `open_terminal triage`, `message_archon triage Hello`, `dismiss_mail triage item-1`, `undo_archon_change 1`, `swarm_snapshot`, `undo 1`,
     /// `remove_reaction thr-1 Pin`, `remove_reminder thr-1`, `engage thr-1 ThreadOpened`, `work`,
     /// `item acme/app#4`, `graph acme/app`, `merged 14`, `for_operator`, `mention_names`, `react_to_work issue:acme/app#4 1 Pin`,
     /// `undo_work_reaction 1`, `remove_work_reaction issue:acme/app#4 Pin`, `usage`, or
@@ -444,6 +446,19 @@ impl sc::archon_control::Server for Server {
         Ok(())
     }
 
+    async fn open_terminal(
+        self: Rc<Self>,
+        params: sc::archon_control::OpenTerminalParams,
+        mut results: sc::archon_control::OpenTerminalResults,
+    ) -> capnp::Result<()> {
+        let agent = text_str(params.get()?.get_agent()?)?.to_owned();
+        let mut answers = self.0.lock().unwrap();
+        answers.asked.push(format!("open_terminal {agent}"));
+        let address = answers.terminals.get(&agent).ok_or_else(|| refused("The config has no such archon."))?;
+        results.get().set_address(address.as_str());
+        Ok(())
+    }
+
     async fn message_archon(
         self: Rc<Self>,
         params: sc::archon_control::MessageArchonParams,
@@ -491,7 +506,6 @@ impl sc::archon_control::Server for Server {
 fn write_archon(mut out: sc::archon_activity::Builder<'_>, archon: &ArchonActivity) {
     out.set_name(archon.name.as_str());
     out.set_state(archon.state.as_str());
-    out.set_has_session(archon.session == ArchonSession::Kept);
     if let Some(at) = archon.next_wake_at {
         out.set_has_next_wake_at(true);
         out.set_next_wake_at(at);

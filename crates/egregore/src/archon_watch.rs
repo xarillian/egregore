@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use egregore_contracts::{LogRecord, LogTone};
+use egregore_contracts::{LogRecord, LogTone, OPEN_TERMINAL_TIMEOUT};
 use egregore_factory_ledger::SqliteLedger;
 use egregore_factory_rules::daemon::DaemonConfig;
 use egregore_factory_rules::error::{Error, Result};
@@ -27,9 +27,6 @@ const SETTLE_EVERY: Duration = Duration::from_secs(2);
 /// How often the daemon looks whether an archon is due.
 const WAKE_EVERY: Duration = Duration::from_secs(10);
 
-/// How long an operator who opens a terminal waits for it. The start of a local model's server takes the longest.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(300);
-
 /// What another thread asks of the archons' thread.
 pub(crate) enum ArchonRequest {
     /// Look now whether an archon is due.
@@ -48,7 +45,7 @@ pub(crate) fn terminal_hook(requests: Sender<ArchonRequest>) -> OpenTerminalHook
             .send(ArchonRequest::OpenTerminal { archon: archon.to_owned(), reply })
             .map_err(|_closed| Error::Config("the daemon is ending".to_owned()))?;
         answer
-            .recv_timeout(OPEN_TIMEOUT)
+            .recv_timeout(OPEN_TERMINAL_TIMEOUT)
             .map_err(|err| Error::Config(format!("no answer about the terminal of {archon}: {err}")))?
     })
 }

@@ -170,7 +170,7 @@
           },
           {
             "const": "swarm_control",
-            "description": "Send messages to terminals, manage briefings and muted peers, trigger wakes, and attach.",
+            "description": "Send messages to terminals, manage briefings and muted peers, trigger wakes, and open terminals.",
             "type": "string"
           },
           {

@@ -91,7 +91,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::daemon::DaemonAction,
     },
-    /// Manage archons (long-lived persistent agents), their mailboxes, alarms, briefings, muted peers, wakes, and attach.
+    /// Manage archons (long-lived persistent agents), their mailboxes, alarms, briefings, muted peers, wakes, and terminals.
     Archon {
         #[command(subcommand)]
         action: commands::agent::AgentAction,
