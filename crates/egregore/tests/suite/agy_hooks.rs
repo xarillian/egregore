@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::process::Output;
 
 use egregore_test_support::temp_socket_dir;
@@ -31,14 +32,18 @@ exit 1"#;
 
 /// Runs `egregore diagnose` where `agy` is `script`, and returns its output and its `agy-hooks` line.
 fn diagnose_with(script: &str) -> io::Result<(Output, String)> {
-    let home = temp_socket_dir("agy-hooks");
+    diagnose_at(&temp_socket_dir("agy-hooks"), script)
+}
+
+/// Does what [`diagnose_with`] does with the home directory `home`, and removes it.
+fn diagnose_at(home: &Path, script: &str) -> io::Result<(Output, String)> {
     write_stand_in(&home.join("bin/agy"), script)?;
-    let output = isolated::egregore(&home)
+    let output = isolated::egregore(home)
         .arg("diagnose")
         .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
-        .current_dir(&home)
+        .current_dir(home)
         .output()?;
-    fs::remove_dir_all(&home)?;
+    fs::remove_dir_all(home)?;
     let printed = text(&output);
     let line =
         printed.lines().find(|line| line.contains("agy-hooks")).ok_or_else(|| io::Error::other(printed.clone()))?;
@@ -78,4 +83,18 @@ fn diagnose_skips_an_agy_that_is_signed_out() {
 
     // Assert
     assert!(line.contains("[SKIP]") && line.contains("authentication failed"), "{line}");
+}
+
+#[test]
+fn diagnose_skips_agy_when_the_operators_own_hooks_file_keeps_egregore_from_building_an_environment() {
+    // Setup
+    let home = temp_socket_dir("agy-bad-hooks");
+    fs::create_dir_all(home.join(".gemini/config")).expect("config");
+    fs::write(home.join(".gemini/config/hooks.json"), "{not json").expect("hooks");
+
+    // Execute
+    let (_, line) = diagnose_at(&home, LISTS_ITS_GEMINI_DIR).expect("diagnose");
+
+    // Assert
+    assert!(line.contains("[SKIP]") && line.contains("hooks.json"), "{line}");
 }

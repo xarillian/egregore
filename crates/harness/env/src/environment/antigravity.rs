@@ -3,8 +3,8 @@
 //! and history link back to the machine's. The MCP servers are the machine's own that the role names, with the role's
 //! own added.
 //!
-//! `agy --help` does not list `--gemini_dir`. An `agy` without the flag refuses to start, so no agent runs without its
-//! hooks.
+//! `agy --help` does not list `--gemini_dir`. An `agy` without the flag refuses to start, so egregore launches no
+//! agent without its hooks.
 
 use std::path::Path;
 
