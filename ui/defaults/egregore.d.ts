@@ -52,7 +52,8 @@ export function setFloatClearance(clearance: { right: number; bottom: number } |
 
 /** Draws a live terminal inside the mod's own view, as large as its parent. `terminal` is the terminal's address. A
  *  click gives it the keyboard. It is empty until the window has attached the terminal, and the window detaches it when
- *  the mod stops drawing it. The same terminal can be on screen in a tab too. */
+ *  the mod stops drawing it. The same terminal can be on screen in a tab too. `id` must be unique in
+ *  the whole view, not only in its parent. */
 export const Terminal: { new: (id: string, props: { terminal: string }) => import("gpui-kit").NativeElement };
 
 /** What the last read of the daemon found. `running`: whether the daemon answered. `error`: why the value is not
@@ -289,8 +290,15 @@ export interface WorkItem extends WorkIssue {
   pull_request: { number: number; url: string } | null;
   /** The live agents on it. `terminal` is a terminal's address. */
   agents: { name: string; terminal: string; stage: string | null; harness: string; model: string | null }[];
-  /** The latest spec submitted for it. */
-  spec: { revision: number; author: string; text: string; created_at: number } | null;
+  /** The latest spec submitted for it. `ruling` is null while it waits for one; its `by` is "aeon" or the name of the
+   *  operator's account. */
+  spec: {
+    revision: number;
+    author: string;
+    text: string;
+    created_at: number;
+    ruling: { verdict: "approved" | "denied"; by: string; reason: string; at: number } | null;
+  } | null;
   /** The questions its agents asked, oldest first. `thread` is what `thread` takes. */
   questions: {
     id: string;

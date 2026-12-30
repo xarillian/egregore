@@ -2,6 +2,7 @@
 
 use crate::error::Result;
 use crate::factory_capnp as fc;
+use crate::spec_review::{SpecRuling, SpecVerdict};
 use crate::wire::{list_len, read_optional, read_text, write_list};
 use crate::work::{
     MergedPullRequest, Step, WaitsOn, WorkAgent, WorkAnswer, WorkChange, WorkCondition, WorkIssue, WorkItem,
@@ -127,6 +128,17 @@ fn write_spec(mut builder: fc::work_spec::Builder<'_>, spec: &WorkSpec) {
     builder.set_author(&spec.author);
     builder.set_text(&spec.text);
     builder.set_created_at(spec.created_at);
+    if let Some(ruling) = &spec.ruling {
+        builder.set_has_ruling(true);
+        write_ruling(builder.init_ruling(), ruling);
+    }
+}
+
+fn write_ruling(mut builder: fc::work_ruling::Builder<'_>, ruling: &SpecRuling) {
+    builder.set_verdict(ruling.verdict.as_str());
+    builder.set_by(&ruling.by);
+    builder.set_reason(&ruling.reason);
+    builder.set_at(ruling.at);
 }
 
 fn write_question(mut builder: fc::work_question::Builder<'_>, question: &WorkQuestion) {
@@ -243,6 +255,16 @@ fn read_spec(reader: fc::work_spec::Reader<'_>) -> Result<WorkSpec> {
         author: read_text(reader.get_author())?,
         text: read_text(reader.get_text())?,
         created_at: reader.get_created_at(),
+        ruling: reader.get_has_ruling().then(|| read_ruling(reader.get_ruling()?)).transpose()?,
+    })
+}
+
+fn read_ruling(reader: fc::work_ruling::Reader<'_>) -> Result<SpecRuling> {
+    Ok(SpecRuling {
+        verdict: SpecVerdict::parse(&read_text(reader.get_verdict())?)?,
+        by: read_text(reader.get_by())?,
+        reason: read_text(reader.get_reason())?,
+        at: reader.get_at(),
     })
 }
 
@@ -369,11 +391,18 @@ mod properties {
     }
 
     fn spec() -> impl Strategy<Value = WorkSpec> {
-        (any::<u32>(), text(), text(), any::<u64>()).prop_map(|(revision, author, text, created_at)| WorkSpec {
-            revision,
-            author,
-            text,
-            created_at,
+        (any::<u32>(), text(), text(), any::<u64>(), prop::option::of(ruling())).prop_map(
+            |(revision, author, text, created_at, ruling)| WorkSpec { revision, author, text, created_at, ruling },
+        )
+    }
+
+    fn ruling() -> impl Strategy<Value = SpecRuling> {
+        let verdict = prop_oneof![Just(SpecVerdict::Approved), Just(SpecVerdict::Denied)];
+        (verdict, text(), text(), any::<u64>()).prop_map(|(verdict, by, reason, at)| SpecRuling {
+            verdict,
+            by,
+            reason,
+            at,
         })
     }
 

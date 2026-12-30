@@ -233,6 +233,12 @@ fn work_spec(spec: &WorkSpec) -> Value {
         "author": spec.author,
         "text": spec.text,
         "created_at": millis(spec.created_at),
+        "ruling": spec.ruling.as_ref().map(|ruling| json!({
+            "verdict": ruling.verdict.as_str(),
+            "by": ruling.by,
+            "reason": ruling.reason,
+            "at": millis(ruling.at),
+        })),
     })
 }
 
