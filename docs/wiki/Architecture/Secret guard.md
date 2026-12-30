@@ -32,7 +32,7 @@ The board counts as a tracker here. A command writes to a forge or tracker when 
 | Program | When |
 |---|---|
 | `gh`, `glab` | Always, read commands included. Sorting their subcommands would be a moving target, and all a read command loses is the use of substitution |
-| `egregore` | Every subcommand that `SUBCOMMANDS_THAT_POST_NOTHING` in `secret_guard/forge.rs` does not name, also after `--config` or `--ledger`, and `egregore` without a subcommand. A `cargo run` whose `--package` or `--bin` is `egregore` counts as `egregore`. The guard checks a new subcommand until the list names it |
+| `egregore` | Every subcommand that `SUBCOMMANDS_THAT_POST_NOTHING` in `secret_guard/forge.rs` does not name, also after `--config` or `--ledger`, and `egregore` without a subcommand. A `cargo run` that names `egregore` as its package, binary, or manifest counts as `egregore`. The guard checks a new subcommand until the list names it |
 | `curl`, `http`, `https`, `xh`, `xhs` | An argument is a URL on `github.com`, `api.github.com`, `uploads.github.com`, `gitlab.com`, `linear.app`, `api.linear.app`, or the project's `[forge].host` |
 
 ## Files a command sends

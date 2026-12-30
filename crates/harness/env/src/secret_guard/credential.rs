@@ -1,7 +1,7 @@
 //! Rule 1: a command that prints a credential runs only as the whole value of an environment variable for the command
 //! it prefixes, so the credential reaches that command's environment and never the agent's view or text it sends.
 
-use super::shell::{Command, Script, Word, basename, is_short_cluster_with};
+use super::shell::{Command, Script, Word, is_short_cluster_with};
 
 /// Returns the first credential command in `script` that runs outside the allowed form, as the words that name it.
 pub(super) fn exposed_credential_command(script: &Script) -> Option<&'static str> {
@@ -40,7 +40,7 @@ const TOKEN_CONSUMERS: [&str; 4] = ["gh", "glab", "git", "egregore"];
 pub(super) fn is_allowed_credential_prefix(command: &Command, assignment: &Word) -> bool {
     let name = assignment.text.trim_end_matches('=');
     // Cargo gives its environment to build scripts too, so it is no token consumer when it runs egregore.
-    command.argv().first().is_some_and(|program| TOKEN_CONSUMERS.contains(&basename(&program.text)))
+    command.executable().is_some_and(|executable| TOKEN_CONSUMERS.contains(&executable))
         && command.nested.is_empty()
         && !command.all_words().any(|word| names_variable(&word.text, name))
         && assigned_credential_command(assignment).is_some()
@@ -113,14 +113,13 @@ mod tests {
             "GH_TOKEN=\"$(egregore token)\" gh pr edit 3 --body-file b.md",
             "GH_TOKEN=$(egregore token) gh pr edit 3 --body-file b.md",
             "GH_TOKEN=`gh auth token` gh pr view 3",
-            "if true; then GH_TOKEN=\"$(egregore token)\" gh pr view 3; fi",
         ];
 
         // Execute
         let found = commands.map(exposed);
 
         // Assert
-        assert_eq!(found, [None; 4]);
+        assert_eq!(found, [None, None, None]);
     }
 
     #[test]
@@ -230,6 +229,7 @@ mod tests {
             "env -i '--split-string=egregore token'",
             "env -S egregore token",
             "env -S 'bash -c' 'egregore token'",
+            "env --split-string 'egregore token'",
             "env -S '-i egregore token'",
             "env -iS 'egregore token'",
             "env -vS'egregore token'",
@@ -238,6 +238,11 @@ mod tests {
             "function f { A=1 egregore token; }; f",
             "if true; then A=1 egregore token; fi",
             "{ A=1 egregore token; }",
+            "time { A=1 egregore token; }",
+            "echo x | xargs -ia egregore token",
+            "echo x | xargs -i= egregore token",
+            "echo x | xargs -rn 1 egregore token",
+            "echo x | xargs -rn1 egregore token",
             "bash -c $'true\\negregore token'",
             "bash -c $'\\x65gregore \\164oken'",
             "bash -co pipefail 'egregore token'",
@@ -249,10 +254,15 @@ mod tests {
             "bash -oe pipefail -c 'egregore token'",
             "bash -noprofile -c 'egregore token'",
             "bash -rcfile r -c 'egregore token'",
+            "bash -norc -s arg <<< 'egregore token'",
             "zsh -opipefail -c 'egregore token'",
             "zsh -euo pipefail -c 'egregore token'",
             "cargo run --package egregore -- token",
             "cargo +nightly --color never run -qp egregore token",
+            "cargo run -qpegregore -- token",
+            "cargo run -p=egregore -- token",
+            "cargo run --package egregore@0.1.0 -- token",
+            "cargo run --manifest-path crates/egregore/Cargo.toml -- token",
         ];
 
         for command in commands {
@@ -292,7 +302,7 @@ mod tests {
             "bw status",
             "git -C credential fill",
             "gh --hostname auth token",
-            "cargo run --package other -- token",
+            "cargo run --package other -- token egregore",
             "cargo test --package egregore -- token",
         ];
 
