@@ -82,7 +82,10 @@ export const sender = role => ({ operator: "you", aeon: "aeon", archon: "agent",
 const TRIGGERS = { mailbox: "Message or event", schedule: "Schedule", alarm: "Its own alarm", manual: "You", retry: "Retry", reoffer: "Second try" };
 const OUTCOMES = { running: "Working", completed: "Done", failed: "Failed", rate_limited: "Usage limit", silent: "Did nothing" };
 
+// QuickJS ignores the grouping of `toLocaleString`.
+const grouped = count => String(count).replace(/\B(?=(\d{3})+$)/g, ",");
+
 export function wakeLines({ trigger, outcome, tokens }) {
-  const used = tokens ? `, ${tokens.toLocaleString("en")} tokens` : "";
+  const used = tokens ? `, ${grouped(tokens)} tokens` : "";
   return [TRIGGERS[trigger] ?? trigger, `${OUTCOMES[outcome] ?? outcome}${used}`];
 }

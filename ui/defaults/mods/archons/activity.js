@@ -23,7 +23,7 @@ export class Activity {
       .child(div().text_size(14).text_color(t.muted).child(ago(item.arrived_at)));
     return h_flex().id(`mail-${item.id}`).w_full().items_start().gap(10).py(8).border_t_1().border_color(t.border)
       .child(div().id(`mail-${item.id}-from`).tooltip(item.from ?? SENDERS[who]).mt(6).flex_none().child(mark(t, who))).child(text)
-      .child(controls.iconButton(`mail-${item.id}-dismiss`, "x", "Dismiss", dismiss, { label: "Dismiss this message" }));
+      .child(controls.iconButton(`mail-${item.id}-dismiss`, "x", "Dismiss", dismiss, { label: "Dismiss this message" }).self_center());
   }
 
   // Sends what the box holds, which leaves the box. A refused text comes back.

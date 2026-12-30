@@ -61,7 +61,7 @@ export class Header {
     const title = h_flex().w_full().mb(18).items_center().gap(12)
       .when(!archon.isAeon, el => el.child(archonMark(t, isAwake(read, archon))))
       .child(div().text_size(30).line_height(1.1).font_semibold().child(archon.name))
-      .child(div().id("archon-status").flex_1().min_w(0).truncate().text_color(t.muted).child(archon.isAeon ? v.isAeonOn() ? "" : "Off" : status(v, archon, read, daemon().polling)))
+      .child(div().id("archon-status").pt(8).flex_1().min_w(0).truncate().text_color(t.muted).child(archon.isAeon ? v.isAeonOn() ? "" : "Off" : status(v, archon, read, daemon().polling)))
       .children(this.buttons(archon, read));
     return [title, ...this.alerts(archon)];
   }
