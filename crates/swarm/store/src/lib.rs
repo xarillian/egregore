@@ -15,7 +15,7 @@ use std::fs;
 use std::path::Path;
 
 use egregore_contracts::{Error, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 pub use agents::{SessionBinding, TurnCompletionUpdate};
 pub use batches::{FinishWakeBatch, NewWakeBatch};
@@ -60,23 +60,30 @@ impl SwarmStore {
         schema::init_schema(&conn)?;
         Ok(Self { conn })
     }
+}
 
-    pub(crate) fn next_prefixed_id(&self, table: &str, prefix: &str) -> Result<String> {
-        let sql = match table {
-            "archon_mailbox" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_mailbox",
-            "archon_wake_batches" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_wake_batches",
-            "archon_briefings" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_briefings",
-            "archon_action_ledger" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_action_ledger",
-            "archon_alarms" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_alarms",
-            other => return Err(Error::Database(format!("unsupported ID table `{other}`"))),
-        };
-        let next: i64 = self.conn.query_row(sql, [], |r| r.get(0)).map_err(|err| db_err(&err))?;
-        Ok(format!("{prefix}-{next}"))
-    }
+/// Returns the next ID of `table`. Takes the transaction that writes the row, so that no other connection takes the ID.
+pub(crate) fn next_prefixed_id(tx: &Transaction<'_>, table: &str, prefix: &str) -> Result<String> {
+    let sql = match table {
+        "archon_mailbox" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_mailbox",
+        "archon_wake_batches" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_wake_batches",
+        "archon_briefings" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_briefings",
+        "archon_action_ledger" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_action_ledger",
+        "archon_alarms" => "SELECT COALESCE(MAX(rowid), 0) + 1 FROM archon_alarms",
+        other => return Err(Error::Database(format!("unsupported ID table `{other}`"))),
+    };
+    let next: i64 = tx.query_row(sql, [], |r| r.get(0)).map_err(|err| db_err(&err))?;
+    Ok(format!("{prefix}-{next}"))
 }
 
 pub(crate) fn db_err(err: &rusqlite::Error) -> Error {
     Error::Database(err.to_string())
+}
+
+/// Begins a transaction that holds the write lock from its start, so no other connection writes between what it reads
+/// and what it writes.
+pub(crate) fn write_transaction(conn: &Connection) -> Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|err| db_err(&err))
 }
 
 pub(crate) fn to_i64(value: u64, field: &str) -> Result<i64> {
@@ -120,6 +127,61 @@ mod tests {
             arrived_at,
             next_eligible_at: arrived_at,
         }
+    }
+
+    #[test]
+    fn two_connections_that_write_at_the_same_moment_each_get_an_id_of_their_own() {
+        // Setup
+        let path = TempDatabase::new("two-writers").expect("database");
+        let stores = ["left", "right"].map(|writer| (writer, SwarmStore::open(&path).expect("open")));
+        let start = std::sync::Barrier::new(stores.len());
+        let write_all = |writer: &str, store: &SwarmStore| {
+            start.wait();
+            for round in 0..100_u64 {
+                let key = format!("{writer}-{round}");
+                let queued = store.enqueue_item(&sample_mailbox_item(&key, MailboxPriority::Waking, round))?;
+                let EnqueueResult::Queued { item_id } = queued else { panic!("{key} is new") };
+                store.close_item("delvetown", &item_id, ItemClosure::Answered, "replied", round)?;
+                store.schedule_alarm("delvetown", round, "look again", SwarmStore::DAEMON, round)?;
+                store.set_briefing("delvetown", &key, "stay concise", None, round)?;
+                store.start_batch(&NewWakeBatch {
+                    agent_name: "delvetown".to_owned(),
+                    trigger_kind: TriggerKind::Mailbox,
+                    source: WakeSource::Exempt,
+                    fired_at: round,
+                    attempt: 1,
+                })?;
+            }
+            egregore_contracts::Result::Ok(())
+        };
+
+        // Execute
+        let written = std::thread::scope(|scope| {
+            stores
+                .map(|(writer, store)| scope.spawn(move || write_all(writer, &store)))
+                .map(|writes| writes.join().expect("the writer ends"))
+        });
+
+        // Assert
+        assert_eq!(written.map(|result| result.map_err(|err| err.to_string())), [Ok(()), Ok(())]);
+    }
+
+    #[test]
+    fn an_item_that_is_already_queued_waits_for_no_other_writer() {
+        // Setup
+        let path = TempDatabase::new("held-writer").expect("database");
+        let [store, other] = [(); 2].map(|()| SwarmStore::open(&path).expect("open"));
+        let item = sample_mailbox_item("msg-1", MailboxPriority::Waking, 1_000);
+        let queued = store.enqueue_item(&item).expect("enqueue");
+        let writing = super::write_transaction(&other.conn).expect("lock");
+
+        // Execute
+        let again = store.enqueue_item(&item);
+        drop(writing);
+
+        // Assert
+        let EnqueueResult::Queued { item_id } = queued else { panic!("the item is new") };
+        assert_eq!(again.expect("a read"), EnqueueResult::Deduplicated { item_id });
     }
 
     #[test]
@@ -360,6 +422,35 @@ mod tests {
 
         // Assert
         assert_eq!(open, ["acme/app#1", "acme/app#2"]);
+    }
+
+    #[test]
+    fn a_retired_archon_leaves_the_list_and_loses_its_schedule_until_it_is_registered_again() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("open store");
+        let schedule = |name: &str| AgentScheduleState {
+            agent_name: name.to_owned(),
+            launched_at: 1_000,
+            last_fired_at: None,
+            last_boundary: 0,
+            next_due_at: Some(4_600),
+        };
+        for name in ["herald", "scribe"] {
+            drop(store.ensure_agent(name, AgentLifecycle::OnDemand, 1_000).expect("archon"));
+            store.upsert_schedule(&schedule(name)).expect("schedule");
+        }
+        let listed = || store.list_agents().expect("list").into_iter().map(|row| row.name).collect::<Vec<_>>();
+
+        // Execute
+        store.retire_archon("herald", 2_000).expect("retire");
+        let (retired, left) = (store.get_agent("herald").expect("read").expect("row"), listed());
+        let schedules = ["herald", "scribe"].map(|name| store.get_schedule(name).expect("schedule"));
+        drop(store.ensure_agent("herald", AgentLifecycle::OnDemand, 3_000).expect("again"));
+
+        // Assert
+        assert_eq!((retired.retired_at, left), (Some(2_000), vec!["scribe".to_owned()]));
+        assert_eq!(schedules, [None, Some(schedule("scribe"))]);
+        assert_eq!(listed(), ["herald", "scribe"]);
     }
 
     #[test]

@@ -8,6 +8,9 @@ use egregore_contracts::{Error, PromptSection, Result};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+/// Longest archon name. The config allows it to a project's archon, whose name includes the repository.
+const MAX_ARCHON_NAME: usize = 64;
+
 const RESERVED_AGENT_NAMES: [&str; 6] = ["spec", "implementation", "daemon", "operator", "swarm", "factory"];
 
 /// Execution lifecycle for a persistent agent.
@@ -248,11 +251,13 @@ impl SwarmGrants {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if `name` is empty, longer than 32 bytes, contains disallowed
+/// Returns [`Error::Validation`] if `name` is empty, longer than 64 bytes, contains disallowed
 /// characters, does not start with an ASCII lowercase letter or digit, or collides with a reserved name.
 pub fn validate_archon_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 32 {
-        return Err(Error::Validation(format!("persistent agent name `{name}` must be 1 to 32 characters long")));
+    if name.is_empty() || name.len() > MAX_ARCHON_NAME {
+        return Err(Error::Validation(format!(
+            "persistent agent name `{name}` must be 1 to {MAX_ARCHON_NAME} characters long"
+        )));
     }
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
@@ -513,7 +518,7 @@ mod tests {
     #[test]
     fn validates_agent_names_and_rejects_reserved_or_malformed_ones() {
         // Setup
-        let valid = ["aeon", "delvetown", "repo_gardener-1", "a", "x0123456789012345678901234567890"];
+        let valid = ["aeon", "delvetown", "repo_gardener-1", "a", &"x".repeat(64)];
         let invalid = [
             "",
             "-leading",
@@ -521,7 +526,7 @@ mod tests {
             "UpperCase",
             "has space",
             "dot.name",
-            "a01234567890123456789012345678901",
+            &"a".repeat(65),
             "spec",
             "implementation",
             "daemon",

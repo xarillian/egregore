@@ -6,7 +6,7 @@ tags: [egregore/ledger]
 
 Egregore uses a two-database layout:
 
-- `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds the `divining` message board tables (including `specs`, see [[divining]]), the `swarm` archon tables (`crates/swarm/store`), and the `crates/factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger`, `divining`, and `swarm`).
+- `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds the `divining` message board tables (including `specs` and `work_reactions`, see [[divining]]), the `swarm` archon tables (`crates/swarm/store`), and the `crates/factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger`, `divining`, and `swarm`).
 - `~/.local/state/oneironautics/memory.db`: standalone database owned by [[oneironautics]]. See [[Memory data model]].
 
 Transient swarm working state, such as servitor activity marks, held messages, and cooldowns, lives in daemon RAM (`InMemorySwarmState`). Durable state for archons (long-lived persistent agents, including `aeon`) lives in the `swarm` tables below.
@@ -15,10 +15,10 @@ Transient swarm working state, such as servitor activity marks, held messages, a
 
 | Table | Holds |
 |---|---|
-| `archons` | Each archon's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID (cleared once in `swarm` schema v3, when every archon moved to one sandbox), context token count, latest shift handoff note and session ID, idle deadline, failure counter, and daily refused-wake counter. |
+| `archons` | Each archon's lifecycle (`resident` or `on_demand`), runtime state, terminal address, active harness session ID (cleared once in `swarm` schema v3, when every archon moved to one sandbox), context token count, latest shift handoff note and session ID, idle deadline, failure counter, daily refused-wake counter, and `retired_at`, the time at which the archon left the config. |
 | `archon_mailbox` | Durable deduplicated mailbox items (`waking` or `passive`), peer identity and role, thread ID, reply channel command, status (`pending`, `in_flight`, `answered`, `dismissed`, `expired`), batch assignment, and reoffer count. |
 | `archon_wake_batches` | Wake batch history, trigger kind, `wake_source` (`other_agent` or `exempt`, added in `swarm` schema v2 with older rows defaulting to `exempt`), disposition counts, token counts, cost in micro-USD, and error text. |
-| `archon_schedules` | Durable schedule watermarks (`launched_at`, `last_fired_at`, `last_boundary`, `next_due_at`) for `aeon` and scheduled archons. |
+| `archon_schedules` | Durable schedule watermarks (`launched_at`, `last_fired_at`, `last_boundary`, `next_due_at`) for `aeon` and scheduled archons. An edited schedule changes `next_due_at`, and the row goes when the archon loses its schedule or is retired. |
 | `archon_alarms` | One-shot alarms (`fire_at`, `reason`, `status`) that wake archons when due. An archon schedules its own, and the daemon schedules one for each new worktree. |
 | `archon_pacing` | Pairwise exponential backoff state per `(agent_name, peer_id, thread_id)`. |
 | `archon_muted_peers` | Per-archon muted peers whose messages do not trigger wakes. |

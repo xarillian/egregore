@@ -1,14 +1,25 @@
-//! Machine-level configuration for `[archons.<name>]` (long-lived persistent agents) in `~/.config/egregore/config.toml`.
+//! The settings of archons (long-lived persistent agents), as `[archons.<name>]` in the machine config or a file of the
+//! archon's own holds them.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use egregore_contracts::ids::RepoId;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::environment::is_machine_path;
 use crate::error::{Error, Result};
 use crate::keyed::Keyed;
 use crate::share::{CpuShare, MemoryShare};
+
+/// Longest name of an archon that the machine config or a file on the machine defines, and longest stem of any archon
+/// file.
+const MAX_ARCHON_NAME: usize = 32;
+
+/// Longest name of a project's archon. `$XDG_RUNTIME_DIR/egregore/agents/<name>/board.sock` takes 42 more bytes under
+/// `/run/user/1000`, and Linux ends a Unix socket path at 107.
+pub(crate) const MAX_PROJECT_ARCHON_NAME: usize = 64;
 
 const RESERVED_ARCHON_NAMES: [&str; 7] = ["spec", "implementation", "daemon", "operator", "swarm", "factory", "aeon"];
 
@@ -48,6 +59,20 @@ pub enum SwarmCapabilityConfig {
     SwarmControl,
     /// Enqueue items into archon mailboxes.
     MailboxIngress,
+}
+
+impl SwarmCapabilityConfig {
+    /// Returns the capability as `swarm_grants` spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Logs => "logs",
+            Self::DaemonControl => "daemon_control",
+            Self::SwarmControl => "swarm_control",
+            Self::MailboxIngress => "mailbox_ingress",
+        }
+    }
 }
 
 /// Factory state transitions an archon can subscribe to via `[archons.<name>.watch.factory]`.
@@ -164,7 +189,8 @@ impl Default for ArchonWakeConfig {
     }
 }
 
-/// Fields under one `[archons.<name>]` table in `~/.config/egregore/config.toml`.
+/// Settings of one archon: a `[archons.<name>]` table of the machine config, or a file `<name>.toml` in the machine's
+/// `archons/` folder or a project's `.agents/archons/`.
 ///
 /// An archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).
 /// `aeon` is the built-in resident archon configured under `[aeon]`.
@@ -177,12 +203,21 @@ pub(crate) struct ArchonFields {
     /// Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.
     #[serde(default)]
     network: NetworkPolicyConfig,
+    /// Harness the archon runs on. It needs a `[harnesses.<name>]` table. The archon's `[[role_slots]]` entries override
+    /// it. Without either, the archon runs on every harness in turn.
+    harness: Option<String>,
+    /// Model the archon runs on its `harness`, which it needs. The archon's `[[role_slots]]` entries override it. Without
+    /// it, the harness's `default_model`.
+    model: Option<String>,
     /// Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.
     #[serde(default)]
     effort: String,
-    /// Optional path to a markdown file supplying the archon's standing system prompt.
+    /// Optional path to a markdown file supplying the archon's standing system prompt. In an archon's own file, a
+    /// relative path starts at the folder of that file.
     prompt_file: Option<PathBuf>,
     /// Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.
+    /// In a project's archon file, a relative path starts at the checkout, and without any entry the archon reads the
+    /// checkout.
     #[serde(default)]
     read_only_paths: Vec<PathBuf>,
     /// Projects (`owner/repo`, each with a `[projects]` table) that the archon may change: it creates worktrees there
@@ -223,12 +258,35 @@ pub(crate) struct ArchonFields {
     agent_wakes_per_day: u32,
 }
 
-/// Configured archon (long-lived persistent agent) parsed from `[archons.<name>]`.
+impl ArchonFields {
+    /// Checks that `text` has the form of an archon's own file.
+    pub(crate) fn check(text: &str) -> Result<()> {
+        toml::from_str(text)
+            .map(|_: Self| ())
+            .map_err(|err| Error::Config(format!("not the settings of an archon: {err}")))
+    }
+}
+
+/// Where an archon is defined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchonSource {
+    /// `[archons.<name>]` in the machine config.
+    Table,
+    /// A file in the `archons/` folder beside the machine config.
+    MachineFile(PathBuf),
+    /// A file in `.agents/archons/` of the project `repo`, an `owner/repo` slug.
+    ProjectFile { repo: String, path: PathBuf },
+}
+
+/// A configured archon (long-lived persistent agent).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchonConfig {
     pub name: String,
+    pub source: ArchonSource,
     pub lifecycle: ArchonLifecycleConfig,
     pub network: NetworkPolicyConfig,
+    pub harness: Option<String>,
+    pub model: Option<String>,
     pub effort: String,
     pub prompt_file: Option<PathBuf>,
     pub read_only_paths: Vec<PathBuf>,
@@ -251,8 +309,11 @@ impl Keyed for ArchonConfig {
     fn from_keyed(name: String, fields: ArchonFields) -> Self {
         Self {
             name,
+            source: ArchonSource::Table,
             lifecycle: fields.lifecycle,
             network: fields.network,
+            harness: fields.harness,
+            model: fields.model,
             effort: fields.effort,
             prompt_file: fields.prompt_file,
             read_only_paths: fields.read_only_paths,
@@ -272,79 +333,122 @@ impl Keyed for ArchonConfig {
 }
 
 impl ArchonConfig {
-    /// Validates archon naming, schedules, and wake windows.
+    /// Returns where the archon's settings are, as an error names it: `[archons.docs.wake]` for the `wake` table of a
+    /// machine config entry, and `/path/docs.toml [wake]` for the one of a file. An empty `table` stands for the
+    /// archon's top-level keys.
+    #[must_use]
+    pub fn place(&self, table: &str) -> String {
+        match (self.path(), table) {
+            (None, "") => format!("[archons.{}]", self.name),
+            (None, table) => format!("[archons.{}.{table}]", self.name),
+            (Some(path), "") => path.display().to_string(),
+            (Some(path), table) => format!("{} [{table}]", path.display()),
+        }
+    }
+
+    /// Returns the archon's own file, or `None` for a `[archons.<name>]` table.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        match &self.source {
+            ArchonSource::Table => None,
+            ArchonSource::MachineFile(path) | ArchonSource::ProjectFile { path, .. } => Some(path),
+        }
+    }
+
+    /// Validates archon naming, the harness choice, schedules, and wake windows.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] if any invariant fails.
     pub fn validate(&self) -> Result<()> {
-        validate_custom_archon_name(&self.name)?;
+        self.validate_name()?;
         if self.lifecycle == ArchonLifecycleConfig::Resident {
-            return Err(Error::Config(format!(
-                "[archons.{}] lifecycle = \"resident\" is reserved for the built-in [aeon]; configured archons must use lifecycle = \"on_demand\"",
-                self.name
-            )));
+            return Err(self.refusal(
+                "",
+                "lifecycle = \"resident\" is reserved for the built-in [aeon]; configured archons must use lifecycle = \
+                 \"on_demand\"",
+            ));
         }
-        if self.wake.settle_secs > self.wake.max_wait_secs {
-            return Err(Error::Config(format!(
-                "[archons.{}.wake] settle_secs ({}) must not exceed max_wait_secs ({})",
-                self.name, self.wake.settle_secs, self.wake.max_wait_secs
-            )));
+        if self.model.is_some() && self.harness.is_none() {
+            return Err(self.refusal("", "sets model without harness. Add the harness that runs the model"));
         }
-        if self.wake.reoffer_after_secs > self.wake.reoffer_window_secs {
-            return Err(Error::Config(format!(
-                "[archons.{}.wake] reoffer_after_secs ({}) must not exceed reoffer_window_secs ({})",
-                self.name, self.wake.reoffer_after_secs, self.wake.reoffer_window_secs
-            )));
+        self.validate_wake()?;
+        self.validate_schedule()?;
+        self.validate_read_only_paths()?;
+        self.validate_projects()?;
+        self.validate_watch()
+    }
+
+    pub(crate) fn refusal(&self, table: &str, reason: &str) -> Error {
+        Error::Config(format!("{} {reason}", self.place(table)))
+    }
+
+    fn validate_name(&self) -> Result<()> {
+        let checked = match &self.source {
+            ArchonSource::Table | ArchonSource::MachineFile(_) => validate_custom_archon_name(&self.name),
+            ArchonSource::ProjectFile { .. } => validate_project_archon_name(&self.name),
+        };
+        match self.path() {
+            Some(path) => checked.map_err(|err| Error::Config(format!("{}: {}", path.display(), err.into_reason()))),
+            None => checked,
         }
-        if let Some(schedule) = &self.schedule {
-            if schedule.every_minutes.is_none() && schedule.daily_hours.is_empty() {
-                return Err(Error::Config(format!(
-                    "[archons.{}.schedule] must set every_minutes or daily_hours",
-                    self.name
-                )));
-            }
-            if schedule.every_minutes == Some(0) {
-                return Err(Error::Config(format!(
-                    "[archons.{}.schedule] every_minutes must be greater than zero",
-                    self.name
-                )));
-            }
-            if let Some(&bad_hour) = schedule.daily_hours.iter().find(|&&hour| hour > 23) {
-                return Err(Error::Config(format!(
-                    "[archons.{}.schedule] daily_hours entry {bad_hour} must be in 0..=23",
-                    self.name
-                )));
-            }
+    }
+
+    fn validate_wake(&self) -> Result<()> {
+        let ArchonWakeConfig { settle_secs, max_wait_secs, reoffer_after_secs, reoffer_window_secs, .. } = &self.wake;
+        if settle_secs > max_wait_secs {
+            let reason = format!("settle_secs ({settle_secs}) must not exceed max_wait_secs ({max_wait_secs})");
+            return Err(self.refusal("wake", &reason));
         }
+        if reoffer_after_secs > reoffer_window_secs {
+            let reason = format!(
+                "reoffer_after_secs ({reoffer_after_secs}) must not exceed reoffer_window_secs ({reoffer_window_secs})"
+            );
+            return Err(self.refusal("wake", &reason));
+        }
+        Ok(())
+    }
+
+    fn validate_schedule(&self) -> Result<()> {
+        let Some(schedule) = &self.schedule else {
+            return Ok(());
+        };
+        if schedule.every_minutes.is_none() && schedule.daily_hours.is_empty() {
+            return Err(self.refusal("schedule", "must set every_minutes or daily_hours"));
+        }
+        if schedule.every_minutes == Some(0) {
+            return Err(self.refusal("schedule", "every_minutes must be greater than zero"));
+        }
+        match schedule.daily_hours.iter().find(|&&hour| hour > 23) {
+            Some(bad_hour) => Err(self.refusal("schedule", &format!("daily_hours entry {bad_hour} must be in 0..=23"))),
+            None => Ok(()),
+        }
+    }
+
+    fn validate_read_only_paths(&self) -> Result<()> {
         for path in &self.read_only_paths {
             let raw = path.to_string_lossy();
             if raw.trim().is_empty() {
-                return Err(Error::Config(format!(
-                    "[archons.{}] read_only_paths entries must not be empty",
-                    self.name
-                )));
+                return Err(self.refusal("", "read_only_paths entries must not be empty"));
             }
-            if !path.is_absolute() && !raw.starts_with("~/") {
-                return Err(Error::Config(format!(
-                    "[archons.{}] read_only_paths entry `{raw}` must be absolute or start with `~/`",
-                    self.name
-                )));
+            if !is_host_path(path) {
+                let reason = format!("read_only_paths entry `{raw}` must be absolute or start with `~/`");
+                return Err(self.refusal("", &reason));
             }
         }
-        self.validate_projects()?;
-        if let Some(watch) = &self.watch.factory {
-            if watch.events.is_empty() {
-                return Err(Error::Config(format!("[archons.{}.watch.factory] events must not be empty", self.name)));
-            }
-            for repo in &watch.repos {
-                let parts: Vec<&str> = repo.split('/').collect();
-                if parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
-                    return Err(Error::Config(format!(
-                        "[archons.{}.watch.factory] repo `{repo}` must be in `owner/repo` form",
-                        self.name
-                    )));
-                }
+        Ok(())
+    }
+
+    fn validate_watch(&self) -> Result<()> {
+        let Some(watch) = &self.watch.factory else {
+            return Ok(());
+        };
+        if watch.events.is_empty() {
+            return Err(self.refusal("watch.factory", "events must not be empty"));
+        }
+        for repo in &watch.repos {
+            if RepoId::parse(repo).is_err() {
+                return Err(self.refusal("watch.factory", &format!("repo `{repo}` must be in `owner/repo` form")));
             }
         }
         Ok(())
@@ -357,24 +461,29 @@ impl ArchonConfig {
     }
 
     fn validate_projects(&self) -> Result<()> {
-        let Self { name, implement_in, .. } = self;
         if self.open_pull_requests == 0 {
-            return Err(Error::Config(format!(
-                "[archons.{name}] open_pull_requests must be at least 1. Leave implement_in empty for an archon that \
-                 opens none"
-            )));
+            return Err(self.refusal(
+                "",
+                "open_pull_requests must be at least 1. Leave implement_in empty for an archon that opens none",
+            ));
         }
         let mut named = BTreeSet::new();
-        if let Some(twice) = implement_in.iter().find(|repo| !named.insert(repo.as_str())) {
-            return Err(Error::Config(format!("[archons.{name}] implement_in names `{twice}` twice")));
+        if let Some(twice) = self.implement_in.iter().find(|repo| !named.insert(repo.as_str())) {
+            return Err(self.refusal("", &format!("implement_in names `{twice}` twice")));
         }
-        if !implement_in.is_empty() && self.network == NetworkPolicyConfig::None {
-            return Err(Error::Config(format!(
-                "[archons.{name}] implement_in needs network = \"host\", because an archon without a network cannot push"
-            )));
+        if !self.implement_in.is_empty() && self.network == NetworkPolicyConfig::None {
+            return Err(self.refusal(
+                "",
+                "implement_in needs network = \"host\", because an archon without a network cannot push",
+            ));
         }
         Ok(())
     }
+}
+
+/// Returns whether `path` names a place on the host by itself: it is absolute or starts with `~/`.
+pub(crate) fn is_host_path(path: &Path) -> bool {
+    is_machine_path(&path.to_string_lossy())
 }
 
 /// Refuses the `sandbox` key that chose a profile before every archon had the same sandbox, and says what replaces it.
@@ -400,17 +509,26 @@ pub(crate) fn reject_sandbox_profiles(machine: &toml::Table) -> Result<()> {
 ///
 /// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
 pub fn validate_custom_archon_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 32 {
-        return Err(Error::Config(format!("archon name `{name}` must be 1 to 32 characters long")));
+    validate_archon_name(name, MAX_ARCHON_NAME)
+}
+
+/// Checks that `name` can be the name of a project's archon: the characters of a custom archon name, and 64 at most.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if the name is malformed or collides with a reserved role.
+pub(crate) fn validate_project_archon_name(name: &str) -> Result<()> {
+    validate_archon_name(name, MAX_PROJECT_ARCHON_NAME)
+}
+
+fn validate_archon_name(name: &str, max_characters: usize) -> Result<()> {
+    if name.is_empty() || name.len() > max_characters {
+        return Err(Error::Config(format!("archon name `{name}` must be 1 to {max_characters} characters long")));
     }
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return Err(Error::Config("archon name must not be empty".to_owned()));
-    };
-    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
+    if !name.starts_with(|first: char| first.is_ascii_lowercase() || first.is_ascii_digit()) {
         return Err(Error::Config(format!("archon name `{name}` must start with an ASCII lowercase letter or digit")));
     }
-    if !chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-') {
+    if !name.chars().all(is_archon_name_character) {
         return Err(Error::Config(format!(
             "archon name `{name}` may contain only lowercase ASCII letters, digits, `_`, and `-`"
         )));
@@ -421,6 +539,10 @@ pub fn validate_custom_archon_name(name: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+pub(crate) const fn is_archon_name_character(character: char) -> bool {
+    character.is_ascii_lowercase() || character.is_ascii_digit() || matches!(character, '_' | '-')
 }
 
 fn default_factory_watch_events() -> Vec<FactoryWatchEventConfig> {

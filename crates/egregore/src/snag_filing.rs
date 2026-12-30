@@ -304,7 +304,12 @@ mod tests {
     fn a_snag_takes_the_projects_priority_names_only_in_the_repository_that_tracks_the_project() {
         // Setup
         let [own, other] = ["acme/app", "acme/factory"].map(|slug| RepoId::parse(slug).expect("repo"));
-        let entry = ProjectEntry { repo: own.to_string(), path: PathBuf::from("/none"), max_concurrent: None };
+        let entry = ProjectEntry {
+            repo: own.to_string(),
+            path: PathBuf::from("/none"),
+            max_concurrent: None,
+            archons: Vec::new(),
+        };
         let project = SnagProject::named(&entry).expect("project");
         let config = |labels: &str| {
             let snags = "[snags]\ntarget = \"github\"\nrepo = \"acme/app\"\n";

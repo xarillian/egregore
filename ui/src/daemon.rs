@@ -1,6 +1,7 @@
 //! What mods read of the daemon, with `daemon()`, `inbox()`, `thread(id)`, `waitingAnswers()`, `work()`, `workItem(id)`,
-//! `graph(project)`, `mergedPullRequests(count)`, `mentionNames()`, and `usage()`, and what they have it do, with `reply`,
-//! `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `undo`, `sendAgain`, `recordEngagement`, and `setDaemon`.
+//! `graph(project)`, `mergedPullRequests(count)`, `workForOperator()`, `mentionNames()`, and `usage()`, and what they have
+//! it do, with `reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `reactToWork`,
+//! `removeWorkReaction`, `undo`, `sendAgain`, `recordEngagement`, and `setDaemon`.
 use crate::mods::to_host;
 use herdr_shell::HostValue;
 use serde_json::{Value, json};
@@ -29,6 +30,8 @@ pub(crate) enum Act {
     RemoveReaction { thread: String, reaction: String },
     Remind { thread: String, when: String },
     RemoveReminder { thread: String },
+    ReactToWork { work: Value, reaction: String },
+    RemoveWorkReaction { work: String, reaction: String },
     Undo { id: String },
     SendAgain { id: String },
     RecordEngagement { events: Value },
@@ -61,6 +64,7 @@ pub(crate) enum Key {
     Graph(String),
     /// This many of the newest merged pull requests.
     Merged(u32),
+    ForOperator,
     MentionNames,
     Usage,
 }
@@ -85,6 +89,7 @@ impl Key {
             Self::WorkItem(_) => "workItem",
             Self::Graph(_) => "graph",
             Self::Merged(_) => "mergedPullRequests",
+            Self::ForOperator => "workForOperator",
             Self::MentionNames => "mentionNames",
             Self::Usage => "usage",
         }
@@ -102,6 +107,7 @@ impl Key {
             Self::WorkItem(_) => Some("item"),
             Self::Graph(_) => Some("graph"),
             Self::Merged(_) => Some("pull_requests"),
+            Self::ForOperator => Some("work"),
             Self::MentionNames => Some("names"),
             Self::Usage => Some("harnesses"),
         }
@@ -111,7 +117,13 @@ impl Key {
     fn empty(&self) -> Value {
         match self {
             Self::State => json!({ "polling": null, "stopping": 0, "stopped": 0, "change": null }),
-            Self::Inbox | Self::Waiting | Self::Work | Self::Merged(_) | Self::MentionNames | Self::Usage => json!([]),
+            Self::Inbox
+            | Self::Waiting
+            | Self::Work
+            | Self::Merged(_)
+            | Self::ForOperator
+            | Self::MentionNames
+            | Self::Usage => json!([]),
             Self::Thread(_) | Self::WorkItem(_) | Self::Graph(_) => Value::Null,
         }
     }

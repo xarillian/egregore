@@ -6,7 +6,7 @@ use egregore_contracts::work::{MentionKind, MentionName};
 use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{IssueId, LedgerStore as _, Letter, Mention};
-use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
+use egregore_factory_workflows::daemon::{PassContext, ReadPolicy, run_pass};
 use egregore_factory_workflows::work_registry::WorkRegistry;
 
 use crate::archon_pull_requests::{HERALD, with_pull_request};
@@ -291,6 +291,26 @@ fn a_mention_of_a_pull_request_that_is_not_open_says_it_is_closed() -> TestResul
 
     // Assert
     assert_eq!(notices(&factory)?, ["#7 is closed. No agent received this."]);
+    Ok(())
+}
+
+#[test]
+fn a_mention_that_was_heard_or_answered_stays_so_once_its_project_is_no_longer_polled() -> TestResult {
+    // Setup
+    let (factory, agent) = resting()?;
+    factory.app.tracker.close(94);
+    reply(&factory, 1, &["issue-42", "issue-94"])?;
+    factory.pass(1_060)?;
+    let while_polled = notices(&factory)?;
+
+    // Execute
+    let [_, other] = factory.projects();
+    run_pass(&factory.config, &[other], &factory.deps(), 14, 1_120, &PassContext::default())?;
+
+    // Assert
+    assert_eq!(factory.herdr.take_sent(&agent), ["Reply 1."]);
+    assert_eq!(while_polled, ["#94 is closed. No agent received this."]);
+    assert_eq!(notices(&factory)?, while_polled);
     Ok(())
 }
 

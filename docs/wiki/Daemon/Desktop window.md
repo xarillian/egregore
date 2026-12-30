@@ -79,8 +79,8 @@ The page is the mod `ui/defaults/mods/config/`, and it uses only functions that 
 The panel opens by itself for a project that you add. The **General** page also offers it as **Set it up** while the project has no queue filter.
 
 - Each answer is a change in the draft. Only **Save** writes it. You can close the panel at any time and keep the changes.
-- An answered question stays above the current one. After **Discard**, Setup asks again.
-- If you give the priorities new names, the filter gets the names at the same positions.
+- An answered question stays above the current one while its setting has the value of the answer. After **Discard**, Setup asks again.
+- If you give the priorities new names, every setting of the project that names a priority gets the name at the same position: the filter, `snags.repair_priority`, `snags.improvement_priority`, and `review.thorough_priorities`. A position past the end gets the last name.
 - Linear has fixed priorities, so Setup does not ask about them there.
 
 When the panel opens, [[config#Propose|`egregore config propose`]] has an agent read the project and propose answers. The panel marks a proposed answer with a dot and shows the reason below. The agent only proposes: it cannot save, and its sandbox cannot write the project or the machine config ([[Servitor sandbox#The archon sandbox]]). The questions work without it, and the panel says why there are no proposals.
@@ -104,7 +104,7 @@ A space made in a project's folder has the kind `egregore-project`, which mods r
 
 ## The daemon and the Inbox
 
-What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, ten functions that read egregore's daemon, eight that change the board, `recordEngagement`, and `setDaemon`, which plays, pauses, or stops the daemon. These ten read the daemon:
+What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/egregore.d.ts`), so that it cannot collide with what Herdr adds to `herdr`. It holds `resolvedConfig`, the functions of [[#The Config page]], `pages` and `setPageCount` for the pages, `Terminal`, which draws a live terminal inside a mod's own view, `setFloatClearance` for the blocks that float over a page, eleven functions that read egregore's daemon, ten that change the board, `recordEngagement`, and `setDaemon`, which plays, pauses, or stops the daemon. These eleven read the daemon:
 
 | Function | Value |
 |---|---|
@@ -115,39 +115,42 @@ What egregore adds for mods is in a module of its own, `egregore` (`ui/defaults/
 | `workItem(id)` | `item`: one issue with its pull request, agents, latest spec, questions, history, and the steps it moved to |
 | `graph(project)` | `graph`: the [[graph|dependency graph]] of one project |
 | `mergedPullRequests(count)` | `pull_requests`: the last `count` pull requests that the daemon saw merge, the newest first |
+| `workForOperator()` | `work`: each pull request held for the operator, then each issue that triage marked under-specified and no agent started, with the operator's pin or dismissal. See [[Work state#What waits for the operator]] |
 | `mentionNames()` | `names`: who a reply can reach with `@`: the aeon, the agents that run, and the archons, each with what it is about and an agent's project |
 | `usage()` | `harnesses`: each harness that a role runs on or that was used in the last 7 days, with its limits, cooldowns, and output tokens by role |
 | `waitingAnswers()` | `answers`: the replies, answers, reactions, and reminders that the daemon holds, each with its state and the time left to undo it |
 
-A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all ten while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, `graph()`, `mergedPullRequests()`, `mentionNames()`, and `usage()` come from `factory.sock`. Until the daemon has read its projects, `work()` and `workItem()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
+A mod calls one while it draws, and draws again when the value changes, within about 2 seconds of the change. The daemon serves all eleven while it is paused or stopped. The window reads one only while a loaded copy asks for it. `work()`, `workItem()`, `graph()`, `mergedPullRequests()`, `workForOperator()`, `mentionNames()`, and `usage()` come from `factory.sock`. Until the daemon has read its projects, `work()`, `workItem()`, and `workForOperator()` give an error, and `graph()` gives a `null` graph. Each function also gives `running` and `error`. Without a daemon, `running` is false and the value is the last one read.
 
 A copy of a mod in a pane reads for its space, so in a space on another machine each function returns an error. A link handler reads for the space of the clicked pane. A copy outside every tab (a sidebar, a header, a popup, or a floating block) belongs to no space and reads this computer's daemon. See [[Capabilities and IPC#The client]].
 
-`reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `undo`, and `sendAgain` change the board as the operator. The daemon holds what `reply`, `answer`, `react`, and `remind` send, so that the operator can undo it. See [[divining#Held answers]]. Each returns a promise that rejects with the reason, such as when no daemon runs, in a space on another machine, or in `egregore-ui check`.
+`reply`, `answer`, `react`, `removeReaction`, `remind`, `removeReminder`, `reactToWork`, `removeWorkReaction`, `undo`, and `sendAgain` change the board as the operator. The daemon holds what `reply`, `answer`, `react`, and `remind` send, so that the operator can undo it. See [[divining#Held answers]]. `reactToWork` pins or dismisses an item of `workForOperator()`. See [[divining#Reactions to work]]. Each returns a promise that rejects with the reason, such as when no daemon runs, in a space on another machine, or in `egregore-ui check`.
 
 `setDaemon(state)` rejects for the same reasons. Pause and Stop apply at once, and Play waits for the undo time. `undo` takes each of them back. See [[run#Play, Pause, and Stop from the window]].
 
-The shipped `undo` mod draws a bar for each reply, answer, dismissal, or reminder, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
+The shipped `undo` mod draws a bar for each reply, answer, reminder, or dismissal, that of a pull request or an issue included, and one for the last change of the daemon, at the bottom center of the window, with an Undo button and the time left. An answer that was not applied keeps its bar, with **Send again** and **Discard**. The shipped layouts float the mod with `"frame": "none"`, which draws no frame and cannot be dragged. A layout that the operator edited gets the bar once it has the same float.
 
 `setFloatClearance({ right, bottom })` keeps the undo bar off a page's own controls. While the pane of the calling copy is on screen, a frameless block that floats at the bottom is centered over the rest of that pane.
 
 ## Inbox page
 
-The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that waits for the operator. It shows one thread of `inbox()` at a time, with the ranked list beside it, or below it in a page narrower than 900 px. The merged pull requests follow the last item.
+The `inbox` mod in `ui/defaults/mods/inbox` is the page for everything that waits for the operator. It shows one item at a time, with the ranked list beside it, or below it in a page narrower than 900 px. An item is a thread of `inbox()`, or a held pull request or under-specified issue of `workForOperator()`. The merged pull requests follow the last item.
 
 - **Answers.** A file request and a spec have **Approve** and **Refuse**, a poll has a button for each option, and a note has **Acknowledge**. Refusing a spec asks for the reason. Each works in the feed and in the list.
-- **What leaves.** An item leaves once each of its open attachments has an answer that waits. Undo brings it back, and so does an answer that was not applied. A dismissed thread stays out until it has new activity.
-- **Reminders.** The clock button beside the pin opens a menu with **In an hour**, **Tomorrow morning**, and **When something changes**. The item leaves the list and the count until then. **Reminders**, under the list, names each such thread and when it returns, and **Show now** brings one back at once. After Undo or **Show now**, the thread is the current item. See [[divining#Reminders]].
+- **Pull requests and issues.** Each shows why it waits, what triage said, and the size of a pull request. Its one button, **Open pull request** or **Open issue**, opens it on the forge, where the operator reviews it. The button works without the daemon.
+- **Order.** Pinned items come first. Among items of equal pins, a pull request or an issue stands below the threads that ask or are urgent, and above the threads that are only to be read. Pull requests come before issues.
+- **What leaves.** A thread leaves once each of its open attachments has an answer that waits. Undo brings it back, and so does an answer that was not applied. A dismissed thread stays out until it has new activity. A pull request or an issue leaves when it no longer waits. A dismissed one stays out until the pull request has a new head, or until triage judges the issue again.
+- **Reminders.** The clock button beside the pin of a thread opens a menu with **In an hour**, **Tomorrow morning**, and **When something changes**. The item leaves the list and the count until then. **Reminders**, under the list, names each such thread and when it returns, and **Show now** brings one back at once. After Undo or **Show now**, the thread is the current item. See [[divining#Reminders]].
 - **A second press.** After an item leaves, answer buttons and keys do nothing for 500 ms, and each press in that time starts the 500 ms again. The second click of a double click never answers.
-- **Count.** The red number in the sidebar counts the threads with an open attachment. A thread that is only to be read is listed and not counted.
-- **Keys.** `j` and `k` step, `y` and `n` answer, `1` to `9` pick an option of a poll, `t` replies, `p` pins, `d` dismisses, and `z` undoes the newest answer that waits.
+- **Count.** The red number in the sidebar counts the threads with an open attachment, and the pull requests and issues. A thread that is only to be read is listed and not counted.
+- **Keys.** `j` and `k` step, `y` and `n` answer, `1` to `9` pick an option of a poll, `t` replies, `p` pins, `d` dismisses, and `z` undoes the newest answer that waits, or a newer pin or dismissal of a pull request or an issue. On a pull request or an issue, `y` opens it, and `n`, `t`, and the digits do nothing.
 - **Mentions.** `@` at the start of a word in the reply field opens a list of the aeon (when the [[Machine config]] turns it on), the agents that run, and the archons. More letters narrow it by name or by what the agent works on. The arrow keys move through it, **Enter** and **Tab** write the picked name, and **Escape** closes it. The page marks each mention in the operator's replies. When the typed name is work that no agent in the list does, no row is picked, so **Enter** sends the reply as typed. The field for the reason of a refusal has no list. See [[Divining bridges#Mentions]].
-- **Engagement.** The page records the same events as the [[Daemon interface#Engagement batching]], except `dwell_sample`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it.
+- **Engagement.** The page records the same events as the [[Daemon interface#Engagement batching]], except `dwell_sample`. A thread counts as opened after 2 seconds in the feed, or at once when the operator picks, answers, or replies to it. The page records nothing for a pull request or an issue.
 - **No daemon.** The page shows the error above the last items and disables the buttons that change the board.
 
 A thread about an issue links the issue numbers in its text to the issues of its project. A thread about a pull request, or one whose [[divining#What a thread is about|reference]] has no kind, links only the issues with a `unique_key`, because on GitLab the number can also be that of a pull request. A link to an issue that `work()` lists opens [[#The page of one issue]]. Any other link opens the forge.
 
-A pull request that review triage holds and an issue that failed triage are not threads, so the page does not list them. A pull request that the lints hold, an issue that triage asks about, and work whose agent kept stalling are threads. A mod of the operator with a `page` of its own can take the page's place, and `mod.clone` copies the shipped one to start from.
+A pull request that the lints hold, an issue that triage asks about, and work whose agent kept stalling are threads, so they are not among the pull requests and issues of `workForOperator()`. A mod of the operator with a `page` of its own can take the page's place, and `mod.clone` copies the shipped one to start from.
 
 ## The page of one issue
 
@@ -174,7 +177,7 @@ The functions that mods import from `herdr`, `egregore`, and `gpui-kit` share on
 | The supported version, or none | Loads the mod |
 | Any other version | Does not load the mod. Its place and `egregore-ui status` show both versions. Every other mod runs |
 
-- A running mod whose `mod.json` changes to an unsupported version keeps its old code and reports the error.
+- A running mod whose `mod.json` changes to an unsupported version keeps its old code and reports the error. It stops when the window restarts its mods, which it does when their memory is nearly used up.
 - A page that needs an unsupported version does not replace the shipped page of the same name.
 - `@deprecated` in the declarations marks a function and names its replacement. The function works until the next version, and `egregore-ui check` prints each use.
 - `mod-api-changelog.md`, in the window's home, says what to change for each version.

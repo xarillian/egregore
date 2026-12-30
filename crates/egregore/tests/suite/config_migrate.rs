@@ -304,3 +304,22 @@ fn migrate_deletes_spec_destination_from_manifest_and_keeps_custom_dir() {
     assert!(migrated.contains("dir = \"docs/specs\""), "{migrated}");
     assert!(String::from_utf8_lossy(&again.stdout).contains("Nothing to migrate."));
 }
+
+#[test]
+fn migrate_accepts_role_slots_that_name_an_archon_file() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-archon-file").expect("scratch home");
+    let folder = home.0.join(".config/egregore/archons");
+    fs::create_dir_all(&folder).expect("archon folder");
+    fs::write(folder.join("smith.toml"), "").expect("smith");
+    let slots = "\n[[role_slots]]\nrole = \"smith\"\nharness = \"claude\"\nmodel = \"opus\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+    fs::write(home.machine_config(), format!("{OLD_CONFIG}{slots}")).expect("old config");
+
+    // Execute
+    let written = home.migrate(&["--write"]).expect("write");
+
+    // Assert
+    let config = fs::read_to_string(home.machine_config()).expect("config");
+    assert!(written.status.success(), "{}", String::from_utf8_lossy(&written.stderr));
+    assert!(config.contains("[harnesses.claude]") && config.contains("role = \"smith\""), "{config}");
+}
