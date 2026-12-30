@@ -15,7 +15,7 @@ mod agreement;
 mod tests;
 
 pub use blocking::blocking_requests;
-pub use condition::{Condition, Repair, WaitsOn};
+pub use condition::{Condition, KeptUntil, Repair, WaitsOn};
 pub use egregore_contracts::work::{PullRequestHold, Step};
 
 use std::collections::{BTreeMap, BTreeSet};

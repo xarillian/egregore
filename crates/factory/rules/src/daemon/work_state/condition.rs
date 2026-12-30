@@ -41,6 +41,15 @@ impl fmt::Display for Repair {
     }
 }
 
+/// How long the operator keeps agents off a pull request whose agent stalled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptUntil {
+    /// Until its head changes or someone comments on it.
+    PullRequestChange,
+    /// Until the issue, which the operator sent back, is ready again.
+    IssueReady,
+}
+
 /// One thing an issue waits for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Condition {
@@ -149,8 +158,10 @@ pub enum Condition {
     StalledWithOperator {
         thread: String,
     },
-    /// The operator kept a pull request whose agent stalled.
-    LeftToOperator,
+    /// The operator kept a pull request whose agent stalled, or sent its issue back.
+    LeftToOperator {
+        until: KeptUntil,
+    },
     /// Work is due that nothing else holds, and the daemon is not polling.
     PollingPaused,
 }
@@ -230,7 +241,7 @@ impl Condition {
             | Self::MergeBlocked
             | Self::CiInconclusive { .. }
             | Self::StalledWithOperator { .. }
-            | Self::LeftToOperator
+            | Self::LeftToOperator { .. }
             | Self::PollingPaused => WaitsOn::Operator,
             Self::Question { with, .. } | Self::AgentErrored { with, .. } | Self::NoAgent { with } => (*with).into(),
             Self::WritingSpec
@@ -309,7 +320,7 @@ impl Condition {
             | Self::ResolvingConflict
             | Self::StackedOn { .. }
             | Self::StalledWithOperator { .. }
-            | Self::LeftToOperator
+            | Self::LeftToOperator { .. }
             | Self::PollingPaused => None,
         }
     }
@@ -361,7 +372,7 @@ impl Condition {
             Self::StackedOn { .. } => "stacked_on",
             Self::AgentWithoutSlot { .. } => "agent_without_slot",
             Self::StalledWithOperator { .. } => "stalled_with_operator",
-            Self::LeftToOperator => "left_to_operator",
+            Self::LeftToOperator { .. } => "left_to_operator",
             Self::PollingPaused => "polling_paused",
         }
     }
@@ -418,7 +429,7 @@ impl Condition {
             | Self::ResolvingConflict
             | Self::StackedOn { .. }
             | Self::StalledWithOperator { .. }
-            | Self::LeftToOperator => self.waits_on() != WaitsOn::Agent,
+            | Self::LeftToOperator { .. } => self.waits_on() != WaitsOn::Agent,
         }
     }
 }
@@ -488,9 +499,12 @@ impl fmt::Display for Condition {
             Self::StalledWithOperator { thread } => {
                 write!(f, "its agent kept stalling, and egregore asks the operator in {thread} how the work goes on")
             }
-            Self::LeftToOperator => f.write_str(
+            Self::LeftToOperator { until: KeptUntil::PullRequestChange } => f.write_str(
                 "its agent kept stalling, and the operator keeps it until its head changes or someone comments",
             ),
+            Self::LeftToOperator { until: KeptUntil::IssueReady } => {
+                f.write_str("its agent kept stalling, and the operator sent its issue back until it is ready again")
+            }
             Self::PollingPaused => {
                 f.write_str("the daemon is not polling, and egregore acts on it once the operator resumes")
             }

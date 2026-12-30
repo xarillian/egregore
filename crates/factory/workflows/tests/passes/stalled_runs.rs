@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use egregore_factory_rules::daemon::effect::EffectKind;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    AgentSession, AgentWork, BlockingRequest, Checkout, IssueId, LedgerStore as _, NotResumedCause, StallAnswer,
+    AgentSession, AgentWork, BlockingRequest, Checkout, IssueId, LedgerStore as _, NotResumedCause, Stage, StallAnswer,
     StateStore as _,
 };
 
@@ -344,6 +344,74 @@ fn an_issue_that_the_operator_sends_back_is_released_with_the_report_and_their_n
     }
     assert!(comment.ends_with("\n\n<!-- egregore:agent issue-42 -->"), "{comment}");
     assert_eq!(stalling.factory.herdr.launches().len(), 2);
+    Ok(())
+}
+
+/// Stalls the implementing agent of #42 to the limit while its pull request #7 is open, and has the operator send the
+/// issue back.
+fn sent_back_with_a_pull_request() -> TestResult<Stalling> {
+    let mut stalling = Stalling::new("")?;
+    stalling.factory.app.open_pull_request(7, 42);
+    stalling.factory.app.mark_all(&stalling.fingerprint.marker());
+    stalling.stall_to_the_limit()?;
+    let answer = StallAnswer::HandBack { note: String::new(), at: stalling.now };
+    stalling.factory.specs.answer_stall_questions(&answer)?;
+    stalling.pass()?;
+    Ok(stalling)
+}
+
+/// Something on a pull request that otherwise brings an agent to it, with its name.
+type Cause = (&'static str, fn(&Stalling));
+
+#[test]
+fn no_agent_starts_on_the_open_pull_request_of_an_issue_sent_back_until_the_issue_is_ready_again() -> TestResult {
+    let causes: [Cause; 3] = [
+        ("red CI", |stalling| stalling.factory.app.forge.finish_ci(&red())),
+        ("a comment", |stalling| {
+            stalling.factory.app.forge.give_feedback(70, 7, "Try the other parser.", stalling.now + 1);
+        }),
+        ("a conflict", |stalling| stalling.factory.app.conflict_all("")),
+    ];
+    for (cause, happen) in causes {
+        // Setup
+        let mut stalling = sent_back_with_a_pull_request()?;
+        let launched = stalling.factory.herdr.launches().len();
+
+        // Execute
+        happen(&stalling);
+        // The default `[ci] repair_delay_minutes` has to pass first.
+        stalling.now += 10 * MINUTE;
+        stalling.pass()?;
+        stalling.factory.restart();
+        stalling.pass()?;
+        let (held, waits) = (stalling.factory.herdr.launches().len(), stalling.waits()?);
+        stalling.factory.app.tracker.change(42, |issue| issue.stage = Stage::Ready);
+        stalling.pass()?;
+        stalling.pass()?;
+
+        // Assert
+        assert_eq!(held, launched, "{cause}");
+        assert!(waits.contains(&"left_to_operator".to_owned()), "{cause}: {waits:?}");
+        assert_eq!(stalling.factory.herdr.launches().len(), launched + 1, "{cause}");
+        let releases = stalling.factory.writes().iter().filter(|write| write.starts_with("drop_claim")).count();
+        assert_eq!(releases, 1, "{cause}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_stall_of_an_issue_sent_back_ends_when_its_pull_request_closes() -> TestResult {
+    // Setup
+    let mut stalling = sent_back_with_a_pull_request()?;
+    stalling.pass()?;
+    let held = stalling.factory.ledger.open_stalls()?.len();
+
+    // Execute
+    stalling.factory.app.abandon_all(stalling.now);
+    stalling.pass()?;
+
+    // Assert
+    assert_eq!((held, stalling.factory.ledger.open_stalls()?.len()), (1, 0));
     Ok(())
 }
 

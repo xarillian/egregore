@@ -75,6 +75,10 @@ impl StateStore for SqliteLedger {
         super::stalls::record_stall_question(&self.conn, id, thread)
     }
 
+    fn record_sent_back(&self, id: u64) -> Result<()> {
+        super::stalls::record_sent_back(&self.conn, id)
+    }
+
     fn end_stall(&self, id: u64, outcome: StallOutcome, at: u64) -> Result<()> {
         super::stalls::end_stall(&self.conn, id, outcome, at)
     }

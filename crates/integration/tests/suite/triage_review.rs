@@ -1080,6 +1080,9 @@ impl StateStore for VerdictLedger {
     fn record_stall_question(&self, _: u64, _: &str) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
+    fn record_sent_back(&self, _: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
     fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }

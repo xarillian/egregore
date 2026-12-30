@@ -92,6 +92,9 @@ pub struct StalledRun {
     pub resume_failure: Option<String>,
     /// The board thread that asks the operator about the stall.
     pub thread: Option<String>,
+    /// Whether the operator sent the issue back. The stall stays open and keeps agents off the open pull request of the
+    /// issue.
+    pub is_sent_back: bool,
 }
 
 impl StalledRun {
@@ -306,7 +309,14 @@ pub trait StateStore {
     /// Returns [`crate::error::Error::Database`] on storage failure.
     fn record_stall_question(&self, id: u64, thread: &str) -> Result<()>;
 
-    /// Ends the stall of run `id`, unless it already ended.
+    /// Records that the operator sent the issue of stalled run `id` back, which leaves the stall open.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Database`] on storage failure.
+    fn record_sent_back(&self, id: u64) -> Result<()>;
+
+    /// Ends the stall of run `id`, unless it already ended. A stall whose issue was sent back keeps that as its outcome.
     ///
     /// # Errors
     ///

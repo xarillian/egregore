@@ -792,6 +792,10 @@ impl StateStore for Ledger {
         Ok(())
     }
 
+    fn record_sent_back(&self, _: u64) -> Result<()> {
+        Ok(())
+    }
+
     fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<()> {
         Ok(())
     }
