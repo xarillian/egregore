@@ -2,12 +2,14 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::archon_files::ArchonFiles;
+use crate::archon_files::{ArchonFiles, archons_dir};
 use crate::config::ProjectConfig;
 use crate::edit;
 use crate::error::{Error, Result};
 use crate::migration::ConfigFile;
-use crate::places::{DOCUMENTS, LISTS, MachineFiles, listed_projects};
+use crate::persistent::validate_custom_archon_name;
+use crate::places::{DOCUMENTS, LISTS, MachineFiles, listed_projects, machine_prompts};
+use crate::project_archons::PROJECT_ARCHONS_DIR;
 use crate::rules::{RULE_EXTENSION, RuleKind};
 use crate::templates::{TEMPLATES, refuse_link_to_untracked};
 
@@ -20,17 +22,16 @@ pub(super) enum Target {
         name: String,
         root: PathBuf,
     },
-    /// An instruction file, a list of paths, or a template. egregore accepts any text in it.
+    /// An instruction file, a list of paths, a template, or the prompt of an archon. egregore accepts any text in it.
     Text,
 }
 
 impl Target {
-    /// Checks `text` as egregore loads the file, a machine config with the archon files of `scope`.
-    pub(super) fn check(&self, text: &str, scope: &Scope) -> Result<()> {
+    /// Checks `text` as far as egregore can load the file by itself.
+    pub(super) fn check(&self, text: &str) -> Result<()> {
         match self {
-            Self::Config(ConfigFile::Machine) => {
-                edit::check(ConfigFile::Machine, text, &ArchonFiles::beside(&scope.machine)?)
-            }
+            // The machine config loads together with the archon files, which other changes can still touch.
+            Self::Config(ConfigFile::Machine) => Ok(()),
             Self::Config(file) => edit::check(*file, text, &ArchonFiles::default()),
             Self::Rule { kind, name, .. } => kind.check(name, text),
             Self::Text => Ok(()),
@@ -41,15 +42,26 @@ impl Target {
 /// The machine config and the checkouts of the projects that it lists.
 #[derive(Debug)]
 pub(super) struct Scope {
-    machine: PathBuf,
+    machine: MachineFiles,
+    /// The text of the machine config on disk. A change can name any file as a prompt, so only the prompts that this text
+    /// and the archon files on disk name are part of the configuration.
+    on_disk: String,
     /// The machine's templates.
     templates: PathBuf,
+    /// The machine's archon files, and the prompts beside them.
+    archons: PathBuf,
     roots: Vec<PathBuf>,
 }
 
 impl Scope {
     pub(super) fn of(machine: &MachineFiles, text: Option<&str>) -> Self {
-        let mut scope = Self { machine: machine.config.clone(), templates: machine.templates_dir(), roots: Vec::new() };
+        let mut scope = Self {
+            machine: machine.clone(),
+            on_disk: text.unwrap_or_default().to_owned(),
+            templates: machine.templates_dir(),
+            archons: archons_dir(&machine.config),
+            roots: Vec::new(),
+        };
         scope.add_projects(text);
         scope
     }
@@ -65,17 +77,27 @@ impl Scope {
     ///
     /// Returns [`Error::Config`] for a file that is no part of the configuration.
     pub(super) fn target(&self, path: &Path) -> Result<Target> {
-        if path == self.machine {
+        if path == self.machine.config {
             return Ok(Target::Config(ConfigFile::Machine));
         }
         if TEMPLATES.iter().any(|template| path == template.machine_path(&self.templates)) {
             return Ok(Target::Text);
         }
+        if path.parent() == Some(&self.archons)
+            && let Some(target) = archon_target(path)
+        {
+            return Ok(target);
+        }
         // The longest root holds the file when one checkout is inside another.
         let root = self.roots.iter().filter(|root| path.starts_with(root)).max_by_key(|root| root.components().count());
-        root.and_then(|root| target_in(root, path)).ok_or_else(|| {
-            Error::Config(format!("{} is not part of the configuration of a listed project", path.display()))
-        })
+        // The prompts come last, because finding them reads every archon file.
+        root.and_then(|root| target_in(root, path)).or_else(|| self.is_prompt(path).then_some(Target::Text)).ok_or_else(
+            || Error::Config(format!("{} is not part of the configuration of a listed project", path.display())),
+        )
+    }
+
+    fn is_prompt(&self, path: &Path) -> bool {
+        machine_prompts(&self.machine, &self.on_disk).iter().any(|prompt| prompt == path)
     }
 }
 
@@ -94,6 +116,10 @@ fn target_in(root: &Path, path: &Path) -> Option<Target> {
         let stays = is_in_checkout(root, path) && refuse_link_to_untracked(root, path).is_ok();
         return stays.then_some(Target::Text);
     }
+    if relative.parent() == Some(Path::new(PROJECT_ARCHONS_DIR)) {
+        let is_link = path.is_symlink();
+        return archon_target(path).filter(|_| is_in_checkout(root, path) && !is_link);
+    }
     let name = path.file_name()?.to_str()?;
     if DOCUMENTS.contains(&name) {
         return is_in_checkout(root, path).then_some(Target::Text);
@@ -101,6 +127,18 @@ fn target_in(root: &Path, path: &Path) -> Option<Target> {
     let kind = RuleKind::ALL.into_iter().find(|kind| relative.parent() == Some(Path::new(kind.dir())))?;
     let name = name.strip_suffix(RULE_EXTENSION)?.strip_suffix('.').filter(|name| !name.is_empty())?;
     Some(Target::Rule { kind, name: name.to_owned(), root: root.to_path_buf() })
+}
+
+/// Returns what the file at `path`, right in a folder of archons, is: the settings of an archon, or a prompt.
+fn archon_target(path: &Path) -> Option<Target> {
+    match path.extension()?.to_str()? {
+        "toml" => {
+            validate_custom_archon_name(path.file_stem()?.to_str()?).ok()?;
+            Some(Target::Config(ConfigFile::Archon))
+        }
+        "md" => Some(Target::Text),
+        _ => None,
+    }
 }
 
 /// Returns whether the folder of `path` belongs to the checkout at `root`, and not to git, to a repository inside it, or

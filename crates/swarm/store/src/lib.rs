@@ -782,4 +782,60 @@ mod tests {
         assert_eq!(all_count, 1);
         drop(std::fs::remove_dir_all(&dir));
     }
+
+    /// Queues `item` in a store of its own, and returns both with the id.
+    fn store_with(item: &NewMailboxItem) -> (SwarmStore, String) {
+        let store = SwarmStore::open_in_memory().expect("open");
+        let EnqueueResult::Queued { item_id } = store.enqueue_item(item).expect("enqueue") else {
+            panic!("the item is new");
+        };
+        (store, item_id)
+    }
+
+    #[test]
+    fn a_dismissal_and_its_undo_change_one_item_and_one_entry_of_the_ledger() {
+        // Setup
+        let (store, id) = store_with(&sample_mailbox_item("msg-1", MailboxPriority::Waking, 1_000));
+        let pending = || store.list_pending_items("delvetown").expect("items").len();
+        let dismissals = || {
+            let actions = store.list_recent_actions("delvetown", 9).expect("ledger");
+            actions.into_iter().map(|action| (action.action_kind, action.target_ref)).collect::<Vec<_>>()
+        };
+
+        // Execute
+        let of_another = store.dismiss_pending_item("herald", &id, "read", 2_000).expect("dismiss");
+        let of_none = [(); 2].map(|()| store.reopen_item("delvetown", &id).expect("reopen"));
+        let untouched = (pending(), dismissals());
+        let dismissed = [(); 2].map(|()| store.dismiss_pending_item("delvetown", &id, "read", 2_000).expect("dismiss"));
+        let after_dismissal = (pending(), dismissals());
+        let reopened = [(); 2].map(|()| store.reopen_item("delvetown", &id).expect("reopen"));
+
+        // Assert
+        assert_eq!((of_another, of_none, untouched), (false, [false; 2], (1, Vec::new())));
+        assert_eq!((dismissed, after_dismissal), ([true, false], (0, vec![("mailbox_dismissed".to_owned(), id)])));
+        assert_eq!((reopened, pending(), dismissals()), ([true, false], 1, Vec::new()));
+    }
+
+    #[test]
+    fn only_an_item_that_no_turn_can_get_yet_is_deleted_also_when_it_is_dismissed() {
+        for is_dismissed in [false, true] {
+            // Setup
+            let held = NewMailboxItem {
+                next_eligible_at: 1_005,
+                ..sample_mailbox_item("msg-1", MailboxPriority::Waking, 1_000)
+            };
+            let (store, id) = store_with(&held);
+            if is_dismissed {
+                assert!(store.dismiss_pending_item("delvetown", &id, "read", 1_001).expect("dismiss"));
+            }
+
+            // Execute
+            let deleted = [("delvetown", 1_005), ("herald", 1_004), ("delvetown", 1_004), ("delvetown", 1_004)]
+                .map(|(agent, now)| store.delete_held_item(agent, &id, now).expect("delete"));
+
+            // Assert
+            assert_eq!(deleted, [false, false, true, false]);
+            assert_eq!(store.list_recent_items("delvetown", 9).expect("items").len(), 0);
+        }
+    }
 }
