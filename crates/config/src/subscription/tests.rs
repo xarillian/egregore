@@ -177,3 +177,29 @@ fn an_added_archon_file_reaches_the_subscriber() {
         assert_eq!(archons.iter().map(|archon| archon.name.as_str()).collect::<Vec<_>>(), ["docs"]);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_prompt_in_a_folder_that_cannot_be_read_does_not_keep_the_places_from_the_subscriber() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Setup
+    let dir = scratch("unreadable-prompt");
+    let machine = MachineFiles { config: dir.join("config.toml"), home: dir.join("home") };
+    let closed = dir.join("closed");
+    fs::create_dir_all(dir.join("archons")).expect("folder");
+    fs::create_dir(&closed).expect("closed folder");
+    fs::write(&machine.config, "").expect("config");
+    fs::write(dir.join("archons/docs.toml"), format!("prompt_file = {:?}\n", closed.join("docs.md"))).expect("archon");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("close");
+    let (sender, calls) = channel();
+
+    // Execute
+    let subscription = subscribe_to_places(machine, move |current: CurrentPlaces| drop(sender.send(current)));
+    let first = calls.recv_timeout(PATIENCE).expect("first call");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("open");
+
+    // Assert
+    drop(subscription.expect("subscribes"));
+    assert_eq!(first.expect("places")[0].archons.len(), 1);
+}

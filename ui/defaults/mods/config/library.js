@@ -6,7 +6,11 @@ import { ROLES } from "./settings.js";
 import { shipped } from "./shipped.js";
 
 export const baseName = path => path.split(/[/:]/).pop().replace(/\.md$/, "");
-export const baselineSkills = role => shipped().prompts.filter(prompt => prompt.reader === "skill" && prompt.roles.includes(role));
+// The skills that a role always gets. Every archon but the aeon counts as the role "archon".
+export function baselineSkills(role) {
+  const known = ROLES.some(([name]) => name === role) ? role : "archon";
+  return shipped().prompts.filter(prompt => prompt.reader === "skill" && prompt.roles.includes(known));
+}
 
 // A skill can describe itself at length, and its first sentence says what it is.
 const firstSentence = text => text.match(/^.*?[.!?](?=\s|$)/s)?.[0] ?? text;
@@ -96,7 +100,7 @@ export class Library {
         .child(v_flex().id(`${kind}-${group.name}-${entry.name}`).flex_1().min_w(0).pr(16).when(entry.path !== null, el => el.tooltip(entry.path))
           .child(kind === "commands" ? `/${entry.name}` : entry.name).child(div().text_size(13).text_color(t.muted).child(firstSentence(entry.description))))
         .children(roles.map(role => this.tick(kind, group, entry, role))))));
-    return [div().max_w(590).mb(4).text_color(t.muted).child(`Choose which agents get each ${one}.${locked}`), ...groups,
+    return [div().max_w(650).mb(4).text_color(t.muted).child(`Choose which agents get each ${one}.${locked}`), ...groups,
       ...(groups.length ? [] : [div().text_color(t.muted).child("None yet.")])];
   }
 }
