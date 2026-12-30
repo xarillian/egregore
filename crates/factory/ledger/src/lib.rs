@@ -29,9 +29,9 @@ use egregore_factory_rules::daemon::effect::{AppliedEffect, EffectKey, EffectKin
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, IssueId, LedgerStore,
-    OverrideRecord, RepoId, Resolution, ReviewVerdicts, SentBackIssue, SnagInput, SnagRecord, StackedBase,
-    StatusVerdict, StopRequest, TerminalInfo, TriageVerdictRecord,
+    ArchonWorktree, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, IssueId, LedgerStore, OverrideRecord,
+    RepoId, Resolution, ReviewVerdicts, SentBackIssue, SnagInput, SnagRecord, StackedBase, StatusVerdict, StopRequest,
+    TerminalInfo, TriageVerdictRecord,
 };
 
 pub use query::{StateReader, Table};
@@ -237,15 +237,6 @@ impl LedgerStore for SqliteLedger {
     }
     fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>> {
         self.do_list_recent_snags(limit)
-    }
-    fn last_digest_cursor(&self) -> Result<Option<String>> {
-        self.do_last_digest_cursor()
-    }
-    fn record_digest_sent(&self, sent_at: &str, cursor_at: &str) -> Result<()> {
-        self.do_record_digest_sent(sent_at, cursor_at)
-    }
-    fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot> {
-        self.do_digest_snapshot(since_iso)
     }
     fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
         self.load_daemon_polling_state()
