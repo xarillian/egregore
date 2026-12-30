@@ -230,7 +230,7 @@ pub trait IssueTracker: Sync {
     /// without regard to case.
     fn under_specified_status(&self) -> &str;
 
-    /// Reads the last verdict that a comment on `id` states, or `None` when none does.
+    /// Reads the last verdict that a comment of egregore's own account on `id` states, or `None` when none does.
     ///
     /// Returns `None` on a tracker whose issues the daemon triages at pickup, since the ledger has those verdicts.
     ///
