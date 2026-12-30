@@ -302,9 +302,10 @@ interface UsageViewer {
   usage @0 () -> (harnesses :List(HarnessUsage));
 }
 
-# Takes the limits that the Claude Code session of one agent shows.
+# Takes the limits and the cost that the Claude Code session of one agent shows.
 interface UsageDesk {
-  report @0 (limits :List(AllowanceLimit)) -> ();
+  # `costMicrousd` is the cost since the process of the session started, in millionths of a US dollar.
+  report @0 (limits :List(AllowanceLimit), costMicrousd :UInt64) -> ();
 }
 
 # Takes the sessions that one agent runs, so that the daemon can read when each last got an entry.

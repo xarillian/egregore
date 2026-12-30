@@ -19,16 +19,16 @@ pub struct PullRequestMail {
     pub body: String,
 }
 
-/// Whether an archon's process may be stopped now.
+/// Whether an archon's terminal may be closed now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchonActivity {
-    /// The archon runs no turn, and no one is attached to it. Its process may still be warm.
+    /// The archon runs no turn, and its terminal, if one is open, holds no draft of the operator.
     Resting,
-    /// The archon is in a turn, or someone is attached to it.
+    /// The archon is in a turn, or the operator types in its terminal.
     Occupied,
 }
 
-/// The mailboxes of this machine's archons, and the processes that read them.
+/// The mailboxes of this machine's archons, and the terminals that they run in.
 pub trait ArchonMailbox {
     /// Queues `mail`, which wakes the archon once its settle time has passed. Mail with a known event changes nothing.
     ///
@@ -52,18 +52,18 @@ pub trait ArchonMailbox {
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn mailed_pull_requests(&self) -> Result<BTreeSet<(RepoId, u64)>>;
 
-    /// Returns whether `archon` is in a turn or attached.
+    /// Returns whether `archon` is in a turn, or the operator types in its terminal.
     ///
     /// # Errors
     ///
     /// Returns an error when the archon's state cannot be read.
     fn activity(&self, archon: &str) -> Result<ArchonActivity>;
 
-    /// Stops the warm process of `archon` unless it is occupied, so that its next turn starts in a new sandbox. Returns
-    /// [`ArchonActivity::Occupied`] when it left the process running.
+    /// Closes the terminal of `archon` unless it is occupied, so that its next turn starts in a new sandbox. Returns
+    /// [`ArchonActivity::Occupied`] when it left the terminal open.
     ///
     /// # Errors
     ///
-    /// Returns an error when the archon's state cannot be written.
-    fn hibernate(&self, archon: &str, now_epoch_secs: u64) -> Result<ArchonActivity>;
+    /// Returns an error when the archon's state cannot be read, or its terminal does not close.
+    fn close_terminal(&self, archon: &str) -> Result<ArchonActivity>;
 }

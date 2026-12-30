@@ -1,4 +1,5 @@
-//! Finds when a session last acted and what its agent last wrote, from the end of its transcripts.
+//! Finds when a session last acted, what its agent last wrote, and what its last requests used, from the end of its
+//! transcripts.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -9,10 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use egregore_contracts::time::parse_rfc3339_epoch_secs;
 use egregore_harness_core::HarnessKind;
-use egregore_harness_core::transcript::NormalizedEvent;
+use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage};
 use rustix::fs::{Mode, OFlags};
 
-use super::{claude, events};
+use super::{claude, events, usage};
 
 /// Bytes of the first block read from the end of a file.
 const BLOCK: u64 = 64 * 1024;
@@ -159,6 +160,28 @@ pub fn last_message(harness: HarnessKind, transcript: &Path) -> io::Result<Optio
     })
 }
 
+/// Returns what each model request since `since` (Unix epoch seconds) used in the session at `transcript`, newest first,
+/// from the last 8 MiB. The requests of Claude Code's subagents are in files of their own, so they never count.
+///
+/// # Errors
+///
+/// Returns an error if `transcript` cannot be read or is not a regular file.
+pub fn requests_since(harness: HarnessKind, transcript: &Path, since: u64) -> io::Result<Vec<RequestUsage>> {
+    let mut requests: Vec<RequestUsage> = Vec::new();
+    let _first_older: Option<()> = last_record(transcript, |record| {
+        let request = usage(harness, record)?;
+        if parse_rfc3339_epoch_secs(&request.at).is_some_and(|at| at < since) {
+            return Some(());
+        }
+        // Claude Code repeats a request's usage on each line that the request wrote.
+        if requests.last().is_none_or(|newer| newer.key != request.key) {
+            requests.push(request);
+        }
+        None
+    })?;
+    Ok(requests)
+}
+
 /// Returns the time of the last entry in the file at `path` that counts.
 fn last_entry_at(harness: HarnessKind, path: &Path) -> io::Result<Option<u64>> {
     last_record(path, |record| acted_at(harness, record))
@@ -166,7 +189,7 @@ fn last_entry_at(harness: HarnessKind, path: &Path) -> io::Result<Option<u64>> {
 
 /// Returns what `read` finds in the last record of the file at `path` that holds it. A line that is not JSON is skipped,
 /// because the agent may still be writing it.
-fn last_record<T>(path: &Path, read: impl Fn(&serde_json::Value) -> Option<T>) -> io::Result<Option<T>> {
+fn last_record<T>(path: &Path, mut read: impl FnMut(&serde_json::Value) -> Option<T>) -> io::Result<Option<T>> {
     let Some(file) = open(path)? else {
         return Ok(None);
     };
@@ -246,7 +269,7 @@ mod tests {
     use proptest::sample::select;
     use serde_json::{Value, json};
 
-    use super::{BLOCK, NewestEntry, SessionReader, acted_at, last_message};
+    use super::{BLOCK, NewestEntry, SessionReader, acted_at, last_message, requests_since};
     use egregore_contracts::time::rfc3339_utc;
 
     const SESSION: &str = "8ee3ad3c";
@@ -425,6 +448,29 @@ mod tests {
 
         // Assert
         assert_eq!(newest, Some(200));
+    }
+
+    #[test]
+    fn a_request_that_claude_wrote_on_several_lines_counts_once_and_an_older_one_not_at_all() {
+        // Setup
+        let project = Project::new();
+        let request = |id: &str, at: u64, output: u64| {
+            json!({
+                "type": "assistant", "timestamp": rfc3339_utc(at).expect("time"),
+                "message": { "id": id, "role": "assistant", "model": "opus", "usage": { "output_tokens": output } }
+            })
+        };
+        let result = record(HarnessKind::Claude, Entry::ToolResult, 210);
+        let lines =
+            [request("m1", 199, 5), request("m2", 200, 1), request("m2", 201, 7), result, request("m3", 220, 9)];
+        project.write(TRANSCRIPT, &lines);
+
+        // Execute
+        let requests = requests_since(HarnessKind::Claude, &project.0.path.join(TRANSCRIPT), 200).expect("transcript");
+
+        // Assert
+        let used: Vec<(&str, u64)> = requests.iter().map(|used| (used.key.as_str(), used.output_tokens)).collect();
+        assert_eq!(used, [("m3", 9), ("m2", 7)]);
     }
 
     #[test]

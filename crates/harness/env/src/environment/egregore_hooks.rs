@@ -130,22 +130,20 @@ impl EgregoreHooks {
     }
 
     /// Returns the pi flags that load the extension written at [`PI_EXTENSION_ENTRY`] and tell it which binary to run,
-    /// which hooks, and where to compact. Without that last flag the extension leaves compaction to pi.
-    pub(super) fn pi_flags(&self, compaction: Compaction) -> Vec<Word> {
+    /// which hooks, and where to compact.
+    pub(super) fn pi_flags(&self, Compaction::At(limit): Compaction) -> Vec<Word> {
         let events: Vec<_> =
             LAUNCH_EVENTS.into_iter().filter(|event| self.events.contains(event)).map(HookEvent::name).collect();
-        let mut flags = vec![
+        vec![
             Word::plain("-e"),
             Word::entry(PI_EXTENSION_ENTRY),
             Word::plain("--egregore-bin"),
             Word::Plain(self.bin.display().to_string()),
             Word::plain("--egregore-hooks"),
             Word::Plain(events.join(",")),
-        ];
-        if let Compaction::At(tokens) = compaction {
-            flags.extend([Word::plain("--egregore-compact-at"), Word::Plain(tokens.to_string())]);
-        }
-        flags
+            Word::plain("--egregore-compact-at"),
+            Word::Plain(limit.to_string()),
+        ]
     }
 
     /// Returns the hooks of `events` for `harness`, whose file-writing tools `edit_tools` names. Claude Code and agy
@@ -327,7 +325,7 @@ mod tests {
     fn pi_is_told_to_run_every_requested_hook_event() {
         // Setup
         let hooks_flag = |events: &[HookEvent]| {
-            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags(Compaction::AtModelWindow);
+            let flags = EgregoreHooks::at("/bin/egregore", events).pi_flags(Compaction::At(400_000));
             flags
                 .into_iter()
                 .map(|word| word.resolve(std::path::Path::new("/env")))
@@ -343,18 +341,15 @@ mod tests {
     }
 
     #[test]
-    fn pi_is_told_where_to_compact_unless_it_compacts_at_the_model_window() {
+    fn pi_is_told_where_to_compact() {
         // Setup
-        let limit_flag = |compaction: Compaction| {
-            let words = EgregoreHooks::at("/bin/egregore", SECRETS_AND_FILTER).pi_flags(compaction);
-            let flags: Vec<String> = words.into_iter().map(|word| word.resolve(std::path::Path::new("/env"))).collect();
-            crate::flag_value(&flags, "--egregore-compact-at").map(str::to_owned)
-        };
+        let hooks = EgregoreHooks::at("/bin/egregore", SECRETS_AND_FILTER);
 
         // Execute
-        let flags = [Compaction::At(250_000), Compaction::AtModelWindow].map(limit_flag);
+        let words = hooks.pi_flags(Compaction::At(250_000));
 
         // Assert
-        assert_eq!(flags, [Some("250000".to_owned()), None]);
+        let flags: Vec<String> = words.into_iter().map(|word| word.resolve(std::path::Path::new("/env"))).collect();
+        assert_eq!(crate::flag_value(&flags, "--egregore-compact-at"), Some("250000"));
     }
 }

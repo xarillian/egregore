@@ -48,7 +48,6 @@ impl AgentSwarmIdentity {
 struct SwarmServiceServer {
     handle: SwarmHandle,
     identity: Option<AgentSwarmIdentity>,
-    peer_pid: Option<i32>,
 }
 
 impl SwarmServiceServer {
@@ -124,7 +123,6 @@ impl sc::swarm_service::Server for SwarmServiceServer {
         results.get().set_control(capnp_rpc::new_client(ArchonControlServer {
             handle: self.handle.clone(),
             identity: self.identity.clone(),
-            peer_pid: self.peer_pid,
         }));
         Ok(())
     }
@@ -533,7 +531,6 @@ fn resolve_scoped_target(
 struct ArchonControlServer {
     handle: SwarmHandle,
     identity: Option<AgentSwarmIdentity>,
-    peer_pid: Option<i32>,
 }
 
 impl ArchonControlServer {
@@ -666,34 +663,17 @@ impl sc::archon_control::Server for ArchonControlServer {
         off_thread(move || backend.trigger_wake(&agent, &reason, source)).await
     }
 
-    async fn prepare_attach(
+    async fn open_terminal(
         self: Rc<Self>,
-        params: sc::archon_control::PrepareAttachParams,
-        mut results: sc::archon_control::PrepareAttachResults,
+        params: sc::archon_control::OpenTerminalParams,
+        mut results: sc::archon_control::OpenTerminalResults,
     ) -> capnp::Result<()> {
         self.require_control()?;
         let backend = self.backend()?;
         let agent = params.get()?.get_agent()?.to_string()?;
-        let peer_pid = self.peer_pid;
-        let now = (self.handle.now_epoch_secs)();
-        let prep = off_thread(move || backend.prepare_attach(&agent, peer_pid, now)).await?;
-        let mut res = results.get();
-        res.set_session_id(&prep.session_id);
-        res.set_harness(&prep.harness);
-        res.set_model(&prep.model);
+        let address = off_thread(move || backend.open_terminal(&agent)).await?;
+        results.get().set_address(&address);
         Ok(())
-    }
-
-    async fn complete_attach(
-        self: Rc<Self>,
-        params: sc::archon_control::CompleteAttachParams,
-        _results: sc::archon_control::CompleteAttachResults,
-    ) -> capnp::Result<()> {
-        self.require_control()?;
-        let backend = self.backend()?;
-        let agent = params.get()?.get_agent()?.to_string()?;
-        let now = (self.handle.now_epoch_secs)();
-        off_thread(move || backend.complete_attach(&agent, now)).await
     }
 
     async fn schedule_alarm(
@@ -806,13 +786,13 @@ impl sc::archon_control::Server for ArchonControlServer {
 /// Returns an unrestricted [`sc::swarm_service::Client`] backed by `handle`.
 #[must_use]
 pub fn service_client(handle: SwarmHandle) -> sc::swarm_service::Client {
-    capnp_rpc::new_client(SwarmServiceServer { handle, identity: None, peer_pid: None })
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: None })
 }
 
 /// Returns a per-agent attenuated [`sc::swarm_service::Client`] enforcing `identity.grants`.
 #[must_use]
 pub fn agent_service_client(handle: SwarmHandle, identity: AgentSwarmIdentity) -> sc::swarm_service::Client {
-    capnp_rpc::new_client(SwarmServiceServer { handle, identity: Some(identity), peer_pid: None })
+    capnp_rpc::new_client(SwarmServiceServer { handle, identity: Some(identity) })
 }
 
 /// Returns a [`sc::swarm_observer::Client`] backed by `handle`.
@@ -846,9 +826,9 @@ pub fn swarm_control_client(handle: SwarmHandle) -> sc::swarm_control::Client {
 /// Returns [`egregore_contracts::error::Error::Io`] or [`egregore_contracts::error::Error::Ipc`] if binding fails.
 pub fn spawn_swarm_uds_server(socket_path: &Path, handle: SwarmHandle) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |peer| {
+    Ok(spawn_uds_server(listener, move |_peer| {
         let client: sc::swarm_service::Client =
-            capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: None, peer_pid: peer.pid });
+            capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: None });
         client.client
     }))
 }
@@ -864,12 +844,9 @@ pub fn spawn_agent_swarm_uds_server(
     identity: AgentSwarmIdentity,
 ) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
-    Ok(spawn_uds_server(listener, move |peer| {
-        let client: sc::swarm_service::Client = capnp_rpc::new_client(SwarmServiceServer {
-            handle: handle.clone(),
-            identity: Some(identity.clone()),
-            peer_pid: peer.pid,
-        });
+    Ok(spawn_uds_server(listener, move |_peer| {
+        let client: sc::swarm_service::Client =
+            capnp_rpc::new_client(SwarmServiceServer { handle: handle.clone(), identity: Some(identity.clone()) });
         client.client
     }))
 }

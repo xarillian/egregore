@@ -4,7 +4,7 @@ use egregore_contracts::{
     AeonLaunchSpec, AgentLaunchSpec, EnvironmentBundle, Error, HookProfile, Result, SubagentAccess,
 };
 use egregore_harness_core::environment::{CodeIntelligence, Compaction, EnvironmentSpec, Subagents, ToolRestrictions};
-use egregore_harness_core::launch::{LaunchSpec, PromptDelivery};
+use egregore_harness_core::launch::{LaunchSpec, StartupNetwork};
 use egregore_harness_core::{HarnessKind, HookEvent};
 
 /// Returns the hook events an agent launched with `profile` runs. Archons skip task-branch start, guard,
@@ -60,8 +60,11 @@ pub fn agent_to_launch_spec(spec: &AgentLaunchSpec) -> Result<LaunchSpec> {
         mode: None,
         heading: spec.heading.clone(),
         cwd: spec.worktree.clone(),
-        prompt: PromptDelivery::InitialMessage(spec.prompt.clone()),
+        system_context: None,
+        first_message: Some(spec.prompt.clone()),
         resume_session_id: spec.resume.as_ref().map(|session| session.session_id.clone()),
+        session_dir: None,
+        startup_network: StartupNetwork::Standard,
         environment: to_environment_spec(&spec.environment, Compaction::At(spec.context_limit.tokens())),
     })
 }
@@ -79,8 +82,11 @@ pub fn aeon_to_launch_spec(spec: &AeonLaunchSpec) -> Result<LaunchSpec> {
         mode: spec.mode.clone(),
         heading: spec.heading.clone(),
         cwd: spec.cwd.clone(),
-        prompt: PromptDelivery::SystemContext(spec.prompt.clone()),
+        system_context: Some(spec.prompt.clone()),
+        first_message: None,
         resume_session_id: None,
+        session_dir: None,
+        startup_network: StartupNetwork::Standard,
         environment: to_environment_spec(&spec.environment, Compaction::At(spec.context_limit.tokens())),
     })
 }
@@ -116,7 +122,7 @@ mod tests {
 
         // Execute
         let subagents = [SubagentAccess::Herdr, SubagentAccess::Unavailable]
-            .map(|access| to_environment_spec(&bundle(access), Compaction::AtModelWindow).subagents);
+            .map(|access| to_environment_spec(&bundle(access), Compaction::At(400_000)).subagents);
 
         // Assert
         assert_eq!(subagents, [Subagents::Herdr, Subagents::Unavailable]);

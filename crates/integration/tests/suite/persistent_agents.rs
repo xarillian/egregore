@@ -1,36 +1,31 @@
 //! End-to-end integration tests for persistent agents: multi-agent anti-storm pacing,
-//! operator bypass, `WarmWorkerPool` proactive context-handoff rotation, and `SwarmGrants` RPC attenuation.
+//! operator bypass, the sandbox of an archon, and `SwarmGrants` RPC attenuation.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use egregore_client::{
     rpc_cancel_alarm, rpc_enqueue_mailbox_item, rpc_list_alarms, rpc_list_archons, rpc_schedule_alarm,
     rpc_set_briefing, rpc_set_mute,
 };
 use egregore_config::DaemonConfig;
-use egregore_contracts::ContextLimit;
 use egregore_contracts::swarm_capnp as sc;
 use egregore_contracts::{Result, SwarmRuntimeState};
-use egregore_harness_core::HarnessKind;
-use egregore_harness_core::stdio::{TurnOutcome, TurnUsage};
 use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_core::{
-    ArchonSpec, ArchonState, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority,
-    MuteAction, PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest, SlotAvailability, SwarmCapability, SwarmGrants,
-    TriggerKind,
+    ArchonSpec, BatchOutcome, CooldownState, HoldReason, InMemorySwarmState, ItemClosure, MailboxPriority, MuteAction,
+    PeerRole, RpcEnqueueOutcome, RpcMailboxItemRequest, SlotAvailability, SwarmCapability, SwarmGrants, TriggerKind,
+    TurnOutcome, TurnUsage,
 };
 use egregore_swarm_daemon::{RouteOutcome, WakeRouter, WakeTurnDelivery, WakeTurnExecutor, sync_archon_registry};
 use egregore_swarm_runtime::sandbox::{ArchonFolder, ArchonRoom, Sandbox, SandboxHost};
-use egregore_swarm_runtime::worker_pool::{WarmWorkerPool, WorkerSpawnConfig};
 use egregore_swarm_server::{
     AgentSwarmIdentity, SwarmHandle, SwarmStoreBackend, spawn_agent_swarm_uds_server, spawn_swarm_uds_server,
 };
 use egregore_swarm_store::{NewMailboxItem, SwarmStore};
-use egregore_test_support::{temp_socket_dir, write_executable};
+use egregore_test_support::temp_socket_dir;
 use jiff::tz::TimeZone;
 
 use crate::support::TestResult;
@@ -68,20 +63,12 @@ impl WakeTurnExecutor for PeerEchoExecutor<'_> {
             terminal_address: None,
             harness: Some("claude".to_owned()),
             model: Some("sonnet".to_owned()),
-            usage: TurnUsage {
-                input_tokens: 400,
-                cache_creation_tokens: 0,
-                cache_read_tokens: 200,
-                output_tokens: 50,
-                thinking_tokens: 0,
-            },
+            usage: TurnUsage { input_tokens: 400, cache_read_tokens: 200, output_tokens: 50 },
             context_tokens: 650,
             cost_microusd: 10,
             outcome: TurnOutcome::Success,
             error_text: None,
             rate_limit_resets_at: None,
-            allowance: Vec::new(),
-            handoff_captured: None,
         })
     }
 }
@@ -211,151 +198,6 @@ fn multi_agent_pairwise_pacing_backs_off_exponentially_while_operator_bypasses()
         RouteOutcome::Dispatched { trigger: TriggerKind::Mailbox, outcome: BatchOutcome::Completed, .. }
     ));
     assert_eq!(r3_held, RouteOutcome::Held { reason: HoldReason::Paced, retry_at: 13_600 });
-}
-
-struct RealPoolExecutor<'a> {
-    store: &'a SwarmStore,
-    pool: &'a mut WarmWorkerPool,
-    rt: &'a tokio::runtime::Runtime,
-    script: PathBuf,
-    cwd: PathBuf,
-    captured_envelopes: Vec<String>,
-}
-
-impl WakeTurnExecutor for RealPoolExecutor<'_> {
-    fn check_availability(
-        &self,
-        _spec: &ArchonSpec,
-        _runtime_state: &dyn SwarmRuntimeState,
-        _now_secs: u64,
-    ) -> Result<(SlotAvailability, CooldownState)> {
-        Ok((SlotAvailability::Open, CooldownState::Ready))
-    }
-
-    fn execute(
-        &mut self,
-        spec: &ArchonSpec,
-        envelope: &str,
-        _active_session_id: Option<&str>,
-        now_secs: u64,
-    ) -> Result<WakeTurnDelivery> {
-        self.captured_envelopes.push(envelope.to_owned());
-        let spawn = WorkerSpawnConfig {
-            agent_name: spec.name.clone(),
-            harness: HarnessKind::Claude,
-            model: "sonnet".to_owned(),
-            scope: Vec::new(),
-            argv: vec![self.script.display().to_string()],
-            cwd: self.cwd.clone(),
-            idle_ttl_secs: spec.idle_ttl_secs,
-            stall_after: Duration::from_secs(10),
-            context_limit: ContextLimit::Default,
-        };
-        let out = self.rt.block_on(self.pool.run_turn(&spawn, envelope, now_secs))?;
-        if let Some(batch) = self.store.recent_batches(&spec.name, 1)?.first() {
-            for item in self.store.list_items_for_batch(&batch.batch_id)? {
-                drop(self.store.close_item(&spec.name, &item.id, ItemClosure::Answered, "handled", now_secs)?);
-            }
-        }
-        Ok(WakeTurnDelivery {
-            session_id: out.session_id,
-            terminal_address: None,
-            harness: Some("claude".to_owned()),
-            model: Some("sonnet".to_owned()),
-            usage: out.usage,
-            context_tokens: out.context_tokens,
-            cost_microusd: out.cost_microusd,
-            outcome: out.outcome,
-            error_text: out.error_text,
-            rate_limit_resets_at: out.rate_limit_resets_at,
-            allowance: out.allowance,
-            handoff_captured: out.handoff_captured,
-        })
-    }
-}
-
-fn write_handoff_fake_worker(dir: &Path) -> Result<PathBuf> {
-    let script = dir.join("fake-handoff-worker.sh");
-    let body = "#!/bin/sh\n\
-        printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-rot-1\"}'\n\
-        while IFS= read -r line; do\n\
-          case \"$line\" in\n\
-            *\"Context budget reached\"*)\n\
-              printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"State: watching PR 476; discarded: old lint logs.\",\"total_cost_usd\":0.002,\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}'\n\
-              ;;\n\
-            *)\n\
-              printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"sess-rot-1\",\"result\":\"Processed wake\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":400000,\"output_tokens\":50}}'\n\
-              ;;\n\
-          esac\n\
-        done\n";
-    write_executable(&script, body)?;
-    Ok(script)
-}
-
-#[test]
-fn warm_worker_pool_and_wake_router_persist_handoff_note_and_deliver_it_after_rotation() {
-    // Setup
-    let dir = std::env::temp_dir().join(format!("egregore-it-handoff-{}", std::process::id()));
-    drop(fs::remove_dir_all(&dir));
-    fs::create_dir_all(&dir).expect("dir");
-    let script = write_handoff_fake_worker(&dir).expect("write script");
-    let cfg = two_agent_config().expect("two-agent config");
-    let store = SwarmStore::open_in_memory().expect("store");
-    let specs = sync_archon_registry(&store, &cfg, 5_000, &TimeZone::UTC).expect("sync");
-    let alpha = &specs[0];
-    let state = InMemorySwarmState::new();
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
-    let mut pool = WarmWorkerPool::new();
-    let mut router = WakeRouter::new(TimeZone::UTC);
-    let mut exec = RealPoolExecutor {
-        store: &store,
-        pool: &mut pool,
-        rt: &rt,
-        script,
-        cwd: dir.clone(),
-        captured_envelopes: Vec::new(),
-    };
-
-    for (key, ts) in [("first", 5_000), ("second", 6_000)] {
-        drop(
-            store
-                .enqueue_item(&NewMailboxItem {
-                    agent_name: "alpha".to_owned(),
-                    source: "divining".to_owned(),
-                    dedupe_key: key.to_owned(),
-                    priority: MailboxPriority::Waking,
-                    peer_id: Some("xarillian".to_owned()),
-                    peer_role: Some(PeerRole::Operator),
-                    thread_id: Some("thr-rot".to_owned()),
-                    reply_channel: Some("egregore divine reply thr-rot \"...\"".to_owned()),
-                    title: key.to_owned(),
-                    body: format!("Wake {key}"),
-                    payload_json: "{}".to_owned(),
-                    arrived_at: ts,
-                    next_eligible_at: ts,
-                })
-                .expect("enqueue"),
-        );
-    }
-
-    // Execute
-    let out1 = router.route_agent(&store, alpha, &state, &mut exec, None, 5_000).expect("turn 1");
-    let mid_agent = store.get_agent("alpha").expect("agent").expect("present");
-    let out2 = router.route_agent(&store, alpha, &state, &mut exec, None, 6_000).expect("turn 2");
-
-    // Assert
-    assert!(matches!(out1, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
-    assert!(matches!(out2, RouteOutcome::Dispatched { outcome: BatchOutcome::Completed, .. }));
-    assert_eq!(mid_agent.state, ArchonState::Sleeping);
-    assert_eq!(mid_agent.active_session_id, None);
-    assert_eq!(mid_agent.handoff_note.as_deref(), Some("State: watching PR 476; discarded: old lint logs."));
-    assert_eq!(mid_agent.handoff_session_id.as_deref(), Some("sess-rot-1"));
-    assert_eq!(exec.captured_envelopes.len(), 2);
-    assert!(!exec.captured_envelopes[0].contains("<<<HANDOFF:"));
-    assert!(exec.captured_envelopes[1].contains("State: watching PR 476; discarded: old lint logs."));
-
-    rt.block_on(pool.shutdown_all());
-    drop(fs::remove_dir_all(&dir));
 }
 
 #[tokio::test]

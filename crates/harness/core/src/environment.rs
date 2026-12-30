@@ -49,8 +49,6 @@ pub enum Subagents {
 pub enum Compaction {
     /// At this many context tokens.
     At(u64),
-    /// Only at the model's own context window, because egregore starts a new session before that.
-    AtModelWindow,
 }
 
 impl Compaction {
@@ -60,7 +58,6 @@ impl Compaction {
     pub fn claude_autocompact(self) -> String {
         match self {
             Self::At(tokens) => tokens.to_string(),
-            Self::AtModelWindow => "1000000".to_owned(),
         }
     }
 
@@ -69,7 +66,6 @@ impl Compaction {
     pub fn agy_override(self) -> String {
         let limit = match self {
             Self::At(tokens) => tokens.to_string(),
-            Self::AtModelWindow => "100%".to_owned(),
         };
         format!("AGY_CLI_AUTO_COMPACT_OVERRIDE={limit}")
     }
@@ -97,17 +93,15 @@ mod tests {
     use super::Compaction;
 
     #[test]
-    fn each_compaction_has_the_form_that_claude_and_agy_read() {
+    fn a_compaction_limit_has_the_form_that_claude_and_agy_read() {
         // Setup
-        let cases = [
-            (Compaction::At(250_000), "250000", "AGY_CLI_AUTO_COMPACT_OVERRIDE=250000"),
-            (Compaction::AtModelWindow, "1000000", "AGY_CLI_AUTO_COMPACT_OVERRIDE=100%"),
-        ];
+        let compaction = Compaction::At(250_000);
 
-        for (compaction, claude, agy) in cases {
-            // Execute / Assert
-            assert_eq!(compaction.claude_autocompact(), claude);
-            assert_eq!(compaction.agy_override(), agy);
-        }
+        // Execute
+        let (claude, agy) = (compaction.claude_autocompact(), compaction.agy_override());
+
+        // Assert
+        assert_eq!(claude, "250000");
+        assert_eq!(agy, "AGY_CLI_AUTO_COMPACT_OVERRIDE=250000");
     }
 }

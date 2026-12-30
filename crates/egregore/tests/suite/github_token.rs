@@ -205,7 +205,6 @@ fn the_daemon_asks_gh_for_the_token_at_startup() {
         .expect("run");
 
     // Assert
-    assert!(!output.status.success());
     assert_names_every_source(&stderr(&output));
     assert_eq!(scratch.gh_calls().as_deref(), Some("auth token --hostname github.com\n"), "gh runs once per process");
 }

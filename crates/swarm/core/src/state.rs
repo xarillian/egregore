@@ -93,6 +93,8 @@ struct Inner {
     /// The sessions of each agent, by board name, with the one reported last at the back.
     sessions: BTreeMap<String, VecDeque<ReportedSession>>,
     readings: AgentReadings,
+    /// What the session of each agent last said it had cost, in millionths of a US dollar, by board name.
+    session_costs: BTreeMap<String, u64>,
     mailbox: Mailbox,
     /// When each harness leaves cooldown, in epoch seconds.
     harness_cooldowns: BTreeMap<String, u64>,
@@ -419,7 +421,37 @@ impl InMemorySwarmState {
         Ok(sessions.flat_map(|(agent, kept)| kept.iter().map(|session| (agent.clone(), session.clone()))).collect())
     }
 
-    /// Forgets the sessions of `agent` and its last entry, so that a new agent with the name starts without them.
+    /// Returns the session that `agent` last reported and that no other one started, or `None` before it reports one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn newest_own_session(&self, agent: &str) -> Result<Option<ReportedSession>> {
+        let inner = self.lock()?;
+        let mut sessions = inner.sessions.get(agent).into_iter().flatten();
+        Ok(sessions.rfind(|session| session.session_id == session.root_session_id).cloned())
+    }
+
+    /// Keeps `cost_microusd` as what the session of `agent` has cost since its process started.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn report_session_cost(&self, agent: &str, cost_microusd: u64) -> Result<()> {
+        self.lock()?.session_costs.insert(agent.to_owned(), cost_microusd);
+        Ok(())
+    }
+
+    /// Returns what the session of `agent` last said it had cost, or `None` before it says so.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Ipc`] if the mutex is poisoned.
+    pub fn session_cost(&self, agent: &str) -> Result<Option<u64>> {
+        Ok(self.lock()?.session_costs.get(agent).copied())
+    }
+
+    /// Forgets the sessions of `agent`, their cost, and its last entry, so that a new agent with the name starts without them.
     ///
     /// # Errors
     ///
@@ -429,6 +461,7 @@ impl InMemorySwarmState {
         inner.sessions.remove(agent);
         inner.readings.last_entries.remove(agent);
         inner.readings.sessions.remove(agent);
+        inner.session_costs.remove(agent);
         drop(inner);
         Ok(())
     }
@@ -979,19 +1012,23 @@ pub(crate) mod tests {
             let sessions = state.agent_readings().expect("readings").sessions;
             sessions.get("ldthmrgp").map(|session| session.session_id.clone())
         };
+        let newest = || state.newest_own_session("ldthmrgp").expect("newest").map(|session| session.session_id);
 
         // Execute
-        let owned = [subagent, session("s1"), session("s2")].map(|reported| {
+        let owned = [subagent.clone(), session("s1"), session("s2"), subagent].map(|reported| {
             state.report_session("ldthmrgp", reported).expect("report");
-            own()
+            (own(), newest())
         });
+        state.report_session_cost("ldthmrgp", 40).expect("cost");
         let reported = state.reported_sessions().expect("sessions").len();
         state.forget_sessions("ldthmrgp").expect("forget");
 
         // Assert
-        assert_eq!(owned, [None, Some("s1".to_owned()), Some("s1".to_owned())]);
+        let (first, second) = (Some("s1".to_owned()), Some("s2".to_owned()));
+        let expected = [(None, None), (first.clone(), first.clone()), (first.clone(), second.clone()), (first, second)];
+        assert_eq!(owned, expected);
         assert_eq!(reported, 3, "the activity watch still reads the subagent's transcript");
-        assert_eq!(own(), None);
+        assert_eq!((own(), newest(), state.session_cost("ldthmrgp").expect("cost")), (None, None, None));
     }
 
     #[test]

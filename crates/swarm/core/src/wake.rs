@@ -14,7 +14,7 @@ const BASE_RETRY_DELAY_SECS: u64 = 300;
 /// Priority class of a queued mailbox item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MailboxPriority {
-    /// Eligible to wake a sleeping or warm-idle agent.
+    /// Eligible to wake a sleeping agent.
     Waking,
     /// Piggybacked onto the next scheduled or waking turn without initiating a wake alone.
     Passive,
@@ -388,11 +388,8 @@ pub struct ArchonRecord {
     pub session_harness: Option<String>,
     pub session_model: Option<String>,
     pub last_context_tokens: u64,
-    pub handoff_note: Option<String>,
-    pub handoff_session_id: Option<String>,
     pub last_wake_at: Option<u64>,
     pub last_turn_ended_at: Option<u64>,
-    pub idle_until: Option<u64>,
     pub consecutive_failures: u32,
     pub refused_wakes_today: u32,
     pub refused_day_utc: Option<String>,
@@ -447,6 +444,26 @@ pub struct WakeBatchRecord {
     pub output_tokens: u64,
     pub cost_microusd: u64,
     pub error_text: Option<String>,
+    /// What the terminal had counted when the wake went to it, or `None` before that.
+    pub start: Option<WakeStart>,
+}
+
+/// What an archon's terminal had counted when a wake went to it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WakeStart {
+    /// The turns that had ended in the terminal.
+    pub turns: u64,
+    /// The cost of the harness's session so far, in millionths of a US dollar.
+    pub cost_microusd: u64,
+}
+
+impl WakeStart {
+    /// Returns what the session cost since this start, now that the harness counts `counted` for it. The harness counts
+    /// from zero again when it resumes a session, so a lower count is all from after the start.
+    #[must_use]
+    pub fn cost_until(self, counted: u64) -> u64 {
+        counted.checked_sub(self.cost_microusd).unwrap_or(counted)
+    }
 }
 
 impl WakeBatchRecord {
@@ -524,6 +541,28 @@ pub enum SlotAvailability {
     AtMemoryLimit {
         retry_at: u64,
     },
+    /// The operator has a turn running or an unsent draft in the archon's terminal.
+    TerminalInUse {
+        retry_at: u64,
+    },
+}
+
+/// How the turn of a wake ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Success,
+    /// The turn did not end by itself, or the harness did not start.
+    Error,
+    RateLimited,
+}
+
+/// The tokens that the turn of a wake used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnUsage {
+    /// The tokens that the model read outside its cache, cache writes included.
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub output_tokens: u64,
 }
 
 /// Current cooldown state for the agent's candidate harness and model.
@@ -552,6 +591,7 @@ pub enum LedgerCheckHint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HoldReason {
     AgentBusy,
+    TerminalInUse,
     Settling,
     Paced,
     SlotUnavailable,
@@ -571,7 +611,7 @@ impl HoldReason {
             | Self::HarnessCooling
             | Self::ModelCooling
             | Self::AgentWakeLimit => true,
-            Self::AgentBusy | Self::Settling | Self::Paced => false,
+            Self::AgentBusy | Self::TerminalInUse | Self::Settling | Self::Paced => false,
         }
     }
 
@@ -581,7 +621,11 @@ impl HoldReason {
     pub const fn ends_with_a_wake(self) -> bool {
         match self {
             Self::Settling | Self::Paced | Self::HarnessCooling | Self::ModelCooling => true,
-            Self::AgentBusy | Self::SlotUnavailable | Self::AtMemoryLimit | Self::AgentWakeLimit => false,
+            Self::AgentBusy
+            | Self::TerminalInUse
+            | Self::SlotUnavailable
+            | Self::AtMemoryLimit
+            | Self::AgentWakeLimit => false,
         }
     }
 }
@@ -1056,6 +1100,9 @@ fn check_backpressure(ctx: &AgentWakeContext<'_>) -> Option<WakeDecision> {
             retry_at: retry_at.saturating_add(jitter),
         });
     }
+    if let SlotAvailability::TerminalInUse { retry_at } = ctx.slot_availability {
+        return Some(WakeDecision::Hold { reason: HoldReason::TerminalInUse, retry_at });
+    }
     match ctx.cooldown_state {
         CooldownState::Ready => {}
         CooldownState::HarnessCooling { until } => {
@@ -1122,7 +1169,6 @@ mod tests {
             lifecycle: AgentLifecycle::OnDemand,
             network: NetworkPolicy::Host,
             slot_mode: SlotMode::HoldsSlot,
-            idle_ttl_secs: 3_000,
             grants: SwarmGrants::empty(),
             schedule: Some(ScheduleSpec { every_minutes: Some(120), daily_hours: Vec::new() }),
             wake: WakePolicy::default(),
@@ -1363,6 +1409,7 @@ mod tests {
             output_tokens: 0,
             cost_microusd: 0,
             error_text: Some("429".to_owned()),
+            start: None,
         };
 
         // Execute: attempt 2 -> delay is 300 * 2^1 = 600s -> retry at 2_610
@@ -1408,6 +1455,7 @@ mod tests {
             output_tokens: 20,
             cost_microusd: 10,
             error_text: None,
+            start: None,
         };
 
         // Execute
@@ -1638,6 +1686,7 @@ mod tests {
             output_tokens: 0,
             cost_microusd: 0,
             error_text: Some("stalled".to_owned()),
+            start: None,
         };
 
         let mut silent_item = waking_item("mbx-silent", "peer-a", PeerRole::Archon, "thr-2", 1_000);
@@ -1853,6 +1902,7 @@ mod tests {
                 output_tokens: 0,
                 cost_microusd: 0,
                 error_text: Some("failed".to_owned()),
+                start: None,
             };
             let alarm = AgentAlarm {
                 id: "alm-1".to_owned(),
@@ -1992,6 +2042,7 @@ mod tests {
             output_tokens: 0,
             cost_microusd: 0,
             error_text: None,
+            start: None,
         };
         assert!(!clean_batch.is_silent_untouched());
 
@@ -2060,6 +2111,7 @@ mod tests {
             output_tokens: 0,
             cost_microusd: 0,
             error_text: None,
+            start: None,
         };
         let mut fresh_reoffer = waking_item("m-0", "peer", PeerRole::Archon, "thr-1", 900);
         fresh_reoffer.batch_id = Some("b-silent".to_owned());

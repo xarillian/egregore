@@ -2,12 +2,10 @@
 //! after the system stopped one of the agent's processes because memory ran out.
 
 use egregore_contracts::error::Result;
-use egregore_harness_core::HarnessKind;
 use egregore_swarm_core::ArchonSpec;
 
 use crate::agent_slice::{ScopeLimits, Shares, online_cores};
 use crate::sandbox::SandboxHost;
-use crate::worker_pool::HANDOFF_WINDOW_PERCENT;
 
 const AGENT_LIMITS: &str = include_str!("prompts/agent_limits.md");
 const ARCHON_LIMITS: &str = include_str!("prompts/archon_limits.md");
@@ -20,9 +18,7 @@ pub struct ArchonLimits<'a> {
     /// The shares of the archon's own scope.
     pub shares: Shares,
     pub spec: &'a ArchonSpec,
-    /// The harness of the candidate that runs the archon.
-    pub harness: HarnessKind,
-    /// The context limit, in tokens, of that candidate.
+    /// The context limit, in tokens, of the candidate that runs the archon.
     pub context_limit: u64,
     /// The projects the archon may change, as `owner/repo`.
     pub projects: &'a [String],
@@ -66,8 +62,7 @@ fn archon_limits(archon: ArchonLimits<'_>, slice: Option<Shares>) -> Result<Stri
         .trim_end()
         .replace("{{own_scope}}", own_scope.as_deref().unwrap_or(""))
         .replace("{{agent_wakes_per_day}}", &cap(archon.spec.agent_wakes_per_day))
-        .replace("{{context_limit}}", &archon.context_limit.to_string())
-        .replace("{{window_share}}", &window_share(archon.harness)))
+        .replace("{{context_limit}}", &archon.context_limit.to_string()))
 }
 
 /// Returns how an archon changes the projects it may change, or `None` when it may change none.
@@ -79,17 +74,6 @@ fn archon_projects(archon: ArchonLimits<'_>) -> Option<String> {
             .replace("{{allowed_projects}}", &named.join(", "))
             .replace("{{open_pull_requests}}", &archon.open_pull_requests.to_string())
     })
-}
-
-/// Returns the clause about the handoff that comes before the limit on a smaller model. agy reports no context window,
-/// so its archon hands off at the limit alone.
-fn window_share(harness: HarnessKind) -> String {
-    match harness {
-        HarnessKind::Claude | HarnessKind::Pi => {
-            format!(", or {HANDOFF_WINDOW_PERCENT}% of the model's context window if that is lower")
-        }
-        HarnessKind::Antigravity => String::new(),
-    }
 }
 
 /// Returns the line about the limits of an archon's own scope, or `None` when it has no share of its own.

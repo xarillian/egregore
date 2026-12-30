@@ -233,7 +233,8 @@ fn a_conflict_waits_while_the_archon_is_in_a_turn() -> TestResult {
 }
 
 #[test]
-fn an_archon_whose_sandbox_lacks_a_mount_is_hibernated_and_hears_of_the_conflict_on_the_next_pass() -> TestResult {
+fn the_terminal_of_an_archon_whose_sandbox_lacks_a_mount_is_closed_and_the_archon_hears_of_the_conflict_on_the_next_pass()
+-> TestResult {
     // Setup
     let factory = with_pull_request(HERALD)?;
     factory.app.conflict_all("");
@@ -245,7 +246,7 @@ fn an_archon_whose_sandbox_lacks_a_mount_is_hibernated_and_hears_of_the_conflict
 
     // Assert
     assert_eq!((first, second), (0, 1));
-    assert_eq!(factory.worktrees.take_journal(), [BRING, "hibernate herald", BRING]);
+    assert_eq!(factory.worktrees.take_journal(), [BRING, "close herald", BRING]);
     assert_eq!(factory.log.with("new.toml").len(), 1);
     Ok(())
 }
@@ -328,7 +329,7 @@ fn the_worktree_and_its_row_go_once_the_pull_request_is_merged_or_closed() -> Te
 
         // Assert
         assert!(!has_worktree(&factory) && !has_row(&factory)?);
-        assert_eq!(factory.worktrees.take_journal(), ["hibernate herald"]);
+        assert_eq!(factory.worktrees.take_journal(), ["close herald"]);
     }
     Ok(())
 }

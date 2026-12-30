@@ -13,6 +13,8 @@ mod agent_sockets;
 mod approvals;
 mod archon_mailbox;
 mod archon_room;
+mod archon_session;
+mod archon_watch;
 mod board_follow;
 mod board_store;
 mod commands;

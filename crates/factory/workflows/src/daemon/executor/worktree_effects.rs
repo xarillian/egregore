@@ -24,7 +24,7 @@ impl Executor<'_> {
         let project = self.project(repo)?;
         let archon = self.archon_in(repo, worktree)?;
         if let Some(archon) = &archon
-            && !self.hibernate_archon(archon)?
+            && !self.close_archon_terminal(archon)?
         {
             return Ok(Applied::Deferred);
         }
@@ -49,12 +49,12 @@ impl Executor<'_> {
         Ok(owned.map(|owned| owned.archon))
     }
 
-    /// Stops the warm process of `archon`, whose sandbox still mounts the worktree, and returns whether none runs now.
-    fn hibernate_archon(&self, archon: &str) -> Outcome<bool> {
+    /// Closes the terminal of `archon`, whose sandbox still mounts the worktree, and returns whether none is open now.
+    fn close_archon_terminal(&self, archon: &str) -> Outcome<bool> {
         let Some(archons) = self.deps.archons else {
             return Ok(false);
         };
-        let left = attempt("hibernate archon", archons.hibernate(archon, self.now_epoch_secs))?;
+        let left = attempt("close the terminal of an archon", archons.close_terminal(archon))?;
         Ok(left == ArchonActivity::Resting)
     }
 

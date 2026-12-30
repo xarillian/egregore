@@ -24,13 +24,13 @@ pub use persistent::{
     WakePolicy, WakeUsage, compose_standing_prompt, validate_archon_name,
 };
 pub use rpc::{
-    ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonSession, ArchonSummary, ArchonWake,
-    AttachPreparation, MuteAction, RpcEnqueueOutcome, RpcMailboxItemRequest,
+    ArchonActivity, ArchonChange, ArchonChangeKind, ArchonMail, ArchonSummary, ArchonWake, MuteAction,
+    RpcEnqueueOutcome, RpcMailboxItemRequest,
 };
 pub use state::{ArchonAct, InMemorySwarmState, PollingMark, ReportedSession, too_late_to_undo};
 pub use wake::{
     ActionLedgerEntry, ActionStatus, AgentAlarm, AgentBriefing, AgentScheduleState, AgentWakeContext, AlarmStatus,
     ArchonRecord, BatchOutcome, CooldownState, HoldReason, ItemClosure, LedgerCheckHint, MailboxItem, MailboxPriority,
     MailboxStatus, ManualWakeRequest, MutedPeer, PULL_REQUEST_SOURCE, PeerRole, SlotAvailability, TriggerKind,
-    WakeBatchRecord, WakeDecision, WakeEvaluator, WakePlan, WakeSource,
+    TurnOutcome, TurnUsage, WakeBatchRecord, WakeDecision, WakeEvaluator, WakePlan, WakeSource, WakeStart,
 };

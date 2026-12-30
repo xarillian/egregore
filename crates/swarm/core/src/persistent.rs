@@ -18,7 +18,7 @@ const RESERVED_AGENT_NAMES: [&str; 6] = ["spec", "implementation", "daemon", "op
 pub enum AgentLifecycle {
     /// Long-lived interactive pane kept alive by the daemon.
     Resident,
-    /// Daemon-owned stdio worker started on demand, held warm, and hibernated when idle.
+    /// Gets a terminal at its first wake.
     OnDemand,
 }
 
@@ -58,8 +58,6 @@ pub enum ArchonState {
     Sleeping,
     Starting,
     Working,
-    WarmIdle,
-    Attached,
     Error,
 }
 
@@ -71,8 +69,6 @@ impl ArchonState {
             Self::Sleeping => "sleeping",
             Self::Starting => "starting",
             Self::Working => "working",
-            Self::WarmIdle => "warm_idle",
-            Self::Attached => "attached",
             Self::Error => "error",
         }
     }
@@ -87,19 +83,17 @@ impl ArchonState {
             "sleeping" => Ok(Self::Sleeping),
             "starting" => Ok(Self::Starting),
             "working" => Ok(Self::Working),
-            "warm_idle" => Ok(Self::WarmIdle),
-            "attached" => Ok(Self::Attached),
             "error" => Ok(Self::Error),
             other => Err(Error::Validation(format!("unknown persistent agent state `{other}`"))),
         }
     }
 
-    /// Returns whether the agent currently owns an active turn or interactive attachment.
+    /// Returns whether the agent has a wake whose turn has not ended.
     #[must_use]
     pub const fn is_busy(self) -> bool {
         match self {
-            Self::Starting | Self::Working | Self::Attached => true,
-            Self::Sleeping | Self::WarmIdle | Self::Error => false,
+            Self::Starting | Self::Working => true,
+            Self::Sleeping | Self::Error => false,
         }
     }
 }
@@ -443,7 +437,6 @@ pub struct ArchonSpec {
     pub lifecycle: AgentLifecycle,
     pub network: NetworkPolicy,
     pub slot_mode: SlotMode,
-    pub idle_ttl_secs: u64,
     pub grants: SwarmGrants,
     pub schedule: Option<ScheduleSpec>,
     pub wake: WakePolicy,
@@ -459,7 +452,6 @@ impl ArchonSpec {
             lifecycle: AgentLifecycle::Resident,
             network: NetworkPolicy::Host,
             slot_mode: SlotMode::Slotless,
-            idle_ttl_secs: 0,
             grants: SwarmGrants::aeon(),
             schedule: if watch_minutes > 0 {
                 Some(ScheduleSpec { every_minutes: Some(watch_minutes), daily_hours: Vec::new() })
@@ -563,22 +555,13 @@ mod tests {
         }
         assert!(AgentLifecycle::parse("ephemeral").is_err());
 
-        for state in [
-            ArchonState::Sleeping,
-            ArchonState::Starting,
-            ArchonState::Working,
-            ArchonState::WarmIdle,
-            ArchonState::Attached,
-            ArchonState::Error,
-        ] {
+        for state in [ArchonState::Sleeping, ArchonState::Starting, ArchonState::Working, ArchonState::Error] {
             assert_eq!(ArchonState::parse(state.as_str()).expect("parse"), state);
             assert_eq!(state.to_string(), state.as_str());
         }
         assert!(ArchonState::Starting.is_busy());
         assert!(ArchonState::Working.is_busy());
-        assert!(ArchonState::Attached.is_busy());
         assert!(!ArchonState::Sleeping.is_busy());
-        assert!(!ArchonState::WarmIdle.is_busy());
         assert!(!ArchonState::Error.is_busy());
         assert!(ArchonState::parse("paused").is_err());
 
