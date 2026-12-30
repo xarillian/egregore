@@ -105,6 +105,27 @@ export interface ConfigPlace {
   commands: LibraryEntry[];
   /** The names of the MCP servers that a harness finds by itself. */
   servers: string[];
+  /** The archons that this place defines, by name. */
+  archons: PlacedArchon[];
+}
+
+/** An archon as its file defines it. */
+export interface PlacedArchon {
+  /** Its name in its place: the stem of its file, or the key of its table. */
+  name: string;
+  /** The name that role slots, `[agents.<name>]`, and `archons()` use. */
+  full_name: string;
+  /** The file that holds its settings, which is the machine config for an `[archons.<name>]` table. */
+  path: string;
+  /** What stands before each of its keys in a change to `path`: empty for a file of its own. */
+  key: string[];
+  /** Every setting that egregore reads, by its dotted key. */
+  settings: Record<string, ConfigValue>;
+  /** The file that `prompt_file` names, or where a first prompt goes. `text` is null without a file that egregore can
+   *  read. */
+  prompt: { path: string; text: string | null };
+  /** Why egregore does not load its file, or null. */
+  error: string | null;
 }
 
 /** Every place that holds settings, this computer first, then each project of the machine config. The list is empty
@@ -161,7 +182,7 @@ export interface PromptInfo {
   about: string;
   /** The prompt that this one is a section of, or null. */
   part_of: string | null;
-  /** The roles whose agents always get the skill. Empty for a prompt. */
+  /** The roles whose agents always get the skill, with "archon" for every archon. Empty for a prompt. */
   roles: string[];
 }
 
@@ -248,6 +269,78 @@ export function daemon(): DaemonRead & {
  *  machine config. `undo` takes the change back with the id. The id is null when the daemon was already in that state,
  *  and a Play that waits is dropped then. It rejects for the same reasons as `reply`. */
 export function setDaemon(state: DaemonState): Promise<{ id: string | null }>;
+
+/** "attached" while you have its session open, and "warm_idle" while it rests in a session that stays loaded. */
+export type ArchonState = "sleeping" | "starting" | "working" | "warm_idle" | "attached" | "error";
+
+/** A message or an event that waits for an archon. */
+export interface ArchonMail {
+  id: string;
+  title: string;
+  body: string;
+  /** Who sent it, or null when nobody did, such as for an event. */
+  from_role: "operator" | "aeon" | "archon" | "servitor" | "bridge" | "system" | "unknown" | null;
+  /** The name of the sender, or null. */
+  from: string | null;
+  /** What put it there, such as "board" or "factory". */
+  source: string;
+  /** In milliseconds since the epoch. */
+  arrived_at: number;
+}
+
+/** A turn of an archon. */
+export interface ArchonWake {
+  /** In milliseconds since the epoch. */
+  fired_at: number;
+  trigger: "schedule" | "mailbox" | "alarm" | "manual" | "retry" | "reoffer";
+  outcome: "running" | "completed" | "failed" | "rate_limited" | "silent";
+  tokens: number;
+}
+
+/** What an archon does now. The aeon is not one of them. */
+export interface ArchonActivity {
+  /** The `full_name` that `configPlaces` gives it. */
+  name: string;
+  state: ArchonState;
+  /** Whether it has a session that you can open. */
+  has_session: boolean;
+  /** When it wakes next, in milliseconds since the epoch, or null while only a new event or message wakes it. */
+  next_wake_at: number | null;
+  /** What waits for it, newest first. */
+  mail: ArchonMail[];
+  /** Its last 8 wakes, newest first. */
+  wakes: ArchonWake[];
+}
+
+/** A change of an archon that `undo` can still take back. A dismissal is already in force, and the others wait until
+ *  `undo_until`. */
+export interface ArchonChange {
+  /** What `undo` takes. */
+  id: string;
+  kind: "wake" | "message" | "dismiss";
+  /** The `name` of the archon. */
+  archon: string;
+  /** When the undo time ends, in milliseconds since the epoch. */
+  undo_until: number;
+  /** The full undo time, in milliseconds. */
+  undo_ms: number;
+}
+
+/** The archons that the daemon runs, with their mail and wakes, and your changes that `undo` can take back. Read like
+ *  `daemon`. */
+export function archons(): DaemonRead & { archons: ArchonActivity[]; changes: ArchonChange[] };
+
+/** Wakes an archon when the undo time ends, `undo_secs` in the machine config. `undo` takes it back with the id, which is
+ *  null while such a wake already waits. `name` is the `full_name` of the archon. It rejects for the same reasons as
+ *  `reply`. */
+export function wakeArchon(name: string): Promise<string | null>;
+
+/** Sends an archon a message, which reaches its mailbox when the undo time ends and wakes it. Returns what `undo` takes. */
+export function messageArchon(name: string, text: string): Promise<string>;
+
+/** Dismisses an item of an archon's mail by its id. Returns what `undo` takes. It rejects when the archon already reads
+ *  the item. */
+export function dismissMail(name: string, item: string): Promise<string>;
 
 export type AuthorRole =
   | "servitor" | "aeon" | "archon" | "operator" | "swarm" | "factory" | "bridge" | "system";
@@ -388,8 +481,8 @@ export type EngagementKind =
  *  `thread_opened` sets the thread's `read_at`. It adds no reaction, reply, dismissal, or reminder. */
 export function recordEngagement(events: { thread: string; kind: EngagementKind }[]): Promise<null>;
 
-/** Takes back a held answer or reaction, a reminder, a reaction to work, or a change of the daemon, or drops an answer
- *  that was not applied. */
+/** Takes back a held answer or reaction, a reminder, a reaction to work, or a change of the daemon or an archon, or drops
+ *  an answer that was not applied. */
 export function undo(id: string): Promise<null>;
 
 /** Holds an answer that was not applied for a new undo time. */

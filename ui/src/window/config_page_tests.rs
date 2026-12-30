@@ -81,6 +81,20 @@ fn page_file(path: &str) -> String {
 impl<'a> ConfigPage<'a> {
     /// Opens the page as `app.config` does from a space in `folder`.
     fn open(cx: &'a mut gpui::TestAppContext, folder: &str) -> Self {
+        let (mut page, space) = Self::beside(cx, folder);
+        page.run("app.config", serde_json::json!({ "space": space }));
+        page.until("the places", |page| page.bounds("place-acme/app").is_some());
+        page
+    }
+
+    #[track_caller]
+    fn run(&mut self, command: &str, args: serde_json::Value) {
+        let answer = script(&self.view, self.cx, command, args);
+        assert_eq!(answer["error"], serde_json::Value::Null, "{answer}");
+    }
+
+    /// Opens a window with a space in `folder`, and returns the space too.
+    fn beside(cx: &'a mut gpui::TestAppContext, folder: &str) -> (Self, serde_json::Value) {
         use serde_json::json;
         let layout = json!({ "id": "main", "type": "block", "content": { "tab": "active" } });
         let (view, cx) = open_window(cx, "blank", "export default () => null;", layout);
@@ -97,11 +111,7 @@ impl<'a> ConfigPage<'a> {
             this.publish(cx);
             made.unwrap()["space"].clone()
         });
-        let mut page = Self { view, cx };
-        let opened = script(&page.view, page.cx, "app.config", json!({ "space": space }));
-        assert_eq!(opened["error"], serde_json::Value::Null, "{opened}");
-        page.until("the places", |page| page.bounds("place-acme/app").is_some());
-        page
+        (Self { view, cx }, space)
     }
 
     /// Returns what every mod on screen draws, as text.

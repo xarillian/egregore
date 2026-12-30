@@ -1,58 +1,28 @@
 // The Config page: every setting of this computer and of each project, whichever file holds it.
-import { View, div } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { nextCommand, pickFolder, readTextFile, shared, theme } from "herdr";
-import { configPlaces, configRevision, needsKey, projectAt } from "egregore";
+import { div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { pickFolder, readTextFile } from "herdr";
+import { needsKey, projectAt } from "egregore";
 import { keys_page } from "egregore-ui";
-import { Controls, icon, mark, readFont } from "./controls.js";
+import { icon, mark } from "./controls.js";
 import { Documents } from "./documents.js";
-import { Fields } from "./fields.js";
 import { Flow } from "./flow.js";
 import { Harnesses } from "./harnesses.js";
-import { Library } from "./library.js";
-import { Models } from "./models.js";
-import { Prompts } from "./prompts.js";
+import { SettingsPage } from "./page.js";
 import { Rules } from "./rules.js";
-import { SaveBar } from "./savebar.js";
 import { groupOf, groups, pageWarning, pages, rowsOf, search } from "./settings.js";
 import { Templates } from "./templates.js";
-import { RULE_FOLDERS, Values, isDocument } from "./values.js";
+import { RULE_FOLDERS, isDocument } from "./values.js";
 
 const NAV = 216;
 const HOME = { global: "agents", project: "project" };
 
-export default class Config extends View {
+export default class Config extends SettingsPage {
   init(_window, cx) {
-    this.v = new Values();
-    this.fields = new Fields(this);
-    this.controls = new Controls(this);
-    this.models = new Models(this);
-    this.prompts = new Prompts(this);
+    this.start(cx);
     this.flow = new Flow(this);
-    this.parts = { library: new Library(this), harnesses: new Harnesses(this), rules: new Rules(this), documents: new Documents(this), templates: new Templates(this) };
-    this.savebar = new SaveBar(this);
-    this.place = null;
-    this.ui = { part: HOME.global, heads: {}, node: null, prompt: null, rule: null, doc: null, template: null, harness: null, server: null, serverError: null, used: new Set(), q: "" };
-    this.t = theme();
-    this.mainWidth = 1000;
-    this.height = 800;
-    this.handle = cx.focus_handle();
-    this.menuFocus = cx.focus_handle();
-    this.menuScroll = ScrollHandle.new();
-    this.scroll = ScrollHandle.new();
-    this.models.load(cx);
-    cx.spawn(async cx => {
-      for (;;) {
-        const command = await nextCommand();
-        if (command === "focus") this.handle.focus();
-        cx.notify();
-      }
-    });
-    this.fields.listen(cx, cx => {
-      this.fields.finish(cx);
-      if (this.isStale) this.savebar.preview(cx);
-      this.isStale = false;
-    });
+    this.parts = { ...this.parts, harnesses: new Harnesses(this), rules: new Rules(this), documents: new Documents(this), templates: new Templates(this) };
+    this.ui = { ...this.ui, part: HOME.global, heads: {}, node: null, rule: null, doc: null, template: null, harness: null, used: new Set(), q: "" };
   }
 
   // What the page is asked to show -------------------------------------------
@@ -66,48 +36,10 @@ export default class Config extends View {
     this.scroll.scroll_to_item(0);
   }
 
-  // Shows the project that `app.config` asked for, once for each time it asks.
+  // Shows the project that `app.config` asked for.
   followOpen() {
-    const open = shared("config.open");
-    if (!open || !this.v.live.length || String(open.at) === localStorage.getItem("opened")) return;
-    localStorage.setItem("opened", String(open.at));
-    this.go(this.v.live.find(place => place.root !== null && place.root === open.root)?.project ?? null, null);
-  }
-
-  shortName(project) {
-    const name = project.split("/").pop();
-    return this.v.places().filter(place => place.project?.split("/").pop() === name).length > 1 ? project : name;
-  }
-
-  // Changes ------------------------------------------------------------------
-
-  // Runs what a press does, after what is typed in a box is taken.
-  press(change, cx) {
-    this.fields.settleAll(cx);
-    this.act(change, cx);
-  }
-
-  // Runs what can change the draft, and asks what the draft then does.
-  act(change, cx) {
-    const { version } = this.v;
-    change(cx);
-    if (this.v.version !== version) this.changed(cx);
-    cx.notify();
-  }
-
-  changed(cx) {
-    this.savebar.dismiss();
-    this.savebar.preview(cx);
-    cx.notify();
-  }
-
-  // Takes the files as they are now, when they are not as they were.
-  readPlaces() {
-    const revision = configRevision();
-    if (revision === this.placesRead) return;
-    this.placesRead = revision;
-    this.v.load(configPlaces());
-    this.isStale = this.v.draft.size > 0;
+    const open = this.takeOpen("config.open");
+    if (open) this.go(this.v.live.find(place => place.root !== null && place.root === open.root)?.project ?? null, null);
   }
 
   // Adds the project of a folder that the person picks.
@@ -232,27 +164,15 @@ export default class Config extends View {
   }
 
   render() {
-    this.t = theme();
-    readFont();
-    this.readPlaces();
+    this.beginDraw();
     if (this.v.live.length && !this.v.place(this.place)) this.place = null;
     this.followOpen();
     if (!pages(this.place).some(page => page.id === this.ui.part)) this.ui.part = pages(this.place)[0].id;
-    this.fields.begin();
-    const { t } = this;
-    const drawn = v_flex().id("config").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15).line_height(1.4).track_focus(this.handle)
-      .on_key_down((e, cx) => { if (e.key === "tab" && !this.byKeyboard) { this.byKeyboard = true; cx.notify(); } })
-      .on_mouse_down("left", (_e, cx) => { if (this.byKeyboard) { this.byKeyboard = false; cx.notify(); } })
-      .on_size_change(({ width, height }, cx) => {
-        this.mainWidth = width - NAV - 64;
-        this.height = height;
-        cx.notify();
-      })
+    this.mainWidth = this.width - NAV - 64;
+    return this.frame("config")
       .child(this.places())
       .child(h_flex().flex_1().min_h(0).w_full().items_start().child(this.nav())
         .child(v_flex().id("config-main").flex_1().min_w(0).h_full().overflow_y_scrollbar().track_scroll(this.scroll).px(32).pt(24).pb(40).children(this.main())))
       .child(this.savebar.draw());
-    this.fields.wake?.();
-    return drawn;
   }
 }

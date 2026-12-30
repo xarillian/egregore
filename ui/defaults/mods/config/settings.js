@@ -5,10 +5,10 @@
 // config holds, and `inCi` one that review triage in CI reads from the project alone.
 import { dotted } from "./values.js";
 
-const s = (name, key, type, def = null, more = {}) => ({ name, key: Array.isArray(key) ? key : key.split("."), type, def, ...more });
+export const s = (name, key, type, def = null, more = {}) => ({ name, key: Array.isArray(key) ? key : key.split("."), type, def, ...more });
 
 const FORGES = [["github", "GitHub"], ["gitlab", "GitLab"], ["forgejo", "Forgejo"]];
-const EFFORT = [["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["max", "Max"]];
+export const EFFORT = [["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["max", "Max"]];
 export const HARNESSES = [["claude", "Claude Code"], ["antigravity", "Antigravity"], ["pi", "pi"]];
 export const ROLES = [["aeon", "Aeon"], ["spec", "Spec"], ["implementation", "Implementation"]];
 // The roles whose agents take slots. The aeon has its own page.
@@ -17,7 +17,7 @@ const LINEAR_PRIORITIES = ["Urgent", "High", "Medium", "Low"];
 const PRIORITIES = ["p0", "p1", "p2", "p3"];
 export const DEFAULT_JEV = "jev-1.14.0";
 // What a new harness row gets until the operator changes it.
-const CONTEXT_LIMIT = 400000;
+export const CONTEXT_LIMIT = 400000;
 
 export const harnessName = id => HARNESSES.find(([harness]) => harness === id)?.[1] ?? id;
 export const forge = (v, p) => v.value(p, ["forge", "kind"]) ?? "github";
@@ -63,16 +63,16 @@ const GENERAL = (v, p) => [
   s("Show every finished issue", "graph.finished", "flag", false, { help: "The graph of issues shows every finished issue, and not only those that block an open one." }),
 ].filter(Boolean);
 
-const agentName = role => role === "aeon" ? "The aeon" : "The agent";
-const ROLE = (v, p, role) => [
+const agentName = role => role === "aeon" ? "The aeon" : SLOTTED.some(([slotted]) => slotted === role) ? "The agent" : "The archon";
+export const ROLE = (v, p, role) => [
   s("Skills", ["agents", role, "skills"], "skills", [], { role, help: `${agentName(role)} can use these skills. ${p === null ? "egregore" : "egregore or Global"} adds the outlined ones.` }),
   s("Instruction files", ["agents", role, "context_files"], "list", [], { hint: p === null ? "~/path/to/file.md" : "path/to/file.md", help: `Paths to files that ${agentName(role).toLowerCase()} reads when it starts, in addition to the project's AGENTS.md or CLAUDE.md. ${p === null ? "Start each path with ~/ or /." : "Start each path from the project's folder."}` }),
   s("MCP servers", ["agents", role, "user_mcp_servers"], "servers", [], { role, help: `${agentName(role)} can use these MCP servers. The list shows the servers that you set up in a harness. To set up another one here, select New server.` }),
 ];
 // Settings for one role that the prototype does not have.
-const ROLE_MORE = role => [
-  s("Skills to leave out", ["agents", role, "exclude_skills"], "list", [], { hint: "~/.claude/skills/name", help: "Skills, or folders of skills, that the agent does not get although a list above gives them." }),
-  s("Name the model in commits", ["agents", role, "model_attribution"], "flag", false, { help: "Commits and pull requests of the agent can name the model that wrote them." }),
+export const ROLE_MORE = role => [
+  s("Skills to leave out", ["agents", role, "exclude_skills"], "list", [], { hint: "~/.claude/skills/name", help: `Skills, or folders of skills, that ${agentName(role).toLowerCase()} does not get although a list above gives them.` }),
+  s("Name the model in commits", ["agents", role, "model_attribution"], "flag", false, { help: `Commits and pull requests of ${agentName(role).toLowerCase()} can name the model that wrote them.` }),
   s("Expect no extra context", ["agents", role, "no_context"], "flag", false, { help: "egregore logs a warning when an agent gets nothing but what egregore gives every agent. This setting turns the warning off." }),
   s("Claude Code settings", ["agents", role, "claude", "settings"], "toml", {}, { help: "Settings for Claude Code as TOML, such as `enabledPlugins`. They go on top of those from egregore." }),
   s("Antigravity settings", ["agents", role, "antigravity", "settings"], "toml", {}, { help: "Settings for Antigravity as TOML, such as `plugins`. They go on top of yours." }),
@@ -288,7 +288,7 @@ export const harnessCells = harness => {
 };
 
 // Claude Code accepts no limit under 100,000 tokens.
-const contextLimit = harness => ({ unit: "k", x: 1000, by: 50, least: harness === "claude" ? 100000 : 50000, most: 1000000 });
+export const contextLimit = harness => ({ unit: "k", x: 1000, by: 50, least: harness === "claude" ? 100000 : 50000, most: 1000000 });
 
 // The settings of one entry of `role_slots`, as the cells of a table row.
 export function slotCells(v, slot) {
