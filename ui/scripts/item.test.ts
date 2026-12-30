@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { listedThreads, namesPullRequest, subjectOf } from "../defaults/mods/inbox/items.js";
+import { listedThreads, subjectOf } from "../defaults/mods/inbox/items.js";
 import { load } from "./test-support";
 
 const {
@@ -7,18 +7,18 @@ const {
   specAndQuestions, STEPS, viewShown, viewsOf,
 } = await load("item", "work.js",
   "({ actorOf, agentOf, approverOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf })",
-  { listedThreads, namesPullRequest, subjectOf });
+  { listedThreads, subjectOf });
 const { historyOf, sentenceOf } = await load("item", "history.js", "({ historyOf, sentenceOf })", { actorOf, nameIn, placeOf, STEPS });
 
 const HOUR = 3_600_000;
 const ORDER = ["queued", "spec", "spec_review", "implementation", "pull_request", "merged"];
 
 const item = (more = {}) => ({
-  id: "acme/app#4", project: "acme/app", issue: "#4", title: "An issue", step: "queued", conditions: [] as any[],
+  id: "acme/app#4", project: "acme/app", issue: "#4", unique_key: true, title: "An issue", step: "queued", conditions: [] as any[],
   pull_request: null as any, agents: [] as any[], spec: null as any, questions: [] as any[], history: [] as any[], steps: [] as any[], ...more,
 });
 const thread = (id: string, more = {}) => ({
-  id, author_role: "servitor", parent_ref: "acme/app#4", unresolved_attachments: 1, dismissed_at: null, last_activity_at: 5, ...more,
+  id, author_role: "servitor", parent_ref: "acme/app#4", parent_kind: "issue", unresolved_attachments: 1, dismissed_at: null, last_activity_at: 5, ...more,
 });
 const draft = { id: "draft", kind: "spec_draft", repo: "acme/app", issue: "#4", verdict: null };
 const none = { spec: null, questions: [] };
@@ -75,10 +75,9 @@ test("the session is that of the agent that fits the step, else of the last one"
   expect(lastAgentOf([change("#4", "spec", "submitted")])).toBe(null);
 });
 
-test("a thread is about its issue, about a question of its agents, or, by the factory, about its pull request", () => {
+test("a thread is about its issue, about a question of its agents, or about its pull request", () => {
   // Setup
-  const start = { attachments: [{ id: "start", kind: "poll", verdict: null }] };
-  const infos: Record<string, any> = { draft: { attachments: [draft] }, sent: { attachments: [draft] }, start, "start-7": start };
+  const infos: Record<string, any> = { draft: { attachments: [draft] }, sent: { attachments: [draft] } };
   const threads = [
     thread("own"),
     thread("other", { parent_ref: "acme/app#5" }),
@@ -87,10 +86,12 @@ test("a thread is about its issue, about a question of its agents, or, by the fa
     thread("answered", { parent_ref: null }),
     thread("draft", { parent_ref: null }),
     thread("sent", { author_role: "factory", parent_ref: null }),
-    thread("hold", { author_role: "factory", parent_ref: "acme/app#7", unresolved_attachments: 0 }),
-    thread("hold-4", { author_role: "factory", parent_ref: "acme/app#4", unresolved_attachments: 0 }),
-    thread("start", { author_role: "factory", parent_ref: "acme/app#4" }),
-    thread("start-7", { author_role: "factory", parent_ref: "acme/app#7" }),
+    thread("pull-7", { author_role: "factory", parent_ref: "acme/app#7", parent_kind: "pull_request" }),
+    thread("pull-7-by-aeon", { author_role: "aeon", parent_ref: "acme/app#7", parent_kind: "pull_request" }),
+    thread("pull-4", { author_role: "aeon", parent_kind: "pull_request" }),
+    thread("start", { author_role: "factory" }),
+    thread("issue-7", { author_role: "factory", parent_ref: "acme/app#7" }),
+    thread("issue-7-by-aeon", { author_role: "aeon", parent_ref: "acme/app#7" }),
     thread("dismissed", { dismissed_at: 9 }),
     thread("reminded", { reminder: { due_at: null } }),
     thread("held"),
@@ -100,9 +101,22 @@ test("a thread is about its issue, about a question of its agents, or, by the fa
   const needs = (of: object) => needsOf(item({ questions, ...of }), threads, held, (id: string) => infos[id] ?? null).map(({ id }: any) => id);
 
   // Execute and assert
-  expect(needs({ pull_request: { number: 7 } })).toEqual(["own", "asked", "draft", "sent", "hold", "start"]);
+  expect(needs({ pull_request: { number: 7 } })).toEqual(["own", "asked", "draft", "sent", "pull-7", "pull-7-by-aeon", "start"]);
   expect(needs({})).toEqual(["own", "asked", "draft", "sent", "start"]);
-  expect(needs({ issue: "#7", questions: [], pull_request: { number: 9 } })).toEqual(["start-7"]);
+  expect(needs({ issue: "#7", questions: [], pull_request: { number: 9 } })).toEqual(["issue-7", "issue-7-by-aeon"]);
+});
+
+test("a thread of unknown kind is about its issue or pull request only when they cannot share a number, unless it has the spec", () => {
+  // Setup
+  const unknown = { parent_kind: null };
+  const threads = [thread("four", unknown), thread("seven", { ...unknown, parent_ref: "acme/app#7" }), thread("old-spec", unknown)];
+  const infoOf = (id: string) => (id === "old-spec" ? { attachments: [draft] } : { attachments: [] });
+  const needs = (unique_key: boolean) =>
+    needsOf(item({ unique_key, pull_request: { number: 7 } }), threads, new Map(), infoOf).map(({ id }: any) => id);
+
+  // Execute and assert
+  expect(needs(true)).toEqual(["four", "seven", "old-spec"]);
+  expect(needs(false)).toEqual(["old-spec"]);
 });
 
 test("the spec that waits is apart from the questions until it has an answer", () => {

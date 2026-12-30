@@ -5,7 +5,9 @@ use std::sync::Mutex;
 
 use egregore_contracts::ids::BoardId;
 use egregore_contracts::is_aeon_name;
-use egregore_divining_domain::{AttachmentPayload, AuthorRole, NewAttachment, NewSpec, NewThread, SpecRecord, Urgency};
+use egregore_divining_domain::{
+    AttachmentPayload, AuthorRole, NewAttachment, NewSpec, NewThread, ParentRef, SpecRecord, Urgency,
+};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{IssueId, NewStoredSpec, RepoId, SpecReview, SpecRuling, SpecStore, StoredSpec};
@@ -106,7 +108,7 @@ pub(crate) fn spec_thread(spec: &SpecRecord, why: &str, sender: SpecSender, at: 
         title: format!("Spec for {repo} {issue}, revision {revision}"),
         body: format!("{}\n\n{body}", why.trim()),
         urgency: Urgency::Blocking,
-        parent_ref: Some(format!("{repo}{issue}")),
+        parent_ref: Some(ParentRef::issue(repo, issue)),
         attachments: vec![NewAttachment {
             id: None,
             payload: AttachmentPayload::SpecDraft {
@@ -144,7 +146,7 @@ fn to_stored(rec: &SpecRecord, repo: &RepoId, issue: &IssueId) -> StoredSpec {
 
 #[cfg(test)]
 mod tests {
-    use egregore_divining_domain::{AuthorRole, NewVerdict, ThreadFilter, VerdictKind};
+    use egregore_divining_domain::{AuthorRole, NewVerdict, ParentRef, ThreadFilter, VerdictKind};
     use egregore_factory_rules::ports::{
         BoardStore as _, IssueId, NewStoredSpec, RepoId, SpecReview, SpecRuling, SpecStore as _, SpecVerdict,
         StoredSpec,
@@ -189,6 +191,7 @@ mod tests {
         assert!(before.is_empty(), "{before:?}");
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].title, "Spec for acme/widgets #42, revision 1");
+        assert_eq!(after[0].parent_ref, Some(ParentRef::issue("acme/widgets", "#42")));
         assert_eq!(after[0].body, "No aeon is configured to review it.\n\n1. Add widgets.");
         assert_eq!(specs.spec_review(&spec).expect("review"), SpecReview::WithOperator);
     }

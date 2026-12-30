@@ -44,9 +44,9 @@ pub use egregore_contracts::{
 pub use egregore_divining_domain::{
     Answer, Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, BoardId,
     Cursor, EngagementKind, FileChange, HeldAction, HeldAnswer, HeldState, Message, MessageId, NewAttachment,
-    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
-    RemindWhen, Reminder, RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter,
-    ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
+    NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, ParentKind, ParentRef, Question,
+    ReactionKind, ReactionTarget, RemindWhen, Reminder, RequestedFile, Seq, SpecRecord, ThreadDetail, ThreadEvent,
+    ThreadEventBody, ThreadFilter, ThreadId, ThreadStatus, ThreadSummary, Urgency, VerdictKind,
 };
 pub use egregore_divining_rank::{FlagState, RankedThread};
 pub use egregore_swarm_core::{
