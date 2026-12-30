@@ -8,7 +8,9 @@ use egregore_factory_rules::daemon::Stage;
 use egregore_factory_rules::daemon::effect::{EffectKind, episode_key};
 use egregore_factory_rules::daemon::stall::EndedCooldown;
 use egregore_factory_rules::daemon::work_state::WaitsOn;
-use egregore_factory_rules::ports::{IssueId, LedgerStore as _, Letter, OpenRequest, StateStore as _, WaitObservation};
+use egregore_factory_rules::ports::{
+    IssueId, IssueTracker as _, LedgerStore as _, Letter, OpenRequest, StateStore as _, WaitObservation,
+};
 use egregore_factory_workflows::daemon::{PassContext, ReadPolicy};
 use egregore_factory_workflows::dependency_graph::drawing_path;
 use egregore_test_support::TempDatabase;
@@ -501,6 +503,23 @@ fn a_claim_that_the_tracker_took_and_the_ledger_did_not_is_recorded_by_the_next_
     // Assert
     assert!(factory.ledger.is_effect_applied(&claim)?);
     assert_eq!(factory.herdr.launched_issues().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_missing_claim_does_not_take_back_an_issue_that_the_same_pass_returned() -> TestResult {
+    // Setup
+    let (factory, _agent) = implementing("")?;
+    factory.ledger.forget_effect(&episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0))?;
+    factory.app.open_pull_request(7, 42);
+    factory.app.abandon_all(1_050);
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    let stages: Vec<Stage> = factory.app.tracker.list_open_issues()?.iter().map(|issue| issue.stage).collect();
+    assert_eq!(stages, [Stage::Ready]);
     Ok(())
 }
 

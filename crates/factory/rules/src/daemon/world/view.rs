@@ -147,6 +147,8 @@ pub struct PassOverlay {
     pub messaged_terminals: BTreeSet<String>,
     pub claimed_issues: BTreeSet<(RepoId, IssueId)>,
     pub reverted_issues: BTreeSet<(RepoId, IssueId)>,
+    /// Issues that this pass moved to another stage because their pull request opened, closed, or reopened.
+    pub moved_issues: BTreeSet<(RepoId, IssueId)>,
     /// Offered issues that passed issue triage in this pass and wait for dispatch to claim them.
     pub passed_triage: BTreeSet<(RepoId, IssueId)>,
     /// Offered issues that issue triage sent back to the maintainer in this pass, so they left the queue.
@@ -241,6 +243,11 @@ impl PassOverlay {
     /// Records that this pass claimed `issue_id` on `repo`.
     pub fn claim_issue(&mut self, repo: &RepoId, issue_id: &IssueId) {
         self.claimed_issues.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Records that this pass moved `issue_id` in `repo` to another stage because of its pull request.
+    pub fn move_issue(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.moved_issues.insert((repo.clone(), issue_id.clone()));
     }
 
     /// Records that `issue_id` in `repo` passed issue triage in this pass.
@@ -635,6 +642,12 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn is_issue_claimed(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
         self.overlay.claimed_issues.contains(&(repo.clone(), issue_id.clone()))
+    }
+
+    /// Returns whether this pass moved `issue_id` in `repo` to another stage earlier, because of its pull request.
+    #[must_use]
+    pub fn was_moved(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.moved_issues.contains(&(repo.clone(), issue_id.clone()))
     }
 
     /// Returns whether `issue_id` in `repo` passed issue triage earlier in this pass.
