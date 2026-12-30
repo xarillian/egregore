@@ -21,7 +21,6 @@ use egregore_factory_rules::ports::{
 };
 
 use super::{ControllerOptions, DaemonDeps};
-use crate::digest::DigestDelivery;
 
 /// Locks `value`, failing the test if another thread panicked while holding it.
 pub(crate) fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -67,12 +66,11 @@ impl Fakes {
 }
 
 /// Returns the options of a loop that waits five minutes between passes and checks every 30 seconds.
-pub(crate) fn options<N>(now_epoch_secs: N) -> ControllerOptions<N, fn() -> Option<DigestDelivery>, io::Sink> {
+pub(crate) fn options<N>(now_epoch_secs: N) -> ControllerOptions<N, io::Sink> {
     ControllerOptions {
         interval_override: Some(Duration::from_secs(300)),
         poll_step: Duration::from_secs(30),
         now_epoch_secs,
-        connect_digest: || None,
         stderr: io::sink(),
     }
 }

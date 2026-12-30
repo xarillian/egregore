@@ -18,12 +18,11 @@ pub enum Secret {
     GitLabToken,
     ForgejoToken,
     TypesafeApiKey,
-    ResendApiKey,
 }
 
 impl Secret {
     /// Every secret, in the order `egregore diagnose` lists them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::GitHubToken,
         Self::LinearApiKey,
         Self::LinearClientId,
@@ -31,7 +30,6 @@ impl Secret {
         Self::GitLabToken,
         Self::ForgejoToken,
         Self::TypesafeApiKey,
-        Self::ResendApiKey,
     ];
 
     /// Returns the name the secret goes by in the secrets file, the environment, and the keyring.
@@ -45,7 +43,6 @@ impl Secret {
             Self::GitLabToken => "GITLAB_TOKEN",
             Self::ForgejoToken => "FORGEJO_TOKEN",
             Self::TypesafeApiKey => "TYPESAFE_API_KEY",
-            Self::ResendApiKey => "RESEND_API_KEY",
         }
     }
 
@@ -59,8 +56,7 @@ impl Secret {
             | Self::LinearApiKey
             | Self::LinearClientId
             | Self::LinearClientSecret
-            | Self::TypesafeApiKey
-            | Self::ResendApiKey => &[],
+            | Self::TypesafeApiKey => &[],
         }
     }
 
@@ -293,7 +289,7 @@ mod tests {
         );
         assert_eq!(file.source(Secret::GitLabToken), Some(&SecretSource::Literal("glpat-x".to_owned())));
         assert_eq!(file.source(Secret::LinearClientSecret), Some(&SecretSource::Bitwarden("linear-app".to_owned())));
-        assert_eq!(file.source(Secret::ResendApiKey), None);
+        assert_eq!(file.source(Secret::LinearApiKey), None);
     }
 
     #[test]
@@ -346,7 +342,7 @@ mod tests {
     fn a_repeated_or_empty_secret_is_refused_by_line() {
         // Setup
         let repeated = "GH_TOKEN=a\nGITHUB_TOKEN=b";
-        let empty = "\nRESEND_API_KEY=\"\"";
+        let empty = "\nLINEAR_API_KEY=\"\"";
 
         // Execute
         let repeated_err = SecretsFile::parse(repeated).expect_err("repeated").to_string();
@@ -354,7 +350,7 @@ mod tests {
 
         // Assert
         assert!(repeated_err.contains("line 2: GH_TOKEN is already set above"), "{repeated_err}");
-        assert!(empty_err.contains("line 2: RESEND_API_KEY has no value"), "{empty_err}");
+        assert!(empty_err.contains("line 2: LINEAR_API_KEY has no value"), "{empty_err}");
     }
 
     #[test]

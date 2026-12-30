@@ -376,7 +376,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
             .expect("cfg");
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
     supervise_aeon_for_test(&with_aeon, &projects, &deps, &swarm_store, &daemon_dir, 14, 1_000).expect("supervise 1");
-    let summary1 = run_once(&with_aeon, &projects, &deps, &mut inhibitor, || 1_000, || None, &ctx).expect("pass 1");
+    let summary1 = run_once(&with_aeon, &projects, &deps, &mut inhibitor, || 1_000, &ctx).expect("pass 1");
     assert_eq!(summary1.active_runs, 0, "aeon holds no harness slot");
     assert!(!inhibitor.is_active(), "aeon holds no sleep block");
 

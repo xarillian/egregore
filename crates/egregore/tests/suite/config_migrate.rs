@@ -69,7 +69,7 @@ fn migrate_replaces_the_archon_limits_with_the_shares_it_names() {
 }
 
 const OLD_CONFIG: &str =
-    "digest_hour = 6\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+    "worktree_base_dir = \"/w\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
 #[test]
 fn migrate_prints_the_changes_and_writes_them_through_the_dotfiles_link_only_with_write() {
@@ -89,7 +89,7 @@ fn migrate_prints_the_changes_and_writes_them_through_the_dotfiles_link_only_wit
     // Assert
     let preview_out = String::from_utf8_lossy(&preview.stdout);
     assert!(preview.status.success(), "{preview_out}");
-    assert!(preview_out.contains("Moved digest_hour to [digest].hour."), "{preview_out}");
+    assert!(preview_out.contains("Deleted worktree_base_dir, which no code read."), "{preview_out}");
     assert!(preview_out.contains("Moved the [[harnesses]] entry for claude to [harnesses.claude]."), "{preview_out}");
     assert!(preview_out.contains("Nothing was written."), "{preview_out}");
     assert_eq!(after_preview, OLD_CONFIG, "a preview writes nothing");
@@ -97,7 +97,7 @@ fn migrate_prints_the_changes_and_writes_them_through_the_dotfiles_link_only_wit
     assert!(written.status.success(), "{}", String::from_utf8_lossy(&written.stdout));
     assert!(fs::symlink_metadata(&link).expect("link").file_type().is_symlink(), "the link stays a link");
     let migrated = fs::read_to_string(&kept).expect("kept config");
-    assert!(migrated.contains("[harnesses.claude]") && migrated.contains("[digest]\nhour = 6"), "{migrated}");
+    assert!(migrated.contains("[harnesses.claude]") && !migrated.contains("worktree_base_dir"), "{migrated}");
 
     let again_out = String::from_utf8_lossy(&again.stdout);
     assert!(again_out.contains("Nothing to migrate."), "{again_out}");

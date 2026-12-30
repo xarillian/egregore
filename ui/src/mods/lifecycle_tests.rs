@@ -1259,3 +1259,56 @@ export default class extends View {
     cx.run_until_parked();
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
 }
+
+/// Loads a mod with `source` and the `egregore` module that `module` gives, and returns what it gave to `note`.
+fn noted_by_mod(cx: &mut TestAppContext, source: &str, module: HostModule) -> Vec<f64> {
+    cx.update(herdr_shell::init);
+    let fixture = Fixture::new(source);
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let calls = notes.clone();
+    let note = HostModule::new("fixture").function("note", move |a| {
+        calls.borrow_mut().push(a.number(0)?);
+        Ok(HostValue::Null)
+    });
+    herdr_shell::policy::set_default(Policy::new().with_host_module(note).unwrap().with_host_module(module).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+    cx.run_until_parked();
+    notes.take()
+}
+
+#[gpui::test]
+fn a_mod_reads_the_version_of_the_mod_api(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { apiVersion } from "egregore";
+import { note } from "fixture";
+export default class extends View {
+  init() { note(apiVersion()); }
+  render() { return div(); }
+}"#;
+    let (_, egregore) = mod_modules(Instance { name: "probe".into(), props: Value::Null }, 1, None);
+
+    let noted = noted_by_mod(cx, source, egregore);
+
+    assert_eq!(noted, [f64::from(MOD_API_VERSION)]);
+}
+
+#[gpui::test]
+fn a_deprecated_function_still_answers(cx: &mut TestAppContext) {
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { oldCount } from "egregore";
+import { note } from "fixture";
+export default class extends View {
+  init() { note(oldCount()); }
+  render() { return div(); }
+}"#;
+    let module = HostModule::new("egregore")
+        .function("oldCount", |_| Ok(HostValue::from(7.0)))
+        .declarations("/** @deprecated Use `count`. */\nexport function oldCount(): number;");
+
+    let noted = noted_by_mod(cx, source, module);
+
+    assert_eq!(noted, [7.0]);
+}
