@@ -585,6 +585,30 @@ fn a_sandboxed_archon_writes_the_memory_database_and_neither_read_only_paths_nor
 }
 
 #[test]
+fn a_project_archon_reads_its_checkout_and_no_sibling_checkout() -> TestResult {
+    // Setup
+    let Some(machine) = SandboxedMachine::new("project")? else { return Ok(()) };
+    let [app, other] = [machine.checkout("app")?, machine.checkout("other")?];
+    fs::create_dir_all(app.join(".agents/archons"))?;
+    fs::write(app.join(".agents/archons/docs.toml"), "effort = \"low\"\n")?;
+    let listed = [("acme/app", &app), ("acme/other", &other)]
+        .map(|(repo, path)| format!("[projects.\"{repo}\"]\npath = \"{}\"\n", path.display()));
+    let config = machine.dir.join("config.toml");
+    fs::write(&config, listed.concat())?;
+    let config = DaemonConfig::load_with_projects(&config)?;
+
+    // Execute
+    let room = machine.room(&[], &[], &config.archons[0].read_only_paths)?;
+
+    // Assert
+    let reads = |checkout: &Path| succeeds(&room, &format!("test -r '{}/README.md'", checkout.display()));
+    assert!(reads(&app)?);
+    assert!(!reads(&other)?);
+    assert!(!succeeds(&room, &format!("touch '{}/.agents/archons/new.toml'", app.display()))?);
+    Ok(())
+}
+
+#[test]
 fn a_sandboxed_archon_finds_the_directories_that_agy_keeps_its_state_in_at_every_launch() -> TestResult {
     // Setup
     let Some(machine) = SandboxedMachine::new("agy")? else { return Ok(()) };

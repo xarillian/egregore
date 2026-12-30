@@ -154,3 +154,26 @@ fn a_new_rule_of_a_listed_project_reaches_the_subscriber_of_every_place() {
     assert_eq!(before, 0);
     assert_eq!(rules(calls.recv_timeout(PATIENCE).expect("second call")), 1);
 }
+
+#[test]
+fn an_added_archon_file_reaches_the_subscriber() {
+    for folder_exists in [true, false] {
+        // Setup
+        let dir = scratch(&format!("archon-{folder_exists}"));
+        let machine = dir.join("config.toml");
+        fs::write(&machine, "poll_interval_secs = 60\n").expect("config");
+        if folder_exists {
+            fs::create_dir(dir.join("archons")).expect("folder");
+        }
+        let (_subscription, calls) = subscribed(&dir, &machine);
+        drop(next(&calls));
+
+        // Execute
+        fs::create_dir_all(dir.join("archons")).expect("folder");
+        fs::write(dir.join("archons/docs.toml"), "effort = \"high\"\n").expect("archon file");
+
+        // Assert
+        let archons = next(&calls).expect("loads").machine.expect("machine config").config.archons;
+        assert_eq!(archons.iter().map(|archon| archon.name.as_str()).collect::<Vec<_>>(), ["docs"]);
+    }
+}

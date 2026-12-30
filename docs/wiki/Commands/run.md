@@ -110,15 +110,24 @@ A manifest that does not parse, has no `[pickup]` section, lacks a required Line
 
 ## Machine config changes
 
-A looping daemon reads the machine config again before every pass, ahead of the manifests. When a setting changed, the daemon rebuilds what depends on it, such as credentials, sandbox settings, and the project list. It logs `Reloaded the machine config from <path>.`, and the pass that follows runs by the new config. This covers every key except `[aeon] show`, which only picks the pane that bare `egregore` focuses as it starts. An edit that changes no setting, such as a comment, logs nothing. A changed file is applied once two reads 100 ms apart agree, so the daemon does not act on a half-saved one. If the new config turns on a feature whose secret is missing, the daemon also logs a warning that names the secret. A paused or stopped daemon runs no passes, so it applies the change before its first pass after it resumes. Until then, its observations use the machine config and manifests from before the pause. `--interval-secs` still wins over `poll_interval_secs`.
+A looping daemon reads the machine config and the [[Archons|archon]] files again before every pass, ahead of the manifests. When a setting changed, the daemon rebuilds what depends on it, such as credentials, sandbox settings, and the project list. It logs `Reloaded the machine config from <path>.`, and the pass that follows runs by the new config. This covers every key except `[aeon] show`, which only picks the pane that bare `egregore` focuses as it starts. An edit that changes no setting, such as a comment, logs nothing. A changed file is applied once two reads 100 ms apart agree, so the daemon does not act on a half-saved one. If the new config turns on a feature whose secret is missing, the daemon also logs a warning that names the secret. A paused or stopped daemon runs no passes, so it applies the change before its first pass after it resumes. Until then, its observations use the machine config and manifests from before the pause. `--interval-secs` still wins over `poll_interval_secs`.
 
 A change applies as a whole or not at all. The daemon keeps the last valid config when the file does not parse, or when it names something that the daemon cannot use, such as a new project without `[pickup]` or an App key that it cannot read. It then logs `Kept the last valid machine config, because <path> cannot be applied: <error>` once. It logs the line again only when the error changes, or when the file breaks again after it was valid. The daemon tries again before each pass, so a problem outside the file, such as a missing key file, needs no second edit. An edit that adds a project whose key is missing or locked is applied. The project waits, the daemon logs a warning, and it connects the project once the key arrives (see [[Secrets#What the daemon reads]]).
 
 The daemon also reads `secrets.env` again before every pass. A changed key takes effect as a change of the config does, and the daemon logs `Reloaded the keys.` A change in the window starts a pass at once.
 
+The archon files beside the machine config are part of it, so one that does not load keeps the whole last valid machine config. The files of each project stand alone. A change to them logs one of these lines:
+
+- `Reloaded the archons of <repo> from <folder>.`
+- `Kept the last valid archons of <repo>, because <error>`. The other projects and the machine config still change.
+- `Stopped the archons of <repo>, because <error>`. The files do not load, and the machine config no longer allows the last valid archons, for example because an approval is gone.
+
+At startup, an archon file that does not load stops the daemon, whichever place it is in.
+
 Changes affect agents that are already running as follows:
 
 - **Model, harness, and environment:** agents keep what they launched with.
+- **Archons:** an archon that is not defined any more is retired, and an edited one changes at its next wake. See [[Archons#Adding, changing, and removing an archon]].
 - **Sleep:** after a change to `keep_awake`, the next pass replaces or releases the sleep inhibitor. See [[Machine config]].
 - **Fewer slots:** a harness with more running agents than slots launches nothing new, and its agents keep running. An idle agent gets no messages until a slot is free, so on a harness with zero slots its messages wait. An agent whose `[harnesses.<name>]` table is gone needs no slot and still gets its messages.
 - **Credentials:** agents ask the daemon for a credential on each call, so they act as the new identity after `identity` or `[github_app]` changes. See [[Secrets#The credential socket]].

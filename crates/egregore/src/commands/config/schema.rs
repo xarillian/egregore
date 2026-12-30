@@ -6,13 +6,14 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 
-use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::MachineText;
+use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::error::Result;
 use egregore_factory_rules::migration::ConfigFile;
 use egregore_factory_rules::schema::{Field, KeyDoc, explain, fields, names, pretty};
 
 use super::migrate::named_or_checkout_manifest;
-use super::show::{inherited_fields, read, source};
+use super::show::{ArchonFile, archon_files, archons_beside, inherited_fields, read, source};
 use crate::wiring::{daemon_config_path, defaults_path};
 
 #[derive(Args)]
@@ -28,6 +29,8 @@ enum SchemaFile {
     Machine,
     /// The project manifest, `.agents/egregore.toml`.
     Manifest,
+    /// The file of one archon, `~/.config/egregore/archons/<name>.toml` or `.agents/archons/<name>.toml`.
+    Archon,
 }
 
 impl From<SchemaFile> for ConfigFile {
@@ -35,6 +38,7 @@ impl From<SchemaFile> for ConfigFile {
         match file {
             SchemaFile::Machine => Self::Machine,
             SchemaFile::Manifest => Self::Manifest,
+            SchemaFile::Archon => Self::Archon,
         }
     }
 }
@@ -84,53 +88,72 @@ pub(super) fn handle_explain(args: &ExplainArgs) -> Result<ExitCode> {
 /// The settings of one file and its path, or why it holds no value to print.
 type FileValues = std::result::Result<(PathBuf, Vec<Field>), String>;
 
-/// What the machine config and the project manifest hold now.
+/// What the configuration files hold now.
 struct InForce {
     defaults_path: PathBuf,
     machine: FileValues,
+    /// The archon files, whose keys the schema of the machine config documents under `archons.<name>`.
+    archons: Vec<ArchonFile>,
     manifest: FileValues,
 }
 
 impl InForce {
     fn read(args: &ExplainArgs) -> Result<Self> {
         let machine_path = daemon_config_path(args.config.as_deref())?;
-        let machine = match read(&machine_path)? {
-            Some(text) => match DaemonConfig::parse(&text) {
-                Ok(_) => Ok((machine_path, fields(ConfigFile::Machine, &text)?)),
-                Err(err) => Err(format!("the machine config does not load: {err}")),
-            },
+        let machine_text = read(&machine_path)?;
+        let checked = machine_text.as_deref().map(|text| CheckedArchons::read(&machine_path, text));
+        let machine = match machine_text.as_deref().zip(checked.as_ref()) {
+            Some((text, CheckedArchons { config: Ok(_), .. })) => {
+                Ok((machine_path.clone(), fields(ConfigFile::Machine, text)?))
+            }
+            Some((_, CheckedArchons { config: Err(err), .. })) => {
+                Err(format!("the machine config does not load: {err}"))
+            }
             None => Err(format!("there is no machine config at {}", machine_path.display())),
         };
         let defaults_path = defaults_path(args.config.as_deref())?;
-        let manifest = manifest_values(args, read(&defaults_path)?.as_deref())?;
-        Ok(Self { defaults_path, machine, manifest })
+        let archons = archons_beside(&defaults_path, &machine_path, checked.as_ref());
+        let defaults_text = read(&defaults_path)?;
+        let defaults = defaults_text.as_deref().map(|text| MachineText { text, archons: &archons });
+        let manifest = manifest_values(args, defaults)?;
+        let archons = checked.map_or_else(Vec::new, |checked| archon_files(&checked));
+        Ok(Self { defaults_path, machine, archons, manifest })
     }
 
     /// Prints each value of `file` that `documented`, a key of its schema, holds and `wanted` names.
     fn print(&self, out: &mut impl Write, file: ConfigFile, documented: &str, wanted: &str) -> Result<()> {
-        let values = match file {
-            ConfigFile::Machine => &self.machine,
-            ConfigFile::Manifest => &self.manifest,
+        let (values, archons) = match file {
+            ConfigFile::Machine => (&self.machine, &self.archons[..]),
+            ConfigFile::Manifest | ConfigFile::Archon => (&self.manifest, &[][..]),
         };
         let (path, fields) = match values {
             Ok(values) => values,
             Err(reason) => return Ok(writeln!(out, "  No value, because {reason}.")?),
         };
-        let mut matching =
-            fields.iter().filter(|field| field.doc.key == documented && names(wanted, &field.setting.key)).peekable();
+        let of_archons = archons.iter().filter_map(|archon| Some((&archon.path, archon.fields.as_ref().ok()?)));
+        let mut matching = std::iter::once((path, fields))
+            .chain(of_archons)
+            .flat_map(|(path, fields)| fields.iter().map(move |field| (path, field)))
+            .filter(|(_, field)| field.doc.key == documented && names(wanted, &field.setting.key))
+            .peekable();
         if matching.peek().is_none() {
             writeln!(out, "  No value: the file does not set it, and it has no default.")?;
         }
-        for Field { setting, .. } in matching {
+        for (path, Field { setting, .. }) in matching {
             let from = source(path, &self.defaults_path, setting.source);
             writeln!(out, "  In force: {} = {}  # {from}", setting.key, setting.value)?;
+        }
+        if documented.starts_with("archons.") {
+            for reason in archons.iter().filter_map(|archon| archon.fields.as_ref().err()) {
+                writeln!(out, "  Not read: {reason}")?;
+            }
         }
         Ok(())
     }
 }
 
 /// Reads the manifest `args` names, or the current checkout's, over the `[defaults]` of the machine config `machine`.
-fn manifest_values(args: &ExplainArgs, machine: Option<&str>) -> Result<FileValues> {
+fn manifest_values(args: &ExplainArgs, machine: Option<MachineText<'_>>) -> Result<FileValues> {
     let Some(path) = named_or_checkout_manifest(args.manifest.as_deref())? else {
         return Ok(Err("the current directory is in no checkout with a project manifest".to_owned()));
     };
@@ -144,6 +167,7 @@ fn describe(out: &mut impl Write, file: ConfigFile, doc: &KeyDoc) -> Result<()> 
     let place = match file {
         ConfigFile::Machine => "machine config",
         ConfigFile::Manifest => "project manifest",
+        ConfigFile::Archon => "archon file",
     };
     writeln!(out, "{} ({place}, {})", doc.key, doc.kind)?;
     if let Some(description) = &doc.description {

@@ -428,6 +428,7 @@ const named = (keys: Set<string>, key: string) => [...keys].find(name => {
 // Settings that no row draws, with where the operator finds each.
 const ELSEWHERE: [RegExp, string][] = [
   [/^(aeon|archons)\./, "#622, the pages of the aeon and the archons"],
+  [/^projects\.<name>\.archons\./, "#622, the pages of the aeon and the archons"],
   [/^notify\.herdr\./, "#622, because it points Herdr at the terminal of the aeon"],
   [/^role_slots\[\]\.mode$/, "#622, because only the aeon and the archons take one"],
   [/^pickup\./, "Setup, and #617, the filter on Home"],

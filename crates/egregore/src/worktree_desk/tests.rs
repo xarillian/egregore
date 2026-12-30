@@ -102,6 +102,7 @@ fn an_archon_has_room_only_below_its_limit() {
     // Setup
     let with = |count: usize| ArchonPullRequests {
         archon: "herald".to_owned(),
+        place: "[archons.herald]".to_owned(),
         limit: 2,
         open: (1..=count).map(|number| format!("acme/app#{number}")).collect(),
     };

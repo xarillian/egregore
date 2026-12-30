@@ -9,6 +9,7 @@ use clap::Args;
 
 use egregore_factory_forge::github::GitHubAppTokenProvider;
 use egregore_factory_rules::app_permissions::AppGrant;
+use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::config::{ManifestDefaults, ProjectConfig, TrackerKind};
 use egregore_factory_rules::daemon::roles::Role;
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
@@ -20,9 +21,9 @@ use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_workflows::ci_parity::check_ci_parity;
 use egregore_factory_workflows::diagnose::{
     AgentIdentityCheck, AgentLimits, AgyHooks, CheckStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
-    check_agent_identity, check_agent_limits, check_agy_hooks, check_app_permissions, check_compose_networks,
-    check_decision_models, check_git_version, check_github_token, check_issue_statuses, check_secret_scanner,
-    check_secrets, check_strata, check_templates, check_worktree_stacks, run_doctor,
+    check_agent_identity, check_agent_limits, check_agy_hooks, check_app_permissions, check_archons,
+    check_compose_networks, check_decision_models, check_git_version, check_github_token, check_issue_statuses,
+    check_secret_scanner, check_secrets, check_strata, check_templates, check_worktree_stacks, run_doctor,
 };
 use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_harness_adapters::loaded_hooks::{AntigravityHooks, HookListing};
@@ -37,12 +38,14 @@ use egregore_swarm_runtime::sandbox::on_path;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
 
+use super::config::show::read;
 use super::hook::checks_ci_must_repeat;
 use super::scratch::Scratch;
 use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
 use crate::wiring::{
-    build_forge_with_machine, github_adapter, load_optional_daemon_config, manifest_defaults, template_scope,
+    build_forge_with_machine, daemon_config_path, github_adapter, load_optional_daemon_config, manifest_defaults,
+    template_scope,
 };
 
 #[derive(Args)]
@@ -113,6 +116,7 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
             AgentIdentityCheck { identity, github_app: github_app_check, linear_auth: linear_identity_mode(identity)? };
         findings.push(check_agent_identity(cfg, forge_ref, &check));
     }
+    findings.extend(diagnose_archons(args.config.as_deref())?);
     findings.extend(diagnose_decision_models(&machine_cfg_res, project_config.as_ref()));
     if project_config.as_ref().is_some_and(|cfg| cfg.tracker.kind == TrackerKind::GitHub) {
         let statuses = diagnose_issue_statuses(args.repo.as_deref(), machine_cfg);
@@ -278,6 +282,13 @@ fn diagnose_strata(machine: Option<&DaemonConfig>, search_path: Option<&std::ffi
     }
     let available = mem_available_gib().map_err(|err| err.to_string());
     check_strata(entries, search_path, available.as_ref().copied().map_err(String::as_str), probe_models)
+}
+
+/// Checks the archon files beside the machine config and in the checkout of each project it lists.
+fn diagnose_archons(config: Option<&Path>) -> Result<Vec<DoctorFinding>> {
+    let path = daemon_config_path(config)?;
+    let text = read(&path)?;
+    Ok(text.map_or_else(Vec::new, |text| check_archons(&CheckedArchons::read(&path, &text))))
 }
 
 fn diagnose_forge(

@@ -7,6 +7,7 @@ use toml_edit::{DocumentMut, Item, Value};
 
 use super::archon_limits::delete_from;
 use super::{ConfigFile, Removal, Rewrite, rename_in_place};
+use crate::archon_files::ArchonFiles;
 use crate::context_limit::{accepted_limits, launch_label, written_limit};
 use crate::edit::put;
 use crate::error::{Error, Result};
@@ -21,7 +22,7 @@ pub(super) const HANDOFF_TOKENS: Removal = Removal {
     found: first_handoff_key,
     replacement: "set context_limit, the context tokens at which the archon hands off to a new session. \
                   handoff_warn_tokens has no replacement",
-    rewrite: Rewrite::InPlace(replace_handoff_keys),
+    rewrite: Rewrite::BesideArchons(replace_handoff_keys),
 };
 
 fn first_handoff_key(table: &toml::Table) -> Option<String> {
@@ -31,8 +32,8 @@ fn first_handoff_key(table: &toml::Table) -> Option<String> {
     })
 }
 
-fn replace_handoff_keys(document: &mut DocumentMut) -> Result<Vec<String>> {
-    let config = loaded_without_handoff_keys(document)?;
+fn replace_handoff_keys(document: &mut DocumentMut, archons: &ArchonFiles) -> Result<Vec<String>> {
+    let config = loaded_without_handoff_keys(document, archons)?;
     let mut changes = Vec::new();
     let Some(archons) = document.get_mut("archons").and_then(Item::as_table_like_mut) else {
         return Ok(changes);
@@ -48,7 +49,7 @@ fn replace_handoff_keys(document: &mut DocumentMut) -> Result<Vec<String>> {
 }
 
 /// Returns the config as it loads once the old keys are gone, which tells the launches each new limit reaches.
-fn loaded_without_handoff_keys(document: &DocumentMut) -> Result<DaemonConfig> {
+fn loaded_without_handoff_keys(document: &DocumentMut, files: &ArchonFiles) -> Result<DaemonConfig> {
     let mut without = document.clone();
     if let Some(archons) = without.get_mut("archons").and_then(Item::as_table_like_mut) {
         for (_, archon) in archons.iter_mut() {
@@ -58,7 +59,7 @@ fn loaded_without_handoff_keys(document: &DocumentMut) -> Result<DaemonConfig> {
             }
         }
     }
-    DaemonConfig::parse(&without.to_string())
+    DaemonConfig::parse_beside(&without.to_string(), files)
 }
 
 /// Turns `handoff_max_tokens` into `context_limit` in the same place, or deletes it when the archon sets one already.

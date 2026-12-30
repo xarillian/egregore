@@ -1,8 +1,14 @@
-use super::{Setting, Source, effective, pools};
+use super::{Setting, Source, effective};
+use crate::error::Result;
+use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
 
 fn setting<'a>(settings: &'a [Setting], key: &str) -> Option<&'a Setting> {
     settings.iter().find(|setting| setting.key == key)
+}
+
+fn pools(text: &str) -> Result<Vec<Setting>> {
+    super::pools(&DaemonConfig::parse(text)?, text)
 }
 
 const MACHINE: &str = r#"poll_interval_secs = 60

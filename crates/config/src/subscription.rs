@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use ::notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 
+use crate::archon_files::{archon_paths, archons_dir};
 use crate::config::ProjectConfig;
 use crate::error::{Error, Result};
 use crate::places::{LISTS, Listing, MachineFiles, Place, Texts, listed_projects, places};
@@ -84,13 +85,23 @@ pub fn subscribe_to_places(
 
 fn resolved_files(folder: &Path, machine_path: &Path) -> Result<Vec<PathBuf>> {
     let manifest = main_checkout(folder)?.map(|root| ProjectConfig::manifest_path(&root));
-    Ok([Some(machine_path.to_path_buf()), manifest].into_iter().flatten().collect())
+    let machine = [machine_path.to_path_buf()].into_iter().chain(archon_files(machine_path));
+    Ok(machine.chain(manifest).collect())
+}
+
+/// Stands for any file of a folder, since a watch is on the folder.
+const ANY: &str = "any";
+
+/// Returns the archon files beside the machine config at `machine_path`, and any other file of their folder.
+fn archon_files(machine_path: &Path) -> Vec<PathBuf> {
+    let dir = archons_dir(machine_path);
+    // A folder that cannot be read keeps its watch, and reading the config reports the failure.
+    let files = archon_paths(&dir).unwrap_or_else(|_| Vec::new());
+    files.into_iter().chain([dir.join(ANY)]).collect()
 }
 
 /// Returns the files that `places` come from, and a file in each folder that they list.
 fn place_files(machine: &MachineFiles, places: &[Place]) -> Vec<PathBuf> {
-    /// Stands for any file of a folder, since a watch is on the folder.
-    const ANY: &str = "any";
     let text = Texts::default().read(&machine.config).ok().flatten().unwrap_or_default();
     let of_project = |root: PathBuf| {
         let folders = RuleKind::ALL.map(|kind| root.join(kind.dir()).join(ANY));
@@ -100,7 +111,8 @@ fn place_files(machine: &MachineFiles, places: &[Place]) -> Vec<PathBuf> {
     let documents = places.iter().flat_map(|place| &place.documents).map(|document| document.path.clone());
     let templates = places.iter().flat_map(|place| &place.templates).map(|template| template.path.clone());
     let projects = listed_projects(&text).into_iter().flat_map(|(_, root)| of_project(root));
-    [machine.config.clone()].into_iter().chain(projects).chain(documents).chain(templates).collect()
+    let archons = archon_files(&machine.config);
+    [machine.config.clone()].into_iter().chain(archons).chain(projects).chain(documents).chain(templates).collect()
 }
 
 /// What a subscriber gets, and the files it comes from.
