@@ -117,7 +117,7 @@ impl Lab {
 
     fn cargo(&self, workspace: &Path) -> Command {
         let mut cargo = Command::new(env!("CARGO"));
-        cargo.current_dir(workspace).env("CARGO_HOME", self.path("cargo-home"));
+        cargo.current_dir(workspace).env("CARGO_HOME", self.path("cargo-home")).env("CARGO_TERM_COLOR", "never");
         for inherited in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_TARGET"] {
             cargo.env_remove(inherited);
         }
