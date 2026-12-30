@@ -11,7 +11,7 @@ The sandbox mounts these paths:
 | Path | Access |
 |---|---|
 | `/usr`, `/etc`, and the resolver in `/run/systemd/resolve` | Read-only |
-| `/tmp`, the home directory, and `$XDG_RUNTIME_DIR` | Empty, so the operator's files, keys, `egregore.db`, and other sockets are hidden |
+| `/tmp`, the home directory, and `$XDG_RUNTIME_DIR` | Empty, so the operator's files, keys, `egregore.db`, and other sockets are hidden, `keys.sock` included |
 | The main checkout | Read-only |
 | The main checkout's `.git` | Writable for objects, refs, and each worktree's HEAD and index |
 | The servitor's worktree and the [[Usage optimization#Shared build cache\|shared build cache]] | Writable |
