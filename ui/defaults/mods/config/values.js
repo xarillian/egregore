@@ -101,6 +101,7 @@ export class Values {
     if (!place) return this.ruleValue(this.known().flatMap(place => place.rules).find(rule => rule.path === change.path), change.key);
     if (typeof change.key.at(-1) === "number") return this.entry(place, change.key);
     const setting = place.settings[dotted(change.key)];
+    if (place.archons?.some(({ key }) => key.length > 0 && same(key, change.key))) return [];
     if (!setting) return tableOnDisk(place, change.key);
     if (setting.source !== "file") return null;
     return "toml" in change ? tomlText(setting.value) : setting.value;
@@ -326,8 +327,7 @@ export class Values {
   setSlot(slot, field, value) {
     const { path } = this.livePlace(null);
     if (!slot.isNew) return this.put({ path, key: ["role_slots", slot.index, field], value });
-    const fields = Object.fromEntries(Object.entries({ ...slot.fields, [field]: value }).filter(([, v]) => v !== null));
-    this.put({ path, key: ["role_slots", slot.index], value: fields });
+    this.put({ path, key: ["role_slots", slot.index], value: withoutNulls({ ...slot.fields, [field]: value }) });
   }
 
   addSlot(fields) {
@@ -362,7 +362,7 @@ export class Values {
   // Puts `fields` in place of what an entry says.
   writeSlot(slot, fields) {
     const { path } = this.livePlace(null);
-    if (slot.isNew) return this.put({ path, key: ["role_slots", slot.index], value: fields });
+    if (slot.isNew) return this.put({ path, key: ["role_slots", slot.index], value: withoutNulls(fields) });
     for (const field of new Set([...Object.keys(slot.fields), ...Object.keys(fields)])) this.setSlot(slot, field, fields[field] ?? null);
   }
 
@@ -446,7 +446,7 @@ export class Values {
     const shown = { ...at, isChanged: change !== undefined || isCut, fromGlobal: false };
     if (change && changed(change) !== null) return { ...shown, value: changed(change), own: true };
     const isWritten = setting?.source === "file";
-    if (change || isCut) return { ...shown, value: isWritten ? null : setting?.value ?? null, own: false };
+    if (change || isCut) return { ...shown, value: isWritten || isCut ? null : setting?.value ?? null, own: false };
     return { ...shown, value: setting?.value ?? null, own: isWritten };
   }
 
@@ -473,15 +473,29 @@ export class Values {
     return this.text(archon.prompt.path);
   }
 
-  // Drafts the prompt of an archon. The first one also gives the archon the file.
+  // Drafts the prompt of an archon, and has an archon that names no prompt name it.
   setPrompt(archon, text) {
     const { path } = archon.prompt;
-    const isFirst = archon.prompt.text === null && !archon.isNew;
-    this.put({ path, text: isFirst && !text ? null : text });
-    if (!isFirst || archon.settings.prompt_file?.source === "file") return;
+    this.put({ path, text: archon.prompt.text === null && !archon.isNew && !text ? null : text });
+    if (this.isPromptNamed(archon)) return;
+    if (text && text !== archon.prompt.text) this.namePrompt(archon);
+    else this.put({ path: archon.path, key: [...archon.key, "prompt_file"], value: null });
+  }
+
+  // Whether the file of an archon says which prompt it reads. egregore gives an archon no other.
+  isPromptNamed(archon) {
+    return Boolean(archon.isNew) || archon.settings.prompt_file?.source === "file";
+  }
+
+  // Whether the prompt that the page shows does not reach the archon, with the draft too.
+  isPromptUnused(archon) {
+    return !this.isPromptNamed(archon) && Boolean(this.promptOf(archon)) && !this.readArchon(archon, ["prompt_file"]).own;
+  }
+
+  namePrompt(archon) {
+    const { path } = archon.prompt;
     // A relative path in a table starts at the folder that the daemon runs in.
-    const named = archon.key.length ? path : path.slice(folderOf(path).length + 1);
-    this.put({ path: archon.path, key: [...archon.key, "prompt_file"], value: text ? named : null });
+    this.put({ path: archon.path, key: [...archon.key, "prompt_file"], value: archon.key.length ? path : path.slice(folderOf(path).length + 1) });
   }
 
   addArchon(project, name) {
@@ -636,11 +650,13 @@ function fullName(project, name) {
 // is known by its name alone.
 function tableOnDisk(place, key) {
   if (key.at(-2) === "mcp_servers") return place.settings[dotted(key.slice(0, -1))]?.value?.includes(key.at(-1)) ? [] : null;
-  const byDefault = SET_WHEN_EMPTY[dotted(key)];
+  const byDefault = same(key.slice(-2), ["watch", "factory"]) ? `${dotted(key)}.events` : SET_WHEN_EMPTY[dotted(key)];
   if (byDefault) return (place.settings[byDefault]?.value ?? null) === null ? null : [];
   const names = Object.entries(place.settings).filter(([name, { source }]) => source === "file" && name.startsWith(`${dotted(key)}.`)).map(([name]) => name);
   return names.length ? names : null;
 }
+
+const withoutNulls = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null));
 
 // What a change writes, or null for one that removes.
 export function changed(change) {

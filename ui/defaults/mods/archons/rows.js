@@ -92,6 +92,8 @@ export function removeFallback(v, archon, slot) {
   if (archon.isAeon || rest.length || first.fields.mode) return;
   v.removeSlot(first);
   for (const key of CHOICE) if (first.fields[key]) v.setArchon(archon, [key], first.fields[key]);
+  // An entry without a model runs the default of its harness, which the model of another harness must not replace.
+  if (!first.fields.model) v.setArchon(archon, ["model"], null);
 }
 
 // Triggers --------------------------------------------------------------------

@@ -16,6 +16,8 @@ export class Fields {
     this.asked.set(id, spec);
     const box = this.boxes.get(id);
     if (box) box.spec = spec;
+    // A text that was refused is in its box again, and Enter must send it as it is.
+    if (box && spec.adds && spec.value && box.text === spec.value) box.isTyping = true;
     return box?.state ?? null;
   }
 

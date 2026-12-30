@@ -18,8 +18,10 @@ export function refusedName(v, project, name) {
   return [...placed, ...v.archons(project)].some(archon => archon.name === name) ? "This name is taken." : null;
 }
 
-// What the daemon says of one archon: `state` is null when it does not run the archon.
+// What the daemon says of one archon: `activity` is null when it does not run the archon. A daemon that ended leaves its
+// last answer, which says nothing of now.
 export function found(read, archon) {
+  if (!read.running) return { activity: null, isWaking: false };
   const activity = read.archons.find(({ name }) => name === archon.full_name) ?? null;
   const waits = kind => read.changes.some(change => change.kind === kind && change.archon === archon.full_name);
   return { activity, isWaking: waits("wake") };
