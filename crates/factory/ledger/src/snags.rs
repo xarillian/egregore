@@ -1,7 +1,7 @@
-use rusqlite::{OptionalExtension as _, Params, Row, params};
+use rusqlite::{Row, params};
 
 use egregore_factory_rules::error::{Error, Result};
-use egregore_factory_rules::ports::{DigestSnapshot, LedgerStore, SnagInput, SnagKind, SnagRecord};
+use egregore_factory_rules::ports::{SnagInput, SnagKind, SnagRecord};
 
 use super::{DbResult as _, SqliteLedger};
 
@@ -49,45 +49,6 @@ impl SqliteLedger {
             .db()?;
         let rows = stmt.query_map([limit_i], snag_from_row).db()?;
         rows.collect::<rusqlite::Result<_>>().db()
-    }
-
-    pub(crate) fn do_last_digest_cursor(&self) -> Result<Option<String>> {
-        self.conn.query_row("SELECT cursor_at FROM digests ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional().db()
-    }
-
-    pub(crate) fn do_record_digest_sent(&self, sent_at: &str, cursor_at: &str) -> Result<()> {
-        self.conn
-            .execute("INSERT INTO digests (sent_at, cursor_at) VALUES (?1, ?2)", params![sent_at, cursor_at])
-            .db()?;
-        Ok(())
-    }
-
-    pub(crate) fn do_digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot> {
-        let cutoff = since_iso.unwrap_or("1970-01-01T00:00:00Z");
-        let runs_started = self.count("SELECT COUNT(*) FROM runs WHERE started_at >= ?1", [cutoff])?;
-        let issue_triages =
-            self.count("SELECT COUNT(*) FROM triage_verdicts WHERE kind = 'issue' AND created_at >= ?1", [cutoff])?;
-        let review_triages =
-            self.count("SELECT COUNT(*) FROM triage_verdicts WHERE kind = 'review' AND created_at >= ?1", [cutoff])?;
-        let ci_repairs = self.count("SELECT COALESCE(SUM(repair_attempts), 0) FROM ci_failures", [])?;
-        let override_stats = self.classifier_override_stats()?;
-        let recent_snags = self.list_recent_snags(10)?;
-
-        Ok(DigestSnapshot {
-            since: since_iso.map(str::to_owned),
-            runs_started,
-            issue_triages,
-            review_triages,
-            ci_repairs,
-            override_stats,
-            recent_snags,
-        })
-    }
-
-    /// Runs a query that selects one count, reading a negative count as zero.
-    fn count(&self, sql: &str, params: impl Params) -> Result<u64> {
-        let count: i64 = self.conn.query_row(sql, params, |r| r.get(0)).db()?;
-        Ok(u64::try_from(count).unwrap_or(0))
     }
 }
 
