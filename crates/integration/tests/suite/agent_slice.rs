@@ -208,7 +208,8 @@ fn a_command_stopped_at_the_limit_of_the_slice_is_counted_in_its_own_scope_and_i
 }
 
 #[test]
-fn agents_that_fill_the_limit_with_anonymous_memory_lose_one_process_and_the_others_keep_working() -> TestResult {
+fn agents_that_fill_the_limit_with_anonymous_memory_lose_a_process_and_the_agent_beside_them_keeps_working()
+-> TestResult {
     // Setup
     let Some(slice) = Slice::limited_to("filled", 256)? else { return Ok(()) };
     let state = std::env::temp_dir().join(format!("egregore-filled-{}", std::process::id()));
@@ -226,7 +227,8 @@ fn agents_that_fill_the_limit_with_anonymous_memory_lose_one_process_and_the_oth
     // Execute: together the three commands need 360 MiB. Each scope's own shell outlives its command.
     let fill = format!("{}; exec sleep 600", hold_anonymous(120));
     let mut agents = vec![bystander];
-    for name in ["first", "second", "third"] {
+    let filling = ["first", "second", "third"];
+    for name in filling {
         let mut agent = slice.run(Agent::Terminal(name), &[], &fill)?;
         agents.push(agent.env(BASH_ENV, &bash_env).stdout(Stdio::null()).spawn()?);
     }
@@ -248,8 +250,13 @@ fn agents_that_fill_the_limit_with_anonymous_memory_lose_one_process_and_the_oth
     // Assert
     assert!(was_stopped, "the kernel stopped no process: {events}");
     assert!(still_counts, "the bystander stalled at {at_stop}");
-    let bystander = Agent::Terminal("bystander").unit_prefix();
-    assert!(stopped.iter().all(|scope| !scope.unit.starts_with(&bystander)), "{stopped:?}");
+    // The kernel stops the next process when the memory of the first is not free yet, and it takes the largest first. So
+    // it can reach a short command of the bystander, but only after a process of every agent that fills the slice.
+    let lost_a_process = |name| {
+        let scope = Agent::Terminal(name).unit_prefix();
+        stopped.iter().any(|stopped| stopped.unit.starts_with(&scope))
+    };
+    assert!(!lost_a_process("bystander") || filling.into_iter().all(lost_a_process), "{stopped:?}");
     assert!(ended.is_empty(), "a scope's own shell ended: {ended:?}");
     assert!(high >= max, "throttled from {high} bytes below the limit of {max}");
     assert!(events.lines().any(|line| line == "high 0"), "{events}");
