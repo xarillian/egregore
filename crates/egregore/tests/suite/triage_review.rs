@@ -1,7 +1,7 @@
 //! Runs `egregore triage review` where no forge answers: dry runs on a working tree, and runs that cannot reach one.
 
 use crate::isolated;
-use crate::support;
+use crate::support::{self, text};
 
 use std::fs;
 use std::io;
@@ -59,24 +59,8 @@ impl Checkout {
         fs::write(path, content)
     }
 
-    fn git(&self, args: &[&str]) -> io::Result<()> {
-        let status = Command::new("git")
-            .args([
-                "-c",
-                "user.name=Egregore Test",
-                "-c",
-                "user.email=test@egregore.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            // An agent running these tests carries a git hook that refuses the attributed commits they make.
-            .env_remove("GIT_CONFIG_COUNT")
-            .current_dir(self.root.join("repo"))
-            .status()?;
-        if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {} failed", args.join(" ")))) }
+    fn git(&self, args: &[&str]) -> io::Result<String> {
+        support::git(&self.root.join("repo"), args)
     }
 
     /// Runs the dry run with a GitHub token that reaches nothing.
@@ -111,10 +95,6 @@ impl Drop for Checkout {
     }
 }
 
-fn report(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
-}
-
 const LOCAL: &str = "default_branch = \"main\"\n[classifier]\nbackend = \"local\"\n";
 const NO_CLASSIFIER: &str = "default_branch = \"main\"\n[classifier]\nbackend = \"none\"\n";
 
@@ -124,8 +104,8 @@ fn local_project_refuses_jev_with_an_error_exit() {
 
     let output = checkout.dry_run(&["--decision-model", "jev"]).expect("run dry run");
 
-    assert_eq!(output.status.code(), Some(2), "{}", report(&output));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--decision-model jev is refused"), "{}", report(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--decision-model jev is refused"), "{}", text(&output));
 }
 
 #[test]
@@ -135,7 +115,7 @@ fn uncommitted_protected_edit_exits_one_without_reaching_the_model() {
 
     let output = checkout.dry_run(&[]).expect("run dry run");
 
-    assert_eq!(output.status.code(), Some(1), "{}", report(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.starts_with("Dry run on the working tree"), "{stdout}");
     assert!(stdout.contains("[FAIL] fixed rules          changes protected files: Cargo.toml"), "{stdout}");
@@ -147,11 +127,11 @@ fn change_passing_fixed_rules_exits_zero_when_no_classifier_runs() {
 
     let output = checkout.dry_run(&[]).expect("run dry run");
 
-    assert_eq!(output.status.code(), Some(0), "{}", report(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("Verdict: May merge on its own (fixed rules only)"),
         "{}",
-        report(&output)
+        text(&output)
     );
 }
 
@@ -174,7 +154,7 @@ fn a_session_allowed_model_attribution_is_told_which_lines_the_dry_run_let_throu
         .expect("run dry run");
 
     // Assert
-    assert_eq!(output.status.code(), Some(0), "{}", report(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     let printed = String::from_utf8_lossy(&output.stdout);
     let mut lines = printed.lines().skip_while(|line| *line != ALLOWED_BY_SETTING).skip(1);
     let named = lines.next().expect("an allowed line");
@@ -187,11 +167,11 @@ fn publishing_without_forge_credentials_fails() {
 
     let output = checkout.triage_review().expect("command").args(["--pr", "1"]).output().expect("run triage review");
 
-    assert_eq!(output.status.code(), Some(1), "{}", report(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("no GitHub token: set GH_TOKEN or GITHUB_TOKEN"),
         "{}",
-        report(&output)
+        text(&output)
     );
 }
 
@@ -202,11 +182,11 @@ fn change_naming_no_issue_holds_without_tracker_credentials() {
 
     let output = checkout.triage_review().expect("command").arg("--dry-run").output().expect("run dry run");
 
-    assert_eq!(output.status.code(), Some(1), "{}", report(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("[FAIL] fixed rules          names no tracked issue"),
         "{}",
-        report(&output)
+        text(&output)
     );
 }
 
@@ -222,5 +202,5 @@ fn a_dry_run_ignores_the_machine_configs_defaults_as_ci_does() {
     let output = checkout.dry_run(&[]).expect("run dry run");
 
     // Assert
-    assert_eq!(output.status.code(), Some(0), "{}", report(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
 }

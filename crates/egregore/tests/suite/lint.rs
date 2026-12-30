@@ -1,6 +1,7 @@
 //! Runs the `egregore lint` binary against a temporary checkout judged by a fake local decision model.
 
 use crate::isolated;
+use crate::support;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -86,22 +87,8 @@ impl Checkout {
         fs::write(path, content)
     }
 
-    fn git(&self, args: &[&str]) -> io::Result<()> {
-        let status = Command::new("git")
-            .args([
-                "-c",
-                "user.name=Egregore Test",
-                "-c",
-                "user.email=test@egregore.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .current_dir(self.root.join("repo"))
-            .status()?;
-        if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {} failed", args.join(" ")))) }
+    fn git(&self, args: &[&str]) -> io::Result<String> {
+        support::git(&self.root.join("repo"), args)
     }
 
     /// Sets the machine's default model to run with a context of `tokens`.

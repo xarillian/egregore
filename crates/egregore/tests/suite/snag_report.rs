@@ -53,9 +53,8 @@ impl ScratchProject {
         Ok(project)
     }
 
-    fn git(&self, args: &[&str]) -> io::Result<()> {
-        let status = Command::new("git").args(args).current_dir(&self.path).status()?;
-        if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {args:?} failed"))) }
+    fn git(&self, args: &[&str]) -> io::Result<String> {
+        support::git(&self.path, args)
     }
 
     fn ledger(&self) -> PathBuf {
@@ -73,7 +72,7 @@ impl ScratchProject {
             .output()
     }
 
-    /// Runs `egregore snag` in this project without `--repo-path`, with a GitLab token.
+    /// Runs `egregore report` in this project without `--repo-path`, with a GitLab token.
     fn report_from_inside(&self, extra: &[&str]) -> io::Result<Output> {
         self.snag_command()?.args(extra).arg(SUMMARY).current_dir(&self.path).env("GITLAB_TOKEN", "token").output()
     }
