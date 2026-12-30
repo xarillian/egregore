@@ -1,10 +1,12 @@
 //! One read-only SQL statement over the factory's database.
 
 use std::path::Path;
+use std::time::Instant;
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, params};
 
+use egregore_contracts::metrics::STEPS_PER_CLOCK_CHECK;
 use egregore_contracts::work::{MergedPullRequest, Step, WaitsOn, WorkStepChange};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{Change, IssueId, RepoId};
@@ -35,6 +37,15 @@ impl StateReader {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).db()?;
         Ok(Self { conn })
+    }
+
+    /// Stops every later read with an error at `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] when SQLite does not take the deadline.
+    pub fn stop_at(&mut self, deadline: Instant) -> Result<()> {
+        self.conn.progress_handler(STEPS_PER_CLOCK_CHECK, Some(move || Instant::now() >= deadline)).db()
     }
 
     /// Returns the `newest` changes to `issue` of `repo`, oldest first: those to the issue, to its pull requests, and to

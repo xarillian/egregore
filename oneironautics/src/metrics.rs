@@ -3,11 +3,11 @@
 
 use std::time::Instant;
 
+use egregore_contracts::metrics::STEPS_PER_CLOCK_CHECK;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Row};
 
 use crate::error::Result;
-use crate::query::STEPS_PER_CLOCK_CHECK;
 
 /// The session that an event or a request belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +107,7 @@ impl MetricsReader {
              GROUP BY day, {WORK_COLUMNS}, e.tool"
         );
         self.rows(&sql, |row| {
-            Ok(SkillUses { day: row.get(0)?, work: session_work(row)?, skill: row.get(6)?, uses: count(row, 7)? })
+            Ok(SkillUses { day: row.get(0)?, work: session_work(row)?, skill: row.get(6)?, uses: row.get(7)? })
         })
     }
 
@@ -129,11 +129,11 @@ impl MetricsReader {
                 day: row.get(0)?,
                 work: session_work(row)?,
                 model: row.get(6)?,
-                requests: count(row, 7)?,
-                input: count(row, 8)?,
-                cache_read: count(row, 9)?,
-                cache_write: count(row, 10)?,
-                output: count(row, 11)?,
+                requests: row.get(7)?,
+                input: row.get(8)?,
+                cache_read: row.get(9)?,
+                cache_write: row.get(10)?,
+                output: row.get(11)?,
             })
         })
     }
@@ -150,9 +150,7 @@ impl MetricsReader {
              WHERE day IS NOT NULL
              GROUP BY day, {WORK_COLUMNS}"
         );
-        self.rows(&sql, |row| {
-            Ok(StartedSessions { day: row.get(0)?, work: session_work(row)?, sessions: count(row, 6)? })
-        })
+        self.rows(&sql, |row| Ok(StartedSessions { day: row.get(0)?, work: session_work(row)?, sessions: row.get(6)? }))
     }
 
     /// Returns how often each tool was called, and how the calls ended.
@@ -161,29 +159,30 @@ impl MetricsReader {
     ///
     /// Returns [`Error::Sqlite`](crate::error::Error::Sqlite) if the log cannot be read or the read runs too long.
     pub fn tool_calls(&self) -> Result<Vec<ToolCalls>> {
-        // Take one result per call: a transcript can repeat the result of a call.
+        // Take one result per call: a transcript can repeat the result of a call. Without `MATERIALIZED`, SQLite looks
+        // the result up again for each count.
         let sql = format!(
-            "WITH calls AS (
-                 SELECT c.session_id, c.at, c.tool,
+            "WITH calls AS MATERIALIZED (
+                 SELECT c.session_id, day_of(c.at) AS day, c.tool,
                         (SELECT r.outcome FROM events r
                          WHERE r.session_id = c.session_id AND r.call_id = c.call_id AND r.kind = 'tool_result'
                          ORDER BY r.outcome IS NULL, r.seq LIMIT 1) AS outcome
                  FROM events c WHERE c.kind = 'tool_call'
              )
-             SELECT day_of(c.at) AS day, {WORK_COLUMNS}, c.tool, COUNT(*),
+             SELECT c.day, {WORK_COLUMNS}, c.tool, COUNT(*),
                     COUNT(*) FILTER (WHERE c.outcome = 'succeeded'), COUNT(*) FILTER (WHERE c.outcome = 'failed')
              FROM calls c JOIN sessions s ON s.id = c.session_id JOIN session_roles sr ON sr.session_id = s.id
-             WHERE day IS NOT NULL
-             GROUP BY day, {WORK_COLUMNS}, c.tool"
+             WHERE c.day IS NOT NULL
+             GROUP BY c.day, {WORK_COLUMNS}, c.tool"
         );
         self.rows(&sql, |row| {
             Ok(ToolCalls {
                 day: row.get(0)?,
                 work: session_work(row)?,
                 tool: row.get(6)?,
-                calls: count(row, 7)?,
-                succeeded: count(row, 8)?,
-                failed: count(row, 9)?,
+                calls: row.get(7)?,
+                succeeded: row.get(8)?,
+                failed: row.get(9)?,
             })
         })
     }
@@ -203,11 +202,6 @@ fn session_work(row: &Row<'_>) -> rusqlite::Result<SessionWork> {
         role: row.get(4)?,
         origin: row.get(5)?,
     })
-}
-
-fn count(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
-    let count: i64 = row.get(column)?;
-    u64::try_from(count).or(Err(rusqlite::Error::IntegralValueOutOfRange(column, count)))
 }
 
 #[cfg(test)]

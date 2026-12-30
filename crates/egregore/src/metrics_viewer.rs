@@ -6,6 +6,7 @@ mod names;
 mod published;
 mod rows;
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -118,12 +119,15 @@ impl MetricsSources {
             since: query.since.as_deref().map(calendar_day).transpose()?.unwrap_or_default(),
             project: query.project.as_deref().map(|project| names.published(project)),
         };
+        let mut ledger = StateReader::open(&self.db_path)?;
+        ledger.stop_at(deadline)?;
         let records = Records {
             names,
             zone: self.zone.clone(),
-            ledger: StateReader::open(&self.db_path)?,
+            ledger,
             memory: self.memory(deadline)?,
             board,
+            work: OnceCell::new(),
         };
         for table in tables {
             database.fill(table, records.rows_of(table)?)?;

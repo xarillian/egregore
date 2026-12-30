@@ -227,6 +227,9 @@ struct VerdictColumns<'a> {
     description: &'a str,
 }
 
+/// The `kind` of a verdict of issue triage. A verdict of review triage has the kind `review`.
+pub(crate) const ISSUE_KIND: &str = "issue";
+
 fn verdict_columns(verdict: &TriageVerdict) -> VerdictColumns<'_> {
     match verdict {
         TriageVerdict::Issue { number, readiness } => {
@@ -234,7 +237,7 @@ fn verdict_columns(verdict: &TriageVerdict) -> VerdictColumns<'_> {
                 IssueReadiness::Ready => "ready",
                 IssueReadiness::NotReady => "not_ready",
             };
-            VerdictColumns { kind: "issue", target_number: *number, head_sha: None, verdict, description: "" }
+            VerdictColumns { kind: ISSUE_KIND, target_number: *number, head_sha: None, verdict, description: "" }
         }
         TriageVerdict::Review { number, head_sha, conclusion, description } => VerdictColumns {
             kind: "review",

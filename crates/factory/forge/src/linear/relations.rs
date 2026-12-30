@@ -1,6 +1,7 @@
 //! Reads a Linear project's issues and their blockers for the dependency graph.
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
@@ -76,17 +77,7 @@ impl LinearAdapter {
     /// ones too when `finished` asks for all, then every issue that blocks one of them.
     pub(super) fn blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
         let scope = self.relations_scope()?;
-        let mut listed = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let variables = serde_json::json!({ "filter": scope.filter(finished), "after": after });
-            let data: RelationsData = self.graphql(QUERY, &variables)?;
-            listed.extend(data.issues.nodes);
-            if !data.issues.page_info.has_next_page {
-                break;
-            }
-            after = data.issues.page_info.end_cursor;
-        }
+        let listed: Vec<ListedIssue> = self.issue_pages(QUERY, &scope.filter(finished))?;
         let blockers: Vec<RelatedIssue> = listed
             .iter()
             .flat_map(|issue| issue.inverse_relations.nodes.iter().filter(|relation| relation.blocks()))
@@ -104,16 +95,20 @@ impl LinearAdapter {
         if let Some(since) = since {
             filter["updatedAt"] = serde_json::json!({ "gte": rfc3339_utc(since)? });
         }
-        let mut updated = Vec::new();
+        let updated: Vec<UpdatedIssue> = self.issue_pages(UPDATED_QUERY, &filter)?;
+        updated.into_iter().map(UpdatedIssue::tracked).collect()
+    }
+
+    /// Reads every page of the issues that `query` lists under `filter`.
+    fn issue_pages<I: DeserializeOwned>(&self, query: &str, filter: &serde_json::Value) -> Result<Vec<I>> {
+        let mut listed = Vec::new();
         let mut after: Option<String> = None;
         loop {
             let variables = serde_json::json!({ "filter": filter, "after": after });
-            let data: UpdatedData = self.graphql(UPDATED_QUERY, &variables)?;
-            for issue in data.issues.nodes {
-                updated.push(issue.tracked()?);
-            }
+            let data: IssuesData<I> = self.graphql(query, &variables)?;
+            listed.extend(data.issues.nodes);
             if !data.issues.page_info.has_next_page {
-                return Ok(updated);
+                return Ok(listed);
             }
             after = data.issues.page_info.end_cursor;
         }
@@ -130,14 +125,11 @@ impl LinearAdapter {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct RelationsData {
-    issues: IssuePage<GraphedIssue<Relation<GraphedIssue<Relation<Identified>>>>>,
-}
+type ListedIssue = GraphedIssue<Relation<GraphedIssue<Relation<Identified>>>>;
 
 #[derive(Debug, Deserialize)]
-struct UpdatedData {
-    issues: IssuePage<UpdatedIssue>,
+struct IssuesData<I> {
+    issues: IssuePage<I>,
 }
 
 #[derive(Debug, Deserialize)]

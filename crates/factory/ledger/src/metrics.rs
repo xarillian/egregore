@@ -4,18 +4,24 @@ use rusqlite::Row;
 
 use egregore_factory_rules::error::Result;
 
+use crate::triage::ISSUE_KIND;
 use crate::{DbResult as _, StateReader};
 
 /// A verdict of issue triage or review triage. Times here and below are Unix epoch seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedVerdict {
-    /// `issue` or `review`.
-    pub kind: String,
     pub repo: String,
-    /// The issue or the pull request. It is all the ledger holds of a Linear issue such as `OPS-7`.
-    pub target_number: u64,
+    pub target: TriageTarget,
     pub verdict: String,
     pub at: u64,
+}
+
+/// What a triage judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriageTarget {
+    /// The number of an issue. It is all the ledger holds of a Linear issue such as `OPS-7`.
+    Issue(u64),
+    PullRequest(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,11 +106,10 @@ impl StateReader {
                    FROM triage_verdicts";
         self.rows(sql, |row| {
             Ok(RecordedVerdict {
-                kind: row.get(0)?,
                 repo: row.get(1)?,
-                target_number: unsigned(row, 2)?,
+                target: triage_target(&row.get::<_, String>(0)?, row.get(2)?),
                 verdict: row.get(3)?,
-                at: unsigned(row, 4)?,
+                at: row.get(4)?,
             })
         })
     }
@@ -121,8 +126,8 @@ impl StateReader {
                 kind: row.get(0)?,
                 repo: row.get(1)?,
                 model: row.get(2)?,
-                occurrences: unsigned(row, 3)?,
-                created_at: unsigned(row, 4)?,
+                occurrences: row.get(3)?,
+                created_at: row.get(4)?,
             })
         })
     }
@@ -142,8 +147,8 @@ impl StateReader {
                 issue: row.get(1)?,
                 title: row.get(2)?,
                 state: row.get(3)?,
-                opened_at: unsigned(row, 4)?,
-                closed_at: optional_unsigned(row, 5)?,
+                opened_at: row.get(4)?,
+                closed_at: row.get(5)?,
             })
         })
     }
@@ -161,12 +166,12 @@ impl StateReader {
         self.rows(sql, |row| {
             Ok(RecordedPullRequest {
                 repo: row.get(0)?,
-                number: unsigned(row, 1)?,
+                number: row.get(1)?,
                 issue: row.get(2)?,
                 title: row.get(3)?,
                 state: row.get(4)?,
-                opened_at: optional_unsigned(row, 5)?,
-                merged_at: optional_unsigned(row, 6)?,
+                opened_at: row.get(5)?,
+                merged_at: row.get(6)?,
             })
         })
     }
@@ -184,12 +189,12 @@ impl StateReader {
             Ok(RecordedRun {
                 repo: row.get(0)?,
                 issue: row.get(1)?,
-                pull_request: optional_unsigned(row, 2)?,
+                pull_request: row.get(2)?,
                 stage: row.get(3)?,
                 harness: row.get(4)?,
                 model: row.get(5)?,
-                started_at: unsigned(row, 6)?,
-                ended_at: optional_unsigned(row, 7)?,
+                started_at: row.get(6)?,
+                ended_at: row.get(7)?,
                 outcome: row.get(8)?,
             })
         })
@@ -217,8 +222,8 @@ impl StateReader {
                 issue: row.get(1)?,
                 step: row.get(2)?,
                 waits_on: row.get(3)?,
-                since: unsigned(row, 4)?,
-                until: optional_unsigned(row, 5)?,
+                since: row.get(4)?,
+                until: row.get(5)?,
             })
         })
     }
@@ -231,13 +236,7 @@ impl StateReader {
     pub fn usage_limits(&self) -> Result<Vec<RecordedUsageLimit>> {
         let sql = "SELECT CAST(strftime('%s', at) AS INTEGER), harness, CAST(strftime('%s', resets_at) AS INTEGER)
                    FROM usage_limits";
-        self.rows(sql, |row| {
-            Ok(RecordedUsageLimit {
-                at: unsigned(row, 0)?,
-                harness: row.get(1)?,
-                resets_at: optional_unsigned(row, 2)?,
-            })
-        })
+        self.rows(sql, |row| Ok(RecordedUsageLimit { at: row.get(0)?, harness: row.get(1)?, resets_at: row.get(2)? }))
     }
 
     fn rows<T>(&self, sql: &str, read: impl Fn(&Row<'_>) -> rusqlite::Result<T>) -> Result<Vec<T>> {
@@ -246,14 +245,9 @@ impl StateReader {
     }
 }
 
-fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
-    let value: i64 = row.get(column)?;
-    u64::try_from(value).or(Err(rusqlite::Error::IntegralValueOutOfRange(column, value)))
-}
-
-fn optional_unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<u64>> {
-    let value: Option<i64> = row.get(column)?;
-    value.map(|_| unsigned(row, column)).transpose()
+/// Reads the target from the columns that `verdict_columns` writes. The schema allows no third kind.
+fn triage_target(kind: &str, number: u64) -> TriageTarget {
+    if kind == ISSUE_KIND { TriageTarget::Issue(number) } else { TriageTarget::PullRequest(number) }
 }
 
 #[cfg(test)]

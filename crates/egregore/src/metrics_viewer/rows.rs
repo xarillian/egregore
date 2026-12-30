@@ -1,5 +1,6 @@
 //! Turns what the stores recorded into the rows of the published tables.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use egregore_contracts::error::Error;
 use egregore_contracts::time::local_datetime;
 use egregore_divining_store::{GivenAnswer, SpecVerdictGiven};
 use egregore_factory_ledger::{
-    RecordedIssue, RecordedPullRequest, RecordedRun, RecordedStay, RecordedUsageLimit, StateReader,
+    RecordedIssue, RecordedPullRequest, RecordedRun, RecordedStay, RecordedUsageLimit, StateReader, TriageTarget,
 };
 use egregore_factory_rules::stage::AgentStage;
 use jiff::tz::TimeZone;
@@ -38,6 +39,8 @@ pub(super) struct Records {
     /// `None` on a machine that has no memory log yet.
     pub(super) memory: Option<MetricsReader>,
     pub(super) board: BoardRecords,
+    /// What several tables look an issue up in, filled by the first one of a query.
+    pub(super) work: OnceCell<RecordedWork>,
 }
 
 impl Records {
@@ -100,11 +103,12 @@ impl Records {
         let mut sums = Sums::default();
         for verdict in self.ledger.triage_verdicts()? {
             let project = self.names.of_repo(&verdict.repo);
-            let (review, issue, pull_request) = if verdict.kind == "issue" {
-                ("issue_triage", work.issue_with_number(&verdict.repo, verdict.target_number), None)
-            } else {
-                let issue = work.issue_of_pull_request(&verdict.repo, verdict.target_number);
-                ("review_triage", issue, Some(pull_request_name(&project, verdict.target_number)))
+            let (review, issue, pull_request) = match verdict.target {
+                TriageTarget::Issue(number) => ("issue_triage", work.issue_with_number(&verdict.repo, number), None),
+                TriageTarget::PullRequest(number) => {
+                    let issue = work.issue_of_pull_request(&verdict.repo, number);
+                    ("review_triage", issue, Some(pull_request_name(&project, number)))
+                }
             };
             let issue = issue.map(|issue| issue_name(&project, &issue));
             let labels = vec![
@@ -154,13 +158,10 @@ impl Records {
             ];
             sums.add(labels, [1, given.answered_at.saturating_sub(given.asked_at)]);
         }
-        let row = |(labels, [answers, seconds]): (Labels, [u64; 2])| {
-            let mut values: Values = labels.into_iter().map(Value::from).collect();
-            values.push(integer(answers)?);
-            values.push(Value::Real(Duration::from_secs(seconds).as_secs_f64() / 60.0));
-            Ok(values)
-        };
-        sums.0.into_iter().map(row).collect()
+        sums.into_rows_with(|[answers, seconds]| {
+            let minutes = Duration::from_secs(seconds).as_secs_f64() / 60.0;
+            Ok([integer(answers)?, Value::Real(minutes)])
+        })
     }
 
     fn snags(&self) -> Result<Vec<Values>> {
@@ -206,7 +207,7 @@ impl Records {
 
     fn runs(&self) -> Result<Vec<Values>> {
         let work = self.recorded_work()?;
-        self.ledger.runs()?.into_iter().map(|run| self.run(run, &work)).collect()
+        self.ledger.runs()?.into_iter().map(|run| self.run(run, work)).collect()
     }
 
     fn run(&self, run: RecordedRun, work: &RecordedWork) -> Result<Values> {
@@ -216,7 +217,7 @@ impl Records {
         let step = run
             .stage
             .map(|stage| if stage == AgentStage::Implement.as_str() { "implementation".to_owned() } else { stage });
-        // The ledger closes a run whose end nobody saw at the time it noticed, which says nothing about the run.
+        // `unknown` marks a run that an earlier release left open. The upgrade closed it, at a time of its own.
         let ended_at = run.ended_at.filter(|_| run.outcome.as_deref() != Some("unknown"));
         Ok(texts([
             issue.map(|issue| issue_name(&project, &issue)),
@@ -261,8 +262,12 @@ impl Records {
         read(memory).map_err(|err| Error::Database(format!("the memory log: {err}")))
     }
 
-    fn recorded_work(&self) -> Result<RecordedWork> {
-        Ok(RecordedWork::new(self.ledger.issues()?, self.ledger.pull_requests()?))
+    fn recorded_work(&self) -> Result<&RecordedWork> {
+        if let Some(work) = self.work.get() {
+            return Ok(work);
+        }
+        let work = RecordedWork::new(self.ledger.issues()?, self.ledger.pull_requests()?);
+        Ok(self.work.get_or_init(|| work))
     }
 
     /// Returns the columns that `skill_uses`, `tokens`, and `tool_calls` start with.
@@ -324,11 +329,17 @@ impl<const COUNTS: usize> Sums<COUNTS> {
 
     /// Returns one row per set of labels, with the counts last.
     fn into_rows(self) -> Result<Vec<Values>> {
+        self.into_rows_with(|counts| counts.into_iter().map(integer).collect::<Result<Vec<_>>>())
+    }
+
+    /// Returns one row per set of labels, with what `values_of` makes of the counts last.
+    fn into_rows_with<V: IntoIterator<Item = Value>>(
+        self,
+        values_of: impl Fn([u64; COUNTS]) -> Result<V>,
+    ) -> Result<Vec<Values>> {
         let row = |(labels, counts): (Labels, [u64; COUNTS])| {
             let mut values: Values = labels.into_iter().map(Value::from).collect();
-            for count in counts {
-                values.push(integer(count)?);
-            }
+            values.extend(values_of(counts)?);
             Ok(values)
         };
         self.0.into_iter().map(row).collect()
