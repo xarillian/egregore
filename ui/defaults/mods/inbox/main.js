@@ -3,18 +3,19 @@
 import { View, div } from "gpui-kit";
 import { h_flex, InputState, ScrollHandle, v_flex } from "gpui-base";
 import {
-  answer, inbox, mergedPullRequests, react, recordEngagement, removeReaction, reply, setFloatClearance, setPageCount,
-  thread, undo, waitingAnswers, work,
+  answer, inbox, mergedPullRequests, react, recordEngagement, remind, removeReaction, removeReminder, reply,
+  setFloatClearance, setPageCount, thread, undo, waitingAnswers, work,
 } from "egregore";
 import { checking, focused, nextCommand, notify, panes, props, settings, theme, window } from "herdr";
 import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, itemPage } from "./item.js";
 import {
-  choicesOf, countOf, hasChanged, holdAnswers, issuePages, keptMerged, listedThreads, openAttachments, replacementOf,
-  subjectOf,
+  choicesOf, countOf, hasChanged, holdAnswers, issuePages, keptMerged, listedThreads, openAttachments, remindedThreads,
+  replacementOf, subjectOf, undoableReminders, undoneReminder,
 } from "./items.js";
 import { listRows } from "./list.js";
+import { RemindMenu, remindButton, reminderSection } from "./remind.js";
 
 // A clone's path has the clone's name.
 const MOD = "mods/inbox/".split("/")[1];
@@ -68,6 +69,12 @@ class InboxPage {
     this.held = new Map();
     this.locked = new Set();
     this.fields = new Map();
+    this.menu = null;
+    this.remindFocus = cx.focus_handle();
+    this.overRemindButton = false;
+    this.undoable = new Map();
+    // The thread that becomes the item once it is listed again.
+    this.returning = null;
     this.order = [];
     // The first open attachment of each listed thread.
     this.asking = new Map();
@@ -121,7 +128,9 @@ class InboxPage {
     this.held = holdAnswers(this.held, answers, now, (row) => this.isOnBoard(row));
     for (const attachment of this.held.keys()) this.locked.delete(attachment);
     const threads = listedThreads(this.threads, this.held);
+    this.reminded = remindedThreads(this.threads, this.held);
     this.follow(threads.map(({ id }) => id), now);
+    this.followReminders(now);
     this.pages = issuePages(work().issues);
     this.items = threads.map((listed) => this.itemOf(listed));
     this.followQuestions(now);
@@ -163,7 +172,29 @@ class InboxPage {
     this.order = ids;
   }
 
+  // Makes a thread the item when its reminder was undone, here or in the undo bar.
+  followReminders(now) {
+    const undoable = undoableReminders(this.answers);
+    const undone = undoneReminder(this.undoable, undoable, now);
+    this.undoable = undoable;
+    if (undone) this.expect(undone);
+    if (!this.returning) return;
+    const listed = this.order.includes(this.returning.thread);
+    if (listed) this.show(this.returning.thread);
+    if (listed || now >= this.returning.until) this.returning = null;
+  }
+
+  expect(thread) {
+    this.returning = { thread, until: Date.now() + LISTED_WITHIN };
+  }
+
   show(id) {
+    if (this.menu && this.menu.thread !== id) {
+      this.closeMenu();
+      this.keyboardIsLost = true;
+    }
+    // The button of the item before goes without a hover event.
+    if (this.current !== id) this.overRemindButton = false;
     if (this.refusing?.thread !== id) this.refusing = null;
     this.current = id;
     this.reveal(0);
@@ -295,6 +326,66 @@ class InboxPage {
     });
   }
 
+  // ---------- Reminders ----------
+
+  remindButton(t, listed) {
+    return remindButton(t, listed, this);
+  }
+
+  toggleMenu(listed, cx) {
+    if (this.menu) {
+      this.closeMenu();
+      return cx.notify();
+    }
+    this.press(cx, () => { this.menu = new RemindMenu(listed.id, cx); });
+  }
+
+  closeMenu() {
+    this.menu?.release();
+    this.menu = null;
+  }
+
+  // The button closes the menu itself, with the click that this press begins.
+  pressOutsideMenu(cx) {
+    if (this.overRemindButton) return;
+    this.closeMenu();
+    this.handle.focus();
+    cx.notify();
+  }
+
+  menuKey(event, cx) {
+    const act = {
+      down: () => this.menu.move(1),
+      up: () => this.menu.move(-1),
+      escape: () => { this.closeMenu(); this.remindFocus.focus(); },
+    }[event.key];
+    if (!act || !this.menu) return;
+    cx.stop_propagation();
+    act();
+    cx.notify();
+  }
+
+  remind(listed, when, cx) {
+    this.closeMenu();
+    // Take the keyboard from the closed menu, even when the press changes nothing.
+    this.handle.focus();
+    this.press(cx, () => {
+      if (this.locked.has(listed.id)) return;
+      this.locked.add(listed.id);
+      const unlock = () => this.locked.delete(listed.id);
+      this.track(remind(listed.id, when), "Could not set the reminder", cx, {
+        done: () => { unlock(); this.engagement.did(listed.id, "reminder_set"); },
+        failed: unlock,
+      });
+    });
+  }
+
+  showNow(listed, cx) {
+    this.press(cx, () => {
+      this.track(removeReminder(listed.id), "Could not remove the reminder", cx, { done: () => this.expect(listed.id) });
+    });
+  }
+
   pin(listed, cx) {
     this.press(cx, () => {
       if (listed.pinned) return this.track(removeReaction(listed.id, "pin"), "Could not unpin", cx);
@@ -408,6 +499,7 @@ class InboxPage {
   // ---------- Keys ----------
 
   key(event, cx) {
+    if (this.menu) return;
     if (this.isTyping) {
       if (event.key !== "escape") return;
       cx.stop_propagation();
@@ -460,6 +552,10 @@ class InboxPage {
     const now = Date.now();
     const pane = this.shownPane();
     this.takeKeyboard(pane);
+    if (this.keyboardIsLost) {
+      this.keyboardIsLost = false;
+      if (pane?.focused) this.handle.focus();
+    }
     if (this.item) this.fieldOf(this.item.thread.id, cx);
     this.releaseFields();
     this.clearFloats();
@@ -529,7 +625,7 @@ class InboxPage {
       ? list.w_full().h(LIST_HEIGHT).border_t(2).border_color(t.solid)
       : list.w(this.listWidth).h_full().border_l(1).border_color(t.border))
       .child(v_flex().id("inbox-rows").size_full().overflow_y_scrollbar().mode("hover").track_scroll(this.listScroll)
-        .children(listRows(t, this.items, this)));
+        .children(listRows(t, this.items, this)).children(reminderSection(t, this.reminded, this)));
   }
 
   error(t) {

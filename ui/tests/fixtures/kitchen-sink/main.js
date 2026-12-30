@@ -138,7 +138,8 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
-  setFloatClearance, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
+  setFloatClearance, waitingAnswers, reply, answer, react, removeReaction, remind, removeReminder, undo, sendAgain,
+  recordEngagement, setDaemon,
 } from "egregore";
 
 class ChildCard extends View {
@@ -499,6 +500,8 @@ export default class KitchenSink extends View {
       await undo("1");
       await sendAgain("1");
       await removeReaction("thr-1", "pin");
+      await remind("thr-1", "tomorrow_morning");
+      await removeReminder("thr-1");
       await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
       await setDaemon("paused");
       await localStorage.flush();
