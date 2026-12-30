@@ -948,9 +948,16 @@ pub(crate) struct Worktrees {
     checkouts: Mutex<Vec<Checkout>>,
     /// What the next calls to bring guarded files answer, oldest first. With none left, nothing is brought.
     guarded: Mutex<VecDeque<Result<GuardedFiles>>>,
+    /// Why the shared target directory cannot be created.
+    shared_target_error: Mutex<Option<String>>,
 }
 
 impl Worktrees {
+    /// Fails each later call for the shared target directory with `error`.
+    pub(crate) fn fail_shared_target_with(&self, error: &str) {
+        *lock(&self.shared_target_error) = Some(error.to_owned());
+    }
+
     /// Lists `checkout` among the repository's checkouts from now on.
     pub(crate) fn hold(&self, checkout: Checkout) {
         lock(&self.checkouts).push(checkout);
@@ -1002,8 +1009,11 @@ impl WorktreeManager for Worktrees {
         lock(&self.checkouts).retain(|checkout| checkout.path != worktree);
         Ok(())
     }
-    fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
-        repo_path.join("target")
+    fn shared_target_dir(&self, repo_path: &Path) -> Result<PathBuf> {
+        match lock(&self.shared_target_error).clone() {
+            Some(error) => Err(Error::Config(error)),
+            None => Ok(repo_path.join("target")),
+        }
     }
     fn bring_guarded_files(&self, worktree: &Path, _: &str, tip: &str) -> Result<GuardedFiles> {
         lock(&self.journal).push(format!("bring {tip} into {}", worktree.display()));

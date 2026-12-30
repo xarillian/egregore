@@ -171,6 +171,7 @@ dependencies = [
  "jiff",
  "ring",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

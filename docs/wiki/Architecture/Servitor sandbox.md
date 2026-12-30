@@ -14,7 +14,7 @@ The sandbox mounts these paths:
 | `/tmp`, the home directory, and `$XDG_RUNTIME_DIR` | Empty, so the operator's files, keys, `egregore.db`, and other sockets are hidden |
 | The main checkout | Read-only |
 | The main checkout's `.git` | Writable for objects, refs, and each worktree's HEAD and index |
-| The servitor's worktree and the shared cargo target | Writable |
+| The servitor's worktree and the [[Usage optimization#Shared build cache\|shared build cache]] | Writable |
 | Each directory between the worktree and a guarded path | Writable, and mounted onto itself so that the servitor cannot move it aside |
 | Every path `.agents/guardrails` covers in the worktree | Read-only |
 | The machine's `[sandbox] read_only` paths in the checkout | Read-only, mounted last |

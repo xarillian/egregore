@@ -116,7 +116,7 @@ impl Project {
             masked: Vec::new(),
         });
         let room =
-            AgentRoom { worktree: &self.worktree, checkout: &self.checkout, cargo_target: None, board_socket: None };
+            AgentRoom { worktree: &self.worktree, checkout: &self.checkout, shared_target: None, board_socket: None };
         let command = sandbox.wrap(&room)?;
         let (program, args) = command.split_first().ok_or("an empty command")?;
         let mut child = isolated::binary(program, &self.dir.join("home"))
