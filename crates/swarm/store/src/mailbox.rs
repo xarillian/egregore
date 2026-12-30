@@ -385,8 +385,8 @@ impl SwarmStore {
         Ok(changed > 0)
     }
 
-    /// Deletes a `pending` item of `agent_name` that no turn can get yet at `now_epoch_secs`, and returns whether there
-    /// was one.
+    /// Deletes an item of `agent_name` that no turn can get yet at `now_epoch_secs`, and returns whether there was one. The
+    /// item can be `dismissed` already.
     ///
     /// # Errors
     ///
@@ -396,7 +396,7 @@ impl SwarmStore {
         self.conn
             .execute(
                 "DELETE FROM archon_mailbox
-                 WHERE id = ?1 AND agent_name = ?2 AND status = 'pending' AND next_eligible_at > ?3",
+                 WHERE id = ?1 AND agent_name = ?2 AND status IN ('pending', 'dismissed') AND next_eligible_at > ?3",
                 params![item_id, agent_name, now],
             )
             .map(|deleted| deleted > 0)

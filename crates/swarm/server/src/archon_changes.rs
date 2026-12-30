@@ -104,6 +104,8 @@ impl ArchonChanges {
         let undone = match act {
             ArchonAct::Wake => true,
             ArchonAct::Message { item } => {
+                // Without the message, its dismissal has nothing to undo.
+                self.handle.state.drop_archon_dismissal(&item)?;
                 let now = now_ms() / 1_000;
                 off_thread(move || backend.delete_held(&change.agent, &item, now)).await?
             }
@@ -388,6 +390,27 @@ mod tests {
         assert_eq!((second, early), (None, 0));
         let woken = daemon.woken.lock().expect("woken");
         assert_eq!(*woken, [("herald".to_owned(), WAKE_REASON.to_owned(), WakeSource::Exempt)]);
+    }
+
+    #[tokio::test]
+    async fn an_undone_message_stays_away_after_the_operator_also_dismissed_it() {
+        // Setup
+        let daemon = Daemon::new(NEVER);
+
+        // Execute
+        let (undone, changes) = daemon
+            .serve(async |service| {
+                let id = rpc_message_archon(&service, "herald", "Look at CI.").await.expect("message");
+                let item = daemon.mail()[0].id.clone();
+                rpc_dismiss_mail(&service, "herald", &item).await.expect("dismiss");
+                let undone = rpc_undo_archon_change(&service, id).await;
+                (undone, rpc_archon_activity(&service).await.expect("activity").1)
+            })
+            .await;
+
+        // Assert
+        undone.expect("undo");
+        assert_eq!((changes.len(), daemon.mail().len()), (0, 0));
     }
 
     #[tokio::test]
