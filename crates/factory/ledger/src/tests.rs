@@ -609,6 +609,7 @@ fn effect_kinds_keep_the_labels_earlier_releases_stored() {
         (EffectKind::Claim, "claim"),
         (EffectKind::Comment, "comment"),
         (EffectKind::Conflict, "conflict"),
+        (EffectKind::CooldownEnded, "cooldown-ended"),
         (EffectKind::Handover, "handover"),
         (EffectKind::Launch, "launch"),
         (EffectKind::MemoryStop, "memory-stop"),

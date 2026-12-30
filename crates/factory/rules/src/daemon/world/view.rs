@@ -6,7 +6,7 @@ use crate::daemon::DaemonConfig;
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
-use crate::daemon::stall::RecordedPause;
+use crate::daemon::stall::{EndedCooldown, RecordedPause};
 use crate::daemon::work_state::Condition;
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
@@ -88,6 +88,8 @@ pub struct LedgerSnapshot {
     pub nudges: BTreeMap<(String, String), u64>,
     /// Usage-limit pauses recorded with a reset time, by stall subject.
     pub usage_limit_pauses: BTreeMap<String, Vec<RecordedPause>>,
+    /// Cooldowns that the operator ended early, by harness.
+    pub ended_cooldowns: BTreeMap<String, Vec<EndedCooldown>>,
 
     /// Approvals and questions no one has answered, oldest first.
     pub open_requests: Vec<OpenRequest>,

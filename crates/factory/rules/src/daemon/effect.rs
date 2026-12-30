@@ -43,6 +43,8 @@ pub enum EffectKind {
     Comment,
     /// A conflict hand-over on a pull request's head, counted apart from its CI repairs.
     Conflict,
+    /// The operator ended a harness's cooldown early.
+    CooldownEnded,
     /// A specced issue reached its implementing agent.
     Handover,
     /// Issue triage asked the operator whether to start an issue, keyed by the text it judged.

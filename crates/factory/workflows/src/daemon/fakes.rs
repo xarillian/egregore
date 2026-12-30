@@ -120,7 +120,17 @@ impl SwarmRuntimeState for FakeSwarm {
     fn cooldowns(&self, now: u64) -> Result<Vec<Cooldown>> {
         Ok(locked(&self.cooldowns).iter().filter(|cooldown| cooldown.until > now).cloned().collect())
     }
-    fn set_aeon_limit(&self, terminal: &str, until: u64) -> Result<()> {
+    fn end_cooldowns(&self, harness: &str, ended_at: u64) -> Result<Vec<Cooldown>> {
+        let of_harness = |cooldown: &mut Cooldown| cooldown.harness == harness;
+        let mut ended: Vec<_> = locked(&self.cooldowns).extract_if(.., of_harness).collect();
+        ended.retain(|cooldown| cooldown.until > ended_at);
+        Ok(ended)
+    }
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, _: u64) -> Result<bool> {
+        locked(&self.cooldowns).push(cooldown.clone());
+        Ok(true)
+    }
+    fn set_aeon_limit(&self, terminal: &str, _: Option<&str>, until: u64) -> Result<()> {
         *locked(&self.aeon_limit) = Some((terminal.to_owned(), until));
         Ok(())
     }

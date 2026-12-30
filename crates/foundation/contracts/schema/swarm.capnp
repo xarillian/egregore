@@ -156,6 +156,8 @@ interface DaemonControl {
   undoPolling @5 (id :UInt64) -> ();
   # The state in force, with the change that can be undone, read together.
   pollingUndo @6 () -> (state :PollingState, found :Bool, undo :PollingUndo);
+  # Ends the cooldowns of `harness` and of every model on it. `ended` is false when none was running.
+  endCooldown @7 (harness :Text) -> (ended :Bool);
 }
 
 interface SwarmControl {

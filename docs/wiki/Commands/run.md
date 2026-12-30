@@ -1,14 +1,15 @@
 ---
-summary: Plays, pauses, stops, and quits the dispatch and cleanup daemon, prints its log, and decides which projects it polls.
+summary: Plays, pauses, stops, and quits the dispatch and cleanup daemon, ends a harness's cooldown, prints the log, and decides which projects it polls.
 tags: [egregore/commands]
 ---
-# daemon run, pause, stop, resume, quit, and log
+# daemon run, pause, stop, resume, end-cooldown, quit, and log
 
 Usage:
 - `egregore daemon run [--once] [--paused] [--foreground] [--all] [--interval-secs <N>] [--config <path>] [--ledger <path>]`
 - `egregore daemon pause [--ledger <path>]`
 - `egregore daemon stop [--ledger <path>]`
 - `egregore daemon resume <agent> [--ledger <path>]`
+- `egregore daemon end-cooldown <harness>`
 - `egregore daemon quit`
 - `egregore daemon log [--limit <N>] [--follow]`
 
@@ -53,6 +54,22 @@ On Play, each agent that was asked to stop hears that it can continue, in the te
 `egregore daemon resume <agent>` tells one agent to continue, in any state and without taking a slot. `<agent>` is the terminal address or name that `egregore status` shows. The daemon does not ask that agent again until the next Stop.
 
 Without a running daemon, `egregore daemon stop` records the state and sends the messages itself through `hc`, and `egregore daemon resume` does the same. Because no daemon answers, a servitor's stop hook still runs its checks.
+
+## Ending a cooldown
+
+A harness that reached its usage limit cools down until the limit resets (see [[Stall watch#Agents paused at a usage limit]]). When the limit is gone earlier, for example because you reset your usage, run `egregore daemon end-cooldown <harness>`. `<harness>` is the name of its `[harnesses.<name>]` table.
+
+The command ends the cooldown of the harness and of every model on it. A pass then starts at once, launches agents on the harness, and sends the messages that the daemon held. A paused or stopped daemon does this only once it plays again. Mail from an archon turn that hit the limit still waits for the turn's retry backoff.
+
+The daemon log gets one line, `<harness> cooldown: ended (by the operator)`. The command prints one of these lines and exits 0:
+
+| Situation | Output |
+|---|---|
+| The harness or a model on it was cooling down | ``Ended the cooldown of `claude`. The daemon's next pass can start agents on it.`` |
+| Neither was cooling down | `` `claude` is not cooling down, so nothing changed.`` |
+| No daemon runs, so there are no cooldowns | `No daemon is running, so no harness is cooling down.` |
+
+A limit notice from before the end does not start the cooldown again, also after a daemon restart. A new limit does. The command does not wake the agents that stopped at the limit.
 
 ## Quitting and reading the log
 
