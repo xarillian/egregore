@@ -124,23 +124,18 @@ pub fn checkout_commit(dir: &Path) -> io::Result<String> {
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::path::PathBuf;
     use std::process::Command;
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use super::git::TempRepo;
     use super::write_executable;
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("egregore-test-support-{name}-{}", std::process::id()));
-        drop(fs::remove_dir_all(&dir));
-        dir
-    }
 
     #[test]
     fn writes_a_runnable_script_and_its_directory() {
         // Setup
-        let path = scratch("plain").join("nested/script");
+        let dir = TempRepo::new("plain").expect("directory");
+        let path = dir.path.join("nested/script");
 
         // Execute
         write_executable(&path, "#!/bin/sh\nprintf 'hello\\n'").expect("writes");
@@ -158,8 +153,7 @@ mod tests {
     #[test]
     fn a_script_runs_while_other_threads_spawn_processes() {
         // Setup
-        let dir = scratch("spawning");
-        fs::create_dir_all(&dir).expect("scratch");
+        let dir = TempRepo::new("spawning").expect("directory");
         let deadline = Instant::now() + Duration::from_millis(500);
 
         // Execute
@@ -170,7 +164,7 @@ mod tests {
         });
         let writers: Vec<_> = (0..4)
             .map(|writer| {
-                let dir = dir.clone();
+                let dir = dir.path.clone();
                 thread::spawn(move || {
                     for round in 0..25 {
                         let path = dir.join(format!("{writer}-{round}"));
