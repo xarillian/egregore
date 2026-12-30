@@ -7,7 +7,7 @@ use egregore_config::secrets::Secret;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::keys::Password;
 
-use super::{ReadEntries, UnlockFailure, launch_error, output_within, run_for_output};
+use super::{ReadEntries, UnlockFailure, launch_error, output_within, printed, run_for_output};
 
 /// What `bw` is needed for, as errors say it.
 const NEEDED_FOR: &str = "the secrets file names Bitwarden items";
@@ -24,7 +24,7 @@ pub(super) fn read_all(bw: &Path, session: Option<&str>, items: &[(Secret, &str)
         return Ok(Vec::new());
     }
     if let Some(session) = session {
-        return Ok(read_items(bw, session, items));
+        return read_items(bw, session, items);
     }
     read_and_lock(bw, &unlock(bw)?, items)
 }
@@ -43,21 +43,27 @@ pub(super) fn read_all_with(
 fn read_and_lock(bw: &Path, session: &str, items: &[(Secret, &str)]) -> Result<ReadEntries> {
     let read = read_items(bw, session, items);
     lock(bw, session)?;
-    Ok(read)
+    read
 }
 
-fn read_items(bw: &Path, session: &str, items: &[(Secret, &str)]) -> ReadEntries {
-    items.iter().map(|&(secret, item)| (secret, read_item(bw, session, secret, item))).collect()
+/// Reads each `(secret, item)` until `bw` itself fails, so that a `bw` that hangs is waited for only once.
+fn read_items(bw: &Path, session: &str, items: &[(Secret, &str)]) -> Result<ReadEntries> {
+    items.iter().map(|&(secret, item)| Ok((secret, read_item(bw, session, secret, item)?))).collect()
 }
 
-fn read_item(bw: &Path, session: &str, secret: Secret, item: &str) -> Result<String> {
+/// Returns the password of `item`, or why `bw` did not give it.
+///
+/// # Errors
+///
+/// Returns an error when `bw` does not start or does not answer.
+fn read_item(bw: &Path, session: &str, secret: Secret, item: &str) -> Result<Result<String>> {
     let mut command = Command::new(bw);
     command.args(["get", "password", item]).env("BW_SESSION", session);
-    let value = run_for_output(&mut command, bw, NEEDED_FOR)?.trim().to_owned();
-    if value.is_empty() {
-        return Err(Error::Config(format!("Bitwarden item `{item}` has no password for {secret}")));
-    }
-    Ok(value)
+    let output = output_within(&mut command, bw, NEEDED_FOR, "")?;
+    Ok(printed(&output, bw, NEEDED_FOR).and_then(|text| match text.trim() {
+        "" => Err(Error::Config(format!("Bitwarden item `{item}` has no password for {secret}"))),
+        value => Ok(value.to_owned()),
+    }))
 }
 
 /// Opens a session. `bw` prompts on this terminal's stdin and stderr and prints only the session key.

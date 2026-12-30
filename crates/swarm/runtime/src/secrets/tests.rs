@@ -429,6 +429,23 @@ fn an_entry_that_a_password_manager_does_not_give_leaves_only_its_own_secret_uns
 }
 
 #[test]
+fn a_bitwarden_that_no_longer_starts_ends_the_read_and_leaves_each_of_its_secrets_unset() {
+    // Setup
+    let dir = scratch("bw-gone");
+    let bw = script(&dir, "bw-once", "rm \"$0\"; echo pw\n");
+    let tools = SecretTools { bw, session: Some("s3".to_owned()), ..tools(&dir) };
+    let file = SecretsFile::parse("FORGEJO_TOKEN=bw://forgejo\nGITLAB_TOKEN=bw://gitlab").expect("parses");
+
+    // Execute
+    let resolved = resolve_all(&file, &tools);
+
+    // Assert
+    assert_eq!(resolved.values.get(Secret::ForgejoToken), None);
+    let failures: Vec<_> = resolved.unread.iter().map(|unread| unread.secrets.as_slice()).collect();
+    assert_eq!(failures, [[Secret::ForgejoToken, Secret::GitLabToken]]);
+}
+
+#[test]
 fn unlocking_1password_reads_only_its_own_secrets_and_starts_no_bitwarden() {
     // Setup
     let dir = scratch("approve");
