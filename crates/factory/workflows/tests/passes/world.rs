@@ -364,6 +364,8 @@ pub(crate) struct Tracker {
     lookups: Mutex<usize>,
     /// The error every such question answers with, while set.
     lookup_down: Mutex<Option<String>>,
+    /// The open issue that every listing leaves out, while set.
+    unlisted: Mutex<Option<IssueId>>,
 }
 
 impl Tracker {
@@ -383,6 +385,11 @@ impl Tracker {
 
     pub(crate) fn lookups(&self) -> usize {
         *lock(&self.lookups)
+    }
+
+    /// Leaves open issue `number` out of every listing.
+    pub(crate) fn unlist(&self, number: u64) {
+        *lock(&self.unlisted) = Some(IssueId::GitLab(number));
     }
 
     pub(crate) fn fail_with(&self, error: Option<&str>) {
@@ -424,7 +431,14 @@ impl IssueTracker for Tracker {
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         match &*lock(&self.down) {
             Some(error) => Err(Error::Tracker(error.clone())),
-            None => Ok(lock(&self.issues).clone()),
+            None => {
+                let unlisted = lock(&self.unlisted).clone();
+                Ok(lock(&self.issues)
+                    .iter()
+                    .filter(|issue| Some(&issue.issue_id) != unlisted.as_ref())
+                    .cloned()
+                    .collect())
+            }
         }
     }
     fn issues_passing_pickup(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {

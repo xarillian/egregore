@@ -16,8 +16,8 @@ use egregore_factory_rules::ports::{
     ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, GuardedFiles,
     HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion, KeepAwake, LaunchOutcome, Letter,
     LintHold, Mention, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion, OpenRequest, ProjectMirrorState,
-    RepoId, SleepInhibitor, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState, TerminalInfo,
-    WorktreeManager,
+    RepoId, SleepInhibitor, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState,
+    TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -293,7 +293,7 @@ impl BoardStore for TestSpecStore {
     fn mentions(&self) -> Result<Vec<Mention>> {
         Ok(Vec::new())
     }
-    fn post_mention_notice(&self, _: &str, _: &str, _: u64) -> Result<()> {
+    fn post_mention_notice(&self, _: &str, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
     fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
@@ -309,6 +309,12 @@ impl BoardStore for TestSpecStore {
         Ok(IssueAnswer::Withdrawn)
     }
     fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>> {
+        Ok(Vec::new())
+    }
+    fn withdraw_spec(&self, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 }

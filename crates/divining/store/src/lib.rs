@@ -725,8 +725,13 @@ mod tests {
 
     /// Returns what `write` returns when it starts while another connection holds the write lock of `path`.
     fn while_another_connection_writes<T>(path: &std::path::Path, write: impl FnOnce() -> T) -> T {
+        while_another_connection_runs(path, "", write)
+    }
+
+    /// Returns what `write` returns when it starts after another connection ran `sql` and before it commits.
+    fn while_another_connection_runs<T>(path: &std::path::Path, sql: &str, write: impl FnOnce() -> T) -> T {
         let other = Connection::open(path).expect("other connection");
-        other.execute_batch("BEGIN IMMEDIATE").expect("take the write lock");
+        other.execute_batch(&format!("BEGIN IMMEDIATE; {sql}")).expect("take the write lock");
         let release = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(200));
             other.execute_batch("COMMIT").expect("release the write lock");
@@ -765,6 +770,57 @@ mod tests {
         ruled.expect("rule");
         assert_eq!(verdict_of(&store, &spec), Some((SpecVerdict::Denied, "AC2 is missing.".to_owned())));
         drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn a_spec_that_another_connection_puts_on_the_board_at_the_same_moment_is_posted_once() {
+        // Setup
+        let path = new_database("busy-post");
+        let store = DiviningStore::open(&path).expect("open");
+        let spec = save_spec(&store, "# Spec");
+        store.post_thread(&aeon_thread(Vec::new())).expect("a thread that names the board");
+        let same_spec = format!(
+            "INSERT INTO threads (id, board_id, author_id, author_role, title, body, status, urgency,
+                                  created_at, updated_at, last_activity_at)
+             SELECT 'thr-2', board_id, author_id, author_role, title, body, status, urgency, 130, 130, 130 FROM threads;
+             INSERT INTO attachments (id, thread_id, kind, payload_json)
+             VALUES ('thr-2-att-1', 'thr-2', 'spec_draft', '{{\"spec_id\": \"{spec}\"}}');"
+        );
+
+        // Execute
+        let posted = while_another_connection_runs(&path, &same_spec, || store.post_thread(&spec_thread(&spec)));
+
+        // Assert
+        let refusal = posted.expect_err("the spec is on the board").to_string();
+        assert!(refusal.contains("already waits for the operator"), "{refusal}");
+        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
+    fn a_spec_withdrawn_from_the_board_takes_no_verdict() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let spec = save_spec(&store, "# Spec");
+        let thread = store.post_thread(&spec_thread(&spec)).expect("post");
+        let approval = NewVerdict::by_operator(thread.attachments[0].id.clone(), VerdictKind::Approve, 300);
+
+        // Execute
+        store
+            .resolve_with_reply(&NewReply {
+                id: None,
+                thread_id: thread.summary.id,
+                parent_message_id: None,
+                author_id: "egregore".to_owned(),
+                author_role: AuthorRole::Factory,
+                body: "The issue closed.".to_owned(),
+                created_at: 200,
+            })
+            .expect("withdraw");
+        let approved = store.submit_verdict(&approval);
+
+        // Assert
+        assert!(approved.is_err_and(|refusal| refusal.to_string().contains("no longer open")));
+        assert_eq!(verdict_of(&store, &spec), None);
     }
 
     fn verdict_of(store: &DiviningStore, spec: &str) -> Option<(SpecVerdict, String)> {
@@ -1264,17 +1320,29 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_by_the_daemon_is_no_answer_to_the_threads_author() {
+    fn a_reply_by_the_factory_to_a_message_is_no_answer_to_the_threads_author_and_any_other_one_is() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
         let thread = sample_thread(&store, "general", "Bump ureq?").summary.id;
+        let mention = NewReply::by_operator(thread.clone(), "@issue-77 look".to_owned(), 1_004);
+        let (mention, _) = store.add_reply(&mention).expect("reply");
 
         // Execute
-        say(&store, &thread, AuthorRole::Factory, "No agent is working on #77. The next one gets this reply.");
+        let notice = NewReply {
+            id: None,
+            thread_id: thread.clone(),
+            parent_message_id: Some(mention.id),
+            author_id: "egregore".to_owned(),
+            author_role: AuthorRole::Factory,
+            body: "No agent is working on #77. The next one gets this reply.".to_owned(),
+            created_at: 1_005,
+        };
+        store.add_reply(&notice).expect("notice");
+        say(&store, &thread, AuthorRole::Factory, "The issue closed.");
         say(&store, &thread, AuthorRole::System, "Wrote the approved file.");
 
         // Assert
         let answers = store.answers_to("servitor-1", Cursor::START).expect("answers");
-        assert_eq!(replies(answers), ["Wrote the approved file."]);
+        assert_eq!(replies(answers), ["@issue-77 look", "The issue closed.", "Wrote the approved file."]);
     }
 }

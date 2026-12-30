@@ -8,6 +8,7 @@ use egregore_factory_rules::config::LintResult;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::ports::{
     BoardStore, HoldPost, IssueAnswer, IssueQuestion, Letter, LintHold, Mention, OpenIssueQuestion, OpenRequest,
+    SpecOnBoard,
 };
 use egregore_factory_rules::triage::lints::{LintVerdict, lint_report};
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, run_pass};
@@ -73,7 +74,7 @@ impl BoardStore for HoldBoard {
         Ok(Vec::new())
     }
 
-    fn post_mention_notice(&self, _: &str, _: &str, _: u64) -> Result<()> {
+    fn post_mention_notice(&self, _: &str, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 
@@ -95,6 +96,14 @@ impl BoardStore for HoldBoard {
     }
 
     fn withdraw_issue_question(&self, _: &str, _: &str, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn specs_on_board(&self) -> Result<Vec<SpecOnBoard>> {
+        Ok(Vec::new())
+    }
+
+    fn withdraw_spec(&self, _: &str, _: &str, _: u64) -> Result<()> {
         Ok(())
     }
 }

@@ -222,6 +222,7 @@ impl Executor<'_> {
             Effect::ConcludeHandover => Applied::Done,
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
             Effect::SendSpecToOperator { issue_id } => self.send_spec_to_operator(&intent.repo, issue_id)?,
+            Effect::WithdrawSpec { thread, cause } => self.withdraw_spec(&intent.repo, thread, cause)?,
             Effect::HoldMessage(held) => self.hold_message(&intent.repo, held, summary)?,
             Effect::MergePullRequest { pr_number, head_sha, method, basis } => {
                 self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method, *basis, summary)?
