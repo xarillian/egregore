@@ -2782,6 +2782,7 @@ fn letter(subject: &str, about: &str, text: &str) -> Letter {
         subject: subject.to_owned(),
         about: about.to_owned(),
         text: text.to_owned(),
+        addressees: BTreeSet::new(),
     }
 }
 
@@ -2851,7 +2852,9 @@ fn board_news_waits_for_an_agent_that_was_asked_to_stop_even_with_a_slot_free() 
     for agent in &agents {
         let id = format!("thr-7 {}", agent.address);
         let (subject, about, text) = ("thr-7".to_owned(), "answered".to_owned(), "Go on.".to_owned());
-        ledger.letters.insert(agent.address.clone(), vec![Letter { id, subject, about, text }]);
+        ledger
+            .letters
+            .insert(agent.address.clone(), vec![Letter { id, subject, about, text, addressees: BTreeSet::new() }]);
     }
     ledger.stop_requests = vec![StopRequest::of(&agents[0], 100)];
     let config = base_config();

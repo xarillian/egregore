@@ -213,6 +213,19 @@ impl IssueTracker for GitHubAdapter {
         Ok(passing)
     }
 
+    fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
+        let mut closed = BTreeSet::new();
+        for id in issues {
+            let path = format!("{}/issues/{}", self.repo_path(), Self::require_github_number(id)?);
+            // Read one issue at a time: a GraphQL query for several fails when GitHub does not know one of them.
+            let issue: Option<RestIssueState> = self.rest_get_optional(&path)?;
+            if issue.is_some_and(|issue| issue.state == "closed" && issue.pull_request.is_none()) {
+                closed.insert(id.clone());
+            }
+        }
+        Ok(closed)
+    }
+
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         self.set_stage(id, Stage::InProgress)
     }
