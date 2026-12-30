@@ -260,6 +260,11 @@ impl ForgejoAdapter {
         self.rest_get(&format!("{}/issues/{number}", self.encoded_repo()))
     }
 
+    /// Returns the issue or pull request `number`, or `None` when Forgejo knows none.
+    fn known_issue(&self, number: u64) -> Result<Option<ForgejoIssue>> {
+        self.rest_get_optional(&format!("{}/issues/{number}", self.encoded_repo()))
+    }
+
     /// Lists open issues, leaving out the pull requests Forgejo lists alongside them.
     fn open_issues(&self, raw: Option<&str>) -> Result<Vec<ForgejoIssue>> {
         let mut path = format!("{}/issues?state=open&type=issues", self.encoded_repo());

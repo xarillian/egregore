@@ -5,7 +5,7 @@ use egregore_factory_rules::aeon::{AEON_TERMINAL_NAME, AeonConfig, is_aeon_termi
 use egregore_factory_rules::aeon_mail::question_letter;
 use egregore_factory_rules::aeon_pause::AeonPause;
 use egregore_factory_rules::daemon::DaemonConfig;
-use egregore_factory_rules::daemon::effect::{EffectKey, EffectKind};
+use egregore_factory_rules::daemon::effect::EffectKind;
 use egregore_factory_rules::daemon::reconciler::{join_letters, letter_key};
 use egregore_factory_rules::daemon::stall::RecordedPause;
 use egregore_factory_rules::daemon::world::{HARNESS_LABEL, PassOverlay};
@@ -89,8 +89,8 @@ pub(crate) fn cool_down_limited_aeon(
     deps.check(None, "record aeon pause", deps.ledger.record_effect(&key, now_epoch_secs))
 }
 
-/// Tells the running aeon the questions servitors have put to it and what was said on the threads it started, in one
-/// message.
+/// Tells the running aeon the questions servitors have put to it and what was said on the threads it started or to
+/// `@aeon`, in one message.
 ///
 /// While polling is paused or stopped, the mail waits. A failed send is logged and retried on the next pass.
 ///
@@ -108,14 +108,8 @@ pub(crate) fn deliver_aeon_mail(
         return Ok(());
     };
     let address = aeon.address.as_str();
-    let mut mail: Vec<(EffectKey, Letter)> = Vec::new();
-    for letter in unheard_questions(config, deps, observed, address)? {
-        // A question is new to each aeon, so one that starts later hears those its predecessor left open.
-        mail.push((letter_key(address, &letter.id), letter));
-    }
-    for letter in ledger.letters.get(AEON_TERMINAL_NAME).into_iter().flatten() {
-        mail.push((letter_key(AEON_TERMINAL_NAME, &letter.id), letter.clone()));
-    }
+    let mut mail = unheard_questions(config, deps, observed, address)?;
+    mail.extend(ledger.letters.get(AEON_TERMINAL_NAME).into_iter().flatten().cloned());
     if mail.is_empty() {
         return Ok(());
     }
@@ -124,13 +118,14 @@ pub(crate) fn deliver_aeon_mail(
     if polling.stands_by() {
         return Ok(());
     }
-    let letters: Vec<Letter> = mail.iter().map(|(_, letter)| letter.clone()).collect();
-    if deps.tolerate(None, "send board news to aeon", deps.launcher.send(address, &join_letters(&letters)))?.is_none() {
+    if deps.tolerate(None, "send board news to aeon", deps.launcher.send(address, &join_letters(&mail)))?.is_none() {
         return Ok(());
     }
     overlay.message_terminal(address);
-    for (key, letter) in &mail {
-        deps.check(None, "record board news", deps.ledger.record_effect(key, snapshot.now_epoch_secs))?;
+    for letter in &mail {
+        for key in letter.keys() {
+            deps.check(None, "record board news", deps.ledger.record_effect(&key, snapshot.now_epoch_secs))?;
+        }
         deps.log.record(&DaemonEvent::LetterDelivered { repo: None, terminal: address, letter })?;
     }
     Ok(())
@@ -149,9 +144,11 @@ fn unheard_questions(
     for request in &ledger.open_requests {
         let asker = snapshot.terminals.iter().find(|terminal| board_name(terminal) == Some(request.agent.as_str()));
         let remind = asker.and_then(|asker| asker.labels.get(HARNESS_LABEL)).map(|name| config.stall_minutes(name));
-        let Some(letter) = question_letter(request, remind, snapshot.now_epoch_secs) else { continue };
+        let Some(mut letter) = question_letter(request, remind, snapshot.now_epoch_secs) else { continue };
         let heard = deps.ledger.is_effect_applied(&letter_key(address, &letter.id));
         if !deps.check(None, "read board news", heard)? {
+            // A question is new to each aeon, so one that starts later hears those its predecessor left open.
+            letter.addressees.insert(address.to_owned());
             unheard.push(letter);
         }
     }
