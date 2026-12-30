@@ -189,7 +189,7 @@ pub struct ProjectWorld {
     /// Who approves the project's specs, from the manifest's `[spec].approval`. [`WorldView::spec_approval`] applies the
     /// machine's `[aeon]` to it.
     pub spec_approval: SpecApproval,
-    /// When and how often the daemon repairs the project's CI, from the manifest's `[ci]`.
+    /// When and how often the daemon hands a pull request to an agent for repair, from the manifest's `[ci]`.
     pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
     pub auto_merge: AutoMergeMode,
