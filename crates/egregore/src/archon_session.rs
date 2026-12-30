@@ -144,7 +144,7 @@ impl<'a> SessionLaunch<'a> {
         if self.spec.harness == HarnessKind::Pi {
             require_model_window(PI, &self.candidate.context_limit, &self.candidate.model)?;
         }
-        self.folder().trust_workspace()?;
+        self.folder().record_claude_answers(&self.site.host.home)?;
         herdr.start_archon(&ArchonStart {
             archon: &self.spec.heading,
             harness: &self.candidate.harness,

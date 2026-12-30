@@ -3,14 +3,14 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::fingerprint::fnv1a_64;
 use egregore_contracts::xdg::{BOARD_SOCKET_ENV, MANIFEST_DEFAULTS_ENV, SWARM_SOCKET_ENV};
 use egregore_swarm_core::NetworkPolicy;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Args, HOME_READ_ONLY, SandboxHost, guarded_paths, locked_paths, manifest_defaults_file};
 
@@ -38,7 +38,7 @@ const BASE_ENV_ALLOWLIST: [&str; 8] =
 /// What Herdr's terminals understand. The daemon's own `TERM` describes the terminal that the daemon runs in.
 const TERMINAL_TYPE: &str = "xterm-256color";
 
-/// The file in a home directory where Claude Code records the folders that its user trusts.
+/// The file in a home directory where Claude Code records the folders that its user trusts and the notices they accepted.
 const CLAUDE_STATE: &str = ".claude.json";
 
 /// The folder that holds everything one archon keeps between turns.
@@ -76,17 +76,21 @@ impl ArchonFolder {
         self.0.join("worktrees")
     }
 
-    /// Records in the archon's own home that Claude Code may work in the archon's workspace. Without it, Claude Code asks
-    /// the operator about the folder and takes no wake until someone answers.
+    /// Records in the archon's own home what Claude Code asks before it takes a wake: that it may work in the archon's
+    /// workspace, and the notices that the operator accepted, which `operator_home` holds. Nothing else of the operator's
+    /// record reaches the archon.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Io`] when the record cannot be written.
-    pub fn trust_workspace(&self) -> Result<()> {
+    /// Returns [`Error::Io`] when the operator's record cannot be read, or the archon's cannot be written.
+    pub fn record_claude_answers(&self, operator_home: &Path) -> Result<()> {
         let path = self.home().join(CLAUDE_STATE);
         let mut state = own_json(&path)?;
         let state = object_in(&mut state);
         state["hasCompletedOnboarding"] = json!(true);
+        for notice in accepted_notices(&operator_home.join(CLAUDE_STATE))? {
+            state[notice] = json!(true);
+        }
         let projects = object_in(&mut state["projects"]);
         object_in(&mut projects[self.workspace().display().to_string()])["hasTrustDialogAccepted"] = json!(true);
         replace_file(&path, &state.to_string())
@@ -119,6 +123,23 @@ impl ArchonFolder {
         }
         Ok(())
     }
+}
+
+/// Returns the names under which Claude Code recorded in `path` that its user saw or accepted a notice. An absent file and
+/// one that is not JSON hold none.
+fn accepted_notices(path: &Path) -> Result<Vec<String>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let recorded: Map<String, Value> = serde_json::from_str(&text).unwrap_or_else(|_not_json| Map::new());
+    let is_notice = |name: &str| name.starts_with("hasSeen") || name.contains("Accepted");
+    Ok(recorded
+        .into_iter()
+        .filter(|(name, value)| *value == json!(true) && is_notice(name))
+        .map(|(name, _)| name)
+        .collect())
 }
 
 /// Reads the JSON at `path` in an archon's home, or an empty object when the file is absent or not JSON. The archon can
@@ -328,6 +349,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use egregore_swarm_core::NetworkPolicy;
+    use serde_json::{Value, json};
 
     use super::{ArchonFolder, ArchonRoom};
     use crate::sandbox::{Sandbox, SandboxHost};
@@ -528,7 +550,7 @@ mod tests {
 
         // Execute
         for folder in [&recorded, &linked] {
-            folder.trust_workspace().expect("trust");
+            folder.record_claude_answers(&dir).expect("record");
         }
 
         // Assert
@@ -544,6 +566,33 @@ mod tests {
             (3.into(), serde_json::Value::Null)
         );
         assert_eq!(fs::read_to_string(&operators).expect("read"), r#"{"secret":"kept"}"#);
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn an_archon_gets_the_notices_that_the_operator_accepted_and_nothing_else_of_their_claude_record() {
+        // Setup
+        let dir = scratch("notices");
+        let folder = ArchonFolder::new(&dir, "herald");
+        folder.create().expect("create");
+        let record = r#"{"codeModeCaveatsAcceptedV1":true,"hasSeenAutoModeEntryWarning":true,"bypassAccepted":false,
+            "autoUpdates":true,"oauthAccount":{"hasSeen":true},"projects":{"/repo":{"hasTrustDialogAccepted":true}}}"#;
+        fs::write(dir.join(".claude.json"), record).expect("operator's record");
+
+        // Execute
+        folder.record_claude_answers(&dir).expect("record");
+
+        // Assert
+        let recorded = fs::read_to_string(folder.home().join(".claude.json")).expect("read");
+        let workspace = folder.workspace().display().to_string();
+        let expected = json!({
+            "hasCompletedOnboarding": true,
+            "codeModeCaveatsAcceptedV1": true,
+            "hasSeenAutoModeEntryWarning": true,
+            "projects": { workspace: { "hasTrustDialogAccepted": true } },
+        });
+        assert_eq!(serde_json::from_str::<Value>(&recorded).expect("JSON"), expected);
 
         drop(fs::remove_dir_all(&dir));
     }
