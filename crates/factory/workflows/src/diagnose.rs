@@ -533,7 +533,7 @@ pub enum AgyHooks<'a> {
     Loaded,
     /// Why they are not loaded.
     NotLoaded(&'a str),
-    /// The error that `agy` answered instead of its hooks.
+    /// Why nothing says which hooks are loaded, such as the error that `agy` answered instead.
     Refused(&'a str),
 }
 

@@ -171,7 +171,7 @@ Egregore starts `agy` with `--gemini_dir <env>`, which replaces `~/.gemini` for 
 
 `--no-server` goes with the flag. When a shared `agy` server runs, a session that attaches to it uses the configuration of the server and loses the environment, hooks included.
 
-`agy --help` does not list `--gemini_dir`. An `agy` release without the flag refuses to start, so no agent runs without its hooks. `agy` updates itself, so run `egregore diagnose` when agents on Antigravity stop starting. Its `agy-hooks` check starts the installed `agy` in a new environment and fails when `agy` does not list egregore's hooks. The variable `ANTIGRAVITY_CONFIG_REL_DIR` is no alternative: `agy` 1.5.32, 1.6.5, and 1.6.6 ignored it.
+`agy --help` does not list `--gemini_dir`. An `agy` release without the flag refuses to start, so egregore launches no agent without its hooks. A session that `egregore archon attach` resumes gets no environment on any harness, so it runs without them. `agy` updates itself, so run `egregore diagnose` when agents on Antigravity stop starting. Its `agy-hooks` check starts the installed `agy` in a new environment and fails when `agy` does not list egregore's hooks. The variable `ANTIGRAVITY_CONFIG_REL_DIR` is no alternative: `agy` 1.5.32, 1.6.5, and 1.6.6 ignored it.
 
 On a new machine, sign in to `agy` and finish one conversation before you run agents on it. `agy` creates `~/.gemini/config/projects` in its first conversation. Without that directory, the environment has no link to it, and a servitor cannot create it because the sandbox mounts the environment read-only.
 

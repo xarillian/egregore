@@ -224,7 +224,7 @@ fn diagnose_agy_hooks() -> DoctorFinding {
         return check_agy_hooks(None, AgyHooks::NotInstalled);
     }
     let version = agy_version();
-    let listing = list_agy_hooks().unwrap_or_else(|err| HookListing::NotLoaded(err.into_reason()));
+    let listing = list_agy_hooks().unwrap_or_else(|err| HookListing::Refused(err.into_reason()));
     let hooks = match &listing {
         HookListing::Loaded => AgyHooks::Loaded,
         HookListing::NotLoaded(reason) => AgyHooks::NotLoaded(reason),
@@ -233,7 +233,8 @@ fn diagnose_agy_hooks() -> DoctorFinding {
     check_agy_hooks(version.as_deref(), hooks)
 }
 
-/// Builds the environment in a temporary directory, since a sandbox mounts the state directory read-only.
+/// Returns what `agy` lists in a new environment, or an error when egregore cannot build one. The environment goes in a
+/// temporary directory, since a sandbox mounts the state directory read-only.
 fn list_agy_hooks() -> Result<HookListing> {
     let scratch = Scratch::create("agy-hooks")?;
     let machine = Machine::from_env()?.with_state_home(scratch.path());
@@ -244,7 +245,8 @@ fn list_agy_hooks() -> Result<HookListing> {
         declared: RoleEnvironment::default(),
     };
     let spec = to_environment_spec(&agent.to_environment_bundle(), Compaction::AtModelWindow);
-    agy_listing(&AntigravityHooks::prepare(&spec, &machine)?)
+    let hooks = AntigravityHooks::prepare(&spec, &machine)?;
+    Ok(agy_listing(&hooks).unwrap_or_else(|err| HookListing::NotLoaded(err.into_reason())))
 }
 
 fn diagnose_compose(repo_path: &Path) -> Vec<DoctorFinding> {

@@ -26,7 +26,7 @@ const HARNESS_AUTH_READ_ONLY: [&str; 10] = [
 ];
 
 /// Directories that `agy` keeps its sign-in, history, and projects in. An environment links to them, and `agy` does not
-/// start when a link leads nowhere.
+/// start when these links lead nowhere.
 const ANTIGRAVITY_STATE: [&str; 2] = [".gemini/antigravity-cli", ".gemini/config/projects"];
 
 /// Host environment variables forwarded into a `--clearenv` sandbox when set.
