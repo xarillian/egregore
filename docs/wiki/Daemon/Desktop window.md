@@ -41,7 +41,7 @@ The window ships a light theme, `egregore-light`, and a dark one, `egregore-dark
 
 - Corners are square and nothing casts a shadow. Status dots stay round.
 - The interface font is Jost and the terminal font is JetBrains Mono. Both ship with the window.
-- `red` marks what needs the operator. `yellow` is for a daemon that runs and for the mark of the aeon. Diffs and programs in terminals keep their own colors.
+- `red` marks what needs the operator. The graph on Home also uses it for the path of the issue under the pointer. `yellow` is for a daemon that runs and for the mark of the aeon. Diffs and programs in terminals keep their own colors.
 - Text in both themes has a contrast of at least 4.5 to 1. A test in `ui/src/settings.rs` checks the pairs of colors.
 
 A `themes/egregore-light.json` or `themes/egregore-dark.json` in the window's home replaces the shipped theme of that name. `colors` in `settings.json` overrides one color.
@@ -94,7 +94,7 @@ The **Archons** page lists the aeon, the archons of this computer, and those of 
 - **Approvals.** When a project's archon asks for a host path or a permission, the same save writes the approval to the machine config. See [[Archons#What a project's archon may reach]].
 - **Activity.** **Wake now**, **Open session**, the mailbox, and the last wakes need a daemon. The settings do not.
 
-The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the Config page, which `ui/build.rs` copies into it ([[#Issue page|shared files]]). A mod of your own whose page is named Archons opens in its place.
+The page is the mod `ui/defaults/mods/archons/`. It shares the controls of the Config page, which `ui/build.rs` copies into it ([[#The page of one issue|shared files]]). A mod of your own whose page is named Archons opens in its place.
 
 ### Setup
 

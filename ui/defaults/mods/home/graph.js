@@ -63,7 +63,7 @@ function drawing(t, { boxes, edges }, page) {
   const line = (edge) => {
     const isLit = traced?.edges.has(edge) ?? false;
     return div().absolute().top(0).left(0).w(width).h(height).when(Boolean(traced) && !isLit, (el) => el.opacity(FADED))
-      .child(canvas(arrow(places.get(edge.from), places.get(edge.to), isLit ? 3 : 1.5), t.solid, width, height));
+      .child(canvas(arrow(places.get(edge.from), places.get(edge.to), isLit ? 3 : 1.5), isLit ? t.red : t.solid, width, height));
   };
   return div().id("graph-scroll").w_full().flex_none().pb(20).overflow_x_scroll()
     .child(div().id("graph-drawing").relative().flex_none().w(width).h(height)
