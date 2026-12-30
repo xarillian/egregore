@@ -5,8 +5,8 @@ use super::SentFile;
 use super::credential::is_allowed_credential_prefix;
 use super::shell::{Command, Script, Word};
 
-/// The `egregore` subcommands that send no text to a forge, a tracker, or the board, by group and verb. The guard checks
-/// every other one, and a new subcommand until this list names it.
+/// The `egregore` subcommands that send no text to a forge, a tracker, or the board, by group and verb. A group without
+/// verbs is a whole command. The guard checks every other one, and a new subcommand until this list names it.
 pub const SUBCOMMANDS_THAT_POST_NOTHING: [(&str, &[&str]); 19] = [
     ("archon", &["alarm", "answer", "attach", "brief", "dismiss", "enqueue", "list", "mute", "status", "tail", "wake"]),
     ("config", &["explain", "migrate", "schema", "show"]),
@@ -136,7 +136,7 @@ fn flag_files(command: &Command) -> Vec<String> {
         (Some("egregore"), Some("divine")) => approved_files(&args),
         (Some("egregore"), _) => option_values(&args, &["--body-file", "--file", "--revise"]),
         (Some("curl"), _) => curl_files(&args),
-        (Some(_), _) => args.iter().filter_map(|arg| httpie_file(arg)).collect(),
+        (Some(_), _) => httpie_files(&args),
         (None, _) => Vec::new(),
     };
     files.into_iter().filter(|file| !file.is_empty()).map(str::to_owned).collect()
@@ -188,11 +188,10 @@ fn curl_short_values<'a>(args: &[&'a str], letter: char) -> Vec<&'a str> {
     values
 }
 
-/// Returns the file of a `--data-urlencode` value such as `@body.md` or `body@body.md`. A value with `=` before any
-/// `@` is text.
+/// Returns the file of a `--data-urlencode` value such as `@body.md` or `body@body.md`. A value that holds an `=` is
+/// text.
 fn urlencoded_file(value: &str) -> Option<&str> {
-    let (name, file) = value.split_once('@')?;
-    (!name.contains('=')).then_some(file)
+    value.split_once('@').filter(|_| !value.contains('=')).map(|(_, file)| file)
 }
 
 /// Returns the file of a curl form field such as `body=@notes.md;type=text/plain` or `body=<notes.md`.
@@ -200,6 +199,24 @@ fn form_file(field: &str) -> Option<&str> {
     let (_, value) = field.split_once('=')?;
     let path = value.strip_prefix('@').or_else(|| value.strip_prefix('<'))?;
     path.split(';').next()
+}
+
+/// HTTPie's options that take the next word, where that word can hold an `@`.
+const HTTPIE_VALUED: [&str; 8] =
+    ["-a", "--auth", "-o", "--output", "--session", "--session-read-only", "--cert", "--cert-key"];
+
+/// Returns the files of HTTPie's request items, passing over the values of its options.
+fn httpie_files<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut files = Vec::new();
+    let mut words = args.iter();
+    while let Some(arg) = words.next() {
+        if HTTPIE_VALUED.contains(arg) {
+            words.next();
+        } else {
+            files.extend(httpie_file(arg));
+        }
+    }
+    files
 }
 
 /// Returns the file of an HTTPie argument such as `@body.json`, `body=@notes.md`, `data:=@data.json`, or the upload
@@ -382,6 +399,13 @@ mod tests {
         assert!(files("curl --data-urlencode body=me@example.com https://api.github.com").is_empty());
         assert_eq!(files("http POST api.github.com/x 'f@a.md;type=text/plain'"), ["a.md"]);
         assert!(files("http POST https://api.github.com/x cc=me@example.com X-To:me@example.com").is_empty());
+    }
+
+    #[test]
+    fn an_at_sign_in_text_that_names_no_file_is_text() {
+        assert!(files("curl --data-urlencode 'me@example.com?x=1' https://api.github.com").is_empty());
+        assert!(files("http -a me@example.com:pw --session me@work api.github.com/x title=t").is_empty());
+        assert_eq!(files("http -a me@example.com:pw POST api.github.com/x f@a.md"), ["a.md"]);
     }
 
     #[test]
