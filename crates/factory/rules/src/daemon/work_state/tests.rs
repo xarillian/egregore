@@ -10,7 +10,7 @@ use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry, SlotUse};
 use crate::daemon::world::testing::{ci_verdict, empty_project, passed_pr};
 use crate::daemon::world::{
-    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, Observed, PassOverlay,
+    FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LintRequirement, MODEL_LABEL, Observed, PassOverlay,
     ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff,
     WorldSnapshot, WorldView,
 };
@@ -774,6 +774,24 @@ fn a_change_that_review_triage_sent_back_goes_to_an_agent_once_and_then_waits_on
     let reason = "Sent back to the agent: diff (different)".to_owned();
     assert_eq!(due, at(Step::PullRequest, [Condition::AnsweringReview]));
     assert_eq!(left_as_it_is, at(Step::PullRequest, [Condition::HeldByReviewTriage { reason }]));
+}
+
+#[test]
+fn an_agent_told_of_a_sent_back_change_signs_its_comments_with_its_model_and_its_marker() {
+    // Setup
+    let mut implementing = agent("implement", "idle");
+    implementing.labels.insert(MODEL_LABEL.to_owned(), "opus".to_owned());
+    let scene = sent_back().terminal(implementing);
+
+    // Execute
+    let sent = scene.view_at(NOW, |view| CiRepair.reconcile(view));
+
+    // Assert
+    let [Intent { effect: Effect::MessageAgent { purpose, .. }, .. }] = sent.as_slice() else {
+        panic!("one message to the agent: {sent:?}");
+    };
+    let signature = "this text:\n\n```\nWritten by opus.\n\n<!-- egregore:agent issue-5 -->\n```";
+    assert!(purpose.message().ends_with(signature), "{}", purpose.message());
 }
 
 #[test]

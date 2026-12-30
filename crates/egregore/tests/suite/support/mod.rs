@@ -14,9 +14,17 @@ use egregore_harness_env::identity::default_tool_dir;
 use egregore_harness_env::tool_wrappers::strip_wrapper_dirs;
 pub(crate) use egregore_test_support::git::git_as_author as git;
 
+pub(crate) fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+pub(crate) fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
 /// Returns everything `output` holds: what the program printed to stdout, then to stderr.
 pub(crate) fn text(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    stdout(output) + &stderr(output)
 }
 
 /// Writes `script` as an executable `gh` in `dir` and returns a `PATH` that finds it before any other `gh`.

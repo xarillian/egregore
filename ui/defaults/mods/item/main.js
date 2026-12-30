@@ -9,7 +9,7 @@ import { historyOf } from "./history.js";
 import { answerBar, authorMark, COPY_WIDTH, forgeLink, itemBody, markdown, monospace, pressable } from "./item.js";
 import { ageOf } from "./items.js";
 import {
-  actorOf, agentOf, capitalized, conditionText, firstCondition, holdOf, lastAgentOf, needsOf, pickMark, placeOf,
+  agentOf, approverOf, capitalized, conditionText, firstCondition, holdOf, lastAgentOf, needsOf, pickMark, placeOf,
   specAndQuestions, STEPS, viewShown, viewsOf,
 } from "./work.js";
 
@@ -227,9 +227,8 @@ class IssuePage extends AnsweringPage {
   }
 
   approval(t) {
-    const ruling = this.item.spec?.ruling;
-    if (ruling?.verdict === "approved") return [markOf(t, actorOf(ruling.by)), APPROVED_BY[actorOf(ruling.by)]];
-    return placeOf(this.item.step) > placeOf("spec_review") ? ["Approved"] : [];
+    const approver = approverOf(this.item);
+    return approver ? [markOf(t, approver), APPROVED_BY[approver]] : [];
   }
 
   spec(t) {

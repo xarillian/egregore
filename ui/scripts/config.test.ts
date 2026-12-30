@@ -127,7 +127,7 @@ test("the steps that a setting turns off are off", () => {
 
   expect(off({})).toEqual(["spec", "specreview", "merge"]);
   expect(off({ "spec.enabled": file(true), "review.auto_merge": file("squash") })).toEqual([]);
-  expect(off({ "spec.enabled": file(true), "review.auto_merge": file("squash"), "classifier.backend": file("none"), "ci.max_repair_attempts": file(0) })).toEqual(["issues", "cirepair"]);
+  expect(off({ "spec.enabled": file(true), "review.auto_merge": file("squash"), "classifier.backend": file("none"), "ci.max_repair_attempts": file(0) })).toEqual(["issues", "conflict", "cirepair", "fix"]);
 });
 
 test("the spec review names who approves a spec, and lists the aeon's prompt only when the aeon reviews it", () => {
