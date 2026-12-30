@@ -1908,6 +1908,23 @@ fn every_pull_request_that_review_triage_holds_waits_for_the_operator_whether_or
 }
 
 #[test]
+fn a_change_that_review_triage_sent_back_waits_for_the_operator_only_once_no_agent_takes_it() {
+    // Setup
+    let with_agent = sent_back().agent("implement", "idle");
+    let mut left_as_it_is = sent_back().agent("implement", "idle");
+    left_as_it_is.ledger.sent_back_heads.insert((repo(), 50), BTreeSet::from(["sha-50".to_owned()]));
+    let mut out_of_attempts = sent_back();
+    out_of_attempts.project.ci.max_repair_attempts = 0;
+
+    // Execute
+    let held = [with_agent, left_as_it_is, out_of_attempts].map(|scene| held(&scene));
+
+    // Assert
+    let waits = vec![(50, PullRequestHold::ReviewTriage)];
+    assert_eq!(held, [vec![], waits.clone(), waits]);
+}
+
+#[test]
 fn a_head_that_egregore_updated_after_the_approval_waits_for_the_operator_to_approve_it_again() {
     // Setup
     let mut scene = Scene::with_pull_request(|pr| pr.review_triage = Some(verdict("failure")));

@@ -1077,7 +1077,7 @@ proptest! {
     }
 
     #[test]
-    fn a_pull_request_waits_for_the_operator_exactly_when_the_state_of_its_issue_says_review_triage_holds_it(
+    fn a_pull_request_waits_for_the_operator_when_its_state_says_so_and_only_then_or_when_its_send_backs_ran_out(
         setting in setting()
     ) {
         let built = setting.build();
@@ -1091,9 +1091,14 @@ proptest! {
             let listed = held
                 .iter()
                 .any(|held| held.pull_request.number == pull_request && held.hold == PullRequestHold::ReviewTriage);
-            let says_held =
-                state.conditions.iter().any(|condition| matches!(condition, Condition::HeldByReviewTriage { .. }));
-            prop_assert_eq!(listed, says_held, "#{}: {:?}", number, state);
+            let says = |holds: fn(&Condition) -> bool| state.conditions.iter().any(holds);
+            let says_held = says(|condition| matches!(condition, Condition::HeldByReviewTriage { .. }));
+            // The state keeps this condition while the daemon is due to judge a change that the maintainer released.
+            let out_of_send_backs = says(|condition| {
+                matches!(condition, Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, .. })
+            });
+            prop_assert!(listed || !says_held, "#{number} is not listed: {state:?}");
+            prop_assert!(!listed || says_held || out_of_send_backs, "#{number} is listed: {state:?}");
         }
     }
 

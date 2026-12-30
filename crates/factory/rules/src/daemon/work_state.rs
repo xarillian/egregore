@@ -686,25 +686,31 @@ pub struct HeldPullRequest<'a> {
 
 /// Returns each open pull request of `project` that is held for the operator, whether or not it belongs to an issue.
 ///
-/// Leaves out one that only its lints hold, since that hold has a thread on the board.
+/// Includes one that review triage sent back to an agent which no longer takes it. Leaves out one that only its lints
+/// hold, since that hold has a thread on the board.
 #[must_use]
 pub fn pull_requests_held_for_operator<'a>(
     world: &WorldView<'_>,
     project: &'a ProjectWorld,
 ) -> Vec<HeldPullRequest<'a>> {
+    let busy_branches = world.busy_branches();
     let open_prs = project.open_prs.as_ref().into_iter().flatten();
     open_prs
         .filter(|pr| pr.ci == HeadCi::Passed && due_triage(project, pr).is_none())
         .filter_map(|pr| {
             let waits = passed_waits(world, project, pr);
-            let hold = waits.iter().filter_map(Wait::condition).find_map(operator_hold)?;
+            let unrepaired = ci_repair(world, project, pr, &busy_branches).and_then(Result::err);
+            let hold = waits.iter().filter_map(Wait::condition).chain(&unrepaired).find_map(operator_hold)?;
             Some(HeldPullRequest { pull_request: pr, hold })
         })
         .collect()
 }
 
 const fn operator_hold(condition: &Condition) -> Option<PullRequestHold> {
-    if matches!(condition, Condition::HeldByReviewTriage { .. }) {
+    if matches!(
+        condition,
+        Condition::HeldByReviewTriage { .. } | Condition::RepairAttemptsUsedUp { repair: Repair::SendBack, .. }
+    ) {
         Some(PullRequestHold::ReviewTriage)
     } else if matches!(condition, Condition::AwaitsReapproval) {
         Some(PullRequestHold::AwaitsReapproval)
