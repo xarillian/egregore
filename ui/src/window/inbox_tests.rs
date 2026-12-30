@@ -1204,6 +1204,37 @@ fn inbox_show_now(cx: &mut gpui::TestAppContext) {
     assert_eq!(board_changes(&daemon), [json!("remove_reminder thr-3")]);
 }
 
+#[test]
+fn a_reminder_that_a_change_ends_does_not_move_the_operator_to_its_item() {
+    with_a_runtime_dir("inbox_reminder_changed");
+}
+
+#[gpui::test]
+fn inbox_reminder_changed(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_reminder_changed") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox(cx, three_notes());
+    open_remind_menu(cx, "thr-1");
+    click(cx, "remind-when_something_changes");
+    once_current(cx, "thr-2");
+    once_drawn(cx, "reminder-thr-1");
+
+    // Execute: the daemon ends the reminder during its undo time.
+    {
+        let mut answers = daemon.answers();
+        answers.held.clear();
+        answers.thread("thr-1").reminder = None;
+    }
+    once_drawn(cx, "row-thr-1");
+    after_reads(cx, &daemon, 2);
+    tick(cx);
+
+    // Assert
+    assert!(drawn(cx, "pin-thr-2").is_some());
+}
+
 /// Serves the items of the page's prototype until it is stopped, for a window started with the same `XDG_RUNTIME_DIR`,
 /// so that a screenshot can be compared with the prototype's.
 #[test]

@@ -16,6 +16,10 @@ export class RemindMenu {
   constructor(thread, cx) {
     this.thread = thread;
     this.entries = TIMES.map(() => cx.focus_handle());
+    this.focus();
+  }
+
+  focus() {
     this.entries[0].focus();
   }
 

@@ -6,13 +6,13 @@ import {
   answer, inbox, mergedPullRequests, react, recordEngagement, remind, removeReaction, removeReminder, reply,
   setFloatClearance, setPageCount, thread, undo, waitingAnswers, work,
 } from "egregore";
-import { checking, focused, nextCommand, notify, panes, props, settings, theme, window } from "herdr";
+import { checking, focused, nextCommand, notify, panes, props, settings, shared, theme, window } from "herdr";
 import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, itemPage } from "./item.js";
 import {
   choicesOf, countOf, hasChanged, holdAnswers, issuePages, keptMerged, listedThreads, openAttachments, remindedThreads,
-  replacementOf, subjectOf, undoableReminders, undoneReminder,
+  replacementOf, subjectOf,
 } from "./items.js";
 import { listRows } from "./list.js";
 import { RemindMenu, remindButton, reminderSection } from "./remind.js";
@@ -20,6 +20,8 @@ import { RemindMenu, remindButton, reminderSection } from "./remind.js";
 // A clone's path has the clone's name.
 const MOD = "mods/inbox/".split("/")[1];
 const HISTORY = "history";
+// Where the `undo` mod tells which thread it took a reminder off.
+const REMINDER_UNDONE = "inbox.reminder_undone";
 const PAUSE = 500;
 const GESTURE_ENDS = 150;
 const TICK = 250;
@@ -72,7 +74,8 @@ class InboxPage {
     this.menu = null;
     this.remindFocus = cx.focus_handle();
     this.overRemindButton = false;
-    this.undoable = new Map();
+    // When the undo bar last took back a reminder. It is kept across restarts, so an earlier one counts as seen.
+    this.undoneAt = shared(REMINDER_UNDONE)?.at ?? 0;
     // The thread that becomes the item once it is listed again.
     this.returning = null;
     this.order = [];
@@ -100,7 +103,10 @@ class InboxPage {
 
   listen(cx) {
     cx.spawn(async () => {
-      for (;;) if (await nextCommand() === "focus") this.handle.focus();
+      for (;;) if (await nextCommand() === "focus") {
+        this.closeMenu();
+        this.handle.focus();
+      }
     });
   }
 
@@ -174,13 +180,18 @@ class InboxPage {
 
   // Makes a thread the item when its reminder was undone, here or in the undo bar.
   followReminders(now) {
-    const undoable = undoableReminders(this.answers);
-    const undone = undoneReminder(this.undoable, undoable, now);
-    this.undoable = undoable;
-    if (undone) this.expect(undone);
+    const undone = shared(REMINDER_UNDONE);
+    if (undone && undone.at !== this.undoneAt) {
+      this.undoneAt = undone.at;
+      this.expect(undone.thread);
+    }
     if (!this.returning) return;
     const listed = this.order.includes(this.returning.thread);
-    if (listed) this.show(this.returning.thread);
+    if (listed) {
+      // An answer pressed now is meant for the item before.
+      this.pausedUntil = now + PAUSE;
+      this.show(this.returning.thread);
+    }
     if (listed || now >= this.returning.until) this.returning = null;
   }
 
@@ -396,7 +407,9 @@ class InboxPage {
   undo(row, cx) {
     if (this.state === "disabled") return;
     this.handle.focus();
-    this.track(undo(row.id), "Could not undo", cx);
+    this.track(undo(row.id), "Could not undo", cx, {
+      done: () => { if (row.action === "reminder") this.expect(row.thread); },
+    });
   }
 
   undoNewest(cx) {
@@ -497,7 +510,7 @@ class InboxPage {
   // ---------- Keys ----------
 
   key(event, cx) {
-    if (this.menu) return;
+    if (this.menu) return this.menuKey(event, cx);
     if (this.isTyping) {
       if (event.key !== "escape") return;
       cx.stop_propagation();
@@ -566,7 +579,11 @@ class InboxPage {
 
   takeKeyboard(pane) {
     const has = Boolean(pane?.focused);
-    if (has && !this.hasPane && !this.isTyping) this.handle.focus();
+    if (has && !this.hasPane && !this.isTyping) {
+      // The click that opens the menu can also be the one that gives the pane the keyboard.
+      if (this.menu) this.menu.focus();
+      else this.handle.focus();
+    }
     this.hasPane = has;
   }
 
