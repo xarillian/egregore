@@ -90,6 +90,15 @@ fn drawn(cx: &mut gpui::VisualTestContext, id: &str) -> Option<gpui::Bounds<gpui
     cx.debug_bounds(Box::leak(id.to_owned().into_boxed_str()))
 }
 
+/// Returns whether an element is drawn at `now`, where the draw before had it, and keeps `now` for the next call.
+///
+/// A click at the place of an element that still moves misses it.
+fn is_still(last: &mut Option<gpui::Bounds<gpui::Pixels>>, now: Option<gpui::Bounds<gpui::Pixels>>) -> bool {
+    let is_still = now.is_some() && now == *last;
+    *last = now;
+    is_still
+}
+
 fn once_drawn(cx: &mut gpui::VisualTestContext, id: &str) -> gpui::Bounds<gpui::Pixels> {
     once(cx, &format!("{id} to be drawn"), |cx| drawn(cx, id))
 }

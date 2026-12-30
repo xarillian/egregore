@@ -128,12 +128,7 @@ impl<'a> MetricsPage<'a> {
     #[track_caller]
     fn press(&mut self, id: &str) {
         let mut last = None;
-        self.until(id, |page| {
-            let now = drawn(page.cx, id);
-            let is_still = now.is_some() && now == last;
-            last = now;
-            is_still
-        });
+        self.until(id, |page| is_still(&mut last, drawn(page.cx, id)));
         click(self.cx, id);
         tick(self.cx);
     }

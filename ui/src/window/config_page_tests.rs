@@ -196,7 +196,8 @@ impl<'a> ConfigPage<'a> {
 
     #[track_caller]
     fn press(&mut self, id: &str) {
-        self.until(id, |page| page.bounds(id).is_some());
+        let mut last = None;
+        self.until(id, |page| is_still(&mut last, page.bounds(id)));
         let at = self.bounds(id).unwrap().center();
         self.cx.simulate_click(at, gpui::Modifiers::default());
         self.cx.run_until_parked();
