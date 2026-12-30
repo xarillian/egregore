@@ -3,6 +3,8 @@
 use std::fmt::Display;
 
 use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 
 use crate::error::{Error, Result};
 
@@ -20,6 +22,19 @@ pub fn rfc3339_utc<T: TryInto<i64> + Copy + Display>(epoch_secs: T) -> Result<St
         .ok_or_else(|| Error::Validation(format!("time {epoch_secs} is out of range")))
 }
 
+/// Returns the date and time of day at `epoch_secs` (Unix epoch seconds) in `zone`.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] when the time is too late for a calendar date.
+pub fn local_datetime(epoch_secs: u64, zone: &TimeZone) -> Result<DateTime> {
+    i64::try_from(epoch_secs)
+        .ok()
+        .and_then(|secs| Timestamp::from_second(secs).ok())
+        .map(|timestamp| zone.to_datetime(timestamp))
+        .ok_or_else(|| Error::Validation(format!("time {epoch_secs} is out of range")))
+}
+
 /// Parses an RFC 3339 timestamp with UTC `Z` or numeric offset into Unix epoch seconds. Returns `None` for any other
 /// text and for a time before 1970.
 #[must_use]
@@ -30,9 +45,11 @@ pub fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::date;
+    use jiff::tz::{TimeZone, offset};
     use proptest::prelude::*;
 
-    use super::{parse_rfc3339_epoch_secs, rfc3339_utc};
+    use super::{local_datetime, parse_rfc3339_epoch_secs, rfc3339_utc};
 
     proptest! {
         #[test]
@@ -69,6 +86,20 @@ mod tests {
         let formatted = [0_i64, 1_796_601_600, 1_709_210_096].map(|secs| rfc3339_utc(secs).expect("in range"));
 
         assert_eq!(formatted, ["1970-01-01T00:00:00Z", "2026-12-07T00:00:00Z", "2024-02-29T12:34:56Z"]);
+    }
+
+    #[test]
+    fn a_local_time_has_the_date_and_hour_of_its_zone_and_one_too_late_for_a_date_is_refused() {
+        // Setup
+        let west = TimeZone::fixed(offset(-5));
+
+        // Execute
+        let midnight_in_utc = local_datetime(1_796_601_600, &west).expect("in range");
+        let refused = local_datetime(u64::MAX, &west);
+
+        // Assert
+        assert_eq!(midnight_in_utc, date(2026, 12, 6).at(19, 0, 0, 0));
+        assert!(refused.is_err(), "{refused:?}");
     }
 
     #[test]

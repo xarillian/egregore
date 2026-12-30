@@ -9,9 +9,10 @@ use super::{
 use crate::model::now_ms;
 use capnp::capability::FromClientHook;
 use egregore_client::{
-    AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, NewEngagementEvent, ReactionKind, Result,
-    ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_hold, rpc_record_engagement,
-    rpc_remove_reaction, rpc_send_again, rpc_undo, rpc_undo_polling, swarm_capnp as sc,
+    AttachmentId, DaemonPollingState, EngagementKind, HeldAction, MessageId, NewEngagementEvent, ReactionKind,
+    RemindWhen, Result, ThreadId, VerdictKind, divining_capnp as dc, rpc_change_polling, rpc_hold,
+    rpc_record_engagement, rpc_remove_reaction, rpc_remove_reminder, rpc_send_again, rpc_undo, rpc_undo_polling,
+    swarm_capnp as sc,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,6 +30,7 @@ pub(super) enum BoardAction {
     Undo(u64),
     SendAgain(u64),
     RemoveReaction(ThreadId, ReactionKind),
+    RemoveReminder(ThreadId),
     RecordEngagement(Vec<Engagement>),
 }
 
@@ -85,6 +87,13 @@ impl TryFrom<Act> for Action {
                 ThreadId::parse(&thread).map_err(reason_of)?,
                 ReactionKind::parse(&reaction).map_err(reason_of)?,
             )),
+            Act::Remind { thread, when } => Self::hold(HeldAction::Reminder {
+                thread_id: ThreadId::parse(&thread).map_err(reason_of)?,
+                when: RemindWhen::parse(&when).map_err(reason_of)?,
+            }),
+            Act::RemoveReminder { thread } => {
+                Self::Board(BoardAction::RemoveReminder(ThreadId::parse(&thread).map_err(reason_of)?))
+            }
             Act::RecordEngagement { events } => Self::Board(BoardAction::RecordEngagement(engagements(events)?)),
             Act::Undo { id } => match read_daemon_change_id(&id) {
                 Some(change) => Self::Daemon(DaemonAction::Undo(change)),
@@ -167,6 +176,7 @@ pub(super) async fn change_board(client: &dc::divining_service::Client, action: 
         BoardAction::RemoveReaction(thread, reaction) => {
             rpc_remove_reaction(client, thread, *reaction).await.map(|()| Value::Null)
         }
+        BoardAction::RemoveReminder(thread) => rpc_remove_reminder(client, thread).await.map(|()| Value::Null),
         BoardAction::RecordEngagement(engagements) => {
             record_engagement(client, engagements).await.map(|()| Value::Null)
         }

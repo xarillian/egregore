@@ -13,11 +13,11 @@ use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BoardStore, Checkout, CommitMessage, Cooldown, GuardedFiles,
-    HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion, KeepAwake, LaunchOutcome, Letter,
-    LintHold, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion, OpenRequest, ProjectMirrorState, RepoId,
-    SleepInhibitor, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec, SwarmRuntimeState, TerminalInfo,
-    WorktreeManager,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BlockingRequest, BoardStore, Checkout, CommitMessage, Cooldown,
+    GuardedFiles, HarnessLauncher, HeldMessage, HoldPost, IssueAnswer, IssueId, IssueQuestion, KeepAwake,
+    LaunchOutcome, Letter, LintHold, MirrorStore, NamedTab, NewStoredSpec, OpenIssueQuestion, OpenRequest,
+    ProjectMirrorState, RepoId, SleepInhibitor, SpecOnBoard, SpecReview, SpecRuling, SpecStore, StoredSpec,
+    SwarmRuntimeState, TerminalInfo, WorktreeManager,
 };
 
 use super::{ControllerOptions, DaemonDeps};
@@ -292,6 +292,9 @@ impl BoardStore for TestSpecStore {
     }
     fn post_lint_hold(&self, _: &LintHold, _: u64) -> Result<HoldPost> {
         Ok(HoldPost::Posted)
+    }
+    fn record_blocking_requests(&self, _: &[BlockingRequest], _: u64) -> Result<()> {
+        Ok(())
     }
     fn ask_about_issue(&self, _: &IssueQuestion, _: u64) -> Result<String> {
         Ok("thr-1".to_owned())

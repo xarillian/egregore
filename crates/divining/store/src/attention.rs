@@ -12,6 +12,12 @@ use crate::{DbResult, DiviningStore, sql_limit, to_i64, to_u32, to_u64};
 /// How long high-frequency attention rows (impressions, skips, and dwell samples) are kept.
 pub(crate) const ATTENTION_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 
+/// Reads a stored kind. A snooze from before reminders reads as one, and stays in the log as it is, because a daemon that
+/// still runs an older binary cannot read `reminder_set`.
+fn read_kind(raw: &str) -> Result<EngagementKind> {
+    if raw == "thread_snoozed" { Ok(EngagementKind::ReminderSet) } else { EngagementKind::parse(raw) }
+}
+
 impl DiviningStore {
     /// Appends a batch of engagement events atomically and returns the highest recorded [`Seq`]. An event without a
     /// board gets the board of its thread.
@@ -88,7 +94,7 @@ impl DiviningStore {
         for (raw_seq, raw_kind, raw_tid, raw_bid, raw_dwell, metadata_json, raw_created) in rows {
             events.push(EngagementEvent {
                 seq: Seq::new(to_u64(raw_seq, "seq")?),
-                kind: EngagementKind::parse(&raw_kind)?,
+                kind: read_kind(&raw_kind)?,
                 thread_id: raw_tid.as_deref().map(ThreadId::parse).transpose()?,
                 board_id: raw_bid.as_deref().map(BoardId::parse).transpose()?,
                 dwell_ms: to_u64(raw_dwell, "dwell_ms")?,
@@ -133,7 +139,7 @@ impl DiviningStore {
             .into_iter()
             .map(|(raw_kind, raw_bid, raw_tid, thread_author, raw_count)| {
                 Ok(EngagementTally {
-                    kind: EngagementKind::parse(&raw_kind)?,
+                    kind: read_kind(&raw_kind)?,
                     board_id: raw_bid.as_deref().map(BoardId::parse).transpose()?,
                     thread_id: raw_tid.as_deref().map(ThreadId::parse).transpose()?,
                     thread_author,
