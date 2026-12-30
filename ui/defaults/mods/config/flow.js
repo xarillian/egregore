@@ -4,8 +4,8 @@ import { h_flex, v_flex } from "gpui-base";
 import { work } from "egregore";
 import { mark } from "./controls.js";
 import { withParts } from "./prompts.js";
-import { backlogRow, pageWarning, pages, rowsOf } from "./settings.js";
-import { CHART, NODE, STEPS, arrows, corner, counts, nameOf, watched } from "./steps.js";
+import { APPROVAL, backlogRow, pageWarning, pages, rowsOf } from "./settings.js";
+import { CHART, NODE, STEPS, acts, arrows, corner, counts, nameOf, promptsOf, watched } from "./steps.js";
 
 const HEAD = 7;
 const ACTORS = [["egregore", "egregore"], ["aeon", "Aeon"], ["agent", "Agent"], ["you", "User"]];
@@ -46,13 +46,13 @@ export class Flow {
     const isOff = step.isOff(v, place);
     const isShown = (ui.node ?? STEPS[0].id) === step.id;
     const name = nameOf(step, v, place);
+    const { who } = acts(step, v, place);
     const color = isShown ? t.solid_foreground : isOff ? t.muted : t.foreground;
     return controls.press(`node-${step.id}`, () => { ui.node = step.id; ui.prompt = null; }, { label: `${name}${isOff ? ", off" : ""}` })
       .absolute().left(x).top(y).w(NODE.width).h(NODE.height).px(12).flex().items_center().gap(10).text_color(color).aria_selected(isShown)
       .bg(isShown ? t.solid : isOff ? t.background : t.raised).when(!isShown, el => el.hover(s => s.bg(t.hover)))
       .when(isOff && !isShown, el => el.child(this.canvas(outline(NODE.width, NODE.height), t.border, NODE.width, NODE.height)))
-      .when(step.who === null, el => el.child(div().w(10).flex_none()))
-      .when(step.who !== null, el => el.child(div().flex_none().when(isOff, m => m.opacity(0.4)).child(mark(t, step.who, { isOnSolid: isShown }))))
+      .child(h_flex().flex_none().min_w(10).gap(4).when(isOff, m => m.opacity(0.4)).children(who.map(actor => mark(t, actor, { isOnSolid: isShown }))))
       .child(div().flex_1().min_w(0).truncate().child(name))
       .when(waiting > 0, el => el.child(div().font_semibold().child(String(waiting))));
   }
@@ -69,6 +69,7 @@ export class Flow {
   rows(step) {
     const { v, place, ui } = this.page;
     if (step.page) return rowsOf(v, place, pages(place).find(page => page.id === step.page), ui);
+    if (step.id === "specreview") return step.isOff(v, place) ? [] : [APPROVAL(v, place)];
     if (step.id === "backlog") return [backlogRow(v, place)].filter(Boolean);
     if (step.id === "stall") return watched(v).map(([harness, name]) => ({ name: `Nudge ${name} after`, key: ["harnesses", harness, "stall_minutes"], type: "num", def: 30, unit: "min", by: 5, on: "computer" }));
     return [];
@@ -81,10 +82,11 @@ export class Flow {
     const count = kind ? v.rules(place, kind).length : 0;
     const one = kind === "lints" ? "lint" : "rule";
     const warning = pageWarning(v, place, step.page);
-    const sent = step.prompts ? withParts(step.prompts) : [];
+    const { what } = acts(step, v, place);
+    const sent = withParts(promptsOf(step, v, place));
     return v_flex().id("step").flex_1().min_w(280).max_w(this.isWide() ? 520 : 860)
       .child(div().text_size(18).font_semibold().child(nameOf(step, v, place)))
-      .when(Boolean(step.what), el => el.child(div().mt(6).mb(10).line_height(1.5).child(step.what)))
+      .when(Boolean(what), el => el.child(div().mt(6).mb(10).line_height(1.5).child(what)))
       .when(place !== null && step.isOff(v, place), el => el.child(div().mb(10).text_color(t.muted).child(`Off in ${this.page.shortName(place)}.`)))
       .when(warning !== null, el => el.child(controls.alert(warning ?? "")))
       .children(this.rows(step).map(row => controls.row(row, { isStacked: true })))

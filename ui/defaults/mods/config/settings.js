@@ -139,9 +139,21 @@ const ISSUES = (v, p) => {
   ];
 };
 
+export const approver = (v, p) => v.value(p, ["spec", "approval"]) ?? "aeon";
+
+export const APPROVAL = (v, p) => s("Spec approval", "spec.approval", "pick", "aeon", {
+  of: [["aeon", "Aeon"], ["operator", "You"], ["both", "Both"]],
+  help: {
+    aeon: "Implementation begins after the aeon approves the spec.",
+    operator: "Implementation begins after you approve the spec in the inbox.",
+    both: "The aeon reviews the spec. If approved, the spec goes to your inbox for review.",
+  }[approver(v, p)],
+});
+
 const SPEC = (v, p) => [
   s("Spec-driven development", "spec.enabled", "flag", false, { help: "When enabled, an ephemeral agent writes a specification file for an implementation agent to follow. Implementation begins after the spec is approved." }),
   ...(v.value(p, ["spec", "enabled"]) ? [
+    APPROVAL(v, p),
     ...ROLE(v, p, "spec"),
     s("Folder for spec files", "spec.dir", "text", ".agents/specs", { help: "The folder in the agent's worktree that holds the spec file. Git ignores it." }),
     ...ROLE_MORE("spec"),
