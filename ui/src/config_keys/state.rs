@@ -116,7 +116,7 @@ impl ConfigKeys {
 
     /// Whether the last read says what is locked. One that failed while a daemon runs does not, so the request stays.
     fn tells_what_is_locked(&self) -> bool {
-        self.read.as_ref().err().is_none_or(|failure| *failure == desk::not_running())
+        self.read.as_ref().err().is_none_or(|failure| failure.reason() == daemon::NOT_RUNNING)
     }
 
     fn finish(&mut self, done: Done, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,7 +172,13 @@ impl ConfigKeys {
                 let typed = asked.view.read(cx).typed(cx);
                 self.order(Order::Unlock { manager, typed });
             }
-            (Answer::Skip, Asker::Startup) => self.order(Order::Skip { manager }),
+            (Answer::Skip, Asker::Startup) => {
+                self.order(Order::Skip { manager });
+                // While its reads fail, the daemon cannot say that the request ended.
+                if self.read.is_err() {
+                    self.asked = None;
+                }
+            }
             (Answer::Skip, Asker::Page) => self.asked = None,
         }
         cx.notify();

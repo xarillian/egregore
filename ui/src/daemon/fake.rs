@@ -145,7 +145,7 @@ pub(crate) struct FakeKeys {
     pub(crate) typed: Vec<String>,
     /// Why the fake refuses to save anything, when set.
     pub(crate) refusal: Option<String>,
-    /// Why the fake refuses to show its keys, when set.
+    /// Why the fake refuses to show its keys and to skip one, when set.
     pub(crate) unread: Option<String>,
     /// The row before the last change.
     before: Option<KeyRow>,
@@ -637,8 +637,13 @@ impl kc::key_desk::Server for Server {
         _params: kc::key_desk::SkipParams,
         _results: kc::key_desk::SkipResults,
     ) -> capnp::Result<()> {
-        self.with_keys(|keys| keys.page.request = None);
-        Ok(())
+        self.with_keys(|keys| {
+            if let Some(reason) = &keys.unread {
+                return Err(refused(reason));
+            }
+            keys.page.request = None;
+            Ok(())
+        })
     }
 }
 

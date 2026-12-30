@@ -349,6 +349,33 @@ fn keys_unread_in_page(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_skip_closes_the_request_while_the_daemon_refuses_it_and_the_next_read_asks_again() {
+    with_a_config_page("keys_skip_unread");
+}
+
+#[gpui::test]
+fn keys_skip_unread(cx: &mut gpui::TestAppContext) {
+    if !running_alone("keys_skip_unread") {
+        return;
+    }
+    // Setup
+    let mut keys = KeysPage::open(cx, locked_forgejo());
+    keys.keys(|keys| keys.page.request = Some(PasswordManager::Bitwarden));
+    keys.sees("unlock");
+    keys.keys(|keys| keys.unread = Some("the daemon is busy".into()));
+    keys.sees_no("key-FORGEJO_TOKEN");
+
+    // Execute
+    keys.page.press("unlock-skip");
+    let is_open = keys.page.bounds("unlock").is_some();
+    keys.keys(|keys| keys.unread = None);
+
+    // Assert
+    assert!(!is_open);
+    keys.sees("unlock");
+}
+
+#[test]
 fn the_request_closes_when_the_daemon_stops() {
     with_a_config_page("keys_stopped");
 }
