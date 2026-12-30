@@ -568,7 +568,7 @@ mod tests {
     use crate::daemon::roles::Role;
     use crate::daemon::stall::LabelledAgent;
     use crate::daemon::work_state::{Condition, WaitsOn};
-    use crate::daemon::world::testing::empty_project;
+    use crate::daemon::world::testing::{empty_project, queued_issue};
     use crate::daemon::world::{
         HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
         STAGE_LABEL, WorldDiff, WorldSnapshot, WorldView,
@@ -954,19 +954,8 @@ nighttime_slots = 1
 
     fn ready(number: u64) -> QueuedIssue {
         QueuedIssue {
-            repo: green(),
-            issue_id: IssueId::GitHub(number),
-            stage: TrackerKind::GitHub.pickup_stage(),
-            title: format!("Issue {number}"),
             priority: Priority::Position(2),
-            issue_type: None,
-            labels: Vec::new(),
-            created_at: "2026-12-07T00:00:00Z".to_owned(),
-            branch_hint: None,
-            open_blockers: Vec::new(),
-            stage_actor: None,
-            previous_stage: None,
-            label_actors: Vec::new(),
+            ..queued_issue(green(), IssueId::GitHub(number), TrackerKind::GitHub.pickup_stage())
         }
     }
 

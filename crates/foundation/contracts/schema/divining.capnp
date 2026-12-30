@@ -309,6 +309,10 @@ interface FeedViewer {
   waitingAnswers @11 () -> (answers :List(HeldAnswer));
   removeReaction @12 (threadId :Common.ThreadId, kind :ReactionKind) -> ();
   removeReminder @13 (threadId :Common.ThreadId) -> ();
+  # `work` and `revision` are those of a `Factory.WorkForOperator`.
+  reactToWork @14 (work :Text, revision :Text, kind :Factory.WorkReactionKind) -> (id :UInt64);
+  undoWorkReaction @15 (id :UInt64) -> ();
+  removeWorkReaction @16 (work :Text, kind :Factory.WorkReactionKind) -> ();
 }
 
 interface DiviningService {

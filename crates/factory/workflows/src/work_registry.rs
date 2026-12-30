@@ -4,16 +4,20 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use egregore_contracts::graph::{GraphNode, NodeMembership};
-use egregore_contracts::work::{MentionKind, MentionName, WorkAgent, WorkCondition, WorkIssue, WorkPullRequest};
+use egregore_contracts::work::{
+    MentionKind, MentionName, WorkAgent, WorkCondition, WorkForOperator, WorkIssue, WorkPullRequest,
+};
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::daemon::QueuedIssue;
 use egregore_factory_rules::daemon::mentions::{MentionedWork, mentionable_work};
 use egregore_factory_rules::daemon::work_state::{WorkState, issue_of_agent};
 use egregore_factory_rules::daemon::world::{HARNESS_LABEL, MODEL_LABEL, ProjectWorld, STAGE_LABEL, WorldView};
+use egregore_factory_rules::error::Result;
 use egregore_factory_rules::labels::Priority;
 use egregore_factory_rules::ports::{DaemonPollingState, IssueId, RepoId, TerminalInfo};
 
 use crate::daemon::{ProjectHandle, is_read_in_full};
+use crate::operator_work::{OperatorWork, OperatorWorkSource, VerdictSource};
 
 /// The last published work of each polled project. The pass thread writes it and the RPC thread reads it, and every
 /// clone shares it.
@@ -25,9 +29,11 @@ pub struct WorkRegistry {
 
 type Published = BTreeMap<RepoId, PublishedProject>;
 
+/// What one project last published.
 #[derive(Debug, Clone, Default)]
 struct PublishedProject {
     issues: Vec<PublishedIssue>,
+    for_operator: OperatorWork,
     /// The names of the agents that work on a pull request of no issue.
     pull_request_agents: Vec<MentionName>,
 }
@@ -118,6 +124,17 @@ impl WorkRegistry {
         })
     }
 
+    /// Returns what waits for the operator, held pull requests before issues and each by project and number, or `None`
+    /// before the first publication. The operator's reactions are not in it.
+    #[must_use]
+    pub fn for_operator(&self) -> Option<Vec<WorkForOperator>> {
+        self.read(|published| {
+            let projects = || published.values().map(|project| &project.for_operator);
+            let pull_requests = projects().flat_map(|work| &work.pull_requests);
+            pull_requests.chain(projects().flat_map(|work| &work.issues)).cloned().collect()
+        })
+    }
+
     fn read<T>(&self, read: impl FnOnce(&Published) -> T) -> Option<T> {
         // Each publication replaces the whole value, so a writer that panicked left a readable one.
         self.published.read().unwrap_or_else(PoisonError::into_inner).as_ref().map(read)
@@ -127,36 +144,61 @@ impl WorkRegistry {
     ///
     /// A project that `view` could not read in full keeps what it last published, since a missing read can show an
     /// issue at the wrong step. A project not in `projects` is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and publishes nothing, when the ledger of `verdicts` cannot be read or its log cannot be written.
     pub fn publish(
         &self,
         (view, states): (&WorldView<'_>, &BTreeMap<(RepoId, IssueId), WorkState>),
         projects: &[ProjectHandle<'_>],
         graphs: Option<&GraphRegistry>,
-    ) {
+        verdicts: VerdictSource<'_>,
+    ) -> Result<()> {
         // Only the pass thread publishes, so what it reads here stays the last publication while it builds the next
         // one. It takes the write lock only to swap that in, so a client never waits for the build.
         let mut previous = self.read(Published::clone).unwrap_or_default();
         let mut agents = agents_by_issue(view);
         let mentionable = mentionable_work(view);
-        let next = projects.iter().map(|handle| {
+        let mut next = Published::new();
+        for handle in projects {
             let kept = previous.remove(&handle.repo).unwrap_or_default();
-            let read = view.project(&handle.repo).filter(|project| is_read_in_full(project));
-            let published = read.map(|project| {
-                let graph = graphs.and_then(|graphs| graphs.get(&handle.repo.to_string()));
-                let nodes = graph.map_or_else(Vec::new, |graph| graph.nodes);
-                let source = ProjectSource { handle, project, nodes, kept: &kept.issues, mentionable: &mentionable };
-                let of_project = states.iter().filter(|((repo, _), _)| *repo == handle.repo);
-                PublishedProject {
-                    issues: of_project
-                        .map(|(key, state)| source.issue(&key.1, state, agents.remove(key).unwrap_or_default()))
-                        .collect(),
-                    pull_request_agents: source.pull_request_agents(),
-                }
-            });
-            (handle.repo.clone(), published.unwrap_or(kept))
-        });
-        let next = next.collect();
+            let Some(project) = view.project(&handle.repo).filter(|project| is_read_in_full(project)) else {
+                next.insert(handle.repo.clone(), kept);
+                continue;
+            };
+            let nodes = graphs.and_then(|graphs| graphs.get(&handle.repo.to_string())).map(|graph| graph.nodes);
+            let nodes = nodes.as_deref();
+            let waiting = OperatorWorkSource {
+                view,
+                handle,
+                project,
+                states,
+                nodes,
+                agents: &agents,
+                verdicts,
+                kept: &kept.for_operator,
+            };
+            let for_operator = waiting.read()?;
+            let source = ProjectSource {
+                handle,
+                project,
+                nodes: nodes.unwrap_or_default(),
+                kept: &kept.issues,
+                mentionable: &mentionable,
+            };
+            let issues = states
+                .iter()
+                .filter(|((repo, _), _)| *repo == handle.repo)
+                .map(|(key, state)| source.issue(&key.1, state, agents.remove(key).unwrap_or_default()))
+                .collect();
+            next.insert(
+                handle.repo.clone(),
+                PublishedProject { issues, for_operator, pull_request_agents: source.pull_request_agents() },
+            );
+        }
         *self.published.write().unwrap_or_else(PoisonError::into_inner) = Some(next);
+        Ok(())
     }
 }
 
@@ -165,7 +207,7 @@ struct ProjectSource<'a> {
     handle: &'a ProjectHandle<'a>,
     project: &'a ProjectWorld,
     /// The nodes of the project's dependency graph.
-    nodes: Vec<GraphNode>,
+    nodes: &'a [GraphNode],
     /// The project's last publication.
     kept: &'a [PublishedIssue],
     /// The work of every project's agents that a mention reaches.
@@ -265,7 +307,7 @@ fn work_agent(terminal: &TerminalInfo) -> Option<WorkAgent> {
 }
 
 /// Returns what identifies `issue` among the issues of every project, such as `acme/app#12` or `acme/app/OPS-7`.
-fn work_id(repo: &RepoId, issue: &IssueId) -> String {
+pub(crate) fn work_id(repo: &RepoId, issue: &IssueId) -> String {
     match issue.number() {
         Some(_) => format!("{repo}{issue}"),
         None => format!("{repo}/{issue}"),

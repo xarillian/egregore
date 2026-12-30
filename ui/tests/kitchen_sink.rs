@@ -397,6 +397,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("workItem", json!({ "running": true, "error": null, "item": null })),
         ("graph", json!({ "running": true, "error": null, "graph": null })),
         ("mergedPullRequests", json!({ "running": true, "error": null, "pull_requests": [] })),
+        ("workForOperator", json!({ "running": true, "error": null, "work": [] })),
         ("mentionNames", json!({ "running": true, "error": null, "names": [] })),
         ("usage", json!({ "running": true, "error": null, "harnesses": [] })),
     ];
@@ -422,6 +423,8 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "removeReaction",
         "remind",
         "removeReminder",
+        "reactToWork",
+        "removeWorkReaction",
         "undo",
         "sendAgain",
         "recordEngagement",
