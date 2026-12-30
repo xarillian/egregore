@@ -47,10 +47,10 @@ Before the pull request opens, the daemon asks the forge which of the archon's r
 
 The daemon decides who owns a pull request from its repository and head branch, as `archon_worktrees` records them. The marker in the body plays no part, so a copied or lost marker changes nothing. A pull request from a fork never belongs to an archon.
 
-A failed CI run, a review triage verdict, a comment, a conflict, a branch update, and a change under a [[Stacked pull requests|stacked pull request]] each become one item in the archon's mailbox. The item wakes the archon after its `settle_secs`. The daemon starts or messages no servitor for the branch.
+A failed CI run, a review triage verdict, a change that review triage sent back, a comment, a conflict, a branch update, and a change under a [[Stacked pull requests|stacked pull request]] each become one item in the archon's mailbox. The item wakes the archon after its `settle_secs`. The daemon starts or messages no servitor for the branch.
 
 - **One item at a time:** while the archon has an unfinished item on a pull request, other work on that pull request waits for a later pass.
-- **After a turn:** a completed turn closes its pull request items. If CI still fails on the head, the daemon queues the next repair, up to `[ci] max_repair_attempts`. A failed turn keeps its items for the retry. When the retries run out, the items wake the archon again after `reoffer_after_secs`.
+- **After a turn:** a completed turn closes its pull request items. If CI still fails on the head, the daemon queues the next repair, up to `[ci] max_repair_attempts`. A change that review triage sent back goes to the archon once per head, up to the same limit over all heads of the pull request. A failed turn keeps its items for the retry. When the retries run out, the items wake the archon again after `reoffer_after_secs`.
 - **Conflicts:** the daemon first writes the default branch's guarded files into the worktree, as [[Servitor sandbox#Merging the default branch]] describes. It waits while the archon is in a turn or attached. If the sandbox lacks a mount that the merge needs, the daemon stops the archon's idle process, and hands over the conflict on the next pass.
 - **An archon that may not change the project any more:** when the archon leaves the config, or the project leaves its `implement_in`, the work waits with the condition `barred_archon` until the operator restores the setting or finishes the pull request. No servitor takes over.
 

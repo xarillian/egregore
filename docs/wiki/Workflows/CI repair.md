@@ -13,13 +13,23 @@ Egregore repairs the failing CI of every pull request in the project's filter, w
 5. The pull request is in the filter (see [[#Which pull requests are repaired]]), and no agent carrying its [[Fingerprints|fingerprint]] is busy or stopped on an error.
 6. Fewer than the manifest's `[ci] max_repair_attempts` (default `2`) repairs have run for that head.
 
-A failed `Lints` status is repaired before a failed workflow, and both count toward the same attempts. Only a `Lints failed:` status from a trusted creator starts a repair (see [[Decision-model lints#In CI]]). The agent gets the lint report on the head, or the status description and a pointer to `egregore lint` when no usable report exists. A report that cannot be read delays the repair a pass. On GitLab, a failed pipeline is left alone while the lints hold the change or could not judge it. A `Review triage` hold that the daemon posts also fails the pipeline of a GitLab head, and that failure alone starts no repair (see [[#A held head on GitLab]]).
+A failed `Lints` status is repaired before a failed workflow, and both count toward the same attempts. Only a `Lints failed:` status from a trusted creator starts a repair (see [[Decision-model lints#In CI]]). The agent gets the lint report on the head, or the status description and a pointer to `egregore lint` when no usable report exists. A report that cannot be read delays the repair a pass. A change that review triage sends back follows its own rules (see [[#A change that review triage sends back]]). On GitLab, a failed pipeline is left alone while the lints hold the change or could not judge it. A `Review triage` hold that the daemon posts also fails the pipeline of a GitLab head, and that failure alone starts no repair (see [[#A held head on GitLab]]).
 
 When an idle or done agent carries the fingerprint, the daemon sends it a message with `hc send` naming the pull request, head SHA, failing workflow, and failed run URL, without launching a new agent. The message waits for a later pass while the agent's harness has no [[Harness slots|slot]] to give. When no live agent carries it, the daemon launches a repair agent with that fingerprint in the checkout whose git directory carries it. When no checkout carries it, the daemon creates a `pr-<number>` worktree at the pull request's pushed head, tracking `origin/<head>`. A local branch behind that head fast-forwards. When a local branch diverged from that head, or has commits that were never pushed, the daemon launches no agent and keeps the branch with its commits. The same holds for a `pr-<number>` worktree that is no longer on the branch. The daemon logs an `open worktree` fault each pass and repairs the other pull requests. When a directory without the fingerprint, such as the main checkout, has the branch checked out, the repair waits, and the condition `checked_out_elsewhere` names that directory. An agent carrying the fingerprint that stopped on an error holds the work: the issue has the condition `agent_errored` until someone closes that agent.
 
 When an [[Archons|archon]] owns the branch, the repair goes to its mailbox instead. It takes no slot, starts no agent, and counts toward the same attempts.
 
 On GitHub, the launch prompt includes the end of each failed job's log from the failed run under the job's name. The daemon strips timestamp prefixes and ANSI escape sequences, ends each log at its last `##[error]` line when one exists, and keeps fewer than 4,000 characters per job. When the daemon cannot fetch a log, it sends the prompt with only the run URL and logs a `read CI job logs` fault. Prompts on GitLab and Forgejo carry only the run URL, and `hc send` messages to a live agent carry only the run URL.
+
+## A change that review triage sends back
+
+When a classifier's result is `fix` and none holds the change, review triage sends it back (see [[triage review#Thresholds]]). The daemon gives it to an agent in the same way as a repair, by a message or a launch, with the classifiers that sent it back. It does so only when the head's CI passed. A failed workflow and failed lints on the head go first.
+
+- **Once for each head:** an agent that disagrees with a rule comments and pushes nothing. The head is then left to the maintainer, with the condition `held_by_review_triage`.
+- **Limit:** `[ci] max_repair_attempts` limits how often review triage sends one pull request back, over all its heads. After that, the issue has the condition `repair_attempts_used_up`. With `0`, the first one waits for the maintainer.
+- **Apart from CI repairs:** neither count uses up the other.
+- **No delay:** `repair_delay_minutes` does not apply.
+- **Approval:** the maintainer's approval of the head stops it.
 
 ## A held head on GitLab
 
@@ -73,7 +83,7 @@ When the tracker does not answer, the daemon logs a `check issues against pickup
 
 ## Attempts
 
-Both messages and launches count toward `[ci] max_repair_attempts` for that head SHA in SQLite. A held message counts as no attempt. Once attempts run out, the daemon stops repairing that head.
+Both messages and launches count toward `[ci] max_repair_attempts` for that head SHA in SQLite. [[#A change that review triage sends back|Send-backs by review triage]] have a count of their own. A held message counts as no attempt. Once attempts run out, the daemon stops repairing that head.
 
 While a repair waits, the [[Work state]] of the issue says why: `ci`, `ci_repair_delay`, `repair_attempts_used_up`, or what holds the hand-over.
 

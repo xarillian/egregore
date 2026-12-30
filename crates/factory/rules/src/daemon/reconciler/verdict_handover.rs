@@ -7,6 +7,7 @@ use crate::daemon::slots::Slots;
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::ports::{CommitStatus, OpenPullRequest, RepoId};
 use crate::template::fill;
+use crate::triage::review_rules::is_sent_back;
 
 use super::Reconciler;
 
@@ -59,10 +60,12 @@ pub(crate) fn unheard_verdict<'a>(
 }
 
 /// Returns whether `status` on `pr` is a trusted verdict its agent has not heard and can act on. A hold on a head that
-/// came from updating an approved branch waits for the maintainer's fresh approval, not for the agent.
+/// came from updating an approved branch waits for the maintainer's fresh approval, not for the agent. CI repair hands
+/// over a verdict that sends the change back, since it limits how often that happens.
 fn is_news(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest, status: &CommitStatus) -> bool {
     let verdict = &status.verdict;
     verdict.is_trusted_triage_status(project.forge, &project.maintainer)
+        && !is_sent_back(verdict)
         && world.handed_over_verdict(&project.repo, pr) != Some(verdict)
         && (verdict.passed() || !world.awaits_reapproval(&project.repo, pr))
 }

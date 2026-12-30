@@ -139,11 +139,12 @@ pub const PROMPTS: &[Prompt] = &[
     prompt!(
         "crates/factory/workflows/src/prompts/ci_repair_prompt.md",
         Reader::Roles(IMPLEMENTATION),
-        "CI failed and no agent is on the branch, so the daemon launches one",
-        "Asks for a fix pushed to the pull request, with the failed job logs or the failed lints",
+        "CI failed or review triage sent the change back, and no agent is on the branch, so the daemon launches one",
+        "Asks for a fix pushed to the pull request, with the failed job logs, the failed lints, or the rules",
         None,
-        "Starts an implementing agent on a pull request that fails CI, if no agent is on its branch. Holds the end of \
-         each failed job's log. The agent fixes the cause and pushes to the same pull request."
+        "Starts an implementing agent on a pull request that fails CI or that review triage sent back, if no agent is \
+         on its branch. Holds the end of each failed job's log, or the rules that sent the change back. The agent fixes \
+         the cause and pushes to the same pull request."
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/ci_repair_workflow_failure.md",
@@ -162,6 +163,15 @@ pub const PROMPTS: &[Prompt] = &[
         Some("ci_repair_prompt"),
         "The part of ci_repair_prompt that holds what the failed lints found. egregore uses it instead of \
          ci_repair_workflow_failure if a lint failed and no other check did."
+    ),
+    prompt!(
+        "crates/factory/workflows/src/prompts/ci_repair_sent_back.md",
+        Reader::Roles(IMPLEMENTATION),
+        "In the CI repair prompt, when review triage sent the change back",
+        "Names the rules that sent it back",
+        Some("ci_repair_prompt"),
+        "The part of ci_repair_prompt that names the rules that sent the change back. egregore uses it instead of \
+         ci_repair_workflow_failure if review triage sent the change back and no check failed."
     ),
     prompt!(
         "crates/factory/workflows/src/prompts/conflict_repair_prompt.md",
@@ -216,6 +226,15 @@ pub const PROMPTS: &[Prompt] = &[
         None,
         "Tells the implementing agent on a branch that lints failed on its pull request. Holds what each failed lint \
          found. The agent fixes the code and pushes."
+    ),
+    prompt!(
+        "crates/factory/rules/src/daemon/prompts/sent_back_message.md",
+        Reader::Roles(IMPLEMENTATION),
+        "Review triage sends a running agent's pull request back",
+        "Names the rules that sent it back and asks for a fix and a push",
+        None,
+        "Tells the implementing agent on a branch that review triage sent its change back. Names each rule that did, \
+         with the answer that the judge leaned to. The agent fixes the code and pushes."
     ),
     prompt!(
         "crates/factory/rules/src/daemon/prompts/conflict_message.md",
@@ -500,12 +519,12 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("episode", "The number of the current claim. If an issue is reopened and claimed again, it gets a new number."),
     ("failed_job_logs", "The end of the log of each failed CI job. Empty if there are no logs."),
     ("failed_run", "The text of ci_repair_failed_run. Empty if the failed run has no URL."),
-    ("failure", "The text of ci_repair_workflow_failure or ci_repair_lint_failure."),
-    ("findings", "What each failed lint found."),
+    ("failure", "The text of ci_repair_workflow_failure, ci_repair_lint_failure, or ci_repair_sent_back."),
+    ("findings", "What each failed lint found, or each rule of review triage that sent the change back."),
     ("head_ref", "The branch of the pull request."),
     ("head_sha", "The newest commit on the pull request's branch."),
     ("id", "The ID of the question, such as q-3."),
-    ("inspect", "What the agent looks at first: the logs of the failed run, or the code that a lint names."),
+    ("inspect", "What the agent looks at first: the logs of the failed run, or the code that a lint or a rule names."),
     ("issue", "The issue number without #, for use in a command."),
     ("issue_arg", "The issue number without #, for use in a command."),
     ("issue_id", "The issue, such as #12, or OPS-7 in Linear."),
@@ -542,6 +561,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("state_json", "The issue or the change that the judge reads, as JSON."),
     ("target", "The pull request or issue that has the new comments."),
     ("target_url", "The link to the review triage run."),
+    ("task", "What the agent is there for: to repair failed CI, or a change that review triage sent back."),
     ("title", "The title of the issue."),
     ("triage_run", "The text of verdict_triage_run. Empty if the verdict has no link."),
     ("underneath", "The number of the pull request that this one is stacked on."),

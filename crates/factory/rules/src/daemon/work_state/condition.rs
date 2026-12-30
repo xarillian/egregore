@@ -22,11 +22,13 @@ impl From<AnswerFrom> for WaitsOn {
     }
 }
 
-/// The repair whose attempts on a pull request's head ran out.
+/// The repair whose attempts ran out: on a pull request's head, or for `SendBack` on the whole pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repair {
     Ci,
     Conflict,
+    /// Answers a review triage that sends the change back.
+    SendBack,
 }
 
 impl fmt::Display for Repair {
@@ -34,6 +36,7 @@ impl fmt::Display for Repair {
         f.write_str(match self {
             Self::Ci => "CI",
             Self::Conflict => "conflict",
+            Self::SendBack => "review triage",
         })
     }
 }
@@ -41,6 +44,10 @@ impl fmt::Display for Repair {
 /// One thing an issue waits for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Condition {
+    /// Issue triage asked the operator on the board whether to start the issue.
+    StartWithOperator {
+        thread: String,
+    },
     SpecWithOperator,
     Question {
         id: String,
@@ -185,7 +192,8 @@ impl Condition {
     #[must_use]
     pub fn waits_on(&self) -> WaitsOn {
         match self {
-            Self::SpecWithOperator
+            Self::StartWithOperator { .. }
+            | Self::SpecWithOperator
             | Self::FileRequest { .. }
             | Self::HeldByReviewTriage { .. }
             | Self::HeldByLints { .. }
@@ -240,7 +248,8 @@ impl Condition {
                 ends?.into_iter().min()
             }
             Self::AgentWithoutSlot { reason, .. } => reason.until(),
-            Self::SpecWithOperator
+            Self::StartWithOperator { .. }
+            | Self::SpecWithOperator
             | Self::Question { .. }
             | Self::FileRequest { .. }
             | Self::HeldByReviewTriage { .. }
@@ -286,6 +295,7 @@ impl Condition {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Self::StartWithOperator { .. } => "start_with_operator",
             Self::SpecWithOperator => "spec_with_operator",
             Self::Question { .. } => "question",
             Self::FileRequest { .. } => "file_request",
@@ -345,7 +355,8 @@ impl Condition {
             | Self::Merge
             | Self::AgentWithoutSlot { .. }
             | Self::PollingPaused => false,
-            Self::SpecWithOperator
+            Self::StartWithOperator { .. }
+            | Self::SpecWithOperator
             | Self::Question { .. }
             | Self::FileRequest { .. }
             | Self::HeldByReviewTriage { .. }
@@ -388,6 +399,9 @@ impl Condition {
 impl fmt::Display for Condition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::StartWithOperator { thread } => {
+                write!(f, "issue triage asks the operator in {thread} whether to start it")
+            }
             Self::SpecWithOperator => f.write_str("its spec waits for the operator's verdict"),
             Self::Question { id, .. } => write!(f, "question {id}"),
             Self::FileRequest { id, title } => write!(f, "file request {id}: {title}"),
