@@ -15,7 +15,7 @@ const ARCHON_PREFIX: &str = "archon:";
 /// Wrapper Antigravity puts around user input.
 const USER_REQUEST_TAG: &str = "<USER_REQUEST>";
 
-/// Heading that opens the aeon prompt. Antigravity and Pi receive it inside their first message.
+/// Heading that opens the aeon prompt. Older Antigravity and Pi sessions hold it inside their first message.
 const AEON_HEADING: &str = "# Egregore Aeon";
 
 /// Previous heading kept for recognizing older demiurge transcripts.

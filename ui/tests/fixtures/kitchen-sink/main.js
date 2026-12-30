@@ -137,9 +137,9 @@ import {
   watchFolder,
 } from "herdr";
 import {
-  resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages,
-  setPageCount, setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, remind,
-  removeReminder, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, messageArchon, dismissMail,
+  resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, mentionNames, usage, pages, setPageCount,
+  setFloatClearance, Terminal, waitingAnswers, workForOperator, reply, answer, react, removeReaction, remind, removeReminder,
+  reactToWork, removeWorkReaction, undo, sendAgain, recordEngagement, setDaemon, archons, wakeArchon, messageArchon, dismissMail,
   configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts, apiVersion,
 } from "egregore";
 
@@ -454,6 +454,7 @@ export default class KitchenSink extends View {
     void workItem("acme/app#4");
     void graph("acme/app");
     void mergedPullRequests(1);
+    void workForOperator();
     void mentionNames();
     void usage();
     void terminalRows("t1", 0, 5);
@@ -512,6 +513,8 @@ export default class KitchenSink extends View {
       await removeReaction("thr-1", "pin");
       await remind("thr-1", "tomorrow_morning");
       await removeReminder("thr-1");
+      await reactToWork({ id: "issue:acme/app#4", revision: "1" }, "pin");
+      await removeWorkReaction("issue:acme/app#4", "pin");
       await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
       await setDaemon("paused");
       await wakeArchon("triage");

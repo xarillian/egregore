@@ -12,9 +12,10 @@ use crate::{
 use capnp::capability::FromClientHook;
 use egregore_client::{
     AgentCounts, AttachmentPayload, DaemonPollingState, Error, HeldAnswer, HeldState, MergedPullRequest, Result,
-    ThreadDetail, ThreadFilter, ThreadId, divining_capnp as dc, factory_capnp as fc, rpc_archon_activity, rpc_get_spec,
-    rpc_get_thread, rpc_graph_snapshot, rpc_mention_names, rpc_merged_pull_requests, rpc_polling_undo, rpc_ranked_feed,
-    rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers, rpc_work, rpc_work_item, swarm_capnp as sc,
+    ThreadDetail, ThreadFilter, ThreadId, WorkForOperator, divining_capnp as dc, factory_capnp as fc,
+    rpc_archon_activity, rpc_get_spec, rpc_get_thread, rpc_graph_snapshot, rpc_mention_names, rpc_merged_pull_requests,
+    rpc_polling_undo, rpc_ranked_feed, rpc_swarm_snapshot, rpc_usage, rpc_waiting_answers, rpc_work,
+    rpc_work_for_operator, rpc_work_item, swarm_capnp as sc,
 };
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_ipc::rpc::{RpcTask, connect_uds};
@@ -65,13 +66,20 @@ pub(super) fn start() -> std::result::Result<Reader, String> {
         .name("egregore-ui-daemon".into())
         .spawn(move || {
             LocalSet::new().block_on(&runtime, async {
-                let (board_changed, daemon_changed) = (Rc::new(Notify::new()), Rc::new(Notify::new()));
+                let [board_changed, factory_changed, daemon_changed] = [(); 3].map(|()| Rc::new(Notify::new()));
+                let on_board_action = |action: &BoardAction| {
+                    board_changed.notify_one();
+                    if action.reacts_to_work() {
+                        factory_changed.notify_one();
+                    }
+                };
+                let on_daemon_action = |_: &DaemonAction| daemon_changed.notify_one();
                 tokio::select! {
                     () = read_state(wants.clone(), Rc::clone(&daemon_changed)) => {}
                     () = read_board(wants.clone(), Rc::clone(&board_changed)) => {}
-                    () = read_factory(wants) => {}
-                    () = perform_actions(Socket::new("divining"), change_board, for_board, board_changed) => {}
-                    () = perform_actions(Socket::new("swarm"), change_daemon, for_daemon, daemon_changed) => {}
+                    () = read_factory(wants, Rc::clone(&factory_changed)) => {}
+                    () = perform_actions(Socket::new("divining"), change_board, for_board, on_board_action) => {}
+                    () = perform_actions(Socket::new("swarm"), change_daemon, for_daemon, on_daemon_action) => {}
                 }
             });
         })
@@ -182,6 +190,7 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
                     | Key::WorkItem(_)
                     | Key::Graph(_)
                     | Key::Merged(_)
+                    | Key::ForOperator
                     | Key::MentionNames
                     | Key::Usage,
                 ) => {
@@ -213,13 +222,15 @@ async fn read_board(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<No
     }
 }
 
-/// Reads what is wanted of the factory, again after [`READ_EVERY`] or when more is wanted. It has a socket of its own,
-/// so a slow factory does not delay the Inbox, and it connects only once something is wanted.
-async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
+/// Reads what is wanted of the factory. It reads again after [`READ_EVERY`], when the undo time of a reaction to work
+/// ends, when more is wanted, or after an action on the board. It has a socket of its own, so a slow factory does not
+/// delay the Inbox, and it connects only once something is wanted.
+async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>, performed: Rc<Notify>) {
     let mut factory = Socket::<fc::factory_service::Client>::new("factory");
     let mut sent = Sent::default();
     loop {
         let keys = wanted.borrow_and_update().clone();
+        let mut next_round = READ_EVERY;
         let mut silent = None;
         let most_merged = keys.iter().filter_map(Key::merged_count).max().unwrap_or(0);
         let mut newest_merged = None;
@@ -231,6 +242,12 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
                 (Key::WorkItem(id), None) => factory.call(async |client| work_item(&client, id).await).await,
                 (Key::Graph(project), None) => factory.call(async |client| graph(&client, project).await).await,
                 (Key::Merged(count), None) => read_merged(&mut factory, &mut newest_merged, most_merged, *count).await,
+                (Key::ForOperator, None) => {
+                    let work = factory.call(async |client| rpc_work_for_operator(&client).await).await;
+                    next_round =
+                        work.as_ref().map_or(READ_EVERY, |work| until_next_round(reaction_ends(work), now_ms()));
+                    work.map(|work| json::for_operator(&work))
+                }
                 (Key::MentionNames, None) => factory.call(async |client| mention_names(&client).await).await,
                 (Key::Usage, None) => factory.call(async |client| usage(&client).await).await,
             };
@@ -241,7 +258,8 @@ async fn read_factory(mut wanted: watch::Receiver<BTreeSet<Key>>) {
             changed = wanted.changed() => if changed.is_err() {
                 return;
             },
-            () = tokio::time::sleep(READ_EVERY) => {}
+            () = performed.notified() => {}
+            () = tokio::time::sleep(next_round) => {}
         }
     }
 }
@@ -284,6 +302,11 @@ async fn usage(client: &fc::factory_service::Client) -> Result<Value> {
 /// Returns when the undo time of each answer that has one ends, in milliseconds since the epoch.
 fn undo_ends(held: &[HeldAnswer]) -> impl Iterator<Item = u64> {
     held.iter().filter(|held| held.state != HeldState::NotApplied).map(|held| held.undo_until_ms)
+}
+
+/// Returns when the undo time of each reaction to `work` ends, in milliseconds since the epoch.
+fn reaction_ends(work: &[WorkForOperator]) -> impl Iterator<Item = u64> {
+    work.iter().filter_map(|work| work.reactions.undo.map(|undo| undo.undo_until_ms))
 }
 
 /// Returns [`READ_EVERY`], or less when an undo time ends sooner. `undo_ends` are milliseconds since the epoch.

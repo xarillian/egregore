@@ -5,7 +5,9 @@ use super::{FINGERPRINT_LABEL, LedgerSnapshot, LintRequirement, Observed, Projec
 use crate::config::{AutoMergeMode, CiConfig, ForgeKind, ReviewRuns, SpecApproval, TrackerKind, TriageOnFail};
 use crate::daemon::comment_handover::branch_issue;
 use crate::daemon::implementing_agent::innermost_checkout;
+use crate::daemon::{QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
+use crate::labels::Priority;
 use crate::ports::{
     Approval, Checkout, HeadCi, IssueId, Mergeability, OpenPullRequest, PullRequestOrigin, RepoId, StatusSource,
     StatusVerdict,
@@ -45,6 +47,25 @@ pub(crate) fn empty_project(repo: RepoId) -> ProjectWorld {
         mentioned_issues: Observed::Skipped,
         lints: LintRequirement::NotRequired,
         lint_reports: Observed::Fresh(BTreeMap::new()),
+    }
+}
+
+/// Returns an unblocked issue without a priority or a label.
+pub(crate) fn queued_issue(repo: RepoId, issue_id: IssueId, stage: Stage) -> QueuedIssue {
+    QueuedIssue {
+        repo,
+        title: format!("Issue {issue_id}"),
+        issue_id,
+        stage,
+        priority: Priority::Unset,
+        issue_type: None,
+        labels: Vec::new(),
+        created_at: "2026-12-07T00:00:00Z".to_owned(),
+        branch_hint: None,
+        open_blockers: Vec::new(),
+        stage_actor: None,
+        previous_stage: None,
+        label_actors: Vec::new(),
     }
 }
 

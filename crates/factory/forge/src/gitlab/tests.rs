@@ -54,6 +54,7 @@ fn gitlab_approval_commit_id_distinguishes_fresh_stale_and_single_version_approv
         body: "approved this merge request".to_owned(),
         created_at: "2026-12-13T02:05:00Z".to_owned(),
         system: true,
+        updated_at: None,
         author: GitLabUser { username: "Alice".to_owned(), bot: Some(false) },
     }];
     let stale_note = vec![GitLabNote {
@@ -61,6 +62,7 @@ fn gitlab_approval_commit_id_distinguishes_fresh_stale_and_single_version_approv
         body: "approved this merge request".to_owned(),
         created_at: "2026-12-13T01:30:00Z".to_owned(),
         system: true,
+        updated_at: None,
         author: GitLabUser { username: "alice".to_owned(), bot: Some(false) },
     }];
     let non_system_note = vec![GitLabNote {
@@ -68,6 +70,7 @@ fn gitlab_approval_commit_id_distinguishes_fresh_stale_and_single_version_approv
         body: "approved this merge request".to_owned(),
         created_at: "2026-12-13T02:05:00Z".to_owned(),
         system: false,
+        updated_at: None,
         author: GitLabUser { username: "alice".to_owned(), bot: Some(false) },
     }];
 

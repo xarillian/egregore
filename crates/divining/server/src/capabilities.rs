@@ -11,6 +11,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::factory_capnp::{issue_desk, snag_desk, transcript_desk, usage_desk, worktree_desk};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
 use egregore_contracts::operator_name;
+use egregore_contracts::wire::work::work_reaction_from_wire;
 use egregore_contracts::wire::{
     list_len, read_cursor, read_seq, read_texts, read_thread_id, text_str, write_list, write_seq,
 };
@@ -1018,6 +1019,38 @@ impl dc::feed_viewer::Server for FeedViewerServer {
         let p = params.get()?;
         let thread_id = read_thread_id(p.get_thread_id()?)?;
         self.handle.remove_reaction(thread_id, from_capnp_reaction_kind(p.get_kind()?)).await?;
+        Ok(())
+    }
+
+    async fn react_to_work(
+        self: Rc<Self>,
+        params: dc::feed_viewer::ReactToWorkParams,
+        mut results: dc::feed_viewer::ReactToWorkResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let (work, revision) = (text_str(p.get_work()?)?.to_owned(), text_str(p.get_revision()?)?.to_owned());
+        let id = self.held.react_to_work(work, revision, work_reaction_from_wire(p.get_kind()?)).await?;
+        results.get().set_id(id);
+        Ok(())
+    }
+
+    async fn undo_work_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::UndoWorkReactionParams,
+        _results: dc::feed_viewer::UndoWorkReactionResults,
+    ) -> capnp::Result<()> {
+        self.handle.undo_work_reaction(params.get()?.get_id()).await?;
+        Ok(())
+    }
+
+    async fn remove_work_reaction(
+        self: Rc<Self>,
+        params: dc::feed_viewer::RemoveWorkReactionParams,
+        _results: dc::feed_viewer::RemoveWorkReactionResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let work = text_str(p.get_work()?)?.to_owned();
+        self.handle.remove_work_reaction(work, work_reaction_from_wire(p.get_kind()?)).await?;
         Ok(())
     }
 
