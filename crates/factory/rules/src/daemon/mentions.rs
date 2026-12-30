@@ -253,13 +253,13 @@ fn has_notice(world: &WorldView<'_>, mention: &Mention, name: &str) -> bool {
 ///
 /// The project is the thread's own when it has the issue, open or closed. Else it is the first one where a live agent or
 /// an archon does that work or where the work is open, starting with the thread's project. With no such project, it is
-/// the first one. For work that is the same in every project, whoever works on it in any of them comes before these
-/// rules, in the order of [`worker_on_shared`].
+/// the first one. For work that is the same in every project, an agent or an archon in any of them comes before
+/// these rules.
 fn resolve<'a>(world: &WorldView<'a>, mention: &Mention, name: &str) -> Option<(MentionedWork, Reception<'a>)> {
     let of_thread = thread_project(world.snapshot, mention).map(|project| &project.repo);
     let candidates = candidates(world.snapshot, mention, name);
-    if let Some(worked_on) = worker_on_shared(world, &candidates) {
-        return Some(worked_on);
+    if let Some(taken) = taker_of_shared(world, &candidates) {
+        return Some(taken);
     }
     for (project, work) in &candidates {
         if let Some(taken) = taker(world, project, work) {
@@ -310,9 +310,9 @@ fn looked_up_reception<'a>(
     }
 }
 
-/// Returns who works on the candidates that are the same in every project: a live agent in any project, else an archon,
-/// else the notice that a spec agent works on the spec.
-fn worker_on_shared<'a>(
+/// Returns who takes a mention of the candidates that are the same in every project: a live agent in any project, else an
+/// archon.
+fn taker_of_shared<'a>(
     world: &WorldView<'a>,
     candidates: &[(&ProjectWorld, MentionedWork)],
 ) -> Option<(MentionedWork, Reception<'a>)> {
@@ -321,11 +321,7 @@ fn worker_on_shared<'a>(
     let archon = || {
         shared.clone().find_map(|(project, work)| Some((work, Reception::Archon(owning_archon(world, project, work)?))))
     };
-    let spec_agent = || {
-        let (_, work) = shared.clone().find(|(_, work)| has_spec_agent_at_work(world, work))?;
-        Some((work, Reception::Unheard(Unheard::SpecAgentWorks)))
-    };
-    let (work, reception) = agent.or_else(archon).or_else(spec_agent)?;
+    let (work, reception) = agent.or_else(archon)?;
     Some((work.clone(), reception))
 }
 
@@ -334,13 +330,19 @@ fn unheard_while_open(world: &WorldView<'_>, work: &MentionedWork) -> Unheard {
     if has_spec_agent_at_work(world, work) { Unheard::SpecAgentWorks } else { Unheard::Waits }
 }
 
-/// Returns whether a spec agent works on the submitted spec of `work`, or has a denied one to revise.
+/// Returns whether a spec agent works on the submitted spec of `work`, or has a denied one to revise, in any project
+/// where the work is the same.
 fn has_spec_agent_at_work(world: &WorldView<'_>, work: &MentionedWork) -> bool {
     let MentionedWork::Issue(repo, issue) = work else { return false };
+    let mut projects = world.snapshot.projects.iter().map(|project| &project.repo);
+    projects.any(|of| (of == repo || work.is_same_in_every_project()) && is_spec_agent_at_work(world, of, issue))
+}
+
+fn is_spec_agent_at_work(world: &WorldView<'_>, repo: &RepoId, issue: &IssueId) -> bool {
     let Some(spec) = world.awaiting_handover(repo, issue) else { return false };
-    let is_live = |agent: &TerminalInfo| !agent.status_state.is_empty() && !is_errored(agent);
+    let is_running = |agent: &TerminalInfo| !agent.status_state.is_empty() && !is_errored(agent);
     let has_work = |agent: &TerminalInfo| spec.denied_ruling().is_some() || world.is_terminal_busy(agent);
-    world.agents_on(repo, issue, AgentStage::Spec).any(|agent| is_live(agent) && has_work(agent))
+    world.agents_on(repo, issue, AgentStage::Spec).any(|agent| is_running(agent) && has_work(agent))
 }
 
 /// Returns the work `name` names in each project, the thread's project first and the others in config order.
@@ -886,16 +888,23 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_of_a_linear_issue_of_a_shared_team_names_the_spec_agent_in_another_project() {
+    fn the_notice_of_a_linear_issue_of_a_shared_team_names_the_spec_agent_in_another_project_unless_the_issue_is_closed()
+     {
         // Setup
-        let snapshot = listing_ops_7(vec![spec_agent("acme/other", "OPS-7")]);
+        let writer = || vec![spec_agent("acme/other", "OPS-7")];
+        let worlds = [
+            listing_ops_7(writer()),
+            sharing_a_linear_team(Some(MentionedIssue::Open), writer()),
+            sharing_a_linear_team(Some(MentionedIssue::Closed), writer()),
+        ];
         let ledger = with_spec(unheard(&["issue-OPS-7"]), "acme/other", ops_7(), SpecReview::WithAeon);
 
         // Execute
-        let notices = notice_texts(&snapshot, &ledger);
+        let notices = worlds.map(|snapshot| notice_texts(&snapshot, &ledger));
 
         // Assert
-        assert_eq!(notices, ["A spec agent is working on the spec of OPS-7. The implementing agent gets this reply."]);
+        let named = "A spec agent is working on the spec of OPS-7. The implementing agent gets this reply.";
+        assert_eq!(notices, [[named], [named], ["OPS-7 is closed. No agent received this."]]);
     }
 
     proptest! {
