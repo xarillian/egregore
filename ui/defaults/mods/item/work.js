@@ -1,5 +1,5 @@
 // What the page of one issue shows of its work. Every function here is pure.
-import { listedThreads, subjectOf } from "./items.js";
+import { listedThreads, namesPullRequest, subjectOf } from "./items.js";
 
 // `share` is how wide a step is beside the others.
 export const STEPS = [
@@ -29,7 +29,7 @@ const SHORT = {
   held_by_review_triage: "Held by review triage",
   held_by_lints: "Held by the lints",
 };
-const ASKING = ["question", "file_request", "spec_with_operator"];
+const ASKING = ["question", "file_request", "spec_with_operator", "start_with_operator"];
 
 export const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -45,13 +45,10 @@ function isAboutOther(item, thread) {
   return Boolean(named) && (named.project !== item.project || ![item.issue, `#${item.pull_request?.number}`].includes(named.issue));
 }
 
-// A thread by the factory without a spec names a pull request, in the form in which others name an issue.
 function isAbout(item, thread, info) {
   const subject = subjectOf(thread, info);
   if (subject?.project !== item.project) return false;
-  const isSpec = info?.attachments.some(({ kind }) => kind === "spec_draft");
-  const key = thread.author_role === "factory" && !isSpec ? `#${item.pull_request?.number}` : item.issue;
-  return subject.issue === key;
+  return subject.issue === (namesPullRequest(thread, info) ? `#${item.pull_request?.number}` : item.issue);
 }
 
 // The listed threads that wait for the operator and concern the issue, in the order of the Inbox: those whose subject

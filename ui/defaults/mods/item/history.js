@@ -30,6 +30,7 @@ function sentenceOfPullRequest(change) {
     case "head":
       return agent("Pushed a commit");
     case "review triage":
+      if (value === "sent back") return egregore(because("Review triage sent it back to the agent", reason));
       return egregore(value === "passed" ? "Passed review triage" : because("Review triage held it for you", reason));
     case "lints":
       return egregore(because("The lints held it for you", reason));
@@ -50,9 +51,15 @@ function sentenceOfReview(change, reviewer) {
   }
 }
 
+function sentenceOfIssueTriage(value, reason) {
+  if (value === "ready") return "Passed issue triage";
+  // The value goes on with the id of the thread.
+  return because(value.startsWith("asked the operator") ? "Asked you whether to start it" : `Issue triage: ${value}`, reason);
+}
+
 function sentenceOfIssue(change, reviewer) {
   const { field, new: value, reason } = change;
-  if (field === "issue triage") return egregore(value === "ready" ? "Passed issue triage" : because(`Issue triage: ${value}`, reason));
+  if (field === "issue triage") return egregore(sentenceOfIssueTriage(value, reason));
   if (field === "spec" && value === "submitted") return agent("Submitted the spec");
   if (field === "spec" && value === "sent back") return agent(because("Sent the issue back", reason));
   if (field === "spec review") return sentenceOfReview(change, reviewer);
