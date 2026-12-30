@@ -2627,6 +2627,33 @@ mod tests {
     }
 
     #[test]
+    fn the_config_places_are_held_until_the_last_copy_that_reads_them_goes() {
+        std::thread::spawn(|| {
+            // Setup
+            let copies = [PLACES, PLACES, "panes"].map(|key| {
+                let reads = Rc::new(RefCell::new(LiveReads::default()));
+                reads.borrow_mut().record(key, &HashMap::new());
+                reads
+            });
+            LIVE_READS.with_borrow_mut(|live| {
+                live.extend((1..).zip(copies.iter().map(Rc::downgrade)));
+            });
+            crate::configs::tests::hold_a_place();
+
+            // Execute
+            let held = [1, 2].map(|copy| {
+                forget_reads(copy);
+                crate::configs::tests::holds_places()
+            });
+
+            // Assert
+            assert_eq!(held, [true, false]);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn a_copied_layout_takes_its_clicks_along_or_starts_without_any() {
         // Setup
         let home = crate::test_tmp().join(format!("egregore-ui-layout-state-{}", std::process::id()));
