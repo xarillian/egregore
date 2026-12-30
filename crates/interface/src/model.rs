@@ -7,8 +7,8 @@ use egregore_contracts::graph::GraphSnapshot;
 use egregore_contracts::{AgentCounts, DaemonPollingState, operator_name};
 
 use crate::board::{
-    BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardReaction, BoardThreadDetail,
-    BoardVerdict, EngagementBuffer, EngagementEventKind, Panel, ResolvedVerdict,
+    BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardReaction, BoardRemindWhen,
+    BoardThreadDetail, BoardVerdict, EngagementBuffer, EngagementEventKind, Panel, ResolvedVerdict,
 };
 use crate::draft::{Caret, Draft};
 use crate::graph::{GraphDir, move_focus, scroll_to};
@@ -184,6 +184,11 @@ pub enum Command {
         thread_id: String,
         reaction: BoardReaction,
     },
+    /// Keeps a thread out of the feed until `when` via `FeedViewer::hold`.
+    RemindThread {
+        thread_id: String,
+        when: BoardRemindWhen,
+    },
     /// Records engagement events via `FeedViewer::record_engagement`.
     RecordEngagement(Vec<BoardEngagement>),
     Quit,
@@ -204,7 +209,9 @@ pub(crate) enum Action {
     Revise,
     DismissThread,
     UpvoteThread,
-    SnoozeThread,
+    /// Asks when the open or selected thread should come back.
+    AskRemindWhen,
+    Remind(BoardRemindWhen),
     ShowConfig,
     HideConfig,
     Scroll(Scroll),
@@ -232,6 +239,11 @@ pub(crate) enum Prompt {
     Writing(Draft),
     /// The operator writes why they deny the open thread's spec.
     Denying(Draft),
+    /// The operator picks when this thread comes back.
+    Reminding {
+        thread_id: String,
+        board_id: String,
+    },
     ConfirmQuit,
 }
 
@@ -240,7 +252,7 @@ impl Prompt {
     pub(crate) const fn draft(&self) -> Option<&Draft> {
         match self {
             Self::Writing(draft) | Self::Denying(draft) => Some(draft),
-            Self::None | Self::ConfirmQuit => None,
+            Self::None | Self::Reminding { .. } | Self::ConfirmQuit => None,
         }
     }
 }
@@ -561,7 +573,13 @@ impl Model {
                 self.react_active_thread(BoardReaction::Dismiss, EngagementEventKind::ThreadDismissed)
             }
             Action::UpvoteThread => self.react_active_thread(BoardReaction::Upvote, EngagementEventKind::ReactionSet),
-            Action::SnoozeThread => self.react_active_thread(BoardReaction::Snooze, EngagementEventKind::ThreadSnoozed),
+            Action::AskRemindWhen => {
+                if let Some((thread_id, board_id)) = self.active_thread() {
+                    self.prompt = Prompt::Reminding { thread_id, board_id };
+                }
+                None
+            }
+            Action::Remind(when) => self.remind(when),
         }
     }
 
@@ -730,7 +748,7 @@ impl Model {
         match std::mem::replace(&mut self.prompt, Prompt::None) {
             Prompt::Writing(draft) => self.submit_reply(draft.text()),
             Prompt::Denying(draft) => self.deny_spec(draft.text()),
-            Prompt::None | Prompt::ConfirmQuit => None,
+            Prompt::None | Prompt::Reminding { .. } | Prompt::ConfirmQuit => None,
         }
     }
 
@@ -801,22 +819,44 @@ impl Model {
     }
 
     fn react_active_thread(&mut self, reaction: BoardReaction, event_kind: EngagementEventKind) -> Option<Command> {
-        let (thread_id, board_id) = match &self.open_thread {
-            Some(detail) => (detail.id.clone(), detail.board_id.clone()),
-            None => {
-                let item = self.selected_item()?;
-                (item.id.clone(), item.board_id.clone())
-            }
-        };
+        let (thread_id, board_id) = self.active_thread()?;
         self.immediate_engagement.push(BoardEngagement::on_thread(event_kind, &thread_id, &board_id, self.now));
         if reaction == BoardReaction::Dismiss {
-            self.feed.retain(|item| item.id != thread_id);
-            if self.open_thread.as_ref().is_some_and(|d| d.id == thread_id) {
-                self.open_thread = None;
-            }
-            self.selected = self.selected.min(self.feed.len().saturating_sub(1));
+            self.leave_feed(&thread_id);
         }
         Some(Command::ReactThread { thread_id, reaction })
+    }
+
+    /// Sets a reminder on the thread the prompt asks about, and takes it out of the feed.
+    fn remind(&mut self, when: BoardRemindWhen) -> Option<Command> {
+        let Prompt::Reminding { thread_id, board_id } = std::mem::replace(&mut self.prompt, Prompt::None) else {
+            return None;
+        };
+        self.immediate_engagement.push(BoardEngagement::on_thread(
+            EngagementEventKind::ReminderSet,
+            &thread_id,
+            &board_id,
+            self.now,
+        ));
+        self.leave_feed(&thread_id);
+        Some(Command::RemindThread { thread_id, when })
+    }
+
+    /// Returns the ID and the board of the open thread, or else of the selected one.
+    fn active_thread(&self) -> Option<(String, String)> {
+        if let Some(detail) = &self.open_thread {
+            return Some((detail.id.clone(), detail.board_id.clone()));
+        }
+        self.selected_item().map(|item| (item.id.clone(), item.board_id.clone()))
+    }
+
+    /// Takes a thread out of the feed, and closes it if it is open.
+    fn leave_feed(&mut self, thread_id: &str) {
+        self.feed.retain(|item| item.id != thread_id);
+        if self.open_thread.as_ref().is_some_and(|open| open.id == thread_id) {
+            self.open_thread = None;
+        }
+        self.selected = self.selected.min(self.feed.len().saturating_sub(1));
     }
 
     fn mark_open_attachment_resolved(&mut self, attachment_id: &str, verdict: BoardVerdict, choice: Option<String>) {
@@ -842,8 +882,8 @@ mod tests {
 
     use super::{Action, Command, DONE_FOR, Model, Notice, Phase, Prompt, Screen, Scroll, Snapshot, Update};
     use crate::board::{
-        BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardReaction, BoardStatus, BoardThreadDetail,
-        BoardUrgency, BoardVerdict, EngagementEventKind, Panel,
+        BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardReaction, BoardRemindWhen, BoardStatus,
+        BoardThreadDetail, BoardUrgency, BoardVerdict, EngagementEventKind, Panel,
     };
     use crate::draft::Draft;
     use crate::log::LogLine;
@@ -879,6 +919,60 @@ mod tests {
             messages: Vec::new(),
             attachments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_reminder_takes_the_thread_it_was_asked_for_out_of_the_feed_even_after_the_feed_moved() {
+        // Setup
+        let mut model = Model::new();
+        let [first, second] = ["thr-1", "thr-2"].map(|id| sample_feed_item(id, BoardStatus::Open));
+        model.update(snapshot(vec![first.clone(), second.clone()]));
+
+        // Execute
+        let asked = model.apply(Action::AskRemindWhen);
+        model.update(snapshot(vec![second, first]));
+        let command = model.apply(Action::Remind(BoardRemindWhen::TomorrowMorning));
+
+        // Assert
+        assert_eq!(asked, None);
+        let when = BoardRemindWhen::TomorrowMorning;
+        assert_eq!(command, Some(Command::RemindThread { thread_id: "thr-1".to_owned(), when }));
+        assert_eq!(model.feed.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["thr-2"]);
+        assert_eq!(model.prompt, Prompt::None);
+        let events = model.take_immediate_engagement();
+        let recorded: Vec<_> = events.iter().map(|event| (event.kind, event.thread_id.as_deref())).collect();
+        assert_eq!(recorded, [(EngagementEventKind::ReminderSet, Some("thr-1"))]);
+    }
+
+    #[test]
+    fn a_reminder_on_the_open_thread_closes_it_and_a_cancelled_one_changes_nothing() {
+        // Setup
+        let mut model = Model::new();
+        model.update(snapshot(vec![sample_feed_item("thr-1", BoardStatus::Open)]));
+        model.update(Update::ThreadLoaded(thread("thr-1", 100)));
+
+        // Execute
+        model.apply(Action::AskRemindWhen);
+        model.apply(Action::Cancel);
+        let cancelled = (model.prompt.clone(), model.feed.len(), model.open_thread.is_some());
+        model.apply(Action::AskRemindWhen);
+        model.apply(Action::Remind(BoardRemindWhen::InAnHour));
+
+        // Assert
+        assert_eq!(cancelled, (Prompt::None, 1, true));
+        assert_eq!((model.feed.len(), model.open_thread.is_some()), (0, false));
+    }
+
+    #[test]
+    fn a_board_without_threads_asks_for_no_reminder_time() {
+        // Setup
+        let mut model = Model::new();
+
+        // Execute
+        let command = model.apply(Action::AskRemindWhen);
+
+        // Assert
+        assert_eq!((command, model.prompt), (None, Prompt::None));
     }
 
     #[test]

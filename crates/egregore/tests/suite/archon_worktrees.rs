@@ -110,12 +110,17 @@ impl Machine {
         let path = String::from_utf8(made.stdout)?.lines().next().ok_or("no path")?.to_owned();
         git(Path::new(&path), &["commit", "--quiet", "--allow-empty", "-m", "fix(app): load the manifest once"])?;
         git(Path::new(&path), &["push", "--quiet", "origin", branch])?;
-        let body = self.root.join("body.md").display().to_string();
+        self.open_pull_request(&project, branch, Path::new(&path))
+    }
+
+    /// Opens a pull request of `project` from `branch`, in the worktree at `path`.
+    fn open_pull_request(&self, project: &str, branch: &str, path: &Path) -> TestResult<Output> {
+        let (path, body) = (path.display().to_string(), self.root.join("body.md").display().to_string());
         let title = "fix(app): load the manifest once";
         self.herald(&[
             "pr",
             "open",
-            &project,
+            project,
             "--title",
             title,
             "--body-file",
@@ -227,6 +232,26 @@ fn a_refused_worktree_leaves_no_folder_branch_or_row() -> TestResult {
 }
 
 #[test]
+fn a_pull_request_from_a_second_branch_in_the_same_worktree_is_refused() -> TestResult {
+    // Setup
+    let machine = Machine::start("archon-second")?;
+    let first = machine.propose("app", "fix/loader")?;
+    let worktree = machine.rows()?.remove(0).path;
+    git(&worktree, &["switch", "--quiet", "--create", "fix/parser"])?;
+    git(&worktree, &["push", "--quiet", "origin", "fix/parser"])?;
+
+    // Execute
+    let second = machine.open_pull_request("acme/app", "fix/parser", &worktree)?;
+
+    // Assert
+    assert!(first.status.success(), "{}", text(&first));
+    let said = text(&second);
+    assert!(!second.status.success() && said.contains("has no worktree of acme/app on `fix/parser`"), "{said}");
+    assert_eq!(machine.merge_requests().len(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_fourth_pull_request_waits_for_one_of_the_three_to_merge_and_a_used_branch_is_refused() -> TestResult {
     // Setup
     let machine = Machine::start("archon-limit")?;
@@ -239,21 +264,7 @@ fn a_fourth_pull_request_waits_for_one_of_the_three_to_merge_and_a_used_branch_i
     let at_limit = machine.propose("site", "four")?;
     machine.merge(0);
     let four = machine.rows()?.into_iter().find(|row| row.branch == "four").ok_or("no row")?;
-    let (path, body) = (four.path.display().to_string(), machine.root.join("body.md").display().to_string());
-    let title = "fix(app): load the manifest once";
-    let after_merge = machine.herald(&[
-        "pr",
-        "open",
-        "acme/site",
-        "--title",
-        title,
-        "--body-file",
-        &body,
-        "--head",
-        "four",
-        "--repo-path",
-        &path,
-    ])?;
+    let after_merge = machine.open_pull_request("acme/site", "four", &four.path)?;
     git(&machine.root.join("app"), &["worktree", "remove", "--force", &machine.rows()?[0].path.display().to_string()])?;
     git(&machine.root.join("app"), &["branch", "-D", "one"])?;
     git(&machine.root.join("app"), &["push", "--quiet", "origin", "--delete", "one"])?;

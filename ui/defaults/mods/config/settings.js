@@ -229,12 +229,6 @@ const DAEMON = v => [
     help: actsAsApp(v) ? "The issues, pull requests, and comments of the daemon and its agents appear under the name of the GitHub App. In Linear, they appear under the name of the Linear app." : "The daemon and its agents use your GitHub and Linear accounts. Their issues, pull requests, and comments appear under your name.",
   }),
   s("Time to undo", "undo_secs", "num", 8, { unit: "s", least: 5, most: 10, help: "The daemon waits this long before it applies an answer that you give in the window, so that you can take it back." }),
-  s("Morning digest", "digest.enabled", "flag", true, { help: "egregore sends you an email each morning about its work." }),
-  ...(v.value(null, ["digest", "enabled"]) === false ? [] : [
-    s("Digest is sent at", "digest.hour", "hour"),
-    s("Digest is sent to", "digest.to", "text"),
-    s("Digest is sent from", "digest.from", "text"),
-  ]),
   s("Terminal opens on", "interface.show", "pick", "daemon", { of: [["daemon", "The daemon"], ["aeon", "The aeon"]], help: "What you see first when you run `egregore` in a terminal." }),
   s("Terminal colors", "interface.interface_mode", "pick", "auto", { of: [["day", "Day"], ["night", "Night"], ["auto", "Like the terminal"]] }),
 ];

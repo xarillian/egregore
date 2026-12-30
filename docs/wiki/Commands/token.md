@@ -52,7 +52,7 @@ Without **Checks**, `egregore status` and the daemon report `Resource not access
 
 A changed permission takes effect only after the installation's owner approves it. After the approval, egregore can keep using a cached token without the permission for up to an hour.
 
-The `app-permissions` check of `egregore diagnose` compares this table with what GitHub granted the installation. See [[sync, diagnose, brief, tally]].
+The `app-permissions` check of `egregore diagnose` compares this table with what GitHub granted the installation. See [[sync, diagnose, tally]].
 
 ## The token of an agent
 
@@ -80,4 +80,4 @@ The operator signs off pull requests only in the GitHub web UI or the mobile app
 - [[Forge and tracker contract]]
 - [[Agent terminals and Herdr]]
 - [[Secret guard]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]

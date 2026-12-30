@@ -2123,6 +2123,7 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "egregore-contracts",
+ "jiff",
  "serde",
  "serde_json",
 ]
@@ -2194,6 +2195,7 @@ dependencies = [
  "gpui-pre-windows",
  "herdr-shell",
  "image",
+ "jiff",
  "libc",
  "notify",
  "objc2 0.6.4",

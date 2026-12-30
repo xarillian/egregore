@@ -3,10 +3,10 @@ import { listedThreads, namesPullRequest, subjectOf } from "../defaults/mods/inb
 import { load } from "./test-support";
 
 const {
-  actorOf, agentOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS,
-  viewShown, viewsOf,
+  actorOf, agentOf, approverOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf,
+  specAndQuestions, STEPS, viewShown, viewsOf,
 } = await load("item", "work.js",
-  "({ actorOf, agentOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf })",
+  "({ actorOf, agentOf, approverOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf })",
   { listedThreads, namesPullRequest, subjectOf });
 const { historyOf, sentenceOf } = await load("item", "history.js", "({ historyOf, sentenceOf })", { actorOf, nameIn, placeOf, STEPS });
 
@@ -92,6 +92,7 @@ test("a thread is about its issue, about a question of its agents, or, by the fa
     thread("start", { author_role: "factory", parent_ref: "acme/app#4" }),
     thread("start-7", { author_role: "factory", parent_ref: "acme/app#7" }),
     thread("dismissed", { dismissed_at: 9 }),
+    thread("reminded", { reminder: { due_at: null } }),
     thread("held"),
   ];
   const questions = [{ thread: "asked", answer: null }, { thread: "answered", answer: { by: "aeon" } }];
@@ -134,7 +135,19 @@ test("the head names what waits for the operator, else the first condition", () 
   expect(conditionText({ name: "question", reason: "question q-1", waits_on: "operator" })).toBe("Waiting for you");
   expect(conditionText({ name: "question", reason: "question q-1", waits_on: "aeon" })).toBe("Waiting for the aeon");
   expect(conditionText({ name: "start_with_operator", reason: "asked in thr-7", waits_on: "operator" })).toBe("Waiting for you");
+  // The page cannot show the thread of a file request, so its condition names it.
+  expect(conditionText({ name: "file_request", reason: "file request thr-9: Pin an action", waits_on: "operator" })).toBe("File request thr-9: Pin an action");
   expect(conditionText({ name: "open_blockers", reason: "blocked by #3", waits_on: "egregore" })).toBe("Blocked by #3");
+});
+
+test("only an approval names an approver, whatever step the issue is at", () => {
+  const approver = (step: string, ruling: object | null) => approverOf(item({ step, spec: { revision: 1, ruling } }));
+
+  expect(approver("implementation", { verdict: "approved", by: "aeon" })).toBe("aeon");
+  expect(approver("implementation", { verdict: "approved", by: "someone" })).toBe("operator");
+  expect(approver("pull_request", { verdict: "denied", by: "aeon" })).toBe(null);
+  expect(approver("pull_request", null)).toBe(null);
+  expect(approverOf(item({ step: "merged" }))).toBe(null);
 });
 
 test("each change reads as a sentence and names who did it", () => {
