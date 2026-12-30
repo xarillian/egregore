@@ -93,7 +93,7 @@ The sandbox starts with `--new-session` and `--clearenv`, and passes on an expli
 Later mounts cover earlier ones. The order is:
 
 1. The system directories read-only, and an empty `/tmp` and `$XDG_RUNTIME_DIR`.
-2. `archons/<name>/home` as the home directory, writable.
+2. `archons/<name>/home` as the home directory, writable. The sandbox creates `.gemini/antigravity-cli` and `.gemini/config/projects` in it, because an environment for Antigravity links to them and `agy` does not start when a link leads nowhere.
 3. `$XDG_STATE_HOME/egregore/{environments,pi,bin}` read-only. `bin` holds the `gh` and `glab` that ask the daemon for a token.
 4. `archons/<name>/workspace`, where the archon starts, and `archons/<name>/sessions`, both writable. Their parent stays unmounted, so the archon cannot put a link in the place of its home. An archon does not start while one of its folders is a symbolic link. The folders of other archons stay hidden.
 5. Harness sign-in and tools from the operator's home read-only, and the directory of `memory.db` writable.
