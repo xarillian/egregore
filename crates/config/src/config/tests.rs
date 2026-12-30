@@ -7,7 +7,7 @@ use super::{
     AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_LINEAR_CLAIMED_STATE, DEFAULT_LINEAR_CLOSED_STATE,
     DEFAULT_LINEAR_NOT_READY_STATE, DEFAULT_LINEAR_READY_STATE, DEFAULT_LINEAR_TRIAGE_STATE, DEFAULT_SIZE_EXCLUDE,
     DEFAULT_SPEC_DIR, ForgeKind, IssueResult, LintFallback, LintResult, LintRun, LintThresholds, ManifestDefaults,
-    MergeMethod, ProjectConfig, ReviewResult, ReviewRuns, SnagTarget, SpecConfig, Threshold, TrackerKind,
+    MergeMethod, ProjectConfig, ReviewResult, ReviewRuns, SnagTarget, SpecApproval, SpecConfig, Threshold, TrackerKind,
 };
 use crate::error::Error;
 use crate::labels::Priority;
@@ -497,6 +497,23 @@ fn the_spec_stage_stays_off_unless_the_manifest_enables_it() {
     assert_eq!(default_spec.dir, PathBuf::from(DEFAULT_SPEC_DIR));
     assert_eq!(enabled_spec, SpecConfig { enabled: true, ..SpecConfig::default() });
     assert!(model_err.is_err(), "[spec] carries no model settings");
+}
+
+#[test]
+fn spec_approval_defaults_to_the_aeon_and_takes_each_accepted_value() {
+    // Setup
+    let approval = |toml: &str| ProjectConfig::parse(toml).map(|config| config.spec.approval);
+
+    // Execute
+    let defaults = ["", "[spec]\nenabled = true"].map(|toml| approval(toml).expect("default"));
+    let written = ["aeon", "operator", "both"]
+        .map(|value| approval(&format!("[spec]\napproval = \"{value}\"")).expect("accepted"));
+    let refused = approval("[spec]\napproval = \"maintainer\"").expect_err("unknown value").to_string();
+
+    // Assert
+    assert_eq!(defaults, [SpecApproval::Aeon; 2]);
+    assert_eq!(written, [SpecApproval::Aeon, SpecApproval::Operator, SpecApproval::Both]);
+    assert!(["`aeon`", "`operator`", "`both`"].iter().all(|name| refused.contains(name)), "{refused}");
 }
 
 #[test]

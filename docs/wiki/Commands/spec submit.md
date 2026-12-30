@@ -26,7 +26,7 @@ The [[Servitor sandbox]] hides `egregore.db`, so with `EGREGORE_BOARD_SOCKET` se
 
 The aeon's session has the variable set too, but the daemon launched the aeon for no issue, so its socket refuses the command. Run it there without the variable: `env -u EGREGORE_BOARD_SOCKET egregore spec submit ...`. The other `egregore spec` commands still open the database directly, and `egregore spec review` reads the variable only to record the verdict as the aeon's.
 
-`egregore spec review` approves the stored revision (`--approve`), saves a new revision and approves it (`--revise <file>`), or sends the spec back to its agent (`--deny <reason>`). It refuses a revision that already has a verdict, that a newer revision replaced, or that waits for the operator on the board. `egregore spec show` prints the latest stored spec body for an issue (or for a specific `--episode`). `egregore spec pending` lists the specs that wait for a verdict, their reviewers, and how long each has waited.
+`egregore spec review` approves the stored revision (`--approve`), saves a new revision and approves it (`--revise <file>`), or sends the spec back to its agent (`--deny <reason>`). It refuses a revision that already has a verdict, that a newer revision replaced, or that waits for the operator on the board. With `[spec] approval = "both"`, `--approve` and `--revise` put the revision on the board for the operator's approval instead of settling it, and the command says so. With `"operator"`, the command refuses every review. `egregore spec show` prints the latest stored spec body for an issue (or for a specific `--episode`). `egregore spec pending` lists the specs that wait for a verdict, their reviewers, and how long each has waited.
 
 ## See also
 

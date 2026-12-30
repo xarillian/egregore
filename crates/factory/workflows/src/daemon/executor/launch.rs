@@ -209,8 +209,13 @@ impl Executor<'_> {
     pub(super) fn send_spec_to_operator(&self, repo: &RepoId, issue_id: &IssueId) -> Outcome<Applied> {
         let latest = self.deps.specs.latest_spec(repo, issue_id, None);
         if let Some(spec) = attempt("read stored spec", latest)? {
-            let why = "No aeon is configured to review it.";
-            attempt("post spec", self.deps.specs.send_spec_to_operator(&spec, why, self.now_epoch_secs))?;
+            let why = if self.config.aeon.is_none() {
+                "No aeon is configured to review it."
+            } else {
+                "`[spec] approval` is `operator`, so only you approve it."
+            };
+            let sent = self.deps.specs.send_spec_to_operator(&spec, "factory", why, self.now_epoch_secs);
+            attempt("post spec", sent)?;
             self.log(&DaemonEvent::SpecSentToOperator { repo, issue_id })?;
         }
         Ok(Applied::Done)

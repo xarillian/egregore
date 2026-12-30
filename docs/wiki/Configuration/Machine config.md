@@ -166,6 +166,7 @@ Review triage applies the defaults only when the daemon runs it. In CI and by ha
 | `defaults.snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
 | `defaults.snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
 | `defaults.spec` | table |  | The spec stage that runs before an implementing agent starts. |
+| `defaults.spec.approval` | string | `"aeon"` | Who approves each spec before an implementing agent starts. Without an `[aeon]` table in the machine config, the operator approves every spec. Allowed: `aeon`, `operator`, `both`. |
 | `defaults.spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
 | `defaults.spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
 | `defaults.triage` | table |  | The triage workflow and what a failed issue verdict does. |
