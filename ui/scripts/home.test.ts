@@ -4,11 +4,11 @@ import { load } from "./test-support";
 
 const { placeOf, STEPS } = await load("item", "work.js", "({ placeOf, STEPS })", { listedThreads, subjectOf });
 const {
-  emptyText, firstParagraph, inQueue, inScope, keyWriter, knownScope, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom,
+  emptyText, firstParagraph, inQueue, keyWriter, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom,
 } = await load("home", "queue.js",
-  "({ emptyText, firstParagraph, inQueue, inScope, keyWriter, knownScope, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom })", { placeOf });
+  "({ emptyText, firstParagraph, inQueue, keyWriter, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom })", { placeOf });
 const { pathOf, placed, queueGraph, titleLines } =
-  await load("home", "blockers.js", "({ pathOf, placed, queueGraph, titleLines })", { inQueue, inScope });
+  await load("home", "blockers.js", "({ pathOf, placed, queueGraph, titleLines })", { inQueue });
 
 const APP = "acme/app", WEB = "acme/web";
 const page = (project: string, number: number) => `https://example.com/${project}/${number}`;
@@ -18,7 +18,7 @@ const issue = (number: number, more = {}) => ({
 });
 const operator = [{ name: "question", reason: "question q-1", waits_on: "operator" }];
 const agent = [{ name: "implementing", reason: "implementing", waits_on: "agent" }];
-const view = (more = {}) => ({ tab: "all", sort: "priority", scope: null, find: "", ...more });
+const view = (more = {}) => ({ tab: "all", sort: "priority", find: "", ...more });
 const numbers = (issues: any[], more = {}) => listedIssues(issues, view(more)).map(({ issue }: any) => Number(issue.slice(1)));
 
 const QUEUE = [
@@ -73,30 +73,26 @@ test("an empty list says what is empty", () => {
   expect(emptyText({ tab: "merged", find: " " })).toBe("Nothing here.");
 });
 
-test("the project menu names each project once, and two of the same name by their owners too", () => {
-  const names = projectNames([APP, "labs/app"], [issue(1), issue(2, { project: WEB })]);
+test("each project has its short name, and two of the same name have their owners too", () => {
+  const names = projectNames([issue(1), issue(3), issue(4, { project: "labs/app" }), issue(2, { project: WEB })]);
 
   expect([...names]).toEqual([[APP, APP], ["labs/app", "labs/app"], [WEB, "web"]]);
-  expect([knownScope(WEB, names), knownScope("gone/one", names), knownScope(null, names)]).toEqual([WEB, null, null]);
 });
 
 test("a key names its project only where the queue shows several", () => {
   const web = issue(2, { project: WEB });
   const linear = { project: WEB, issue: "OPS-7" };
-  const names = projectNames([APP, WEB], []);
-  const keys = (issues: any[], scope: string | null) => [issue(1), web, linear].map(keyWriter(issues, scope, names));
 
-  expect(keys([issue(1), web], null)).toEqual(["app#1", "web#2", "web OPS-7"]);
-  expect(keys([issue(1), web], WEB)).toEqual(["app#1", "#2", "OPS-7"]);
-  expect(keyWriter([issue(1)], null, names)(issue(1))).toBe("#1");
+  expect([issue(1), web, linear].map(keyWriter(projectNames([issue(1), web])))).toEqual(["app#1", "web#2", "web OPS-7"]);
+  expect([web, linear].map(keyWriter(projectNames([web])))).toEqual(["#2", "OPS-7"]);
 });
 
 test("a remembered view that is missing, broken, or from another version starts over where it is unknown", () => {
   const start = viewFrom(null);
 
-  expect(start).toEqual({ tab: "all", sort: "active", scope: null, find: "", labels: false, number: true });
+  expect(start).toEqual({ tab: "all", sort: "active", find: "", labels: false, number: true });
   expect(viewFrom("{")).toEqual(start);
-  expect(viewFrom('{"tab":"gone","sort":"oldest","scope":3,"labels":true}')).toEqual({ ...start, sort: "oldest", labels: true });
+  expect(viewFrom('{"tab":"gone","sort":"oldest","labels":true}')).toEqual({ ...start, sort: "oldest", labels: true });
 });
 
 const edge = (from: string, to: string) => ({ from, to });
@@ -146,7 +142,7 @@ test("the graph has the blockers of the queue and their own blockers, with the s
     [edge("#2", "#1"), edge("#3", "#2"), edge("#4", "#3"), edge("#9", "#1")]);
 
   // Execute
-  const drawn = queueGraph(issues, [graph], null);
+  const drawn = queueGraph(issues, [graph]);
 
   // Assert
   expect(states(drawn)).toEqual({ "#1": "queued", "#2": "other", "#3": "finished", "#9": "finished" });
@@ -161,18 +157,18 @@ test("a blocker of another project is in the queue when work lists it, and is on
 
   // Execute and assert
   for (const url of [page(WEB, 5), null]) {
-    const both = queueGraph([issue(1), web], [app(url), own], null);
+    const both = queueGraph([issue(1), web], [app(url), own]);
     expect(states(both)).toEqual({ "#1": "queued", "#5": "queued", "#6": "other" });
-    const scoped = queueGraph([issue(1), web], [app(url)], APP);
-    expect(scoped.boxes.find(({ key }: any) => key === "#5").issue).toBe(web);
-    expect(scoped.loose).toEqual([]);
+    const unread = queueGraph([issue(1), web], [app(url)]);
+    expect(unread.boxes.find(({ key }: any) => key === "#5").issue).toBe(web);
+    expect(unread.loose).toEqual([]);
   }
-  expect(states(queueGraph([issue(1)], [app(page(WEB, 5))], APP))).toEqual({ "#1": "queued", [`${WEB}#5`]: "other" });
+  expect(states(queueGraph([issue(1)], [app(page(WEB, 5))]))).toEqual({ "#1": "queued", [`${WEB}#5`]: "other" });
 });
 
 test("an issue that its graph does not have, or that has no graph yet, has no dependencies", () => {
-  expect(queueGraph([issue(1)], [graphOf(APP, [], [])], null)).toEqual({ boxes: [], edges: [], loose: [issue(1)] });
-  expect(queueGraph([issue(1)], [], null).loose).toEqual([issue(1)]);
+  expect(queueGraph([issue(1)], [graphOf(APP, [], [])])).toEqual({ boxes: [], edges: [], loose: [issue(1)] });
+  expect(queueGraph([issue(1)], []).loose).toEqual([issue(1)]);
 });
 
 test("the path of an issue has all that it waits on and all that waits on it, and ends in a cycle", () => {

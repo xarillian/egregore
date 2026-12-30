@@ -1,5 +1,5 @@
 // The graph of what blocks the queue, and where each issue stands in it. Every function here is pure.
-import { inQueue, inScope } from "./queue.js";
+import { inQueue } from "./queue.js";
 
 // The form in which a graph names an issue of another project.
 const fullKey = (project, issue) => (issue.startsWith("#") ? `${project}${issue}` : `${project}/${issue}`);
@@ -100,11 +100,11 @@ export function placed(edges) {
   return { places, edges: drawnEdges(edges, reaches) };
 }
 
-// Returns the boxes and edges of what blocks the issues of `work()` in `scope`, and `loose`, the issues without either.
-export function queueGraph(issues, graphs, scope) {
+// Returns the boxes and edges of what blocks the issues of `work()`, and `loose`, the issues without either.
+export function queueGraph(issues, graphs) {
   const idOf = identify(issues, graphs);
   const queued = new Map(issues.map((issue) => [idOf(issue.project, { url: issue.url, key: issue.issue, outside: false }), issue]));
-  const wanted = new Set([...queued].filter(([, issue]) => inQueue(issue) && inScope(scope)(issue)).map(([id]) => id));
+  const wanted = new Set([...queued].filter(([, issue]) => inQueue(issue)).map(([id]) => id));
   const seen = new Map();
   const all = uniqueEdges(graphs.flatMap(({ project, issues, edges }) => {
     const ids = new Map(issues.map((issue) => [issue.key, idOf(project, issue)]));

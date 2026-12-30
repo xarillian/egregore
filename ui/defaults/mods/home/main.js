@@ -1,7 +1,7 @@
 // The page a window opens on: the aeon's session, the queue, and the first item of the Inbox.
 import { View, div } from "gpui-kit";
 import { h_flex, Input, InputState, ScrollHandle, v_flex } from "gpui-base";
-import { configPlaces, configRevision, graph, inbox, setFloatClearance, Terminal, thread, work, workForOperator, workItem } from "egregore";
+import { graph, inbox, setFloatClearance, Terminal, thread, work, workForOperator, workItem } from "egregore";
 import { checking, nextCommand, terminals, theme } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
 import { banner } from "./banner.js";
@@ -11,7 +11,7 @@ import { answerButtons, authorMark, markdown, openButton, openThread, pressable,
 import { bodyOf, listedThreads, listedWork, openCount, placeWork, workText } from "./items.js";
 import { choice, iconButton, Menu, viewPanel } from "./menus.js";
 import {
-  emptyText, firstParagraph, inQueue, inScope, keyWriter, knownScope, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom,
+  emptyText, firstParagraph, inQueue, keyWriter, listedIssues, needsOperator, projectNames, SORTS, TABS, viewFrom,
 } from "./queue.js";
 import { queueRow } from "./rows.js";
 import { needsOf } from "./work.js";
@@ -43,8 +43,6 @@ class HomePage extends AnsweringPage {
     this.isRead = false;
     this.items = [];
     this.lastAsked = null;
-    this.configured = [];
-    this.placesRead = null;
     this.width = 0;
     this.scroll = ScrollHandle.new();
     this.menu = new Menu(cx, () => this.handle.focus());
@@ -78,20 +76,9 @@ class HomePage extends AnsweringPage {
     this.failure = listed.error ?? queue.error;
     this.ready = listed.running && queue.running;
     this.readAnswers(this.now);
-    this.readProjects();
+    this.names = projectNames(this.issues);
+    this.keyOf = keyWriter(this.names);
     this.readFirst();
-  }
-
-  // Reads the config only when it changed, since that takes every setting of every project.
-  readProjects() {
-    const revision = configRevision();
-    if (revision !== this.placesRead) {
-      this.placesRead = revision;
-      this.configured = configPlaces().places.map(({ project }) => project).filter(Boolean);
-    }
-    this.names = projectNames(this.configured, this.issues);
-    this.scope = knownScope(this.queue.scope, this.names);
-    this.keyOf = keyWriter(this.issues, this.scope, this.names);
   }
 
   readFirst() {
@@ -165,7 +152,7 @@ class HomePage extends AnsweringPage {
   // Shows an issue in the queue, whatever the queue showed before.
   showRow(issue, cx) {
     this.find.set_value("");
-    this.look({ tab: "all", find: "", scope: inScope(this.scope)(issue) ? this.queue.scope : null });
+    this.look({ tab: "all", find: "" });
     this.openRow = issue.id;
     this.revealing = issue.id;
     this.showQueue(cx);
@@ -183,11 +170,10 @@ class HomePage extends AnsweringPage {
   }
 
   readGraphs() {
-    const queued = this.issues.filter(inQueue).filter(inScope(this.scope));
-    const projects = [...new Set(queued.map(({ project }) => project))];
+    const projects = [...new Set(this.issues.filter(inQueue).map(({ project }) => project))];
     const read = projects.map((project) => ({ project, graph: graph(project).graph }));
     return {
-      graph: queueGraph(this.issues, read.map(({ graph }) => graph).filter(Boolean), this.scope),
+      graph: queueGraph(this.issues, read.map(({ graph }) => graph).filter(Boolean)),
       unread: read.filter(({ graph }) => !graph).map(({ project }) => this.names.get(project)),
     };
   }
@@ -219,17 +205,8 @@ class HomePage extends AnsweringPage {
   }
 
   head(t) {
-    const projects = {
-      id: "queue-project",
-      options: [{ id: null, name: "All projects" }, ...[...this.names].map(([id, name]) => ({ id, name }))],
-      picked: this.scope,
-      choose: (scope) => this.look({ scope }),
-    };
-    const scoped = pressable(t, projects.id, "enabled", () => {}).min_w(0).text_color(t.muted).hover((s) => s.text_color(t.foreground))
-      .accessibility_label("Project").child(div().truncate().child(this.names.get(this.scope) ?? "All projects"));
     return h_flex().w_full().px(14).pb(10).items_center().gap(8)
-      .child(div().flex_none().text_size(18).font_semibold().child("Queue"))
-      .child(h_flex().flex_1().min_w(0).child(this.menu.under(t, scoped, projects, "top_left")))
+      .child(div().flex_1().text_size(18).font_semibold().child("Queue"))
       .child(iconButton(t, "queue-graph", { icon: "graph", label: "Graph" }, (cx) => this.showGraph(cx)));
   }
 
@@ -266,7 +243,7 @@ class HomePage extends AnsweringPage {
 
   // The rows of the queue. `before` is how many children stand above them in the part that scrolls.
   rows(t, before) {
-    const shown = listedIssues(this.issues, { ...this.queue, scope: this.scope });
+    const shown = listedIssues(this.issues, this.queue);
     const at = shown.findIndex(({ id }) => id === this.revealing);
     if (at >= 0) this.scroll.scroll_to_item(before + at);
     this.revealing = null;
