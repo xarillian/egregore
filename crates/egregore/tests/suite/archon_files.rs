@@ -1,0 +1,83 @@
+//! `egregore` refuses to start or attach an archon whose files do not say what it may do.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use egregore_test_support::temp_socket_dir;
+
+use crate::isolated;
+
+/// A home with a machine config that lists the project `acme/app`.
+struct ArchonHome(PathBuf);
+
+impl ArchonHome {
+    fn new() -> io::Result<Self> {
+        let home = Self(temp_socket_dir("archon-files"));
+        fs::create_dir_all(home.0.join(".run"))?;
+        let app = home.0.join("app");
+        home.write("app/.agents/egregore.toml", "default_branch = \"main\"\n")?;
+        let config = format!("[archons.herald]\n[projects.\"acme/app\"]\npath = \"{}\"\n", app.display());
+        home.write(".config/egregore/config.toml", &config)?;
+        Ok(home)
+    }
+
+    fn write(&self, name: &str, text: &str) -> io::Result<()> {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().unwrap_or(Path::new("/")))?;
+        fs::write(path, text)
+    }
+
+    fn egregore(&self, args: &[&str]) -> io::Result<Output> {
+        isolated::egregore(&self.0).args(args).current_dir(&self.0).output()
+    }
+}
+
+impl Drop for ArchonHome {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
+#[test]
+fn a_daemon_does_not_start_with_a_duplicate_archon_or_an_unapproved_grant_and_names_the_files() -> io::Result<()> {
+    let refused = [
+        (".config/egregore/archons/herald.toml", "effort = \"low\"\n", ".config/egregore/config.toml"),
+        ("app/.agents/archons/docs.toml", "swarm_grants = [\"observe\"]\n", "swarm_grants"),
+    ];
+    for (file, text, also_named) in refused {
+        // Setup
+        let home = ArchonHome::new()?;
+        home.write(file, text)?;
+
+        // Execute
+        let started = home.egregore(&["daemon", "run", "--once"])?;
+
+        // Assert
+        let said = String::from_utf8_lossy(&started.stderr);
+        assert!(!started.status.success(), "{said}");
+        assert!(said.contains(file) && said.contains(also_named), "{said}");
+    }
+    Ok(())
+}
+
+#[test]
+fn attach_refuses_an_archon_that_no_config_defines_and_still_reaches_for_the_aeon() -> io::Result<()> {
+    // Setup
+    let home = ArchonHome::new()?;
+    home.write("app/.agents/archons/docs.toml", "effort = \"low\"\n")?;
+
+    // Execute
+    let [undefined, of_project, aeon] = ["scribe", "acme__app__docs", "aeon"]
+        .map(|archon| home.egregore(&["archon", "attach", archon]).map(|output| output.stderr));
+
+    // Assert
+    let said = |stderr: Vec<u8>| String::from_utf8_lossy(&stderr).into_owned();
+    let refusal = said(undefined?);
+    assert!(refusal.contains("no config defines an archon `scribe`"), "{refusal}");
+    for stderr in [of_project?, aeon?] {
+        assert_eq!(said(stderr).trim(), "No daemon is running.");
+    }
+    Ok(())
+}

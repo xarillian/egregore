@@ -1,8 +1,8 @@
-//! Daemon-side runtime runner for configured `[archons.<name>]`: ingests `divining` replies
+//! Daemon-side runtime runner for configured archons: ingests `divining` replies
 //! and verdicts into `archon_mailbox`, routes wakes through [`WakeRouter`], reconciles board replies
 //! against in-flight mailbox items, and runs `on_demand` workers asynchronously via [`WarmWorkerPool`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -237,7 +237,7 @@ struct InFlightTurn {
     rx: mpsc::Receiver<WakeTurnDelivery>,
 }
 
-/// Supervises all configured `[archons.<name>]` alongside the factory controller without
+/// Supervises all configured archons alongside the factory controller without
 /// blocking the daemon loop while turns execute.
 pub(crate) struct PersistentRunner {
     router: WakeRouter,
@@ -282,7 +282,7 @@ impl PersistentRunner {
         })
     }
 
-    /// Runs one non-blocking supervision pass across every configured `[archons.<name>]`:
+    /// Runs one non-blocking supervision pass across every configured archon:
     /// settles the turns in progress, ingests board and factory events, and spawns newly eligible turns onto
     /// background tasks. While polling is paused or stopped, it only settles, so no archon wakes.
     ///
@@ -305,10 +305,11 @@ impl PersistentRunner {
         }
         let _expired: usize = self.router.expire_stale(store, now_secs)?;
 
+        // Sync before the check for archons, so the last one to leave the config is retired too.
+        let specs = sync_archon_registry(store, config, now_secs, &self.tz)?;
         if config.archons.is_empty() {
             return Ok(outcomes);
         }
-        let specs = sync_archon_registry(store, config, now_secs, &self.tz)?;
         ingest_board_events(store, divining, config)?;
         let _factory_queued: usize = ingest_factory_events(store, ledger, config, now_secs)?;
 
@@ -338,7 +339,8 @@ impl PersistentRunner {
         Ok(outcomes)
     }
 
-    /// Reaps dead attaches and completed turns, and hibernates idle workers. It wakes no archon.
+    /// Reaps dead attaches and completed turns, and stops idle workers and the workers of archons that left the config.
+    /// It wakes no archon.
     ///
     /// # Errors
     ///
@@ -351,6 +353,7 @@ impl PersistentRunner {
         self.reap_dead_attaches(services.store, now_secs)?;
         let outcomes = self.reap_completed_turns(services, now_secs)?;
         self.hibernate_idle_workers(services.store, now_secs)?;
+        self.stop_unconfigured_workers(services, now_secs)?;
         Ok(outcomes)
     }
 
@@ -393,6 +396,19 @@ impl PersistentRunner {
             .runtime
             .block_on(async { self.pool_handle.pool.lock().await.hibernate_idle(now_secs).await });
         reset_matching_agent_state(store, &hibernated, ArchonState::WarmIdle, now_secs)
+    }
+
+    /// Stops each warm worker whose archon left the config. One in a turn or attached stops on a later pass.
+    fn stop_unconfigured_workers(&self, services: SettleServices<'_>, now_secs: u64) -> Result<()> {
+        let configured: BTreeSet<&str> = services.config.archons.iter().map(|archon| archon.name.as_str()).collect();
+        let left = self
+            .pool_handle
+            .runtime
+            .block_on(async { self.pool_handle.pool.lock().await.idle_workers_outside(&configured) });
+        for archon in left {
+            let _activity: ArchonActivity = self.pool_handle.hibernate(services.store, &archon, now_secs)?;
+        }
+        Ok(())
     }
 
     fn reap_completed_turns(
@@ -1728,6 +1744,50 @@ nighttime_slots = 1
         for argv in [before, after] {
             assert!(argv.windows(2).any(|w| w == ["--resume", "sess-1"]), "{argv:?}");
         }
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn an_edited_model_or_prompt_gives_the_archon_another_worker_command() {
+        // Setup
+        use egregore_harness_env::environment::Machine;
+
+        let dir = std::env::temp_dir().join(format!("egregore-runner-edited-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(dir.join("archons")).expect("dir");
+        let prompt = dir.join("archons/docs.md");
+        let (host, machine_env) = (sandbox_host(&dir), Machine::new(&dir.join("home"), &dir.join("state")));
+        std::fs::write(dir.join("config.toml"), "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n")
+            .expect("machine config");
+        let command = |model: &str, said: &str| {
+            std::fs::write(&prompt, said).expect("prompt");
+            let file = format!("harness = \"claude\"\nmodel = \"{model}\"\nprompt_file = \"docs.md\"\n");
+            std::fs::write(dir.join("archons/docs.toml"), file).expect("archon file");
+            let config = DaemonConfig::load(&dir.join("config.toml")).expect("config");
+            let store = SwarmStore::open_in_memory().expect("store");
+            let specs = egregore_swarm_daemon::sync_archon_registry(&store, &config, 100, &jiff::tz::TimeZone::UTC);
+            let candidate = config.archon_candidates("docs", 12).remove(0);
+            let site = WorkerSite {
+                config: &config,
+                config_path: None,
+                host: &host,
+                machine_env: &machine_env,
+                worktrees: &[],
+            };
+            super::build_worker_spawn_config(site, &config.archons[0], &specs.expect("sync")[0], &candidate, None)
+                .expect("spawn")
+                .argv
+        };
+
+        // Execute
+        let [first, same, prompted, remodelled] =
+            [("opus", "Tidy."), ("opus", "Tidy."), ("opus", "Write."), ("sonnet", "Write.")]
+                .map(|(model, said)| command(model, said));
+
+        // Assert
+        assert_eq!(first, same);
+        assert_ne!(same, prompted);
+        assert_ne!(prompted, remodelled);
         drop(std::fs::remove_dir_all(&dir));
     }
 

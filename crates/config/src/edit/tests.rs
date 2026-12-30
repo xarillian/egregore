@@ -1,7 +1,10 @@
+use std::path::Path;
+
 use proptest::prelude::*;
 use serde_json::Value;
 
 use super::{Step, apply, check, parse_document};
+use crate::archon_files::ArchonFiles;
 use crate::error::Result;
 use crate::migration::ConfigFile;
 
@@ -36,7 +39,7 @@ fn with_value(file: ConfigFile, text: &str, steps: &[Step], new: Option<&Value>)
     let mut document = parse_document(text)?;
     apply(&mut document, steps, new)?;
     let changed = document.to_string();
-    check(file, &changed)?;
+    check(file, &changed, &ArchonFiles::none(Path::new("config.toml")))?;
     Ok(changed)
 }
 

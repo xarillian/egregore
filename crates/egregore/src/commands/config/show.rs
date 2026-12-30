@@ -8,11 +8,17 @@ use std::process::ExitCode;
 
 use clap::Args;
 
+use egregore_factory_rules::MachineText;
+use egregore_factory_rules::archon_checks::{CheckedArchons, CheckedFile};
+use egregore_factory_rules::archon_files::ArchonFiles;
 use egregore_factory_rules::config::ProjectConfig;
-use egregore_factory_rules::daemon::roles::Role;
+use egregore_factory_rules::daemon::{ArchonConfig, ArchonSource, DaemonConfig};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::migration::ConfigFile;
-use egregore_factory_rules::schema::{Field, Setting, Source, checkout_fields, effective, pools};
+use egregore_factory_rules::schema::{
+    ArchonPool, Field, Setting, Source, archon_fields, archon_pool, checkout_fields, effective, pools,
+};
+use egregore_factory_rules::text::one_line;
 
 use super::migrate::named_or_checkout_manifest;
 use crate::wiring::{daemon_config_path, defaults_path};
@@ -20,7 +26,7 @@ use crate::wiring::{daemon_config_path, defaults_path};
 #[derive(Args)]
 pub(crate) struct ShowArgs {
     /// Dotted key prefix, such as `aeon`, `manifest.review`, or `harnesses.claude`. A prefix without `machine.`,
-    /// `manifest.`, or `resolved.` matches keys in every namespace. Without it, the command prints every key.
+    /// `project.`, `manifest.`, or `resolved.` matches keys in every namespace. Without it, the command prints every key.
     prefix: Option<String>,
     /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
     #[arg(long)]
@@ -75,23 +81,24 @@ pub(super) fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
 fn sections(args: &ShowArgs, machine: &Path, defaults: &Path, out: &mut impl Write) -> Result<Vec<Section>> {
     let mut sections = Vec::new();
     let machine_text = read(machine)?;
-    match &machine_text {
-        Some(text) => {
+    let checked = machine_text.as_deref().map(|text| CheckedArchons::read(machine, text));
+    match machine_text.as_deref().zip(checked.as_ref()) {
+        Some((text, checked)) => {
             writeln!(out, "# machine config: {}", machine.display())?;
             sections.push(Section {
                 namespace: "machine",
                 path: machine.to_path_buf(),
                 settings: effective(ConfigFile::Machine, text)?,
             });
-            match pools(text) {
-                Ok(settings) => {
-                    sections.push(Section { namespace: "resolved", path: machine.to_path_buf(), settings });
-                }
+            sections.extend(archon_sections(checked, out)?);
+            match &checked.config {
+                Ok(config) => sections.extend(resolved_sections(config, machine, text, &checked.machine_files)?),
                 Err(err) => writeln!(out, "# resolved pools: none, because the machine config does not load: {err}")?,
             }
         }
         None => writeln!(out, "# machine config: none at {}", machine.display())?,
     }
+    let archons = archons_beside(defaults, machine, checked.as_ref());
     let defaults_text = read(defaults)?;
     if defaults != machine && defaults_text.is_some() {
         writeln!(out, "# [defaults]: {}", defaults.display())?;
@@ -100,7 +107,8 @@ fn sections(args: &ShowArgs, machine: &Path, defaults: &Path, out: &mut impl Wri
         Some(path) => match read(&path)? {
             Some(text) => {
                 writeln!(out, "# project manifest: {}", path.display())?;
-                let settings = manifest_settings(&path, &text, defaults_text.as_deref(), out)?;
+                let defaults = defaults_text.as_deref().map(|text| MachineText { text, archons: &archons });
+                let settings = manifest_settings(&path, &text, defaults, out)?;
                 sections.push(Section { namespace: "manifest", settings, path });
             }
             None => writeln!(out, "# project manifest: none at {}", path.display())?,
@@ -110,8 +118,78 @@ fn sections(args: &ShowArgs, machine: &Path, defaults: &Path, out: &mut impl Wri
     Ok(sections)
 }
 
+/// Returns the pools of the roles and then of each archon in `config`, the machine config `text` at `machine`.
+fn resolved_sections(config: &DaemonConfig, machine: &Path, text: &str, archons: &ArchonFiles) -> Result<Vec<Section>> {
+    let resolved = |path: &Path, settings| Section { namespace: "resolved", path: path.to_path_buf(), settings };
+    let mut sections = vec![resolved(machine, pools(MachineText { text, archons })?)];
+    for archon in &config.archons {
+        let ArchonPool { file, settings } = archon_pool(config, archon, text)?;
+        sections.push(resolved(file.as_deref().unwrap_or(machine), settings));
+    }
+    Ok(sections)
+}
+
+/// Returns the settings of each archon file that loads, and notes on `out` each file and why another does not load.
+fn archon_sections(checked: &CheckedArchons, out: &mut impl Write) -> Result<Vec<Section>> {
+    let mut sections = Vec::new();
+    for ArchonFile { namespace, path, fields } in archon_files(checked) {
+        match fields {
+            Ok(fields) => {
+                writeln!(out, "# {namespace} archon: {}", path.display())?;
+                let settings = fields.into_iter().map(|field| field.setting).collect();
+                sections.push(Section { namespace, path, settings });
+            }
+            Err(reason) => writeln!(out, "# archon not shown: {}", one_line(&reason))?,
+        }
+    }
+    Ok(sections)
+}
+
+/// One archon file and its settings as `archons.<name>.<key>`, or why it does not load, which starts with its path.
+pub(super) struct ArchonFile {
+    /// The namespace its keys print in, which tells a project's archon from one of the machine.
+    namespace: &'static str,
+    pub(super) path: PathBuf,
+    pub(super) fields: std::result::Result<Vec<Field>, String>,
+}
+
+pub(super) fn archon_files(checked: &CheckedArchons) -> Vec<ArchonFile> {
+    checked
+        .files
+        .iter()
+        .map(|CheckedFile { path, archon }| {
+            let fields = match archon {
+                Ok(archon) => file_fields(path, archon).map_err(|err| err.to_string()),
+                Err(err) => Err(err.to_string()),
+            };
+            let is_of_project =
+                archon.as_ref().is_ok_and(|archon| matches!(archon.source, ArchonSource::ProjectFile { .. }));
+            ArchonFile { namespace: if is_of_project { "project" } else { "machine" }, path: path.clone(), fields }
+        })
+        .collect()
+}
+
+fn file_fields(path: &Path, archon: &ArchonConfig) -> Result<Vec<Field>> {
+    let text = fs::read_to_string(path)?;
+    archon_fields(archon, &text)
+}
+
+/// Returns the archon files that load with the `[defaults]` file: those in `checked` when it is the machine config, and
+/// none when it is the file the daemon hands a sandboxed agent.
+pub(super) fn archons_beside(defaults: &Path, machine: &Path, checked: Option<&CheckedArchons>) -> ArchonFiles {
+    match checked {
+        Some(checked) if defaults == machine => checked.machine_files.clone(),
+        _ => ArchonFiles::none(defaults),
+    }
+}
+
 /// Returns the manifest's settings, noting on `out` why they show no `[defaults]` when a file does not load.
-fn manifest_settings(path: &Path, text: &str, machine: Option<&str>, out: &mut impl Write) -> Result<Vec<Setting>> {
+fn manifest_settings(
+    path: &Path,
+    text: &str,
+    machine: Option<MachineText<'_>>,
+    out: &mut impl Write,
+) -> Result<Vec<Setting>> {
     let fields = match inherited_fields(path, text, machine) {
         Ok(fields) => fields,
         Err(reason) => {
@@ -128,7 +206,7 @@ fn manifest_settings(path: &Path, text: &str, machine: Option<&str>, out: &mut i
 pub(super) fn inherited_fields(
     path: &Path,
     text: &str,
-    machine: Option<&str>,
+    machine: Option<MachineText<'_>>,
 ) -> std::result::Result<Vec<Field>, String> {
     ProjectConfig::parse(text).map_err(|err| format!("the project manifest does not load: {err}"))?;
     checkout_fields(path, text, machine).map_err(|err| format!("the machine config does not load: {err}"))
@@ -142,7 +220,7 @@ pub(super) fn read(path: &Path) -> Result<Option<String>> {
 }
 
 /// Names the namespaces that printed keys start with.
-const NAMESPACES: [&str; 3] = ["machine", "manifest", "resolved"];
+const NAMESPACES: [&str; 4] = ["machine", "project", "manifest", "resolved"];
 
 /// Returns whether the key prints for `prefix`. A prefix without a namespace matches keys in every namespace. A role's
 /// pool also prints when the prefix names the role, so `aeon` shows the aeon's model chain beside its
@@ -158,9 +236,7 @@ fn shown(prefix: &str, namespace: &str, key: &str) -> bool {
 }
 
 fn names_role(key: &str, prefix: &str) -> bool {
-    Role::ALL.iter().any(|role| {
-        prefix == role.as_str() && (key == format!("roles.{role}") || key.starts_with(&format!("roles.{role}[")))
-    })
+    key.strip_prefix("roles.").is_some_and(|pool| starts_with_segments(pool, prefix))
 }
 
 /// Returns whether `prefix` is a whole number of `key`'s dotted segments, so `aeon` matches `aeon.effort`

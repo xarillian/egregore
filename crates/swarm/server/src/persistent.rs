@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use egregore_contracts::{Error, Result};
 use egregore_swarm_core::{
-    AgentAlarm, ArchonState, ArchonSummary, AttachPreparation, ItemClosure, MuteAction, RpcEnqueueOutcome,
-    RpcMailboxItemRequest, WakeSource,
+    AgentAlarm, ArchonRecord, ArchonState, ArchonSummary, AttachPreparation, ItemClosure, MuteAction,
+    RpcEnqueueOutcome, RpcMailboxItemRequest, WakeSource,
 };
 use egregore_swarm_store::{EnqueueResult, NewMailboxItem, SwarmStore};
 
@@ -175,7 +175,7 @@ impl SwarmStoreBackend {
 impl ArchonSwarmBackend for SwarmStoreBackend {
     fn enqueue(&self, item: &RpcMailboxItemRequest) -> Result<(RpcEnqueueOutcome, String)> {
         let store = self.lock()?;
-        if store.get_agent(&item.agent_name)?.is_none() {
+        if active_agent(&store, &item.agent_name)?.is_none() {
             return Ok((RpcEnqueueOutcome::UnknownAgent, String::new()));
         }
         let outcome = store.enqueue_item(&NewMailboxItem {
@@ -250,14 +250,14 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
         now_epoch_secs: u64,
     ) -> Result<()> {
         let store = self.lock()?;
-        require_known_agent(&store, agent)?;
+        drop(require_active_agent(&store, agent)?);
         drop(store.set_briefing(agent, key, body, expires_at, now_epoch_secs)?);
         Ok(())
     }
 
     fn clear_briefing(&self, agent: &str, key: &str) -> Result<()> {
         let store = self.lock()?;
-        require_known_agent(&store, agent)?;
+        drop(require_active_agent(&store, agent)?);
         let _cleared: bool = store.clear_briefing(agent, key)?;
         Ok(())
     }
@@ -271,7 +271,7 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
         now_epoch_secs: u64,
     ) -> Result<()> {
         let store = self.lock()?;
-        require_known_agent(&store, agent)?;
+        drop(require_active_agent(&store, agent)?);
         match action {
             MuteAction::Mute => store.add_muted_peer(agent, peer_id, reason, now_epoch_secs)?,
             MuteAction::Unmute => {
@@ -284,7 +284,7 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
     fn trigger_wake(&self, agent: &str, reason: &str, source: WakeSource) -> Result<()> {
         {
             let store = self.lock()?;
-            require_known_agent(&store, agent)?;
+            drop(require_active_agent(&store, agent)?);
         }
         if let Some(hook) = &self.on_trigger_wake {
             hook(agent, reason, source)?;
@@ -295,9 +295,7 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
     fn prepare_attach(&self, agent: &str, caller_pid: Option<i32>, now_epoch_secs: u64) -> Result<AttachPreparation> {
         {
             let store = self.lock()?;
-            let row = store
-                .get_agent(agent)?
-                .ok_or_else(|| Error::Validation(format!("persistent agent `{agent}` not found")))?;
+            let row = require_active_agent(&store, agent)?;
             if row.state == ArchonState::Working {
                 return Err(Error::Validation(format!(
                     "persistent agent `{agent}` is currently working; wait for the turn to finish before attaching"
@@ -309,9 +307,7 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
             hook(agent, caller_pid)?;
         }
         let store = self.lock()?;
-        let row = store
-            .get_agent(agent)?
-            .ok_or_else(|| Error::Validation(format!("persistent agent `{agent}` not found")))?;
+        let row = require_active_agent(&store, agent)?;
         if row.state == ArchonState::Working {
             if let Some(release) = &self.on_complete_attach {
                 drop(release(agent));
@@ -333,7 +329,10 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
             hook(agent)?;
         }
         let store = self.lock()?;
-        require_known_agent(&store, agent)?;
+        // Release a retired archon too. Its row would otherwise stay attached, and it would never wake after it returns.
+        if store.get_agent(agent)?.is_none() {
+            return Err(not_found(agent));
+        }
         store.set_agent_state(agent, ArchonState::Sleeping, None, now_epoch_secs)
     }
 
@@ -346,26 +345,75 @@ impl ArchonSwarmBackend for SwarmStoreBackend {
         now_epoch_secs: u64,
     ) -> Result<AgentAlarm> {
         let store = self.lock()?;
-        require_known_agent(&store, agent)?;
+        drop(require_active_agent(&store, agent)?);
         store.schedule_alarm(agent, fire_at, reason, created_by, now_epoch_secs)
     }
 
     fn cancel_alarm(&self, agent: &str, alarm_id: &str) -> Result<bool> {
         let store = self.lock()?;
-        require_known_agent(&store, agent)?;
+        drop(require_active_agent(&store, agent)?);
         store.cancel_alarm(agent, alarm_id)
     }
 
     fn list_alarms(&self, agent: &str) -> Result<Vec<AgentAlarm>> {
         let store = self.lock()?;
-        require_known_agent(&store, agent)?;
+        drop(require_active_agent(&store, agent)?);
         store.list_pending_alarms(agent)
     }
 }
 
-fn require_known_agent(store: &SwarmStore, agent: &str) -> Result<()> {
-    if store.get_agent(agent)?.is_none() {
-        return Err(Error::Validation(format!("persistent agent `{agent}` not found")));
+/// Returns the row of `agent`, or `None` when it has none or left the config.
+fn active_agent(store: &SwarmStore, agent: &str) -> Result<Option<ArchonRecord>> {
+    Ok(store.get_agent(agent)?.filter(|row| row.retired_at.is_none()))
+}
+
+fn require_active_agent(store: &SwarmStore, agent: &str) -> Result<ArchonRecord> {
+    active_agent(store, agent)?.ok_or_else(|| not_found(agent))
+}
+
+fn not_found(agent: &str) -> Error {
+    Error::Validation(format!("persistent agent `{agent}` not found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_swarm_core::{AgentLifecycle, ArchonState, MailboxPriority, RpcEnqueueOutcome, RpcMailboxItemRequest};
+    use egregore_swarm_store::SwarmStore;
+
+    use super::{ArchonSwarmBackend as _, SwarmStoreBackend};
+
+    #[test]
+    fn an_archon_retired_while_attached_takes_no_mail_or_attach_and_can_be_released() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        drop(store.ensure_agent("herald", AgentLifecycle::OnDemand, 100).expect("agent"));
+        let backend = SwarmStoreBackend::new(store);
+        drop(backend.prepare_attach("herald", None, 110).expect("attach"));
+        backend.lock().expect("store").retire_archon("herald", 120).expect("retire");
+        let mail = RpcMailboxItemRequest {
+            agent_name: "herald".to_owned(),
+            source: "sensor".to_owned(),
+            dedupe_key: "k1".to_owned(),
+            priority: MailboxPriority::Waking,
+            peer_id: None,
+            peer_role: None,
+            thread_id: None,
+            reply_channel: None,
+            title: "CI failed".to_owned(),
+            body: "On main.".to_owned(),
+            payload_json: String::new(),
+            arrived_at: 130,
+        };
+
+        // Execute
+        let (sent, _) = backend.enqueue(&mail).expect("enqueue");
+        let attached_again = backend.prepare_attach("herald", None, 140);
+        let released = backend.complete_attach("herald", 150);
+
+        // Assert
+        assert_eq!(sent, RpcEnqueueOutcome::UnknownAgent);
+        assert!(attached_again.is_err() && released.is_ok(), "{attached_again:?} {released:?}");
+        let row = backend.lock().expect("store").get_agent("herald").expect("read").expect("row");
+        assert_eq!(row.state, ArchonState::Sleeping);
     }
-    Ok(())
 }

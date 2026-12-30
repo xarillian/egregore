@@ -242,3 +242,42 @@ fn explain_prints_no_value_for_a_table_itself() {
     assert!(table.starts_with("review (project manifest, table)"), "{out}");
     assert!(!table.contains("No value") && !table.contains("In force"), "{out}");
 }
+
+#[test]
+fn show_and_explain_name_the_file_and_line_of_each_archon_and_a_broken_file_hides_no_other() {
+    // Setup
+    let home = ScratchHome::new("config-archon-files").expect("scratch home");
+    let checkout = home.0.join("app");
+    let folders = [home.0.join(".config/egregore/archons"), checkout.join(".agents/archons")];
+    for folder in &folders {
+        fs::create_dir_all(folder).expect("archon folder");
+    }
+    let machine = format!("{MACHINE}[projects.\"acme/app\"]\npath = \"{}\"\n", checkout.display());
+    fs::write(home.0.join(".config/egregore/config.toml"), machine).expect("machine config");
+    fs::write(folders[0].join("smith.toml"), "\nharness = \"claude\"\nmodel = \"sonnet\"\n").expect("smith");
+    fs::write(folders[0].join("broken.toml"), "moddel = \"sonnet\"\n").expect("broken");
+    fs::write(folders[1].join("docs.toml"), "effort = \"low\"\n").expect("docs");
+
+    // Execute
+    let show = home.show(&[]).expect("show");
+    let smith = home.show(&["smith"]).expect("show smith");
+    let explain = home.explain("archons.smith.model").expect("explain");
+
+    // Assert
+    let show = String::from_utf8_lossy(&show.stdout);
+    let line = |key: &str| show.lines().find(|line| line.starts_with(key)).unwrap_or_default();
+    assert!(show.contains("# machine archon: "), "{show}");
+    assert!(show.contains("# archon not shown: ") && show.contains("archons/broken.toml: "), "{show}");
+    let smith_file = "# ~/.config/egregore/archons/smith.toml";
+    assert!(line("machine.archons.smith.model = \"sonnet\"").ends_with(&format!("{smith_file}:3")), "{show}");
+    assert!(line("resolved.roles.smith[0] = claude/sonnet, ").ends_with(&format!("{smith_file}:2")), "{show}");
+    let docs = line("project.archons.acme__app__docs.effort = \"low\"");
+    assert!(docs.ends_with("# ~/app/.agents/archons/docs.toml:1"), "{show}");
+    let readable = format!("project.archons.acme__app__docs.read_only_paths = [\"{}\"]", checkout.display());
+    assert!(line(&readable).ends_with("# default"), "{show}");
+    let harness = line("resolved.roles.acme__app__docs[0] = claude/opus, effort low");
+    assert!(harness.ends_with("# ~/.config/egregore/config.toml:1"), "{show}");
+    assert!(String::from_utf8_lossy(&smith.stdout).contains("resolved.roles.smith[0]"));
+    let explain = String::from_utf8_lossy(&explain.stdout);
+    assert!(explain.contains(&format!("In force: archons.smith.model = \"sonnet\"  {smith_file}:3")), "{explain}");
+}

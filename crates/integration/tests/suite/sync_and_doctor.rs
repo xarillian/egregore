@@ -8,6 +8,7 @@ use crate::support::{
 };
 use egregore_factory_forge::github::GitHubAdapter;
 use egregore_factory_forge::gitlab::GitLabAdapter;
+use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::config::{ClassifierBackendKind, ProjectConfig, TrackerKind};
 use egregore_factory_rules::config::{ForgeKind, ManifestDefaults};
 use egregore_factory_rules::daemon::{DaemonConfig, Identity};
@@ -16,8 +17,8 @@ use egregore_factory_rules::environment::AgentsConfig;
 use egregore_factory_rules::ports::CodeForge;
 use egregore_factory_rules::ports::RepoId;
 use egregore_factory_workflows::diagnose::{
-    AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_agent_identity, check_decision_models,
-    check_github_token, run_doctor,
+    AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_agent_identity, check_archons,
+    check_decision_models, check_github_token, run_doctor,
 };
 use egregore_factory_workflows::merge_rule::StatusPoster;
 use egregore_factory_workflows::sync::{sync_labels, write_workflow_stubs};
@@ -382,6 +383,69 @@ fn guardrails_need_not_cover_lints_a_repository_does_not_have() {
     let finding = doctor_finding("guardrail-coverage", |_| Ok(())).expect("coverage");
 
     assert_eq!(finding.status, CheckStatus::Pass);
+}
+
+#[test]
+fn guardrails_must_cover_archons_once_a_repository_has_them() {
+    // Setup
+    let archon = |repo: &TempRepo| repo.write(".agents/archons/docs.toml", "effort = \"low\"\n");
+    let patterns = format!("{AGENTS_GUARDRAILS}.github/workflows/\n");
+
+    // Execute
+    let uncovered = doctor_finding("guardrail-coverage", |repo| {
+        archon(repo)?;
+        repo.write(".agents/guardrails", &patterns)
+    })
+    .expect("coverage");
+    let covered = doctor_finding("guardrail-coverage", |repo| {
+        archon(repo)?;
+        repo.write(".agents/guardrails", &format!("{patterns}.agents/archons/\n"))
+    })
+    .expect("coverage");
+    let unneeded = doctor_finding("guardrail-coverage", |repo| repo.write(".agents/guardrails", &patterns));
+
+    // Assert
+    assert_eq!(uncovered.status, CheckStatus::Fail);
+    assert_eq!(uncovered.detail, "guardrails do not cover: .agents/archons/archon.toml");
+    assert_eq!(covered.status, CheckStatus::Pass);
+    assert_eq!(unneeded.expect("coverage").status, CheckStatus::Pass);
+}
+
+#[test]
+fn doctor_reports_each_archon_with_its_place_and_first_model_and_each_file_that_does_not_load() {
+    // Setup
+    let repo = TempRepo::new("doctor-archons").expect("temp repo");
+    let config = repo.path.join("config.toml");
+    let machine = format!(
+        "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"opus\"\n\
+         [archons.herald]\n[projects.\"acme/app\"]\npath = {:?}\n\
+         [agents.acme__app__gone]\nskills = []\n",
+        repo.path
+    );
+    repo.write("archons/smith.toml", "harness = \"claude\"\nmodel = \"sonnet\"\n").expect("machine archon");
+    repo.write("archons/broken.toml", "moddel = \"sonnet\"\n").expect("broken archon");
+    repo.write(".agents/archons/docs.toml", "effort = \"low\"\n").expect("project archon");
+    repo.write(".agents/archons/greedy.toml", "swarm_grants = [\"observe\"]\n").expect("unapproved archon");
+
+    // Execute
+    let findings = check_archons(&CheckedArchons::read(&config, &machine));
+
+    // Assert
+    let found = |check: &str| findings.iter().find(|finding| finding.check == check).expect(check);
+    let passes = [
+        ("archon:herald", "[archons.herald]".to_owned(), "claude/opus"),
+        ("archon:smith", repo.path.join("archons/smith.toml").display().to_string(), "claude/sonnet"),
+        ("archon:acme__app__docs", repo.path.join(".agents/archons/docs.toml").display().to_string(), "claude/opus"),
+    ];
+    for (check, place, model) in passes {
+        assert_eq!(found(check).status, CheckStatus::Pass);
+        assert_eq!(found(check).detail, format!("{place}, first model {model}"));
+    }
+    for (check, file) in [("archon:broken", "archons/broken.toml"), ("archon:greedy", ".agents/archons/greedy.toml")] {
+        assert_eq!(found(check).status, CheckStatus::Fail);
+        assert!(found(check).detail.contains(file), "{}", found(check).detail);
+    }
+    assert_eq!(found("archon:acme__app__gone").status, CheckStatus::Warn);
 }
 
 const AGENTS_GUARDRAILS: &str = ".agents/protected\n.agents/classifiers/\n.agents/egregore.toml\n";

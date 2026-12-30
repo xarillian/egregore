@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use egregore_contracts::declared_env::{existing_manifest_path, profile_skills};
 use egregore_factory_rules::BETTERLEAKS_MISSING;
 use egregore_factory_rules::app_permissions::{AppGrant, shortfalls};
+use egregore_factory_rules::archon_checks::CheckedArchons;
 use egregore_factory_rules::compose::ComposeProject;
 use egregore_factory_rules::config::{
     ClassifierBackendKind, ForgeConfig, ForgeKind, LintRun, MISSING_LINEAR_MAINTAINER, ManifestDefaults, ProjectConfig,
@@ -18,7 +19,7 @@ use egregore_factory_rules::config::{
 };
 use egregore_factory_rules::daemon::comment_handover::AGENT_TAG;
 use egregore_factory_rules::daemon::roles::Role;
-use egregore_factory_rules::daemon::{DaemonConfig, Identity};
+use egregore_factory_rules::daemon::{ArchonConfig, DaemonConfig, Identity};
 use egregore_factory_rules::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_factory_rules::environment::{AgentsConfig, RoleEnvironment, missing_table_notice};
 use egregore_factory_rules::error::Error;
@@ -26,6 +27,7 @@ use egregore_factory_rules::guardrails::{covers, listed_patterns};
 use egregore_factory_rules::issue_status::IssueStatus;
 use egregore_factory_rules::pickup::MISSING_PICKUP;
 use egregore_factory_rules::ports::{CodeForge, ScanFailure};
+use egregore_factory_rules::project_archons::{PROJECT_ARCHONS_DIR, names_archon_of};
 use egregore_factory_rules::secrets::SecretsFile;
 use egregore_factory_rules::share::{CpuShare, MemoryShare};
 use egregore_factory_rules::strata::{Readiness, ServerAnswer, StrataModel};
@@ -353,16 +355,21 @@ fn unjudgeable_lints(config: &ProjectConfig, in_repository: &ProjectConfig) -> O
 /// Checks that the guardrails cover the protected list, classifiers, manifest, and the forge's CI entry point.
 ///
 /// `forge` is `None` when the manifest failed to load, so the manifest check reports that and the CI path is skipped
-/// rather than guessed. A repository at `repo_path` with `.agents/lints/` must cover it too, since an agent climbing
-/// against a lint must not be able to weaken it.
+/// rather than guessed. A repository at `repo_path` with `.agents/lints/` or `.agents/archons/` must cover it too, since
+/// an agent must not be able to weaken the lints that judge it or change what an archon is told and may do.
 fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_path: &Path) -> DoctorFinding {
     let ci_entry_point = forge.map(ForgeKind::ci_entry_point);
-    let lints_probe = format!("{LINTS_DIR}/rubric.yml");
+    let optional = [(LINTS_DIR, "rubric.yml"), (PROJECT_ARCHONS_DIR, "archon.toml")];
+    let present: Vec<String> = optional
+        .into_iter()
+        .filter(|(dir, _)| repo_path.join(dir).is_dir())
+        .map(|(dir, file)| format!("{dir}/{file}"))
+        .collect();
     let required = [".agents/protected", ".agents/classifiers/issues/scope.yml", ".agents/egregore.toml"];
     let uncovered: Vec<&str> = required
         .into_iter()
         .chain(ci_entry_point)
-        .chain(repo_path.join(LINTS_DIR).is_dir().then_some(lints_probe.as_str()))
+        .chain(present.iter().map(String::as_str))
         .filter(|rel| !patterns.iter().any(|p| covers(p, Path::new(rel))))
         .collect();
     if !uncovered.is_empty() {
@@ -945,6 +952,45 @@ pub fn check_aeon_config(machine: std::result::Result<Option<&DaemonConfig>, &st
         findings.push(DoctorFinding::pass("notify:herdr", format!("action: {}", herdr.action.as_str())));
     }
     findings
+}
+
+/// Checks each archon of the machine and its projects, and that no `[[role_slots]]` entry or `[agents.<name>]` table is
+/// for a project's archon that does not exist.
+#[must_use]
+pub fn check_archons(checked: &CheckedArchons) -> Vec<DoctorFinding> {
+    let refused = checked.files.iter().filter_map(|file| {
+        let err = file.archon.as_ref().err()?;
+        let name = file.path.file_stem().unwrap_or_default().display();
+        Some(DoctorFinding::fail(format!("archon:{name}"), err.to_string()))
+    });
+    let mut findings: Vec<DoctorFinding> = refused.collect();
+    if let Ok(config) = &checked.config {
+        findings.extend(config.archons.iter().map(|archon| check_archon(config, archon)));
+        findings.extend(absent_project_archons(config).into_iter().map(|name| {
+            let detail = "the machine config has settings for this archon, and no archon file that loads defines it";
+            DoctorFinding::warn(format!("archon:{name}"), detail)
+        }));
+    }
+    findings
+}
+
+fn check_archon(config: &DaemonConfig, archon: &ArchonConfig) -> DoctorFinding {
+    let check = format!("archon:{}", archon.name);
+    let place = archon.place("");
+    match config.archon_chain(&archon.name).first() {
+        Some(first) => DoctorFinding::pass(check, format!("{place}, first model {}/{}", first.harness, first.model)),
+        None => DoctorFinding::warn(check, format!("{place}: no [harnesses.<name>] table is there to run it")),
+    }
+}
+
+/// Returns each archon that the machine config names as one of a listed project and that has no file.
+fn absent_project_archons(config: &DaemonConfig) -> BTreeSet<&str> {
+    let named = config.role_slots.iter().map(|entry| &entry.role).chain(config.agents.keys());
+    let is_absent = |name: &&str| {
+        config.projects.iter().any(|project| names_archon_of(project, name))
+            && config.archons.iter().all(|archon| archon.name != *name)
+    };
+    named.map(Role::as_str).filter(is_absent).collect()
 }
 
 /// Checks that the triage environment named in the manifest holds every secret the classifier backend needs, and the

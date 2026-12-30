@@ -88,7 +88,7 @@ fn listed_entry(daemon_cfg: &DaemonConfig, root: &Path) -> Option<ProjectEntry> 
 /// Builds an entry for a project the machine config does not list, named by its `origin` remote.
 fn unlisted_entry(root: PathBuf) -> Result<ProjectEntry> {
     let repo = origin_slug(&root)?;
-    Ok(ProjectEntry { repo: repo.to_string(), path: root, max_concurrent: None })
+    Ok(ProjectEntry { repo: repo.to_string(), path: root, max_concurrent: None, archons: Vec::new() })
 }
 
 /// Reads the `owner/repo` slug from the `origin` remote of the checkout at `root`.

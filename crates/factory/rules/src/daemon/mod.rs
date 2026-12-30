@@ -6,6 +6,7 @@ pub use egregore_config::machine::{
     DEFAULT_STALL_MINUTES, DaemonConfig, DigestConfig, GitHubAppConfig, HarnessPoolEntry, Identity, ProjectEntry,
     ScheduleConfig,
 };
+pub use egregore_config::persistent::{ArchonConfig, ArchonSource};
 pub use egregore_config::roles;
 pub use egregore_config::stage::Stage;
 

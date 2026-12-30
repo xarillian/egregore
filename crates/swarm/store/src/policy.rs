@@ -84,6 +84,18 @@ impl SwarmStore {
         Ok(())
     }
 
+    /// Deletes the schedule cursor of `agent_name`, which has no schedule any more.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn forget_schedule(&self, agent_name: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM archon_schedules WHERE agent_name = ?1", params![agent_name])
+            .map_err(|err| db_err(&err))?;
+        Ok(())
+    }
+
     /// Reads one pairwise pacing record.
     ///
     /// # Errors

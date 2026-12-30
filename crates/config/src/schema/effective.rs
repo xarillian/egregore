@@ -1,18 +1,21 @@
 //! The effective value of every key in a configuration file: what the file sets, at which line, and the defaults it
 //! leaves in place. `egregore config show` prints them.
 
+use std::fs;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egregore_contracts::ContextLimit;
 use toml_edit::{Document, Item, TableLike};
 
 use super::{KeyDoc, NAME, keys, leaves};
+use crate::archon_files::MachineText;
 use crate::config::{ForgeKind, ManifestDefaults, ReviewRuns};
 use crate::edit::Step;
 use crate::error::{Error, Result};
 use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
+use crate::persistent::ArchonConfig;
 use crate::roles::Role;
 
 /// One key's effective value.
@@ -69,21 +72,21 @@ pub fn fields(file: ConfigFile, text: &str) -> Result<Vec<Field>> {
     walk_fields(file, text, None)
 }
 
-/// Returns the settings of the manifest `text` as it runs over the `[defaults]` of `machine`, the text of a machine
-/// config, when there is one. An inherited setting names its line in `machine`, and its steps still lead to the key in
+/// Returns the settings of the manifest `text` as it runs over the `[defaults]` of `machine`, a machine config, when
+/// there is one. An inherited setting names its line in `machine`, and its steps still lead to the key in
 /// the manifest.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] if `text` is not TOML or `machine` does not load as a machine config.
-pub fn layered_fields(text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
+pub fn layered_fields(text: &str, machine: Option<MachineText<'_>>) -> Result<Vec<Field>> {
     let Some(machine) = machine else {
         return fields(ConfigFile::Manifest, text);
     };
     let inherited = Inherited {
-        defaults: DaemonConfig::parse(machine)?.defaults,
+        defaults: machine.parse()?.defaults,
         manifest: toml::from_str(text).map_err(|err| Error::Config(format!("cannot parse the file: {err}")))?,
-        machine: parse_document(machine)?,
+        machine: parse_document(machine.text)?,
     };
     walk_fields(ConfigFile::Manifest, text, Some(&inherited))
 }
@@ -94,7 +97,7 @@ pub fn layered_fields(text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
 /// # Errors
 ///
 /// Returns [`Error::Config`] as [`layered_fields`] does, and when the checkout's CI file cannot be read.
-pub fn checkout_fields(path: &Path, text: &str, machine: Option<&str>) -> Result<Vec<Field>> {
+pub fn checkout_fields(path: &Path, text: &str, machine: Option<MachineText<'_>>) -> Result<Vec<Field>> {
     let mut fields = layered_fields(text, machine)?;
     let own = |field: &Field| matches!(field.setting.source, Source::Line(_));
     let forge = fields.iter().find(|field| field.setting.key == "forge.kind").map(Field::text);
@@ -162,10 +165,10 @@ impl Inherited<'_> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] if `text` does not load as a machine config.
-pub fn pools(text: &str) -> Result<Vec<Setting>> {
-    let config = DaemonConfig::parse(text)?;
-    let document = parse_document(text)?;
+/// Returns [`Error::Config`] if `machine` does not load.
+pub fn pools(machine: MachineText<'_>) -> Result<Vec<Setting>> {
+    let config = machine.parse()?;
+    let document = parse_document(machine.text)?;
     let mut found = Vec::new();
     for role in Role::ALL {
         if role == Role::Aeon {
@@ -190,6 +193,90 @@ pub fn pools(text: &str) -> Result<Vec<Setting>> {
         }
     }
     Ok(found)
+}
+
+/// Returns the settings of an archon's file, `text`, as keys of the machine config: `archons.<name>.model`. A key that the
+/// file leaves out holds the default that `archon` settled on.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if `text` is not TOML.
+pub fn archon_fields(archon: &ArchonConfig, text: &str) -> Result<Vec<Field>> {
+    let mut fields = fields(ConfigFile::Archon, text)?;
+    for field in &mut fields {
+        if field.setting.source == Source::Default
+            && let Some(settled) = settled_default(archon, &field.setting.key)?
+        {
+            field.setting.value = settled;
+        }
+        field.setting.key = format!("archons.{}.{}", archon.name, field.setting.key);
+        field.doc.key = format!("archons.{NAME}.{}", field.doc.key);
+    }
+    Ok(fields)
+}
+
+/// Returns the value of `key` when its default depends on the archon's project.
+fn settled_default(archon: &ArchonConfig, key: &str) -> Result<Option<String>> {
+    let settled = match key {
+        "read_only_paths" => toml::Value::try_from(&archon.read_only_paths),
+        "watch.factory.repos" => toml::Value::try_from(archon.watch.factory.as_ref().map(|watch| &watch.repos)),
+        _ => return Ok(None),
+    };
+    let settled = settled.map_err(|err| Error::Config(format!("cannot print {key} as TOML: {err}")))?;
+    Ok(Some(settled.to_string()))
+}
+
+/// The launch candidates of an archon, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchonPool {
+    /// The archon's own file when the lines in `settings` are its lines, or `None` when they are the machine config's.
+    pub file: Option<PathBuf>,
+    pub settings: Vec<Setting>,
+}
+
+/// Returns the pool of `archon` in `config`, whose machine config is `text`. It is keyed `roles.<archon>[<index>]`, with
+/// the line of the `[[role_slots]]` entry, the archon's `harness`, or the `[harnesses.<name>]` table it comes from.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if `text` or the archon's own file cannot be read as TOML.
+pub fn archon_pool(config: &DaemonConfig, archon: &ArchonConfig, text: &str) -> Result<ArchonPool> {
+    let document = parse_document(text)?;
+    let role = Role::Archon(archon.name.clone());
+    let has_entries = config.role_slots.iter().any(|entry| entry.role == role);
+    let file = archon.path().filter(|_| archon.harness.is_some() && !has_entries);
+    let chosen = match file {
+        Some(path) => harness_choice(&archon_fields(archon, &read(path)?)?, archon),
+        None => harness_choice(&fields(ConfigFile::Machine, text)?, archon),
+    };
+    let source = |index: usize, harness: &str| match (has_entries, &archon.harness) {
+        (true, _) => role_slot_line(&document, &role, index),
+        (false, Some(_)) => chosen,
+        (false, None) => harness_line(&document, harness),
+    };
+    let candidates = config.archon_chain(&archon.name);
+    let settings = candidates.iter().enumerate().map(|(index, candidate)| Setting {
+        key: format!("roles.{role}[{index}]"),
+        value: format!(
+            "{}/{}, effort {}, context_limit {}",
+            candidate.harness,
+            candidate.model,
+            or_none(&candidate.effort),
+            candidate.context_limit.tokens()
+        ),
+        source: source(index, &candidate.harness),
+    });
+    Ok(ArchonPool { file: file.map(Path::to_path_buf), settings: settings.collect() })
+}
+
+/// Returns where `fields` set the archon's `harness`.
+fn harness_choice(fields: &[Field], archon: &ArchonConfig) -> Source {
+    let key = format!("archons.{}.harness", archon.name);
+    fields.iter().find(|field| field.setting.key == key).map_or(Source::Default, |field| field.setting.source)
+}
+
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).map_err(|err| Error::Config(format!("cannot read {}: {err}", path.display())))
 }
 
 fn parse_document(text: &str) -> Result<Document<&str>> {
@@ -364,7 +451,9 @@ impl Walk<'_> {
         let table = self.pattern.get(..self.pattern.len() - rest.len()).map(|segments| segments.join("."));
         match self.file {
             ConfigFile::Manifest => true,
-            ConfigFile::Machine => !self.docs.iter().any(|doc| Some(&doc.key) == table.as_ref() && doc.nullable),
+            ConfigFile::Machine | ConfigFile::Archon => {
+                !self.docs.iter().any(|doc| Some(&doc.key) == table.as_ref() && doc.nullable)
+            }
         }
     }
 }

@@ -1,0 +1,327 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Settings of one archon: a `[archons.<name>]` table of the machine config, or a file `<name>.toml` in the machine's\n`archons/` folder or a project's `.agents/archons/`.\n\nAn archon is a long-lived persistent agent that tends a domain (such as a repository, inbox, or schedule).\n`aeon` is the built-in resident archon configured under `[aeon]`.",
+  "properties": {
+    "agent_wakes_per_day": {
+      "default": 20,
+      "description": "Maximum wakes by other agents (servitors, the aeon, or other archons) in one day in the system time zone\n(`0` means no limit). At the limit, their messages wait until the next local midnight. The operator, events,\nthe schedule, alarms, retries, and reoffers still wake the archon.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "context_limit": {
+      "description": "Context tokens at which egregore asks the archon for a handoff note and starts a new session, on any harness.\nA `[[role_slots]]` entry overrides it. Without it, the harness's `context_limit`, then 400,000. A model with a\nsmaller context window hands off at 80% of it.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "cpu_share": {
+      "description": "Part of all cores of the whole machine that this archon and everything it starts may use. Without it, only the\nshared `cpu_share` limits the archon, and a value above the shared one has no effect.",
+      "format": "double",
+      "maximum": 1,
+      "minimum": 0.05,
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "effort": {
+      "default": "",
+      "description": "Reasoning effort passed to the harness when no `[[role_slots]]` entry overrides it.",
+      "type": "string"
+    },
+    "harness": {
+      "description": "Harness the archon runs on. It needs a `[harnesses.<name>]` table. The archon's `[[role_slots]]` entries override\nit. Without either, the archon runs on every harness in turn.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "idle_ttl_secs": {
+      "default": 3000,
+      "description": "Seconds an `on_demand` worker stays warm after a turn before hibernating (0 means cold single-turn).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "implement_in": {
+      "default": [],
+      "description": "Projects (`owner/repo`, each with a `[projects]` table) that the archon may change: it creates worktrees there\nwith `egregore worktree create`, commits, and opens pull requests.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "lifecycle": {
+      "description": "Execution lifecycle: `on_demand` (warm daemon-owned stdio worker). `resident` is reserved for `[aeon]`.",
+      "oneOf": [
+        {
+          "const": "resident",
+          "description": "Long-lived interactive pane kept alive in Herdr.",
+          "type": "string"
+        },
+        {
+          "const": "on_demand",
+          "description": "Daemon-owned stdio worker started on demand, held warm for `idle_ttl_secs`, and hibernated when idle.",
+          "type": "string"
+        }
+      ]
+    },
+    "memory_share": {
+      "description": "Part of the physical memory of the whole machine that this archon and everything it starts may use. Without it,\nonly the shared `memory_share` limits the archon, and a value above the shared one has no effect.",
+      "format": "double",
+      "maximum": 1,
+      "minimum": 0.1,
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "model": {
+      "description": "Model the archon runs on its `harness`, which it needs. The archon's `[[role_slots]]` entries override it. Without\nit, the harness's `default_model`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "network": {
+      "description": "Network namespace policy for sandboxed runs. Defaults to `host` so harnesses can reach model APIs.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Isolates the sandbox from network access with `--unshare-net` (blocks remote model APIs and host localhost).",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "Shares the host network namespace so harnesses can reach model APIs and local Strata servers.",
+          "type": "string"
+        }
+      ]
+    },
+    "open_pull_requests": {
+      "default": 3,
+      "description": "Pull requests the archon may have open at once, over all its projects. At the limit, `egregore pr open` refuses.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "prompt_file": {
+      "description": "Optional path to a markdown file supplying the archon's standing system prompt. In an archon's own file, a\nrelative path starts at the folder of that file.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "read_only_paths": {
+      "default": [],
+      "description": "Additional host files or directories (such as local repository checkouts) mounted read-only inside the sandbox.\nIn a project's archon file, a relative path starts at the checkout, and without any entry the archon reads the\ncheckout.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schedule": {
+      "additionalProperties": false,
+      "description": "Optional typed wake schedule (`every_minutes`, `daily_hours`, or both).",
+      "properties": {
+        "daily_hours": {
+          "default": [],
+          "description": "Local wall-clock hours (0 to 23) when a scheduled wake fires each day.",
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "every_minutes": {
+          "description": "Fixed interval in minutes between scheduled practice wakes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "swarm_grants": {
+      "description": "Swarm RPC capabilities granted on this archon's attenuated `EGREGORE_SWARM_SOCKET`.",
+      "items": {
+        "description": "Individual RPC capability granted on a persistent agent's attenuated `swarm` socket.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read live snapshots and archon status summaries.",
+            "type": "string"
+          },
+          {
+            "const": "logs",
+            "description": "Read recent and live daemon log records.",
+            "type": "string"
+          },
+          {
+            "const": "daemon_control",
+            "description": "Pause, resume, and request shutdown of the daemon.",
+            "type": "string"
+          },
+          {
+            "const": "swarm_control",
+            "description": "Send messages to terminals, manage briefings and muted peers, trigger wakes, and attach.",
+            "type": "string"
+          },
+          {
+            "const": "mailbox_ingress",
+            "description": "Enqueue items into archon mailboxes.",
+            "type": "string"
+          }
+        ]
+      },
+      "type": "array"
+    },
+    "wake": {
+      "additionalProperties": false,
+      "description": "Coalescing, pairwise pacing, retry, and silent-run reoffer rules.",
+      "properties": {
+        "max_reoffers_per_day": {
+          "default": 12,
+          "description": "Maximum silent-batch reoffers allowed per UTC day.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_retry_attempts": {
+          "default": 3,
+          "description": "Maximum retry attempts for a failed or rate-limited wake batch.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_wait_secs": {
+          "default": 2700,
+          "description": "Maximum seconds a pending non-operator item waits before forcing a wake.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pairwise_base_secs": {
+          "default": 1200,
+          "description": "Base backoff in seconds after replying to the same peer on the same thread.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pairwise_reset_secs": {
+          "default": 21600,
+          "description": "Quiet period in seconds after which pairwise reply backoff resets.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reoffer_after_secs": {
+          "default": 2700,
+          "description": "Seconds after a silent untouched batch before reoffering it once.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reoffer_window_secs": {
+          "default": 7200,
+          "description": "Maximum age in seconds after which a silent batch is no longer eligible for reoffer.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "settle_secs": {
+          "default": 600,
+          "description": "Seconds to coalesce incoming non-operator bursts before waking the agent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "watch": {
+      "additionalProperties": false,
+      "description": "Optional event-source subscriptions (for example `[archons.<name>.watch.factory]`).",
+      "properties": {
+        "factory": {
+          "additionalProperties": false,
+          "description": "Optional subscription to factory state transitions (`pr_merged`, `pr_closed`, `pr_opened`, `run_ended`).",
+          "properties": {
+            "events": {
+              "description": "Factory state changes to deliver. Defaults to `[\"pr_merged\", \"pr_closed\"]`.",
+              "items": {
+                "description": "Factory state transitions an archon can subscribe to via `[archons.<name>.watch.factory]`.",
+                "oneOf": [
+                  {
+                    "const": "pr_merged",
+                    "description": "A factory pull request merged into the default branch.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "pr_closed",
+                    "description": "A factory pull request closed without merging.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "pr_opened",
+                    "description": "A new factory pull request opened.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "run_ended",
+                    "description": "A factory servitor run ended.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "priority": {
+              "description": "Mailbox priority for delivered factory notifications. Defaults to `waking`.",
+              "oneOf": [
+                {
+                  "const": "waking",
+                  "description": "Wakes the archon under its normal settle policy.",
+                  "type": "string"
+                },
+                {
+                  "const": "passive",
+                  "description": "Piggybacks onto the archon's next scheduled, alarm, or waking turn.",
+                  "type": "string"
+                }
+              ]
+            },
+            "repos": {
+              "default": [],
+              "description": "Repositories (`owner/repo`) to watch; an empty list watches every repository managed by the daemon.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "title": "egregore archon",
+  "type": "object"
+}

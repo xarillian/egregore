@@ -27,7 +27,7 @@ const SECONDS_PER_DAY: u64 = 86_400;
 const MAILBOX_RETENTION_SECS: u64 = 14 * SECONDS_PER_DAY;
 const BASE_RETRY_DELAY_SECS: u64 = 300;
 
-/// Converts an `[archons.<name>]` config table into a domain [`ArchonSpec`].
+/// Converts the config of an archon into a domain [`ArchonSpec`].
 #[must_use]
 pub fn spec_from_config(cfg: &ArchonConfig) -> ArchonSpec {
     let lifecycle = match cfg.lifecycle {
@@ -80,8 +80,8 @@ pub fn grants_from_config(capabilities: &[SwarmCapabilityConfig]) -> SwarmGrants
     }))
 }
 
-/// Ensures every `[archons.<name>]` in `config` has a row in `archons` and an
-/// initial `archon_schedules` cursor when scheduled, preserving existing watermarks across reloads.
+/// Brings the registry in line with `config`: every configured archon has a row in `archons` and, when scheduled, a
+/// cursor in `archon_schedules` that follows its schedule. An archon that left the config is retired. The aeon is not.
 ///
 /// # Errors
 ///
@@ -96,21 +96,45 @@ pub fn sync_archon_registry(
     for cfg in &config.archons {
         let spec = spec_from_config(cfg);
         drop(store.ensure_agent(&spec.name, spec.lifecycle, now_secs)?);
-        if let Some(schedule) = &spec.schedule
-            && store.get_schedule(&spec.name)?.is_none()
-        {
-            let next_due_at = schedule.next_due_at(now_secs, now_secs, tz);
-            store.upsert_schedule(&AgentScheduleState {
-                agent_name: spec.name.clone(),
-                launched_at: now_secs,
-                last_fired_at: None,
-                last_boundary: 0,
-                next_due_at,
-            })?;
-        }
+        sync_schedule_cursor(store, &spec, now_secs, tz)?;
         specs.push(spec);
     }
+    retire_unconfigured_archons(store, config, now_secs)?;
     Ok(specs)
+}
+
+/// Stores the cursor of a new or edited schedule, and forgets the one of a removed schedule.
+fn sync_schedule_cursor(store: &SwarmStore, spec: &ArchonSpec, now_secs: u64, tz: &TimeZone) -> Result<()> {
+    let stored = store.get_schedule(&spec.name)?;
+    let Some(schedule) = &spec.schedule else {
+        return if stored.is_some() { store.forget_schedule(&spec.name) } else { Ok(()) };
+    };
+    let is_new = stored.is_none();
+    let cursor = stored.unwrap_or_else(|| AgentScheduleState {
+        agent_name: spec.name.clone(),
+        launched_at: now_secs,
+        last_fired_at: None,
+        last_boundary: 0,
+        next_due_at: None,
+    });
+    // Every writer of a cursor derives it from the moment of the write, so another result means that the schedule or
+    // the time zone changed.
+    let anchor = cursor.last_fired_at.unwrap_or(cursor.launched_at);
+    let next_due_at = schedule.next_due_at(anchor, anchor, tz);
+    if is_new || cursor.next_due_at != next_due_at {
+        store.upsert_schedule(&AgentScheduleState { next_due_at, ..cursor })?;
+    }
+    Ok(())
+}
+
+fn retire_unconfigured_archons(store: &SwarmStore, config: &DaemonConfig, now_secs: u64) -> Result<()> {
+    let is_configured = |name: &str| config.archons.iter().any(|archon| archon.name == name);
+    for row in store.list_agents()? {
+        if row.lifecycle == AgentLifecycle::OnDemand && !is_configured(&row.name) {
+            store.retire_archon(&row.name, now_secs)?;
+        }
+    }
+    Ok(())
 }
 
 /// Result returned by a [`WakeTurnExecutor`] after delivering one wake envelope.
@@ -760,6 +784,74 @@ mod tests {
         // Assert
         let cycle = [TriggerKind::Mailbox, TriggerKind::Retry, TriggerKind::Retry];
         assert_eq!(triggers[..6], [cycle, cycle].concat());
+    }
+
+    #[test]
+    fn an_archon_that_left_the_config_is_not_listed_until_it_returns_with_its_session_and_a_new_schedule() {
+        // Setup
+        let cfg = |text: &str| DaemonConfig::parse(text).expect("cfg");
+        let hourly = cfg("[archons.herald]\nschedule = { every_minutes = 60 }\n[archons.scribe]\n");
+        let store = SwarmStore::open_in_memory().expect("store");
+        let sync = |config: &DaemonConfig, now: u64| {
+            drop(sync_archon_registry(&store, config, now, &TimeZone::UTC).expect("sync"));
+            let listed = store.list_agents().expect("agents").into_iter().map(|row| row.name).collect::<Vec<_>>();
+            (listed, store.get_schedule("herald").expect("schedule").and_then(|cursor| cursor.next_due_at))
+        };
+        let first = sync(&hourly, 1_000);
+        store.set_agent_state("herald", ArchonState::Attached, None, 1_000).expect("state");
+
+        // Execute
+        let left = sync(&cfg("[archons.scribe]\n"), 2_000);
+        let none = sync(&cfg(""), 2_100);
+        let retired = store.get_agent("herald").expect("read").expect("row");
+        let returned = sync(&hourly, 9_000);
+        let row = store.get_agent("herald").expect("read").expect("row");
+
+        // Assert
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert_eq!(first, (names(&["herald", "scribe"]), Some(4_600)));
+        assert_eq!(left, (names(&["scribe"]), None));
+        assert_eq!(none, (Vec::new(), None));
+        assert_eq!(retired.retired_at, Some(2_000));
+        assert_eq!(returned, (names(&["herald", "scribe"]), Some(12_600)));
+        assert_eq!((row.retired_at, row.state), (None, ArchonState::Attached));
+    }
+
+    #[test]
+    fn the_aeon_is_never_retired() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        drop(store.ensure_agent("aeon", AgentLifecycle::Resident, 100).expect("aeon"));
+
+        // Execute
+        let config = DaemonConfig::parse("").expect("cfg");
+        drop(sync_archon_registry(&store, &config, 200, &TimeZone::UTC).expect("sync"));
+
+        // Assert
+        assert_eq!(store.get_agent("aeon").expect("read").expect("row").retired_at, None);
+    }
+
+    #[test]
+    fn an_edited_schedule_moves_the_next_wake_and_an_unedited_or_removed_one_does_not() {
+        // Setup
+        let store = SwarmStore::open_in_memory().expect("store");
+        let next_wake = |schedule: &str, now: u64| {
+            let config = DaemonConfig::parse(&["[archons.herald]\n", schedule].concat()).expect("cfg");
+            drop(sync_archon_registry(&store, &config, now, &TimeZone::UTC).expect("sync"));
+            store.get_schedule("herald").expect("schedule").map(|cursor| cursor.next_due_at)
+        };
+
+        // Execute
+        let started = next_wake("schedule = { every_minutes = 60 }\n", 1_000);
+        let unedited = next_wake("schedule = { every_minutes = 60 }\n", 2_000);
+        let edited = next_wake("schedule = { every_minutes = 120 }\n", 3_000);
+        let removed = next_wake("", 4_000);
+
+        // Assert
+        assert_eq!(
+            [started, unedited, edited, removed],
+            [Some(Some(4_600)), Some(Some(4_600)), Some(Some(8_200)), None]
+        );
     }
 
     impl WakeTurnExecutor for ScriptedExecutor<'_> {

@@ -397,6 +397,8 @@ pub struct ArchonRecord {
     pub refused_wakes_today: u32,
     pub refused_day_utc: Option<String>,
     pub updated_at: u64,
+    /// When the archon left the config, or `None` while the config defines it.
+    pub retired_at: Option<u64>,
 }
 
 /// The source of the mailbox items about an archon's own pull requests, which close when a turn on them completes.

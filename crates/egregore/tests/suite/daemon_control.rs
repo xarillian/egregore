@@ -554,7 +554,7 @@ fn archon_cli_manages_muted_peers_briefings_and_mailbox_enqueue_over_swarm_socke
 
     stop.send(()).map_err(|()| io::Error::other("the swarm server stopped early"))?;
     join.join().map_err(|_panic| io::Error::other("the swarm server panicked"))?;
-    let attach_offline = isolated::egregore(&home).args(["archon", "attach", "herald"]).output()?;
+    let attach_offline = isolated::egregore(&home).args(["archon", "attach", "aeon"]).output()?;
     assert!(!attach_offline.status.success());
     assert!(String::from_utf8_lossy(&attach_offline.stderr).contains("No daemon is running."));
     drop(fs::remove_dir_all(&home));

@@ -1,4 +1,7 @@
+use std::path::Path;
+
 use super::{ConfigFile, ConfigText, Migration, MissingManifest};
+use crate::archon_files::ArchonFiles;
 use crate::config::{LintFallback, LintResult, ProjectConfig, ReviewPasses};
 use crate::error::Result;
 use crate::labels::Priority;
@@ -10,9 +13,13 @@ const MACHINE_SCHEMA_LINE: &str =
 const MANIFEST_SCHEMA_LINE: &str =
     "#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json\n";
 
+fn no_archon_files() -> ArchonFiles {
+    ArchonFiles::none(Path::new("config.toml"))
+}
+
 /// Migrates `text` alone.
 fn migrate(file: ConfigFile, text: &str) -> Result<Migration> {
-    let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }], &[])?;
+    let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }], &[], &no_archon_files())?;
     Ok(migrations.remove(0))
 }
 
@@ -593,7 +600,7 @@ fn manifest_paths_on_the_machine_move_to_the_machine_config_once_each() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migration");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migration");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
@@ -631,7 +638,7 @@ fn manifest_paths_on_the_machine_without_a_machine_config_migrate_nothing() {
     let files = [ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS }];
 
     // Execute
-    let refused = super::migrate(&files, &[]).expect_err("nowhere to go").to_string();
+    let refused = super::migrate(&files, &[], &no_archon_files()).expect_err("nowhere to go").to_string();
 
     // Assert
     assert!(refused.contains("no machine config"), "{refused}");
@@ -647,7 +654,7 @@ fn moving_paths_out_of_a_role_keeps_its_tables_that_were_already_empty() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migration");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migration");
 
     // Assert
     let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
@@ -664,7 +671,7 @@ fn refusal_with_machine(machine: &str) -> String {
         ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
         ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS },
     ];
-    super::migrate(&files, &[]).expect_err("refused").to_string()
+    super::migrate(&files, &[], &no_archon_files()).expect_err("refused").to_string()
 }
 
 #[test]
@@ -721,7 +728,7 @@ fn a_file_that_cannot_migrate_names_itself() {
     ];
 
     // Execute
-    let refused = super::migrate(&files, &[]).expect_err("broken manifest").to_string();
+    let refused = super::migrate(&files, &[], &no_archon_files()).expect_err("broken manifest").to_string();
 
     // Assert
     assert!(refused.starts_with("Configuration error: egregore.toml: cannot migrate"), "{refused}");
@@ -742,7 +749,7 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
     ];
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migration");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migration");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
@@ -827,7 +834,7 @@ fn a_moved_setting_without_a_manifest_to_receive_it_migrates_nothing() {
     let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "ci_repair_delay_minutes = 20\n" }];
 
     // Execute
-    let refused = super::migrate(&files, &[]).expect_err("nowhere to go").to_string();
+    let refused = super::migrate(&files, &[], &no_archon_files()).expect_err("nowhere to go").to_string();
 
     // Assert
     assert!(refused.contains("ci_repair_delay_minutes = 20") && refused.contains("--manifest"), "{refused}");
@@ -843,7 +850,7 @@ fn a_moved_setting_with_a_listed_project_missing_its_manifest_migrates_nothing()
     let missing = [MissingManifest { project: "/src/red".into(), manifest: "/src/red/.agents/egregore.toml".into() }];
 
     // Execute
-    let refused = super::migrate(&files, &missing).expect_err("red has no manifest").to_string();
+    let refused = super::migrate(&files, &missing, &no_archon_files()).expect_err("red has no manifest").to_string();
 
     // Assert
     assert!(refused.contains("ci_repair_delay_minutes = 20"), "{refused}");
@@ -857,7 +864,7 @@ fn a_listed_project_missing_its_manifest_does_not_stop_a_migration_that_moves_no
     let missing = [MissingManifest { project: "/src/red".into(), manifest: "/src/red/.agents/egregore.toml".into() }];
 
     // Execute
-    let migrations = super::migrate(&files, &missing).expect("nothing to receive");
+    let migrations = super::migrate(&files, &missing, &no_archon_files()).expect("nothing to receive");
 
     // Assert
     assert_eq!(
@@ -879,7 +886,7 @@ fn a_moved_setting_carries_its_trailing_comment_into_the_manifest() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migration");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migration");
 
     // Assert
     assert_eq!(migrations[1].text, format!("{MANIFEST_SCHEMA_LINE}[ci]\nrepair_delay_minutes = 20 # our CI is slow\n"));
@@ -1209,10 +1216,10 @@ fn a_machine_config_and_a_manifest_that_need_every_rewrite_at_once_load_after_on
         .collect();
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migrates");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migrates");
     let migrated =
         [ConfigText { text: &migrations[0].text, ..files[0] }, ConfigText { text: &migrations[1].text, ..files[1] }];
-    let second = super::migrate(&migrated, &[]).expect("migrates again");
+    let second = super::migrate(&migrated, &[], &no_archon_files()).expect("migrates again");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
@@ -1380,7 +1387,7 @@ fn migrated_passes(file: ConfigFile, migrated: &str) -> ReviewPasses {
             let defaults = DaemonConfig::parse(migrated).expect("machine config").defaults;
             ProjectConfig::layered("", &defaults)
         }
-        ConfigFile::Manifest => ProjectConfig::parse(migrated),
+        ConfigFile::Manifest | ConfigFile::Archon => ProjectConfig::parse(migrated),
     };
     manifest.expect("manifest").review.passes
 }
@@ -1473,7 +1480,7 @@ proptest::proptest! {
         // Setup
         let review = match file {
             ConfigFile::Machine => "defaults.review",
-            ConfigFile::Manifest => "review",
+            ConfigFile::Manifest | ConfigFile::Archon => "review",
         };
         let old = match form {
             0 => format!("[{review}]\nmax_diff_lines = 300\npasses = {steps:?}\n"),
@@ -1610,7 +1617,7 @@ fn priorities_moved_from_the_machine_config_take_the_names_of_each_manifest() {
             .collect();
 
     // Execute
-    let migrations = super::migrate(&files, &[]).expect("migrates");
+    let migrations = super::migrate(&files, &[], &no_archon_files()).expect("migrates");
 
     // Assert
     let thorough: Vec<Vec<String>> = migrations[1..]
@@ -1684,10 +1691,7 @@ fn a_review_min_probability_is_refused_with_what_to_write_and_config_migrate_lea
         (ConfigFile::Machine, "[defaults.review]\nmin_probability = 0.9\n", "defaults.review.min_probability"),
     ] {
         // Execute
-        let loaded = match file {
-            ConfigFile::Machine => DaemonConfig::parse(old).map(drop),
-            ConfigFile::Manifest => ProjectConfig::parse(old).map(drop),
-        };
+        let loaded = crate::edit::check(file, old, &no_archon_files());
         let refused = loaded.expect_err("removed key").to_string();
         let migrated = migrate(file, old).expect_err("no rewrite").to_string();
 
