@@ -75,11 +75,14 @@ impl SpecStore for DiviningSpecStore {
             let Some(record) = store.get_spec(&spec.id)? else {
                 return Err(Error::Database(format!("spec `{}` is gone", spec.id)));
             };
-            let sender = SpecSender { id: "factory".to_owned(), role: AuthorRole::Factory };
+            let sender = SpecSender { id: FACTORY.to_owned(), role: AuthorRole::Factory };
             store.post_thread(&spec_thread(&record, why, sender, at)?).map(drop)
         })
     }
 }
+
+/// The name the daemon and the triage commands post under.
+pub(crate) const FACTORY: &str = "factory";
 
 /// Who puts a spec before the operator, and so hears their verdict on it.
 pub(crate) struct SpecSender {

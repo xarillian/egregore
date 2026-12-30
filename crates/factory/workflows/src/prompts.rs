@@ -6,7 +6,7 @@ use egregore_factory_rules::config::is_slash_command;
 use egregore_factory_rules::daemon::comment_handover::{CommentBatch, CommentSignature, format_comment_entries};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::SpecDenial;
-use egregore_factory_rules::daemon::{CiRepairCandidate, RepairCause};
+use egregore_factory_rules::daemon::{CiRepairCandidate, FailedCheck, RepairCause};
 use egregore_factory_rules::ports::{IssueId, JobLog, RepoId};
 use egregore_factory_rules::template::fill;
 use egregore_factory_rules::text::fence_for;
@@ -104,14 +104,14 @@ pub(crate) fn assemble_ci_repair_prompt(
     logs: &[JobLog],
 ) -> String {
     let (task, failure, inspect) = match &candidate.cause {
-        RepairCause::Workflow => (
+        RepairCause::Check(FailedCheck { workflow_name, run_url, lints: None, .. }) => (
             "Repair Failed CI",
-            workflow_failure(candidate, logs),
+            workflow_failure(workflow_name, run_url, logs),
             "Inspect the workflow failure and repository checks locally",
         ),
-        RepairCause::Lints(lints) => (
+        RepairCause::Check(FailedCheck { run_url, lints: Some(lints), .. }) => (
             "Repair Failed CI",
-            fill(LINT_REPAIR_FAILURE, &[("run_url", &candidate.run_url), ("findings", &lints.findings())]),
+            fill(LINT_REPAIR_FAILURE, &[("run_url", run_url), ("findings", &lints.findings())]),
             "Read what each failed lint names",
         ),
         RepairCause::SentBack(verdict) => (
@@ -138,15 +138,11 @@ pub(crate) fn assemble_ci_repair_prompt(
     )
 }
 
-fn workflow_failure(candidate: &CiRepairCandidate, logs: &[JobLog]) -> String {
+fn workflow_failure(workflow_name: &str, run_url: &str, logs: &[JobLog]) -> String {
     let failed_job_logs = if logs.is_empty() { String::new() } else { format!("\n\n{}", render_failed_job_logs(logs)) };
     fill(
         WORKFLOW_REPAIR_FAILURE,
-        &[
-            ("workflow_name", &candidate.workflow_name),
-            ("run_url", &candidate.run_url),
-            ("failed_job_logs", &failed_job_logs),
-        ],
+        &[("workflow_name", workflow_name), ("run_url", run_url), ("failed_job_logs", &failed_job_logs)],
     )
 }
 

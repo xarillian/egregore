@@ -35,7 +35,7 @@ fn questions_of(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
             let thread = question.thread.clone();
             let offered = issues
                 .iter()
-                .find(|issue| issue.stage == Stage::Triage && issue.issue_id.to_string() == question.issue);
+                .find(|issue| issue.stage == Stage::Triage && question.is_about(&project.repo, &issue.issue_id));
             let effect = match offered {
                 Some(issue) => Effect::RecheckIssueQuestion { issue_id: issue.issue_id.clone(), thread },
                 None => Effect::WithdrawIssueQuestion { thread },

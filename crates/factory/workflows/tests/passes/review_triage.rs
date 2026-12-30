@@ -14,7 +14,7 @@ use egregore_factory_rules::triage::review_rules::HoldReason;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, ReviewTools, run_pass};
 use egregore_factory_workflows::status::collect_status;
 
-use crate::world::{AutoMerge, Factory, TestResult, project_lines, red};
+use crate::world::{AutoMerge, Factory, TestResult, open_for_review_under, project_lines, red};
 
 const MANIFEST: &str = "[review]\nauto_merge = \"squash\"\n";
 const HEAD: &str = "abc1234";
@@ -565,25 +565,11 @@ fn a_paused_daemon_judges_nothing() -> TestResult {
 /// Thresholds that send every change the rule does not pass back to its agent.
 const FIX: &str = "thresholds:\n  - {at_least: 0.8, result: pass}\n  - {at_least: 0, result: fix}\n";
 
-/// Opens a factory under `manifest` whose resting agent on #42 has opened pull request 7 with passing CI, and returns
-/// the agent's name.
-fn open_with_agent(manifest: &str) -> TestResult<(Factory, String)> {
-    let factory = Factory::new("", manifest)?;
-    factory.app.file(42, "Load the manifest");
-    factory.pass(1_000)?;
-    let agent = factory.herdr.agent("implement").ok_or("no agent launched")?;
-    let fingerprint = factory.herdr.fingerprint(&agent).ok_or("no fingerprint")?;
-    factory.app.open_pull_request(7, 42);
-    factory.app.mark_all(&fingerprint.marker());
-    factory.app.forge.finish_ci(&HeadCi::Passed);
-    factory.herdr.turn(&agent, "idle");
-    Ok((factory, agent))
-}
-
 #[test]
 fn a_change_the_daemon_sends_back_reaches_its_agent_once_and_merges_nothing() -> TestResult {
     // Setup
-    let (factory, agent) = open_with_agent(MANIFEST)?;
+    let (factory, agent) = open_for_review_under(MANIFEST)?;
+    factory.herdr.turn(&agent, "idle");
     factory.app.forge.take_statuses(Ok(SERVITOR));
     let bench = Bench::new("fix", Answer::Holds)?;
     let rule = bench.clones.join("acme__app/.agents/classifiers/review/diff.yml");
@@ -609,7 +595,7 @@ fn a_change_the_daemon_sends_back_reaches_its_agent_once_and_merges_nothing() ->
 #[test]
 fn a_change_ci_sends_back_launches_an_agent_when_none_is_on_the_branch() -> TestResult {
     // Setup
-    let (factory, agent) = open_with_agent("[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n")?;
+    let (factory, agent) = open_for_review_under("[review]\nruns = \"ci\"\nauto_merge = \"squash\"\n")?;
     factory.herdr.close(&agent);
     factory.app.forge.show_review_triage(Some(&StatusVerdict {
         state: "failure".to_owned(),

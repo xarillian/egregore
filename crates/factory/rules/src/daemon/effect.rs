@@ -13,7 +13,7 @@ use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{LabelledAgent, StallNotice, StallReport, UsageLimitPause, stall_key};
 use crate::daemon::world::HoldRelease;
-use crate::daemon::{CiRepairCandidate, DispatchPlan, RepairCause};
+use crate::daemon::{CiRepairCandidate, DispatchPlan, FailedCheck, RepairCause};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
     Approval, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, MergeBasis, RepoId,
@@ -311,9 +311,7 @@ impl MessagePurpose {
     pub fn describe(&self) -> String {
         match self {
             Self::CiRepair(candidate) => match candidate.cause {
-                RepairCause::Workflow | RepairCause::Lints(_) => {
-                    format!("CI repair for pull request #{}", candidate.pr_number)
-                }
+                RepairCause::Check(_) => format!("CI repair for pull request #{}", candidate.pr_number),
                 RepairCause::SentBack(_) => format!("review triage sending back pull request #{}", candidate.pr_number),
             },
             Self::Nudge(notice) => format!("a stall nudge ({})", notice.stall.event(&notice.observation)),
@@ -942,28 +940,30 @@ pub fn pr_subject(repo: &RepoId, number: u64) -> String {
 /// the change back.
 #[must_use]
 pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
-    let failed_run = if candidate.run_url.is_empty() {
-        String::new()
-    } else {
-        format!(" {}", fill(CI_REPAIR_FAILED_RUN, &[("run_url", &candidate.run_url)]))
-    };
-    let (template, findings) = match &candidate.cause {
-        RepairCause::Workflow => (CI_REPAIR_MESSAGE, String::new()),
-        RepairCause::Lints(lints) => (LINT_REPAIR_MESSAGE, lints.findings()),
-        RepairCause::SentBack(verdict) => (SENT_BACK_MESSAGE, sent_back_findings(verdict).to_owned()),
-    };
-    fill(
-        template,
-        &[
-            ("workflow_name", &candidate.workflow_name),
-            ("repo", &candidate.repo.to_string()),
-            ("pr_number", &candidate.pr_number.to_string()),
-            ("head_sha", &candidate.head_sha),
-            ("head_ref", &candidate.head_ref),
-            ("failed_run", &failed_run),
-            ("findings", &findings),
-        ],
-    )
+    let (repo, pr_number) = (candidate.repo.to_string(), candidate.pr_number.to_string());
+    let pull_request = [
+        ("repo", repo.as_str()),
+        ("pr_number", &pr_number),
+        ("head_sha", &candidate.head_sha),
+        ("head_ref", &candidate.head_ref),
+    ];
+    let filled = |template, cause: &[(&str, &str)]| fill(template, &[&pull_request, cause].concat());
+    match &candidate.cause {
+        RepairCause::Check(FailedCheck { workflow_name, run_url, lints, .. }) => {
+            let failed_run = if run_url.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", fill(CI_REPAIR_FAILED_RUN, &[("run_url", run_url)]))
+            };
+            match lints {
+                Some(lints) => {
+                    filled(LINT_REPAIR_MESSAGE, &[("failed_run", &failed_run), ("findings", &lints.findings())])
+                }
+                None => filled(CI_REPAIR_MESSAGE, &[("workflow_name", workflow_name), ("failed_run", &failed_run)]),
+            }
+        }
+        RepairCause::SentBack(verdict) => filled(SENT_BACK_MESSAGE, &[("findings", sent_back_findings(verdict))]),
+    }
 }
 
 const CI_REPAIR_MESSAGE: &str = include_str!("prompts/ci_repair_message.md").trim_ascii_end();
@@ -1037,12 +1037,12 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
 fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
     let subject = pr_subject(&candidate.repo, candidate.pr_number);
     match candidate.cause {
-        RepairCause::Workflow | RepairCause::Lints(_) => EffectKey {
+        RepairCause::Check(_) => EffectKey {
             kind: EffectKind::Repair,
             subject,
             event: format!("{} attempt {}", candidate.head_sha, candidate.attempt),
         },
-        // Key by the head alone, so the applied effects on the pull request are the heads that an agent took back.
+        // Key by the head alone, so the applied effects on the pull request are its sent-back heads that an agent got.
         RepairCause::SentBack(_) => {
             EffectKey { kind: EffectKind::SendBack, subject, event: candidate.head_sha.clone() }
         }
@@ -1076,7 +1076,7 @@ mod tests {
     use crate::daemon::merge_queue::BranchUpdateNotice;
     use crate::daemon::repair_fingerprint::RepairFingerprint;
     use crate::daemon::roles::Role;
-    use crate::daemon::{CiRepairCandidate, DaemonConfig, RepairCause};
+    use crate::daemon::{CiRepairCandidate, DaemonConfig, FailedCheck, RepairCause};
     use crate::fingerprint::Fingerprint;
     use crate::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
@@ -1118,16 +1118,19 @@ mod tests {
 
     fn candidate(run_url: &str) -> CiRepairCandidate {
         CiRepairCandidate {
-            cause: RepairCause::Workflow,
+            cause: RepairCause::Check(FailedCheck {
+                workflow_name: "CI".to_owned(),
+                run_url: run_url.to_owned(),
+                run_id: None,
+                failed_at_epoch_secs: 100,
+                failing_since_epoch_secs: 100,
+                lints: None,
+            }),
             repo: RepoId::parse("acme/app").expect("repo"),
             pr_number: 47,
             title: "Fix CI".to_owned(),
             head_sha: "deadbeef".to_owned(),
             head_ref: "egregore/47-fix".to_owned(),
-            workflow_name: "CI".to_owned(),
-            run_url: run_url.to_owned(),
-            run_id: None,
-            failed_at_epoch_secs: 100,
             attempt: 1,
             fingerprint: RepairFingerprint::Stored(Fingerprint::parse("tst-abc123").expect("fingerprint")),
             issue: None,
