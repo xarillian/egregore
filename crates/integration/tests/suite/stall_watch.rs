@@ -23,6 +23,7 @@ use egregore_factory_rules::ports::{
     IssueId, IssueTracker, KeepAwake, LedgerStore, Letter, OpenRequest, RepoId, RequestKind, SleepInhibitor,
     WorktreeManager,
 };
+use egregore_factory_workflows::cooldown::end_cooldown;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_factory_workflows::spec::SpecDesk;
 use egregore_factory_workflows::status::collect_status;
@@ -166,12 +167,17 @@ impl Factory {
 
     /// Shows the aeon at rest since an hour before `T0`, carrying `labels`, with `screen` on its screen.
     fn show_resting_aeon(&self, labels: &serde_json::Value, screen: &str) -> std::io::Result<()> {
+        self.show_resting_aeon_since(T0 - 3_600, labels, screen)
+    }
+
+    /// Shows the aeon as [`Self::show_resting_aeon`] does, at rest since `rested_at` (Unix epoch seconds).
+    fn show_resting_aeon_since(&self, rested_at: u64, labels: &serde_json::Value, screen: &str) -> std::io::Result<()> {
         let listed = serde_json::json!({ "terminals": [{
             "address": "t-aeon", "name": "aeon", "cwd": self.work.path.display().to_string(), "status": "done",
             "labels": labels
         }] });
         let detail = serde_json::json!({
-            "address": "t-aeon", "parent": null, "status_ms": (T0 - 3_600) * 1_000,
+            "address": "t-aeon", "parent": null, "status_ms": rested_at * 1_000,
             "status": { "state": "done", "msg": "Waiting" }, "labels": {}
         });
         self.work.write("terminals.json", &listed.to_string())?;
@@ -201,6 +207,17 @@ impl Factory {
             machine_templates: None,
         };
         run_pass(&config, &[], &deps, 14, at, &PassContext::default())
+    }
+
+    /// Where [`with_recording_pass`] keeps its ledger.
+    fn ledger_path(&self) -> PathBuf {
+        self.work.path.join("ledger.db")
+    }
+
+    /// Ends claude's cooldown at `at` as `egregore daemon end-cooldown claude` does, and returns whether one ran.
+    fn end_claudes_cooldown(&self, swarm: &InMemorySwarmState, at: u64) -> Result<bool> {
+        let ledger = SqliteLedger::open(&self.ledger_path())?;
+        end_cooldown(swarm, &ledger, &daemon_log_in(&self.work.path)?, "claude", at)
     }
 
     fn aeon_pause_lines(&self) -> std::io::Result<Vec<String>> {
@@ -473,7 +490,7 @@ fn with_recording_pass(
     }];
     let (config, launcher) = (factory.daemon_config()?, factory.launcher());
     let log = daemon_log_in(&factory.work.path)?;
-    let ledger_path = factory.work.path.join("ledger.db");
+    let ledger_path = factory.ledger_path();
     let ledger = SqliteLedger::open(&ledger_path)?;
     ledger.record_fingerprint(&repo, &IssueId::GitHub(21), &factory.fingerprint)?;
     let swarm = egregore_swarm_core::InMemorySwarmState::new();
@@ -577,7 +594,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     }];
     let (config, launcher) = (factory.daemon_config().expect("daemon config"), factory.launcher());
     let log = daemon_log_in(&factory.work.path).expect("daemon log");
-    let ledger_path = factory.work.path.join("ledger.db");
+    let ledger_path = factory.ledger_path();
     let mut inhibitor = RecordingInhibitor::default();
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -1039,6 +1056,127 @@ fn an_agent_that_works_after_the_reset_and_reaches_a_limit_without_a_time_cools_
         assert_eq!(paused.pause_lines().expect("daemon log"), 2);
     })
     .expect("paused factory");
+}
+
+#[test]
+fn after_the_operator_ends_a_cooldown_an_agents_old_notice_does_not_cool_its_harness_down_again() {
+    with_paused_factory("stall-end-cooldown", |paused| {
+        // Setup
+        let ended_at = T0 + MINUTE;
+        assert!(paused.factory.end_claudes_cooldown(paused.swarm, ended_at).expect("end"));
+
+        // Execute
+        let same_rest = (paused.pass)(T0 + 2 * MINUTE).expect("pass in the same rest");
+        paused.show_agent("working", T0 + 3 * MINUTE).expect("agent");
+        (paused.pass)(T0 + 4 * MINUTE).expect("pass while it works");
+        paused.show_agent("done", T0 + 5 * MINUTE).expect("agent");
+        let later_rest = (paused.pass)(T0 + 6 * MINUTE).expect("pass in a later rest");
+
+        // Assert
+        for summary in [same_rest, later_rest] {
+            assert!(summary.rate_limited_harnesses.is_empty(), "{summary:?}");
+            assert!(summary.nudged.is_empty() && summary.stopped.is_empty(), "{summary:?}");
+        }
+        assert!(!paused.cools_down_at(ended_at).expect("cooldown"));
+        assert_eq!(paused.pause_lines().expect("daemon log"), 1);
+        let messages = paused.factory.daemon_messages().expect("daemon log");
+        let ends = messages.iter().filter(|line| *line == "claude cooldown: ended (by the operator)");
+        assert_eq!(ends.count(), 1, "{messages:?}");
+    })
+    .expect("paused factory");
+}
+
+#[test]
+fn after_the_operator_ends_a_cooldown_a_notice_with_another_reset_time_cools_the_harness_down() {
+    with_paused_factory("stall-limited-anew", |paused| {
+        // Setup
+        assert!(paused.factory.end_claudes_cooldown(paused.swarm, T0 + MINUTE).expect("end"));
+        paused.show_agent("done", T0 + 5 * MINUTE).expect("agent");
+        paused.show_screen(&PAUSED_SCREEN.replace("7pm", "9pm")).expect("screen");
+
+        // Execute
+        let limited_again = (paused.pass)(T0 + 6 * MINUTE).expect("pass");
+
+        // Assert
+        assert_eq!(limited_again.rate_limited_harnesses, ["claude"]);
+        assert_eq!(paused.swarm.cooldowns(T0).expect("cooldowns"), [cooldown(RESET + 120 * MINUTE)]);
+        assert_eq!(paused.pause_lines().expect("daemon log"), 2);
+    })
+    .expect("paused factory");
+}
+
+#[test]
+fn after_the_operator_ends_a_cooldown_the_aeons_old_notice_starts_none_even_in_a_restarted_daemon() {
+    // Setup
+    let factory = Factory::new("aeon-end-cooldown", "default_branch = \"main\"\n").expect("factory");
+    let ledger = SqliteLedger::open(&factory.ledger_path()).expect("ledger");
+    let (running, restarted) = (InMemorySwarmState::new(), InMemorySwarmState::new());
+    let labels = serde_json::json!({ "egregore.role": "aeon", "egregore.aeon-harness": "claude" });
+    factory.show_resting_aeon(&labels, PAUSED_SCREEN).expect("aeon");
+    factory.aeon_pass(&ledger, &running, T0).expect("first pass");
+    let cooled = running.cooldowns(T0).expect("cooldowns");
+
+    // Execute
+    assert!(factory.end_claudes_cooldown(&running, T0 + MINUTE).expect("end"));
+    for swarm in [&running, &restarted] {
+        factory.aeon_pass(&ledger, swarm, T0 + 2 * MINUTE).expect("pass in the same rest");
+    }
+    factory.show_resting_aeon_since(T0 + 3 * MINUTE, &labels, PAUSED_SCREEN).expect("aeon");
+    for swarm in [&running, &restarted] {
+        factory.aeon_pass(&ledger, swarm, T0 + 4 * MINUTE).expect("pass in a later rest");
+    }
+
+    // Assert
+    assert_eq!(cooled, [cooldown(RESET)]);
+    for swarm in [&running, &restarted] {
+        assert_eq!(swarm.cooldowns(T0).expect("cooldowns"), []);
+        assert_eq!(swarm.aeon_limit("t-aeon", T0).expect("aeon limit"), None);
+    }
+    assert_eq!(factory.aeon_pause_lines().expect("log").len(), 1);
+}
+
+#[test]
+fn once_the_operator_ends_a_cooldown_the_next_pass_sends_the_message_it_held() {
+    // Setup
+    let factory = Factory::new("end-cooldown-message", "default_branch = \"main\"\n").expect("factory");
+    with_recording_pass(&factory, &Issue::claimed(""), |pass, swarm, _| {
+        factory.show_agent("t-impl", "implement", "done", "Waiting", &["claude"])?;
+        swarm.set_harness_cooldown("claude", RESET)?;
+        pass(T0)?;
+        let held = pass(T0 + 31 * MINUTE)?;
+
+        // Execute
+        assert!(factory.end_claudes_cooldown(swarm, T0 + 32 * MINUTE)?);
+        let sent = pass(T0 + 33 * MINUTE)?;
+
+        // Assert
+        assert!(held.nudged.is_empty() && !held.held_messages.is_empty(), "{held:?}");
+        assert_eq!(sent.nudged, ["t-impl"]);
+        assert!(sent.held_messages.is_empty(), "{sent:?}");
+        Ok(())
+    })
+    .expect("recording pass");
+}
+
+#[test]
+fn once_the_operator_ends_a_cooldown_the_next_pass_launches_an_agent_for_a_ready_issue() {
+    // Setup
+    let factory = Factory::new("end-cooldown-launch", "default_branch = \"main\"\n").expect("factory");
+    let issue = Issue::claimed("");
+    issue.lock().unwrap_or_else(PoisonError::into_inner).status = "Todo".to_owned();
+    with_recording_pass(&factory, &issue, |pass, swarm, _| {
+        swarm.set_harness_cooldown("claude", RESET)?;
+        let held = pass(T0)?;
+
+        // Execute
+        assert!(factory.end_claudes_cooldown(swarm, T0 + MINUTE)?);
+        let launched = pass(T0 + 2 * MINUTE)?;
+
+        // Assert
+        assert_eq!((held.launched.len(), launched.launched.len()), (0, 1), "{launched:?}");
+        Ok(())
+    })
+    .expect("recording pass");
 }
 
 fn note_body(req: &RecordedRequest) -> Option<String> {

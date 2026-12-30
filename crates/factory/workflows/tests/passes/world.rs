@@ -1251,7 +1251,14 @@ impl SwarmRuntimeState for Runtime {
     fn cooldowns(&self, _: u64) -> Result<Vec<Cooldown>> {
         Ok(lock(&self.cooling).clone())
     }
-    fn set_aeon_limit(&self, _: &str, _: u64) -> Result<()> {
+    fn end_cooldowns(&self, _: &str, _: u64) -> Result<Vec<Cooldown>> {
+        unused()
+    }
+    fn set_cooldown_unless_ended(&self, cooldown: &Cooldown, _: u64) -> Result<bool> {
+        self.set_harness_cooldown(&cooldown.harness, cooldown.until)?;
+        Ok(true)
+    }
+    fn set_aeon_limit(&self, _: &str, _: Option<&str>, _: u64) -> Result<()> {
         unused()
     }
     fn launch_stop(&self, _: u64) -> Result<Option<u64>> {

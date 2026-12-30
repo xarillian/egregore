@@ -19,7 +19,7 @@ use egregore_factory_rules::daemon::lint_gate::uncleared_lints;
 use egregore_factory_rules::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_factory_rules::daemon::reconciler::delayed_ci_failures;
 use egregore_factory_rules::daemon::repair_fingerprint::issues_to_check;
-use egregore_factory_rules::daemon::stall::{LabelledAgent, RecordedPause, advance_activity};
+use egregore_factory_rules::daemon::stall::{EndedCooldown, LabelledAgent, RecordedPause, advance_activity};
 use egregore_factory_rules::daemon::world::{
     FailedJudgement, HeadReview, LedgerSnapshot, LintRequirement, MergeState, Observed, PassOverlay, ProjectWorld,
     Resource, ResourceSet, SourceFailure, StackedPullRequest, SubmittedSpec, WorktreeState, WorldDiff, WorldSnapshot,
@@ -42,6 +42,7 @@ use egregore_factory_rules::triage::review_rules::{CheckConclusion, REVIEW_TRIAG
 
 use super::{DaemonDeps, ProjectHandle};
 use crate::claim::claim_episode;
+use crate::cooldown::ended_cooldowns;
 use crate::lint::has_lints_job;
 use crate::triage::review::hold_release;
 
@@ -879,6 +880,7 @@ fn load_ledger_snapshot(
         activity: load_activity(deps, snapshot)?,
         nudges: load_nudges(deps, &snapshot.terminals)?,
         usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
+        ended_cooldowns: load_ended_cooldowns(deps, &snapshot.terminals)?,
         archon_worktrees: deps.check(None, "read archon worktrees", deps.ledger.archon_worktrees())?,
         mailed_pull_requests: match deps.archons {
             Some(archons) => deps.check(None, "read archon mailboxes", archons.mailed_pull_requests())?,
@@ -1229,6 +1231,22 @@ fn load_usage_limit_pauses(
         }
     }
     Ok(pauses)
+}
+
+/// Reads the ended cooldowns of each harness that an agent among `terminals` runs on.
+fn load_ended_cooldowns(
+    deps: &DaemonDeps<'_>,
+    terminals: &[TerminalInfo],
+) -> Result<BTreeMap<String, Vec<EndedCooldown>>> {
+    let harnesses: BTreeSet<String> =
+        terminals.iter().filter_map(LabelledAgent::read).map(|agent| agent.harness).collect();
+    harnesses
+        .into_iter()
+        .map(|harness| {
+            let ended = ended_cooldowns(deps, &harness)?;
+            Ok((harness, ended))
+        })
+        .collect()
 }
 
 /// Reads the applied effects of `kind` for each labelled agent, paired with the agent's stall subject.
