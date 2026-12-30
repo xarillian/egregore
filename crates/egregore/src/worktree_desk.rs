@@ -1,11 +1,11 @@
 //! Makes an archon's worktrees in the daemon. An archon's sandbox shows the checkout of a project read-only, so
 //! `worktree create` goes through its board socket to a `WorktreeDesk`, which takes only the projects in the archon's
-//! `implement_in` and records that the archon owns the branch. `pr open` asks the desk how many pull requests are open.
+//! `implement_in` and records that the archon owns the branch. `pr open` asks the desk whether the archon owns the
+//! branch and how many of its pull requests are open.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use capnp::capability::Rc;
 use egregore_contracts::{divining_capnp as dc, factory_capnp::worktree_desk};
@@ -24,11 +24,9 @@ use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_store::SwarmStore;
 
 use crate::live_machine::Live;
-use crate::rpc::call_if_live_within;
+use crate::off_thread::off_thread;
+use crate::rpc::{ANSWER_WITHIN, call_if_live_within};
 use crate::wiring::{build_forge_with_machine, now_epoch_secs};
-
-/// How long a command waits for the daemon, which fetches from the forge before it answers.
-const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 
 /// Connects the forge of a project, acting as the machine's identity.
 type ConnectForge = dyn Fn(&RepoId, &ProjectConfig, &DaemonConfig) -> Result<Box<dyn CodeForge>> + Send + Sync;
@@ -130,16 +128,25 @@ impl WorktreeDesks {
         }
     }
 
-    /// Asks the forges which of `archon`'s branches have an open pull request.
-    fn open_pull_requests(&self, archon: &str) -> Result<ArchonPullRequests> {
+    /// Asks the forges which of `archon`'s branches have an open pull request. Refuses a `branch` of `repo` that is not
+    /// one of them.
+    fn open_pull_requests(&self, archon: &str, repo: &str, branch: &str) -> Result<ArchonPullRequests> {
         let machine = self.machine.current();
         let limit = configured(&machine, archon)?.open_pull_requests;
+        let mut worktrees = self.recorded()?;
+        worktrees.retain(|worktree| worktree.archon == archon);
+        let asked = RepoId::parse(repo)?;
+        if !worktrees.iter().any(|worktree| worktree.repo == asked && worktree.branch == branch) {
+            return Err(Error::Validation(format!(
+                "archon `{archon}` has no worktree of {repo} on `{branch}`, so work on its pull request would not \
+                 reach it. Run `egregore worktree create {repo} <branch>`, and commit the change there"
+            )));
+        }
         let mut open = Vec::new();
-        for worktree in self.recorded()? {
+        for worktree in worktrees {
             let repo = worktree.repo.to_string();
             // A project that left the config has no checkout to read a forge from.
-            let project = machine.projects.iter().find(|project| project.repo == repo);
-            let Some(project) = project.filter(|_| worktree.archon == archon) else { continue };
+            let Some(project) = machine.projects.iter().find(|project| project.repo == repo) else { continue };
             let config = ProjectConfig::load_layered(&project.path, &machine.defaults)?;
             let forge = (self.connect_forge)(&worktree.repo, &config, &machine)?;
             let pull_request = forge.pull_request_for_branch(&worktree.branch)?;
@@ -181,14 +188,12 @@ struct WorktreeDeskServer {
 }
 
 impl WorktreeDeskServer {
-    /// Runs `answer` off the RPC thread, since git, SQLite, and the forge all block.
-    async fn off_thread<T: Send + 'static>(
+    async fn answer<T: Send + 'static>(
         &self,
-        answer: impl FnOnce(&WorktreeDesks, &str) -> Result<T> + Send + 'static,
+        ask: impl FnOnce(&WorktreeDesks, &str) -> Result<T> + Send + 'static,
     ) -> capnp::Result<T> {
         let (desks, archon) = (Arc::clone(&self.desks), self.archon.clone());
-        let ran = tokio::task::spawn_blocking(move || answer(&desks, &archon)).await;
-        Ok(ran.map_err(|err| Error::Config(err.to_string()))??)
+        Ok(off_thread(move || ask(&desks, &archon)).await?)
     }
 }
 
@@ -200,17 +205,20 @@ impl worktree_desk::Server for WorktreeDeskServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let (repo, branch) = (p.get_repo()?.to_string()?, p.get_branch()?.to_string()?);
-        let path = self.off_thread(move |desks, archon| desks.create(archon, &repo, &branch)).await?;
+        let path = self.answer(move |desks, archon| desks.create(archon, &repo, &branch)).await?;
         results.get().set_path(path.display().to_string());
         Ok(())
     }
 
     async fn open_pull_requests(
         self: Rc<Self>,
-        _params: worktree_desk::OpenPullRequestsParams,
+        params: worktree_desk::OpenPullRequestsParams,
         mut results: worktree_desk::OpenPullRequestsResults,
     ) -> capnp::Result<()> {
-        let ArchonPullRequests { archon, limit, open } = self.off_thread(WorktreeDesks::open_pull_requests).await?;
+        let p = params.get()?;
+        let (repo, branch) = (p.get_repo()?.to_string()?, p.get_branch()?.to_string()?);
+        let asked = self.answer(move |desks, archon| desks.open_pull_requests(archon, &repo, &branch)).await?;
+        let ArchonPullRequests { archon, limit, open } = asked;
         let mut answer = results.get();
         answer.set_archon(archon);
         answer.set_limit(limit);
@@ -264,20 +272,25 @@ pub(crate) fn ask_create(socket: &Path, repo: &str, branch: &str) -> Result<Path
     made.ok_or_else(|| Error::Config(format!("no daemon answers at {}, so nothing was made", socket.display())))
 }
 
-/// Asks the daemon at `socket` for the open pull requests of the archon the socket belongs to. An agent without a desk
-/// and a missing daemon give `None`.
+/// Asks the daemon at `socket` for the open pull requests of the archon the socket belongs to, which wants to open one
+/// from `branch` of `repo`. An agent without a desk and a missing daemon give `None`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when the daemon gives no answer in time, and the daemon's own error when it fails.
-pub(crate) fn ask_open_pull_requests(socket: &Path) -> Result<Option<ArchonPullRequests>> {
+/// Returns [`Error::Config`] when the daemon gives no answer in time, and the daemon's own error when it fails or when
+/// the archon has no worktree on the branch.
+pub(crate) fn ask_open_pull_requests(socket: &Path, repo: &str, branch: &str) -> Result<Option<ArchonPullRequests>> {
     let answered = call_if_live_within(socket, ANSWER_WITHIN, async |service: dc::divining_service::Client| {
-        Ok(open_pull_requests(&service).await?)
+        Ok(open_pull_requests(&service, repo, branch).await?)
     })?;
     Ok(answered.flatten())
 }
 
-async fn open_pull_requests(service: &dc::divining_service::Client) -> capnp::Result<Option<ArchonPullRequests>> {
+async fn open_pull_requests(
+    service: &dc::divining_service::Client,
+    repo: &str,
+    branch: &str,
+) -> capnp::Result<Option<ArchonPullRequests>> {
     let desk = match service.worktree_desk_request().send().promise.await {
         Ok(response) => response.get()?.get_desk()?,
         // Only an archon has a desk, and a daemon from before this one knows of none.
@@ -286,7 +299,10 @@ async fn open_pull_requests(service: &dc::divining_service::Client) -> capnp::Re
         }
         Err(err) => return Err(err),
     };
-    let answered = desk.open_pull_requests_request().send().promise.await?;
+    let mut call = desk.open_pull_requests_request();
+    call.get().set_repo(repo);
+    call.get().set_branch(branch);
+    let answered = call.send().promise.await?;
     let answer = answered.get()?;
     let mut open = Vec::new();
     for pull_request in answer.get_open()? {

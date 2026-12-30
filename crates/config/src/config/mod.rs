@@ -508,6 +508,7 @@ pub struct CiConfig {
     /// hands it to an agent to repair.
     pub repair_delay_minutes: u64,
     /// CI repairs, and separately conflict hand-overs, a pull request's head gets before the maintainer takes over.
+    /// Also limits how often review triage sends one pull request back, over all its heads.
     pub max_repair_attempts: u32,
 }
 

@@ -54,7 +54,7 @@ Structured attachments replace separate legacy queues:
 
 - `file_request`: requested file paths and reasons. Accepted verdicts are `approve` and `refuse`.
 - `spec_draft`: repository, issue, episode, `spec_id`, revision, and commit SHA pointing into `specs`. `approve` approves the revision, `refuse` denies it and needs a note, and `revise` records that the operator saved and approved an edited revision. Only the operator gives it a verdict. The daemon resolves the thread without one when the spec's claim ended. See [[Spec review gate]].
-- `poll`: question, `why_now`, options, and recommendation. Accepted verdict is `choice` with the chosen option.
+- `poll`: question, `why_now`, options, and recommendation. Accepted verdicts are `choice` with the chosen option, and `ack`, which closes the poll without one.
 - `note`: status update, snag context, or recorded conversational outcome. Accepted verdict is `ack`.
 
 `ThreadSubscription` supports cursor-based replay (`eventsSince`, `subscribeSince`, and `unresolvedVerdictsSince`) plus checkpoint acknowledgment (`ackVerdicts`). The approval writer follows it, so an approval is written even when the daemon was down when the operator gave it. Agents hear board news from the daemon's passes. See [[Divining bridges#News for agents]].

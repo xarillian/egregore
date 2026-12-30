@@ -43,57 +43,40 @@ fn verify(repo_path: &Path) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::PathBuf;
-    use std::process::{Command, ExitCode};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::process::ExitCode;
+
+    use egregore_test_support::git::{TempRepo, git_in};
 
     use super::verify;
 
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-
-    /// A git repository with the manifest `manifest`, removed when the test ends.
-    struct Project(PathBuf);
-
-    impl Project {
-        fn with_manifest(manifest: &str) -> Self {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("egregore-verify-{}-{id}", std::process::id()));
-            fs::create_dir_all(root.join(".agents")).expect("directory");
-            fs::write(root.join(".agents/egregore.toml"), manifest).expect("manifest");
-            let init = Command::new("git").args(["init", "--quiet"]).current_dir(&root).status().expect("git runs");
-            assert!(init.success());
-            Self(root)
-        }
-    }
-
-    impl Drop for Project {
-        fn drop(&mut self) {
-            drop(fs::remove_dir_all(&self.0));
-        }
+    fn project_with(manifest: &str) -> TempRepo {
+        let project = TempRepo::new("verify").expect("directory");
+        project.write(".agents/egregore.toml", manifest).expect("manifest");
+        git_in(&project.path, &["init", "--quiet"]).expect("git init");
+        project
     }
 
     #[test]
     fn verify_runs_the_command_in_the_project_and_reports_its_result() {
         // Setup
-        let passing = Project::with_manifest("verify_cmd = [\"touch\", \"ran-here\"]\n");
-        let failing = Project::with_manifest("verify_cmd = [\"false\"]\n");
+        let passing = project_with("verify_cmd = [\"touch\", \"ran-here\"]\n");
+        let failing = project_with("verify_cmd = [\"false\"]\n");
 
         // Execute
-        let codes = [&passing, &failing].map(|project| verify(&project.0).expect("the command starts"));
+        let codes = [&passing, &failing].map(|project| verify(&project.path).expect("the command starts"));
 
         // Assert
         assert_eq!(codes, [ExitCode::SUCCESS, ExitCode::FAILURE]);
-        assert!(passing.0.join("ran-here").is_file());
+        assert!(passing.path.join("ran-here").is_file());
     }
 
     #[test]
     fn a_manifest_without_a_verify_command_is_an_error() {
         // Setup
-        let project = Project::with_manifest("");
+        let project = project_with("");
 
         // Execute
-        let refused = verify(&project.0).expect_err("nothing to run").to_string();
+        let refused = verify(&project.path).expect_err("nothing to run").to_string();
 
         // Assert
         assert!(refused.contains("verify_cmd"), "{refused}");

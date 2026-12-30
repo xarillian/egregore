@@ -288,7 +288,7 @@ impl Executor<'_> {
         }
         self.record_hand_over(purpose, overlay, summary)?;
         match purpose {
-            MessagePurpose::CiRepair(candidate) => {
+            MessagePurpose::CiRepair { candidate, .. } => {
                 let CiRepairCandidate { repo, pr_number, cause, .. } = candidate.as_ref();
                 let pr_number = *pr_number;
                 self.log(&match cause {
@@ -423,7 +423,7 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<()> {
         match purpose {
-            MessagePurpose::CiRepair(candidate) => {
+            MessagePurpose::CiRepair { candidate, .. } => {
                 self.record_repair_attempt(candidate)?;
                 summary.repaired_prs.push(candidate.pr_number);
                 Ok(())
@@ -736,6 +736,6 @@ fn sign_as(
 
 /// Returns the work of the agent on `branch`, the head of pull request `pr_number` in `project`.
 fn branch_work(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> BranchWork {
-    let issues = snapshot.project(&project.repo).and_then(|world| world.issues.as_ref()).map_or(&[][..], Vec::as_slice);
+    let issues = snapshot.project(&project.repo).map_or(&[][..], |world| world.issues.as_slice());
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number)
 }

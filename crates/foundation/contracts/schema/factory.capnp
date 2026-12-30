@@ -294,8 +294,9 @@ interface UsageDesk {
 interface WorktreeDesk {
   # Makes a worktree of `repo` on the new branch `branch`. The archon can write to it from its next turn on.
   create @0 (repo :Text, branch :Text) -> (path :Text);
-  # The open pull requests of the archon's branches, each as `owner/repo#number`, as the forges list them now.
-  openPullRequests @1 () -> (archon :Text, limit :UInt32, open :List(Text));
+  # The open pull requests of the archon's branches, each as `owner/repo#number`, as the forges list them now. Refuses a
+  # `branch` of `repo` that the archon has no worktree of.
+  openPullRequests @1 (repo :Text, branch :Text) -> (archon :Text, limit :UInt32, open :List(Text));
 }
 
 enum SnagKind {
