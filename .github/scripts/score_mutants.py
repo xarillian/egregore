@@ -24,6 +24,7 @@ class Policy:
     baseline_floor: float
     pr_min_viable: int
     pr_max_mutants: dict[str, int]
+    pr_mutants_per_shard: dict[str, int]
     subsystems: dict[str, tuple[str, ...]]
     excluded_packages: frozenset[str]
     packages: dict[str, float]
@@ -78,6 +79,7 @@ def load_policy(path: pathlib.Path) -> Policy:
         baseline_floor=float(defaults["baseline_floor"]),
         pr_min_viable=int(defaults["pr_min_viable"]),
         pr_max_mutants={name: int(most) for name, most in raw["pr_max_mutants"].items()},
+        pr_mutants_per_shard={name: int(most) for name, most in raw["pr_mutants_per_shard"].items()},
         subsystems={name: tuple(dirs) for name, dirs in raw.get("subsystems", {}).items()},
         excluded_packages=frozenset(defaults.get("excluded_packages", [])),
         packages=packages,
@@ -135,6 +137,22 @@ def plan_pr_run(policy: Policy, workspace: str, mutant_count: int, shard: str = 
         "shard_arg": f"{index * divisor}/{shards * divisor}" if shards * divisor > 1 else "",
         "capped_warning": capped_warning,
     }
+
+
+def pr_shards(policy: Policy, mutant_counts: dict[str, int]) -> list[dict[str, object]]:
+    """Returns one matrix entry for each job that a pull request needs, and none for a workspace without mutants."""
+    entries: list[dict[str, object]] = []
+    for workspace, mutant_count in mutant_counts.items():
+        run = min(mutant_count, policy.pr_max_mutants[workspace])
+        shards = math.ceil(run / policy.pr_mutants_per_shard[workspace])
+        entries.extend({"workspace": workspace, "shard": shard, "shards": shards} for shard in range(shards))
+    return entries
+
+
+def mutant_count_of(argument: str) -> tuple[str, int]:
+    """Reads a workspace and its mutant count, such as `ui=134`."""
+    workspace, _, count = argument.partition("=")
+    return workspace, int(count)
 
 
 def collect_outcomes(results_dir: pathlib.Path) -> tuple[list[pathlib.Path], list[str], list[str]]:
@@ -386,6 +404,11 @@ def main(argv: list[str] | None = None) -> int:
     plan_cmd.add_argument("--shard", default="0/1")
     plan_cmd.add_argument("--github-output", type=pathlib.Path)
 
+    shards_cmd = subparsers.add_parser("pr-shards", help="List the jobs a PR diff run needs.")
+    shards_cmd.add_argument("--policy", type=pathlib.Path, required=True)
+    shards_cmd.add_argument("--mutants", type=mutant_count_of, action="append", required=True)
+    shards_cmd.add_argument("--github-output", type=pathlib.Path)
+
     subsystem_cmd = subparsers.add_parser("subsystem-packages", help="List tracked Cargo packages in one subsystem.")
     subsystem_cmd.add_argument("--policy", type=pathlib.Path, required=True)
     subsystem_cmd.add_argument("--subsystem", required=True)
@@ -406,6 +429,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.github_output:
             write_github_output(args.github_output, plan)
         print(json.dumps(plan))
+        return 0
+
+    if args.command == "pr-shards":
+        shards = pr_shards(policy, dict(args.mutants))
+        workspaces = list(dict.fromkeys(entry["workspace"] for entry in shards))
+        if args.github_output:
+            write_github_output(args.github_output, {"shards": shards, "workspaces": workspaces})
+        print(json.dumps(shards))
         return 0
 
     if args.command == "subsystem-packages":

@@ -220,7 +220,12 @@ impl SpecDesk<'_> {
         at: u64,
     ) -> Result<SpecReviewResult> {
         let review = if self.approval == SpecApproval::Both {
-            let why = format!("{by} approved this spec. `[spec] approval` is `both`, so it needs your approval too.");
+            let approved = if outcome == SpecReviewOutcome::Revised {
+                "rewrote this spec and approved the new revision"
+            } else {
+                "approved this spec"
+            };
+            let why = format!("{by} {approved}. `[spec] approval` is `both`, so it needs your approval too.");
             self.specs.send_spec_to_operator(spec, by, &why, at)?;
             SpecReview::WithOperator
         } else {

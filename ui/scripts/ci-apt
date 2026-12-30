@@ -14,9 +14,10 @@ packages=(
 )
 
 install() {
+  # Both take about 15 seconds together, so a mirror that needs longer than this has stalled.
   # timeout runs under sudo: sudo does not pass on a signal from its own caller.
-  sudo timeout 90 apt-get "${apt[@]}" update &&
-    sudo timeout 240 apt-get "${apt[@]}" install -y --no-install-recommends "${packages[@]}"
+  sudo timeout 30 apt-get "${apt[@]}" update &&
+    sudo timeout 90 apt-get "${apt[@]}" install -y --no-install-recommends "${packages[@]}"
 }
 
 case "$(dpkg --print-architecture)" in
