@@ -27,8 +27,8 @@ use egregore_factory_rules::ports::{
 
 use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
 use crate::dependency_graph;
-use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
+use crate::time::regina_hour;
 use crate::work_registry::WorkRegistry;
 
 mod controller;
@@ -481,7 +481,7 @@ fn log_untrusted_ready_markers(log: &dyn DaemonLog, view: &WorldView<'_>) -> Res
 
 /// Names the Herdr tabs that earlier launches left unnamed.
 fn name_pending_tabs(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<()> {
-    // Log a failure and carry on, since a tab name is cosmetic and must never fail a pass or skip the digest.
+    // Log a failure and carry on, since a tab name is cosmetic and must never fail a pass.
     deps.tolerate(None, "name Herdr tabs", deps.launcher.name_pending_tabs(terminals)).map(drop)
 }
 
@@ -498,26 +498,21 @@ pub(crate) fn pass_closing(
     }
 }
 
-pub use crate::time::regina_hour;
-
-/// Executes a single daemon pass with `context`, updates the sleep inhibitor, sends a due digest, and writes the line
-/// that closes the pass.
+/// Executes a single daemon pass with `context`, updates the sleep inhibitor, and writes the line that closes the pass.
 ///
 /// # Errors
 ///
-/// Returns an error on any pass, sleep inhibitor, digest, or daemon log failure after logging `PassFailed`.
-pub fn run_once<N, D>(
+/// Returns an error on any pass, sleep inhibitor, or daemon log failure after logging `PassFailed`.
+pub fn run_once<N>(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     inhibitor: &mut dyn SleepInhibitor,
     mut now_epoch_secs: N,
-    connect_digest: D,
     context: &PassContext<'_>,
 ) -> Result<PassSummary>
 where
     N: FnMut() -> u64,
-    D: FnOnce() -> Option<DigestDelivery>,
 {
     let started_at = now_epoch_secs();
     let hour = regina_hour(started_at);
@@ -533,7 +528,6 @@ where
             "hold sleep inhibitor",
             update_sleep_inhibitor(inhibitor, config.keep_awake, summary.active_runs),
         )?;
-        deps.check(None, "send digest", send_due_digest(config, deps.ledger, hour, started_at, connect_digest))?;
         observations::clear_faults(deps, started_at, started_at)?;
         Ok(summary)
     })();

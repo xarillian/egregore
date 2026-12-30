@@ -95,4 +95,4 @@ The guard reads shell closely enough to find what a command runs and sends. It i
 - [[Harnesses]]
 - [[Secret masking]]
 - [[token]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]

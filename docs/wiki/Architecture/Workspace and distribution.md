@@ -98,4 +98,4 @@ cargo xtask crate-boundaries
 - [[Glossary]]
 - [[Project boundary]]
 - [[Shared skills]]
-- [[sync, diagnose, brief, tally]]
+- [[sync, diagnose, tally]]
