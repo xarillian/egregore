@@ -378,6 +378,8 @@ mod tests {
             branch: None,
             state: "working".to_owned(),
             status_message: None,
+            fingerprint: None,
+            session: None,
         };
         let builds = agent("t1", RunWork::Issue("#42".to_owned()), AgentStage::Implement);
         let repairs = agent("t2", RunWork::PullRequest(51), AgentStage::Repair);

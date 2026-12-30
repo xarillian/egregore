@@ -1512,6 +1512,13 @@
         }
       ]
     },
+    "max_session_stalls": {
+      "default": 2,
+      "description": "Times one agent session may stall. The daemon resumes the session after each stall before the last, and asks the\noperator after the last. At `1`, it asks after the first.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
     "memory_share": {
       "default": 0.5,
       "description": "Memory rate limit: the part of the physical memory that every agent and everything it starts may use together.\nAt the limit, the kernel stops a process, and no agent starts until memory is free. It applies on Linux.",

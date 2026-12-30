@@ -22,7 +22,7 @@ use egregore_factory_rules::error::Result;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     IssueId, IssueTracker, KeepAwake, LedgerStore, Letter, OpenRequest, RepoId, RequestKind, SleepInhibitor,
-    WorktreeManager,
+    StallAnswer, WorktreeManager,
 };
 use egregore_factory_workflows::cooldown::end_cooldown;
 use egregore_factory_workflows::daemon::{DaemonDeps, PassContext, PassSummary, ProjectHandle, run_once, run_pass};
@@ -590,7 +590,7 @@ fn an_agent_that_does_not_start_in_time_stores_no_usage_limit() {
 }
 
 #[test]
-fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported() {
+fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_replaced_and_released_only_when_the_operator_says_so() {
     let factory = Factory::new("stall-stop", "default_branch = \"main\"\n").expect("factory");
     let head = factory.work.git(&["rev-parse", "egregore/issue-21"]).expect("head");
     let issue = Issue::claimed("");
@@ -608,6 +608,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     let (config, launcher) = (factory.daemon_config().expect("daemon config"), factory.launcher());
     let log = daemon_log_in(&factory.work.path).expect("daemon log");
     let ledger_path = factory.ledger_path();
+    let board = MemorySpecStore::new();
     let mut inhibitor = RecordingInhibitor::default();
     let test_swarm = egregore_swarm_core::InMemorySwarmState::new();
     let test_mirrors = egregore_factory_workflows::daemon::InMemoryMirrorStore::new();
@@ -619,7 +620,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
-            board: support::spec_store::empty_specs(),
+            board: &board,
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
@@ -644,7 +645,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             runtime_state: &test_swarm,
             mirrors: &test_mirrors,
             specs: support::spec_store::empty_specs(),
-            board: support::spec_store::empty_specs(),
+            board: &board,
             log: &log,
             decision_model: &|_| Ok(None),
             review: None,
@@ -688,11 +689,45 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
         "{nudged_line}"
     );
 
-    // Still stuck a window after the nudge: the daemon stops the agent, releases the issue, and reports.
+    // Still stuck a window after the nudge: the daemon stops the agent, and the issue keeps its status.
     let stopped = pass(&ledger, T0 + 62 * MINUTE);
 
     assert_eq!((stopped.stopped.as_slice(), stopped.active_runs), (&["t-impl".to_owned()][..], 0));
     assert_eq!(factory.closed().expect("closed"), ["kill t-impl", "rm t-impl"]);
+    assert!(support::github_status_moves(&server.requests()).is_empty());
+    let messages = factory.daemon_messages().expect("daemon log");
+    let stop_line = "#21/t-impl watch: stopped (working 1h2m on the same status ";
+    assert!(messages.iter().any(|m| m.starts_with(stop_line)), "{messages:?}");
+
+    // The agent reported no session, so a new agent takes the work over in the same worktree.
+    let replaced = pass(&ledger, T0 + 63 * MINUTE);
+
+    assert_eq!(replaced.launched.len(), 1, "{replaced:?}");
+    let runs = factory.runs().expect("runs");
+    let [run] = runs.as_slice() else { panic!("one run: {runs:?}") };
+    assert!(run.contains("## Earlier agent") && !run.contains("--resume"), "{run}");
+    assert!(run.contains(&factory.worktree.display().to_string()), "{run}");
+
+    // The new agent stalls too, which makes two in a row, and the operator sends the issue back.
+    factory
+        .show_agent_since(
+            T0 + 63 * MINUTE,
+            "t-new",
+            "implement",
+            "working",
+            "Running tests",
+            &["cargo", "test", "--workspace"],
+        )
+        .expect("agent");
+    for minutes in [64, 95, 126, 127] {
+        pass(&ledger, T0 + minutes * MINUTE);
+    }
+    assert_eq!(board.stall_questions().expect("questions").len(), 1);
+    assert!(support::github_status_moves(&server.requests()).is_empty());
+    let answer = StallAnswer::HandBack { note: String::new(), at: T0 + 128 * MINUTE };
+    board.answer_stall_questions(&answer).expect("answer");
+    pass(&ledger, T0 + 129 * MINUTE);
+
     assert_eq!(support::github_status_moves(&server.requests()), [(21, "Backlog".to_owned())]);
     let comments = issue.lock().unwrap_or_else(PoisonError::into_inner).comments.clone();
     let [comment] = comments.as_slice() else { panic!("one comment: {comments:?}") };
@@ -708,16 +743,43 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     ] {
         assert!(comment.contains(part), "{part} in {comment}");
     }
-    let messages = factory.daemon_messages().expect("daemon log");
-    let stop_line = "#21/t-impl watch: stopped (working 1h2m on the same status ";
-    assert!(messages.iter().any(|m| m.starts_with(stop_line)), "{messages:?}");
 
     // The released issue sits in Backlog, and comment handover reads the report as the stopped agent's own, so nothing
     // picks the issue up until the maintainer moves it back to Todo.
-    let after = pass(&ledger, T0 + 70 * MINUTE);
+    let after = pass(&ledger, T0 + 140 * MINUTE);
 
     assert!(after.launched.is_empty(), "{after:?}");
-    assert!(factory.runs().expect("runs").is_empty());
+    assert_eq!(factory.runs().expect("runs").len(), 1);
+}
+
+#[test]
+fn a_stalled_agent_continues_its_session_unless_its_harness_left_the_pool() {
+    with_long_turn("stall-resume", |turn, pass| {
+        // Setup
+        let harness = turn.session.harness;
+        pass(T0).expect("pass");
+        pass(T0 + 30 * MINUTE).expect("pass");
+        turn.receive_nudge(T0 + 30 * MINUTE).expect("transcript");
+
+        // Execute
+        let stopped = pass(T0 + 60 * MINUTE).expect("pass");
+        pass(T0 + 61 * MINUTE).expect("pass");
+
+        // Assert
+        assert_eq!(stopped.stopped, ["t-impl"], "{harness:?}");
+        let runs = turn.factory.runs().expect("runs");
+        let [run] = runs.as_slice() else { panic!("{harness:?}: one run: {runs:?}") };
+        // Only claude is in the pool of the machine config.
+        let is_in_pool = harness == HarnessKind::Claude;
+        assert_eq!(
+            run.contains("--resume\ns1\nEgregore stall watch: the daemon closed"),
+            is_in_pool,
+            "{harness:?}: {run}"
+        );
+        assert_eq!(run.contains("## Earlier agent"), !is_in_pool, "{harness:?}: {run}");
+        assert!(run.contains("egregore.stage=implement"), "{harness:?}: {run}");
+    })
+    .expect("factory pass");
 }
 
 #[test]
@@ -1305,7 +1367,7 @@ impl LongTurn<'_> {
 
     /// Reads the transcript as the daemon's watcher does between two passes.
     fn read_transcript(&self) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let ReportedSession { harness, session_id, transcript } = &self.session;
+        let ReportedSession { harness, session_id, transcript, .. } = &self.session;
         let newest = SessionReader::default().newest_entry_at(*harness, transcript, session_id);
         newest.read?;
         if let Some(at) = newest.at {
@@ -1325,7 +1387,8 @@ fn with_long_turn(
         with_recording_pass(&factory, &Issue::claimed(""), |pass, swarm, _| {
             factory.show_working_agent_without_status(harness)?;
             let transcript = factory.work.path.join("s1.jsonl");
-            let session = ReportedSession { harness, session_id: "s1".to_owned(), transcript };
+            let session =
+                ReportedSession { harness, session_id: "s1".to_owned(), root_session_id: "s1".to_owned(), transcript };
             swarm.report_session("t-impl", session.clone())?;
             let turn = LongTurn { factory: &factory, swarm, session };
             turn.call_a_tool(T0)?;

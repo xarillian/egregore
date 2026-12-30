@@ -4,7 +4,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { work } from "egregore";
 import { mark } from "./controls.js";
 import { withParts } from "./prompts.js";
-import { APPROVAL, backlogRow, pageWarning, pages, rowsOf } from "./settings.js";
+import { APPROVAL, ASK_AFTER_STALLS, backlogRow, pageWarning, pages, rowsOf } from "./settings.js";
 import { CHART, NODE, STEPS, acts, arrows, corner, counts, nameOf, promptsOf, watched } from "./steps.js";
 
 const HEAD = 7;
@@ -71,7 +71,10 @@ export class Flow {
     if (step.page) return rowsOf(v, place, pages(place).find(page => page.id === step.page), ui);
     if (step.id === "specreview") return step.isOff(v, place) ? [] : [APPROVAL(v, place)];
     if (step.id === "backlog") return [backlogRow(v, place)].filter(Boolean);
-    if (step.id === "stall") return watched(v).map(([harness, name]) => ({ name: `Nudge ${name} after`, key: ["harnesses", harness, "stall_minutes"], type: "num", def: 30, unit: "min", by: 5, on: "computer" }));
+    if (step.id === "stall") {
+      const nudges = watched(v).map(([harness, name]) => ({ name: `Nudge ${name} after`, key: ["harnesses", harness, "stall_minutes"], type: "num", def: 30, unit: "min", by: 5 }));
+      return [...nudges, ASK_AFTER_STALLS].map(row => ({ ...row, on: "computer" }));
+    }
     return [];
   }
 

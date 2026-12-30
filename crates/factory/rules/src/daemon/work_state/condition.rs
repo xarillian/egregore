@@ -11,7 +11,7 @@ use crate::daemon::roles::Role;
 use crate::daemon::slots::{HoldReason, SkippedEntry};
 use crate::daemon::world::WorldView;
 use crate::fingerprint::Fingerprint;
-use crate::ports::{AnswerFrom, ArchonWorktree, RepoId, TerminalInfo};
+use crate::ports::{AgentStage, AnswerFrom, ArchonWorktree, RepoId, TerminalInfo};
 
 impl From<AnswerFrom> for WaitsOn {
     fn from(with: AnswerFrom) -> Self {
@@ -145,6 +145,12 @@ pub enum Condition {
         terminal: String,
         reason: HoldReason,
     },
+    /// The daemon asks the operator in `thread` what becomes of the work of an agent that kept stalling.
+    StalledWithOperator {
+        thread: String,
+    },
+    /// The operator kept a pull request whose agent stalled.
+    LeftToOperator,
     /// Work is due that nothing else holds, and the daemon is not polling.
     PollingPaused,
 }
@@ -167,14 +173,17 @@ impl Condition {
         Self::BarredArchon { archon: owned.archon.clone(), repo: owned.repo.clone() }
     }
 
-    /// Returns how `carriers`, the live agents that carry the fingerprint of work for a new agent, hold that work, or
-    /// `None` when there are none. One that stopped on an error comes first, since someone has to close it.
+    /// Returns what holds the work carrying `fingerprint` from a new agent: one of its live `carriers`, or an open stall.
+    /// A carrier that stopped on an error comes first, since someone has to close it.
     #[must_use]
-    pub(crate) fn fingerprint_carried<'a>(
+    pub(crate) fn fingerprint_held<'a>(
         world: &WorldView<'_>,
+        fingerprint: &Fingerprint,
         carriers: impl IntoIterator<Item = &'a TerminalInfo>,
     ) -> Option<Self> {
-        let carrier = carriers.into_iter().min_by_key(|terminal| !is_errored(terminal))?;
+        let Some(carrier) = carriers.into_iter().min_by_key(|terminal| !is_errored(terminal)) else {
+            return world.stall_hold(fingerprint).map(|stall| stall.condition(world));
+        };
         Some(if is_errored(carrier) {
             Self::agent_errored(world, carrier)
         } else {
@@ -186,6 +195,16 @@ impl Condition {
     #[must_use]
     pub(crate) fn no_agent(world: &WorldView<'_>) -> Self {
         Self::NoAgent { with: aeon_or_operator(world) }
+    }
+
+    /// Returns what an agent at `stage` does.
+    #[must_use]
+    pub(crate) const fn working_at(stage: AgentStage) -> Self {
+        match stage {
+            AgentStage::Spec => Self::WritingSpec,
+            AgentStage::Implement => Self::Implementing,
+            AgentStage::Repair => Self::FixingCi,
+        }
     }
 
     /// Returns who has to act before the wait ends.
@@ -210,6 +229,8 @@ impl Condition {
             | Self::MergeByHand
             | Self::MergeBlocked
             | Self::CiInconclusive { .. }
+            | Self::StalledWithOperator { .. }
+            | Self::LeftToOperator
             | Self::PollingPaused => WaitsOn::Operator,
             Self::Question { with, .. } | Self::AgentErrored { with, .. } | Self::NoAgent { with } => (*with).into(),
             Self::WritingSpec
@@ -287,6 +308,8 @@ impl Condition {
             | Self::CiInconclusive { .. }
             | Self::ResolvingConflict
             | Self::StackedOn { .. }
+            | Self::StalledWithOperator { .. }
+            | Self::LeftToOperator
             | Self::PollingPaused => None,
         }
     }
@@ -337,6 +360,8 @@ impl Condition {
             Self::ResolvingConflict => "resolving_conflict",
             Self::StackedOn { .. } => "stacked_on",
             Self::AgentWithoutSlot { .. } => "agent_without_slot",
+            Self::StalledWithOperator { .. } => "stalled_with_operator",
+            Self::LeftToOperator => "left_to_operator",
             Self::PollingPaused => "polling_paused",
         }
     }
@@ -391,7 +416,9 @@ impl Condition {
             | Self::MergeBlocked
             | Self::CiInconclusive { .. }
             | Self::ResolvingConflict
-            | Self::StackedOn { .. } => self.waits_on() != WaitsOn::Agent,
+            | Self::StackedOn { .. }
+            | Self::StalledWithOperator { .. }
+            | Self::LeftToOperator => self.waits_on() != WaitsOn::Agent,
         }
     }
 }
@@ -458,6 +485,12 @@ impl fmt::Display for Condition {
             Self::ResolvingConflict => f.write_str("resolving its conflict"),
             Self::StackedOn { base } => write!(f, "it is stacked on {base}"),
             Self::AgentWithoutSlot { terminal, reason } => write!(f, "agent {terminal} has no slot: {reason}"),
+            Self::StalledWithOperator { thread } => {
+                write!(f, "its agent kept stalling, and egregore asks the operator in {thread} how the work goes on")
+            }
+            Self::LeftToOperator => f.write_str(
+                "its agent kept stalling, and the operator keeps it until its head changes or someone comments",
+            ),
             Self::PollingPaused => {
                 f.write_str("the daemon is not polling, and egregore acts on it once the operator resumes")
             }

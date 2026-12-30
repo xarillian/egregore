@@ -192,8 +192,8 @@ mod tests {
     use egregore_config::strata::StrataModel;
     use egregore_contracts::error::{Error, Result};
     use egregore_contracts::{
-        AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, LogRecord, NamedTab, StructuredLog,
-        TerminalInfo,
+        AeonLaunchSpec, AgentLaunchSpec, AgentSession, HarnessLauncher, LaunchOutcome, LogRecord, NamedTab,
+        StructuredLog, TerminalInfo,
     };
     use egregore_test_support::http::{MockHttpServer, MockResponse};
     use egregore_test_support::temp_socket_dir;
@@ -225,6 +225,10 @@ mod tests {
         }
 
         fn finished_at(&self, _: &str) -> Result<Option<u64>> {
+            Ok(None)
+        }
+
+        fn last_message(&self, _: &AgentSession) -> Result<Option<String>> {
             Ok(None)
         }
 

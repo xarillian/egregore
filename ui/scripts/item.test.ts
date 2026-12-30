@@ -149,6 +149,8 @@ test("the head names what waits for the operator, else the first condition", () 
   expect(conditionText({ name: "question", reason: "question q-1", waits_on: "operator" })).toBe("Waiting for you");
   expect(conditionText({ name: "question", reason: "question q-1", waits_on: "aeon" })).toBe("Waiting for the aeon");
   expect(conditionText({ name: "start_with_operator", reason: "asked in thr-7", waits_on: "operator" })).toBe("Waiting for you");
+  expect(conditionText({ name: "stalled_with_operator", reason: "asked in thr-8", waits_on: "operator" })).toBe("Waiting for you");
+  expect(conditionText({ name: "left_to_operator", reason: "the operator keeps it", waits_on: "operator" })).toBe("Left to you");
   // The page cannot show the thread of a file request, so its condition names it.
   expect(conditionText({ name: "file_request", reason: "file request thr-9: Pin an action", waits_on: "operator" })).toBe("File request thr-9: Pin an action");
   expect(conditionText({ name: "open_blockers", reason: "blocked by #3", waits_on: "egregore" })).toBe("Blocked by #3");

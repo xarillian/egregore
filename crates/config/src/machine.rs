@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -322,6 +322,10 @@ pub struct DaemonConfig {
     /// Minutes the daemon avoids a harness after a rate limit that names no reset time.
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,
+    /// Times one agent session may stall. The daemon resumes the session after each stall before the last, and asks the
+    /// operator after the last. At `1`, it asks after the first.
+    #[serde(default = "default_max_session_stalls")]
+    pub max_session_stalls: NonZeroU32,
     /// What egregore keeps awake while an agent works: nothing, the computer, or the computer and its screen.
     #[serde(default)]
     pub keep_awake: KeepAwake,
@@ -602,6 +606,10 @@ const fn default_cooldown_minutes() -> u64 {
     30
 }
 
+const fn default_max_session_stalls() -> NonZeroU32 {
+    NonZeroU32::MIN.saturating_add(1)
+}
+
 const fn default_stall_minutes() -> u64 {
     DEFAULT_STALL_MINUTES
 }
@@ -648,6 +656,18 @@ mod tests {
         let expected =
             [Some(KeepAwake::Computer), Some(KeepAwake::Off), Some(KeepAwake::Computer), Some(KeepAwake::Screen), None];
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn max_session_stalls_defaults_to_two_and_refuses_zero() {
+        // Setup
+        let configs = ["", "max_session_stalls = 1", "max_session_stalls = 0"];
+
+        // Execute
+        let read = configs.map(|config| DaemonConfig::parse(config).map(|parsed| parsed.max_session_stalls.get()).ok());
+
+        // Assert
+        assert_eq!(read, [Some(2), Some(1), None]);
     }
 
     #[test]

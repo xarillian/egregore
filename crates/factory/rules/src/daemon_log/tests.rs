@@ -21,10 +21,10 @@ use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
 use crate::ports::StatusSource;
 use crate::ports::{
-    AgentObservation, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget, FailedTriageRun,
-    FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis, OpenPullRequest,
-    PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StateStore, StatusVerdict, StepObservation,
-    UsageLimit, UsageLimitObservation, WaitObservation,
+    AgentObservation, AgentSession, AgentStage, Change, ChangeEntry, ClosedObservation, CommentKind, CommentTarget,
+    FailedTriageRun, FinishedTerminal, ForgeComment, IssueId, IssueTransition, LabelChangeKind, Letter, MergeBasis,
+    OpenPullRequest, PullRequestObservation, RefusalCause, RepoId, SpecReviewOutcome, Stage, StallOutcome, StallRecord,
+    StalledRun, StateStore, StatusVerdict, StepObservation, UsageLimit, UsageLimitObservation, WaitObservation,
 };
 use crate::text::one_line;
 use crate::triage::IssueTriageOutcome;
@@ -737,6 +737,30 @@ impl Ledger {
 }
 
 impl StateStore for Ledger {
+    fn run_session(&self, _: &str) -> Result<Option<AgentSession>> {
+        Ok(None)
+    }
+
+    fn record_stall(&self, _: &str, _: &StallRecord, _: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn open_stalls(&self) -> Result<Vec<StalledRun>> {
+        Ok(Vec::new())
+    }
+
+    fn record_resume_failure(&self, _: u64, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn record_stall_question(&self, _: u64, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn end_stall(&self, _: u64, _: StallOutcome, _: u64) -> Result<()> {
+        Ok(())
+    }
+
     fn observe_agents(
         &self,
         _agents: &[AgentObservation],

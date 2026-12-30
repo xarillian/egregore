@@ -56,7 +56,7 @@ impl TriageStores<'_> {
         let open = self.board.open_issue_questions()?;
         open.iter().filter(|question| question.is_about(repo, issue_id)).try_for_each(|question| {
             let why = "Issue triage judged the issue again.";
-            self.board.withdraw_issue_question(&question.thread, why, self.now_epoch_secs)
+            self.board.withdraw_question(&question.thread, why, self.now_epoch_secs)
         })
     }
 

@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use egregore_factory_rules::daemon::comment_handover::{AgentMarker, BranchWork, CommentSignature};
 use egregore_factory_rules::daemon::conflict_handover::ConflictRepair;
 use egregore_factory_rules::daemon::effect::{
-    EffectKey, EffectKind, LaunchIntent, MessagePurpose, SpecDenial, StackOutcome, WithdrawalCause, issue_subject,
+    EffectKey, EffectKind, LaunchIntent, MessagePurpose, ReplacedWork, SpecDenial, StackOutcome, WithdrawalCause,
+    issue_subject,
 };
 use egregore_factory_rules::daemon::reconciler::BoardMail;
 use egregore_factory_rules::daemon::repair_fingerprint::RepairFingerprint;
 use egregore_factory_rules::daemon::roles::{PoolEntry, Role};
-use egregore_factory_rules::daemon::stall::{StallReport, UsageLimitPause};
+use egregore_factory_rules::daemon::stall::UsageLimitPause;
 use egregore_factory_rules::daemon::world::{PULL_REQUEST_LABEL, PassOverlay, WorldSnapshot};
 use egregore_factory_rules::daemon::{CiRepairCandidate, DispatchPlan, FailedCheck, RepairCause};
 use egregore_factory_rules::daemon_log::DaemonEvent;
@@ -20,7 +21,7 @@ use egregore_factory_rules::error::Error;
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     AgentLaunchSpec, AgentObservation, AgentStage, AgentWork, ArchonActivity, ArchonMailbox, ArchonWorktree, Cooldown,
-    GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RefusalCause, RepoId, RunWork,
+    GuardedFiles, IssueId, JobLog, LaunchOutcome, Letter, PullRequestMail, RefusalCause, RepoId, RunWork, StallOutcome,
 };
 use egregore_factory_rules::templates::COMMENT_SIGNATURE;
 
@@ -40,18 +41,20 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let spec = match launch {
-            LaunchIntent::Spec(plan) => self.issue_agent(plan, AgentStage::Spec, None, snapshot, overlay)?,
+            LaunchIntent::Spec(plan) => self.issue_agent(plan, AgentStage::Spec, None, None, snapshot, overlay)?,
             LaunchIntent::Respec { plan, denial } => {
-                self.issue_agent(plan, AgentStage::Spec, Some(denial), snapshot, overlay)?
+                self.issue_agent(plan, AgentStage::Spec, Some(denial), None, snapshot, overlay)?
             }
-            LaunchIntent::Implement(plan) => self.issue_agent(plan, AgentStage::Implement, None, snapshot, overlay)?,
+            LaunchIntent::Implement(plan) => {
+                self.issue_agent(plan, AgentStage::Implement, None, None, snapshot, overlay)?
+            }
             LaunchIntent::HandOver { plan, spec_agents } => {
                 for address in spec_agents {
                     attempt("close spec agent", self.deps.launcher.kill_and_remove(address))?;
                     self.end_run(address, "spec handed over")?;
                 }
                 overlay.close_terminals(spec_agents);
-                self.issue_agent(plan, AgentStage::Implement, None, snapshot, overlay)?
+                self.issue_agent(plan, AgentStage::Implement, None, None, snapshot, overlay)?
             }
             LaunchIntent::CiRepair { candidate, checkout, entry } => {
                 let target = RepairTarget {
@@ -111,6 +114,29 @@ impl Executor<'_> {
                     assemble_conflict_repair_prompt(conflict, worktree, signature)
                 })?
             }
+            LaunchIntent::Resume { stalled, .. }
+                if overlay.failed_resumes.values().any(|harness| *harness == stalled.run.harness) =>
+            {
+                // A harness that hangs uses up its whole start timeout, so try it once in each pass.
+                return Ok(Applied::Deferred);
+            }
+            LaunchIntent::Resume { stalled, work, title, issue, worktree, branch, entry } => {
+                self.close_stalled(stalled, snapshot, overlay)?;
+                let checkout = AgentCheckout {
+                    worktree: worktree.clone(),
+                    branch: branch.clone(),
+                    fingerprint: self.stalled_fingerprint(stalled)?,
+                    issue: issue.as_ref().map(ToString::to_string),
+                };
+                self.resumed_agent(stalled, work, title, checkout, entry, &self.taken_names(snapshot, overlay))?
+            }
+            LaunchIntent::Replace(replacement) => {
+                self.close_stalled(&replacement.stalled, snapshot, overlay)?;
+                let Some(spec) = self.replacing_agent(replacement, snapshot, overlay)? else {
+                    return Ok(Applied::Deferred);
+                };
+                spec
+            }
         };
 
         if spec.environment.declared.is_unconfigured()
@@ -123,8 +149,12 @@ impl Executor<'_> {
         let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
             LaunchOutcome::Launched { terminal_address, .. } => terminal_address,
             LaunchOutcome::RateLimited { reason, cause } => {
+                if matches!(launch, LaunchIntent::Replace(_)) {
+                    self.close_refused(&spec.name)?;
+                }
                 return self.cool_down(&spec.harness, &reason, cause, overlay, summary);
             }
+            LaunchOutcome::NotResumed { reason } => return self.keep_from_resuming(launch, &reason, overlay),
         };
 
         let started = self.deps.ledger.record_run_start(&launched_run(&spec, &terminal_address), self.now_epoch_secs);
@@ -146,17 +176,32 @@ impl Executor<'_> {
                 overlay.add_agent(&spec, terminal_address);
             }
             LaunchIntent::ConflictRepair { .. } => overlay.add_agent(&spec, terminal_address),
+            LaunchIntent::Resume { stalled, .. } => {
+                overlay.add_agent(&spec, terminal_address);
+                self.end_stall(stalled, StallOutcome::Resumed, overlay)?;
+            }
+            LaunchIntent::Replace(replacement) => {
+                match &replacement.work {
+                    ReplacedWork::Issue { plan, .. } => {
+                        self.record_issue_run(plan, &spec, terminal_address, overlay, summary)?;
+                    }
+                    ReplacedWork::PullRequest { .. } => overlay.add_agent(&spec, terminal_address),
+                }
+                self.end_stall(&replacement.stalled, StallOutcome::Replaced, overlay)?;
+            }
         }
         Ok(Applied::Done)
     }
 
     /// Builds the launch of a spec or implementing agent in the issue's worktree, its prompt carrying the description
-    /// as the tracker holds it now, and `denial` for a spec agent that revises a denied spec.
+    /// as the tracker holds it now, `denial` for a spec agent that revises a denied spec, and the `earlier_agent` section
+    /// for one that takes over from a stalled agent.
     pub(super) fn issue_agent(
         &self,
         plan: &DispatchPlan,
         stage: AgentStage,
         denial: Option<&SpecDenial>,
+        earlier_agent: Option<&str>,
         snapshot: &WorldSnapshot,
         overlay: &PassOverlay,
     ) -> Outcome<AgentLaunchSpec> {
@@ -194,6 +239,7 @@ impl Executor<'_> {
             review_passes: &review_passes,
             spec_ref: spec_ref.as_ref().map(|(reference, body)| (reference.as_str(), body.as_str())),
             denial,
+            earlier_agent,
             signature: &signature,
         };
         let (work, prompt) = match stage {
@@ -505,30 +551,6 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
-    /// Stops a stalled agent's terminal, then releases its issue with the report as a comment.
-    pub(super) fn stop_agent(
-        &self,
-        repo: &RepoId,
-        report: &StallReport,
-        overlay: &mut PassOverlay,
-        summary: &mut PassSummary,
-    ) -> Outcome<Applied> {
-        let project = self.project(repo)?;
-        let terminal = &report.observation.agent.terminal;
-        // Stop the terminal first, so its slot and the sleep block free up even when the tracker refuses the release.
-        attempt("stop stalled agent", self.deps.launcher.kill_and_remove(terminal))?;
-        self.end_run(terminal, "stalled")?;
-        overlay.close_terminals(std::slice::from_ref(terminal));
-        if let Some(issue) = report.observation.claimed_issue() {
-            // Sign the report so comment handover takes it for the stopped agent's own comment, not work for a new one.
-            let signed = format!("{}\n\n{}", report.issue_comment(), AgentMarker::for_issue(issue));
-            attempt("release stalled issue", project.tracker.drop_claim(issue, &signed))?;
-        }
-        self.log(&DaemonEvent::AgentStopped { report })?;
-        summary.stopped.push(terminal.clone());
-        Ok(Applied::Done)
-    }
-
     pub(super) fn cool_down(
         &self,
         harness: &str,
@@ -584,7 +606,7 @@ impl Executor<'_> {
     ///
     /// Logs a worktree that does not open and returns `None`, so that one refused branch does not hold up the repairs of
     /// the other pull requests.
-    fn open_repair_site(
+    pub(super) fn open_repair_site(
         &self,
         target: &RepairTarget<'_>,
         fingerprint: &RepairFingerprint,
@@ -615,7 +637,7 @@ impl Executor<'_> {
 
     /// Builds the launch spec of a repair agent on `target` in `site`, writing its prompt with the agent's comment
     /// signature.
-    fn repair_spec(
+    pub(super) fn repair_spec(
         &self,
         target: &RepairTarget<'_>,
         site: RepairSite,
@@ -641,7 +663,7 @@ impl Executor<'_> {
 
     /// Builds the launch spec of `servitor` doing `work` with `prompt` on `entry`'s harness, in `checkout` of
     /// `project`.
-    fn launch_spec(
+    pub(super) fn launch_spec(
         &self,
         project: &ProjectHandle<'_>,
         servitor: Servitor,
@@ -671,6 +693,7 @@ impl Executor<'_> {
             shared_target_dir: self.shared_target_dir(project)?,
             fingerprint,
             issue,
+            resume: None,
         })
     }
 
@@ -688,11 +711,11 @@ impl Executor<'_> {
 }
 
 /// Where a launched agent works: its checkout, the branch there, and the fingerprint and issue of its work.
-struct AgentCheckout {
-    worktree: PathBuf,
-    branch: String,
-    fingerprint: Fingerprint,
-    issue: Option<String>,
+pub(super) struct AgentCheckout {
+    pub(super) worktree: PathBuf,
+    pub(super) branch: String,
+    pub(super) fingerprint: Fingerprint,
+    pub(super) issue: Option<String>,
 }
 
 fn issue_of(work: &BranchWork) -> Option<String> {
@@ -720,20 +743,22 @@ fn launched_run(spec: &AgentLaunchSpec, terminal: &str) -> AgentObservation {
         branch: Some(spec.branch.clone()),
         state: "working".to_owned(),
         status_message: None,
+        fingerprint: Some(spec.fingerprint.clone()),
+        session: spec.resume.clone(),
     }
 }
 
 /// Pull request a repair agent works on, and the issue it belongs to.
-struct RepairTarget<'a> {
-    repo: &'a RepoId,
-    pr_number: u64,
-    title: &'a str,
-    head_ref: &'a str,
-    issue: Option<&'a IssueId>,
+pub(super) struct RepairTarget<'a> {
+    pub(super) repo: &'a RepoId,
+    pub(super) pr_number: u64,
+    pub(super) title: &'a str,
+    pub(super) head_ref: &'a str,
+    pub(super) issue: Option<&'a IssueId>,
 }
 
 /// The worktree a repair agent works in, and the stored fingerprint that both carry.
-struct RepairSite {
+pub(super) struct RepairSite {
     worktree: PathBuf,
     fingerprint: Fingerprint,
 }

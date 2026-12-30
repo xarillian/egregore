@@ -61,6 +61,7 @@ pub fn agent_to_launch_spec(spec: &AgentLaunchSpec) -> Result<LaunchSpec> {
         heading: spec.heading.clone(),
         cwd: spec.worktree.clone(),
         prompt: PromptDelivery::InitialMessage(spec.prompt.clone()),
+        resume_session_id: spec.resume.as_ref().map(|session| session.session_id.clone()),
         environment: to_environment_spec(&spec.environment, Compaction::At(spec.context_limit.tokens())),
     })
 }
@@ -79,6 +80,7 @@ pub fn aeon_to_launch_spec(spec: &AeonLaunchSpec) -> Result<LaunchSpec> {
         heading: spec.heading.clone(),
         cwd: spec.cwd.clone(),
         prompt: PromptDelivery::SystemContext(spec.prompt.clone()),
+        resume_session_id: None,
         environment: to_environment_spec(&spec.environment, Compaction::At(spec.context_limit.tokens())),
     })
 }
