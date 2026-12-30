@@ -32,7 +32,7 @@ use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
     ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment,
     HeadCi, IssueId, Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
-    RepoId, ReviewVerdicts, StackedBase, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo,
+    RepoId, ReviewVerdicts, SpecOnBoard, StackedBase, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo,
     WorktreeManager,
 };
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
@@ -853,7 +853,8 @@ fn load_ledger_snapshot(
     now_epoch_secs: u64,
 ) -> Result<LedgerSnapshot> {
     let pull_requests = PullRequestLedger::load(deps, snapshot)?;
-    let issues = IssueLedger::load(deps, snapshot)?;
+    let specs_on_board = deps.check(None, "read specs on the board", deps.board.specs_on_board())?;
+    let issues = IssueLedger::load(deps, snapshot, &specs_on_board)?;
     let cooldowns = CooldownEnds::load(deps, now_epoch_secs)?;
     Ok(LedgerSnapshot {
         open_requests: deps.check(None, "read open requests", deps.board.open_requests())?,
@@ -865,6 +866,7 @@ fn load_ledger_snapshot(
         ci_repair_attempts: pull_requests.ci_repair_attempts,
         sent_back_heads: pull_requests.sent_back_heads,
         issue_questions: deps.check(None, "read issue questions", deps.board.open_issue_questions())?,
+        specs_on_board,
         claim_episodes: issues.claim_episodes,
         awaiting_handover: issues.spec_stage.awaiting_handover,
         handled_comments: handled_comments(deps, snapshot)?,
@@ -1038,14 +1040,17 @@ struct IssueLedger {
 }
 
 impl IssueLedger {
-    fn load(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<Self> {
+    fn load(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot, specs_on_board: &[SpecOnBoard]) -> Result<Self> {
         let mut claim_episodes = BTreeMap::new();
         let mut spec_stage = SpecStage::default();
         for project in &snapshot.projects {
             let Some(issues) = project.issues.as_ref() else {
                 continue;
             };
-            for issue in issues.iter().filter(|issue| project.tracker.pickup_stages().contains(&issue.stage)) {
+            for issue in issues.iter().filter(|issue| {
+                project.tracker.pickup_stages().contains(&issue.stage)
+                    || specs_on_board.iter().any(|spec| spec.is_about(&project.repo, &issue.issue_id))
+            }) {
                 let count =
                     deps.ledger.count_effects(EffectKind::Claim, &issue_subject(&project.repo, &issue.issue_id));
                 let count = deps.check(Some(&project.repo), "count claim effects", count)?;
