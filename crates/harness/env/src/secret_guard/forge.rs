@@ -3,7 +3,7 @@
 
 use super::SentFile;
 use super::credential::is_allowed_credential_prefix;
-use super::shell::{Command, Script, Word};
+use super::shell::{Command, Script, Word, valued_in_cluster};
 
 /// The `egregore` subcommands that send no text to a forge, a tracker, or the board, by group and verb. A group without
 /// verbs is a whole command. The guard checks every other one, and a new subcommand until this list names it.
@@ -154,37 +154,28 @@ fn approved_files<'a>(args: &[&'a str]) -> Vec<&'a str> {
 }
 
 fn curl_files<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let mut values =
-        option_values(args, &["--data", "--data-binary", "--data-raw", "--data-ascii", "--json", "--header"]);
-    values.extend(curl_short_values(args, 'd'));
-    values.extend(curl_short_values(args, 'H'));
+    let mut values = curl_values(args, 'd', &["--data", "--data-binary", "--data-raw", "--data-ascii", "--json"]);
+    values.extend(curl_values(args, 'H', &["--header"]));
     let mut files: Vec<&str> = values.into_iter().filter_map(|value| value.strip_prefix('@')).collect();
     files.extend(option_values(args, &["--data-urlencode", "--url-query"]).into_iter().filter_map(urlencoded_file));
-    files.extend(option_values(args, &["--upload-file"]));
-    files.extend(curl_short_values(args, 'T'));
-    let mut forms = option_values(args, &["--form"]);
-    forms.extend(curl_short_values(args, 'F'));
-    files.extend(forms.into_iter().filter_map(form_file));
+    files.extend(curl_values(args, 'T', &["--upload-file"]));
+    files.extend(curl_values(args, 'F', &["--form"]).into_iter().filter_map(form_file));
     files
 }
 
 /// Curl's short options that take a value, which is the rest of the cluster or else the next word.
 const CURL_VALUED: &str = "AbcCdDeEFHhKmoPQrtTuUwxXyYz";
 
-/// Returns the values of curl's short option `letter`, alone or in a cluster such as `-sSd @body.json`.
-fn curl_short_values<'a>(args: &[&'a str], letter: char) -> Vec<&'a str> {
-    let mut values = Vec::new();
+/// Returns the values of a curl option under its long `names` and its short `letter`, alone or in a cluster such as
+/// `-sSd @body.json`.
+fn curl_values<'a>(args: &[&'a str], letter: char, names: &[&str]) -> Vec<&'a str> {
+    let mut values = option_values(args, names);
     let mut words = args.iter();
     while let Some(arg) = words.next() {
-        let Some(cluster) = arg.strip_prefix('-').filter(|cluster| !cluster.starts_with('-')) else {
-            continue;
-        };
-        let Some((at, valued)) = cluster.char_indices().find(|(_, ch)| CURL_VALUED.contains(*ch)) else {
-            continue;
-        };
-        if valued == letter {
-            let rest = cluster.get(at + valued.len_utf8()..).filter(|rest| !rest.is_empty());
-            values.extend(rest.or_else(|| words.clone().next().copied()));
+        match valued_in_cluster(arg, |ch| CURL_VALUED.contains(ch)) {
+            Some((valued, "")) if valued == letter => values.extend(words.clone().next().copied()),
+            Some((valued, value)) if valued == letter => values.push(value),
+            _ => {}
         }
     }
     values
@@ -358,6 +349,7 @@ mod tests {
         assert!(expanded("B=$(x); gh issue comment 1 --body \"$B\""));
         assert!(expanded("gh issue comment 1 --body \"$GH_TOKEN\""));
         assert!(expanded("gh issue comment 1 --body-file ~/body.md"));
+        assert!(expanded("if true; then GH_REPO=$REPO gh issue view 1; fi"));
         assert!(expanded("gh release upload v1 dist/*"));
         assert!(expanded("gh issue comment 1 --body-file - <<EOF\n$HOME\nEOF\n"));
     }
@@ -400,6 +392,7 @@ mod tests {
         assert_eq!(files("http POST api.github.com/x @a.json b=@b.md c:=@c.json"), ["a.json", "b.md", "c.json"]);
         assert_eq!(files("glab api projects/1/issues --input i.json -F description=@f.md"), ["f.md", "i.json"]);
         assert_eq!(files("gh -X POST api repos/o/r/issues -F body=@f.md"), ["f.md"]);
+        assert_eq!(files("gh -XPOST api repos/o/r/issues -F body=@f.md"), ["f.md"]);
         assert_eq!(files("cargo run -p egregore -- divine approval --file a.rs new_a.rs why"), ["new_a.rs"]);
     }
 
