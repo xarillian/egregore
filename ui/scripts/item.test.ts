@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { listedThreads, subjectOf } from "../defaults/mods/inbox/items.js";
+import { listedThreads, namesPullRequest, subjectOf } from "../defaults/mods/inbox/items.js";
 import { load } from "./test-support";
 
 const {
@@ -7,7 +7,7 @@ const {
   viewShown, viewsOf,
 } = await load("item", "work.js",
   "({ actorOf, agentOf, conditionText, firstCondition, lastAgentOf, nameIn, needsOf, pickMark, placeOf, specAndQuestions, STEPS, viewShown, viewsOf })",
-  { listedThreads, subjectOf });
+  { listedThreads, namesPullRequest, subjectOf });
 const { historyOf, sentenceOf } = await load("item", "history.js", "({ historyOf, sentenceOf })", { actorOf, nameIn, placeOf, STEPS });
 
 const HOUR = 3_600_000;
@@ -77,7 +77,8 @@ test("the session is that of the agent that fits the step, else of the last one"
 
 test("a thread is about its issue, about a question of its agents, or, by the factory, about its pull request", () => {
   // Setup
-  const infos: Record<string, any> = { draft: { attachments: [draft] }, sent: { attachments: [draft] } };
+  const start = { attachments: [{ id: "start", kind: "poll", verdict: null }] };
+  const infos: Record<string, any> = { draft: { attachments: [draft] }, sent: { attachments: [draft] }, start, "start-7": start };
   const threads = [
     thread("own"),
     thread("other", { parent_ref: "acme/app#5" }),
@@ -88,6 +89,8 @@ test("a thread is about its issue, about a question of its agents, or, by the fa
     thread("sent", { author_role: "factory", parent_ref: null }),
     thread("hold", { author_role: "factory", parent_ref: "acme/app#7", unresolved_attachments: 0 }),
     thread("hold-4", { author_role: "factory", parent_ref: "acme/app#4", unresolved_attachments: 0 }),
+    thread("start", { author_role: "factory", parent_ref: "acme/app#4" }),
+    thread("start-7", { author_role: "factory", parent_ref: "acme/app#7" }),
     thread("dismissed", { dismissed_at: 9 }),
     thread("held"),
   ];
@@ -96,9 +99,9 @@ test("a thread is about its issue, about a question of its agents, or, by the fa
   const needs = (of: object) => needsOf(item({ questions, ...of }), threads, held, (id: string) => infos[id] ?? null).map(({ id }: any) => id);
 
   // Execute and assert
-  expect(needs({ pull_request: { number: 7 } })).toEqual(["own", "asked", "draft", "sent", "hold"]);
-  expect(needs({})).toEqual(["own", "asked", "draft", "sent"]);
-  expect(needs({ issue: "#7", questions: [], pull_request: { number: 9 } })).toEqual([]);
+  expect(needs({ pull_request: { number: 7 } })).toEqual(["own", "asked", "draft", "sent", "hold", "start"]);
+  expect(needs({})).toEqual(["own", "asked", "draft", "sent", "start"]);
+  expect(needs({ issue: "#7", questions: [], pull_request: { number: 9 } })).toEqual(["start-7"]);
 });
 
 test("the spec that waits is apart from the questions until it has an answer", () => {
@@ -130,6 +133,7 @@ test("the head names what waits for the operator, else the first condition", () 
   expect(firstCondition([])).toBe(null);
   expect(conditionText({ name: "question", reason: "question q-1", waits_on: "operator" })).toBe("Waiting for you");
   expect(conditionText({ name: "question", reason: "question q-1", waits_on: "aeon" })).toBe("Waiting for the aeon");
+  expect(conditionText({ name: "start_with_operator", reason: "asked in thr-7", waits_on: "operator" })).toBe("Waiting for you");
   expect(conditionText({ name: "open_blockers", reason: "blocked by #3", waits_on: "egregore" })).toBe("Blocked by #3");
 });
 
@@ -139,6 +143,8 @@ test("each change reads as a sentence and names who did it", () => {
     ["PR 7/reader", "repair", "live", null, "agent", "reader started"],
     ["#4", "issue triage", "ready", null, "egregore", "Passed issue triage"],
     ["#4", "issue triage", "sent back", "no steps", "egregore", "Issue triage: sent back: no steps"],
+    ["#4", "issue triage", "asked the operator in thr-7", "scope: 0.60", "egregore", "Asked you whether to start it: scope: 0.60"],
+    ["#4", "issue triage", "asked the operator in thr-7", null, "egregore", "Asked you whether to start it"],
     ["#4", "spec", "submitted", "claim episode 1", "agent", "Submitted the spec"],
     ["#4", "spec", "sent back", "unclear", "agent", "Sent the issue back: unclear"],
     ["#4", "spec review", "with the operator", null, "egregore", "Put the spec on the board for you"],
@@ -153,6 +159,7 @@ test("each change reads as a sentence and names who did it", () => {
     ["PR 7", "head", "abc", null, "agent", "Pushed a commit"],
     ["PR 7", "review triage", "passed", "small", "egregore", "Passed review triage"],
     ["PR 7", "review triage", "held", "too large", "egregore", "Review triage held it for you: too large"],
+    ["PR 7", "review triage", "sent back", "diff (different)", "egregore", "Review triage sent it back to the agent: diff (different)"],
     ["PR 7", "lints", "put on the board", "a TODO", "egregore", "The lints held it for you: a TODO"],
     ["#4", "listing", "no longer listed", null, "egregore", "listing: no longer listed"],
     ["PR 7", "guarded files", "brought", "AGENTS.md", "egregore", "guarded files: brought (AGENTS.md)"],
