@@ -7,6 +7,8 @@ import { icon, mono } from "./controls.js";
 const READERS = [["implementation", "Implementing agent"], ["spec", "Spec agent"], ["both", "Implementing and spec agents"], ["aeon", "Aeon"],
   ["every", "Every agent"], ["hook", "Sessions with egregore's hooks"], ["judge", "Judge"], ["skill", "Skills"]];
 export const TEMPLATE_NAMES = { "pull-request": "Pull request", snag: "Snag", "comment-signature": "Comment signature" };
+// Placeholders that hold the text of a template.
+const FROM_TEMPLATE = { agent_marker: "comment-signature" };
 const braces = name => `{{${name}}}`;
 const uses = (text, name) => text.includes(braces(name));
 
@@ -46,10 +48,18 @@ export class Prompts {
       .children(known.map(([name, meaning]) => this.meaning(name, meaning)));
   }
 
+  // What a placeholder stands for, and the template that fills it.
   meaning(name, meaning) {
     const { t, controls } = this.page;
+    const template = FROM_TEMPLATE[name];
     return h_flex().w_full().max_w(1000).items_start().gap(18).py(8).border_b_1().border_color(t.border).line_height(1.45)
-      .child(mono(div().w(290).flex_none().text_size(13.5)).child(braces(name))).child(div().flex_1().min_w(0).child(controls.prose(`meaning-${name}`, meaning, t.foreground)));
+      .child(mono(div().w(290).flex_none().text_size(13.5)).child(braces(name))).child(div().flex_1().min_w(0).child(controls.prose(`meaning-${name}`, meaning, t.foreground)))
+      .when(template !== undefined, el => el.child(controls.press(`template-of-${name}`, () => this.openTemplate(template)).underline().child(`${TEMPLATE_NAMES[template]} template`)));
+  }
+
+  openTemplate(name) {
+    this.page.go(null, "templates");
+    this.page.ui.template = name;
   }
 
   draw() {
@@ -68,7 +78,7 @@ export class Prompts {
     const used = name => [
       ...all.filter(prompt => uses(prompt.text, name)).map(prompt => ({ label: prompt.name, open: () => { this.page.go(null, "prompts"); ui.prompt = prompt.name; } })),
       ...templates.filter(template => template.placeholders.some(placeholder => placeholder.name === name))
-        .map(template => ({ label: `${TEMPLATE_NAMES[template.name]} template`, open: () => { this.page.go(null, "templates"); ui.template = template.name; } })),
+        .map(template => ({ label: `${TEMPLATE_NAMES[template.name]} template`, open: () => this.openTemplate(template.name) })),
     ];
     const link = (name, { label, open }) => mono(controls.press(`used-${name}-${label}`, open, { label })).text_size(13).underline().child(label);
     const cell = name => {

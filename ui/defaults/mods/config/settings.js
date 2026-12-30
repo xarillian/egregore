@@ -194,7 +194,7 @@ const DAEMON = v => [
   s("Poll", "poll_interval_secs", "num", 300, { unit: "s", by: 60, least: 1, help: "The daemon waits this long between checks of your projects. Each check reads the issues, pull requests, and CI, and starts agents for the work that is ready." }),
   s("Harness cooldown", "default_cooldown_minutes", "num", 30, { unit: "min", by: 5, help: "When a harness reaches its usage limit, egregore starts no agents on it until the limit resets. If the harness does not say when that is, egregore waits this long." }),
   s("CPU rate limit", "cpu_share", "pct", 0.75, { least: 5, help: "All agents, and the builds and tests that they start, share this part of the CPU of the computer. When they reach it, they run slower. Each agent knows this limit when it starts." }),
-  s("Memory rate limit", "memory_share", "pct", 0.5, { least: 10, help: "All agents, and the builds and tests that they start, share this part of the memory of the computer. When they reach it, the system stops a build or test, and egregore tells its agent why. Each agent knows this limit when it starts." }),
+  s("Memory rate limit", "memory_share", "pct", 0.5, { least: 10, help: "All agents, and the builds and tests that they start, share this part of the memory of the computer. When they reach it, the system stops a build or test, egregore tells its agent why, and no agent starts until memory is free. Each agent knows this limit when it starts." }),
   s("Keep awake", "keep_awake", "pick", "computer", {
     of: [["off", "Off"], ["computer", "Computer"], ["screen", "Computer and screen"]],
     help: {

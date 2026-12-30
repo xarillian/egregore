@@ -3420,9 +3420,11 @@ impl AppWindow {
     /// name: the pane of this computer that already shows it, else a new tab in
     /// a space of this computer.
     fn open_page(&mut self, name: &str, owner: Option<&str>) -> Result<Value, String> {
+        // A page that the person made replaces the one of the same name that egregore installs.
         let id = mods::pages(&self.folders)
             .into_iter()
-            .find(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
+            .filter(|(id, page)| page.name == name && owner.is_none_or(|owner| owner == *id))
+            .min_by_key(|(id, _)| mods::is_installed_by_egregore(id))
             .map(|(id, _)| id.to_owned())
             .ok_or_else(|| format!("no page {name:?}"))?;
         if let Some((space, tab, pane)) = self.pane_showing_page(&id) {
@@ -10930,6 +10932,7 @@ export default class Probe extends View {
     include!("window/command_tests.rs");
     include!("window/gesture_tests.rs");
     include!("window/config_tests.rs");
+    include!("window/config_page_tests.rs");
     include!("window/page_tests.rs");
     #[cfg(unix)]
     include!("window/daemon_tests.rs");
