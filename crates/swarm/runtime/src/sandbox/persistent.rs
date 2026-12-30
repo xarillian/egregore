@@ -664,6 +664,81 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_room_covers_the_sign_in_of_another_harness_inside_a_linked_directory_and_leaves_its_own() {
+        // Setup
+        let dir = scratch("covered-sign-in");
+        let host = test_host(&dir);
+        fs::create_dir_all(dir.join("dotfiles/extensions")).expect("dotfiles");
+        let dotfiles = fs::canonicalize(dir.join("dotfiles")).expect("dotfiles");
+        for config in [".claude", ".pi/agent"] {
+            fs::create_dir_all(host.home.join(config)).expect("config");
+        }
+        let links = [
+            (".claude/shared", ""),
+            (".claude/.credentials.json", "both.json"),
+            (".pi/agent/models.json", "both.json"),
+            (".pi/agent/auth.json", "pi.json"),
+            (".pi/agent/extensions", "extensions"),
+        ];
+        for file in ["both.json", "pi.json"] {
+            fs::write(dotfiles.join(file), "{}").expect("sign-in");
+        }
+        for (link, target) in links {
+            symlink(dotfiles.join(target), host.home.join(link)).expect("link");
+        }
+        let position = |args: &[String], words: &[&str]| args.windows(words.len()).position(|w| w == words);
+
+        // Execute
+        let args = args_with(&host, SharedAccess::Hidden { sign_in: HarnessKind::Claude });
+
+        // Assert
+        let [shared, both, pi, extensions] = ["", "both.json", "pi.json", "extensions"]
+            .map(|file| dotfiles.join(file).components().collect::<PathBuf>().display().to_string());
+        let mounted = position(&args, &["--ro-bind-try", &shared, &shared]).expect("the linked directory");
+        let covered = position(&args, &["--ro-bind", "/dev/null", &pi]).expect("the file of pi");
+        let emptied = position(&args, &["--tmpfs", &extensions]).expect("the directory of pi");
+        assert!(mounted < covered && mounted < emptied, "{args:?}");
+        assert_eq!(position(&args, &["/dev/null", &both]), None, "{args:?}");
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn removing_an_archons_folder_deletes_what_it_holds_and_accepts_a_missing_folder() {
+        // Setup
+        let dir = scratch("remove");
+        let folder = ArchonFolder::new(&dir, "herald");
+        folder.create().expect("create");
+        fs::write(folder.home().join("planted"), "").expect("planted");
+
+        // Execute
+        let removals = [folder.remove(), folder.remove()];
+
+        // Assert
+        assert!(removals.iter().all(Result::is_ok), "{removals:?}");
+        assert!(!dir.join("archons/herald").exists());
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn an_archons_folder_that_cannot_be_removed_is_named_in_the_error() {
+        // Setup
+        let dir = scratch("remove-refused");
+        let path = dir.join("archons/herald");
+        fs::create_dir_all(dir.join("archons")).expect("archons");
+        fs::write(&path, "a file cannot be removed as a directory").expect("file");
+
+        // Execute
+        let refused = ArchonFolder::new(&dir, "herald").remove().expect_err("not a directory").to_string();
+
+        // Assert
+        assert!(refused.contains(&path.display().to_string()), "{refused}");
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn an_agent_without_shared_access_sees_neither_the_credential_socket_nor_the_memory_folder() {
         // Setup
         let dir = scratch("no-shared-access");
