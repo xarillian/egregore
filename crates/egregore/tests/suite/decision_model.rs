@@ -4,7 +4,7 @@
 //! `TYPESAFE_API_KEY`, while a local model needs nothing and lets triage go on to ask for a GitHub token.
 
 use crate::isolated;
-use crate::support;
+use crate::support::{self, stderr, stdout};
 
 use std::env;
 use std::fs;
@@ -58,10 +58,6 @@ impl Drop for ScratchDir {
     fn drop(&mut self) {
         let _cleanup: io::Result<()> = fs::remove_dir_all(&self.path);
     }
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 #[test]
@@ -121,8 +117,8 @@ fn doctor_fails_a_local_model_whose_file_is_missing() {
         .expect("run egregore");
 
     assert!(!output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let printed = stdout(&output);
     let missing =
         format!("[FAIL] decision:t-decision  model file {} is missing", dir.path.join("t-decision.gguf").display());
-    assert!(stdout.contains(&missing), "{stdout}");
+    assert!(printed.contains(&missing), "{printed}");
 }
