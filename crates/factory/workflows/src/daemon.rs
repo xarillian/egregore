@@ -28,6 +28,7 @@ use egregore_factory_rules::ports::{
 use crate::aeon::{cool_down_limited_aeon, deliver_aeon_mail};
 use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
+use crate::operator_work::VerdictSource;
 use crate::status::ProjectOutlook;
 use crate::work_registry::WorkRegistry;
 
@@ -114,10 +115,7 @@ impl fmt::Debug for DaemonDeps<'_> {
 impl DaemonDeps<'_> {
     /// Hands back `result`, first logging a failure of `call` for `repo`.
     pub(crate) fn check<T>(&self, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
-        result.or_else(|error| {
-            self.log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
-            Err(error)
-        })
+        logged(self.log, repo, call, result)
     }
 
     /// Logs `event` for `repo` and records `key`, unless an earlier pass recorded it.
@@ -138,12 +136,30 @@ impl DaemonDeps<'_> {
     /// Hands back what `result` holds, or `None` after logging a failure of `call` for `repo`, for a read the pass
     /// can go on without.
     pub(crate) fn tolerate<T>(&self, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<Option<T>> {
-        match result {
-            Ok(value) => Ok(Some(value)),
-            Err(error) => {
-                self.log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
-                Ok(None)
-            }
+        tolerated(self.log, repo, call, result)
+    }
+}
+
+/// Hands back `result`, first writing a failure of `call` for `repo` to `log`.
+pub(crate) fn logged<T>(log: &dyn DaemonLog, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
+    result.or_else(|error| {
+        log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
+        Err(error)
+    })
+}
+
+/// Hands back what `result` holds, or `None` after writing a failure of `call` for `repo` to `log`.
+pub(crate) fn tolerated<T>(
+    log: &dyn DaemonLog,
+    repo: Option<&RepoId>,
+    call: &str,
+    result: Result<T>,
+) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => {
+            log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
+            Ok(None)
         }
     }
 }
@@ -354,7 +370,7 @@ fn run_recorded_pass(
     observations::record_waits(deps, &observed.snapshot, &states, &summary)?;
     observations::record_steps(deps, &observed.snapshot, &states)?;
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
-    publish_graphs_and_work(projects, (&view, &states), context, deps.log)?;
+    publish_graphs_and_work(projects, (&view, &states), context, deps)?;
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     summary.unknown_states = UnknownAgentState::among(&observed.snapshot.terminals);
     Ok(summary)
@@ -394,21 +410,22 @@ fn run_observation(
     let ObservedPass { snapshot, diff, ledger, .. } = &observed;
     let view = WorldView { config, snapshot, diff, ledger, overlay: &overlay };
     let states = work_states(&view, &forecast_dispatch(&view));
-    publish_graphs_and_work(projects, (&view, &states), context, deps.log)
+    publish_graphs_and_work(projects, (&view, &states), context, deps)
 }
 
-/// Rebuilds the dependency graphs and then publishes `states`, which take titles and links from them.
+/// Rebuilds the dependency graphs, and then publishes `states` and what waits for the operator, which read them.
 fn publish_graphs_and_work(
     projects: &[ProjectHandle<'_>],
     (view, states): (&WorldView<'_>, &BTreeMap<(RepoId, IssueId), WorkState>),
     context: &PassContext<'_>,
-    log: &dyn DaemonLog,
+    deps: &DaemonDeps<'_>,
 ) -> Result<()> {
     if let Some(dir) = context.graph_dir {
-        dependency_graph::refresh_graphs(projects, dir, context.graph_registry, log)?;
+        dependency_graph::refresh_graphs(projects, dir, context.graph_registry, deps.log)?;
     }
     if let Some(work) = context.work_registry {
-        work.publish((view, states), projects, context.graph_registry);
+        let verdicts = VerdictSource { ledger: deps.ledger, log: deps.log };
+        work.publish((view, states), projects, context.graph_registry, verdicts)?;
     }
     Ok(())
 }

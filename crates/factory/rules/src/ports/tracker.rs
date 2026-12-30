@@ -103,6 +103,15 @@ pub struct RelatedIssue {
     pub blocked_by: Vec<String>,
 }
 
+/// What the comment that sent an issue back says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriageFeedback {
+    pub by: SentBackBy,
+    pub reasons: Vec<String>,
+    /// When the comment was last written (Unix epoch seconds).
+    pub sent_back_at: u64,
+}
+
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
 pub trait IssueTracker: Sync {
     /// Fetches a normalized issue snapshot by ID.
@@ -173,6 +182,19 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] if state update or commenting fails.
     fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()>;
+
+    /// Returns the status that [`Self::list_blocking_relations`] gives an issue at [`Stage::UnderSpecified`]. Compare it
+    /// without regard to case.
+    fn under_specified_status(&self) -> &str;
+
+    /// Reads the comment that last sent `id` back, or `None` when it has none.
+    ///
+    /// Returns `None` on a tracker whose issues the daemon triages at pickup, since the ledger has those verdicts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] on failure.
+    fn triage_feedback(&self, id: &IssueId) -> Result<Option<TriageFeedback>>;
 
     /// Posts `body` on `id` as a new comment and changes nothing else.
     ///

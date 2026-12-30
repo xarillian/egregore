@@ -138,7 +138,8 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
-  setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
+  setFloatClearance, Terminal, waitingAnswers, workForOperator, reply, answer, react, removeReaction, reactToWork, removeWorkReaction,
+  undo, sendAgain, recordEngagement, setDaemon,
   configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts,
 } from "egregore";
 
@@ -451,6 +452,7 @@ export default class KitchenSink extends View {
     void workItem("acme/app#4");
     void graph("acme/app");
     void mergedPullRequests(1);
+    void workForOperator();
     void usage();
     void terminalRows("t1", 0, 5);
     void focused();
@@ -506,6 +508,8 @@ export default class KitchenSink extends View {
       await previewConfig([{ path: "/tmp/config.toml", key: ["undo_secs"], value: 5 }]);
       await saveConfig([{ path: "/tmp/AGENTS.md", text: null }], { "/tmp/AGENTS.md": "" });
       await removeReaction("thr-1", "pin");
+      await reactToWork({ id: "issue:acme/app#4", revision: "1" }, "pin");
+      await removeWorkReaction("issue:acme/app#4", "pin");
       await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
       await setDaemon("paused");
       await localStorage.flush();

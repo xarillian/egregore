@@ -1,6 +1,9 @@
 use crate::daemon::fake::{FakeDaemon, FakeHeld, FakeThread};
 use egregore_client::divining_capnp as dc;
-use egregore_client::{AttachmentPayload, FileChange, HeldAction, HeldState, MergedPullRequest, RequestedFile};
+use egregore_client::{
+    AttachmentPayload, Dismissal, FileChange, HeldAction, HeldState, LinesChanged, MergedPullRequest, OperatorAsk,
+    PullRequestHold, RequestedFile, WorkForOperator, WorkReactions,
+};
 
 /// Opens the shipped Inbox page over a daemon that serves `threads`.
 fn open_inbox(
@@ -1038,6 +1041,285 @@ fn inbox_empty(cx: &mut gpui::TestAppContext) {
     once_counted(cx, "inbox", json!(null));
 }
 
+const PULL_REQUEST: &str = "pr-12";
+const ISSUE: &str = "issue-7";
+
+fn held_pull_request() -> WorkForOperator {
+    let size = Some(LinesChanged { added: 1204, removed: 86 });
+    work_for_operator(PULL_REQUEST, "#12", OperatorAsk::HeldPullRequest { hold: PullRequestHold::ReviewTriage, size })
+}
+
+fn under_specified_issue() -> WorkForOperator {
+    work_for_operator(ISSUE, "#7", OperatorAsk::UnderSpecifiedIssue)
+}
+
+fn work_for_operator(id: &str, key: &str, ask: OperatorAsk) -> WorkForOperator {
+    WorkForOperator {
+        id: id.into(),
+        project: "acme/app".into(),
+        key: key.into(),
+        title: format!("The title of {key}"),
+        url: Some(format!("https://forge.example/acme/app/{}", key.trim_start_matches('#'))),
+        ask,
+        reasons: vec!["It changes `the store`.".into(), "It has no test.".into()],
+        revision: "1".into(),
+        reactions: WorkReactions::default(),
+    }
+}
+
+/// Opens the shipped Inbox page over a daemon that serves `threads`, a held pull request, and an under-specified issue.
+fn open_inbox_with_work(
+    cx: &mut gpui::TestAppContext,
+    threads: Vec<FakeThread>,
+) -> (gpui::Entity<super::AppWindow>, FakeDaemon, &mut gpui::VisualTestContext) {
+    let daemon = inbox_daemon(threads);
+    daemon.answers().for_operator = Some(vec![held_pull_request(), under_specified_issue()]);
+    let (view, cx) = open_inbox_page(cx, "Inbox");
+    once_drawn(cx, &format!("row-{ISSUE}"));
+    (view, daemon, cx)
+}
+
+#[test]
+fn a_held_pull_request_and_an_under_specified_issue_are_in_the_feed_and_the_list() {
+    with_a_runtime_dir("inbox_lists_work");
+}
+
+#[gpui::test]
+fn inbox_lists_work(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("inbox_lists_work") {
+        return;
+    }
+    // Setup
+    let read_only = FakeThread::attaching("read", "Read", vec![]);
+    let (_view, _daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1"), read_only]);
+
+    // Execute: step from the thread that asks to each of the two.
+    let rows = ["thr-1", PULL_REQUEST, ISSUE, "read"].map(|id| once_drawn(cx, &format!("row-{id}")).top());
+    once_current(cx, "thr-1");
+    cx.simulate_keystrokes("j");
+    once_current(cx, PULL_REQUEST);
+    let held = ["work", "reasons", "size", "from", "bar-open", "row-open", "row-issue", "dismiss", "current"]
+        .map(|part| once_drawn(cx, &format!("{part}-{PULL_REQUEST}")));
+    cx.simulate_keystrokes("j");
+    once_current(cx, ISSUE);
+    for part in ["work", "reasons", "from", "bar-open", "row-open", "row-issue", "dismiss", "current"] {
+        once_drawn(cx, &format!("{part}-{ISSUE}"));
+    }
+
+    // Assert
+    assert!(rows.is_sorted(), "{rows:?}");
+    let [text, reasons, size, ..] = held;
+    assert!(text.top() < reasons.top() && reasons.bottom() <= size.top(), "{held:?}");
+    assert!(drawn(cx, &format!("size-{ISSUE}")).is_none());
+    once_counted(cx, "inbox", json!(3));
+}
+
+#[test]
+fn each_link_and_button_of_work_opens_its_page_on_the_forge() {
+    with_a_runtime_dir("inbox_opens_work");
+}
+
+#[gpui::test]
+fn inbox_opens_work(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_opens_work") {
+        return;
+    }
+    // Setup
+    let (_view, mut daemon, cx) = open_inbox_with_work(cx, vec![]);
+    once_current(cx, PULL_REQUEST);
+    let [pull_request, issue] = ["12", "7"].map(|number| Some(format!("https://forge.example/acme/app/{number}")));
+
+    // Execute and Assert: the buttons work without the daemon too.
+    for (opener, page) in [
+        (format!("from-{PULL_REQUEST}"), &pull_request),
+        (format!("row-issue-{ISSUE}"), &issue),
+        (format!("bar-open-{PULL_REQUEST}"), &pull_request),
+    ] {
+        click(cx, &opener);
+        assert_eq!(cx.opened_url(), *page, "{opener}");
+    }
+    daemon.stop();
+    once_drawn(cx, "inbox-error");
+    click(cx, &format!("row-open-{ISSUE}"));
+    assert_eq!(cx.opened_url(), issue);
+    cx.simulate_keystrokes("y");
+    assert_eq!(cx.opened_url(), pull_request);
+}
+
+#[test]
+fn work_that_no_longer_waits_leaves_and_the_page_moves_on() {
+    with_a_runtime_dir("inbox_work_leaves");
+}
+
+#[gpui::test]
+fn inbox_work_leaves(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("inbox_work_leaves") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![]);
+    once_current(cx, PULL_REQUEST);
+
+    // Execute
+    daemon.answers().for_operator = Some(vec![under_specified_issue()]);
+    once_current(cx, ISSUE);
+    // A press before the pause ends dismisses nothing.
+    cx.simulate_keystrokes("d");
+    once_counted(cx, "inbox", json!(1));
+    daemon.answers().for_operator = Some(vec![]);
+
+    // Assert
+    once_drawn(cx, "inbox-empty");
+    once_counted(cx, "inbox", json!(null));
+    assert_eq!(board_changes(&daemon), Vec::<serde_json::Value>::new());
+}
+
+#[test]
+fn the_sidebar_counts_work_that_is_not_dismissed_while_the_page_is_closed() {
+    with_a_runtime_dir("inbox_counts_work");
+}
+
+#[gpui::test]
+fn inbox_counts_work(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("inbox_counts_work") {
+        return;
+    }
+    // Setup
+    let daemon = inbox_daemon(vec![note_thread("thr-1")]);
+    daemon.answers().for_operator = Some(vec![held_pull_request(), under_specified_issue()]);
+    let (_view, cx) = open_inbox_window(cx);
+
+    // Execute and Assert
+    once_counted(cx, "inbox", json!(3));
+    let mut dismissed = held_pull_request();
+    dismissed.reactions.dismissal = Dismissal::Standing;
+    daemon.answers().for_operator = Some(vec![dismissed, under_specified_issue()]);
+    once_counted(cx, "inbox", json!(2));
+}
+
+#[test]
+fn work_is_pinned_and_unpinned_from_the_page_and_the_keyboard() {
+    with_a_runtime_dir("inbox_pins_work");
+}
+
+#[gpui::test]
+fn inbox_pins_work(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_pins_work") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1")]);
+    click(cx, &format!("row-title-{ISSUE}"));
+    once_current(cx, ISSUE);
+
+    // Execute
+    click(cx, &format!("pin-{ISSUE}"));
+    once_drawn(cx, &format!("pinned-{ISSUE}"));
+    let moved_up = once(cx, "the pinned issue above the thread", |cx| {
+        Some(drawn(cx, &format!("row-{ISSUE}"))?.top() < drawn(cx, "row-thr-1")?.top()).filter(|above| *above)
+    });
+    wait_out_the_pause(cx);
+    cx.simulate_keystrokes("p");
+    once_gone(cx, &format!("pinned-{ISSUE}"));
+
+    // Assert
+    assert!(moved_up);
+    assert_eq!(board_changes(&daemon), ["react_to_work issue-7 1 Pin", "remove_work_reaction issue-7 Pin"]);
+}
+
+#[test]
+fn work_is_dismissed_from_the_page_and_the_keyboard_and_comes_back_with_undo() {
+    with_a_runtime_dir("inbox_dismisses_work");
+}
+
+#[gpui::test]
+fn inbox_dismisses_work(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_dismisses_work") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![]);
+    once_current(cx, PULL_REQUEST);
+
+    // Execute
+    click(cx, &format!("dismiss-{PULL_REQUEST}"));
+    once_gone(cx, &format!("row-{PULL_REQUEST}"));
+    let undo = daemon.answers().for_operator.as_ref().and_then(|work| work[0].reactions.undo).unwrap();
+    click(cx, &format!("undo-work-{}-{}-undo", undo.id, undo.undo_until_ms));
+    once_drawn(cx, &format!("row-{PULL_REQUEST}"));
+    click(cx, &format!("row-title-{ISSUE}"));
+    once_current(cx, ISSUE);
+    wait_out_the_pause(cx);
+    cx.simulate_keystrokes("d");
+    once_gone(cx, &format!("row-{ISSUE}"));
+    cx.simulate_keystrokes("z");
+    once_drawn(cx, &format!("row-{ISSUE}"));
+
+    // Assert
+    let wanted = [
+        "react_to_work pr-12 1 Dismiss", "undo_work_reaction 1", "react_to_work issue-7 1 Dismiss", "undo_work_reaction 2",
+    ];
+    assert_eq!(board_changes(&daemon), wanted);
+}
+
+#[test]
+fn no_engagement_is_recorded_for_work() {
+    with_a_runtime_dir("inbox_work_engagement");
+}
+
+#[gpui::test]
+fn inbox_work_engagement(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_work_engagement") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1")]);
+    once_current(cx, "thr-1");
+
+    // Execute: stay on the pull request for longer than the 2 seconds that open a thread.
+    click(cx, &format!("row-title-{PULL_REQUEST}"));
+    once_current(cx, PULL_REQUEST);
+    once(cx, "the thread's impression", |_| (!engagements(&daemon).is_empty()).then_some(()));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    tick(cx);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    tick(cx);
+
+    // Assert
+    let sent = engagements(&daemon);
+    assert!(sent.iter().all(|sent| sent.starts_with("thr-1 ")), "{sent:?}");
+}
+
+#[test]
+fn a_factory_that_fails_leaves_the_threads_and_the_last_work_in_place() {
+    with_a_runtime_dir("inbox_factory_fails");
+}
+
+#[gpui::test]
+fn inbox_factory_fails(cx: &mut gpui::TestAppContext) {
+    if !running_alone("inbox_factory_fails") {
+        return;
+    }
+    // Setup
+    let (_view, daemon, cx) = open_inbox_with_work(cx, vec![note_thread("thr-1")]);
+    once_current(cx, "thr-1");
+
+    // Execute
+    daemon.answers().for_operator = None;
+    let failed_reads = |daemon: &FakeDaemon| daemon.answers().asked.iter().filter(|asked| *asked == "for_operator").count();
+    let before = failed_reads(&daemon);
+    once(cx, "two failed reads", |_| (failed_reads(&daemon) >= before + 2).then_some(()));
+    click(cx, "bar-att-thr-1-0");
+    once_current(cx, PULL_REQUEST);
+
+    // Assert
+    assert!(drawn(cx, "inbox-error").is_none());
+    assert_eq!(once_changed(cx, &daemon, 1), [verdict_on("att-thr-1", "ack", None, "")]);
+}
+
 /// Serves the items of the Inbox's and the issue page's prototype until it is stopped, for a window started with the same `XDG_RUNTIME_DIR`,
 /// so that a screenshot can be compared with the prototype's. The sessions show the terminal in `EGREGORE_SAMPLE_TERMINAL`.
 #[test]
@@ -1138,6 +1420,18 @@ fn serve_the_items_of_the_prototype() {
         for merged in &mut answers.merged {
             merged.merged_at = now - (41 - merged.number) * 5400;
         }
+        let mut held = held_pull_request();
+        (held.key, held.title) = ("#595".into(), "Fix the low-severity bugs the audit confirmed".into());
+        let size = Some(LinesChanged { added: 1791, removed: 616 });
+        held.ask = OperatorAsk::HeldPullRequest { hold: PullRequestHold::ReviewTriage, size };
+        held.reasons = vec!["The diff has 2,407 changed lines, over `max_diff_lines` of 1,000.".into()];
+        let mut vague = under_specified_issue();
+        (vague.key, vague.title) = ("#544".into(), "Have agents run the mutation tests once before opening a pull request".into());
+        vague.reasons = vec![
+            "It does not say which mutation tests an agent runs.".into(),
+            "**Open questions** lists two decisions with no answer.".into(),
+        ];
+        answers.for_operator = Some(vec![held, vague]);
         answers.items = items_of_the_prototype(now);
         answers.issues = Some(answers.items.iter().map(|item| item.issue.clone()).collect());
     }

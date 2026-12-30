@@ -1,17 +1,22 @@
-// The Inbox page: the ranked threads of egregore's board one at a time, a list of them beside, and the merged pull
-// requests after the last one. A second copy with the prop `part: "count"` counts what waits for the operator.
+// The Inbox page: the ranked threads of egregore's board, held pull requests, and under-specified issues one at a time,
+// a list of them beside, and the merged pull requests after the last one. A second copy with the prop `part: "count"`
+// counts what waits for the operator.
 import { View, div } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex } from "gpui-base";
 import {
-  inbox, mergedPullRequests, react, recordEngagement, removeReaction, setFloatClearance, setPageCount, waitingAnswers,
+  inbox, mergedPullRequests, react, reactToWork, recordEngagement, removeReaction, removeWorkReaction, setFloatClearance,
+  setPageCount, waitingAnswers, workForOperator,
 } from "egregore";
 import { checking, focused, nextCommand, panes, props, theme, window } from "herdr";
 import { AnsweringPage, minuteOf, zoomed } from "./answering.js";
 import { Engagement } from "./engagement.js";
 import { historyPage } from "./history.js";
 import { answerBar, itemPage } from "./item.js";
-import { choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, replacementOf } from "./items.js";
+import {
+  choicesOf, countOf, hasChanged, holdAnswers, keptMerged, listedThreads, listedWork, newestUndo, placeWork, replacementOf,
+} from "./items.js";
 import { listRows } from "./list.js";
+import { workBar, workPage } from "./work.js";
 
 // A clone's path has the clone's name.
 const MOD = "mods/inbox/".split("/")[1];
@@ -41,7 +46,7 @@ class PageCount {
       const listed = this.before.get(attachment) ?? threads.find(({ id }) => id === thread);
       return listed ? [[attachment, listed]] : [];
     }));
-    setPageCount(countOf(threads, this.held) || null);
+    setPageCount(countOf(threads, this.held, workForOperator().work) || null);
     return div();
   }
 
@@ -58,6 +63,7 @@ class InboxPage extends AnsweringPage {
       if (!this.failure) recordEngagement(events).catch(() => {});
     });
     this.order = [];
+    this.work = [];
     this.merged = [];
     this.current = null;
     this.mergedCount = MERGED_ROWS;
@@ -94,7 +100,7 @@ class InboxPage extends AnsweringPage {
   }
 
   reveal(listed, cx) {
-    if (this.current !== listed.id) this.choose(listed, cx);
+    if (this.current !== listed.id) this.choose({ id: listed.id, thread: listed }, cx);
   }
 
   // ---------- What there is ----------
@@ -104,13 +110,19 @@ class InboxPage extends AnsweringPage {
     const listed = inbox();
     this.threads = listed.threads;
     this.failure = listed.error;
-    this.ready = listed.running || listed.threads.length > 0;
+    // A failed read keeps what the last one listed. Only the board decides whether the page shows an error.
+    this.work = workForOperator().work;
+    this.ready = listed.running || listed.threads.length + this.work.length > 0;
     this.readAnswers(now);
-    const threads = listedThreads(this.threads, this.held);
-    this.follow(threads.map(({ id }) => id), now);
-    this.items = threads.map((listed) => this.itemOf(listed));
+    const placed = placeWork(listedThreads(this.threads, this.held), listedWork(this.work));
+    this.follow(placed.map(({ id }) => id), now);
+    this.items = placed.map(({ thread, work }) => (thread ? this.itemOf(thread) : this.workItemOf(work)));
     this.followQuestions(now);
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
+  }
+
+  workItemOf(work) {
+    return { id: work.id, work, open: [], pages: this.pages.get(work.project) ?? new Map(), textSize: this.textSize };
   }
 
   // Keeps the current item while the list changes around it.
@@ -132,7 +144,7 @@ class InboxPage extends AnsweringPage {
   }
 
   get item() {
-    return this.items.find(({ thread }) => thread.id === this.current);
+    return this.items.find(({ id }) => id === this.current);
   }
 
   // ---------- Stepping and scrolling ----------
@@ -194,17 +206,32 @@ class InboxPage extends AnsweringPage {
     });
   }
 
+  pinWork(work, cx) {
+    this.press(cx, () => {
+      if (work.pinned) this.track(removeWorkReaction(work.id, "pin"), "Could not unpin", cx);
+      else this.track(reactToWork(work, "pin"), "Could not pin", cx);
+    });
+  }
+
+  dismissWork(work, cx) {
+    this.dismissBy(work.id, () => reactToWork(work, "dismiss"), cx);
+  }
+
+  openWork(work, cx) {
+    if (work.url) cx.open_url(work.url);
+  }
+
   undoNewest(cx) {
-    const row = this.answers.findLast(({ state, undo_until }) => state !== "not_applied" && undo_until > Date.now());
+    const row = newestUndo(this.answers, this.work, Date.now());
     if (row) this.undo(row, cx);
   }
 
-  choose(listed, cx) {
-    if (this.current !== listed.id) this.engagement.step();
-    this.show(listed.id);
+  choose({ id, thread }, cx) {
+    if (this.current !== id) this.engagement.step();
+    this.show(id);
     this.handle.focus();
-    this.engagement.show([], listed, Date.now());
-    this.engagement.open(listed);
+    this.engagement.show([], thread ?? null, Date.now());
+    if (thread) this.engagement.open(thread);
     cx.notify();
   }
 
@@ -242,10 +269,19 @@ class InboxPage extends AnsweringPage {
     if (key === "z") return () => this.undoNewest(cx);
     const item = this.item;
     if (!item) return null;
+    if (item.work) return this.workActOf(key, item.work, cx);
     return this.answerOfKey(key, item, cx) ?? {
       t: () => this.type(item.thread.id, this.fieldOf(item.thread.id, cx).reply),
       p: () => this.pin(item.thread, cx),
       d: () => this.dismiss(item.thread, cx),
+    }[key];
+  }
+
+  workActOf(key, work, cx) {
+    return {
+      y: () => this.openWork(work, cx),
+      p: () => this.pinWork(work, cx),
+      d: () => this.dismissWork(work, cx),
     }[key];
   }
 
@@ -263,10 +299,11 @@ class InboxPage extends AnsweringPage {
     const now = Date.now();
     const pane = this.shownPane();
     this.takeKeyboard(pane);
-    if (this.item) this.fieldOf(this.item.thread.id, cx);
+    const current = this.item?.thread ?? null;
+    if (current) this.fieldOf(current.id, cx);
     this.releaseFields();
     this.clearFloats();
-    if (pane && this.ready) this.engagement.show(this.items.map(({ thread }) => thread), this.item?.thread ?? null, now);
+    if (pane && this.ready) this.engagement.show(this.items.flatMap(({ thread }) => thread ?? []), current, now);
     else this.engagement.hide();
     this.engagement.sendDue(now);
   }
@@ -319,8 +356,9 @@ class InboxPage extends AnsweringPage {
 
   feed(t) {
     const item = this.item;
+    const [drawPage, drawBar] = item?.work ? [workPage, workBar] : [itemPage, answerBar];
     const content = item
-      ? itemPage(t, item, this)
+      ? drawPage(t, item, this)
       : historyPage(t, this.merged, this, { empty: this.order.length === 0 && !this.failure });
     return v_flex().relative().flex_1().min_w(0).min_h(0)
       .child(div().id("inbox-item").w_full().flex_1().min_h(0).child(v_flex().id("inbox-scroll").size_full()
@@ -332,7 +370,7 @@ class InboxPage extends AnsweringPage {
             .children(content)))))
       .when(Boolean(item), (el) => el.child(div().id("inbox-answer").w_full().flex_none()
         .on_size_change(({ height }) => { this.barHeight = zoomed(height); })
-        .child(answerBar(t, item, this))));
+        .child(drawBar(t, item, this))));
   }
 
   list(t) {

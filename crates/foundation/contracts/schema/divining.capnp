@@ -295,6 +295,10 @@ interface FeedViewer {
   sendAgain @10 (id :UInt64) -> ();
   waitingAnswers @11 () -> (answers :List(HeldAnswer));
   removeReaction @12 (threadId :Common.ThreadId, kind :ReactionKind) -> ();
+  # `work` and `revision` are those of a `Factory.WorkForOperator`.
+  reactToWork @13 (work :Text, revision :Text, kind :Factory.WorkReactionKind) -> (id :UInt64);
+  undoWorkReaction @14 (id :UInt64) -> ();
+  removeWorkReaction @15 (work :Text, kind :Factory.WorkReactionKind) -> ();
 }
 
 interface DiviningService {

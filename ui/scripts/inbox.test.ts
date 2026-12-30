@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Engagement } from "../defaults/mods/inbox/engagement.js";
 import {
   ageOf, bodyOf, choicesOf, countOf, diffNote, diffRuns, hasChanged, holdAnswers, issuePages, linkIssues, linkTitle, listedThreads, nameOf,
-  openAttachments, openCount, pagesFor, replacementOf, subjectOf,
+  newestUndo, openAttachments, openCount, openText, pagesFor, placeWork, reasonList, replacementOf, sizeText, subjectOf, workText,
 } from "../defaults/mods/inbox/items.js";
 
 const thread = (id: string, more = {}) => ({
@@ -34,8 +34,8 @@ test("the count takes the listed threads with an open attachment, and no thread 
   const threads = [thread("one"), thread("two", { unresolved_attachments: 2 }), thread("read", { unresolved_attachments: 0 }),
     thread("gone", { dismissed_at: 9 })];
 
-  expect(countOf(threads, held())).toBe(2);
-  expect(countOf(threads, held(waiting("one", "a"), waiting("two", "b")))).toBe(1);
+  expect(countOf(threads, held(), [])).toBe(2);
+  expect(countOf(threads, held(waiting("one", "a"), waiting("two", "b")), [])).toBe(1);
   expect(openCount(threads[1], held(waiting("two", "b")))).toBe(1);
 });
 
@@ -212,4 +212,81 @@ test("a hidden page starts the time over and records no skip for it", () => {
   engagement.send(5000);
 
   expect(sent).toEqual([]);
+});
+
+const work = (id: string, more = {}) => ({
+  id, kind: "held_pull_request", hold: "review_triage", pinned: false, dismissed: false, undo: null, ...more,
+});
+const ranked = (id: string, unresolved_attachments: number, more = {}) =>
+  thread(id, { unresolved_attachments, urgency: "normal", pinned: false, ...more });
+const idsOf = (rows: { id: string }[]) => rows.map(({ id }) => id);
+
+test("work stands below threads that ask or are urgent, and above those that are only to read", () => {
+  const threads = [ranked("asks", 1), ranked("urgent", 0, { urgency: "soon" }), ranked("read", 0)];
+
+  expect(idsOf(placeWork(threads, [work("pr"), work("issue")]))).toEqual(["asks", "urgent", "pr", "issue", "read"]);
+  expect(idsOf(placeWork([ranked("asks", 1)], [work("pr")]))).toEqual(["asks", "pr"]);
+  expect(idsOf(placeWork([], [work("pr")]))).toEqual(["pr"]);
+});
+
+test("pinned work stands above unpinned threads, and below pinned ones that ask", () => {
+  const threads = [ranked("pinned", 1, { pinned: true }), ranked("asks", 1), ranked("read", 0)];
+
+  expect(idsOf(placeWork(threads, [work("pr"), work("issue", { pinned: true })]))).toEqual(["pinned", "issue", "asks", "pr", "read"]);
+  expect(idsOf(placeWork([ranked("pinned read", 0, { pinned: true })], [work("issue", { pinned: true }), work("pr")])))
+    .toEqual(["issue", "pinned read", "pr"]);
+});
+
+test("placing work keeps every thread and item, the order of the threads, and the order of the work of equal pins", () => {
+  const kinds = [true, false].flatMap((pinned) => [0, 1].flatMap((asks) => ["normal", "blocking"].map((urgency) => ({ pinned, asks, urgency }))));
+  const listsOf = <T>(items: T[], length: number): T[][] =>
+    length === 0 ? [[]] : listsOf(items, length - 1).flatMap((list) => [list, ...items.map((item) => [...list, item])]);
+
+  for (const threadKinds of listsOf(kinds, 2)) {
+    for (const pins of listsOf([true, false], 3)) {
+      const threads = threadKinds.map(({ asks, ...more }, index) => ranked(`thread-${index}`, asks, more));
+      const items = pins.map((pinned, index) => work(`work-${index}`, { pinned }));
+      const placed = placeWork(threads, items);
+
+      expect(placed.flatMap(({ thread }) => thread ?? [])).toEqual(threads);
+      for (const pinned of [true, false]) {
+        const samePins = (item: { pinned: boolean }) => item.pinned === pinned;
+        expect(placed.flatMap(({ work }) => work ?? []).filter(samePins)).toEqual(items.filter(samePins));
+      }
+      expect(placed.length).toBe(threads.length + items.length);
+    }
+  }
+});
+
+test("the count adds each item of work that is not dismissed", () => {
+  const items = [work("pr"), work("issue", { pinned: true }), work("gone", { dismissed: true })];
+
+  expect(countOf([thread("one")], held(), items)).toBe(3);
+  expect(countOf([], held(), [work("gone", { dismissed: true })])).toBe(0);
+});
+
+test("each kind of work says why it waits and what its button opens", () => {
+  const issue = { kind: "under_specified_issue", hold: null };
+
+  expect(workText(work("pr"))).toBe("Review triage held this change for you. CI passes.");
+  expect(workText(work("pr", { hold: "awaits_reapproval" })))
+    .toBe("egregore updated this change after you approved it, so it needs your approval again. CI passes.");
+  expect(workText(issue)).toBe("Issue triage marked this issue under-specified, so no agent started on it.");
+  expect([openText(work("pr")), openText(issue)]).toEqual(["Open pull request", "Open issue"]);
+});
+
+test("a size groups its thousands, and a reason of several lines stays one entry", () => {
+  expect(sizeText({ added: 1204, removed: 86 })).toEqual({ added: "+1,204", removed: "\u221286" });
+  expect(sizeText({ added: 0, removed: 1234567 })).toEqual({ added: "+0", removed: "\u22121,234,567" });
+  expect(reasonList(["One\nmore", "Two"])).toBe("- One\n  more\n- Two");
+});
+
+test("undo takes the newest of the waiting answers and the reactions to work, and none that has ended", () => {
+  const reacted = (id: string, undo_until: number) => work(id, { undo: { id, action: "pin", undo_until, undo_ms: 50 } });
+  const answers = [waiting("one", "a", { undo_ms: 50, undo_until: 100 })];
+
+  expect(newestUndo(answers, [reacted("work-1", 90)], 60)?.id).toBe("1");
+  expect(newestUndo(answers, [reacted("work-1", 110)], 60)?.id).toBe("work-1");
+  expect(newestUndo(answers, [reacted("work-1", 110)], 105)?.id).toBe("work-1");
+  expect(newestUndo([waiting("one", "a", { state: "not_applied" })], [reacted("work-1", 50)], 60)).toBe(null);
 });

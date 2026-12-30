@@ -315,6 +315,43 @@ fn the_latest_review_verdict_of_each_head_in_the_repository_comes_back_with_its_
     assert_eq!(verdicts[&(9, "def".to_owned())].reasons, ["Classifier held panics"]);
 }
 
+fn issue_verdict(repo: &RepoId, number: u64, readiness: IssueReadiness, reasons: &[&str]) -> TriageVerdictRecord {
+    TriageVerdictRecord {
+        repo: repo.clone(),
+        verdict: TriageVerdict::Issue { number, readiness },
+        reasons: reasons.iter().map(|reason| (*reason).to_owned()).collect(),
+        classifiers: Vec::new(),
+    }
+}
+
+#[test]
+fn an_issue_counts_as_sent_back_only_while_its_newest_verdict_in_the_repository_says_so() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let elsewhere = RepoId::parse("acme/other").expect("repo");
+    let records = [
+        issue_verdict(&repo, 4, IssueReadiness::Ready, &[]),
+        issue_verdict(&repo, 4, IssueReadiness::NotReady, &["No criteria", "Two features"]),
+        issue_verdict(&repo, 5, IssueReadiness::NotReady, &["No criteria"]),
+        issue_verdict(&repo, 5, IssueReadiness::Ready, &[]),
+        issue_verdict(&elsewhere, 6, IssueReadiness::NotReady, &["No criteria"]),
+        issue_verdict(&elsewhere, 4, IssueReadiness::Ready, &[]),
+        held_review(&repo, "abc", &[]),
+    ];
+    for record in &records {
+        ledger.record_triage_verdict(record).expect("record");
+    }
+
+    // Execute
+    let sent_back = ledger.issues_sent_back(&repo).expect("sent back");
+
+    // Assert
+    let read: Vec<_> = sent_back.iter().map(|(number, issue)| (*number, issue.reasons.join("; "))).collect();
+    assert_eq!(read, [(4, "No criteria; Two features".to_owned())]);
+    assert!(sent_back[&4].recorded_at_epoch_secs > 1_700_000_000, "{sent_back:?}");
+}
+
 #[test]
 fn verdicts_stored_before_their_new_columns_existed_still_load() {
     // Setup

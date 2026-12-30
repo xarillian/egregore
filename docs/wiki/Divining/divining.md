@@ -31,6 +31,7 @@ tags: [egregore/divining]
 | `thread_events` | Monotonic log of `thread_posted`, `reply_posted`, and `attachment_resolved` events for cursor replay |
 | `attachment_verdicts` | Resolved verdicts (`approve`, `refuse`, `revise`, `choice`, `ack`) with a unique monotonic `seq` |
 | `held_answers` | Replies, answers, and reactions from the window that the operator can still undo, each `waiting`, `applied`, or `not_applied`. See [[#Held answers]] |
+| `work_reactions` | The operator's pins and dismissals of pull requests and issues in the Inbox. See [[#Reactions to work]] |
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history, with why each was learned and when the last learning pass ran |
 | `reactions` | `upvote`, `downvote`, `pin`, `bookmark`, `dismiss`, and `snooze` on either a thread or a message, with foreign-key checks |
 | `bridge_cursors` | Where each bridge has read up to. The operator bridge keeps the creation time of the last thread it announced |
@@ -72,6 +73,16 @@ A reply or an answer from the window does not reach the board at once. `FeedView
 | The daemon starts and finds waiting answers, which a killed daemon leaves | `not_applied`. `FeedViewer.sendAgain` holds one for a new undo time |
 
 `egregore daemon pause` and `daemon stop` leave the daemon running, so answers wait and apply as usual. `egregore divine` and the terminal interface write to the board at once.
+
+## Reactions to work
+
+The Inbox also lists pull requests and issues that wait for the operator and are no threads (see [[Work state#What waits for the operator]]). `work_reactions` holds the operator's `pin` and `dismiss` on them, by the id of the item.
+
+- `FeedViewer.reactToWork` adds one at once, and `undoWorkReaction` takes it back within the undo time.
+- `removeWorkReaction` takes a reaction off at any time.
+- A dismissal applies to one revision: the head of the pull request, or the time of the triage verdict on the issue. The item returns when the revision changes.
+- A pin applies to every revision.
+- The rows stay after the item leaves. No agent sees them, and the ranking does not learn from them.
 
 ## Ranked feed
 

@@ -395,6 +395,7 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("workItem", json!({ "running": true, "error": null, "item": null })),
         ("graph", json!({ "running": true, "error": null, "graph": null })),
         ("mergedPullRequests", json!({ "running": true, "error": null, "pull_requests": [] })),
+        ("workForOperator", json!({ "running": true, "error": null, "work": [] })),
         ("usage", json!({ "running": true, "error": null, "harnesses": [] })),
     ];
     let mut module = HostModule::new("egregore").declarations(include_str!("../defaults/egregore.d.ts"));
@@ -412,7 +413,18 @@ fn build_egregore_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             Ok(to_host(&value))
         });
     }
-    for name in ["reply", "answer", "react", "removeReaction", "undo", "sendAgain", "recordEngagement", "setDaemon"] {
+    for name in [
+        "reply",
+        "answer",
+        "react",
+        "removeReaction",
+        "reactToWork",
+        "removeWorkReaction",
+        "undo",
+        "sendAgain",
+        "recordEngagement",
+        "setDaemon",
+    ] {
         let state = state.clone();
         module = module.async_function(name, move |_| {
             state.borrow_mut().called.insert(name.to_owned());

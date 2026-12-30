@@ -64,6 +64,7 @@ export class AnsweringPage {
   itemOf(listed) {
     const { thread: info, error } = thread(listed.id);
     return {
+      id: listed.id,
       thread: listed,
       info,
       error,
@@ -167,15 +168,17 @@ export class AnsweringPage {
     this.type(listed.id, this.fieldOf(listed.id, cx).reason);
   }
 
-  dismiss(listed, cx) {
+  dismiss({ id }, cx) {
+    this.dismissBy(id, () => react({ thread: id }, "dismiss"), cx, () => this.did(id, "thread_dismissed"));
+  }
+
+  // Dismisses an item once, however often it is pressed. `send` asks the daemon for it.
+  dismissBy(id, send, cx, done = () => {}) {
     this.press(cx, () => {
-      if (this.locked.has(listed.id)) return;
-      this.locked.add(listed.id);
-      const unlock = () => this.locked.delete(listed.id);
-      this.track(react({ thread: listed.id }, "dismiss"), "Could not dismiss", cx, {
-        done: () => { unlock(); this.did(listed.id, "thread_dismissed"); },
-        failed: unlock,
-      });
+      if (this.locked.has(id)) return;
+      this.locked.add(id);
+      const unlock = () => this.locked.delete(id);
+      this.track(send(), "Could not dismiss", cx, { done: () => { unlock(); done(); }, failed: unlock });
     });
   }
 
