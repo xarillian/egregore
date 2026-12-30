@@ -380,6 +380,9 @@ impl DaemonEvent<'_> {
                 let run = if failed_run_url.is_empty() { String::new() } else { format!(" in {failed_run_url}") };
                 told(repo, *pr_number, format!("{workflow_name} failed{run}"), terminal)
             }
+            Self::ArchonMailed { archon, pr_number, purpose } => {
+                pr(purpose.repo(), *pr_number, "told", format!("archon {archon}"), Some(purpose.describe()))
+            }
             Self::RepairWaiting { repair } => {
                 let WaitingRepair { workflow_name, failing_since_epoch_secs, starts_at, .. } = repair;
                 let until = format!("waits until {}", local_time(*starts_at));
@@ -413,6 +416,10 @@ impl DaemonEvent<'_> {
             Self::SandboxReplaced { conflict, terminal, paths } => {
                 let why = format!("its sandbox does not mount {} read-only", paths.join(", "));
                 pr(&conflict.repo, conflict.pr_number, "agent", format!("closed {}", agent_in(terminal)), Some(why))
+            }
+            Self::ArchonSandboxReplaced { conflict, archon, paths } => {
+                let why = format!("its sandbox does not mount {} read-only", paths.join(", "));
+                pr(&conflict.repo, conflict.pr_number, "agent", format!("hibernated archon {archon}"), Some(why))
             }
             Self::CommentsMessaged { batch, terminal } => {
                 change(&batch.repo, batch_subject(batch), "told", agent_in(terminal), Some(comment_links(batch)))

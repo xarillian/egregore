@@ -193,6 +193,8 @@ pub(crate) struct Answers {
     pub(crate) score: f64,
     /// The issues the factory answers with, or `None` while it has not read its projects.
     pub(crate) issues: Option<Vec<WorkIssue>>,
+    /// The whole items the factory answers with. Any other issue has only what `issues` holds.
+    pub(crate) items: Vec<WorkItem>,
     pub(crate) graphs: Vec<GraphSnapshot>,
     pub(crate) usage: Vec<HarnessUsage>,
     /// Newest first.
@@ -867,6 +869,19 @@ impl Server {
     }
 }
 
+/// Returns the item of an issue that nothing else is known about.
+pub(crate) fn bare_item(issue: WorkIssue) -> WorkItem {
+    WorkItem {
+        issue,
+        pull_request: None,
+        agents: Vec::new(),
+        spec: None,
+        questions: Vec::new(),
+        history: Vec::new(),
+        steps: Vec::new(),
+    }
+}
+
 impl fc::work_viewer::Server for Server {
     async fn work(
         self: Rc<Self>,
@@ -885,15 +900,8 @@ impl fc::work_viewer::Server for Server {
     ) -> capnp::Result<()> {
         let id = text_str(params.get()?.get_id()?)?.to_owned();
         let issues = self.issues(format!("item {id}"))?;
-        if let Some(issue) = issues.into_iter().find(|issue| issue.id == id) {
-            let item = WorkItem {
-                issue,
-                pull_request: None,
-                agents: Vec::new(),
-                spec: None,
-                questions: Vec::new(),
-                history: Vec::new(),
-            };
+        let whole = self.0.lock().unwrap().items.iter().find(|item| item.issue.id == id).cloned();
+        if let Some(item) = whole.or_else(|| issues.into_iter().find(|issue| issue.id == id).map(bare_item)) {
             let mut found = results.get();
             found.set_found(true);
             write_item(found.init_item(), &item);

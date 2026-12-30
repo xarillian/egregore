@@ -31,12 +31,14 @@ impl Reconciler for CiRepair {
         let repairs: Vec<CiRepairCandidate> =
             world.snapshot.projects.iter().flat_map(|project| due_repairs(world, project, &busy)).collect();
         let mut ready_messages = Vec::new();
+        let mut mail = Vec::new();
         let mut cold_launches = Vec::new();
         for candidate in repairs {
             match world.fingerprinted_agent(candidate.fingerprint.as_fingerprint()) {
                 ImplementingAgent::Ready(terminal) => ready_messages.push((candidate, terminal)),
                 ImplementingAgent::Absent => cold_launches.push(candidate),
-                ImplementingAgent::Errored(_) | ImplementingAgent::Busy => {}
+                ImplementingAgent::Archon(owned) => mail.push((candidate, owned)),
+                ImplementingAgent::Errored(_) | ImplementingAgent::BarredArchon(_) | ImplementingAgent::Busy => {}
             }
         }
 
@@ -52,6 +54,11 @@ impl Reconciler for CiRepair {
                 continue;
             }
             intents.push(slots.deliver(world, terminal, MessagePurpose::CiRepair(Box::new(candidate))));
+        }
+
+        // An archon owns its branch, so no other candidate claims it.
+        for (candidate, owned) in mail {
+            intents.push(Intent::mail_archon(MessagePurpose::CiRepair(Box::new(candidate)), owned));
         }
 
         for candidate in cold_launches {

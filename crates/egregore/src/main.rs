@@ -11,6 +11,8 @@ use egregore_factory_rules::error::Result;
 
 mod agent_sockets;
 mod approvals;
+mod archon_mailbox;
+mod archon_room;
 mod board_follow;
 mod board_store;
 mod commands;
@@ -42,6 +44,7 @@ mod usage_watcher;
 mod window;
 mod wiring;
 mod work_viewer;
+mod worktree_desk;
 
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
 
@@ -109,6 +112,11 @@ enum Commands {
     Pr {
         #[command(subcommand)]
         action: commands::pr::PrAction,
+    },
+    /// Make a worktree in a project that this archon may change (create).
+    Worktree {
+        #[command(subcommand)]
+        action: commands::worktree::WorktreeAction,
     },
     /// Submit, review, or list design specifications.
     Spec {
@@ -187,6 +195,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Divine { action } => commands::divine::handle_divine(action),
         Commands::Issue { action } => commands::issue::handle_issue(action),
         Commands::Pr { action } => commands::pr::handle_pr(action),
+        Commands::Worktree { action } => commands::worktree::handle_worktree(&action),
         Commands::Spec { action } => commands::spec::handle_spec(action),
         Commands::Triage { target } => commands::triage::handle_triage(target),
         Commands::Snag(args) => commands::snag::handle_snag(args),

@@ -11,7 +11,7 @@ use crate::daemon::work_state::Condition;
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
-    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, Letter,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, ArchonWorktree, BranchUpdate, Checkout, IssueId, Letter,
     OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestOrigin, RepoId, SpecReview, StatusVerdict, StopRequest,
     TerminalActivity, TerminalInfo,
 };
@@ -96,6 +96,10 @@ pub struct LedgerSnapshot {
     pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
     /// Fingerprint stored for each pull request that a repair took and no issue's fingerprint covers.
     pub pull_request_fingerprints: BTreeMap<(RepoId, u64), Fingerprint>,
+    /// The worktrees of every archon, each of which owns its branch.
+    pub archon_worktrees: Vec<ArchonWorktree>,
+    /// Pull requests with mail that their archon has not finished.
+    pub mailed_pull_requests: BTreeSet<(RepoId, u64)>,
     /// `Review triage` verdict last handed to the agent on each open pull request's head.
     pub handed_over_verdicts: BTreeMap<(RepoId, u64, String), StatusVerdict>,
     /// Open pull request heads a re-approval notice named, which came from updating an approved branch.
@@ -137,6 +141,8 @@ pub struct PassOverlay {
     pub handled_comments: BTreeSet<EffectKey>,
     /// Fingerprints minted for issues whose first agent launched in this pass.
     pub minted: BTreeMap<(RepoId, IssueId), Fingerprint>,
+    /// Pull requests whose archon got mail in this pass.
+    pub mailed_pull_requests: BTreeSet<(RepoId, u64)>,
 }
 
 impl PassOverlay {
@@ -259,6 +265,12 @@ impl PassOverlay {
     /// Records that a terminal was sent a prompt in this pass so later reconcilers treat it as busy.
     pub fn message_terminal(&mut self, address: impl Into<String>) {
         self.messaged_terminals.insert(address.into());
+    }
+
+    /// Records that the archon of pull request `pr_number` in `repo` got mail in this pass, so later reconcilers treat it
+    /// as busy.
+    pub fn mail_pull_request(&mut self, repo: &RepoId, pr_number: u64) {
+        self.mailed_pull_requests.insert((repo.clone(), pr_number));
     }
 
     /// Records comments handed to an agent or skipped in this pass, by key.
@@ -416,8 +428,15 @@ impl<'a> WorldView<'a> {
         })
     }
 
-    /// Returns the fingerprint stored for `pr` itself, else the one its body carries when it names an issue the daemon
-    /// launched for in `repo` and no other open pull request there carries it. A pull request from a fork has none.
+    /// Returns the worktree of the archon that owns `pr`'s branch. A pull request from a fork has none, since its branch
+    /// only shares the name.
+    pub(crate) fn archon_worktree_of(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a ArchonWorktree> {
+        self.ledger.archon_worktrees.iter().find(|owned| is_head_of(owned, repo, pr))
+    }
+
+    /// Returns the fingerprint of the archon's worktree on `pr`'s branch, else the one stored for `pr` itself, else the
+    /// one its body carries when it names an issue the daemon launched for in `repo` and no other open pull request there
+    /// carries it. A pull request from a fork has none.
     ///
     /// A marker copied into a hand-made pull request names no such issue, or names work two pull requests now claim, and
     /// either way counts as none, so the copy never draws an agent to the wrong branch.
@@ -425,6 +444,9 @@ impl<'a> WorldView<'a> {
     pub fn pr_fingerprint(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a Fingerprint> {
         if pr.origin == PullRequestOrigin::Fork {
             return None;
+        }
+        if let Some(owned) = self.archon_worktree_of(repo, pr) {
+            return Some(&owned.fingerprint);
         }
         self.own_fingerprint(repo, pr.number).or_else(|| {
             let (_, stored) = self.fingerprint_owner(repo, &Fingerprint::in_body(&pr.body)?)?;
@@ -448,10 +470,35 @@ impl<'a> WorldView<'a> {
         })
     }
 
-    /// Resolves the agent carrying `fingerprint`, counting agents messaged earlier in this pass as busy.
+    /// Resolves the agent carrying `fingerprint`, counting agents messaged earlier in this pass as busy. A branch that an
+    /// archon owns never has another agent.
     #[must_use]
     pub fn fingerprinted_agent(&self, fingerprint: &Fingerprint) -> ImplementingAgent<'a> {
+        if let Some(owned) = self.ledger.archon_worktrees.iter().find(|owned| owned.fingerprint == *fingerprint) {
+            return self.owning_archon(owned);
+        }
         classify_agents(self.live_agents_with(fingerprint), |t| self.is_terminal_busy(t))
+    }
+
+    fn owning_archon(&self, owned: &'a ArchonWorktree) -> ImplementingAgent<'a> {
+        let configured = self.config.archons.iter().find(|archon| archon.name == owned.archon);
+        if !configured.is_some_and(|archon| archon.may_change(&owned.repo.to_string())) {
+            ImplementingAgent::BarredArchon(owned)
+        } else if self.has_open_mail(owned) {
+            ImplementingAgent::Busy
+        } else {
+            ImplementingAgent::Archon(owned)
+        }
+    }
+
+    /// Returns whether the archon that owns the branch of `owned` has mail on its pull request that it has not finished.
+    fn has_open_mail(&self, owned: &ArchonWorktree) -> bool {
+        let open_prs = self.project(&owned.repo).and_then(|project| project.open_prs.as_ref()).into_iter().flatten();
+        let mut on_branch = open_prs.filter(|pr| is_head_of(owned, &owned.repo, pr));
+        on_branch.any(|pr| {
+            let key = (owned.repo.clone(), pr.number);
+            self.ledger.mailed_pull_requests.contains(&key) || self.overlay.mailed_pull_requests.contains(&key)
+        })
     }
 
     /// Returns where an agent for work carrying `fingerprint` on `branch` starts in `repo`: the checkout of `branch`
@@ -478,10 +525,13 @@ impl<'a> WorldView<'a> {
         }
     }
 
-    /// Returns `(repo, branch)` pairs occupied by working agents or launched earlier in this pass.
+    /// Returns `(repo, branch)` pairs occupied by working agents or launched earlier in this pass, and those whose archon
+    /// has mail it has not finished.
     #[must_use]
     pub fn busy_branches(&self) -> BTreeSet<(RepoId, String)> {
         let mut busy = self.overlay.launched_branches.clone();
+        let mailed = self.ledger.archon_worktrees.iter().filter(|owned| self.has_open_mail(owned));
+        busy.extend(mailed.map(|owned| (owned.repo.clone(), owned.branch.clone())));
         for project in &self.snapshot.projects {
             let Some(checkouts) = self.active_checkouts(&project.repo) else {
                 continue;
@@ -714,4 +764,9 @@ impl<'a> WorldView<'a> {
     pub fn active_aeon(&self) -> Option<&'a TerminalInfo> {
         self.active_terminals().find(|t| is_aeon_terminal(t))
     }
+}
+
+/// Returns whether `owned` holds the head branch of `pr` in `repo`.
+fn is_head_of(owned: &ArchonWorktree, repo: &RepoId, pr: &OpenPullRequest) -> bool {
+    pr.origin == PullRequestOrigin::SameRepository && owned.repo == *repo && owned.branch == pr.head_ref
 }

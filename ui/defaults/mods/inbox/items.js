@@ -95,10 +95,15 @@ export function subjectOf(thread, info) {
   return issue ? { project, issue } : null;
 }
 
-// The issue pages that a thread links its issue numbers to. The factory's own threads are about a pull request, and on
-// GitLab an issue can have the same number, so none of them links except one that asks about the spec of an issue.
+// Whether a thread names a pull request in the form in which others name an issue: one by the factory that asks about
+// neither the spec of an issue nor whether to start one.
+export const namesPullRequest = (thread, info) =>
+  thread.author_role === "factory" && !info?.attachments.some(({ kind }) => kind === "spec_draft" || kind === "poll");
+
+// The issue pages that a thread links its issue numbers to. One that names a pull request links none, because on GitLab
+// an issue can have the same number.
 export function pagesFor(thread, info, pages) {
-  if (thread.author_role === "factory" && !specOf(info)) return new Map();
+  if (namesPullRequest(thread, info)) return new Map();
   return pages.get(subjectOf(thread, info)?.project) ?? new Map();
 }
 

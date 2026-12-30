@@ -152,6 +152,7 @@ What the daemon does for each stage of an agent's work.
 The orchestrator agent.
 
 - [[Aeon]]: The long-lived orchestrator agent between the maintainer and the servitors, and its duties.
+- [[Archons]]: How an archon changes a project, opens pull requests, and hears of work on them.
 - [[Aeon configuration]]: The `[aeon]` table and the model fallback chain.
 - [[Spec review gate]]: How the aeon reviews a spec in `egregore.db` before hand-over, and the self-review steps that implementing prompts carry.
 - [[Daemon interface]]: The full-screen terminal interface drawn with ratatui, with swappable log, board, and dependency graph panels.

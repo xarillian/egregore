@@ -176,3 +176,39 @@ pub(crate) fn signal(daemon: &Child, name: &str) -> io::Result<()> {
     let sent = Command::new("kill").arg(format!("-{name}")).arg(daemon.id().to_string()).status()?;
     sent.success().then_some(()).ok_or_else(|| io::Error::other(format!("kill -{name} failed")))
 }
+
+/// Returns a command with the home `root`, a GitLab token, and the fake `hc` in `root/bin`.
+pub(crate) fn with_gitlab(root: &Path) -> Command {
+    let mut command = isolated::egregore(root);
+    command
+        .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
+        .env("GITLAB_TOKEN", "token")
+        .current_dir(root);
+    command
+}
+
+/// Starts a paused daemon on `root/config.toml` that keeps its records in `root/daemon.db`.
+pub(crate) fn start_paused(root: &Path) -> io::Result<Child> {
+    with_gitlab(root)
+        .args(["daemon", "run", "--paused", "--config"])
+        .arg(root.join("config.toml"))
+        .arg("--ledger")
+        .arg(root.join("daemon.db"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(root.join("daemon.err"))?)
+        .spawn()
+}
+
+/// Waits until the daemon that [`start_paused`] started in `root` serves `socket`.
+pub(crate) fn wait_for_socket(root: &Path, socket: &Path) -> io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !socket.exists() {
+        if Instant::now() > until {
+            let said = fs::read_to_string(root.join("daemon.err"))?;
+            return Err(io::Error::other(format!("the daemon served no agent socket: {said}")));
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
+}

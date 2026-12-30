@@ -30,9 +30,10 @@ use egregore_factory_rules::daemon_log::DaemonEvent;
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::fingerprint::Fingerprint;
 use egregore_factory_rules::ports::{
-    ActivityMark, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment, HeadCi, IssueId,
-    Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
-    ReviewVerdicts, StackedBase, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo, WorktreeManager,
+    ActivityMark, ArchonWorktree, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, CommitStatus, ForgeComment,
+    HeadCi, IssueId, Letter, MirrorStore, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
+    RepoId, ReviewVerdicts, StackedBase, StatusVerdict, StopRequest, StoredReviewVerdict, TerminalInfo,
+    WorktreeManager,
 };
 use egregore_factory_rules::templates::{COMMENT_SIGNATURE, TemplateScope};
 use egregore_factory_rules::triage::classifiers::load_lints;
@@ -310,7 +311,9 @@ fn triage_statuses(
         }
         let heard =
             pr.review_triage.is_some() && view.handed_over_verdict(&project.repo, pr) == pr.review_triage.as_ref();
-        if heard || !matches!(view.pr_agent(&project.repo, pr), ImplementingAgent::Ready(_)) {
+        if heard
+            || !matches!(view.pr_agent(&project.repo, pr), ImplementingAgent::Ready(_) | ImplementingAgent::Archon(_))
+        {
             continue;
         }
         let status = match project.config.review.runs {
@@ -351,6 +354,7 @@ struct LedgerRecords {
     stacked_bases: Vec<StackedBase>,
     /// Empty where review triage runs in CI.
     review_verdicts: ReviewVerdicts,
+    archon_worktrees: Vec<ArchonWorktree>,
 }
 
 /// Reads the records of each of `projects`, in their order, before the mirror threads start, since the ledger is not
@@ -360,10 +364,16 @@ fn load_records(
     deps: &DaemonDeps<'_>,
     resources: ResourceSet,
 ) -> Result<Vec<LedgerRecords>> {
+    let owned = if resources.includes(Resource::Worktrees) {
+        deps.check(None, "read archon worktrees", deps.ledger.archon_worktrees())?
+    } else {
+        Vec::new()
+    };
     let mut recorded = Vec::with_capacity(projects.len());
     for project in projects {
         let repo = &project.repo;
-        let mut records = LedgerRecords::default();
+        let archon_worktrees = owned.iter().filter(|owned| owned.repo == *repo).cloned().collect();
+        let mut records = LedgerRecords { archon_worktrees, ..LedgerRecords::default() };
         if resources.includes(Resource::StackedPrs) {
             let bases = deps.ledger.stacked_bases(repo);
             records.stacked_bases = deps.check(Some(repo), "read stacked pull requests", bases)?;
@@ -453,9 +463,11 @@ fn read_project(
         let checkouts = record_slice("list checkouts", worktrees.list_checkouts(&project.path), &mut errors);
         let worktrees = match &checkouts {
             Observed::Failed(failure) => Observed::Failed(failure.clone()),
-            Observed::Fresh(_) | Observed::Skipped => {
-                read_worktrees(project, worktrees, open_prs.as_ref(), closed_prs.as_ref(), &mut errors)
+            Observed::Fresh(listed) => {
+                let of_archons = checkouts_of_archons(listed, &records.archon_worktrees);
+                read_worktrees(project, worktrees, of_archons, open_prs.as_ref(), closed_prs.as_ref(), &mut errors)
             }
+            Observed::Skipped => Observed::Skipped,
         };
         (checkouts, worktrees)
     } else {
@@ -750,26 +762,37 @@ fn read_issues(project: &ProjectHandle<'_>) -> Result<Vec<QueuedIssue>> {
 fn read_worktrees(
     project: &ProjectHandle<'_>,
     worktrees: &dyn WorktreeManager,
+    of_archons: Vec<Checkout>,
     open_prs: Option<&Vec<OpenPullRequest>>,
     closed_prs: Option<&Vec<ClosedPullRequest>>,
     errors: &mut Vec<(&'static str, Error)>,
 ) -> Observed<Vec<WorktreeState>> {
-    match worktree_states(project, worktrees, open_prs, closed_prs) {
+    match worktree_states(project, worktrees, of_archons, open_prs, closed_prs) {
         Ok(states) => Observed::Fresh(states),
         Err((call, err)) => record_failure(call, err, errors),
     }
 }
 
-/// Reads each managed worktree's pull request state and whether it holds changes, stopping at the first failed read.
+/// Returns the checkouts among `listed` that are archons' worktrees and still on the branch the archon owns.
+fn checkouts_of_archons(listed: &[Checkout], owned: &[ArchonWorktree]) -> Vec<Checkout> {
+    let is_owned =
+        |checkout: &&Checkout| owned.iter().any(|row| row.path == checkout.path && row.branch == checkout.branch);
+    listed.iter().filter(is_owned).cloned().collect()
+}
+
+/// Reads the pull request state of each managed worktree and of each archon's worktree in `of_archons`, and whether it
+/// holds changes, stopping at the first failed read.
 fn worktree_states(
     project: &ProjectHandle<'_>,
     worktrees: &dyn WorktreeManager,
+    of_archons: Vec<Checkout>,
     open_prs: Option<&Vec<OpenPullRequest>>,
     closed_prs: Option<&Vec<ClosedPullRequest>>,
 ) -> std::result::Result<Vec<WorktreeState>, (&'static str, Error)> {
     let managed = worktrees.list_managed(&project.path).map_err(|err| ("list worktrees", err))?;
     managed
         .into_iter()
+        .chain(of_archons)
         .map(|worktree| {
             let pull_request = match resolve_branch_pr_state(&worktree.branch, open_prs, closed_prs) {
                 Some(state) => state,
@@ -854,6 +877,11 @@ fn load_ledger_snapshot(
         activity: load_activity(deps, snapshot)?,
         nudges: load_nudges(deps, &snapshot.terminals)?,
         usage_limit_pauses: load_usage_limit_pauses(deps, &snapshot.terminals)?,
+        archon_worktrees: deps.check(None, "read archon worktrees", deps.ledger.archon_worktrees())?,
+        mailed_pull_requests: match deps.archons {
+            Some(archons) => deps.check(None, "read archon mailboxes", archons.mailed_pull_requests())?,
+            None => BTreeSet::new(),
+        },
         fingerprints: load_fingerprints(deps, snapshot)?,
         pull_request_fingerprints: load_pull_request_fingerprints(deps, snapshot)?,
         handed_over_verdicts: pull_requests.handed_over_verdicts,
