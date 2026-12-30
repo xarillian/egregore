@@ -14,12 +14,12 @@ model = "jev-1.14.0"
 
 [review]
 max_diff_lines = 1500
-min_probability = 0.8
+thresholds = [{ at_least = 0.8, result = "pass" }, { at_least = 0.4, result = "fix" }, { at_least = 0, result = "hold" }]
 auto_merge = "squash"
 
 [lint]
 # Benched on 12 past pull requests: no clean one fell below 0.69, and most planted restating comments did.
-min_probability = 0.6
+thresholds = [{ at_least = 0.6, result = "pass" }, { at_least = 0, result = "fail" }]
 fallback = "local"
 
 [worktree]
