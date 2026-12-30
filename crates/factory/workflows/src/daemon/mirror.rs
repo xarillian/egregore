@@ -1430,7 +1430,7 @@ pub(super) fn commit_activity(deps: &DaemonDeps<'_>, view: &WorldView<'_>) -> Re
 /// finishes cleanly for each repo.
 ///
 /// Projects whose reconcilers failed in this pass or whose PR slices were not freshly read retain their previous
-/// cursors so no comment or close event is skipped. `terminals` are the live terminals once the pass ends, so an agent
+/// cursors so no comment or close event is skipped. One without a closed pull request cursor gets its first. `terminals` are the live terminals once the pass ends, so an agent
 /// launched in it is saved as working and its later change is reported.
 pub(super) fn commit_mirror_state(
     deps: &DaemonDeps<'_>,
@@ -1440,13 +1440,12 @@ pub(super) fn commit_mirror_state(
 ) -> Result<()> {
     let snapshot = view.snapshot;
     for project in &snapshot.projects {
-        if skipped_repos.contains(&project.repo) {
-            continue;
-        }
-        let (Some(open_prs), Some(closed_prs)) = (project.open_prs.as_ref(), project.closed_prs.as_ref()) else {
+        let prev = previous.get(&project.repo);
+        let read = (project.open_prs.as_ref(), project.closed_prs.as_ref());
+        let (Some(open_prs), Some(closed_prs), false) = (read.0, read.1, skipped_repos.contains(&project.repo)) else {
+            keep_first_closes(deps, snapshot, project, prev)?;
             continue;
         };
-        let prev = previous.get(&project.repo);
         let max_closed_at = closed_prs.iter().map(|pr| pr.closed_at_epoch_secs).max();
         let closed_prs_cursor = Some(match (prev.and_then(|s| s.closed_prs_cursor), max_closed_at) {
             (Some(_), Some(ts)) => ts.saturating_add(1),
@@ -1480,19 +1479,42 @@ pub(super) fn commit_observed_state(
             Some(open_prs) => observed_prs(open_prs),
             None => prev.map_or_else(Vec::new, |s| s.observed_prs.clone()),
         };
-        let first_cursor = || {
-            let closed = project.closed_prs.as_ref()?;
-            Some(closed.iter().map(|pr| pr.closed_at_epoch_secs).min().unwrap_or(snapshot.now_epoch_secs))
-        };
         let state = ProjectMirrorState {
             comments_cursor: prev.and_then(|s| s.comments_cursor),
-            closed_prs_cursor: prev.and_then(|s| s.closed_prs_cursor).or_else(first_cursor),
+            closed_prs_cursor: prev
+                .and_then(|s| s.closed_prs_cursor)
+                .or_else(|| first_closed_prs_cursor(snapshot, project)),
             observed_prs,
             watched: watched_state(prev.and_then(|s| s.watched.as_ref()), project),
         };
         save_project_mirror(deps, &project.repo, &state)?;
     }
     Ok(())
+}
+
+/// Saves the first closed pull request cursor of a project that this pass did not finish, so that the next pass lists
+/// the same closes again. The ledger records them as closed already, so only the cursor still finds them.
+fn keep_first_closes(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+    project: &ProjectWorld,
+    prev: Option<&ProjectMirrorState>,
+) -> Result<()> {
+    if prev.is_some_and(|state| state.closed_prs_cursor.is_some()) {
+        return Ok(());
+    }
+    let Some(cursor) = first_closed_prs_cursor(snapshot, project) else {
+        return Ok(());
+    };
+    let kept = prev.cloned().unwrap_or_default();
+    save_project_mirror(deps, &project.repo, &ProjectMirrorState { closed_prs_cursor: Some(cursor), ..kept })
+}
+
+/// Returns the oldest close that a read without a cursor found, or the time of the read when it found none. Returns
+/// `None` when the closed pull requests could not be read.
+fn first_closed_prs_cursor(snapshot: &WorldSnapshot, project: &ProjectWorld) -> Option<u64> {
+    let closed = project.closed_prs.as_ref()?;
+    Some(closed.iter().map(|pr| pr.closed_at_epoch_secs).min().unwrap_or(snapshot.now_epoch_secs))
 }
 
 fn observed_prs(open_prs: &[OpenPullRequest]) -> Vec<ObservedPr> {

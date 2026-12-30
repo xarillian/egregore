@@ -396,6 +396,31 @@ fn a_pull_request_closed_unmerged_while_no_daemon_ran_returns_its_issue_once_a_d
 }
 
 #[test]
+fn a_pull_request_closed_unmerged_while_no_daemon_ran_returns_its_issue_after_a_first_pass_that_could_not() -> TestResult
+{
+    // Setup
+    let mut factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::InProgress);
+    factory.app.open_pull_request(7, 42);
+    factory.pass(900)?;
+    factory.app.abandon_all(1_000);
+    factory.restart();
+
+    // Execute
+    factory.app.tracker.refuse_moves(Some("HTTP 502"));
+    factory.pass(1_100)?;
+    let after_refusal = factory.writes();
+    factory.app.tracker.refuse_moves(None);
+    factory.pass(1_200)?;
+
+    // Assert
+    assert_eq!(after_refusal, Vec::<String>::new());
+    assert_eq!(factory.writes(), ["set_stage"]);
+    Ok(())
+}
+
+#[test]
 fn a_label_changed_while_paused_is_logged_once() -> TestResult {
     // Setup
     let factory = Factory::new("", "")?;
