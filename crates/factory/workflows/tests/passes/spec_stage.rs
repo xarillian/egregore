@@ -240,8 +240,10 @@ fn the_aeon_is_asked_again_about_a_withdrawn_spec_when_its_issue_reopens_under_t
     factory.desk().review_approve(&factory.app.repo, &ISSUE, "aeon", 1_070)?;
 
     // Execute
+    factory.herdr.close("aeon");
     factory.app.tracker.remove(42);
     factory.pass(1_120)?;
+    factory.herdr.seed_aeon();
     factory.app.file(42, "Load the manifest");
     factory.app.tracker.change(42, |issue| issue.stage = Stage::InProgress);
     factory.pass(1_180)?;

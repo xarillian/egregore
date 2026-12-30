@@ -293,7 +293,6 @@ fn withdrawn_specs(issues: Observed<Vec<QueuedIssue>>, claims: u64) -> Vec<(Stri
         repo: repo.to_owned(),
         issue: "#5".to_owned(),
         episode: 1,
-        revision: 1,
     };
     let ledger = LedgerSnapshot {
         specs_on_board: vec![on_board("thr-app", "acme/app"), on_board("thr-elsewhere", "acme/other")],
@@ -320,7 +319,7 @@ fn a_spec_on_the_board_is_withdrawn_once_its_issue_is_not_listed() {
     let withdrawn = withdrawn_specs(Observed::Fresh(vec![github_issue(4, Stage::InProgress)]), 2);
 
     // Assert
-    let unlisted = WithdrawalCause::Unlisted { issue_id: IssueId::GitHub(5), asked: None };
+    let unlisted = WithdrawalCause::Unlisted(IssueId::GitHub(5));
     assert_eq!(withdrawn, [("thr-app".to_owned(), unlisted)]);
 }
 

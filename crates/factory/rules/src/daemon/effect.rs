@@ -131,11 +131,7 @@ pub(crate) fn spec_review_request_key(
 pub enum WithdrawalCause {
     ClaimedAgain,
     /// The pass did not list the issue. The spec stays on the board while the tracker still has the issue open.
-    Unlisted {
-        issue_id: IssueId,
-        /// The review request that the live aeon got for the spec.
-        asked: Option<EffectKey>,
-    },
+    Unlisted(IssueId),
 }
 
 /// Denied spec on its way back to a spec agent, which submits a new revision.
