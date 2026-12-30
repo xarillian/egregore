@@ -143,9 +143,9 @@ pub(crate) struct FakeKeys {
     pub(crate) saved: Vec<String>,
     /// What each unlock was handed.
     pub(crate) typed: Vec<String>,
-    /// Why the fake refuses to save anything, when set.
+    /// Why the fake refuses to save a key and to skip a password manager, when set.
     pub(crate) refusal: Option<String>,
-    /// Why the fake refuses to show its keys and to skip one, when set.
+    /// Why the fake refuses to show its keys, when set.
     pub(crate) unread: Option<String>,
     /// The row before the last change.
     before: Option<KeyRow>,
@@ -638,7 +638,7 @@ impl kc::key_desk::Server for Server {
         _results: kc::key_desk::SkipResults,
     ) -> capnp::Result<()> {
         self.with_keys(|keys| {
-            if let Some(reason) = &keys.unread {
+            if let Some(reason) = &keys.refusal {
                 return Err(refused(reason));
             }
             keys.page.request = None;
