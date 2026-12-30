@@ -1,7 +1,7 @@
 //! Runs egregore with a stand-in `gh` on `PATH` to check where it gets its GitHub token.
 
 use crate::isolated;
-use crate::support;
+use crate::support::{self, stderr, stdout};
 
 use std::env;
 use std::ffi::OsStr;
@@ -76,10 +76,6 @@ impl Drop for Scratch {
     }
 }
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 fn assert_names_every_source(message: &str) {
     for source in ["GH_TOKEN", "GITHUB_TOKEN", "`gh auth login`"] {
         assert!(message.contains(source), "{source} missing from: {message}");
@@ -95,7 +91,7 @@ fn diagnose_names_gh_auth_token_when_no_variable_is_set() {
     let output = scratch.diagnose(PRINTS_TOKEN, &[]).expect("run egregore");
 
     // Assert
-    let stdout = text(&output.stdout);
+    let stdout = stdout(&output);
     assert!(stdout.contains("[PASS] github-token         read from gh auth token"), "{stdout}");
     assert!(!stdout.contains(STUB_TOKEN), "{stdout}");
     assert_eq!(scratch.gh_calls().as_deref(), Some("auth token --hostname github.com\n"));
@@ -110,7 +106,7 @@ fn diagnose_skips_the_app_permissions_without_a_github_app() {
     let output = scratch.diagnose(PRINTS_TOKEN, &[]).expect("run egregore");
 
     // Assert
-    let stdout = text(&output.stdout);
+    let stdout = stdout(&output);
     assert!(stdout.contains("[SKIP] app-permissions      the machine config has no [github_app] table"), "{stdout}");
 }
 
@@ -128,7 +124,7 @@ fn diagnose_reads_the_github_app_for_its_permissions_even_as_the_operator() {
     let output = scratch.diagnose(PRINTS_TOKEN, &[]).expect("run egregore");
 
     // Assert
-    let stdout = text(&output.stdout);
+    let stdout = stdout(&output);
     let line = stdout.lines().find(|line| line.contains("app-permissions")).unwrap_or_default();
     assert!(line.starts_with("[SKIP] app-permissions"), "{stdout}");
     assert!(line.contains(&key), "{stdout}");
@@ -142,7 +138,7 @@ fn assert_variable_wins_over_gh(var: &str) -> io::Result<()> {
     let output = scratch.diagnose(PRINTS_TOKEN, &[(var, "from-env")])?;
 
     // Assert
-    let stdout = text(&output.stdout);
+    let stdout = stdout(&output);
     assert!(stdout.contains(&format!("[PASS] github-token         read from {var}")), "{stdout}");
     assert!(!stdout.contains("from-env"), "{stdout}");
     assert_eq!(scratch.gh_calls(), None, "gh ran although {var} was set");
@@ -168,7 +164,7 @@ fn diagnose_says_no_token_was_found_when_gh_prints_nothing() {
     let output = scratch.diagnose(PRINTS_NOTHING, &[]).expect("run egregore");
 
     // Assert
-    let stdout = text(&output.stdout);
+    let stdout = stdout(&output);
     let line = stdout.lines().find(|line| line.contains("github-token")).unwrap_or_default();
     assert!(line.starts_with("[SKIP] github-token"), "{stdout}");
     assert_names_every_source(line);
@@ -191,8 +187,8 @@ fn filing_an_issue_fails_naming_every_source_when_gh_is_logged_out() {
 
     // Assert
     assert!(!output.status.success());
-    assert_names_every_source(&text(&output.stderr));
-    assert!(!text(&output.stderr).contains("no oauth token"), "gh's own stderr stays hidden");
+    assert_names_every_source(&stderr(&output));
+    assert!(!stderr(&output).contains("no oauth token"), "gh's own stderr stays hidden");
 }
 
 #[test]
@@ -210,7 +206,7 @@ fn the_daemon_asks_gh_for_the_token_at_startup() {
 
     // Assert
     assert!(!output.status.success());
-    assert_names_every_source(&text(&output.stderr));
+    assert_names_every_source(&stderr(&output));
     assert_eq!(scratch.gh_calls().as_deref(), Some("auth token --hostname github.com\n"), "gh runs once per process");
 }
 
@@ -250,7 +246,7 @@ fn token_github_exits_non_zero_without_starting_the_gh_wrapper() {
 
     // Assert
     assert!(!output.status.success());
-    assert_names_every_source(&text(&output.stderr));
+    assert_names_every_source(&stderr(&output));
     assert!(!canary_ran.exists(), "the gh wrapper must never start");
     assert_eq!(fs::read_to_string(&real_gh_log).expect("real gh log"), "auth token --hostname github.com\n");
 }
@@ -274,7 +270,7 @@ fn token_github_skips_gh_when_wrapper_guard_is_set() {
 
     // Assert
     assert!(!output.status.success());
-    assert_names_every_source(&text(&output.stderr));
+    assert_names_every_source(&stderr(&output));
     assert_eq!(scratch.gh_calls(), None, "gh must not run when EGREGORE_TOOL_WRAPPER is set");
 }
 
@@ -315,7 +311,7 @@ fn token_github_in_a_servitor_terminal_exits_non_zero_without_running_gh() {
 
     // Assert
     assert!(!output.status.success());
-    assert_names_every_source(&text(&output.stderr));
+    assert_names_every_source(&stderr(&output));
     assert!(!real_gh_log.exists(), "servitor terminal must not run real gh");
 }
 
@@ -347,7 +343,7 @@ fn gh_wrapper_in_servitor_terminal_exits_non_zero_without_looping() {
     // Assert
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert_names_every_source(&text(&output.stderr));
+    assert_names_every_source(&stderr(&output));
 }
 
 #[test]
@@ -371,7 +367,7 @@ fn isolated_egregore_strips_wrappers_and_hides_real_gh_login() {
     // Assert
     assert_eq!(gh_config_dir, Some(expected_gh_dir.as_os_str()));
     assert_eq!(wrapper_guard, Some((OsStr::new(WRAPPER_GUARD_ENV), None)));
-    let stdout = text(&output.stdout);
+    let stdout = stdout(&output);
     let line = stdout.lines().find(|line| line.contains("github-token")).unwrap_or_default();
     assert!(line.starts_with("[SKIP] github-token"), "{stdout}");
 }

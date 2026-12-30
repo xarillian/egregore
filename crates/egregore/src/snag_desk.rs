@@ -17,6 +17,7 @@ use egregore_swarm_server::TerminalLister;
 use crate::board_follow::list_terminals;
 use crate::issue_desk::Assignment;
 use crate::live_machine::Live;
+use crate::off_thread::off_thread;
 use crate::rpc::{ANSWER_WITHIN, ask_desk};
 use crate::snag_filing::{SnagFiling, SnagProject};
 
@@ -219,9 +220,8 @@ impl snag_desk::Server for SnagDeskServer {
         let assignment = self.assignment(&report).await?;
         let reporter = self.reporter.name().to_owned();
         let desks = Arc::clone(&self.desks);
-        // Leave the RPC thread, since git, SQLite, and the tracker all block.
-        let ran = tokio::task::spawn_blocking(move || desks.report(reporter, assignment, report)).await;
-        if let Some(ReportedSnag { told, has_issue }) = ran.map_err(|err| Error::Config(err.to_string()))?? {
+        let reported = off_thread(move || desks.report(reporter, assignment, report)).await?;
+        if let Some(ReportedSnag { told, has_issue }) = reported {
             results.get().set_recorded(true);
             results.get().set_told(told);
             results.get().set_has_issue(has_issue);

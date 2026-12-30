@@ -598,7 +598,7 @@ fn owner(
     body: &str,
     head_ref: &str,
 ) -> Option<IssueId> {
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
+    let issues = project.issues.as_slice();
     fingerprint
         .and_then(|fingerprint| world.fingerprint_owner(&project.repo, fingerprint))
         .map(|(issue, _)| issue.clone())
@@ -613,7 +613,7 @@ fn merged_issues(world: &WorldView<'_>, project: &ProjectWorld) -> BTreeSet<Issu
         let fingerprint = Fingerprint::in_body(&pr.body);
         owner(world, project, fingerprint.as_ref(), &pr.body, &pr.head_ref)
     });
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
+    let issues = project.issues.as_slice();
     let worktrees = project.worktrees.as_ref().into_iter().flatten();
     let worktrees = worktrees
         .filter(|state| state.pull_request == PullRequestBranchState::Merged)
