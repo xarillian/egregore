@@ -42,18 +42,15 @@ The [[Desktop window#Sidebar|sidebar]] shows how much of each harness's allowanc
 
 | Harness | Source | When Egregore reads it |
 |---|---|---|
-| Claude Code in a terminal | `rate_limits` in the input of the status line command, which is `egregore hook claude-status-line` (see [[hook]]) | After each response. The first response of a session brings the first reading |
-| Claude Code as an archon | `rate_limit_info.unifiedWindows` in the `rate_limit_event` of the event stream, because `claude -p` runs no status line command | At the end of each turn |
+| Claude Code | `rate_limits` in the input of the status line command, which is `egregore hook claude-status-line` (see [[hook]]) | After each response. The first response of a session brings the first reading |
 | Antigravity | `agy usage --json` | Every 5 minutes, while a role runs on Antigravity or it was used in the last 7 days |
 | Codex | `account/rateLimits/read` on `codex app-server`, which answers without a turn. See [[Codex]] | Not read yet, because Egregore starts no agent on Codex. #642 adds the harness |
 | pi | None found | Never. The sidebar shows pi's tokens and no limit |
 
-- Claude Code reports a 5-hour, a weekly, and a spending limit. An archon's stream has only the first two. Only a Claude subscription or a gateway has limits, so an account that pays through an API key shows none.
-- `unifiedWindows` is not in Claude Code's documentation. It was found in the output of version 2.1.358. If a release renames the field, archons stop reporting and terminals still report.
+- Claude Code reports a 5-hour, a weekly, and a spending limit. Only a Claude subscription or a gateway has limits, so an account that pays through an API key shows none.
 - Antigravity has a 5-hour and a weekly limit for `Gemini Models`, and both again for `Claude and GPT models` (version 1.6.5).
 - The daemon keeps the last reading of each Claude Code limit, whichever agent sent it. An idle session sends its last reading again when its status line is drawn, so the daemon ignores a reading that repeats the same agent's last one. After a daemon restart, the first report of an idle session counts as new until another agent gets a response.
 - Each reply of `agy` replaces all limits of Antigravity.
-- A session that you open with `egregore archon attach` does not report its limits.
 - The daemon keeps the limits in memory. After a restart, Claude Code has no reading until an agent gets a response.
 - Any agent can report limits for Claude Code through its own socket. The daemon refuses a limit with a group of models, which Claude Code does not have. The limits change only what the sidebar shows, and no dispatch decision reads them.
 
@@ -90,27 +87,19 @@ Egregore refuses a value you write that the harness or the model does not accept
 | `antigravity` | 50,000 to 1,000,000 | Never. agy reports no window, and caps the value at the active model's window itself |
 | `pi` | 50,000 to 1,000,000 | Before each pi launch, against the window pi reports for the model |
 
-For a written limit, Egregore asks pi for its models with `pi --mode rpc`, and refuses the launch if pi does not list them within 30 seconds. When several providers list a bare model id, the largest window counts. A pi archon is checked against the window pi reports when it starts, before the first prompt, and a refused wake keeps the archon's session.
+For a written limit, Egregore asks pi for its models with `pi --mode rpc`, and refuses the launch if pi does not list them within 30 seconds. When several providers list a bare model id, the largest window counts. A refused wake keeps the archon's session.
 
 ## Compaction
 
-A spec, implementation, or aeon session compacts at its limit. When the model's context window is smaller, the session compacts at that model's own limit instead.
+Every session compacts at its limit. When the model's context window is smaller, the session compacts at that model's own limit instead.
 
-| Harness | Spec, implementation, and aeon | Archon |
-|---|---|---|
-| `claude` | `--autocompact <limit>` | `--autocompact 1000000` |
-| `antigravity` | `AGY_CLI_AUTO_COMPACT_OVERRIDE=<limit>` in the `env` prefix | `AGY_CLI_AUTO_COMPACT_OVERRIDE=100%` |
-| `pi` | `--egregore-compact-at <limit>` to `egregore-hooks.ts` | No flag |
+| Harness | How Egregore sets the limit |
+|---|---|
+| `claude` | `--autocompact <limit>` |
+| `antigravity` | `AGY_CLI_AUTO_COMPACT_OVERRIDE=<limit>` in the `env` prefix |
+| `pi` | `--egregore-compact-at <limit>` to `egregore-hooks.ts` |
 
 Claude Code and Antigravity clamp a value above the active model's context window to that window. On pi, the extension reads `ctx.getContextUsage()` after each completed `turn_end`. When `tokens` reaches the limit, it calls `ctx.compact()`, skips the `stop` hook while compaction aborts the turn, and sends a continuation message once compaction finishes. pi's built-in compaction at `contextWindow - reserveTokens` still applies.
-
-## Archon handoff
-
-An archon starts a new session at its limit, so its harness is told to compact only at the model's context window. `egregore archon attach` passes the same setting when it resumes a configured archon on claude or agy.
-
-After the turn in which the context reaches the handoff point, Egregore asks the archon for a handoff note and retires the session. The next wake starts a new session with the note. The handoff point is the limit, or 80% of the model's context window when that is lower. claude and pi report the window. agy does not, so its handoff point is the limit.
-
-The highest usage any message of the turn reported counts, so a turn that the harness compacted still hands off. A session that gives no note is resumed on the next wake.
 
 ## Documentation
 
