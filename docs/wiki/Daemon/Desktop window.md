@@ -48,6 +48,7 @@ A `themes/egregore-light.json` or `themes/egregore-dark.json` in the window's ho
 The window sets `EGREGORE_WINDOW` to the path of its socket in the terminals it starts on this machine. The daemon passes it on to the aeon, because `hc run` does not.
 
 - **Lifetime.** A looping daemon in a terminal of the window keeps a connection to that socket. When the connection ends, the daemon ends as `egregore daemon quit` asks it to, after the step in progress. Closing the window quits it on every platform, so closing, quitting, a crash, and `kill -9` all end the daemon. Minimizing or hiding the window does not. Agents, the aeon included, keep their terminals.
+- **Unlocking.** The window answers the connection with `{"ok":true,"unlocks":true}`. An earlier version leaves out `unlocks`, and the daemon then asks about a password manager in the terminal ([[Secrets#Unlocking in the window]]).
 - **Images.** The window draws no Kitty images, so the interface paints its composition in cell backgrounds there.
 - **Commands.** `egregore-ui do` and `egregore-ui ls` in such a terminal go to the window that started it, unless `EGREGORE_UI_HOME` names another.
 
@@ -64,13 +65,14 @@ The **Config** page edits every setting of this computer and of each project tha
 - Edits collect in a draft that closes with the window. The bar at the bottom counts the changes and lists the lines that each file gains and loses.
 - egregore's own parsers check the draft. A value that they refuse shows the reason, and nothing can be saved until you change it.
 - **Save** writes every changed file, or none when a file changed since the page read it. An instruction file, a list, or a template that someone else changed during your edit cannot be saved over. Comments stay. **Undo** puts back the old files and the draft.
+- The **Keys** page shows where each key is kept, and takes a key or a password manager reference. The daemon saves it at once, apart from the draft. See [[Secrets#The Keys page]].
 - **Save** never commits. When a project's files changed, **Commit** commits those files alone and leaves other staged files staged. It leaves out a file that git ignores, and names it.
 
 The space's folder decides its project. A worktree's settings come from its main checkout ([[Project boundary]]). The config of a space on another machine can be read only on that machine.
 
-The page shows only the names of MCP servers, because their definitions can hold secrets. The keys of the aeon, the archons, the GitHub App, and `[pickup]` have no row yet, so edit the file for them. [[#Setup]] can write a first filter in `[pickup]`. A test in `ui/scripts/config.test.ts` fails when a new key has neither a row nor an entry in its list of exceptions.
+The page shows only the names of MCP servers, because their definitions can hold secrets. The keys of the aeon, the archons, and `[pickup]` have no row yet, so edit the file for them. [[#Setup]] can write a first filter in `[pickup]`. A test in `ui/scripts/config.test.ts` fails when a new key has neither a row nor an entry in its list of exceptions.
 
-The page is the mod `ui/defaults/mods/config/`, and it uses only functions that every mod has. A mod of your own whose page is named Config opens in its place. A saved tab that names `egregore:config`, the former list of settings, opens the page.
+The page is the mod `ui/defaults/mods/config/`, and it uses only what every mod has. The Keys page is the one part that the window draws itself. The mod places the component `keys_page()` from the module `egregore-ui`, which only keeps the space free, and the window draws the rows over it (`ui/src/config_keys/`). A mod therefore hears no key that is typed there. The mod learns only whether a needed key is missing or locked, from `needsKey()`. A mod of your own whose page is named Config opens in its place. A saved tab that names `egregore:config`, the former list of settings, opens the page.
 
 ### Setup
 
@@ -96,9 +98,10 @@ The agent sends what it reads in the project to the provider of its model. It us
 | `projectAt(folder)` | The main checkout of a folder's repository, and its name in `[projects]` |
 | `previewConfig(changes)` | What the changes would do, and why egregore would refuse them. Writes nothing. |
 | `saveConfig(changes, seen)` | Writes the changes, unless a file differs from its text in `seen` |
+| `needsKey()` | Whether a project needs a key that is missing or locked. False while no daemon runs |
 | `prompts()` | The prompts, skills, and templates that egregore ships, and what each placeholder means |
 
-These functions concern this computer. `crates/config` reads the places (`places.rs`), and it plans, checks, and writes the changes (`changes.rs`).
+These functions concern this computer. In a space on another machine, `needsKey()` still speaks of this computer. `crates/config` reads the places (`places.rs`), and it plans, checks, and writes the changes (`changes.rs`).
 
 A space made in a project's folder has the kind `egregore-project`, which mods read as `spaces()[n].kind`. It is stored in the space document that Herdr shares, as `egregore.kind`, and Herdr keeps it unread. Mods read the settings in force for a space with `resolvedConfig(spaceId)`, which is read-only. Its `sources` name where each setting comes from: `file`, `defaults`, or `egregore`.
 

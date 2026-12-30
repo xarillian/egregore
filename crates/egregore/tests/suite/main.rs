@@ -21,6 +21,7 @@ mod github_token;
 mod guarded_merge;
 mod held_answers;
 mod isolated;
+mod key_desk;
 mod learning;
 mod lint;
 mod listings;
