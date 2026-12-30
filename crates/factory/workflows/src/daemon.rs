@@ -410,7 +410,7 @@ fn record_blocking_requests(
     if !view.snapshot.projects.iter().all(is_read_in_full) {
         return Ok(());
     }
-    let blocking = blocking_requests(states, &view.ledger.open_requests);
+    let blocking = blocking_requests(view, states);
     let recorded = deps.board.record_blocking_requests(&blocking, view.snapshot.now_epoch_secs);
     deps.check(None, "record blocking requests", recorded)
 }
