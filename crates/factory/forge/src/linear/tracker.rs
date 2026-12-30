@@ -139,7 +139,8 @@ impl IssueTracker for LinearAdapter {
     }
 
     fn closed_issues_among(&self, issues: &BTreeSet<IssueId>) -> Result<BTreeSet<IssueId>> {
-        let numbers = issues.iter().map(issue_number).collect::<Result<Vec<u64>>>()?;
+        // An identifier the operator mistyped can end in a number too large for any issue.
+        let numbers: Vec<u64> = issues.iter().filter_map(|issue| issue_number(issue).ok()).collect();
         if numbers.is_empty() {
             return Ok(BTreeSet::new());
         }

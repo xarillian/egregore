@@ -534,12 +534,12 @@ impl GitHubAdapter {
         })
     }
 
-    /// Reads `path`'s body with `read`, or `None` when GitHub answers 404.
+    /// Reads `path`'s body with `read`, or `None` when GitHub answers 404, or 410 for a deleted issue.
     fn rest_get_body<T>(&self, path: &str, read: impl FnOnce(&mut ureq::Body) -> Result<T>) -> Result<Option<T>> {
         let url = format!("{}{path}", self.rest_base_url);
         let response =
             self.send_authorized(|token| with_github_headers(self.agent.get(&url), token).call().transport())?;
-        if response.status().as_u16() == 404 {
+        if matches!(response.status().as_u16(), 404 | 410) {
             return Ok(None);
         }
         read(crate::http::require_success("GET", path, response)?.body_mut()).map(Some)
