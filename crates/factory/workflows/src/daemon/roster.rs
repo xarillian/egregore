@@ -246,7 +246,7 @@ const SETTLE: Duration = Duration::from_millis(100);
 const SETTLE_READS: usize = 20;
 
 /// Identifies one checkout of one project: its repository and its path.
-type Checkout = (String, PathBuf);
+type ProjectCheckout = (String, PathBuf);
 
 /// The machine config at a path and the archon files of the machine and its projects, applied as a whole whenever they
 /// change between passes, and the projects the config lists, rebuilt whenever a manifest changes.
@@ -257,7 +257,7 @@ pub struct MachineRoster<'a> {
     /// `machine` with the archons of its projects.
     config: DaemonConfig,
     /// The last archon files of each checkout that all loaded, as they are written.
-    valid_archons: BTreeMap<Checkout, ProjectArchons>,
+    valid_archons: BTreeMap<ProjectCheckout, ProjectArchons>,
     projects: ManifestRoster<'a>,
     apply: ApplyMachine<'a>,
     /// The config files as they last read after a save.
@@ -266,7 +266,7 @@ pub struct MachineRoster<'a> {
     refusal: Refusal,
     /// Why the last config that loaded could not be put in force.
     unapplied: Refusal,
-    archon_refusals: BTreeMap<Checkout, (RefusedArchons, String)>,
+    archon_refusals: BTreeMap<ProjectCheckout, (RefusedArchons, String)>,
     keys: WatchedKeys<'a>,
 }
 
@@ -492,7 +492,7 @@ fn read_file(path: &Path) -> std::result::Result<Vec<u8>, String> {
 /// A machine config with the archons of its projects, and the archon files behind them.
 struct Merged {
     config: DaemonConfig,
-    valid_archons: BTreeMap<Checkout, ProjectArchons>,
+    valid_archons: BTreeMap<ProjectCheckout, ProjectArchons>,
 }
 
 impl Merged {
@@ -504,7 +504,7 @@ impl Merged {
     }
 }
 
-fn checkout(project: &ProjectEntry) -> Checkout {
+fn checkout(project: &ProjectEntry) -> ProjectCheckout {
     (project.repo.clone(), project.path.clone())
 }
 
