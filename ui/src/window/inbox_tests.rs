@@ -388,11 +388,8 @@ fn inbox_refusal_names_no_one(cx: &mut gpui::TestAppContext) {
         return;
     }
     // Setup
-    let mut daemon = FakeDaemon::default();
-    daemon.answers().threads = vec![FakeThread::new("spec", "A spec")];
+    let (_view, daemon, cx) = open_inbox(cx, vec![FakeThread::new("spec", "A spec")]);
     daemon.answers().mention_names = mention_names();
-    daemon.start();
-    let (_view, cx) = open_inbox_page(cx, "Inbox");
 
     // Execute
     click(cx, "bar-att-1-1");
@@ -440,11 +437,8 @@ fn inbox_marks_mentions(cx: &mut gpui::TestAppContext) {
 fn open_reply(
     cx: &mut gpui::TestAppContext,
 ) -> (gpui::Entity<super::AppWindow>, FakeDaemon, &mut gpui::VisualTestContext) {
-    let mut daemon = FakeDaemon::default();
-    daemon.answers().threads = three_notes();
+    let (view, daemon, cx) = open_inbox(cx, three_notes());
     daemon.answers().mention_names = mention_names();
-    daemon.start();
-    let (view, cx) = open_inbox_page(cx, "Inbox");
     once_current(cx, "thr-1");
     tick(cx);
     cx.simulate_keystrokes("t");

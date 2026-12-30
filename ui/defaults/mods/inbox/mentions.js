@@ -1,7 +1,7 @@
 // The names an operator can type after `@` in a reply. Every function here is pure. `names` is what `mentionNames()` lists.
 import { QUOTED } from "./items.js";
 
-const WORK = /^(?:issue-(?:[a-z]\w*-)?|pr-)\d+$/i;
+const WORK = /^(?:issue-(?:[A-Za-z]\w*-)?|pr-)\d+$/;
 const MENTION = new RegExp(`${QUOTED.source}|(?<![\\w-])@([\\w-]+)`, "gm");
 
 // What is typed after the `@` that the caret stands behind, or null when it stands behind none.

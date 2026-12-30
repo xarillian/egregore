@@ -71,7 +71,6 @@ class InboxPage {
     this.locked = new Set();
     this.fields = new Map();
     this.picker = new Picker();
-    this.names = [];
     this.order = [];
     // The first open attachment of each listed thread.
     this.asking = new Map();
@@ -130,9 +129,9 @@ class InboxPage {
     this.pages = issuePages(work().issues);
     this.items = threads.map((listed) => this.itemOf(listed));
     this.followQuestions(now);
-    this.names = mentionNames().names;
+    const { names } = mentionNames();
     const item = this.item;
-    this.picker.list(this.names, item && projectOf(item.thread, item.subject, this.names));
+    this.picker.list(names, item && projectOf(item.thread, item.subject, names));
     this.merged = keptMerged(this.merged, mergedPullRequests(this.mergedCount));
   }
 
@@ -353,8 +352,7 @@ class InboxPage {
         });
       }
       field.reply.on("change", (_event, cx) => {
-        this.picker.open(field.reply);
-        cx.notify();
+        if (this.picker.open(field.reply)) cx.notify();
       });
       this.fields.set(id, field);
       cx.notify();

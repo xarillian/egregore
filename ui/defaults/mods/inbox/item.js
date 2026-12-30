@@ -63,16 +63,16 @@ export function issueLink(id, key, url) {
   return url ? Link.new(id).href(url).flex_none().cursor_pointer().underline().child(key) : div().flex_none().child(key);
 }
 
-function markdown(id, text, pages) {
-  return TextView.markdown(id, linkIssues(text, pages)).raw_html(false).selectable(true);
-}
+const textView = (id, text) => TextView.markdown(id, text).raw_html(false).selectable(true);
+
+const markdown = (id, text, pages) => textView(id, linkIssues(text, pages));
 
 // What was said on a thread. Only the operator's replies reach the agents they name, so no other one is marked.
 function said(t, id, role, text, { pages }, names) {
   if (role !== "operator") return markdown(id, text, pages);
   const marked = markMentions(linkIssues(text, pages), names);
   return marked.ranges.reduce((view, { start, end }) => view.highlight_range(start, end, t.selection),
-    TextView.markdown(id, marked.text).raw_html(false).selectable(true));
+    textView(id, marked.text));
 }
 
 const copy = (...children) => v_flex().w_full().max_w(COPY_WIDTH).mt(14).gap(10).text_size(17).children(children);
@@ -187,8 +187,8 @@ function talk(t, item, page) {
   const { info, replies } = item;
   if (!info.messages.length && !replies.length) return [];
   const onBoard = info.messages.map(({ id, author_role: role, body }) =>
-    saying(t, role, said(t, `said-${id}`, role, body, item, page.names)));
-  const waiting = replies.map((row) => saying(t, "operator", said(t, `sent-${row.id}`, "operator", row.text, item, page.names), [
+    saying(t, role, said(t, `said-${id}`, role, body, item, page.picker.names)));
+  const waiting = replies.map((row) => saying(t, "operator", said(t, `sent-${row.id}`, "operator", row.text, item, page.picker.names), [
     waits(t, row, page).mt(4),
   ]));
   return [v_flex().w_full().max_w(COPY_WIDTH).mt(16).gap(10).children([...onBoard, ...waiting])];
