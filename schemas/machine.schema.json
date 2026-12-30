@@ -588,11 +588,11 @@
       "properties": {
         "ci": {
           "additionalProperties": false,
-          "description": "When and how often the daemon repairs failed CI.",
+          "description": "When and how often the daemon hands a pull request to an agent for repair.",
           "properties": {
             "max_repair_attempts": {
               "default": 2,
-              "description": "CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.",
+              "description": "CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.\nAlso limits how often review triage sends one pull request back, over all its heads.",
               "format": "uint32",
               "minimum": 0,
               "type": [

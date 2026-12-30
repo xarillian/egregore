@@ -1,7 +1,7 @@
 //! Runs the `egregore lint` binary against a temporary checkout judged by a fake local decision model.
 
 use crate::isolated;
-use crate::support::{self, text};
+use crate::support::{self, stderr, stdout, text};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -218,14 +218,6 @@ fn answering(clean: f64) -> String {
         "echo '{{\"answers\":{{\"comments\":{{\"choice\":\"clean\",\"probabilities\":{{\"clean\":{clean},\"restates\":{}}}}}}}}}'",
         1.0 - clean
     )
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 #[test]

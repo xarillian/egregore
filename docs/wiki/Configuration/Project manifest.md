@@ -203,8 +203,8 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.<name>.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
 | `agents.<name>.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
 | `agents.<name>.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
-| `ci` | table |  | When and how often the daemon repairs failed CI. |
-| `ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
+| `ci` | table |  | When and how often the daemon hands a pull request to an agent for repair. |
+| `ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. Also limits how often review triage sends one pull request back, over all its heads. |
 | `ci.repair_delay_minutes` | integer | `10` | Minutes a workflow must keep failing on a pull request, counted from its first failure in a row, before the daemon hands it to an agent to repair. |
 | `classifier` | table |  | The classifier that triages issues and pull requests. |
 | `classifier.backend` | string |  | Which classifier runs. Naming one beats the machine's `[decision] default`. Allowed: `jev`, `harness`, `none`, `local`. |

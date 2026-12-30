@@ -2,6 +2,7 @@
 
 use crate::board_agent_socket::serve_agent_with_desks;
 use crate::isolated;
+use crate::support::{git, stderr, stdout, text};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,10 +19,6 @@ const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn egregore(dir: &Path, args: &[&str]) -> io::Result<Output> {
     isolated::egregore(Path::new(env!("CARGO_TARGET_TMPDIR"))).args(args).current_dir(dir).output()
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 #[test]
@@ -109,7 +106,7 @@ fn verify_outside_a_project_fails_and_names_the_manifest() {
 
     // Assert
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("egregore.toml"));
+    assert!(stderr(&output).contains("egregore.toml"));
 }
 
 /// A git repository whose `verify_cmd` adds a line to a log outside it, and exits with `exit_code`.
@@ -127,8 +124,7 @@ impl CountedProject {
         let manifest =
             format!("verify_cmd = [\"sh\", \"-c\", \"echo ran >> '{}'; exit {exit_code}\"]\n", log.display());
         fs::write(root.join(".agents/egregore.toml"), manifest)?;
-        let init = Command::new("git").args(["init", "--quiet"]).current_dir(&root).status()?;
-        assert!(init.success());
+        git(&root, &["init", "--quiet"])?;
         Ok(Self { home, root })
     }
 
@@ -243,7 +239,7 @@ fn a_session_whose_verify_failed_is_checked_again_when_it_finishes() {
     // Assert
     assert!(!verified.status.success());
     assert_eq!(project.runs().expect("log"), 2);
-    let shown = format!("{}{}", stdout(&finished), String::from_utf8_lossy(&finished.stderr));
+    let shown = text(&finished);
     assert!(shown.contains("Checks failed in"), "{shown}");
 }
 
@@ -343,7 +339,7 @@ fn a_servitor_asked_to_stop_while_its_checks_run_is_not_sent_back() {
 
     // Assert
     assert_eq!(project.runs().expect("log"), 1);
-    let shown = format!("{}{}", stdout(&finished), String::from_utf8_lossy(&finished.stderr));
+    let shown = text(&finished);
     assert!(!shown.contains("Checks failed in"), "{shown}");
 }
 
@@ -356,7 +352,7 @@ fn a_servitor_not_asked_to_stop_is_sent_back_to_a_failed_check() {
     let finished = project.finish_servitor_session(usize::MAX).expect("egregore runs");
 
     // Assert
-    let shown = format!("{}{}", stdout(&finished), String::from_utf8_lossy(&finished.stderr));
+    let shown = text(&finished);
     assert!(shown.contains("Checks failed in"), "{shown}");
 }
 

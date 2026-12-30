@@ -9,5 +9,8 @@ egregore-contracts = { workspace = true }
 egregore-swarm-core = { workspace = true }
 rusqlite = { workspace = true }
 
+[dev-dependencies]
+egregore-test-support = { workspace = true }
+
 [lints]
 workspace = true

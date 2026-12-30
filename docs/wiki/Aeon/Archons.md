@@ -104,7 +104,7 @@ An archon builds in the `target` directory of its own worktree.
 
 The archon runs `egregore pr open` from the worktree. An archon has no `stop` hook, so it runs `egregore verify` first by itself. The body must name a tracked issue, such as `Closes #12`, or `egregore pr open` refuses it. egregore adds a line that names the archon.
 
-Before the pull request opens, the daemon asks the forge which of the archon's recorded branches have an open pull request. At the limit, `egregore pr open` refuses, and names the limit, the setting, and each open pull request. The archon can still push to those.
+`egregore pr open` refuses a branch that the daemon did not make a worktree for, such as a second branch in one worktree, because no work on it would reach the archon. For any other branch, the daemon first asks the forge which of the archon's recorded branches have an open pull request. At the limit, `egregore pr open` refuses, and names the limit, the setting, and each open pull request. The archon can still push to those.
 
 [[CI repair|CI]], [[triage review|review triage]], and the [[Merge queue]] treat the pull request as they treat any other. If an archon opens a pull request another way and it names no tracked issue, review triage holds it for the maintainer.
 
@@ -125,9 +125,9 @@ After the pull request is merged or closed, the daemon stops the archon's idle p
 
 ## Limits
 
-- The limit on open pull requests covers `egregore pr open`. An archon that opens one with the forge's own command line tool gets past it, and so can two `egregore pr open` calls at the same moment. Such pull requests still count, and work on them still reaches the archon.
+- The limit on open pull requests covers `egregore pr open`. An archon that opens one with the forge's own command line tool gets past it, and so can two `egregore pr open` calls at the same moment. Such a pull request still counts, and work on it still reaches the archon, when its branch is one that the daemon made a worktree for.
 - A worktree without a pull request stays until the operator removes it.
-- An archon can make a worktree by hand, since the `.git` of an allowed project is writable. No sandbox mounts it writable, and no work is routed for it.
+- An archon can make a worktree by hand in its own `workspace`, since the `.git` of an allowed project is writable. The sandbox does not protect guarded files there, but review triage holds a change to one. No work on the branch reaches the archon. If the pull request's issue passes `[pickup]`, a failed CI run waits with the condition `checked_out_elsewhere` while that worktree is on the branch, and goes to a servitor after that.
 
 ## See also
 
