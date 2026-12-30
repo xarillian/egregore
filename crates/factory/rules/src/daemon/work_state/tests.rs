@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::{
-    Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, issue_of_agent, pull_requests_held_for_operator,
-    state_of, work_states,
+    Condition, PullRequestHold, Repair, Step, WaitsOn, WorkState, blocking_requests, issue_of_agent,
+    pull_requests_held_for_operator, state_of, work_states,
 };
 use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use crate::config::{AutoMergeMode, ForgeKind};
@@ -21,11 +21,11 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::{Fingerprint, with_marker};
 use crate::labels::Priority;
 use crate::ports::{
-    AnswerFrom, Approval, ArchonWorktree, AskedQuestion, BranchPullRequest, BranchPullRequestState, BranchUpdate,
-    Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment, HeadCi, IssueId,
-    Letter, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestBranchState, PullRequestOrigin,
-    RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest, TerminalActivity,
-    TerminalInfo,
+    AnswerFrom, Approval, ArchonWorktree, AskedQuestion, BlockingRequest, BranchPullRequest, BranchPullRequestState,
+    BranchUpdate, Checkout, CiFailure, ClosedPullRequest, CommentKind, CommentTarget, CommitStatus, ForgeComment,
+    HeadCi, IssueId, Letter, Mergeability, OpenIssueQuestion, OpenPullRequest, OpenRequest, PullRequestBranchState,
+    PullRequestOrigin, RepoId, RequestKind, SpecReview, SpecRuling, SpecVerdict, StatusVerdict, StopRequest,
+    TerminalActivity, TerminalInfo,
 };
 use egregore_contracts::DaemonPollingState;
 
@@ -1907,6 +1907,40 @@ fn a_pull_request_that_lints_hold_waits_for_the_operator_and_not_for_a_resume() 
     let held = Condition::HeldByLints { reason: "Held for the operator: comments".to_owned() };
     assert_eq!(polling, std::slice::from_ref(&held));
     assert_eq!(paused, [held]);
+}
+
+#[test]
+fn a_lint_hold_blocks_the_work_in_every_state_of_ci_on_its_head_and_not_on_a_head_without_a_status() {
+    // Setup
+    let states = [
+        HeadCi::Passed,
+        HeadCi::Unfinished,
+        HeadCi::Failed(failure()),
+        HeadCi::Failed(CiFailure { has_newer_run: true, ..failure() }),
+        HeadCi::Other("cancelled".to_owned()),
+    ];
+    let held = CommitStatus {
+        verdict: ci_verdict("pending", "Held for the operator: comments"),
+        target_url: String::new(),
+        created_at_epoch_secs: 900,
+    };
+    let blocking = |ci: &HeadCi, lints: Option<&CommitStatus>| {
+        let mut scene = Scene::with_pull_request(|pr| {
+            pr.ci = ci.clone();
+            pr.lints = lints.cloned();
+        });
+        scene.project.lints = LintRequirement::Required;
+        scene.view_at(NOW, |view| blocking_requests(view, &work_states(view, &forecast_dispatch(view))))
+    };
+
+    // Execute
+    let on_held_head = states.each_ref().map(|ci| blocking(ci, Some(&held)));
+    let on_new_head = states.each_ref().map(|ci| blocking(ci, None));
+
+    // Assert
+    let hold = || vec![BlockingRequest::LintHold { repo: repo(), pull_request: 50 }];
+    assert_eq!(on_held_head, [hold(), hold(), hold(), hold(), hold()]);
+    assert!(on_new_head.iter().all(Vec::is_empty), "{on_new_head:?}");
 }
 
 /// Returns the number and hold of each pull request that waits for the operator in `scene`.

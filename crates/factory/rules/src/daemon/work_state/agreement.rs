@@ -99,13 +99,9 @@ impl Action {
                 matches!(state.step, Step::SpecReview | Step::PullRequest)
                     && (holds(&Condition::SpecWithAeon) || holds(&Condition::SpecWithOperator))
             }
-            // While CI goes again, the issue waits for it and not yet for the lints.
             Self::PutLintHoldOnBoard => {
                 state.step == Step::PullRequest
-                    && state
-                        .conditions
-                        .iter()
-                        .any(|condition| matches!(condition, Condition::HeldByLints { .. } | Condition::Ci))
+                    && held.any(|condition| matches!(condition, Condition::HeldByLints { .. }))
             }
             Self::RepairCi => {
                 state.step == Step::PullRequest
