@@ -3,7 +3,7 @@
 
 mod migrate;
 mod schema;
-mod show;
+pub(super) mod show;
 
 use std::process::ExitCode;
 

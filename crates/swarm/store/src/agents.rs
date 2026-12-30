@@ -58,7 +58,7 @@ impl SwarmStore {
         let tx = self.conn.unchecked_transaction().map_err(|err| db_err(&err))?;
         tx.execute("UPDATE archons SET retired_at = ?2, updated_at = ?2 WHERE name = ?1", params![name, now])
             .map_err(|err| db_err(&err))?;
-        tx.execute("DELETE FROM archon_schedules WHERE agent_name = ?1", params![name]).map_err(|err| db_err(&err))?;
+        self.forget_schedule(name)?;
         tx.commit().map_err(|err| db_err(&err))
     }
 

@@ -1,8 +1,6 @@
-use std::path::Path;
-
 use super::{Setting, Source, effective};
-use crate::archon_files::{ArchonFiles, MachineText};
 use crate::error::Result;
+use crate::machine::DaemonConfig;
 use crate::migration::ConfigFile;
 
 fn setting<'a>(settings: &'a [Setting], key: &str) -> Option<&'a Setting> {
@@ -10,7 +8,7 @@ fn setting<'a>(settings: &'a [Setting], key: &str) -> Option<&'a Setting> {
 }
 
 fn pools(text: &str) -> Result<Vec<Setting>> {
-    super::pools(MachineText { text, archons: &ArchonFiles::none(Path::new("config.toml")) })
+    super::pools(&DaemonConfig::parse(text)?, text)
 }
 
 const MACHINE: &str = r#"poll_interval_secs = 60

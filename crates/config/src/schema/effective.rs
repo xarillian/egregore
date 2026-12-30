@@ -160,24 +160,23 @@ impl Inherited<'_> {
     }
 }
 
-/// Returns each role's pool after harness defaults apply, keyed `roles.<role>[<index>]`, with the line of the
+/// Returns each role's pool in `config`, whose machine config is `text`, after harness defaults apply. It is keyed `roles.<role>[<index>]`, with the line of the
 /// `[[role_slots]]` entry or `[harnesses.<name>]` table it comes from.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] if `machine` does not load.
-pub fn pools(machine: MachineText<'_>) -> Result<Vec<Setting>> {
-    let config = machine.parse()?;
-    let document = parse_document(machine.text)?;
+/// Returns [`Error::Config`] if `text` is not TOML.
+pub fn pools(config: &DaemonConfig, text: &str) -> Result<Vec<Setting>> {
+    let document = parse_document(text)?;
     let mut found = Vec::new();
     for role in Role::ALL {
         if role == Role::Aeon {
-            found.extend(aeon_chain(&config, &document));
+            found.extend(aeon_chain(config, &document));
             continue;
         }
         for (index, entry) in config.role_pool(&role).iter().enumerate() {
             let source = if entry.implicit {
-                harness_line(&document, &entry.harness)
+                key_line(&document, &["harnesses"], &entry.harness)
             } else {
                 role_slot_line(&document, &role, index)
             };
@@ -246,33 +245,22 @@ pub fn archon_pool(config: &DaemonConfig, archon: &ArchonConfig, text: &str) -> 
     let has_entries = config.role_slots.iter().any(|entry| entry.role == role);
     let file = archon.path().filter(|_| archon.harness.is_some() && !has_entries);
     let chosen = match file {
-        Some(path) => harness_choice(&archon_fields(archon, &read(path)?)?, archon),
-        None => harness_choice(&fields(ConfigFile::Machine, text)?, archon),
+        Some(path) => key_line(&parse_document(&read(path)?)?, &[], "harness"),
+        None => key_line(&document, &["archons", &archon.name], "harness"),
     };
     let source = |index: usize, harness: &str| match (has_entries, &archon.harness) {
         (true, _) => role_slot_line(&document, &role, index),
         (false, Some(_)) => chosen,
-        (false, None) => harness_line(&document, harness),
+        (false, None) => key_line(&document, &["harnesses"], harness),
     };
     let candidates = config.archon_chain(&archon.name);
-    let settings = candidates.iter().enumerate().map(|(index, candidate)| Setting {
-        key: format!("roles.{role}[{index}]"),
-        value: format!(
-            "{}/{}, effort {}, context_limit {}",
-            candidate.harness,
-            candidate.model,
-            or_none(&candidate.effort),
-            candidate.context_limit.tokens()
-        ),
+    let links = candidates.iter().enumerate().map(|(index, candidate)| ChainLink {
+        model: format!("{}/{}", candidate.harness, candidate.model),
+        effort: &candidate.effort,
+        context_limit: &candidate.context_limit,
         source: source(index, &candidate.harness),
     });
-    Ok(ArchonPool { file: file.map(Path::to_path_buf), settings: settings.collect() })
-}
-
-/// Returns where `fields` set the archon's `harness`.
-fn harness_choice(fields: &[Field], archon: &ArchonConfig) -> Source {
-    let key = format!("archons.{}.harness", archon.name);
-    fields.iter().find(|field| field.setting.key == key).map_or(Source::Default, |field| field.setting.source)
+    Ok(ArchonPool { file: file.map(Path::to_path_buf), settings: chain_settings(&role, links) })
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -289,29 +277,40 @@ fn aeon_chain(config: &DaemonConfig, document: &Document<&str>) -> Vec<Setting> 
         let value = "off, since the machine config has no [aeon] table".to_owned();
         return vec![Setting { key: "roles.aeon".to_owned(), value, source: Source::Default }];
     };
-    let effort = or_none(&aeon.effort);
     let pool = config.role_pool(&Role::Aeon);
     if pool.is_empty() {
         let defaults = config.aeon_chain();
-        let models = defaults.iter().map(|candidate| {
-            let model = format!("{}/{}", candidate.harness, candidate.model);
-            (model, &candidate.context_limit, Source::Default)
+        let links = defaults.iter().map(|candidate| ChainLink {
+            model: format!("{}/{}", candidate.harness, candidate.model),
+            effort: &aeon.effort,
+            context_limit: &candidate.context_limit,
+            source: Source::Default,
         });
-        return chain_settings(models, effort);
+        return chain_settings(&Role::Aeon, links);
     }
-    let models = pool
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| (entry.label(), &entry.context_limit, role_slot_line(document, &Role::Aeon, index)));
-    chain_settings(models, effort)
+    let links = pool.iter().enumerate().map(|(index, entry)| ChainLink {
+        model: entry.label(),
+        effort: &aeon.effort,
+        context_limit: &entry.context_limit,
+        source: role_slot_line(document, &Role::Aeon, index),
+    });
+    chain_settings(&Role::Aeon, links)
 }
 
-fn chain_settings<'a>(models: impl Iterator<Item = (String, &'a ContextLimit, Source)>, effort: &str) -> Vec<Setting> {
-    models
+/// One launch candidate of the aeon or an archon.
+struct ChainLink<'a> {
+    model: String,
+    effort: &'a str,
+    context_limit: &'a ContextLimit,
+    source: Source,
+}
+
+fn chain_settings<'a>(role: &Role, links: impl Iterator<Item = ChainLink<'a>>) -> Vec<Setting> {
+    links
         .enumerate()
-        .map(|(index, (model, context_limit, source))| Setting {
-            key: format!("roles.aeon[{index}]"),
-            value: format!("{model}, effort {effort}, context_limit {}", context_limit.tokens()),
+        .map(|(index, ChainLink { model, effort, context_limit, source })| Setting {
+            key: format!("roles.{role}[{index}]"),
+            value: format!("{model}, effort {}, context_limit {}", or_none(effort), context_limit.tokens()),
             source,
         })
         .collect()
@@ -354,9 +353,12 @@ fn entries(item: Option<&Item>) -> Vec<Entry<'_>> {
     }
 }
 
-fn harness_line(document: &Document<&str>, name: &str) -> Source {
-    let span = document.get("harnesses").and_then(Item::as_table_like).and_then(|harnesses| {
-        harnesses.key(name).and_then(toml_edit::Key::span).or_else(|| harnesses.get(name).and_then(Item::span))
+/// Returns the line of `key` in the table that `parents` lead to.
+fn key_line(document: &Document<&str>, parents: &[&str], key: &str) -> Source {
+    let root: &dyn TableLike = document.as_table();
+    let table = parents.iter().try_fold(root, |table, name| table.get(name)?.as_table_like());
+    let span = table.and_then(|table| {
+        table.key(key).and_then(toml_edit::Key::span).or_else(|| table.get(key).and_then(Item::span))
     });
     line_of(document.raw(), span)
 }

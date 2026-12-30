@@ -24,7 +24,7 @@ pub const PROJECT_ARCHONS_DIR: &str = ".agents/archons";
 /// # Errors
 ///
 /// Returns [`Error::Config`] when `stem` is no archon name, or the whole name is over 64 characters.
-pub fn project_archon_name(repo: &str, stem: &str) -> Result<String> {
+fn project_archon_name(repo: &str, stem: &str) -> Result<String> {
     validate_custom_archon_name(stem)?;
     let name = format!("{}{stem}", archon_name_prefix(repo)?);
     if name.len() > MAX_PROJECT_ARCHON_NAME {
@@ -81,7 +81,7 @@ pub fn project_archon_paths(project: &ProjectEntry) -> Result<Vec<PathBuf>> {
 ///
 /// Returns [`Error::Config`] starting with `path` when the file does not parse, gives no valid name, or is a link out of
 /// `.agents/archons/`.
-pub fn read_project_file(project: &ProjectEntry, path: &Path) -> Result<ArchonConfig> {
+pub(crate) fn read_project_file(project: &ProjectEntry, path: &Path) -> Result<ArchonConfig> {
     if !canonical(path)?.starts_with(canonical_archons_dir(project)?) {
         return Err(Error::Config(format!("{} is a link out of {PROJECT_ARCHONS_DIR}", path.display())));
     }
@@ -100,7 +100,8 @@ impl ProjectArchons {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] for the first file that [`read_project_file`] refuses, or when the folder cannot be read.
+    /// Returns [`Error::Config`] for the first file that does not parse, gives no valid name, or is a link out of
+    /// `.agents/archons/`, or when the folder cannot be read.
     pub fn read(project: &ProjectEntry) -> Result<Self> {
         let paths = project_archon_paths(project)?;
         paths.iter().map(|path| read_project_file(project, path)).collect::<Result<_>>().map(Self)
@@ -110,7 +111,8 @@ impl ProjectArchons {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] for the first archon that [`settle_project_archon`] refuses.
+    /// Returns [`Error::Config`] naming the file and the key of the first archon that reaches beyond the project without an
+    /// approval in the machine config, or fails [`ArchonConfig::validate`].
     pub fn settle(&self, project: &ProjectEntry) -> Result<Vec<ArchonConfig>> {
         self.0.iter().map(|archon| settle_project_archon(archon, project)).collect()
     }
@@ -122,7 +124,7 @@ impl ProjectArchons {
 ///
 /// Returns [`Error::Config`] naming the file and the key when the archon reaches beyond the project without an approval in
 /// the machine config, or fails [`ArchonConfig::validate`].
-pub fn settle_project_archon(archon: &ArchonConfig, project: &ProjectEntry) -> Result<ArchonConfig> {
+pub(crate) fn settle_project_archon(archon: &ArchonConfig, project: &ProjectEntry) -> Result<ArchonConfig> {
     let request = Request::of(archon, project)?;
     request.require_approved_grants()?;
     let mut settled = archon.clone();
@@ -156,7 +158,7 @@ impl<'a> Request<'a> {
     }
 
     fn refusal(&self, reason: &str) -> Error {
-        Error::Config(format!("{} {reason}", self.archon.place("")))
+        self.archon.refusal("", reason)
     }
 
     fn unapproved(&self, key: &str, asked: &str) -> Error {

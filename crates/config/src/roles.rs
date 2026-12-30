@@ -431,10 +431,9 @@ fn require_listed_harness(config: &DaemonConfig, entry: &RoleSlotEntry) -> Resul
 
 fn require_listed_archon_harness(config: &DaemonConfig, archon: &ArchonConfig) -> Result<()> {
     match &archon.harness {
-        Some(harness) if config.harness(harness).is_none() => Err(Error::Config(format!(
-            "{} names harness {harness}, which no [harnesses.{harness}] table lists",
-            archon.place("")
-        ))),
+        Some(harness) if config.harness(harness).is_none() => {
+            Err(archon.refusal("", &format!("names harness {harness}, which no [harnesses.{harness}] table lists")))
+        }
         Some(_) | None => Ok(()),
     }
 }

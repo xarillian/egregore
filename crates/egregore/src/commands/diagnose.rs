@@ -1,7 +1,6 @@
 //! `egregore diagnose`: checks configuration, credentials, secret scanner, merge rule, and local models.
 
 use std::env;
-use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -32,6 +31,7 @@ use egregore_swarm_runtime::docker::compose_projects;
 use egregore_swarm_runtime::strata::{mem_available_gib, probe_models};
 use egregore_swarm_runtime::worktree::managed_worktrees_dir;
 
+use super::config::show::read;
 use super::hook::checks_ci_must_repeat;
 use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
@@ -247,10 +247,8 @@ fn diagnose_strata(machine: Option<&DaemonConfig>, search_path: Option<&std::ffi
 /// Checks the archon files beside the machine config and in the checkout of each project it lists.
 fn diagnose_archons(config: Option<&Path>) -> Result<Vec<DoctorFinding>> {
     let path = daemon_config_path(config)?;
-    if !path.is_file() {
-        return Ok(Vec::new());
-    }
-    Ok(check_archons(&CheckedArchons::read(&path, &fs::read_to_string(&path)?)))
+    let text = read(&path)?;
+    Ok(text.map_or_else(Vec::new, |text| check_archons(&CheckedArchons::read(&path, &text))))
 }
 
 fn diagnose_forge(
