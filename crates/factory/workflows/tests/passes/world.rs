@@ -388,6 +388,8 @@ pub(crate) struct Tracker {
     pub(crate) updates_down: Mutex<Option<String>>,
     /// The open issue that every listing leaves out, while set.
     unlisted: Mutex<Option<IssueId>>,
+    /// The error that every release answers with after it moved the issue, while set.
+    pub(crate) release_comment_down: Mutex<Option<String>>,
 }
 
 impl Tracker {
@@ -501,7 +503,8 @@ impl IssueTracker for Tracker {
     }
     fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
         wrote(&self.writes, &format!("drop_claim {id}: {note}"));
-        self.set_stage(id, Stage::UnderSpecified).map(drop)
+        self.set_stage(id, Stage::UnderSpecified)?;
+        lock(&self.release_comment_down).clone().map_or(Ok(()), |error| Err(Error::Tracker(error)))
     }
     fn mark_not_ready(&self, id: &IssueId, _: SentBackBy, reasons: &[String], _: TriageOnFail) -> Result<()> {
         wrote(&self.writes, &format!("mark_not_ready {id}: {}", reasons.join("\n")));

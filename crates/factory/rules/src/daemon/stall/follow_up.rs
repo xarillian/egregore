@@ -8,9 +8,9 @@ use crate::daemon::comment_handover::sort_comments;
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::daemon::reconciler::pickup_hold;
 use crate::daemon::roles::Role;
-use crate::daemon::work_state::merged_issues;
+use crate::daemon::work_state::{issue_of_pull_request, merged_issues};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::ports::{AgentStage, AgentWork, Checkout, OpenPullRequest, RunWork, StallAnswer, StalledRun};
+use crate::ports::{AgentStage, AgentWork, Checkout, IssueId, OpenPullRequest, RunWork, StallAnswer, StalledRun};
 
 #[cfg(test)]
 mod tests;
@@ -42,17 +42,18 @@ pub(crate) enum StalledWork<'a> {
 /// Whether the work of a stalled agent still needs one.
 enum Need<'a> {
     Open(StalledWork<'a>),
+    /// The operator sent the issue back, and it lost its claim.
+    SentBack,
     Over,
 }
 
 /// Returns what follows `stalled`, or `None` while a slice that decides it was not freshly read.
 pub(crate) fn follow_up<'a>(world: &WorldView<'a>, stalled: &'a StalledRun) -> Option<StallFollowUp<'a>> {
     let project = world.project(&stalled.run.repo)?;
-    if stalled.is_sent_back {
-        return after_send_back(world, project, stalled);
-    }
-    let Need::Open(work) = need(world, project, stalled)? else {
-        return Some(StallFollowUp::End);
+    let work = match need(world, project, stalled)? {
+        Need::Open(work) => work,
+        Need::SentBack => return after_send_back(world, project, stalled),
+        Need::Over => return Some(StallFollowUp::End),
     };
     match world.stall_answer(stalled) {
         Some(StallAnswer::Unanswered) => Some(StallFollowUp::WaitForOperator),
@@ -118,15 +119,13 @@ fn after_send_back<'a>(
     project: &ProjectWorld,
     stalled: &StalledRun,
 ) -> Option<StallFollowUp<'a>> {
-    let run = &stalled.run;
+    let is_sent_back = |issue: &IssueId| stalled.run.work == RunWork::Issue(issue.to_string());
     let mut open_prs = project.open_prs.as_ref()?.iter();
-    if !open_prs.any(|pr| world.pr_fingerprint(&project.repo, pr) == run.fingerprint.as_ref()) {
+    if !open_prs.any(|pr| issue_of_pull_request(world, project, pr).as_ref().is_some_and(is_sent_back)) {
         return Some(StallFollowUp::End);
     }
     let mut issues = project.issues.as_ref()?.iter();
-    let is_ready = issues.any(|issue| {
-        run.work == RunWork::Issue(issue.issue_id.to_string()) && pickup_hold(world, project, issue).is_none()
-    });
+    let is_ready = issues.any(|issue| is_sent_back(&issue.issue_id) && pickup_hold(world, project, issue).is_none());
     Some(if is_ready { StallFollowUp::End } else { StallFollowUp::WaitForOperator })
 }
 
@@ -157,6 +156,12 @@ fn need<'a>(world: &WorldView<'a>, project: &'a ProjectWorld, stalled: &'a Stall
         RunWork::Issue(label) => {
             let mut listed = project.issues.as_ref()?.iter();
             let claimed = listed.find(|issue| issue.issue_id.to_string() == *label && issue.stage.is_claimed());
+            // A tracker can move the issue and then fail, which leaves no record that it was sent back.
+            let lost_its_claim =
+                claimed.is_none() && matches!(world.stall_answer(stalled), Some(StallAnswer::HandBack { .. }));
+            if stalled.is_sent_back || lost_its_claim {
+                return Some(Need::SentBack);
+            }
             claimed.filter(|issue| !is_done(world, project, run.stage, issue)).map(StalledWork::Issue)
         }
         RunWork::PullRequest(number) => {
