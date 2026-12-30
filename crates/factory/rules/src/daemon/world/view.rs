@@ -7,7 +7,7 @@ use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::{EffectKey, EffectKind};
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
 use crate::daemon::stall::{EndedCooldown, RecordedPause, StallFollowUp, follow_up};
-use crate::daemon::work_state::Condition;
+use crate::daemon::work_state::{Condition, KeptUntil};
 use crate::daemon_log::ClosedTerminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
@@ -183,7 +183,7 @@ pub struct PassOverlay {
     pub mailed_pull_requests: BTreeSet<(RepoId, u64)>,
     /// Terminals of the agents this pass stopped for a stall.
     pub stalled_terminals: BTreeSet<String>,
-    /// How each stall that this pass ended did, by run.
+    /// How each stall that this pass ended, or whose issue it sent back, did, by run.
     pub ended_stalls: BTreeMap<u64, StallOutcome>,
     /// Board threads on which this pass asked the operator about a stall, by run.
     pub asked_stalls: BTreeMap<u64, String>,
@@ -353,7 +353,7 @@ impl PassOverlay {
         self.stalled_terminals.insert(address.to_owned());
     }
 
-    /// Records how the stall of `run` ended in this pass.
+    /// Records how the stall of `run` ended in this pass, or that its issue was sent back.
     pub fn end_stall(&mut self, run: u64, outcome: StallOutcome) {
         self.ended_stalls.insert(run, outcome);
     }
@@ -612,12 +612,18 @@ impl<'a> WorldView<'a> {
         Some(self.ledger.stall_answers.get(thread).unwrap_or(&StallAnswer::Unanswered))
     }
 
-    /// Returns the wait of `stalled` on the operator, who has yet to answer about it or keeps its pull request.
+    /// Returns the wait of `stalled` on the operator, who has yet to answer about it, keeps its pull request, or sent its
+    /// issue back.
     pub(crate) fn stall_with_operator(&self, stalled: &'a StalledRun) -> Option<Condition> {
+        if stalled.is_sent_back {
+            return Some(Condition::LeftToOperator { until: KeptUntil::IssueReady });
+        }
         let thread = self.stall_thread(stalled)?;
         match self.stall_answer(stalled)? {
             StallAnswer::Unanswered => Some(Condition::StalledWithOperator { thread: thread.to_owned() }),
-            StallAnswer::HandBack { .. } if stalled.run.stage == AgentStage::Repair => Some(Condition::LeftToOperator),
+            StallAnswer::HandBack { .. } if stalled.run.stage == AgentStage::Repair => {
+                Some(Condition::LeftToOperator { until: KeptUntil::PullRequestChange })
+            }
             StallAnswer::HandBack { .. } | StallAnswer::StartAgent { .. } => None,
         }
     }

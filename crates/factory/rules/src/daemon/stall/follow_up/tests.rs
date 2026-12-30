@@ -6,16 +6,17 @@ use proptest::prelude::*;
 use proptest::sample::select;
 
 use super::{StallFollowUp, StalledWork, follow_up};
+use crate::config::TrackerKind;
 use crate::daemon::effect::{Effect, LaunchIntent, ReplacedWork};
 use crate::daemon::reconciler::{Reconciler as _, StalledRuns};
 use crate::daemon::stall::{earlier_agent_report, resume_message, send_back_comment, stall_question};
-use crate::daemon::work_state::{Condition, state_of};
+use crate::daemon::work_state::{Condition, KeptUntil, state_of};
 use crate::daemon::world::testing::{empty_project, passed_pr, queued_issue};
 use crate::daemon::world::{
     LedgerSnapshot, Observed, PassOverlay, ProjectWorld, STAGE_LABEL, SourceFailure, SubmittedSpec, WorldDiff,
     WorldSnapshot, WorldView,
 };
-use crate::daemon::{DaemonConfig, Stage};
+use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
     AgentObservation, AgentSession, AgentStage, Checkout, ClosedPullRequest, CommentKind, CommentTarget, ForgeComment,
@@ -46,6 +47,7 @@ fn fingerprint() -> Fingerprint {
 }
 
 /// An open stall of the implementing agent on the claimed issue #21, whose worktree is still there.
+#[derive(Clone)]
 struct Scene {
     config: DaemonConfig,
     project: ProjectWorld,
@@ -111,6 +113,7 @@ impl Scene {
                 resume_timeouts: 0,
                 resume_failure: None,
                 thread: None,
+                is_sent_back: false,
             },
             answer: None,
             ledger,
@@ -498,6 +501,66 @@ fn only_a_comment_after_the_answer_brings_an_agent_back_to_a_pull_request_that_t
     assert_eq!(on_other_work, Some("wait"));
 }
 
+/// Returns a stall whose issue the operator sent back while its pull request #7 is open. The listing shows the issue at
+/// `stage`, or for `None` leaves it out, as it does an issue in Backlog.
+fn sent_back(stage: Option<Stage>) -> Scene {
+    let mut scene = Scene::new().answered(StallAnswer::HandBack { note: String::new(), at: 600 });
+    scene.stalled.is_sent_back = true;
+    let mut own = passed_pr(7, "egregore/issue-21");
+    own.body = fingerprint().marker();
+    scene.project.open_prs = Observed::Fresh(vec![own]);
+    let issue = stage.map(|stage| queued_issue(repo(), IssueId::GitHub(21), stage));
+    scene.project.issues = Observed::Fresh(issue.into_iter().collect());
+    scene
+}
+
+#[test]
+fn an_issue_sent_back_keeps_agents_off_its_open_pull_request_until_the_maintainer_marks_it_ready() {
+    // Setup
+    let mut marked_by_a_stranger = sent_back(Some(Stage::Ready));
+    marked_by_a_stranger.project.tracker = TrackerKind::Forgejo;
+    let mut marked_by_the_maintainer = marked_by_a_stranger.clone();
+    let mark = |scene: &mut Scene, actor: &str| {
+        let ready = queued_issue(repo(), IssueId::GitHub(21), Stage::Ready);
+        scene.project.issues = Observed::Fresh(vec![QueuedIssue { stage_actor: Some(actor.to_owned()), ..ready }]);
+    };
+    mark(&mut marked_by_a_stranger, "mallory");
+    mark(&mut marked_by_the_maintainer, "acme");
+
+    // Execute
+    let held = [None, Some(Stage::UnderSpecified), Some(Stage::InProgress), Some(Stage::InReview)]
+        .map(|stage| sent_back(stage).follow_up());
+    let in_todo = sent_back(Some(Stage::Triage)).follow_up();
+
+    // Assert
+    assert_eq!(held, [Some("wait"); 4]);
+    assert_eq!(in_todo, Some("end"));
+    assert_eq!((marked_by_a_stranger.follow_up(), marked_by_the_maintainer.follow_up()), (Some("wait"), Some("end")));
+}
+
+#[test]
+fn an_issue_sent_back_is_held_over_a_push_and_a_comment_and_let_go_once_it_has_no_open_pull_request() {
+    // Setup
+    let changes: [fn(&mut Scene); 6] = [
+        |pushed| pushed.stalled.stall.head_sha = Some("sha-6".to_owned()),
+        |commented| commented.project.comments = Observed::Fresh(vec![comment_on_pull_request(601)]),
+        |closed| closed.project.open_prs = Observed::Fresh(Vec::new()),
+        |of_other_work| of_other_work.project.open_prs = Observed::Fresh(vec![passed_pr(8, "typo")]),
+        |pull_requests_unread| pull_requests_unread.project.open_prs = unread(),
+        |issues_unread| issues_unread.project.issues = unread(),
+    ];
+
+    // Execute
+    let next = changes.map(|change| {
+        let mut scene = sent_back(None);
+        change(&mut scene);
+        scene.follow_up()
+    });
+
+    // Assert
+    assert_eq!(next, [Some("wait"), Some("wait"), Some("end"), Some("end"), None, None]);
+}
+
 #[test]
 fn a_stalled_spec_agent_is_needed_only_while_its_last_spec_is_denied_and_an_implementing_agent_until_the_merge() {
     // Setup
@@ -613,7 +676,7 @@ fn an_issue_counts_as_worked_on_in_the_pass_that_stopped_its_agent() {
 }
 
 #[test]
-fn a_stall_waits_for_the_operator_until_an_answer_and_after_it_only_on_a_kept_pull_request() {
+fn a_stall_waits_for_the_operator_until_an_answer_and_after_it_on_a_kept_pull_request_or_an_issue_sent_back() {
     // Setup
     let kept = StallAnswer::HandBack { note: String::new(), at: 600 };
     let scenes = [
@@ -621,6 +684,7 @@ fn a_stall_waits_for_the_operator_until_an_answer_and_after_it_only_on_a_kept_pu
         Scene::on_pull_request().answered(kept.clone()),
         Scene::new().answered(kept),
         Scene::on_pull_request().answered(StallAnswer::StartAgent { note: String::new() }),
+        sent_back(None),
     ];
 
     // Execute
@@ -628,7 +692,9 @@ fn a_stall_waits_for_the_operator_until_an_answer_and_after_it_only_on_a_kept_pu
 
     // Assert
     let asked = Condition::StalledWithOperator { thread: "thr-1".to_owned() };
-    assert_eq!(waits, [Some(asked), Some(Condition::LeftToOperator), None, None]);
+    let left = |until| Some(Condition::LeftToOperator { until });
+    let kept = left(KeptUntil::PullRequestChange);
+    assert_eq!(waits, [Some(asked), kept, None, None, left(KeptUntil::IssueReady)]);
 }
 
 #[test]

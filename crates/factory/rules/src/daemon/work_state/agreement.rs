@@ -147,7 +147,9 @@ impl Action {
             Self::GoOnAfterStall => !held.any(|condition| {
                 matches!(
                     condition,
-                    Condition::StalledWithOperator { .. } | Condition::LeftToOperator | Condition::NoAgent { .. }
+                    Condition::StalledWithOperator { .. }
+                        | Condition::LeftToOperator { .. }
+                        | Condition::NoAgent { .. }
                 )
             }),
         }
@@ -337,6 +339,8 @@ enum FollowUp {
     StartAgent,
     /// The operator answered at this time that no agent goes on.
     HandBack(u64),
+    /// The daemon sent the issue back after that answer.
+    SentBack,
 }
 
 /// An open stall of an agent at `stage`.
@@ -388,6 +392,7 @@ impl OpenStall {
             resume_timeouts: 0,
             resume_failure: (self.follow_up == FollowUp::NotResumed).then(|| "it never worked".to_owned()),
             thread: self.answer().map(|_| format!("thr-stall-{number}")),
+            is_sent_back: self.follow_up == FollowUp::SentBack,
         }
     }
 
@@ -398,6 +403,7 @@ impl OpenStall {
             FollowUp::Asked => Some(StallAnswer::Unanswered),
             FollowUp::StartAgent => Some(StallAnswer::StartAgent { note: String::new() }),
             FollowUp::HandBack(at) => Some(StallAnswer::HandBack { note: String::new(), at }),
+            FollowUp::SentBack => Some(StallAnswer::HandBack { note: String::new(), at: 400 }),
         }
     }
 }
@@ -1052,6 +1058,7 @@ fn open_stall() -> impl Strategy<Value = OpenStall> {
         FollowUp::StartAgent,
         FollowUp::HandBack(400),
         FollowUp::HandBack(600),
+        FollowUp::SentBack,
     ]);
     (select(vec![AgentStage::Spec, AgentStage::Implement, AgentStage::Repair]), follow_up)
         .prop_map(|(stage, follow_up)| OpenStall { stage, follow_up })

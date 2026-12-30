@@ -155,6 +155,24 @@ fn an_agent_that_finished_without_a_stall_breaks_the_row_of_replacements() {
 }
 
 #[test]
+fn a_stall_whose_issue_was_sent_back_keeps_that_outcome_when_it_ends() {
+    // Setup
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let stopped = stop(&ledger, &agent("t1", None), "idle", T0);
+
+    // Execute
+    ledger.record_sent_back(stopped.id).expect("sent back");
+    let open = ledger.open_stalls().expect("stalls");
+    ledger.end_stall(stopped.id, StallOutcome::Withdrawn, T0 + 60).expect("end");
+
+    // Assert
+    assert_eq!(open, [StalledRun { is_sent_back: true, ..stopped }]);
+    assert_eq!(ledger.open_stalls().expect("stalls"), []);
+    let outcome: String = ledger.conn.query_row("SELECT outcome FROM stalls", [], |row| row.get(0)).expect("outcome");
+    assert_eq!(outcome, "sent_back");
+}
+
+#[test]
 fn upgrading_a_version_8_ledger_adds_the_stalls_and_keeps_its_runs() {
     // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -242,6 +260,7 @@ proptest! {
         resume_timeouts in 0..3_u32,
         resume_failure in option::of(".*"),
         thread in option::of("thr-[0-9]{1,4}"),
+        is_sent_back in any::<bool>(),
     ) {
         // Setup
         let ledger = SqliteLedger::open_in_memory().expect("ledger");
@@ -260,6 +279,9 @@ proptest! {
         if let Some(thread) = &thread {
             ledger.record_stall_question(1, thread).expect("question");
         }
+        if is_sent_back {
+            ledger.record_sent_back(1).expect("sent back");
+        }
 
         // Assert
         let session_stalls = vec![SessionStall { at: T0, reason }];
@@ -272,6 +294,7 @@ proptest! {
             resume_timeouts,
             resume_failure,
             thread,
+            is_sent_back,
         };
         prop_assert_eq!(ledger.open_stalls().expect("stalls"), [stored]);
     }

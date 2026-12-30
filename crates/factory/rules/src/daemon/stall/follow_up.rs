@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use crate::daemon::QueuedIssue;
 use crate::daemon::comment_handover::sort_comments;
 use crate::daemon::implementing_agent::innermost_checkout;
+use crate::daemon::reconciler::pickup_hold;
 use crate::daemon::roles::Role;
 use crate::daemon::work_state::merged_issues;
 use crate::daemon::world::{ProjectWorld, WorldView};
@@ -19,7 +20,7 @@ mod tests;
 pub(crate) enum StallFollowUp<'a> {
     /// The work no longer needs the agent.
     End,
-    /// The operator has yet to answer, or keeps the pull request.
+    /// The operator has yet to answer, keeps the pull request, or sent its issue back.
     WaitForOperator,
     /// The session, or a row of new agents, stalled as often as `max_session_stalls` allows.
     Ask(StalledWork<'a>),
@@ -47,6 +48,9 @@ enum Need<'a> {
 /// Returns what follows `stalled`, or `None` while a slice that decides it was not freshly read.
 pub(crate) fn follow_up<'a>(world: &WorldView<'a>, stalled: &'a StalledRun) -> Option<StallFollowUp<'a>> {
     let project = world.project(&stalled.run.repo)?;
+    if stalled.is_sent_back {
+        return after_send_back(world, project, stalled);
+    }
     let Need::Open(work) = need(world, project, stalled)? else {
         return Some(StallFollowUp::End);
     };
@@ -105,6 +109,25 @@ fn open_pull_request_of<'a>(
     let mut open = project.open_prs.as_ref()?.iter();
     let own = open.find(|pr| world.pr_fingerprint(&project.repo, pr) == stalled.run.fingerprint.as_ref());
     Some(own.map_or(work, StalledWork::PullRequest))
+}
+
+/// Keeps agents off the open pull request of the issue that the operator sent back, until the issue can be picked up
+/// again. Returns `None` while a listing that decides it was not freshly read.
+fn after_send_back<'a>(
+    world: &WorldView<'a>,
+    project: &ProjectWorld,
+    stalled: &StalledRun,
+) -> Option<StallFollowUp<'a>> {
+    let run = &stalled.run;
+    let mut open_prs = project.open_prs.as_ref()?.iter();
+    if !open_prs.any(|pr| world.pr_fingerprint(&project.repo, pr) == run.fingerprint.as_ref()) {
+        return Some(StallFollowUp::End);
+    }
+    let mut issues = project.issues.as_ref()?.iter();
+    let is_ready = issues.any(|issue| {
+        run.work == RunWork::Issue(issue.issue_id.to_string()) && pickup_hold(world, project, issue).is_none()
+    });
+    Some(if is_ready { StallFollowUp::End } else { StallFollowUp::WaitForOperator })
 }
 
 /// Leaves the pull request of `stalled` with the operator until someone comments after the answer at `answered_at`.

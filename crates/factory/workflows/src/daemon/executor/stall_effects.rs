@@ -198,7 +198,7 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
     ) -> Outcome<Applied> {
         self.close_stalled(stalled, snapshot, overlay)?;
-        if let Some(thread) = &stalled.thread {
+        if let Some(thread) = stalled.thread.as_ref().filter(|_| !stalled.is_sent_back) {
             let why = "The work moved on without an answer, so egregore no longer asks.";
             let withdrawn = self.deps.board.withdraw_question(thread, why, self.now_epoch_secs);
             attempt("withdraw stall question", withdrawn)?;
@@ -207,7 +207,8 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
-    /// Releases the issue of `stalled` with a report and the operator's `note` as a comment.
+    /// Releases the issue of `stalled` with a report and the operator's `note` as a comment. The stall stays open, so that
+    /// the next pass can keep agents off an open pull request of the issue.
     pub(super) fn send_back_stalled(
         &self,
         stalled: &StalledRun,
@@ -220,7 +221,8 @@ impl Executor<'_> {
         // Sign the report so comment handover takes it for the stopped agent's own comment, not work for a new one.
         let signed = format!("{}\n\n{}", send_back_comment(stalled, note), AgentMarker::for_issue(issue));
         attempt("release stalled issue", self.project(&stalled.run.repo)?.tracker.drop_claim(issue, &signed))?;
-        self.end_stall(stalled, StallOutcome::SentBack, overlay)?;
+        attempt("record issue sent back", self.deps.ledger.record_sent_back(stalled.id))?;
+        self.note_stall_end(stalled, StallOutcome::SentBack, overlay)?;
         Ok(Applied::Done)
     }
 
@@ -231,6 +233,10 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
     ) -> Outcome<()> {
         attempt("record stall end", self.deps.ledger.end_stall(stalled.id, outcome, self.now_epoch_secs))?;
+        self.note_stall_end(stalled, outcome, overlay)
+    }
+
+    fn note_stall_end(&self, stalled: &StalledRun, outcome: StallOutcome, overlay: &mut PassOverlay) -> Outcome<()> {
         overlay.end_stall(stalled.id, outcome);
         self.log(&DaemonEvent::StallEnded { agent: &LabelledAgent::of_run(&stalled.run), outcome })
     }
