@@ -45,6 +45,12 @@ impl RepoId {
         self.to_string().replace('/', "__")
     }
 
+    /// Returns the name of the repository's board, such as `owner-repo`.
+    #[must_use]
+    pub fn board_slug(&self) -> String {
+        self.to_string().replace('/', "-")
+    }
+
     /// Parses the repository slug out of a git remote URL such as `https://host/owner/repo.git` or
     /// `git@host:group/repo.git`.
     ///
@@ -203,15 +209,16 @@ mod tests {
     use super::{BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
 
     #[test]
-    fn a_nested_slug_gives_one_folder_name() {
+    fn a_nested_slug_gives_one_folder_name_and_one_board_name() {
         // Setup
         let nested = RepoId::parse("acme/platform/payments").expect("slug");
 
         // Execute
-        let folder = nested.folder_name();
+        let (folder, board) = (nested.folder_name(), nested.board_slug());
 
         // Assert
         assert_eq!(folder, "acme__platform__payments");
+        assert_eq!(board, "acme-platform-payments");
     }
 
     #[test]

@@ -28,7 +28,7 @@ The prompt tells the aeon "You have truesight", so the `truesight` skill should 
 
 Polls and approvals are local to their specific issue and do not carry over across issues. The aeon posts decisions with `egregore divine post` and never presents pending board items in chat. The operator resolves them in `Panel::Board` inside the [[Daemon interface]]. When the operator answers a pending poll in chat instead, the aeon records the verdict with `egregore divine verdict`. It cannot record a verdict on a spec or a file request, so it points the operator at the thread. It never resolves a poll, an approval, or a spec it sent to the operator on its own, and it never records routine conversational choices on the board.
 
-The daemon types each servitor question, and each reply and verdict on the aeon's threads, into the aeon's session, ending with the `egregore divine reply` command for it. The aeon answers on the thread, because a discussion on the board stays on the board. In its session, it may point the operator at one thread by ID and say why that thread needs them. It never reports how many board items are waiting, because the interface already shows that count.
+The daemon types each servitor question, and each reply and verdict on the aeon's threads, and each reply in which the operator [[Divining bridges#Mentions|mentions]] `@aeon`, into the aeon's session, ending with the `egregore divine reply` command for it. The aeon answers on the thread, because a discussion on the board stays on the board. In its session, it may point the operator at one thread by ID and say why that thread needs them. It never reports how many board items are waiting, because the interface already shows that count.
 
 ## Guardrails
 
