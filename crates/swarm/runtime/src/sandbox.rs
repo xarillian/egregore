@@ -17,6 +17,7 @@ use egregore_config::templates::machine_templates_dir;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
 use egregore_contracts::xdg::MANIFEST_DEFAULTS_ENV;
+use egregore_harness_core::HarnessKind;
 
 use crate::agent_slice::{self, AGENTS_SLICE, Agent, BASH_ENV, CARGO_BUILD_JOBS, Limits, Shares, install_bash_env};
 use crate::xdg_path;
@@ -61,9 +62,15 @@ const HOME_WRITABLE: [&str; 10] = [
     ".cargo/git",
 ];
 
-/// Harness configuration directories whose symlinks point at files the sandbox must also see, such as an `AGENTS.md`
-/// kept in a dotfiles repository.
-const LINKED_CONFIG: [&str; 4] = [".claude", ".pi/agent", ".gemini", ".config/antigravity"];
+/// Returns the configuration directories of `harness` under the home directory. Their symlinks point at files the
+/// sandbox must also see, such as an `AGENTS.md` kept in a dotfiles repository.
+const fn linked_config(harness: HarnessKind) -> &'static [&'static str] {
+    match harness {
+        HarnessKind::Claude => &[".claude"],
+        HarnessKind::Pi => &[".pi/agent"],
+        HarnessKind::Antigravity => &[".gemini", ".config/antigravity"],
+    }
+}
 
 /// What the host offers every sandbox: the `bwrap` binary, the home directory, egregore's runtime and state
 /// directories, the sockets an agent may use, and any other paths to mount.
@@ -118,7 +125,7 @@ impl SandboxHost {
             state_dir: state_dir.components().collect(),
             memory_dir,
             broker_socket: crate::secrets::broker::socket_path()?,
-            read_only: [linked_targets(&home), with_linked_files(machine_templates_dir()?)].concat(),
+            read_only: [linked_targets(&home, &HarnessKind::ALL), with_linked_files(machine_templates_dir()?)].concat(),
             writable: Vec::new(),
             locked: Vec::new(),
             // Mask the file itself, since bubblewrap cannot mount over a symlink such as `~/.local/bin/hc`.
@@ -219,11 +226,12 @@ pub fn on_path(program: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 
-/// Returns the targets of the symlinks in the harness configuration under `home`, two levels deep, that lie outside
-/// it.
-fn linked_targets(home: &Path) -> Vec<PathBuf> {
-    let mut targets: Vec<PathBuf> = LINKED_CONFIG
+/// Returns the targets of the symlinks in the configuration of `harnesses` under `home`, two levels deep, that lie
+/// outside it.
+fn linked_targets(home: &Path, harnesses: &[HarnessKind]) -> Vec<PathBuf> {
+    let mut targets: Vec<PathBuf> = harnesses
         .iter()
+        .flat_map(|harness| linked_config(*harness))
         .map(|dir| home.join(dir))
         .flat_map(|dir| {
             let children = entries(&dir).into_iter().flat_map(|child| [entries(&child), vec![child]].concat());

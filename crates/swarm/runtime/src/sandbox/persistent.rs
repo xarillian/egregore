@@ -3,27 +3,19 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::xdg::{BOARD_SOCKET_ENV, MANIFEST_DEFAULTS_ENV, SWARM_SOCKET_ENV};
+use egregore_harness_core::HarnessKind;
 use egregore_swarm_core::NetworkPolicy;
 
-use super::{Args, HOME_READ_ONLY, SandboxHost, guarded_paths, locked_paths, manifest_defaults_file};
+use super::{Args, HOME_READ_ONLY, SandboxHost, guarded_paths, linked_targets, locked_paths, manifest_defaults_file};
+use crate::agent_slice::BASH_ENV;
 
-/// Harness authentication and extension paths mounted read-only into isolated persistent-agent homes.
-const HARNESS_AUTH_READ_ONLY: [&str; 10] = [
-    ".claude/.credentials.json",
-    ".claude.json",
-    ".pi/agent/auth.json",
-    ".pi/agent/models.json",
-    ".pi/agent/settings.json",
-    ".pi/agent/extensions",
-    ".pi/agent/packages",
-    ".gemini/oauth_creds.json",
-    ".gemini/google_accounts.json",
-    ".config/antigravity",
-];
+/// Where `agy` keeps its sign-in since 1.6.6. Archons do not get this file yet (#968).
+const ANTIGRAVITY_TOKEN: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
 
 /// Directories that `agy` keeps its sign-in, history, and projects in. An environment links to them, and `agy` does not
 /// start when these links lead nowhere.
@@ -93,15 +85,63 @@ impl ArchonFolder {
         }
         Ok(())
     }
+
+    /// Deletes the folder with everything in it. A folder that does not exist is not an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when the folder cannot be deleted. Part of it may be gone by then.
+    pub fn remove(&self) -> Result<()> {
+        match fs::remove_dir_all(&self.0) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                let folder = self.0.display();
+                Err(Error::Config(format!("{folder} cannot be emptied: {err}. Delete it and try again")))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Whether a sandbox reaches what egregore's agents share: the socket that hands out forge credentials, the `gh` and
-/// `glab` that ask it, and the folder of `memory.db`.
+/// `glab` that ask it, the folder of `memory.db`, the environment of every agent, and the sign-in of every harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SharedAccess {
     Mounted,
-    /// For an agent that reads untrusted files and must not act for the operator.
-    Hidden,
+    /// For an agent that reads untrusted files and must not act for the operator. It gets the sign-in of the harness
+    /// `sign_in` and of no other. Its caller mounts its environment through [`ArchonRoom::read_only_paths`].
+    Hidden {
+        sign_in: HarnessKind,
+    },
+}
+
+impl SharedAccess {
+    /// Returns the sign-in files to mount, relative to the home directory.
+    fn sign_in_files(self) -> Vec<&'static str> {
+        match self {
+            Self::Mounted => HarnessKind::ALL.into_iter().flat_map(sign_in_files).copied().collect(),
+            Self::Hidden { sign_in } => {
+                let token = (sign_in == HarnessKind::Antigravity).then_some(ANTIGRAVITY_TOKEN);
+                sign_in_files(sign_in).iter().copied().chain(token).collect()
+            }
+        }
+    }
+}
+
+/// Returns the authentication and extension paths of `harness`, relative to the home directory.
+const fn sign_in_files(harness: HarnessKind) -> &'static [&'static str] {
+    match harness {
+        HarnessKind::Claude => &[".claude/.credentials.json", ".claude.json"],
+        HarnessKind::Pi => &[
+            ".pi/agent/auth.json",
+            ".pi/agent/models.json",
+            ".pi/agent/settings.json",
+            ".pi/agent/extensions",
+            ".pi/agent/packages",
+        ],
+        HarnessKind::Antigravity => {
+            &[".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".config/antigravity"]
+        }
+    }
 }
 
 /// What the sandbox of one archon gives it beside its own folder.
@@ -165,9 +205,8 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     for relative in ANTIGRAVITY_STATE {
         args.at("--dir", &host.home.join(relative));
     }
-    for shared in ["environments", "pi"] {
-        args.mount("--ro-bind-try", &host.state_dir.join(shared));
-    }
+    mount_environments(&mut args, host, room);
+    args.mount("--ro-bind-try", &host.state_dir.join("pi"));
     // Mount each directory by itself. In a writable parent, the archon could put a link in the place of its home, and
     // the next launch would follow it.
     for dir in [folder.workspace(), folder.sessions()] {
@@ -177,7 +216,7 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     for relative in HOME_READ_ONLY {
         args.home_mount("--ro-bind-try", &host.home, relative);
     }
-    for relative in HARNESS_AUTH_READ_ONLY {
+    for relative in room.shared_access.sign_in_files() {
         args.home_mount("--ro-bind-try", &host.home, relative);
     }
     if room.shared_access == SharedAccess::Mounted {
@@ -190,7 +229,11 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     }
 
     args.socket_directories([room.board_socket, room.swarm_socket]);
-    for path in &host.read_only {
+    let linked = match room.shared_access {
+        SharedAccess::Mounted => host.read_only.clone(),
+        SharedAccess::Hidden { sign_in } => linked_targets(&host.home, &[sign_in]),
+    };
+    for path in &linked {
         args.mount("--ro-bind-try", path);
     }
     for path in room.read_only_paths {
@@ -208,6 +251,20 @@ fn bwrap_archon_args(host: &SandboxHost, room: &ArchonRoom<'_>) -> Result<Vec<St
     args.at("--chdir", &folder.workspace());
     args.flags(&["--"]);
     Ok(args.0)
+}
+
+/// Mounts the agent environments read-only. A room with [`SharedAccess::Hidden`] gets only the two files that every
+/// agent reads, because the environments of other agents can hold copies of credentials.
+fn mount_environments(args: &mut Args, host: &SandboxHost, room: &ArchonRoom<'_>) {
+    match room.shared_access {
+        SharedAccess::Mounted => args.mount("--ro-bind-try", &host.state_dir.join("environments")),
+        SharedAccess::Hidden { .. } => {
+            args.mount("--ro-bind-try", &manifest_defaults_file(&host.state_dir));
+            if let Some(bash_env) = room.env_allowlist.get(BASH_ENV) {
+                args.mount("--ro-bind-try", Path::new(bash_env));
+            }
+        }
+    }
 }
 
 /// Mounts each of `checkouts` read-only, its `.git` writable over it, and the machine's `[sandbox] read_only` paths
@@ -265,11 +322,14 @@ fn apply_env_allowlist(args: &mut Args, host: &SandboxHost, room: &ArchonRoom<'_
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
+    use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
 
+    use egregore_harness_core::HarnessKind;
     use egregore_swarm_core::NetworkPolicy;
 
     use super::{ArchonFolder, ArchonRoom, SharedAccess};
+    use crate::agent_slice::BASH_ENV;
     use crate::sandbox::{Sandbox, SandboxHost};
 
     fn scratch(label: &str) -> PathBuf {
@@ -295,6 +355,131 @@ mod tests {
             masked: vec![home.join(".local/bin/herdr-core")],
             home,
         }
+    }
+
+    /// Returns the sandbox arguments of an agent on `host` that has only `shared_access` beside its folder.
+    fn args_with(host: &SandboxHost, shared_access: SharedAccess) -> Vec<String> {
+        let room = ArchonRoom {
+            agent_name: "setup.agent",
+            network: NetworkPolicy::Host,
+            shared_access,
+            read_only_paths: &[],
+            checkouts: &[],
+            worktrees: &[],
+            board_socket: None,
+            swarm_socket: None,
+            env_allowlist: BTreeMap::from([(BASH_ENV.to_owned(), bash_env(host).display().to_string())]),
+        };
+        Sandbox::new(host.clone()).wrap_archon(&room).expect("wrap")
+    }
+
+    fn bash_env(host: &SandboxHost) -> PathBuf {
+        host.state_dir.join("environments/bash_env.sh")
+    }
+
+    fn is_mounted(args: &[String], path: &Path) -> bool {
+        let path = path.display().to_string();
+        args.windows(3).any(|w| w[0].contains("bind") && w[2] == path)
+    }
+
+    /// Returns the paths that `args` mount in the configuration directories of the harnesses, relative to the home
+    /// directory of `host` and sorted.
+    fn mounted_sign_in(host: &SandboxHost, args: &[String]) -> Vec<String> {
+        let mounts = args.windows(3).filter(|w| w[0].contains("bind"));
+        let in_home = mounts.filter_map(|w| Path::new(&w[2]).strip_prefix(&host.home).ok()?.to_str());
+        let is_harness_config = |path: &&str| {
+            [".claude", ".pi/", ".gemini/", ".config/antigravity"].iter().any(|dir| path.starts_with(dir))
+        };
+        let mut found: Vec<String> = in_home.filter(is_harness_config).map(str::to_owned).collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn the_setup_agent_mounts_the_sign_in_of_its_own_harness_and_of_no_other() {
+        // Setup
+        let dir = scratch("own-sign-in");
+        let host = test_host(&dir);
+        let expected = |harness| match harness {
+            HarnessKind::Claude => vec![".claude.json", ".claude/.credentials.json"],
+            HarnessKind::Pi => vec![
+                ".pi/agent/auth.json",
+                ".pi/agent/extensions",
+                ".pi/agent/models.json",
+                ".pi/agent/packages",
+                ".pi/agent/settings.json",
+            ],
+            HarnessKind::Antigravity => vec![
+                ".config/antigravity",
+                ".gemini/antigravity-cli/antigravity-oauth-token",
+                ".gemini/google_accounts.json",
+                ".gemini/oauth_creds.json",
+            ],
+        };
+
+        for sign_in in HarnessKind::ALL {
+            // Execute
+            let args = args_with(&host, SharedAccess::Hidden { sign_in });
+
+            // Assert
+            assert_eq!(mounted_sign_in(&host, &args), expected(sign_in), "{sign_in:?}");
+        }
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn an_archon_mounts_the_sign_in_of_every_harness() {
+        // Setup
+        let dir = scratch("every-sign-in");
+        let host = test_host(&dir);
+
+        // Execute
+        let args = args_with(&host, SharedAccess::Mounted);
+
+        // Assert
+        let expected = [
+            ".claude.json",
+            ".claude/.credentials.json",
+            ".config/antigravity",
+            ".gemini/google_accounts.json",
+            ".gemini/oauth_creds.json",
+            ".pi/agent/auth.json",
+            ".pi/agent/extensions",
+            ".pi/agent/models.json",
+            ".pi/agent/packages",
+            ".pi/agent/settings.json",
+        ];
+        assert_eq!(mounted_sign_in(&host, &args), expected);
+        assert!(is_mounted(&args, &host.state_dir.join("environments")), "{args:?}");
+        for path in &host.read_only {
+            assert!(is_mounted(&args, path), "{} in {args:?}", path.display());
+        }
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_linked_sign_in_of_another_harness_stays_hidden_at_its_target() {
+        // Setup
+        let dir = scratch("linked-sign-in");
+        let target = dir.join("dotfiles/pi-auth.json");
+        fs::create_dir_all(dir.join("dotfiles")).expect("dotfiles");
+        fs::write(&target, "{}").expect("sign-in");
+        let target = fs::canonicalize(target).expect("target");
+        let host = SandboxHost { read_only: vec![target.clone()], ..test_host(&dir) };
+        fs::create_dir_all(host.home.join(".pi/agent")).expect("pi");
+        symlink(&target, host.home.join(".pi/agent/auth.json")).expect("link");
+
+        // Execute
+        let [pi, claude] =
+            [HarnessKind::Pi, HarnessKind::Claude].map(|sign_in| args_with(&host, SharedAccess::Hidden { sign_in }));
+
+        // Assert
+        assert!(is_mounted(&pi, &target), "{pi:?}");
+        assert!(!claude.contains(&target.display().to_string()), "{claude:?}");
+
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -457,33 +642,24 @@ mod tests {
         // Setup
         let dir = scratch("no-shared-access");
         let host = test_host(&dir);
-        let sandbox = Sandbox::new(host.clone());
         let broker = PathBuf::from("/run/user/1000/egregore/broker");
-        let shared = [host.state_dir.join("bin"), host.memory_dir.clone(), broker];
-        let args_with = |shared_access| {
-            let room = ArchonRoom {
-                agent_name: "setup.agent",
-                network: NetworkPolicy::Host,
-                shared_access,
-                read_only_paths: &[],
-                checkouts: &[],
-                worktrees: &[],
-                board_socket: None,
-                swarm_socket: None,
-                env_allowlist: BTreeMap::new(),
-            };
-            sandbox.wrap_archon(&room).expect("wrap")
-        };
-        let is_mounted = |args: &[String], path: &PathBuf| args.contains(&path.display().to_string());
+        let environments = host.state_dir.join("environments");
+        let shared = [host.state_dir.join("bin"), host.memory_dir.clone(), broker, environments.clone()];
 
         // Execute
-        let [mounted, hidden] = [SharedAccess::Mounted, SharedAccess::Hidden].map(args_with);
+        let [mounted, hidden] = [SharedAccess::Mounted, SharedAccess::Hidden { sign_in: HarnessKind::Claude }]
+            .map(|shared_access| args_with(&host, shared_access));
 
         // Assert
         for path in &shared {
             assert!(is_mounted(&mounted, path), "{}", path.display());
             assert!(!is_mounted(&hidden, path), "{}", path.display());
         }
+        for path in [environments.join("manifest_defaults.toml"), bash_env(&host)] {
+            assert!(is_mounted(&hidden, &path), "{}", path.display());
+        }
+
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]

@@ -368,7 +368,8 @@ impl ManifestPaths<'_> {
 
 /// Returns `$XDG_STATE_HOME/egregore/environments/<scope_label>/<profile_label>/<harness>`, which holds one directory
 /// per distinct environment.
-fn environment_root(machine: &Machine, spec: &EnvironmentSpec, harness: HarnessKind) -> PathBuf {
+#[must_use]
+pub fn environment_root(machine: &Machine, spec: &EnvironmentSpec, harness: HarnessKind) -> PathBuf {
     machine.environments.join(&spec.scope_label).join(&spec.profile_label).join(harness.as_str())
 }
 
