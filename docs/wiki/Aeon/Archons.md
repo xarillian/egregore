@@ -39,7 +39,7 @@ An archon builds in the `target` directory of its own worktree.
 
 The archon runs `egregore pr open` from the worktree. An archon has no `stop` hook, so it runs `egregore verify` first by itself. The body must name a tracked issue, such as `Closes #12`, or `egregore pr open` refuses it. egregore adds a line that names the archon.
 
-Before the pull request opens, the daemon asks the forge which of the archon's recorded branches have an open pull request. At the limit, `egregore pr open` refuses, and names the limit, the setting, and each open pull request. The archon can still push to those.
+`egregore pr open` refuses a branch that the daemon did not make a worktree for, such as a second branch in one worktree, because no work on it would reach the archon. For any other branch, the daemon first asks the forge which of the archon's recorded branches have an open pull request. At the limit, `egregore pr open` refuses, and names the limit, the setting, and each open pull request. The archon can still push to those.
 
 [[CI repair|CI]], [[triage review|review triage]], and the [[Merge queue]] treat the pull request as they treat any other. If an archon opens a pull request another way and it names no tracked issue, review triage holds it for the maintainer.
 
