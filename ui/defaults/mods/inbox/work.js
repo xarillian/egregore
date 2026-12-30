@@ -22,7 +22,8 @@ export function workPage(t, item, page) {
     }, page),
     title(id, text, pages, page.narrow),
     copy(item, workText(work)).id(`work-${id}`)
-      .when(reasons.length > 0, (el) => el.child(markdown(`reasons-${id}`, reasonList(reasons), pages)))
+      .when(reasons.length > 0, (el) => el.child(
+        div().id(`reasons-${id}`).child(markdown(`reasons-text-${id}`, reasonList(reasons), pages))))
       .when(Boolean(size), (el) => el.child(changed(t, size).id(`size-${id}`))),
   ];
 }
