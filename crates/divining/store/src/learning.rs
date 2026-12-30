@@ -160,18 +160,21 @@ mod tests {
         // Setup
         let answered_at = NOW + 20_000;
         let half_life_after = |message_by: AuthorRole| {
-            let (store, thread) = board_with_an_urgent_thread();
-            let message = NewReply {
-                id: None,
-                thread_id: thread.clone(),
-                parent_message_id: None,
-                author_id: "writer".to_owned(),
-                author_role: message_by,
-                body: "Any news?".to_owned(),
-                created_at: answered_at - 60,
-            };
-            store.add_reply(&message).expect("reply");
-            reply_times_at(&store, &thread, 5, answered_at);
+            let store = DiviningStore::open_in_memory().expect("store");
+            for _ in 0..5 {
+                let thread = urgent_thread(&store);
+                let message = NewReply {
+                    id: None,
+                    thread_id: thread.clone(),
+                    parent_message_id: None,
+                    author_id: "writer".to_owned(),
+                    author_role: message_by,
+                    body: "Any news?".to_owned(),
+                    created_at: answered_at - 60,
+                };
+                store.add_reply(&message).expect("reply");
+                reply_times_at(&store, &thread, 1, answered_at);
+            }
             store.learn_from_attention(answered_at).expect("learn").expect("new weights").weights.recency_half_life_secs
         };
         let (store, _) = board_with_an_urgent_thread();
