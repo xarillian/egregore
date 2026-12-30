@@ -346,7 +346,7 @@ pub struct MentionName {
 
 #[cfg(test)]
 mod tests {
-    use super::{MentionKind, Step, WaitsOn};
+    use super::{MentionKind, Step, WaitsOn, WorkReactionKind};
 
     #[test]
     fn each_kind_of_name_has_the_word_that_a_mod_reads() {
@@ -358,6 +358,20 @@ mod tests {
 
         // Assert
         assert_eq!(words, ["aeon", "agent", "archon"]);
+    }
+
+    #[test]
+    fn the_word_the_board_stores_for_a_reaction_to_work_parses_back_to_it() {
+        // Setup
+        let kinds = [WorkReactionKind::Pin, WorkReactionKind::Dismiss];
+
+        // Execute
+        let read = kinds.map(|kind| (kind.as_str(), WorkReactionKind::parse(kind.as_str())));
+        let unknown = WorkReactionKind::parse("snooze");
+
+        // Assert
+        assert_eq!(read, [("pin", Some(WorkReactionKind::Pin)), ("dismiss", Some(WorkReactionKind::Dismiss))]);
+        assert_eq!(unknown, None);
     }
 
     #[test]

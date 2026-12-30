@@ -120,6 +120,25 @@ fn an_issue_that_triage_sent_back_leaves_once_it_is_ready_started_or_closed() ->
 }
 
 #[test]
+fn an_issue_that_triage_sent_back_is_not_published_while_an_agent_works_on_it() -> TestResult {
+    // Setup
+    let factory = Factory::new("", "")?;
+    factory.app.file(42, "Load the manifest");
+    let published = Published::new("ask-agent");
+    factory.pass_with(1_000, &published.context())?;
+    let launched = factory.herdr.launched_issues().len();
+
+    // Execute
+    judge(&factory, 42, IssueReadiness::NotReady, &["No criteria"])?;
+    factory.app.tracker.change(42, |issue| issue.stage = Stage::UnderSpecified);
+    factory.pass_with(1_060, &published.context())?;
+
+    // Assert
+    assert_eq!((launched, listed_ids(&published)?), (1, Vec::new()));
+    Ok(())
+}
+
+#[test]
 fn an_under_specified_issue_that_issue_triage_did_not_send_back_is_not_published() -> TestResult {
     // Setup: triage never judged #42, and passed #43 before the spec agent sent it back.
     let mut factory = Factory::new("", "")?;
@@ -300,6 +319,22 @@ fn a_held_pull_request_is_published_with_its_hold_size_and_link() -> TestResult 
     assert_eq!(work.url.as_deref(), Some("https://forge.example/acme/app/pull/7"));
     assert_eq!(work.reasons, ["Requires maintainer review: Classifier held diff"]);
     assert_eq!(work.revision, "abc1234");
+    Ok(())
+}
+
+#[test]
+fn a_hold_whose_status_has_no_text_is_published_without_reasons() -> TestResult {
+    // Setup
+    let factory = held()?;
+    factory.app.forge.show_review_triage(Some(&StatusVerdict { description: String::new(), ..held_verdict() }));
+    let published = Published::new("ask-no-reasons");
+
+    // Execute
+    factory.pass_with(1_000, &published.context())?;
+
+    // Assert
+    let read: Vec<Vec<String>> = listed(&published)?.into_iter().map(|work| work.reasons).collect();
+    assert_eq!(read, [Vec::<String>::new()]);
     Ok(())
 }
 

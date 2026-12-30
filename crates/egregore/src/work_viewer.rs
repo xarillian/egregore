@@ -572,7 +572,7 @@ mod tests {
         let hour = Duration::from_secs(3_600);
 
         // Execute
-        let (unread, untouched, reacted, pushed) = LocalSet::new()
+        let (unread, untouched, dismissed, reacted, pushed) = LocalSet::new()
             .run_until(async {
                 let divining = StoreHandle::spawn(DiviningStore::open(&db_path).expect("board"));
                 let react = |kind, undo_time| {
@@ -598,6 +598,7 @@ mod tests {
                 publish(&registry, &repo, "abc");
                 let untouched = reactions(&service).await;
                 react(WorkReactionKind::Dismiss, hour).await.expect("dismiss");
+                let dismissed = reactions(&service).await;
                 react(WorkReactionKind::Pin, hour).await.expect("pin");
                 react(WorkReactionKind::Dismiss, Duration::ZERO).await.expect("dismiss without undo time");
                 let reacted = reactions(&service).await;
@@ -607,7 +608,7 @@ mod tests {
                 task.abort();
                 drop(task.await);
                 server.shutdown().await;
-                (unread, untouched, reacted, pushed)
+                (unread, untouched, dismissed, reacted, pushed)
             })
             .await;
 
@@ -615,6 +616,7 @@ mod tests {
         let unread = unread.expect_err("nothing is published").to_string();
         assert!(unread.contains("the daemon has not read its projects yet"), "{unread}");
         assert_eq!(untouched, WorkReactions::default());
+        assert_eq!((dismissed.pinned, dismissed.dismissal), (false, Dismissal::Standing));
         let undo = reacted.undo.expect("the pin can be undone");
         assert_eq!((undo.kind, undo.undo_ms), (WorkReactionKind::Pin, 3_600_000));
         let expected = WorkReactions { pinned: true, dismissal: Dismissal::Standing, undo: Some(undo) };
