@@ -489,6 +489,22 @@ fn an_issue_whose_agent_launched_and_that_has_no_claim_is_claimed_once_while_tha
 }
 
 #[test]
+fn a_claim_that_the_tracker_took_and_the_ledger_did_not_is_recorded_by_the_next_pass() -> TestResult {
+    // Setup
+    let (factory, _agent) = implementing("")?;
+    let claim = episode_key(EffectKind::Claim, &factory.app.repo, &IssueId::GitLab(42), 0);
+    factory.ledger.forget_effect(&claim)?;
+
+    // Execute
+    factory.pass(1_060)?;
+
+    // Assert
+    assert!(factory.ledger.is_effect_applied(&claim)?);
+    assert_eq!(factory.herdr.launched_issues().len(), 1);
+    Ok(())
+}
+
+#[test]
 fn two_open_questions_on_one_issue_share_its_row() -> TestResult {
     // Setup
     let (factory, agent) = implementing("")?;

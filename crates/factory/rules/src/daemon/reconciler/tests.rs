@@ -711,7 +711,7 @@ fn issue_at(repo: &RepoId, number: u64, stage: Stage) -> QueuedIssue {
 }
 
 #[test]
-fn a_launch_without_a_claim_is_claimed_while_its_agent_lives_and_nothing_keeps_the_issue_from_pickup() {
+fn a_launch_without_a_claim_is_claimed_while_its_agent_lives_and_the_issue_is_in_progress_or_may_be_picked_up() {
     // Setup
     let app = repo("acme/app");
     let issue = (app.clone(), IssueId::GitHub(5));
@@ -727,6 +727,8 @@ fn a_launch_without_a_claim_is_claimed_while_its_agent_lives_and_nothing_keeps_t
 
     // Execute
     let agent_works = intents(Stage::Ready, launched(), agent());
+    let in_progress = intents(Stage::InProgress, launched(), agent());
+    let in_review = intents(Stage::InReview, launched(), agent());
     let claimed_before = intents(Stage::Ready, BTreeSet::new(), agent());
     let held_from_pickup = intents(Stage::UnderSpecified, launched(), agent());
     let agent_gone = intents(Stage::Ready, launched(), Vec::new());
@@ -734,6 +736,8 @@ fn a_launch_without_a_claim_is_claimed_while_its_agent_lives_and_nothing_keeps_t
     // Assert
     let claim = [Intent::claim_issue(app.clone(), IssueId::GitHub(5), 2)];
     assert_eq!(agent_works, claim);
+    assert_eq!(in_progress, claim);
+    assert_eq!(in_review, [], "a claim would move the issue back");
     assert_eq!(claimed_before, []);
     assert_eq!(held_from_pickup, []);
     assert_eq!(agent_gone, []);
