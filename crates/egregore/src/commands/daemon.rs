@@ -71,7 +71,7 @@ use crate::memory_limit::MemoryLimitWatcher;
 use crate::memory_stops::MemoryStopWatcher;
 use crate::needed_secrets::{needed_secrets, unset_optional_secrets};
 use crate::operator_bridge::OperatorBridge;
-use crate::persistent_runner::{ManualWakeQueue, PersistentPoolHandle, PersistentRunner, SettleServices};
+use crate::persistent_runner::{ArchonServices, ManualWakeQueue, PersistentPoolHandle, PersistentRunner};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::rpc::call_if_live;
 use crate::usage_watcher::{UsageWatcher, logged_output};
@@ -594,22 +594,23 @@ fn run_foreground(
         RunMode::Once => {
             let now = now_epoch_secs();
             supervise_aeon(&daemon_cfg, &aeon_store, &deps, &start_dir, &cli_help, now, AeonLaunchPolicy::Strict)?;
-            drop(persistent_runner.tick(&daemon_cfg, &aeon_store, &specs, &ledger, &runtime_state, now)?);
-            let once_result =
-                run_once(&daemon_cfg, &projects.handles(), &deps, &mut inhibitor, now_epoch_secs, &context).map(drop);
-            let services = SettleServices {
+            let services = ArchonServices {
                 config: &daemon_cfg,
                 store: &aeon_store,
                 divining: &specs,
                 ledger: &ledger,
                 runtime_state: &runtime_state,
+                log: deps.log,
             };
-            drop(persistent_runner.drain_in_flight(services, now_epoch_secs)?);
+            drop(persistent_runner.tick(services, now)?);
+            let once_result =
+                run_once(&daemon_cfg, &projects.handles(), &deps, &mut inhibitor, now_epoch_secs, &context).map(drop);
+            let drained = persistent_runner.drain_in_flight(services, now_epoch_secs).map(drop);
             persistent_runner.shutdown();
             // A `--once` run has no loop to ask working agents to stop. Ask after the drain, since a Stop can arrive
-            // during it, and even when the pass failed.
+            // during it, and even when the pass or the drain failed.
             let asked = ask_agents_to_stop(deps.launcher, deps.ledger, deps.log, now_epoch_secs());
-            once_result.and(asked)
+            once_result.and(drained).and(asked)
         }
         RunMode::Loop(interval_override) => thread::scope(|scope| {
             let memory_stops =
@@ -777,6 +778,22 @@ struct SwarmAeonController<'a, C> {
     cli_help: &'a str,
 }
 
+impl<'a, C> SwarmAeonController<'a, C> {
+    fn archon_services<'s>(&self, config: &'s DaemonConfig) -> ArchonServices<'s>
+    where
+        'a: 's,
+    {
+        ArchonServices {
+            config,
+            store: self.store,
+            divining: self.specs,
+            ledger: self.ledger,
+            runtime_state: self.runtime_state,
+            log: self.deps.log,
+        }
+    }
+}
+
 impl<C: Controller> Controller for SwarmAeonController<'_, C> {
     fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
         let cfg = self.config.current();
@@ -786,7 +803,8 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         {
             drop(self.deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "supervise aeon", error: &err }));
         }
-        let routed = self.persistent_runner.tick(&cfg, self.store, self.specs, self.ledger, self.runtime_state, now);
+        let services = self.archon_services(&cfg);
+        let routed = self.persistent_runner.tick(services, now);
         report_routed(self.structured_log, self.deps.log, routed, now);
         self.factory.tick(inhibitor);
     }
@@ -803,13 +821,7 @@ impl<C: Controller> Controller for SwarmAeonController<'_, C> {
         // Leave `aeon` and waking persistent agents to `tick`, so a daemon on standby prompts and wakes none.
         let cfg = self.config.current();
         let now = now_epoch_secs();
-        let services = SettleServices {
-            config: &cfg,
-            store: self.store,
-            divining: self.specs,
-            ledger: self.ledger,
-            runtime_state: self.runtime_state,
-        };
+        let services = self.archon_services(&cfg);
         let settled = self.persistent_runner.settle_turns(services, now);
         report_routed(self.structured_log, self.deps.log, settled, now);
         self.factory.stand_by();

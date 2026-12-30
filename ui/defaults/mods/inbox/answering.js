@@ -1,10 +1,12 @@
 // Answers threads of the board from a page: the answers, the reply field, and the pause after an item leaves.
 import { div } from "gpui-kit";
 import { InputState } from "gpui-base";
-import { answer, react, reply, thread, undo, waitingAnswers, work } from "egregore";
+import { answer, mentionNames, react, reply, thread, undo, waitingAnswers, work } from "egregore";
 import { checking, notify, settings } from "herdr";
 import { knownIssues } from "./item.js";
 import { holdAnswers, issuePages, openAttachments, pagesFor, subjectOf } from "./items.js";
+import { projectOf } from "./mentions.js";
+import { Picker } from "./picker.js";
 
 const PAUSE = 500;
 export const LISTED_WITHIN = 3000;
@@ -20,6 +22,8 @@ export class AnsweringPage {
     this.held = new Map();
     this.locked = new Set();
     this.fields = new Map();
+    this.picker = new Picker();
+    if (!checking()) this.picker.listen(cx);
     // The first open attachment of each listed thread.
     this.asking = new Map();
     this.threads = [];
@@ -198,18 +202,45 @@ export class AnsweringPage {
   fieldOf(id, cx) {
     if (!this.fields.has(id)) {
       const field = {
-        reply: InputState.new({ placeholder: "Reply" }),
+        reply: InputState.new({ placeholder: "Reply, or type @ for an agent" }),
         reason: InputState.new({ placeholder: "Why is it refused?" }),
       };
       for (const input of [field.reply, field.reason]) {
         input.on("submit", (_event, cx) => this.send(id, cx));
         input.on("focus", () => this.startTyping(id));
-        input.on("blur", () => { this.typing = null; });
+        input.on("blur", (_event, cx) => {
+          this.typing = null;
+          this.closeNames(cx);
+        });
       }
+      field.reply.on("change", (_event, cx) => {
+        if (this.picker.open(field.reply)) cx.notify();
+      });
       this.fields.set(id, field);
       cx.notify();
     }
     return this.fields.get(id);
+  }
+
+  // Reads who the reply to `item` can mention. The list closes when another item takes the place of the one typed in.
+  listNames(item) {
+    const { names } = mentionNames();
+    if (this.picker.field !== item?.field?.reply) this.picker.close();
+    this.picker.list(names, item && projectOf(item.thread, item.subject, names));
+  }
+
+  closeNames(cx) {
+    if (!this.picker.field) return;
+    this.picker.close();
+    cx.notify();
+  }
+
+  // Gives `event` to the open list of names. Returns whether the list took it.
+  keyInNames(event, cx) {
+    if (!this.picker.key(event.key)) return false;
+    cx.stop_propagation();
+    cx.notify();
+    return true;
   }
 
   type(id, input) {
@@ -244,6 +275,8 @@ export class AnsweringPage {
     const listed = this.threads.find((thread) => thread.id === id);
     if (!field || !listed || this.state === "disabled") return;
     if (this.refusing?.thread === id) return this.sendReason(listed, field, cx);
+    // The field gives Enter as a submit, which picks a name while the list is open.
+    if (this.picker.choose()) return cx.notify();
     const text = field.reply.value().trim();
     if (!text) return;
     field.reply.set_value("");
@@ -255,6 +288,7 @@ export class AnsweringPage {
 
   pressSend(id, cx) {
     this.handle.focus();
+    this.picker.close();
     this.send(id, cx);
   }
 
