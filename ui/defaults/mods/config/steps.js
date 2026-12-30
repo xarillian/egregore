@@ -19,7 +19,7 @@ export const STEPS = [
   { id: "backlog", name: "Backlog", who: "you", column: 0, row: 1, what: "Issues here wait for you to mark them ready.", isOff: never },
   { id: "spec", name: "Spec", who: "agent", column: 1, row: 2, what: "An agent reads the issue and the code, and writes a plan.", isOff: noSpec, page: "spec", prompts: ["daemon_spec_prompt", "denied_spec_section", "spec_denied_message"] },
   { id: "specreview", name: "Spec review", column: 1, row: 3, isOff: noSpec, prompts: ["spec_review_request_message"] },
-  { id: "stall", name: "Stall watch", who: "egregore", column: 2, row: 3, what: "Nudges an agent that stops making progress, then stops it.", isOff: never, prompts: ["nudge"] },
+  { id: "stall", name: "Stall watch", who: "egregore", column: 2, row: 3, what: "Nudges an agent that stops making progress, then restarts its session, then asks you.", isOff: never, prompts: ["nudge", "resume", "stalled_agent_section", "stalled_repair_prompt"] },
   { id: "build", name: "Implementation", who: "agent", column: 1, row: 4, what: "An agent writes the change in the issue's worktree.", isOff: never, page: "build", prompts: ["daemon_kickoff_prompt", "kickoff_spec_section", "kickoff_review_passes_section", "decisions_prompt", "implementation-flow", "commit-standards"] },
   { id: "comments", name: "Comments", who: "you", column: 0, row: 4, what: "Your comment on the issue or on the change goes to its agent.", isOff: never, prompts: ["comment_message", "comment_handover_prompt"] },
   { id: "pr", name: "Pull request", who: "agent", column: 1, row: 5, what: "The agent opens it and ends its turn.", isOff: never, prompts: ["pr-authoring"] },
@@ -102,6 +102,7 @@ const STEP_NODES = { queued: "queue", spec: "spec", spec_review: "specreview", i
 export function placeOf(issue) {
   if (has(issue, "not_ready")) return "backlog";
   if (has(issue, "start_with_operator")) return "issues";
+  if (has(issue, "stalled_with_operator")) return "stall";
   if (issue.step !== "pull_request") return STEP_NODES[issue.step] ?? null;
   if (has(issue, "fixing_ci", "ci_repair_delay")) return "cirepair";
   if (has(issue, "resolving_conflict")) return "conflict";
