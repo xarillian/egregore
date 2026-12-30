@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
+use egregore_contracts::git::git_in;
 use egregore_contracts::xdg::xdg_path;
 
 use crate::config::{ForgeKind, TemplatePlaces};
@@ -128,7 +129,8 @@ impl Template {
     /// # Errors
     ///
     /// Returns [`Error::Config`] naming the path when a file exists and cannot be read, such as a dangling symlink, or
-    /// when a project's file links out of the checkout. It never goes on to the next place, because the person would not learn that egregore ignores their template.
+    /// when a project's file links out of the checkout or to a file that git does not track. It never goes on to the next
+    /// place, because the person would not learn that egregore ignores their template.
     pub fn find(&self, scope: &TemplateScope) -> Result<FoundTemplate> {
         self.find_in(scope, &Texts::default())
     }
@@ -138,7 +140,7 @@ impl Template {
         if let Some(path) = self.project_path(scope, texts)?
             && let Some(text) = read_if_present(&path, texts)?
         {
-            refuse_link_out_of(self.project_file.root(scope), &path)?;
+            refuse_link_to_untracked(self.project_file.root(scope), &path)?;
             return Ok(self.found(text, TemplateSource::Project(path)));
         }
         self.find_on_machine(scope.machine_dir.as_deref(), texts)
@@ -315,17 +317,30 @@ fn read_if_present(path: &Path, texts: &Texts) -> Result<Option<String>> {
     }
 }
 
-/// Refuses a project's template at `path` that links to a file outside `checkout`. A merged branch could otherwise point
-/// the comment signature at a secret of this machine, which agents would then post.
-pub(crate) fn refuse_link_out_of(checkout: &Path, path: &Path) -> Result<()> {
-    if !path.is_symlink() {
+/// Refuses a project's template at `path` when a link on the way to it leads out of `checkout`, or to a file there that git
+/// does not track. A merged branch could otherwise point the comment signature at a secret of this machine, such as an
+/// ignored `.env`, which agents would then post.
+pub(crate) fn refuse_link_to_untracked(checkout: &Path, path: &Path) -> Result<()> {
+    // Nothing is at the path of a template that is only drafted.
+    if !path.exists() && !path.is_symlink() {
         return Ok(());
     }
     let resolve = |path: &Path| fs::canonicalize(path).map_err(|err| unreadable(path, &err));
-    if resolve(path)?.starts_with(resolve(checkout)?) {
+    let (root, target) = (resolve(checkout)?, resolve(path)?);
+    let Ok(target) = target.strip_prefix(&root) else {
+        return Err(Error::Config(format!("the template at {} links to a file outside the project", path.display())));
+    };
+    if path.strip_prefix(checkout).is_ok_and(|named| named == target) || is_tracked(&root, target)? {
         return Ok(());
     }
-    Err(Error::Config(format!("the template at {} links to a file outside the project", path.display())))
+    Err(Error::Config(format!("the template at {} links to a file that git does not track", path.display())))
+}
+
+/// Returns whether git tracks the file at `relative` in the checkout at `root`.
+fn is_tracked(root: &Path, relative: &Path) -> Result<bool> {
+    let listed = git_in(root).args(["--literal-pathspecs", "ls-files", "-z", "--"]).arg(relative).output();
+    let listed = listed.map_err(|err| Error::Config(format!("cannot run git in {}: {err}", root.display())))?;
+    Ok(listed.status.success() && !listed.stdout.is_empty())
 }
 
 fn unreadable(path: &Path, err: &io::Error) -> Error {
