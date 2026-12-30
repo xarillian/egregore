@@ -138,7 +138,8 @@ import {
 } from "herdr";
 import {
   resolvedConfig, daemon, inbox, thread, work, workItem, graph, mergedPullRequests, usage, pages, setPageCount,
-  setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, undo, sendAgain, recordEngagement, setDaemon,
+  setFloatClearance, Terminal, waitingAnswers, reply, answer, react, removeReaction, remind, removeReminder, undo, sendAgain,
+  recordEngagement, setDaemon,
   configPlaces, configRevision, projectAt, previewConfig, saveConfig, prompts,
 } from "egregore";
 
@@ -506,6 +507,8 @@ export default class KitchenSink extends View {
       await previewConfig([{ path: "/tmp/config.toml", key: ["undo_secs"], value: 5 }]);
       await saveConfig([{ path: "/tmp/AGENTS.md", text: null }], { "/tmp/AGENTS.md": "" });
       await removeReaction("thr-1", "pin");
+      await remind("thr-1", "tomorrow_morning");
+      await removeReminder("thr-1");
       await recordEngagement([{ thread: "thr-1", kind: "thread_opened" }]);
       await setDaemon("paused");
       await localStorage.flush();
