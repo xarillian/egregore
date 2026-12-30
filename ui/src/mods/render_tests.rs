@@ -1668,7 +1668,17 @@ fn shipped_mods_other_than_win98_describe_no_rounded_corner_and_no_shadow(cx: &m
     let config = ["agents", "flow", "spec", "lints", "daemon", "skills", "templates", "placeholders", "decision"]
         .into_iter()
         .map(|page| ("mods/config", json!({}), Some(format!("this.readPlaces(); this.go(null, {page:?});"))));
-    for (entry, patch, setup) in shown.chain(config).chain(sidebar).chain(paged).chain(sections).chain(pages) {
+    let archons = [("aeon", "instructions"), ("aeon", "harness"), ("aeon", "triggers")]
+        .into_iter()
+        .chain(["instructions", "harness", "triggers", "limits", "access"].map(|part| ("docs", part)))
+        .map(|(name, part)| {
+            let open =
+                format!("this.readPlaces(); this.v.addArchon(null, 'docs'); this.open({name:?}); this.show({part:?});");
+            ("mods/archons", json!({}), Some(open))
+        });
+    for (entry, patch, setup) in
+        shown.chain(config).chain(archons).chain(sidebar).chain(paged).chain(sections).chain(pages)
+    {
         // Setup
         let mut p = props();
         p.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
