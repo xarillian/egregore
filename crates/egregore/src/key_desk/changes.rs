@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use egregore_contracts::files::{write_if_changed, write_through_links};
 use egregore_contracts::keys::{KeyChange, KeyChangeKind};
-use egregore_contracts::time::now_ms;
+use egregore_contracts::time::{as_ms, now_ms};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::secrets::{Secret, SecretSource, unquote, with_reference, without_secret};
 
@@ -126,7 +126,7 @@ impl KeyDesk {
     fn keep_undoable(&self, secret: Secret, kind: KeyChangeKind, before: Stored, file_after: Option<String>) {
         let undo_time = self.config.current().undo_secs.as_duration();
         let mut undoable = self.undoable.lock().unwrap_or_else(PoisonError::into_inner);
-        let undo_ms = u64::try_from(undo_time.as_millis()).unwrap_or(u64::MAX);
+        let undo_ms = as_ms(undo_time);
         let undo_until_ms = now_ms().saturating_add(undo_ms);
         // The time a change was made at tells it apart from the changes of an earlier daemon.
         let id = undoable.as_ref().map_or(0, |last| last.change.id + 1).max(undo_until_ms);

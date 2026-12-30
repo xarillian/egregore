@@ -7,7 +7,7 @@ use std::time::Duration;
 use egregore_contracts::SpecReview;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
-use egregore_contracts::time::now_ms;
+use egregore_contracts::time::{as_ms, now_ms};
 use egregore_divining_domain::{
     ActiveRankWeights, AttachmentId, AttachmentVerdict, AuthorRole, Board, HeldAction, HeldAnswer, Message,
     NewEngagementEvent, NewQuestion, NewReply, NewSpec, NewThread, NewVerdict, Question, ReactionKind, ReactionTarget,
@@ -570,7 +570,7 @@ impl StoreHandle {
 
 /// Returns an undo time of `length` that starts now.
 fn undo_period(length: Duration) -> UndoPeriod {
-    UndoPeriod { now_ms: now_ms(), undo_ms: u64::try_from(length.as_millis()).unwrap_or(u64::MAX) }
+    UndoPeriod { now_ms: now_ms(), undo_ms: as_ms(length) }
 }
 
 /// Announces `message` to live subscribers.
