@@ -263,6 +263,23 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_lists_passing_rules_apart_and_offers_an_approval_only_when_a_rule_did_not_pass() {
+        // Setup
+        let all_pass = scored("jev-1.14.0", vec![passing("diff", 0.95)]);
+        let one_sent_back = scored("jev-1.14.0", vec![passing("diff", 0.95), failing("scope", 0.6, ReviewResult::Fix)]);
+
+        // Execute
+        let [clean, mixed] = [&all_pass, &one_sent_back]
+            .map(|judgement| render_summary("Verdict", &[], Some(judgement), NonZeroUsize::new(500), &[]));
+
+        // Assert
+        assert!(!clean.contains("Approve the head commit"), "{clean}");
+        assert!(mixed.contains("Approve the head commit"), "{mixed}");
+        assert!(mixed.contains("**1 of 2 checks did not pass:**"), "{mixed}");
+        assert!(mixed.contains("**Passed:** `diff` (95%)\n"), "{mixed}");
+    }
+
+    #[test]
     fn renders_classifier_hold_summary_with_bypass_note_and_breakdown() {
         let mut held = failing("diff", 0.25, ReviewResult::Hold);
         held.doubt = Some(ClassifierDoubt {

@@ -320,6 +320,27 @@ fn thresholds_default_to_passing_at_0_8_and_below_it_a_lint_fails_an_issue_fails
 }
 
 #[test]
+fn a_confidence_under_the_lowest_passing_one_names_it_as_the_floor_and_any_other_names_none() {
+    // Setup
+    let list = |entries: &[(f64, LintResult)]| {
+        LintThresholds::new(entries.iter().map(|&(at_least, result)| Threshold { at_least, result }).collect())
+            .expect("valid list")
+    };
+    let passes_from_the_top = list(&[(0.8, LintResult::Pass), (0.0, LintResult::Fail)]);
+    let refuses_above_a_pass = list(&[(0.9, LintResult::Hold), (0.5, LintResult::Pass), (0.0, LintResult::Fail)]);
+    let never_passes = list(&[(0.0, LintResult::Warn)]);
+
+    // Execute
+    let floors = [0.79, 0.8, 0.95].map(|confidence| passes_from_the_top.unmet_floor(confidence));
+    let refused = [0.49, 0.95].map(|confidence| refuses_above_a_pass.unmet_floor(confidence));
+
+    // Assert
+    assert_eq!(floors, [Some(0.8), None, None]);
+    assert_eq!(refused, [Some(0.5), None]);
+    assert_eq!(never_passes.unmet_floor(0.3), None);
+}
+
+#[test]
 fn issue_triage_reads_its_own_thresholds_and_not_those_of_review_triage() {
     // Setup
     let review = "[review]\nthresholds = [{ at_least = 0, result = \"fix\" }]\n";
