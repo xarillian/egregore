@@ -44,7 +44,7 @@ Each condition waits on the operator, the aeon, an agent, or egregore. The state
 | `question` | Operator or aeon | An agent on it asked a question that has no answer |
 | `file_request` | Operator | An agent on it asked for a file change that has no ruling |
 | `held_by_review_triage` | Operator | Review triage holds its pull request, or sent back a head that an agent already got |
-| `held_by_lints` | Operator | The [[Decision-model lints\|lints]] hold its pull request, or could not judge it |
+| `held_by_lints` | Operator | The [[Decision-model lints\|lints]] hold its pull request, or could not judge it. While CI repeats on that head, `ci` shows beside it |
 | `repair_attempts_used_up` | Operator | Its head is red, failed a lint, conflicts, or was sent back by review triage, and no attempts are left |
 | `no_fingerprint` | Operator | Work needs an agent, and egregore knows no fingerprint for it, or its pull request's marker is refused |
 | `outside_filter` | Operator | Its pull request needs a repair, and the issue does not pass the [[Pickup filter]] |
@@ -103,7 +103,7 @@ The state of a paused or stopped daemon's issue has the same step and the same h
 
 For the comments, the board news, and the last three, the work state asks the reconcilers of the [[Daemon pass]] what they would do, so the two cannot disagree.
 
-An issue that something else holds, or whose agent works, does not have it. Putting a lint hold on the board only tells the operator of it, so a pull request that the lints hold shows `held_by_lints` alone.
+An issue that something else holds, or whose agent works, does not have it. Putting a lint hold on the board only tells the operator of it, so a pull request that only the lints hold does not have `polling_paused`.
 
 On Play, the daemon tells each agent with an open stop request to continue (see [[run#How Stop asks agents to stop]]). Once such an agent rests, and no other agent on its issue is mid-turn, `polling_paused` replaces `writing_spec`, `implementing`, `fixing_ci`, `answering_review`, and `resolving_conflict`. When no [[Harness slots|slot]] is free for the agent, `agent_without_slot` replaces them in every polling state. An agent that is still mid-turn keeps its condition.
 
