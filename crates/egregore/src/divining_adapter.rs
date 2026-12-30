@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use egregore_contracts::AEON_TERMINAL_NAME;
 use egregore_contracts::ids::BoardId;
+use egregore_contracts::is_aeon_name;
 use egregore_divining_domain::{AttachmentPayload, AuthorRole, NewAttachment, NewSpec, NewThread, SpecRecord, Urgency};
 use egregore_divining_store::DiviningStore;
 use egregore_factory_rules::error::{Error, Result};
@@ -77,7 +77,7 @@ impl SpecStore for DiviningSpecStore {
                 return Err(Error::Database(format!("spec `{}` is gone", spec.id)));
             };
             // Never post as the operator, because the store marks an operator's own thread as read.
-            let role = if by == AEON_TERMINAL_NAME { AuthorRole::Aeon } else { AuthorRole::Factory };
+            let role = if is_aeon_name(by) { AuthorRole::Aeon } else { AuthorRole::Factory };
             let sender = SpecSender { id: by.to_owned(), role };
             store.post_thread(&spec_thread(&record, why, sender, at)?).map(drop)
         })

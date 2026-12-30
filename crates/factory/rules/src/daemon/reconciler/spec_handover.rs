@@ -138,10 +138,11 @@ pub(crate) fn aeon_to_ask<'a>(
 pub(crate) fn review_hold(world: &WorldView<'_>, repo: &RepoId, spec: &SubmittedSpec) -> Option<Condition> {
     match spec.review {
         SpecReview::Ruled(_) => None,
-        SpecReview::WithAeon if world.spec_approval(repo) != SpecApproval::Operator => {
-            Some(world.active_aeon().map_or(Condition::NoLiveAeon, |_| Condition::SpecWithAeon))
+        SpecReview::WithOperator => Some(Condition::SpecWithOperator),
+        SpecReview::WithAeon if world.spec_approval(repo) == SpecApproval::Operator => {
+            Some(Condition::SpecWithOperator)
         }
-        SpecReview::WithAeon | SpecReview::WithOperator => Some(Condition::SpecWithOperator),
+        SpecReview::WithAeon => Some(world.active_aeon().map_or(Condition::NoLiveAeon, |_| Condition::SpecWithAeon)),
     }
 }
 

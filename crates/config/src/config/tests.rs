@@ -491,12 +491,12 @@ fn spec_approval_defaults_to_the_aeon_and_takes_each_accepted_value() {
     // Execute
     let defaults = ["", "[spec]\nenabled = true"].map(|toml| approval(toml).expect("default"));
     let written = ["aeon", "operator", "both"]
-        .map(|value| approval(&format!("[spec]\napproval = \"{value}\"")).expect("accepted").as_str());
+        .map(|value| approval(&format!("[spec]\napproval = \"{value}\"")).expect("accepted"));
     let refused = approval("[spec]\napproval = \"maintainer\"").expect_err("unknown value").to_string();
 
     // Assert
     assert_eq!(defaults, [SpecApproval::Aeon; 2]);
-    assert_eq!(written, ["aeon", "operator", "both"]);
+    assert_eq!(written, [SpecApproval::Aeon, SpecApproval::Operator, SpecApproval::Both]);
     assert!(["`aeon`", "`operator`", "`both`"].iter().all(|name| refused.contains(name)), "{refused}");
 }
 

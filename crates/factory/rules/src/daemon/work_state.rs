@@ -18,7 +18,6 @@ pub use egregore_contracts::work::Step;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::SpecApproval;
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, branch_issue, sort_comments};
 use crate::daemon::conflict_handover::conflict_repair;
 use crate::daemon::effect::SpecDenial;
@@ -369,7 +368,7 @@ impl<'p, 'w> Pass<'p, 'w> {
         let world = self.world;
         let hold = review_hold(world, repo, spec)?;
         let unsent = match spec.review {
-            SpecReview::WithAeon if world.spec_approval(repo) == SpecApproval::Operator => true,
+            SpecReview::WithAeon if hold == Condition::SpecWithOperator => true,
             // An aeon this pass messaged was asked, and the ledger this pass read does not say so yet.
             SpecReview::WithAeon => aeon_to_ask(world, repo, issue, spec)
                 .is_some_and(|aeon| !world.overlay.messaged_terminals.contains(&aeon.address)),
