@@ -537,8 +537,11 @@ impl ForgejoAdapter {
         Ok(false)
     }
 
+    /// Returns the submitted reviews. Forgejo also lists a draft to its author and to administrators.
     fn reviews(&self, number: u64) -> Result<Vec<ForgejoReview>> {
-        self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))
+        let reviews: Vec<ForgejoReview> =
+            self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))?;
+        Ok(reviews.into_iter().filter(|review| !review.is_draft()).collect())
     }
 
     /// Returns every inline comment of one review. Forgejo does not page this list, and has no list of a pull request's
@@ -551,18 +554,21 @@ impl ForgejoAdapter {
         let mut comments = self.issue_thread_comments(since, CommentTarget::PullRequest(number))?;
         let web_page = self.web_page("pulls", number);
         for review in self.reviews(number)? {
+            let submitted_at_epoch_secs = review.updated_at.as_deref().map_or(0, comment_epoch);
             for comment in self.review_comments(number, review.id)? {
-                if comment_epoch(&comment.created_at) < since {
+                // Forgejo dates an inline comment from its draft, which nobody else sees before the review is submitted.
+                let visible_at_epoch_secs = comment_epoch(&comment.created_at).max(submitted_at_epoch_secs);
+                if visible_at_epoch_secs < since {
                     continue;
                 }
-                let view = comment.into_comment(CommentTarget::PullRequest(number), &web_page)?;
+                let mut view = comment.into_comment(CommentTarget::PullRequest(number), &web_page)?;
+                view.comment.created_at_epoch_secs = visible_at_epoch_secs;
                 comments.push((view.author, view.comment));
             }
             let Some(body) = review.body.as_deref().map(str::trim).filter(|body| !body.is_empty()) else {
                 continue;
             };
-            let created_at_epoch_secs = review.submitted_at.as_deref().map(comment_epoch).unwrap_or(0);
-            if created_at_epoch_secs < since {
+            if submitted_at_epoch_secs < since {
                 continue;
             }
             let row = ForgejoCommentRow {
@@ -571,7 +577,7 @@ impl ForgejoAdapter {
                 id: review.id,
                 body: body.to_owned(),
                 url: web_page.clone(),
-                created_at_epoch_secs,
+                created_at_epoch_secs: submitted_at_epoch_secs,
                 location: None,
             };
             comments.push((review.user.map(|user| user.login).unwrap_or_default(), row));
